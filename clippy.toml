@@ -1,0 +1,19 @@
+# For `unwrap_used`; covers `#[test]` fns and `#[cfg(test)]` code only:
+allow-unwrap-in-tests = true
+# Crate with no external users: signature lints then cover `pub` items.
+# avoid-breaking-exported-api = false
+# Raise a limit here, never `#[allow]` it per function (default 7):
+# too-many-arguments-threshold = 9
+# A flags struct with more than 3 `bool` fields: `#[expect]` it, or raise the limit (default 3):
+# max-struct-bools = 5
+# Only when it must differ from `rust-version`:
+# msrv = "1.82.0"
+# Async `tracing` code: flag a `span.enter()` guard held across `.await`:
+# await-holding-invalid-types = ["tracing::span::Entered"]
+# List keys: ".." keeps the built-in defaults, leaving it out replaces them.
+# disallowed-names = ["bar", ".."]
+# Ban an API project-wide. Full path. Same keys under `[[disallowed-types]]`, `[[disallowed-macros]]`:
+# [[disallowed-methods]]
+# path = "std::some::path::to_method"
+# reason = "why the project bans it"
+# replacement = "std::other::path::to_method"

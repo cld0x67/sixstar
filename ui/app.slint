@@ -1,0 +1,28 @@
+import { Theme } from "theme.slint";
+
+export component AppWindow inherits Window {
+    private property <bool> narrow: self.width <= 880px;
+    private property <bool> short: self.height <= 600px;
+
+    title: "larp launcher";
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 760px;
+    min-height: 560px;
+    background: Theme.plum-page(self.width, self.height);
+    default-font-family: Theme.text-font;
+
+    Text {
+        private property <length> top: root.short ? 24px : root.narrow ? 28px : 38px;
+
+        x: root.narrow ? 28px : 46px;
+        // Centres the letters on one em, without the face's own space above and below them.
+        y: self.top + (self.font-size - self.height) / 2;
+        text: "LARP LAUNCHER";
+        color: Theme.white;
+        font-family: Theme.display-font;
+        font-size: root.short ? 28px : root.narrow ? 30px : 34px;
+        font-weight: 600;
+        letter-spacing: 0.015 * self.font-size;
+    }
+}
