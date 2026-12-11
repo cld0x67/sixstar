@@ -1,0 +1,169 @@
+//! One log file per game start, and only the newest twenty stay.
+
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+pub(super) const FOLDER: &str = "logs";
+// A chosen data folder can hold a `logs` folder of the person, and only names of this launcher may
+// be deleted there.
+const PREFIX: &str = "sixstar-run-";
+const SUFFIX: &str = ".log";
+const KEEP: usize = 20;
+
+/// The log of one game start. Writes append to the file, and the file stays while it is open.
+#[derive(Debug)]
+pub struct RunLog {
+    file: File,
+    path: PathBuf,
+    cleanup_error: Option<LogError>,
+}
+
+impl RunLog {
+    /// Starts a new log in the data folder and deletes the oldest logs beyond the newest twenty.
+    ///
+    /// Anything can lie in the log folder of a chosen data folder, so whatever has the next name
+    /// already is stepped around, and after the highest number there is the numbers start again at
+    /// zero.
+    pub fn create(data_folder: &Path) -> Result<Self, LogError> {
+        let folder = data_folder.join(FOLDER);
+        fs::create_dir_all(&folder).map_err(|source| LogError::Folder {
+            path: folder.clone(),
+            source,
+        })?;
+        let previous = previous_logs(&folder)?;
+        let mut number = previous
+            .iter()
+            .map(|(number, _)| *number)
+            .max()
+            .unwrap_or(0);
+        let (path, file) = loop {
+            number = number.wrapping_add(1);
+            let path = folder.join(format!("{PREFIX}{number:06}{SUFFIX}"));
+            match OpenOptions::new()
+                .append(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(file) => break (path, file),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(LogError::File { path, source }),
+            }
+        };
+        Ok(Self {
+            file,
+            path,
+            cleanup_error: trim(previous, number),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Why an older log beyond the newest twenty is still there; this log is in use all the same.
+    pub fn cleanup_error(&self) -> Option<&LogError> {
+        self.cleanup_error.as_ref()
+    }
+}
+
+/// Deletes the oldest logs so that twenty stay with the new one, and gives the first failure.
+/// Numbers above the new one are from before the numbers started again, hence the oldest.
+fn trim(mut previous: Vec<(u64, PathBuf)>, new: u64) -> Option<LogError> {
+    previous.sort_by_key(|(number, _)| (*number < new, *number));
+    let excess = previous.len().saturating_sub(KEEP - 1);
+    let mut first_failure = None;
+    for (_, path) in previous.into_iter().take(excess) {
+        match fs::remove_file(&path) {
+            Err(source) if source.kind() != ErrorKind::NotFound => {
+                first_failure.get_or_insert(LogError::Remove { path, source });
+            }
+            Ok(()) | Err(_) => {}
+        }
+    }
+    first_failure
+}
+
+impl Write for RunLog {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Every run log in the folder, by its number.
+#[expect(
+    clippy::filetype_is_file,
+    reason = "only a regular file can be a run log; a directory, link or device with a log name is not ours to delete"
+)]
+fn previous_logs(folder: &Path) -> Result<Vec<(u64, PathBuf)>, LogError> {
+    let entries = fs::read_dir(folder).map_err(|source| LogError::Folder {
+        path: folder.to_owned(),
+        source,
+    })?;
+    let mut logs = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| LogError::Folder {
+            path: folder.to_owned(),
+            source,
+        })?;
+        let kind = entry.file_type().map_err(|source| LogError::Folder {
+            path: folder.to_owned(),
+            source,
+        })?;
+        if kind.is_file()
+            && let Some(number) = number_in(&entry.file_name())
+        {
+            logs.push((number, entry.path()));
+        }
+    }
+    Ok(logs)
+}
+
+fn number_in(name: &OsStr) -> Option<u64> {
+    let name = std::str::from_utf8(name.as_bytes()).ok()?;
+    let digits = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Why a run log cannot be started. The window shows the sentence.
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    #[error("cannot use the log folder {}: {source}", path.display())]
+    Folder { path: PathBuf, source: io::Error },
+    #[error("cannot start the run log {}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+    #[error("cannot delete the old run log {}: {source}", path.display())]
+    Remove { path: PathBuf, source: io::Error },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_log_that_cannot_be_deleted_is_named_and_one_already_gone_is_not() {
+        let gone = Path::new("/proc/self/fd/no-such-log");
+        let mut logs: Vec<(u64, PathBuf)> =
+            (1..=20).map(|number| (number, gone.to_owned())).collect();
+        assert!(trim(logs.clone(), 21).is_none());
+
+        // A folder cannot be removed as a file, whoever runs the test.
+        logs.push((0, PathBuf::from("/")));
+        let error = trim(logs, 21);
+        assert!(
+            matches!(&error, Some(LogError::Remove { path, .. }) if path == "/"),
+            "{error:?}"
+        );
+    }
+}

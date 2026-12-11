@@ -1,0 +1,505 @@
+//! The settings file: what a person chose, kept across restarts.
+//!
+//! The file is written to a temporary file beside it, flushed, and renamed over the old one, so a
+//! crash leaves either the old file or the new one and never a mixture or an empty file. A file
+//! that cannot be read as settings gives the defaults, which turns the sandbox back on; the caller
+//! moves it aside once it holds both folders. A setting a newer launcher adds, which this one does
+//! not know, is kept through a save.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
+
+const FILE: &str = "settings.json";
+const TEMP_FILE: &str = "settings.json.tmp";
+const KEPT_SUFFIX: &str = ".unreadable";
+const VERSION: u32 = 1;
+
+/// One save at a time in this process, so two threads never share the temporary file.
+static SAVE: Mutex<()> = Mutex::new(());
+
+/// What the launcher remembers between starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is independent, and the flat record is what lets a newer launcher's settings survive a save"
+)]
+pub struct Settings {
+    /// The settings format this launcher speaks; a newer file keeps its own number.
+    version: u32,
+    /// The game's folder, as the person picked it.
+    #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
+    pub game_folder: Option<PathBuf>,
+    /// The game's executable, as the person picked it.
+    #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
+    pub game_exe: Option<PathBuf>,
+    /// The chosen data folder; `None` uses the default under `$XDG_DATA_HOME`.
+    #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
+    pub data_folder: Option<PathBuf>,
+    /// Whether the game gets sound, through the launcher's own output.
+    pub sound: bool,
+    /// Whether the game sees the marked controllers.
+    pub controllers: bool,
+    /// Whether the game gets outgoing connections only.
+    pub network: bool,
+    /// Whether the game can record from the launcher's microphone device.
+    pub microphone: bool,
+    /// Folders the game may reach beside its own, each read-only unless marked writable.
+    pub extra_folders: Vec<ExtraFolder>,
+    /// Whether the game runs without the sandbox at all.
+    pub sandbox_off: bool,
+    /// The chosen picture profile.
+    pub profile: Profile,
+    /// The profile's single switches the person changed by hand.
+    pub profile_switches: BTreeMap<String, String>,
+    /// The Proton build the game runs with.
+    pub proton: Proton,
+    /// Wayland driver options passed to Proton, by name and value.
+    pub wayland_driver_options: BTreeMap<String, String>,
+    /// Whether Proton's HDR output is on.
+    pub hdr: bool,
+    /// Whether Proton uses ntsync.
+    pub ntsync: bool,
+    /// Extra environment variables for the game, by name and value.
+    pub extra_variables: BTreeMap<String, String>,
+    /// Whether the launcher looks for updates once a day.
+    pub daily_update_check: bool,
+    /// Settings a newer launcher wrote; this one keeps them as they are.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            game_folder: None,
+            game_exe: None,
+            data_folder: None,
+            sound: true,
+            controllers: true,
+            network: false,
+            microphone: false,
+            extra_folders: Vec::new(),
+            sandbox_off: false,
+            profile: Profile::automatic(),
+            profile_switches: BTreeMap::new(),
+            proton: Proton::tested(),
+            wayland_driver_options: BTreeMap::new(),
+            hdr: false,
+            ntsync: false,
+            extra_variables: BTreeMap::new(),
+            daily_update_check: true,
+            unknown: Map::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Reads the settings file. A missing file gives the defaults and writes nothing; a file that
+    /// cannot be read as settings gives the defaults and the reason and is left where it is, for
+    /// the caller to move aside once it holds both folders.
+    pub fn load(config_folder: &Path) -> Loaded {
+        let path = config_folder.join(FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Loaded {
+                    settings: Self::default(),
+                    unreadable: None,
+                };
+            }
+            Err(error) => {
+                return Loaded {
+                    settings: Self::default(),
+                    unreadable: Some(Unreadable::Io(error)),
+                };
+            }
+        };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(settings) if settings.version >= VERSION => Loaded {
+                settings,
+                unreadable: None,
+            },
+            Ok(settings) => Loaded {
+                settings: Self::default(),
+                unreadable: Some(Unreadable::Version(settings.version)),
+            },
+            Err(error) => Loaded {
+                settings: Self::default(),
+                unreadable: Some(Unreadable::Format(error)),
+            },
+        }
+    }
+
+    /// Writes the settings file. Saves in this process take turns; other launchers are kept out by
+    /// the claim on the config folder.
+    pub fn save(&self, config_folder: &Path) -> Result<(), SaveError> {
+        let _turn = SAVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = config_folder.join(FILE);
+        self.write(config_folder)
+            .map_err(|source| SaveError::Io { path, source })
+    }
+
+    /// Sets one part of the window back to the values the launcher recommends.
+    pub fn reset(&mut self, section: Section) {
+        match section {
+            Section::Front => {
+                self.sound = true;
+                self.controllers = true;
+                self.network = false;
+                self.microphone = false;
+                self.profile = Profile::automatic();
+                self.profile_switches.clear();
+            }
+            Section::Folders => {
+                self.data_folder = None;
+                self.extra_folders.clear();
+            }
+            Section::Proton => {
+                self.proton = Proton::tested();
+                self.wayland_driver_options.clear();
+                self.hdr = false;
+                self.ntsync = false;
+                self.extra_variables.clear();
+            }
+            Section::Updates => self.daily_update_check = true,
+            Section::Advanced => self.sandbox_off = false,
+        }
+    }
+
+    fn write(&self, config_folder: &Path) -> io::Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(config_folder)?;
+        close_to_others(config_folder)?;
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        let temporary = config_folder.join(TEMP_FILE);
+        // A link to a file of the person can have the name already: it is removed, never opened.
+        match fs::remove_file(&temporary) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            Ok(()) | Err(_) => {}
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        // A start that could not move an unreadable file aside left it in place.
+        if Self::load(config_folder).unreadable.is_some() {
+            move_aside(config_folder)?;
+        }
+        fs::rename(&temporary, config_folder.join(FILE))?;
+        File::open(config_folder)?.sync_all()
+    }
+}
+
+/// One folder the game may reach beside its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtraFolder {
+    #[serde(with = "path_bytes")]
+    pub path: PathBuf,
+    pub writable: bool,
+    /// Fields a newer launcher wrote; this one keeps them as they are.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+impl ExtraFolder {
+    pub fn new(path: PathBuf, writable: bool) -> Self {
+        Self {
+            path,
+            writable,
+            unknown: Map::new(),
+        }
+    }
+}
+
+impl Default for ExtraFolder {
+    fn default() -> Self {
+        Self::new(PathBuf::new(), false)
+    }
+}
+
+/// The picture profile the game runs with.
+// `expecting` ends the sentence of `Unreadable::Format`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    expecting = "the profile is incomplete"
+)]
+pub enum Profile {
+    /// Chosen from the detected hardware.
+    Automatic {
+        /// Fields a newer launcher wrote inside the choice; this one keeps them as they are.
+        #[serde(flatten)]
+        unknown: Map<String, Value>,
+    },
+    /// A named profile.
+    Named {
+        name: String,
+        /// Fields a newer launcher wrote inside the profile; this one keeps them as they are.
+        #[serde(flatten)]
+        unknown: Map<String, Value>,
+    },
+    /// A kind of choice only a newer launcher knows; a save keeps it as it is.
+    #[serde(untagged)]
+    Unknown {
+        #[serde(deserialize_with = "unknown_profile_kind")]
+        kind: String,
+        #[serde(flatten)]
+        unknown: Map<String, Value>,
+    },
+}
+
+impl Profile {
+    pub fn automatic() -> Self {
+        Self::Automatic {
+            unknown: Map::new(),
+        }
+    }
+
+    pub fn named(name: String) -> Self {
+        Self::Named {
+            name,
+            unknown: Map::new(),
+        }
+    }
+}
+
+/// The Proton build the game runs with.
+// `expecting` ends the sentence of `Unreadable::Format`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    expecting = "the Proton choice is incomplete"
+)]
+pub enum Proton {
+    /// The build the launcher was tested with.
+    Tested {
+        /// Fields a newer launcher wrote inside the choice; this one keeps them as they are.
+        #[serde(flatten)]
+        unknown: Map<String, Value>,
+    },
+    /// A GE-Proton already installed on this machine, at this path.
+    Installed {
+        #[serde(with = "path_bytes")]
+        path: PathBuf,
+        /// Fields a newer launcher wrote inside the choice; this one keeps them as they are.
+        #[serde(flatten)]
+        unknown: Map<String, Value>,
+    },
+    /// A kind of choice only a newer launcher knows; a save keeps it as it is.
+    #[serde(untagged)]
+    Unknown {
+        #[serde(deserialize_with = "unknown_proton_kind")]
+        kind: String,
+        #[serde(flatten)]
+        unknown: Map<String, Value>,
+    },
+}
+
+impl Proton {
+    pub fn tested() -> Self {
+        Self::Tested {
+            unknown: Map::new(),
+        }
+    }
+
+    pub fn installed(path: PathBuf) -> Self {
+        Self::Installed {
+            path,
+            unknown: Map::new(),
+        }
+    }
+}
+
+fn unknown_profile_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    unknown_kind(deserializer, &["automatic", "named"])
+}
+
+fn unknown_proton_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    unknown_kind(deserializer, &["tested", "installed"])
+}
+
+/// Reads a kind this launcher does not know. A known one only gets here when the rest of its
+/// choice is broken, which makes the file unreadable.
+fn unknown_kind<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    known: &[&str],
+) -> Result<String, D::Error> {
+    let kind = String::deserialize(deserializer)?;
+    if known.contains(&kind.as_str()) {
+        return Err(D::Error::custom("the choice is incomplete"));
+    }
+    Ok(kind)
+}
+
+/// One part of the window, as "Back to recommended" resets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// The front screen: the four switches, the profile and the switches changed by hand.
+    Front,
+    /// The data folder and the extra folders.
+    Folders,
+    /// The Proton build, the driver options, HDR, ntsync and the extra variables.
+    Proton,
+    /// The daily update check.
+    Updates,
+    /// The switch that runs the game without the sandbox.
+    Advanced,
+}
+
+/// What a load found: the settings, and why the file could not be read when it could not.
+#[derive(Debug)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// Set when the settings file cannot be read as settings; the file is still where it was.
+    pub unreadable: Option<Unreadable>,
+}
+
+/// An unreadable settings file that was moved aside so a save cannot overwrite it.
+#[derive(Debug)]
+pub struct Recovered {
+    /// Why the file could not be read as settings, as a sentence the window can show.
+    pub reason: Unreadable,
+    /// Where the file now sits beside `settings.json`, if it could be moved.
+    pub kept_as: Option<PathBuf>,
+}
+
+/// Why the settings file could not be read as settings.
+#[derive(Debug, thiserror::Error)]
+pub enum Unreadable {
+    #[error("the settings file cannot be read: {0}")]
+    Io(#[source] io::Error),
+    #[error("the settings file does not hold settings: {0}")]
+    Format(#[source] serde_json::Error),
+    #[error("the settings file has version {0}, which this launcher cannot read")]
+    Version(u32),
+}
+
+/// Why the settings file could not be written. The window shows the sentence.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    #[error("cannot write the settings file {}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+}
+
+/// Opens the config folder to its user alone, whoever made it; a missing one stays missing. The
+/// caller must have claimed the folder.
+pub(super) fn close_to_others(config_folder: &Path) -> io::Result<()> {
+    match fs::metadata(config_folder) {
+        Ok(metadata) if metadata.is_dir() => {
+            fs::set_permissions(config_folder, fs::Permissions::from_mode(0o700))
+        }
+        Ok(_) => Err(ErrorKind::NotADirectory.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Moves an unreadable settings file aside; the caller must have claimed both folders.
+pub(super) fn recover(config_folder: &Path, reason: Unreadable) -> Recovered {
+    Recovered {
+        reason,
+        kept_as: move_aside(config_folder).ok(),
+    }
+}
+
+fn move_aside(config_folder: &Path) -> io::Result<PathBuf> {
+    let mut counter = 0;
+    loop {
+        let name = if counter == 0 {
+            format!("{FILE}{KEPT_SUFFIX}")
+        } else {
+            format!("{FILE}{KEPT_SUFFIX}.{counter}")
+        };
+        let candidate = config_folder.join(name);
+        if fs::symlink_metadata(&candidate).is_err() {
+            fs::rename(config_folder.join(FILE), &candidate)?;
+            // A link keeps its target's mode: that file is the person's own. A file another user
+            // owns refuses this; the closed config folder still hides it.
+            drop(fs::symlink_metadata(&candidate).and_then(|metadata| {
+                if metadata.is_symlink() {
+                    return Ok(());
+                }
+                let mode = (metadata.permissions().mode() & 0o700) | 0o600;
+                fs::set_permissions(&candidate, fs::Permissions::from_mode(mode))
+            }));
+            return Ok(candidate);
+        }
+        counter += 1;
+    }
+}
+
+mod path_bytes {
+    use super::{
+        Deserialize, Deserializer, OsStrExt, OsString, OsStringExt, Path, PathBuf, Serializer,
+    };
+
+    pub(super) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(path.as_os_str().as_bytes())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PathBuf, D::Error> {
+        Vec::<u8>::deserialize(deserializer).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+    }
+}
+
+mod optional_path_bytes {
+    use super::{
+        Deserialize, Deserializer, OsStrExt, OsString, OsStringExt, PathBuf, Serialize, Serializer,
+    };
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde's `with` module receives an Option field by reference"
+    )]
+    pub(super) fn serialize<S: Serializer>(
+        path: &Option<PathBuf>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match path {
+            Some(path) => serializer.serialize_some(&Bytes(path.as_os_str().as_bytes())),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PathBuf>, D::Error> {
+        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?;
+        Ok(bytes.map(|bytes| PathBuf::from(OsString::from_vec(bytes))))
+    }
+
+    struct Bytes<'a>(&'a [u8]);
+
+    impl Serialize for Bytes<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(self.0)
+        }
+    }
+}

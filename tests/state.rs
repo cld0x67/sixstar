@@ -1,0 +1,1697 @@
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sixstar::engine::state::{
+    DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, Section, Settings, StartError,
+    State, Unreadable,
+};
+
+fn scratch(name: &str) -> PathBuf {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("state-{name}-{}", std::process::id()));
+    if root.exists() {
+        fs::remove_dir_all(&root).expect("clear the old test folder");
+    }
+    fs::create_dir_all(&root).expect("create the test folder");
+    root
+}
+
+fn folders(root: &Path) -> Folders {
+    Folders::resolve(
+        Some(root.join("config-home").as_os_str()),
+        Some(root.join("data-home").as_os_str()),
+        None,
+    )
+    .expect("resolve the folders")
+}
+
+fn folders_holding(root: &Path, settings: &Settings) -> Folders {
+    let folders = folders(root);
+    settings.save(&folders.config).expect("write the settings");
+    folders
+}
+
+/// Opens the launcher's folders, retrying while a claim lags. A process forked by another test
+/// thread for a moment still holds copies of the released sockets and lock descriptors, so a
+/// released claim can stay held for a few milliseconds.
+fn open_retrying(folders: &Folders) -> Result<State, StartError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match State::open(folders.clone()) {
+            Err(StartError::ConfigInUse { .. } | StartError::DataInUse { .. })
+                if Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn open_when_free(folders: &Folders) -> State {
+    match open_retrying(folders) {
+        Ok(state) => state,
+        Err(error) => panic!("cannot open the freed folders: {error}"),
+    }
+}
+
+fn entries(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .expect("list the folder")
+        .map(|entry| {
+            entry
+                .expect("a folder entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn mode_of(path: &Path) -> u32 {
+    let metadata = fs::metadata(path).expect("stat the path");
+    metadata.permissions().mode() & 0o777
+}
+
+fn byte_path(base: &Path, suffix: &[u8]) -> PathBuf {
+    let mut bytes = base.as_os_str().as_bytes().to_vec();
+    bytes.push(b'/');
+    bytes.extend_from_slice(suffix);
+    PathBuf::from(OsString::from_vec(bytes))
+}
+
+fn marked_settings(marker: &str) -> Settings {
+    let mut settings = Settings::default();
+    settings.sound = marker == "old";
+    settings.network = marker == "new";
+    settings.extra_variables = (0..500)
+        .map(|index| {
+            (
+                format!("VARIABLE_{index}"),
+                format!("{marker}-{index}-0123456789abcdef"),
+            )
+        })
+        .collect();
+    settings
+}
+
+fn all_changed(root: &Path) -> Settings {
+    let mut settings = Settings::default();
+    settings.game_folder = Some(root.join("game"));
+    settings.game_exe = Some(root.join("game/game.exe"));
+    settings.data_folder = Some(root.join("data"));
+    settings.sound = false;
+    settings.controllers = false;
+    settings.network = true;
+    settings.microphone = true;
+    settings.extra_folders = vec![ExtraFolder::new(root.join("extra"), true)];
+    settings.sandbox_off = true;
+    settings.profile = Profile::named("low".to_owned());
+    settings
+        .profile_switches
+        .insert("scale".to_owned(), "0.5".to_owned());
+    settings.proton = Proton::installed(root.join("proton"));
+    settings
+        .wayland_driver_options
+        .insert("option".to_owned(), "on".to_owned());
+    settings.hdr = true;
+    settings.ntsync = true;
+    settings
+        .extra_variables
+        .insert("VARIABLE".to_owned(), "value".to_owned());
+    settings.daily_update_check = false;
+    settings
+}
+
+#[test]
+fn defaults_come_back_and_loading_writes_nothing() {
+    let root = scratch("defaults");
+    let config = root.join("config");
+    let loaded = Settings::load(&config);
+    assert_eq!(loaded.settings, Settings::default());
+    assert!(loaded.unreadable.is_none());
+    assert!(!config.exists(), "loading created the config folder");
+
+    fs::create_dir_all(&config).expect("create the config folder");
+    let loaded = Settings::load(&config);
+    assert_eq!(loaded.settings, Settings::default());
+    assert!(entries(&config).is_empty(), "loading wrote a file");
+}
+
+#[test]
+fn the_default_folders_follow_the_xdg_variables() {
+    let home = Path::new("/home/someone");
+    let under_home = Folders {
+        config: home.join(".config/sixstar"),
+        data: home.join(".local/share/sixstar"),
+    };
+    assert_eq!(
+        Folders::resolve(None, None, Some(home.as_os_str())).expect("resolve"),
+        under_home
+    );
+
+    let config_home = Path::new("/tmp/xdg-config");
+    let data_home = Path::new("/tmp/xdg-data");
+    assert_eq!(
+        Folders::resolve(
+            Some(config_home.as_os_str()),
+            Some(data_home.as_os_str()),
+            None
+        )
+        .expect("resolve"),
+        Folders {
+            config: config_home.join("sixstar"),
+            data: data_home.join("sixstar"),
+        }
+    );
+
+    for value in ["", "relative/folder"] {
+        assert_eq!(
+            Folders::resolve(
+                Some(OsStr::new(value)),
+                Some(OsStr::new(value)),
+                Some(home.as_os_str())
+            )
+            .expect("resolve"),
+            under_home,
+            "{value:?} counts as unset"
+        );
+    }
+
+    let error = Folders::resolve(None, None, None).expect_err("no home folder");
+    assert_eq!(
+        error.to_string(),
+        "cannot find the config folder: set $XDG_CONFIG_HOME or $HOME"
+    );
+    let error = Folders::resolve(Some(Path::new("/tmp/config").as_os_str()), None, None)
+        .expect_err("no data folder");
+    assert_eq!(
+        error.to_string(),
+        "cannot find the data folder: set $XDG_DATA_HOME or $HOME"
+    );
+}
+
+#[test]
+fn the_folders_follow_the_environment() {
+    let root = scratch("environment");
+    let config_home = root.join("config-home");
+    let data_home = root.join("data-home");
+    let child = Command::new(env::current_exe().expect("path of this test binary"))
+        .args(["--exact", "--ignored", "child_reads_the_environment"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", &data_home)
+        .env("EXPECTED_CONFIG", config_home.join("sixstar"))
+        .env("EXPECTED_DATA", data_home.join("sixstar"))
+        .output()
+        .expect("start the child");
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[test]
+#[ignore = "started by another test with its own environment"]
+fn child_reads_the_environment() {
+    let folders = Folders::from_environment().expect("resolve from the environment");
+    assert_eq!(
+        folders.config,
+        PathBuf::from(env::var_os("EXPECTED_CONFIG").expect("the test set the expected name"))
+    );
+    assert_eq!(
+        folders.data,
+        PathBuf::from(env::var_os("EXPECTED_DATA").expect("the test set the expected name"))
+    );
+}
+
+#[test]
+fn every_setting_comes_back_equal_including_non_utf8_paths() {
+    let root = scratch("round-trip");
+    let config = root.join("config");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(byte_path(&root, b"game-\xff"));
+    settings.game_exe = Some(byte_path(&root, b"exe-\xfe.exe"));
+    settings.data_folder = Some(byte_path(&root, b"data-\xfd"));
+    settings.sound = false;
+    settings.controllers = false;
+    settings.network = true;
+    settings.microphone = true;
+    settings.extra_folders = vec![
+        ExtraFolder::new(byte_path(&root, b"save-\xfc"), true),
+        ExtraFolder::new(root.join("read-only-extra"), false),
+    ];
+    settings.sandbox_off = true;
+    settings.profile = Profile::named("high".to_owned());
+    settings
+        .profile_switches
+        .insert("render_scale".to_owned(), "0.75".to_owned());
+    settings.proton = Proton::installed(byte_path(&root, b"proton-\xfb"));
+    settings
+        .wayland_driver_options
+        .insert("driver_option".to_owned(), "1".to_owned());
+    settings.hdr = true;
+    settings.ntsync = true;
+    settings
+        .extra_variables
+        .insert("EXTRA_VARIABLE".to_owned(), "on".to_owned());
+    settings.daily_update_check = false;
+
+    settings.save(&config).expect("save the settings");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(loaded.settings, settings);
+}
+
+#[test]
+fn a_reader_never_sees_a_half_written_settings_file() {
+    let root = scratch("atomic-reader");
+    let config = root.join("config");
+    let old = marked_settings("old");
+    let new = marked_settings("new");
+    old.save(&config).expect("write the first settings");
+
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            for round in 0..200 {
+                let settings = if round % 2 == 0 { &new } else { &old };
+                settings.save(&config).expect("save the settings");
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        while !done.load(Ordering::Relaxed) {
+            let loaded = Settings::load(&config);
+            assert!(
+                loaded.unreadable.is_none(),
+                "a half-written file was read as unreadable"
+            );
+            assert!(
+                loaded.settings == old || loaded.settings == new,
+                "a mixture of the old and the new settings was read"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_kill_mid_save_leaves_the_old_or_the_new_settings() {
+    let root = scratch("killed-save");
+    let config = root.join("config");
+    let old = marked_settings("old");
+    let new = marked_settings("new");
+    old.save(&config).expect("write the first settings");
+
+    for round in 0..20 {
+        let mut child = Command::new(env::current_exe().expect("path of this test binary"))
+            .args(["--exact", "--ignored", "child_saves_alternately"])
+            .env("STATE_SETTINGS_FOLDER", &config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the saving child");
+        thread::sleep(Duration::from_millis(1 + (round * 7) % 23));
+        let killed = child.kill();
+        match &killed {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+            Err(error) => panic!("round {round}: cannot kill the child: {error}"),
+        }
+        let output = child.wait_with_output().expect("wait for the child");
+        assert_eq!(
+            output.status.signal(),
+            Some(9),
+            "round {round}: the child ended by itself: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let loaded = Settings::load(&config);
+        assert!(
+            loaded.unreadable.is_none(),
+            "round {round}: an unreadable file was left behind"
+        );
+        assert!(
+            loaded.settings == old || loaded.settings == new,
+            "round {round}: the file holds neither the old nor the new settings"
+        );
+        assert!(config.join("settings.json").exists());
+    }
+}
+
+#[test]
+#[ignore = "started by another test, which kills it mid-save"]
+fn child_saves_alternately() {
+    let config =
+        PathBuf::from(env::var_os("STATE_SETTINGS_FOLDER").expect("started by another test"));
+    let old = marked_settings("old");
+    let new = marked_settings("new");
+    loop {
+        old.save(&config).expect("save the old settings");
+        new.save(&config).expect("save the new settings");
+    }
+}
+
+#[test]
+fn an_unreadable_settings_file_is_kept_beside_and_defaults_follow() {
+    let root = scratch("unreadable");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let path = folders.config.join("settings.json");
+    let broken = "{\"sandbox_off\": true, \"sound\": ";
+    fs::write(&path, broken).expect("write the broken settings");
+
+    let state = State::open(folders.clone()).expect("open with the defaults");
+    assert_eq!(state.settings(), &Settings::default());
+    assert!(
+        !state.settings().sandbox_off,
+        "the sandbox did not come back on"
+    );
+    let recovered = state.recovered().expect("the reason and the kept name");
+    assert_eq!(
+        recovered.kept_as,
+        Some(folders.config.join("settings.json.unreadable"))
+    );
+    assert_eq!(
+        fs::read(folders.config.join("settings.json.unreadable")).expect("read the kept file"),
+        broken.as_bytes()
+    );
+    assert!(!path.exists(), "the unreadable file stayed in place");
+    let reason = recovered.reason.to_string();
+    assert!(
+        reason.starts_with("the settings file does not hold settings: "),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_settings_file_with_a_wrong_type_or_an_old_version_is_kept_too() {
+    let root = scratch("unreadable-kinds");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let path = folders.config.join("settings.json");
+
+    fs::write(&path, "{\"sound\": \"loud\"}").expect("write the wrong type");
+    let state = open_retrying(&folders).expect("open");
+    assert_eq!(state.settings(), &Settings::default());
+    assert!(
+        matches!(
+            state.recovered().map(|recovered| &recovered.reason),
+            Some(Unreadable::Format(_))
+        ),
+        "{:?}",
+        state.recovered()
+    );
+    assert!(folders.config.join("settings.json.unreadable").exists());
+    drop(state);
+
+    fs::write(&path, "{\"version\": 0}").expect("write the old version");
+    let state = open_retrying(&folders).expect("open");
+    assert_eq!(state.settings(), &Settings::default());
+    assert!(
+        matches!(
+            state.recovered().map(|recovered| &recovered.reason),
+            Some(Unreadable::Version(0))
+        ),
+        "{:?}",
+        state.recovered()
+    );
+    assert!(folders.config.join("settings.json.unreadable.1").exists());
+    drop(state);
+
+    fs::write(&path, "").expect("write an empty file");
+    let state = open_retrying(&folders).expect("open");
+    assert_eq!(state.settings(), &Settings::default());
+    assert!(
+        matches!(
+            state.recovered().map(|recovered| &recovered.reason),
+            Some(Unreadable::Format(_))
+        ),
+        "{:?}",
+        state.recovered()
+    );
+    assert!(folders.config.join("settings.json.unreadable.2").exists());
+}
+
+#[test]
+fn a_newer_file_keeps_settings_this_launcher_does_not_know() {
+    let root = scratch("newer");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let newer = r#"{
+        "version": 2,
+        "sound": false,
+        "profile": {"kind": "named", "name": "high", "source": "measured"},
+        "proton": {"kind": "installed", "path": [47, 112], "verified": true},
+        "future_setting": {"deep": [1, true, "kept"]},
+        "extra_folders": [{"path": [47, 103], "writable": true, "recursive": true}]
+    }"#;
+    fs::write(config.join("settings.json"), newer).expect("write the newer settings");
+
+    let loaded = Settings::load(&config);
+    assert!(
+        loaded.unreadable.is_none(),
+        "a newer file was called unreadable"
+    );
+    assert!(!loaded.settings.sound);
+    match &loaded.settings.profile {
+        Profile::Named { name, .. } => assert_eq!(name, "high"),
+        Profile::Automatic { .. } | Profile::Unknown { .. } => panic!("the profile is not named"),
+    }
+    assert!(matches!(
+        &loaded.settings.proton,
+        Proton::Installed { path, .. } if path == Path::new("/p")
+    ));
+    assert_eq!(loaded.settings.extra_folders[0].path, Path::new("/g"));
+    loaded
+        .settings
+        .save(&config)
+        .expect("save over the newer file");
+
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(saved["version"], 2);
+    assert_eq!(
+        saved["future_setting"],
+        serde_json::json!({"deep": [1, true, "kept"]})
+    );
+    assert_eq!(saved["extra_folders"][0]["recursive"], true);
+    assert_eq!(saved["profile"]["source"], "measured");
+    assert_eq!(saved["proton"]["verified"], true);
+    assert_eq!(saved["proton"]["path"], serde_json::json!([47, 112]));
+    assert_eq!(saved["sound"], false);
+
+    let with_automatic = r#"{
+        "version": 2,
+        "profile": {"kind": "automatic", "source": "hardware"},
+        "proton": {"kind": "tested", "verified": true}
+    }"#;
+    fs::write(config.join("settings.json"), with_automatic).expect("write the automatic settings");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    loaded
+        .settings
+        .save(&config)
+        .expect("save the automatic settings");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(saved["profile"]["kind"], "automatic");
+    assert_eq!(saved["profile"]["source"], "hardware");
+    assert_eq!(saved["proton"]["kind"], "tested");
+    assert_eq!(saved["proton"]["verified"], true);
+}
+
+#[test]
+fn a_number_this_launcher_does_not_know_keeps_every_digit() {
+    let root = scratch("newer-number");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let path = config.join("settings.json");
+    let number = "39.430133835633676";
+    fs::write(
+        &path,
+        format!("{{\"version\": 2, \"future_setting\": {number}}}"),
+    )
+    .expect("write the newer settings");
+
+    Settings::load(&config)
+        .settings
+        .save(&config)
+        .expect("save over the newer file");
+    let saved = fs::read_to_string(&path).expect("read the saved settings");
+    assert!(
+        saved.contains(&format!("\"future_setting\": {number}\n")),
+        "{saved}"
+    );
+}
+
+#[test]
+fn a_choice_of_an_unknown_kind_is_shown_as_unknown_and_kept() {
+    let root = scratch("unknown-kind");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let path = folders.config.join("settings.json");
+    let profile = serde_json::json!({"kind": "hardware", "source": {"deep": [1, "kept"]}});
+    let proton = serde_json::json!({"kind": "managed", "path": [47, 112]});
+    let newer =
+        serde_json::json!({"version": 2, "sound": false, "profile": profile, "proton": proton});
+    fs::write(&path, newer.to_string()).expect("write the newer settings");
+
+    let mut state = State::open(folders).expect("open the newer settings");
+    assert!(state.recovered().is_none(), "{:?}", state.recovered());
+    assert!(!state.settings().sound, "the other settings were reset");
+    assert!(
+        matches!(&state.settings().profile, Profile::Unknown { kind, .. } if kind == "hardware"),
+        "{:?}",
+        state.settings().profile
+    );
+    assert!(
+        matches!(&state.settings().proton, Proton::Unknown { kind, .. } if kind == "managed"),
+        "{:?}",
+        state.settings().proton
+    );
+    state.settings_mut().network = true;
+    state.save().expect("save over the newer file");
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("read the saved settings"))
+            .expect("parse the saved settings");
+    assert_eq!(saved["profile"], profile);
+    assert_eq!(saved["proton"], proton);
+    assert_eq!(saved["sound"], false);
+    assert_eq!(saved["network"], true);
+}
+
+#[test]
+fn a_choice_that_names_no_kind_or_breaks_a_known_one_is_unreadable() {
+    let root = scratch("broken-choice");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    for broken in [
+        r#"{"profile": {"kind": "named"}}"#,
+        r#"{"profile": {"kind": "named", "name": 5}}"#,
+        r#"{"profile": {"name": "high"}}"#,
+        r#"{"profile": {"kind": 5}}"#,
+        r#"{"profile": "hardware"}"#,
+        r#"{"proton": {"kind": "installed"}}"#,
+        r#"{"proton": {"kind": "installed", "path": "/p"}}"#,
+        r#"{"proton": {"path": [47, 112]}}"#,
+        r#"{"proton": null}"#,
+    ] {
+        fs::write(config.join("settings.json"), broken).expect("write the broken choice");
+        let loaded = Settings::load(&config);
+        assert!(
+            matches!(loaded.unreadable, Some(Unreadable::Format(_))),
+            "{broken} was read as {:?}",
+            loaded.settings
+        );
+        assert_eq!(loaded.settings, Settings::default());
+    }
+}
+
+#[test]
+fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
+    let root = scratch("sections");
+    let changed = all_changed(&root);
+    for section in [
+        Section::Front,
+        Section::Folders,
+        Section::Proton,
+        Section::Updates,
+        Section::Advanced,
+    ] {
+        let mut settings = changed.clone();
+        settings.reset(section);
+        let mut expected = changed.clone();
+        match section {
+            Section::Front => {
+                expected.sound = true;
+                expected.controllers = true;
+                expected.network = false;
+                expected.microphone = false;
+                expected.profile = Profile::automatic();
+                expected.profile_switches.clear();
+            }
+            Section::Folders => {
+                expected.data_folder = None;
+                expected.extra_folders.clear();
+            }
+            Section::Proton => {
+                expected.proton = Proton::tested();
+                expected.wayland_driver_options.clear();
+                expected.hdr = false;
+                expected.ntsync = false;
+                expected.extra_variables.clear();
+            }
+            Section::Updates => expected.daily_update_check = true,
+            Section::Advanced => expected.sandbox_off = false,
+        }
+        assert_eq!(settings, expected, "{section:?}");
+    }
+}
+
+#[test]
+fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
+    let root = scratch("instance");
+    let folders = folders(&root);
+    let first = State::open(folders.clone()).expect("the first launcher opens");
+    let data_before = entries(&folders.data);
+
+    let error = State::open(folders.clone()).expect_err("the second launcher is refused");
+    let StartError::ConfigInUse { path } = &error else {
+        panic!("not refused as the config folder in use: {error:?}");
+    };
+    assert_eq!(path, &folders.config);
+    assert!(
+        error
+            .to_string()
+            .contains(&folders.config.display().to_string()),
+        "{error}"
+    );
+    assert_eq!(
+        entries(&folders.data),
+        data_before,
+        "the second launcher wrote in the data folder"
+    );
+    assert!(
+        !folders.config.exists(),
+        "the second launcher wrote the config folder"
+    );
+
+    // Another config folder shares this data folder; the data claim still refuses it.
+    let elsewhere_config = root.join("other-config");
+    let elsewhere = Folders {
+        config: elsewhere_config.clone(),
+        data: folders.data.clone(),
+    };
+    let error = State::open(elsewhere).expect_err("the shared data folder is refused");
+    let StartError::DataInUse { path } = &error else {
+        panic!("not refused as the data folder in use: {error:?}");
+    };
+    assert_eq!(path, &folders.data);
+    assert_eq!(
+        entries(&folders.data),
+        data_before,
+        "the launcher with another config folder wrote in the data folder"
+    );
+    assert!(
+        !elsewhere_config.exists(),
+        "the refused launcher wrote its config folder"
+    );
+
+    // The same config folder with another data folder is refused by the config claim.
+    let other_data = root.join("data-two");
+    let same_config = Folders {
+        config: folders.config.clone(),
+        data: other_data.clone(),
+    };
+    let error = State::open(same_config).expect_err("the config folder is in use");
+    assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
+    assert!(
+        !other_data.exists(),
+        "the refused launcher created its data folder"
+    );
+
+    drop(first);
+    drop(open_when_free(&folders));
+
+    let marker = root.join("marker");
+    let mut child = Command::new(env::current_exe().expect("path of this test binary"))
+        .args(["--exact", "--ignored", "child_holds_the_data_folder"])
+        .env("XDG_CONFIG_HOME", root.join("config-home"))
+        .env("XDG_DATA_HOME", root.join("data-home"))
+        .env("STATE_MARKER", &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the launcher child");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the child never opened the data folder"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().expect("kill the launcher child");
+    let output = child.wait_with_output().expect("wait for the child");
+    assert_eq!(
+        output.status.signal(),
+        Some(9),
+        "the child ended by itself: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    drop(open_when_free(&folders));
+}
+
+#[test]
+fn the_config_claim_survives_the_folder_appearing_mid_run() {
+    let root = scratch("claim-stability");
+    let folders = folders(&root);
+    let first = State::open(folders.clone()).expect("the first launcher opens");
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+
+    let error = State::open(folders).expect_err("the second launcher is refused");
+    assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
+    drop(first);
+}
+
+#[test]
+fn a_second_launcher_leaves_an_unreadable_settings_file_alone() {
+    let root = scratch("instance-unreadable");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let first = State::open(folders.clone()).expect("the first launcher opens");
+    let path = folders.config.join("settings.json");
+    let broken = "{\"sandbox_off\": true, ";
+    fs::write(&path, broken).expect("break the settings while the launcher runs");
+
+    let error = State::open(folders.clone()).expect_err("the second launcher is refused");
+    assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
+    assert_eq!(
+        fs::read(&path).expect("read the settings"),
+        broken.as_bytes(),
+        "the refused launcher rewrote the settings"
+    );
+    assert!(
+        !folders.config.join("settings.json.unreadable").exists(),
+        "the refused launcher moved the settings aside"
+    );
+    drop(first);
+}
+
+#[test]
+fn a_start_refused_by_the_data_claim_leaves_the_unreadable_settings_alone() {
+    let root = scratch("data-claim-unreadable");
+    let folders = folders(&root);
+    let data = folders.data.clone();
+    let first = State::open(folders).expect("the first launcher opens");
+
+    let other_config = root.join("other-config");
+    fs::create_dir_all(&other_config).expect("create the other config folder");
+    let path = other_config.join("settings.json");
+    let broken = "{\"sound\": ";
+    fs::write(&path, broken).expect("break the other settings");
+    let other = Folders {
+        config: other_config.clone(),
+        data,
+    };
+    let error = State::open(other).expect_err("the shared data folder is refused");
+    assert!(matches!(error, StartError::DataInUse { .. }), "{error:?}");
+    assert_eq!(
+        fs::read(&path).expect("read the settings"),
+        broken.as_bytes(),
+        "the refused launcher rewrote the settings"
+    );
+    assert!(
+        !other_config.join("settings.json.unreadable").exists(),
+        "the refused launcher moved the settings aside"
+    );
+    drop(first);
+}
+
+#[test]
+fn a_second_process_sharing_the_config_folder_is_refused() {
+    let root = scratch("claim-process");
+    let config_home = root.join("config-home");
+    let marker = root.join("marker");
+    let mut child = Command::new(env::current_exe().expect("path of this test binary"))
+        .args(["--exact", "--ignored", "child_holds_the_config_folder"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", root.join("child-data"))
+        .env("STATE_MARKER", &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the launcher child");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the child never opened the config folder"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let folders = Folders::resolve(
+        Some(config_home.as_os_str()),
+        Some(root.join("parent-data").as_os_str()),
+        None,
+    )
+    .expect("resolve the parent folders");
+    let error = State::open(folders.clone()).expect_err("the config folder is in use");
+    assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
+    assert!(
+        !folders.data.exists(),
+        "the refused launcher created its data folder"
+    );
+
+    child.kill().expect("kill the launcher child");
+    let output = child.wait_with_output().expect("wait for the child");
+    assert_eq!(
+        output.status.signal(),
+        Some(9),
+        "the child ended by itself: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "started by another test, which kills it"]
+fn child_holds_the_data_folder() {
+    let folders = Folders::from_environment().expect("the test set the folders");
+    let state = State::open(folders).expect("open the data folder");
+    let marker = PathBuf::from(env::var_os("STATE_MARKER").expect("started by another test"));
+    fs::write(&marker, "held").expect("write the marker");
+    thread::sleep(Duration::from_secs(60));
+    drop(state);
+}
+
+#[test]
+#[ignore = "started by another test, which kills it"]
+fn child_holds_the_config_folder() {
+    let folders = Folders::from_environment().expect("the test set the folders");
+    let state = State::open(folders).expect("open the folders");
+    let marker = PathBuf::from(env::var_os("STATE_MARKER").expect("started by another test"));
+    fs::write(&marker, "held").expect("write the marker");
+    thread::sleep(Duration::from_secs(60));
+    drop(state);
+}
+
+#[test]
+fn a_data_folder_inside_the_game_folder_is_refused() {
+    let root = scratch("inside-game");
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let inside = game.join("launcher-data");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.data_folder = Some(inside.clone());
+    let folders = folders_holding(&root, &settings);
+
+    match open_retrying(&folders) {
+        Err(StartError::DataFolder(DataFolderError::InsideGameFolder { data, game: named })) => {
+            assert_eq!(data, inside);
+            assert_eq!(named, game);
+        }
+        other => panic!("not refused as inside the game folder: {other:?}"),
+    }
+    assert!(!inside.exists(), "the refused data folder was created");
+
+    let spelled = game.join("missing/../launcher-data");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.data_folder = Some(spelled);
+    settings
+        .save(&folders.config)
+        .expect("save the spelled settings");
+    match open_retrying(&folders) {
+        Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
+        other => panic!("a `..` into the game folder was not refused: {other:?}"),
+    }
+    assert!(!game.join("launcher-data").exists());
+}
+
+#[test]
+fn a_data_folder_beside_the_exe_without_a_game_folder_is_refused() {
+    let root = scratch("exe-only");
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let exe = game.join("game.exe");
+    fs::write(&exe, "MZ").expect("write the exe");
+    let inside = game.join("launcher-data");
+    let mut settings = Settings::default();
+    settings.game_exe = Some(exe);
+    settings.data_folder = Some(inside.clone());
+    let folders = folders_holding(&root, &settings);
+
+    match open_retrying(&folders) {
+        Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
+        other => panic!("a data folder beside the exe was not refused: {other:?}"),
+    }
+    assert!(!inside.exists(), "the refused data folder was created");
+}
+
+#[test]
+fn a_data_folder_inside_a_game_folder_with_a_relative_name_is_refused() {
+    let root = scratch("relative-game");
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let here = env::current_dir().expect("the current folder");
+    let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+    let relative = up.join(game.strip_prefix("/").expect("an absolute test folder"));
+    let mut settings = Settings::default();
+    settings.game_folder = Some(relative);
+    settings.data_folder = Some(game.join("launcher-data"));
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders) {
+        Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
+        other => panic!("not refused as inside the game folder: {other:?}"),
+    }
+    assert!(!game.join("launcher-data").exists());
+}
+
+#[test]
+fn a_data_folder_spelled_out_of_the_game_folder_writes_nothing_in_it() {
+    let root = scratch("spelled-game");
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.data_folder = Some(game.join("missing/../../data-out"));
+    let folders = folders_holding(&root, &settings);
+
+    let state = State::open(folders).expect("the data folder resolves outside the game folder");
+    assert_eq!(state.data_folder(), root.join("data-out"));
+    assert!(
+        !game.join("missing").exists(),
+        "the launcher wrote inside the game folder"
+    );
+}
+
+#[test]
+fn a_data_folder_linked_into_the_game_folder_is_refused() {
+    let root = scratch("linked-game");
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let link = root.join("link");
+    symlink(&game, &link).expect("link the game folder");
+    let linked = link.join("launcher-data");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.data_folder = Some(linked);
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders) {
+        Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
+        other => panic!("a link into the game folder was not refused: {other:?}"),
+    }
+    assert!(!game.join("launcher-data").exists());
+}
+
+#[test]
+fn a_data_folder_that_contains_the_game_folder_is_refused() {
+    let root = scratch("contains-game");
+    let data = root.join("data");
+    let game = data.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.data_folder = Some(data.clone());
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders) {
+        Err(StartError::DataFolder(DataFolderError::ContainsGameFolder {
+            data: named,
+            game: named_game,
+        })) => {
+            assert_eq!(named, data);
+            assert_eq!(named_game, game);
+        }
+        other => panic!("not refused as containing the game folder: {other:?}"),
+    }
+    assert!(
+        !data.join("instance.lock").exists(),
+        "the refused data folder got a lock file"
+    );
+}
+
+#[test]
+fn the_game_folder_as_the_data_folder_is_refused() {
+    let root = scratch("same-game");
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("create the game folder");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.data_folder = Some(game.clone());
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders) {
+        Err(StartError::DataFolder(DataFolderError::IsGameFolder { path })) => {
+            assert_eq!(path, game);
+        }
+        other => panic!("not refused as the game folder: {other:?}"),
+    }
+    assert!(!game.join("instance.lock").exists());
+}
+
+#[test]
+fn a_data_folder_that_cannot_be_written_is_refused() {
+    let root = scratch("read-only-data");
+    let data = root.join("data");
+    fs::create_dir_all(&data).expect("create the data folder");
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).expect("take the write bit");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    let folders = folders_holding(&root, &settings);
+
+    let result = State::open(folders);
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).expect("give the write bit back");
+    match result {
+        Err(StartError::DataFolder(DataFolderError::NotWritable { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a read-only data folder was not refused: {other:?}"),
+    }
+    assert!(
+        entries(&data).is_empty(),
+        "the refused data folder was written in"
+    );
+}
+
+#[test]
+fn a_data_folder_made_read_only_after_a_run_is_refused() {
+    let root = scratch("read-only-after-a-run");
+    let folders = folders(&root);
+    drop(State::open(folders.clone()).expect("the first run opens"));
+    let data = folders.data.clone();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).expect("take the write bit");
+
+    let result = open_retrying(&folders);
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).expect("give the write bit back");
+    match result {
+        Err(StartError::DataFolder(DataFolderError::NotWritable { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a claimed data folder without its write bit was not refused: {other:?}"),
+    }
+    drop(open_when_free(&folders));
+    assert_eq!(entries(&data), ["instance.lock"]);
+}
+
+#[test]
+fn a_log_folder_that_takes_no_new_file_is_refused() {
+    let root = scratch("read-only-logs");
+    let folders = folders(&root);
+    let logs = folders.data.join("logs");
+    fs::create_dir_all(&logs).expect("create the log folder");
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o555)).expect("take the write bit");
+
+    let unclaimed = open_retrying(&folders);
+    let left_behind = entries(&folders.data);
+    fs::write(folders.data.join("instance.lock"), "").expect("leave an earlier run's lock file");
+    let claimed = open_retrying(&folders);
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("give the write bit back");
+
+    for result in [unclaimed, claimed] {
+        match result {
+            Err(StartError::DataFolder(DataFolderError::NotWritable { path })) => {
+                assert_eq!(path, logs);
+            }
+            other => panic!("a read-only log folder was not refused: {other:?}"),
+        }
+    }
+    assert_eq!(
+        left_behind,
+        ["logs"],
+        "the refused data folder was written in"
+    );
+    drop(open_when_free(&folders));
+    assert_eq!(entries(&logs), [""; 0], "the check left a file behind");
+}
+
+#[test]
+fn something_else_in_the_place_of_the_log_folder_is_refused() {
+    let root = scratch("no-log-folder");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.data).expect("create the data folder");
+    let logs = folders.data.join("logs");
+
+    fs::write(&logs, "not a folder").expect("write a file where the log folder should be");
+    let file = open_retrying(&folders);
+    fs::remove_file(&logs).expect("remove the file");
+    symlink(root.join("missing"), &logs).expect("link to a missing folder");
+    let dangling = open_retrying(&folders);
+
+    for result in [file, dangling] {
+        match result {
+            Err(StartError::DataFolder(DataFolderError::Io { path, .. })) => {
+                assert_eq!(path, logs);
+            }
+            other => panic!("a start without a log folder was not refused: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_write_check_steps_around_names_that_are_taken() {
+    let root = scratch("write-check");
+    let folders = folders(&root);
+    let logs = folders.data.join("logs");
+    fs::create_dir_all(&logs).expect("create the log folder");
+    let precious = root.join("precious");
+    fs::write(&precious, "a person's file").expect("write the person's file");
+    symlink(&precious, logs.join(".write-check-0")).expect("link to the person's file");
+    fs::create_dir_all(logs.join(".write-check-1")).expect("create a folder with the next name");
+    fs::write(folders.data.join(".write-check-0"), "kept").expect("write a file with the name");
+
+    drop(State::open(folders.clone()).expect("open beside the taken names"));
+    assert_eq!(
+        fs::read_to_string(&precious).expect("read the person's file"),
+        "a person's file"
+    );
+    assert_eq!(entries(&logs), [".write-check-0", ".write-check-1"]);
+    assert_eq!(
+        fs::read_to_string(folders.data.join(".write-check-0")).expect("read the taken name"),
+        "kept"
+    );
+    assert_eq!(
+        entries(&folders.data),
+        [".write-check-0", "instance.lock", "logs"]
+    );
+}
+
+#[test]
+fn a_data_folder_that_overlaps_the_config_folder_is_refused() {
+    let root = scratch("overlaps-config");
+    let config = root.join("config-home/sixstar");
+    let link = root.join("link");
+    symlink(root.join("config-home"), &link).expect("link the config home");
+
+    for data in [
+        config.clone(),
+        config.join("data"),
+        config.join("missing/../data"),
+        root.join("config-home"),
+        root.clone(),
+        link.join("sixstar"),
+    ] {
+        let folders = Folders {
+            config: config.clone(),
+            data: data.clone(),
+        };
+        for config_exists in [false, true] {
+            if config_exists {
+                fs::create_dir_all(&config).expect("create the config folder");
+            } else if config.exists() {
+                fs::remove_dir(&config).expect("remove the empty config folder");
+            }
+            match open_retrying(&folders) {
+                Err(StartError::DataFolder(DataFolderError::OverlapsConfigFolder {
+                    config: named,
+                    ..
+                })) => assert_eq!(named, config),
+                other => panic!(
+                    "the data folder {} was not refused: {other:?}",
+                    data.display()
+                ),
+            }
+            assert_eq!(config.exists(), config_exists, "{}", data.display());
+            if config_exists {
+                assert_eq!(entries(&config), [""; 0], "{}", data.display());
+            }
+            assert!(!data.join("instance.lock").exists(), "{}", data.display());
+        }
+    }
+
+    let beside = Folders {
+        config,
+        data: root.join("config-home/sixstar-data"),
+    };
+    drop(open_when_free(&beside));
+}
+
+#[test]
+fn a_config_folder_that_links_into_the_data_folder_is_refused() {
+    let root = scratch("linked-config");
+    let folders = folders(&root);
+    let real = folders.data.join("settings");
+    fs::create_dir_all(&real).expect("create a folder in the data folder");
+    fs::create_dir_all(root.join("config-home")).expect("create the config home");
+    symlink(&real, &folders.config).expect("link the config folder");
+
+    match State::open(folders.clone()) {
+        Err(StartError::DataFolder(DataFolderError::OverlapsConfigFolder { .. })) => {}
+        other => panic!("a config folder inside the data folder was not refused: {other:?}"),
+    }
+    assert_eq!(entries(&folders.data), ["settings"]);
+}
+
+#[test]
+fn a_chosen_data_folder_around_the_config_folder_is_refused() {
+    let root = scratch("chosen-around-config");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(root.join("config-home"));
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders.clone()) {
+        Err(StartError::DataFolder(DataFolderError::OverlapsConfigFolder { data, config })) => {
+            assert_eq!(data, root.join("config-home"));
+            assert_eq!(config, folders.config);
+        }
+        other => panic!("a data folder around the config folder was not refused: {other:?}"),
+    }
+    assert_eq!(entries(&root.join("config-home")), ["sixstar"]);
+}
+
+#[test]
+fn a_relative_data_folder_is_refused() {
+    let root = scratch("relative-data");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(PathBuf::from("relative/data"));
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders) {
+        Err(StartError::DataFolder(DataFolderError::NotAbsolute { path })) => {
+            assert_eq!(path, Path::new("relative/data"));
+        }
+        other => panic!("a relative data folder was not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_relative_data_folder_that_exists_is_still_refused() {
+    let root = scratch("relative-existing");
+    let config = root.join("config");
+    let cwd = root.join("cwd");
+    fs::create_dir_all(cwd.join("relative-data")).expect("create the relative data folder");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(PathBuf::from("relative-data"));
+    settings.save(&config).expect("save the settings");
+
+    let child = Command::new(env::current_exe().expect("path of this test binary"))
+        .args(["--exact", "--ignored", "child_opens_a_relative_data_folder"])
+        .current_dir(&cwd)
+        .env("STATE_CONFIG", &config)
+        .env("STATE_DEFAULT_DATA", root.join("default-data"))
+        .output()
+        .expect("start the child");
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(
+        !cwd.join("relative-data/instance.lock").exists(),
+        "the relative data folder was used"
+    );
+}
+
+#[test]
+#[ignore = "started by another test with its own cwd"]
+fn child_opens_a_relative_data_folder() {
+    let config = PathBuf::from(env::var_os("STATE_CONFIG").expect("the test set the config"));
+    let data = PathBuf::from(env::var_os("STATE_DEFAULT_DATA").expect("the test set the data"));
+    let error = State::open(Folders { config, data })
+        .expect_err("a relative data folder that exists must be refused");
+    assert!(
+        matches!(
+            error,
+            StartError::DataFolder(DataFolderError::NotAbsolute { .. })
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_data_folder_that_is_a_file_is_refused() {
+    let root = scratch("file-data");
+    let data = root.join("data");
+    fs::write(&data, "not a folder").expect("write a file where the folder should be");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    let folders = folders_holding(&root, &settings);
+
+    match State::open(folders) {
+        Err(StartError::DataFolder(DataFolderError::NotAFolder { path })) => {
+            assert_eq!(path, data);
+        }
+        other => panic!("a file as the data folder was not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_usable_data_folder_is_created_and_claimed() {
+    let root = scratch("usable-data");
+    let data = root.join("data");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    let folders = folders_holding(&root, &settings);
+
+    let state = State::open(folders).expect("open a usable data folder");
+    assert_eq!(state.data_folder(), data);
+    assert_eq!(entries(&data), ["instance.lock"]);
+}
+
+#[test]
+fn a_chosen_data_folder_is_used_at_the_next_start() {
+    let root = scratch("chosen-data");
+    let folders = folders(&root);
+    let chosen = root.join("chosen");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(chosen.clone());
+    settings.save(&folders.config).expect("save the choice");
+
+    let state = State::open(folders.clone()).expect("open the chosen data folder");
+    assert_eq!(state.data_folder(), chosen);
+    assert!(chosen.join("instance.lock").exists());
+    assert!(
+        !folders.data.exists(),
+        "the default data folder was created anyway"
+    );
+}
+
+#[test]
+fn a_change_saved_through_the_state_survives_a_restart() {
+    let root = scratch("state-save");
+    let folders = folders(&root);
+    {
+        let mut state = State::open(folders.clone()).expect("open the data folder");
+        state.settings_mut().network = true;
+        state.save().expect("save the change");
+    }
+    let loaded = Settings::load(&folders.config);
+    assert!(loaded.unreadable.is_none());
+    assert!(loaded.settings.network);
+}
+
+#[test]
+fn two_threads_can_save_one_state_at_once() {
+    let root = scratch("two-writers");
+    let folders = folders(&root);
+    let mut state = State::open(folders.clone()).expect("open the state");
+    state.settings_mut().network = true;
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    state.save().expect("save the settings");
+                }
+            });
+        }
+    });
+    let loaded = Settings::load(&folders.config);
+    assert!(loaded.unreadable.is_none());
+    assert!(loaded.settings.network);
+}
+
+#[test]
+fn every_game_start_gets_a_log_and_the_newest_twenty_stay() {
+    let root = scratch("logs");
+    let data = root.join("data");
+    let logs = data.join("logs");
+    fs::create_dir_all(&logs).expect("create the log folder");
+    fs::write(logs.join("notes.txt"), "not a log").expect("write a stray file");
+
+    let mut last = None;
+    for _ in 0..25 {
+        last = Some(RunLog::create(&data).expect("start a log"));
+    }
+    let mut log = last.expect("the last log");
+    assert_eq!(
+        log.path().file_name().and_then(OsStr::to_str),
+        Some("sixstar-run-000025.log")
+    );
+    writeln!(log, "the game says hi").expect("write into the current log");
+    log.flush().expect("flush the current log");
+    assert_eq!(
+        fs::read_to_string(log.path()).expect("read the current log"),
+        "the game says hi\n"
+    );
+
+    let mut names = entries(&logs);
+    names.retain(|name| name != "notes.txt");
+    assert_eq!(names.len(), 20);
+    assert_eq!(
+        names.first().map(String::as_str),
+        Some("sixstar-run-000006.log")
+    );
+    assert_eq!(
+        names.last().map(String::as_str),
+        Some("sixstar-run-000025.log")
+    );
+    assert!(logs.join("notes.txt").exists(), "a stray file was deleted");
+}
+
+#[test]
+fn a_log_of_another_program_is_never_deleted() {
+    let root = scratch("logs-foreign");
+    let data = root.join("data");
+    let logs = data.join("logs");
+    fs::create_dir_all(&logs).expect("create the log folder");
+    let foreign: Vec<String> = (1..=25)
+        .map(|day| format!("run-202511{day:02}.log"))
+        .collect();
+    for name in &foreign {
+        fs::write(logs.join(name), "a person's file").expect("write another program's log");
+    }
+
+    for _ in 0..21 {
+        RunLog::create(&data).expect("start a log");
+    }
+    let mut names = entries(&logs);
+    names.retain(|name| foreign.contains(name));
+    assert_eq!(names, foreign);
+}
+
+#[test]
+fn fewer_than_twenty_logs_all_stay() {
+    let root = scratch("logs-few");
+    let data = root.join("data");
+    for _ in 0..3 {
+        RunLog::create(&data).expect("start a log");
+    }
+    assert_eq!(
+        entries(&data.join("logs")),
+        [
+            "sixstar-run-000001.log",
+            "sixstar-run-000002.log",
+            "sixstar-run-000003.log"
+        ]
+    );
+}
+
+#[test]
+fn a_log_steps_around_names_that_are_taken() {
+    let root = scratch("logs-taken");
+    let data = root.join("data");
+    let logs = data.join("logs");
+    fs::create_dir_all(logs.join("sixstar-run-000001.log"))
+        .expect("create a folder named like a log");
+    let precious = root.join("precious");
+    fs::write(&precious, "a person's file").expect("write the person's file");
+    symlink(&precious, logs.join("sixstar-run-000002.log")).expect("link to the person's file");
+    symlink(root.join("missing"), logs.join("sixstar-run-000003.log")).expect("link to nothing");
+
+    for expected in ["sixstar-run-000004.log", "sixstar-run-000005.log"] {
+        let mut log = RunLog::create(&data).expect("start a log beside the taken names");
+        writeln!(log, "the game says hi").expect("write into the log");
+        assert_eq!(
+            log.path().file_name().and_then(OsStr::to_str),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&precious).expect("read the person's file"),
+        "a person's file"
+    );
+    assert!(!root.join("missing").exists(), "a log followed a link");
+}
+
+#[test]
+fn the_highest_log_number_starts_the_numbers_again_and_keeps_the_newest_twenty() {
+    let root = scratch("logs-highest");
+    let data = root.join("data");
+    let logs = data.join("logs");
+    fs::create_dir_all(&logs).expect("create the log folder");
+    let highest = "sixstar-run-18446744073709551615.log";
+    for number in 1..=20 {
+        fs::write(logs.join(format!("sixstar-run-{number:06}.log")), "")
+            .expect("write an older log");
+    }
+    fs::write(logs.join(highest), "").expect("write the log with the highest number");
+
+    let log = RunLog::create(&data).expect("start the log after the highest number");
+    assert_eq!(log.path(), logs.join("sixstar-run-000000.log"));
+    let mut expected = vec!["sixstar-run-000000.log".to_owned()];
+    expected.extend((3..=20).map(|number| format!("sixstar-run-{number:06}.log")));
+    expected.push(highest.to_owned());
+    assert_eq!(entries(&logs), expected);
+
+    for _ in 0..24 {
+        RunLog::create(&data).expect("start a log");
+    }
+    let expected: Vec<String> = (5..=24)
+        .map(|number| format!("sixstar-run-{number:06}.log"))
+        .collect();
+    assert_eq!(entries(&logs), expected);
+}
+
+#[test]
+fn every_log_starts_while_something_else_changes_the_log_folder() {
+    let root = scratch("logs-race");
+    let data = root.join("data");
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    RunLog::create(&data).expect("start a log");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn the_config_folder_and_its_files_are_private() {
+    let root = scratch("private");
+    let config = root.join("config");
+    Settings::default()
+        .save(&config)
+        .expect("save the settings");
+
+    let folder = fs::metadata(&config).expect("stat the config folder");
+    assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+    let file = fs::metadata(config.join("settings.json")).expect("stat the settings file");
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    assert_eq!(entries(&config), ["settings.json"]);
+}
+
+#[test]
+fn a_start_closes_the_config_folder_to_others_and_still_reads_it() {
+    let root = scratch("private-start");
+    let mut settings = Settings::default();
+    settings.sound = false;
+    let folders = folders_holding(&root, &settings);
+
+    for mode in [0o755, 0o777, 0o750, 0o500, 0o000] {
+        fs::set_permissions(&folders.config, fs::Permissions::from_mode(mode))
+            .expect("set the mode");
+        let state = open_retrying(&folders).expect("open the config folder");
+        assert_eq!(mode_of(&folders.config), 0o700, "from {mode:o}");
+        assert!(state.recovered().is_none(), "from {mode:o}");
+        assert_eq!(state.settings(), &settings, "from {mode:o}");
+    }
+}
+
+#[test]
+fn a_save_closes_an_open_config_folder_to_others() {
+    let root = scratch("private-save");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o777)).expect("open the folder");
+
+    Settings::default()
+        .save(&config)
+        .expect("save the settings");
+    assert_eq!(mode_of(&config), 0o700);
+}
+
+#[test]
+fn the_kept_copy_of_an_unreadable_settings_file_is_private() {
+    let root = scratch("private-kept");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let path = folders.config.join("settings.json");
+
+    for (name, mode) in [
+        ("settings.json.unreadable", 0o644),
+        ("settings.json.unreadable.1", 0o000),
+    ] {
+        fs::write(&path, "{").expect("write the broken settings");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("set the mode");
+        let state = open_retrying(&folders).expect("open with the defaults");
+        let kept = folders.config.join(name);
+        assert_eq!(
+            state
+                .recovered()
+                .and_then(|recovered| recovered.kept_as.as_ref()),
+            Some(&kept)
+        );
+        assert_eq!(mode_of(&kept), 0o600, "from {mode:o}");
+        assert_eq!(fs::read_to_string(&kept).expect("read the kept copy"), "{");
+    }
+
+    fs::create_dir_all(&path).expect("create a folder where the settings file should be");
+    let state = open_retrying(&folders).expect("open with the defaults");
+    let kept = folders.config.join("settings.json.unreadable.2");
+    assert!(state.recovered().is_some());
+    assert_eq!(mode_of(&kept), 0o700);
+}
+
+#[test]
+fn a_save_never_opens_what_has_the_temporary_name() {
+    let root = scratch("temporary-link");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let precious = root.join("precious");
+    fs::write(&precious, "a person's file").expect("write the person's file");
+    let temporary = config.join("settings.json.tmp");
+
+    for link in [symlink::<&Path, &Path>, fs::hard_link::<&Path, &Path>] {
+        link(&precious, &temporary).expect("link to the person's file");
+        Settings::default()
+            .save(&config)
+            .expect("save the settings");
+        assert_eq!(
+            fs::read_to_string(&precious).expect("read the person's file"),
+            "a person's file"
+        );
+        assert_eq!(entries(&config), ["settings.json"]);
+        let saved = fs::symlink_metadata(config.join("settings.json")).expect("stat the settings");
+        assert!(!saved.is_symlink(), "the settings became the link");
+    }
+}
+
+#[test]
+fn a_linked_unreadable_settings_file_keeps_its_targets_mode() {
+    let root = scratch("linked-unreadable");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.config).expect("create the config folder");
+    let target = root.join("dotfiles-settings.json");
+    fs::write(&target, "{").expect("write the broken settings");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o664)).expect("set the mode");
+    symlink(&target, folders.config.join("settings.json")).expect("link the settings file");
+
+    let state = State::open(folders.clone()).expect("open with the defaults");
+    let kept = folders.config.join("settings.json.unreadable");
+    assert_eq!(
+        state
+            .recovered()
+            .and_then(|recovered| recovered.kept_as.as_ref()),
+        Some(&kept)
+    );
+    assert_eq!(mode_of(&target), 0o664);
+    assert_eq!(fs::read_to_string(&kept).expect("read the kept link"), "{");
+}
+
+#[test]
+fn a_save_keeps_an_unreadable_file_that_is_still_in_place() {
+    let root = scratch("unkept");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let broken = "{\"sound\": ";
+    fs::write(config.join("settings.json"), broken).expect("write the broken settings");
+
+    let settings = marked_settings("new");
+    settings
+        .save(&config)
+        .expect("save over the broken settings");
+    assert_eq!(
+        fs::read_to_string(config.join("settings.json.unreadable")).expect("read the kept file"),
+        broken
+    );
+    assert_eq!(Settings::load(&config).settings, settings);
+    settings.save(&config).expect("save once more");
+    assert_eq!(
+        entries(&config),
+        ["settings.json", "settings.json.unreadable"]
+    );
+}
+
+#[test]
+fn a_file_in_the_place_of_the_config_folder_is_refused() {
+    let root = scratch("file-config");
+    let folders = folders(&root);
+    fs::create_dir_all(root.join("config-home")).expect("create the config home");
+    fs::write(&folders.config, "not a folder").expect("write a file where the folder should be");
+
+    match State::open(folders.clone()) {
+        Err(StartError::ConfigFolder { path, source }) => {
+            assert_eq!(path, folders.config);
+            assert_eq!(source.kind(), ErrorKind::NotADirectory);
+        }
+        other => panic!("a file as the config folder was not refused: {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(&folders.config).expect("read the file"),
+        "not a folder"
+    );
+}
