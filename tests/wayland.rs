@@ -18,7 +18,7 @@ impl Drop for KilledOnDrop {
 #[ignore = "opens a window for a moment: needs a Wayland session"]
 fn window_names_itself_to_the_compositor() {
     let mut program = KilledOnDrop(
-        Command::new(env!("CARGO_BIN_EXE_larp-launcher-cl"))
+        Command::new(env!("CARGO_BIN_EXE_sixstar"))
             .env("WAYLAND_DEBUG", "1")
             .env_remove("DISPLAY")
             .stderr(Stdio::piped())
@@ -35,8 +35,8 @@ fn window_names_itself_to_the_compositor() {
     });
 
     let mut missing = vec![
-        r#".set_title("larp launcher")"#,
-        r#".set_app_id("io.github.uwuclxdy.larp-launcher-cl")"#,
+        r#".set_title("Sixstar")"#,
+        r#".set_app_id("io.github.uwuclxdy.sixstar")"#,
         ".set_min_size(760, 560)",
         // The first frame the compositor is asked to show.
         ".attach(",

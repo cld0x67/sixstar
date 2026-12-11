@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use common::{HeadlessWindow, Picture, Request, Rgb};
-use larp_launcher_cl::ui::AppWindow;
+use sixstar::ui::AppWindow;
 use slint::{ComponentHandle, LogicalSize};
 
 const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
 const DESKTOP_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"];
-const PICTURE_DIR: &str = "LARP_LAUNCHER_PICTURE_DIR";
+const PICTURE_DIR: &str = "SIXSTAR_PICTURE_DIR";
 
 /// Draws the window at each of `SIZES` in a process of its own, because this one's environment
 /// can hold a display and fontconfig reads its setup once per process.
@@ -119,8 +119,8 @@ fn word_mark_is_the_same_without_installed_fonts() {
     let installed = draw_without_display("installed-fonts", None);
     let bare = draw_without_display("no-fonts", Some(no_fonts.as_os_str()));
 
-    assert_word_mark_at(&bare[0], [48, 276, 42, 69]);
-    assert_word_mark_at(&bare[1], [30, 215, 27, 49]);
+    assert_word_mark_at(&bare[0], [48, 158, 42, 69]);
+    assert_word_mark_at(&bare[1], [29, 121, 27, 49]);
     assert!(installed == bare, "the installed fonts change the picture");
 }
 
@@ -130,10 +130,10 @@ fn word_mark_shrinks_where_the_window_gets_narrow_or_short() {
     let window = AppWindow::new().expect("create the window");
     window.show().expect("show the window");
 
-    assert_word_mark_at(&headless.picture(881, 700), [48, 276, 42, 69]);
-    assert_word_mark_at(&headless.picture(880, 700), [30, 230, 32, 55]);
-    assert_word_mark_at(&headless.picture(1000, 601), [48, 276, 42, 69]);
-    assert_word_mark_at(&headless.picture(1000, 600), [48, 233, 27, 49]);
+    assert_word_mark_at(&headless.picture(881, 700), [48, 158, 42, 69]);
+    assert_word_mark_at(&headless.picture(880, 700), [29, 128, 32, 55]);
+    assert_word_mark_at(&headless.picture(1000, 601), [48, 158, 42, 69]);
+    assert_word_mark_at(&headless.picture(1000, 600), [47, 139, 27, 49]);
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn window_asks_for_its_title_and_sizes() {
     window.show().expect("show the window");
 
     let expected = Request {
-        title: "larp launcher".into(),
+        title: "Sixstar".into(),
         preferred: LogicalSize::new(1000.0, 680.0),
         minimum: Some(LogicalSize::new(760.0, 560.0)),
     };

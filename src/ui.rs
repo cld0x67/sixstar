@@ -6,11 +6,11 @@ use slint::{ComponentHandle, PlatformError};
 
 pub use crate::markup::AppWindow;
 
-const APP_ID: &str = "io.github.uwuclxdy.larp-launcher-cl";
+const APP_ID: &str = "io.github.uwuclxdy.sixstar";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("no desktop session found: start larp-launcher-cl from a Wayland or X11 desktop")]
+    #[error("no desktop session found: start sixstar from a Wayland or X11 desktop")]
     NoDesktopSession,
     #[error("the window failed: {0}")]
     Window(PlatformError),

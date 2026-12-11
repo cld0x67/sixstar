@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use larp_launcher_cl::ui;
+use sixstar::ui;
 
 #[derive(Parser)]
 #[command(version, about)]

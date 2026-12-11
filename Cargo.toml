@@ -1,8 +1,8 @@
 [package]
-name = "larp-launcher-cl"
+name = "sixstar"
 version = "0.1.0"
 edition = "2024"
-description = "Sets up larp on Linux and starts the game in a sandbox, from one window"
+description = "Sets up larp and starts the game, in one window"
 license = "GPL-3.0-only"
 publish = false
 

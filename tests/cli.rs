@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_larp-launcher-cl");
+const PROGRAM: &str = env!("CARGO_BIN_EXE_sixstar");
 
 /// Exit code, stdout and stderr of the program, started outside any desktop session.
 fn run(args: &[&str], environment: &[(&str, &str)]) -> (Option<i32>, String, String) {
@@ -24,8 +24,7 @@ fn run(args: &[&str], environment: &[(&str, &str)]) -> (Option<i32>, String, Str
 
 #[test]
 fn missing_desktop_session_is_named_in_one_sentence() {
-    let sentence =
-        "error: no desktop session found: start larp-launcher-cl from a Wayland or X11 desktop\n";
+    let sentence = "error: no desktop session found: start sixstar from a Wayland or X11 desktop\n";
     let expected = (Some(1), String::new(), sentence.to_owned());
     assert_eq!(run(&[], &[]), expected, "variables unset");
 
@@ -40,7 +39,7 @@ fn missing_desktop_session_is_named_in_one_sentence() {
 #[test]
 fn unreachable_desktop_session_is_not_called_missing() {
     for variable in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
-        let (code, stdout, stderr) = run(&[], &[(variable, "larp-launcher-test-no-such-display")]);
+        let (code, stdout, stderr) = run(&[], &[(variable, "sixstar-test-no-such-display")]);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{variable}");
         assert!(
             stderr.starts_with("error: the window failed: "),
@@ -51,16 +50,16 @@ fn unreachable_desktop_session_is_not_called_missing() {
 
 #[test]
 fn version_goes_to_stdout() {
-    let version = format!("larp-launcher-cl {}\n", env!("CARGO_PKG_VERSION"));
+    let version = format!("sixstar {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(run(&["--version"], &[]), (Some(0), version, String::new()));
 }
 
 #[test]
 fn help_goes_to_stdout() {
     let help = "\
-Sets up larp on Linux and starts the game in a sandbox, from one window
+Sets up larp and starts the game, in one window
 
-Usage: larp-launcher-cl
+Usage: sixstar
 
 Options:
   -h, --help     Print help
@@ -77,7 +76,7 @@ fn unknown_option_gets_the_usage_on_stderr() {
     let usage = "\
 error: unexpected argument '--no-such-option' found
 
-Usage: larp-launcher-cl
+Usage: sixstar
 
 For more information, try '--help'.
 ";
