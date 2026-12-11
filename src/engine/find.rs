@@ -1,0 +1,1045 @@
+//! Finding the game exe from a picked game folder, and the game folder from a
+//! picked exe.
+//!
+//! A folder is a game folder when it holds [`CONFIG_FILE`]. From a picked game
+//! folder the exe is looked for in the folder itself, its subfolders two levels
+//! down, the folders beside it and the files lying loose beside it. From a
+//! picked exe the same places are walked backwards, so both picks give the same
+//! pairs.
+//!
+//! A game folder that was unpacked into a folder of its own is one place with
+//! that outer folder: everything above is searched around both. The outer
+//! folder is recognised by its name, which is the game folder's, or by holding
+//! nothing else.
+//!
+//! Only the picked path's own links are resolved: a link met during a search is
+//! never followed, so no link can lead a search out of the folders it searches.
+//!
+//! Several matches are never decided between. Every match carries where it was
+//! found, an answer names the names it looked for and the folders it searched
+//! when nothing fits. A search reads at most [`ENTRY_LIMIT`] directory entries
+//! and then answers with what it has and a [`StoppedEarly`]; it stops without
+//! an answer when its [`Cancel`] is stopped.
+
+mod config;
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use config::Config;
+pub use config::{CONFIG_FILE, CONFIG_LIMIT, ConfigProblem};
+
+/// The most directory entries one search reads before it stops.
+pub const ENTRY_LIMIT: usize = 20_000;
+
+const MZ: [u8; 2] = *b"MZ";
+
+/// A handle that stops a running search.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    /// Makes a handle for a search about to start.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the search holding this handle to stop.
+    ///
+    /// The search looks at the handle before every folder, entry and file it
+    /// reads. One read that waits on a sleeping drive cannot be interrupted, so
+    /// run a search on a thread of its own and stop waiting for that thread once
+    /// this was called: the search ends when the drive answers, and whatever it
+    /// had found by then, it answers [`Stop::Cancelled`].
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::stop`] was called.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn check(&self) -> Result<(), Stop> {
+        if self.is_stopped() {
+            Err(Stop::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Why a search produced no answer at all.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Stop {
+    /// The picked path holds a character larp's start cannot pass on.
+    #[error(transparent)]
+    Refused(#[from] Refused),
+    /// The picked path does not exist or cannot be reached.
+    #[error("the path {} cannot be reached", .0.display())]
+    Missing(PathBuf),
+    /// The picked folder or exe is there and may not be read.
+    #[error("{} cannot be read: {kind}", path.display())]
+    Unreadable {
+        /// The path as the person picked it.
+        path: PathBuf,
+        /// What reading it answered.
+        kind: io::ErrorKind,
+    },
+    /// A file was picked as the game folder.
+    #[error("{} is a file, not a folder", .0.display())]
+    NotAFolder(PathBuf),
+    /// A folder was picked as the exe.
+    #[error("{} is a folder, not an exe", .0.display())]
+    ExeIsFolder(PathBuf),
+    /// The file picked as the exe is empty.
+    #[error("{} is an empty file, not an exe", .0.display())]
+    ExeIsEmpty(PathBuf),
+    /// The file picked as the exe does not start the way a Windows program does.
+    #[error("{} is not a Windows program", .0.display())]
+    NotAProgram(PathBuf),
+    /// The caller stopped the search.
+    #[error("the search was cancelled")]
+    Cancelled,
+}
+
+/// Where a search read its last allowed directory entry.
+///
+/// What was found until then stands, but more may be there: a single match is
+/// not known to be the only one, and no match does not mean there is none.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "too many files here: the search stopped after {ENTRY_LIMIT} entries, at {}",
+    folder.display()
+)]
+pub struct StoppedEarly {
+    /// The folder whose entries were not read to the end.
+    pub folder: PathBuf,
+}
+
+/// A picked path larp's start cannot pass on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the picked path {} holds {}, and larp's start cannot pass that on",
+    path.display(),
+    character
+)]
+pub struct Refused {
+    /// The path as the person picked it.
+    pub path: PathBuf,
+    /// The character it holds.
+    pub character: Character,
+}
+
+/// A character that refuses a picked path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Character {
+    /// A double quote.
+    Quote,
+    /// A percent sign.
+    Percent,
+    /// A line break.
+    LineBreak,
+}
+
+impl fmt::Display for Character {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Quote => "a double quote (\")",
+            Self::Percent => "a percent sign (%)",
+            Self::LineBreak => "a line break",
+        })
+    }
+}
+
+/// Something a search had to skip, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// The folder, game folder or exe the search could not use.
+    pub path: PathBuf,
+    /// What it could not do.
+    pub kind: ProblemKind,
+}
+
+/// What a search could not do with a [`Problem::path`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// The folder's entries could not be read.
+    Folder(io::ErrorKind),
+    /// The folder's game config could not be used.
+    Config(ConfigProblem),
+    /// The file has the exe's name and could not be read.
+    Exe(io::ErrorKind),
+}
+
+/// Where an exe lies, relative to the game folder, nearest first.
+///
+/// The outer folder is the one the game folder was unpacked into, or the picked
+/// folder when the game folder was found below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExePlace {
+    /// In the game folder itself.
+    InFolder,
+    /// In a subfolder one level down.
+    InSubfolder,
+    /// In a subfolder two levels down.
+    InSubfolderTwoLevels,
+    /// In a folder beside the game folder.
+    BesideFolder,
+    /// Loose beside the game folder.
+    LooseBesideFolder,
+    /// In a subfolder of a folder beside the game folder, two levels down in the
+    /// outer folder.
+    InOuterFolderTwoLevels,
+    /// In a folder beside the outer folder.
+    BesideOuterFolder,
+    /// Loose beside the outer folder.
+    LooseBesideOuterFolder,
+}
+
+impl ExePlace {
+    fn is_below_game_folder(self) -> bool {
+        match self {
+            Self::InFolder | Self::InSubfolder | Self::InSubfolderTwoLevels => true,
+            Self::BesideFolder
+            | Self::LooseBesideFolder
+            | Self::InOuterFolderTwoLevels
+            | Self::BesideOuterFolder
+            | Self::LooseBesideOuterFolder => false,
+        }
+    }
+}
+
+/// Where the game folder lies, relative to the picked exe, nearest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FolderPlace {
+    /// The exe's own folder.
+    ExeFolder,
+    /// A subfolder one level down of the exe's folder.
+    InSubfolder,
+    /// The folder above the exe's folder.
+    Above,
+    /// A folder beside the exe's folder.
+    Beside,
+    /// The folder two levels above the exe's folder.
+    AboveTwoLevels,
+    /// In a subfolder of the exe's folder that it was unpacked into.
+    UnpackedInSubfolder,
+    /// In a folder beside the exe's folder that it was unpacked into.
+    UnpackedBeside,
+    /// Beside the folder above the exe's, in the folder it was unpacked into.
+    BesideAbove,
+}
+
+impl FolderPlace {
+    /// The place of a game folder that was unpacked into the folder lying here.
+    fn unpacked(self) -> Option<Self> {
+        match self {
+            Self::InSubfolder => Some(Self::UnpackedInSubfolder),
+            Self::Beside => Some(Self::UnpackedBeside),
+            Self::AboveTwoLevels => Some(Self::BesideAbove),
+            Self::ExeFolder
+            | Self::Above
+            | Self::UnpackedInSubfolder
+            | Self::UnpackedBeside
+            | Self::BesideAbove => None,
+        }
+    }
+
+    fn holds_exe(self) -> bool {
+        match self {
+            Self::ExeFolder | Self::Above | Self::AboveTwoLevels => true,
+            Self::InSubfolder
+            | Self::Beside
+            | Self::UnpackedInSubfolder
+            | Self::UnpackedBeside
+            | Self::BesideAbove => false,
+        }
+    }
+}
+
+/// Where the game folder came from on a folder pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameFolderHow {
+    /// The picked folder itself.
+    Picked,
+    /// The only folder one level below the picked one with a config that can be
+    /// used. One whose config cannot be used is named in
+    /// [`FolderAnswer::problems`].
+    Below,
+}
+
+/// An exe a search found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundExe {
+    /// The exe's path.
+    pub path: PathBuf,
+    /// Where it lies.
+    pub place: ExePlace,
+}
+
+/// A game folder a search found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundFolder {
+    /// The game folder's path.
+    pub path: PathBuf,
+    /// Where it lies.
+    pub place: FolderPlace,
+}
+
+/// The exe search from one game folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExeLook {
+    /// Each exe found, nearest first.
+    pub found: Vec<FoundExe>,
+    /// Each name the game config asked for.
+    pub wanted: Vec<String>,
+    /// Each folder whose entries were all read, in the order searched.
+    pub looked_in: Vec<PathBuf>,
+    /// Folders and exes skipped on the way, with the reason.
+    pub problems: Vec<Problem>,
+}
+
+/// The answer to a folder pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderAnswer {
+    /// What the pick settled on.
+    pub outcome: FolderOutcome,
+    /// Folders and configs skipped on the way, with the reason.
+    pub problems: Vec<Problem>,
+    /// Where the search stopped, when it did not get through every place.
+    pub stopped: Option<StoppedEarly>,
+}
+
+/// What a folder pick settled on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderOutcome {
+    /// The game folder, and the exe search from it.
+    Game {
+        /// The game folder.
+        folder: PathBuf,
+        /// Whether it is the picked folder or the only one below it.
+        how: GameFolderHow,
+        /// The exe search from it.
+        exe: ExeLook,
+    },
+    /// Several folders below the pick are game folders; none is chosen.
+    Several(Vec<PathBuf>),
+    /// The pick is no game folder and nothing below it is.
+    NotAGameFolder,
+    /// The picked folder's own game config cannot be used.
+    Config(ConfigProblem),
+}
+
+/// The answer to an exe pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExeAnswer {
+    /// The game folders that name the picked exe, nearest first.
+    pub found: Vec<FoundFolder>,
+    /// The picked exe's resolved path.
+    pub exe: PathBuf,
+    /// Each folder whose entries were all read, in the order searched.
+    pub looked_in: Vec<PathBuf>,
+    /// Folders and configs skipped on the way, with the reason.
+    pub problems: Vec<Problem>,
+    /// Where the search stopped, when it did not get through every place.
+    pub stopped: Option<StoppedEarly>,
+}
+
+/// Finds the exe from a picked game folder.
+///
+/// The picked folder is the game folder when it holds a config; when it holds
+/// none, its subfolders one level down are searched for the game folder. The
+/// exe is then looked for in every [`ExePlace`]. The places around an outer
+/// folder are searched when the game folder was unpacked into one, and around
+/// the picked folder when the game folder lies below it.
+///
+/// # Errors
+///
+/// A [`Stop`] when the path holds a character larp's start cannot pass on, is
+/// missing, unreadable or no folder, or when the search is cancelled.
+pub fn exe_from_folder(picked: &Path, cancel: &Cancel) -> Result<FolderAnswer, Stop> {
+    characters(picked)?;
+    let folder = resolve(picked)?;
+    characters(&folder)?;
+    if file_kind(&folder).map_err(|error| unreadable(picked, &error))? != FileKind::Folder {
+        return Err(Stop::NotAFolder(picked.to_path_buf()));
+    }
+    let mut search = Search::new(cancel);
+    let mut problems = Vec::new();
+    let mut config = search.exact_config(&folder)?;
+    if config.is_none() {
+        if let Some(kind) = search.list(&folder)?.refused {
+            return Err(Stop::Unreadable {
+                path: picked.to_path_buf(),
+                kind,
+            });
+        }
+        config = search.listed_config(&folder)?;
+    }
+    let outcome = match config {
+        Some(Ok(wanted)) => {
+            let how = GameFolderHow::Picked;
+            let exe = search_exe(&mut search, &folder, how, wanted)?;
+            FolderOutcome::Game { folder, how, exe }
+        }
+        Some(Err(problem)) => FolderOutcome::Config(problem),
+        None => search_below(&mut search, &folder, &mut problems)?,
+    };
+    problems.append(&mut search.problems);
+    cancel.check()?;
+    Ok(FolderAnswer {
+        outcome,
+        problems,
+        stopped: search.stopped,
+    })
+}
+
+/// Finds the game folder from a picked exe.
+///
+/// A folder counts only when its config names the picked exe. Every
+/// [`FolderPlace`] is searched, so a game folder is found exactly when picking
+/// it finds this exe.
+///
+/// # Errors
+///
+/// A [`Stop`] when the path holds a character larp's start cannot pass on, is
+/// missing, unreadable or no exe, or when the search is cancelled.
+pub fn folder_from_exe(picked: &Path, cancel: &Cancel) -> Result<ExeAnswer, Stop> {
+    characters(picked)?;
+    let exe = resolve(picked)?;
+    characters(&exe)?;
+    match file_kind(&exe).map_err(|error| unreadable(picked, &error))? {
+        FileKind::Program => {}
+        FileKind::Folder => return Err(Stop::ExeIsFolder(picked.to_path_buf())),
+        FileKind::Empty => return Err(Stop::ExeIsEmpty(picked.to_path_buf())),
+        FileKind::Other => return Err(Stop::NotAProgram(picked.to_path_buf())),
+    }
+    let (Some(own_folder), Some(exe_name)) = (exe.parent(), exe.file_name()) else {
+        return Err(Stop::Missing(picked.to_path_buf()));
+    };
+    let mut search = Search::new(cancel);
+    let mut hunt = FolderHunt::new(&mut search, exe_name);
+
+    let mut near = vec![(own_folder.to_path_buf(), FolderPlace::ExeFolder)];
+    near.extend(hunt.folders_in(own_folder, FolderPlace::InSubfolder)?);
+    if let Some(above) = own_folder.parent() {
+        near.push((above.to_path_buf(), FolderPlace::Above));
+        let mut beside = hunt.folders_in(above, FolderPlace::Beside)?;
+        beside.retain(|(folder, _)| folder != own_folder);
+        near.append(&mut beside);
+        if let Some(higher) = above.parent() {
+            near.push((higher.to_path_buf(), FolderPlace::AboveTwoLevels));
+        }
+    }
+
+    // The configs that can be opened without reading a folder's entries come
+    // first: a crowded neighbour must not use up the entries of a later one.
+    for (folder, place) in &near {
+        hunt.look_at_exact(folder, *place)?;
+        if let (Some(place), Some(name)) = (place.unpacked(), folder.file_name()) {
+            let inner = folder.join(name);
+            if is_real_folder(&inner) {
+                hunt.look_at_exact(&inner, place)?;
+            }
+        }
+    }
+    let mut unpacked = Vec::new();
+    for (folder, place) in &near {
+        let listing = hunt.look_through(folder, *place)?;
+        let Some(place) = place.unpacked() else {
+            continue;
+        };
+        for inner in listing.folders() {
+            if was_unpacked_into(folder, &listing, inner) {
+                hunt.look_at_exact(inner, place)?;
+                unpacked.push((inner.to_path_buf(), place));
+            }
+        }
+    }
+    for (folder, place) in &unpacked {
+        hunt.look_through(folder, *place)?;
+    }
+
+    let FolderHunt {
+        mut found,
+        looked_in,
+        ..
+    } = hunt;
+    found.sort_by(|left, right| (left.place, &left.path).cmp(&(right.place, &right.path)));
+    let found = search.distinct(found, |folder| &folder.path)?;
+    let looked_in = search.distinct(looked_in, PathBuf::as_path)?;
+    cancel.check()?;
+    Ok(ExeAnswer {
+        found,
+        exe,
+        looked_in,
+        problems: search.problems,
+        stopped: search.stopped,
+    })
+}
+
+/// Refuses a picked path larp's start cannot pass on.
+fn characters(path: &Path) -> Result<(), Refused> {
+    let character = path
+        .as_os_str()
+        .as_bytes()
+        .iter()
+        .find_map(|&byte| match byte {
+            b'"' => Some(Character::Quote),
+            b'%' => Some(Character::Percent),
+            b'\n' | b'\r' => Some(Character::LineBreak),
+            _ => None,
+        });
+    match character {
+        Some(character) => Err(Refused {
+            path: path.to_path_buf(),
+            character,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Resolves the picked path, following links in the pick itself.
+fn resolve(picked: &Path) -> Result<PathBuf, Stop> {
+    fs::canonicalize(picked).map_err(|_| Stop::Missing(picked.to_path_buf()))
+}
+
+fn unreadable(picked: &Path, error: &io::Error) -> Stop {
+    Stop::Unreadable {
+        path: picked.to_path_buf(),
+        kind: error.kind(),
+    }
+}
+
+/// One entry of a folder. The open folder is not held on to, because a search
+/// keeps the entries of thousands of them.
+struct Entry {
+    path: PathBuf,
+    is_folder: bool,
+}
+
+/// The entries of one folder, sorted by name.
+#[derive(Default)]
+struct Listing {
+    entries: Vec<Entry>,
+    /// Whether every entry was read.
+    is_whole: bool,
+    /// Why the folder could not be opened.
+    refused: Option<io::ErrorKind>,
+}
+
+impl Listing {
+    fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_folder)
+            .map(|entry| entry.path.as_path())
+    }
+}
+
+/// Whether a game folder was unpacked into the folder it lies in, which makes
+/// the two one place.
+fn was_unpacked_into(outer: &Path, listing: &Listing, game_folder: &Path) -> bool {
+    let holds_nothing_else = listing.is_whole && listing.entries.len() == 1;
+    let has_its_name = outer
+        .file_name()
+        .zip(game_folder.file_name())
+        .is_some_and(|(outer, inner)| same_name(outer, inner));
+    holds_nothing_else || has_its_name
+}
+
+/// The state one search carries between the folders it reads.
+struct Search<'a> {
+    cancel: &'a Cancel,
+    entries: usize,
+    listings: HashMap<PathBuf, Rc<Listing>>,
+    problems: Vec<Problem>,
+    stopped: Option<StoppedEarly>,
+}
+
+impl<'a> Search<'a> {
+    fn new(cancel: &'a Cancel) -> Self {
+        Self {
+            cancel,
+            entries: 0,
+            listings: HashMap::new(),
+            problems: Vec::new(),
+            stopped: None,
+        }
+    }
+
+    /// Reads one folder's entries, once, charging the entry limit. Past the
+    /// limit every other folder looks empty.
+    fn list(&mut self, folder: &Path) -> Result<Rc<Listing>, Stop> {
+        self.cancel.check()?;
+        if let Some(listing) = self.listings.get(folder) {
+            return Ok(Rc::clone(listing));
+        }
+        if self.stopped.is_some() {
+            return Ok(Rc::default());
+        }
+        let mut listing = Listing {
+            is_whole: true,
+            ..Listing::default()
+        };
+        match fs::read_dir(folder) {
+            Ok(read) => {
+                for entry in read {
+                    self.cancel.check()?;
+                    if self.entries == ENTRY_LIMIT {
+                        self.stopped = Some(StoppedEarly {
+                            folder: folder.to_path_buf(),
+                        });
+                        listing.is_whole = false;
+                        break;
+                    }
+                    self.entries += 1;
+                    let entry = entry.and_then(|entry| {
+                        Ok(Entry {
+                            is_folder: entry.file_type()?.is_dir(),
+                            path: entry.path(),
+                        })
+                    });
+                    match entry {
+                        Ok(entry) => listing.entries.push(entry),
+                        Err(error) => {
+                            listing.is_whole = false;
+                            self.skip(folder, ProblemKind::Folder(error.kind()));
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                listing.is_whole = false;
+                listing.refused = Some(error.kind());
+                self.skip(folder, ProblemKind::Folder(error.kind()));
+            }
+        }
+        listing
+            .entries
+            .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        let listing = Rc::new(listing);
+        self.listings
+            .insert(folder.to_path_buf(), Rc::clone(&listing));
+        Ok(listing)
+    }
+
+    fn skip(&mut self, path: &Path, kind: ProblemKind) {
+        self.problems.push(Problem {
+            path: path.to_path_buf(),
+            kind,
+        });
+    }
+
+    /// Reads a folder's config under its usual name, without reading the
+    /// folder's entries. A folder that cannot be entered is named when its
+    /// entries are read.
+    fn exact_config(&self, folder: &Path) -> Result<Option<Config>, Stop> {
+        self.cancel.check()?;
+        let path = folder.join(CONFIG_FILE);
+        if fs::symlink_metadata(&path).is_err() {
+            return Ok(None);
+        }
+        config::read(&path, self.cancel)
+    }
+
+    /// Reads a folder's config under its name in any upper and lower case.
+    fn listed_config(&mut self, folder: &Path) -> Result<Option<Config>, Stop> {
+        let listing = self.list(folder)?;
+        for entry in &listing.entries {
+            if !entry.is_folder
+                && entry
+                    .path
+                    .file_name()
+                    .is_some_and(|name| same_name(name, OsStr::new(CONFIG_FILE)))
+                && let Some(config) = config::read(&entry.path, self.cancel)?
+            {
+                return Ok(Some(config));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Drops each item whose path is another name for an earlier item's file or
+    /// folder.
+    fn distinct<T>(&self, items: Vec<T>, path: impl Fn(&T) -> &Path) -> Result<Vec<T>, Stop> {
+        let mut seen = HashSet::new();
+        let mut kept = Vec::with_capacity(items.len());
+        for item in items {
+            self.cancel.check()?;
+            let is_new = fs::symlink_metadata(path(&item)).map_or(true, |metadata| {
+                seen.insert((metadata.dev(), metadata.ino()))
+            });
+            if is_new {
+                kept.push(item);
+            }
+        }
+        Ok(kept)
+    }
+}
+
+/// Looks for the game folder one level below a picked folder without a config.
+fn search_below(
+    search: &mut Search<'_>,
+    picked: &Path,
+    problems: &mut Vec<Problem>,
+) -> Result<FolderOutcome, Stop> {
+    let listing = search.list(picked)?;
+    let mut games = Vec::new();
+    let mut without = Vec::new();
+    for folder in listing.folders() {
+        match search.exact_config(folder)? {
+            Some(Ok(wanted)) => games.push((folder.to_path_buf(), wanted)),
+            Some(Err(problem)) => search.skip(folder, ProblemKind::Config(problem)),
+            None => without.push(folder),
+        }
+    }
+    let mut games = search.distinct(games, |(folder, _)| folder)?;
+    problems.append(&mut search.problems);
+
+    // The exe comes before the folders whose config may have its name in other
+    // letters: reading all their entries must not use up the ones it needs.
+    let how = GameFolderHow::Below;
+    let exe = if let [(folder, wanted)] = games.as_slice() {
+        Some(search_exe(search, folder, how, wanted.clone())?)
+    } else {
+        None
+    };
+    for folder in without {
+        match search.listed_config(folder)? {
+            Some(Ok(wanted)) => games.push((folder.to_path_buf(), wanted)),
+            Some(Err(problem)) => search.skip(folder, ProblemKind::Config(problem)),
+            None => {}
+        }
+    }
+    let mut games = search.distinct(games, |(folder, _)| folder)?;
+
+    if games.len() > 1 {
+        problems.extend(exe.into_iter().flat_map(|exe| exe.problems));
+        let mut folders: Vec<PathBuf> = games.into_iter().map(|(folder, _)| folder).collect();
+        folders.sort_unstable();
+        return Ok(FolderOutcome::Several(folders));
+    }
+    let Some((folder, wanted)) = games.pop() else {
+        return Ok(FolderOutcome::NotAGameFolder);
+    };
+    let exe = match exe {
+        Some(exe) => exe,
+        None => {
+            problems.append(&mut search.problems);
+            search_exe(search, &folder, how, wanted)?
+        }
+    };
+    Ok(FolderOutcome::Game { folder, how, exe })
+}
+
+/// The exe search from a game folder, nearest places first.
+fn search_exe(
+    search: &mut Search<'_>,
+    game_folder: &Path,
+    how: GameFolderHow,
+    wanted: Vec<String>,
+) -> Result<ExeLook, Stop> {
+    let mut hunt = ExeHunt::new(search, &wanted);
+    hunt.look_at_exact(game_folder, ExePlace::InFolder)?;
+    if let Some(outer) = game_folder.parent() {
+        hunt.look_at_exact(outer, ExePlace::LooseBesideFolder)?;
+    }
+    // Of folders lying side by side, the exes spelled the way the config spells
+    // them come before any entries: a crowded folder must not use up the entries
+    // of a later one.
+    let inside = hunt.look_through(&[game_folder.to_path_buf()], ExePlace::InFolder)?;
+    hunt.look_at_exact_in(&inside, ExePlace::InSubfolder)?;
+    let inside = hunt.look_through(&inside, ExePlace::InSubfolder)?;
+    hunt.look_through(&inside, ExePlace::InSubfolderTwoLevels)?;
+
+    if let Some(outer) = game_folder.parent() {
+        let beside = hunt.look_through(&[outer.to_path_buf()], ExePlace::LooseBesideFolder)?;
+        let listing = hunt.search.list(outer)?;
+        let is_one_place =
+            how == GameFolderHow::Below || was_unpacked_into(outer, &listing, game_folder);
+        let above = if is_one_place { outer.parent() } else { None };
+        if let Some(above) = above {
+            hunt.look_at_exact(above, ExePlace::LooseBesideOuterFolder)?;
+        }
+        hunt.look_at_exact_in(&beside, ExePlace::BesideFolder)?;
+        let inside = hunt.look_through(&beside, ExePlace::BesideFolder)?;
+        if is_one_place {
+            hunt.look_through(&inside, ExePlace::InOuterFolderTwoLevels)?;
+        }
+        if let Some(above) = above {
+            let beside =
+                hunt.look_through(&[above.to_path_buf()], ExePlace::LooseBesideOuterFolder)?;
+            hunt.look_at_exact_in(&beside, ExePlace::BesideOuterFolder)?;
+            hunt.look_through(&beside, ExePlace::BesideOuterFolder)?;
+        }
+    }
+
+    let ExeHunt {
+        mut found,
+        looked_in,
+        ..
+    } = hunt;
+    found.sort_by(|left, right| (left.place, &left.path).cmp(&(right.place, &right.path)));
+    Ok(ExeLook {
+        found: search.distinct(found, |exe| &exe.path)?,
+        looked_in: search.distinct(looked_in, PathBuf::as_path)?,
+        wanted,
+        problems: std::mem::take(&mut search.problems),
+    })
+}
+
+/// A search for the exes one config names.
+struct ExeHunt<'h, 'c> {
+    search: &'h mut Search<'c>,
+    /// The names that count anywhere, in lower case.
+    anywhere: HashSet<String>,
+    /// The names that came with a path and count only below the game folder, in
+    /// lower case: that path must never widen the search.
+    below_only: HashSet<String>,
+    wanted: &'h [String],
+    visited: HashSet<PathBuf>,
+    found: Vec<FoundExe>,
+    looked_in: Vec<PathBuf>,
+}
+
+impl<'h, 'c> ExeHunt<'h, 'c> {
+    fn new(search: &'h mut Search<'c>, wanted: &'h [String]) -> Self {
+        let (below_only, anywhere): (Vec<_>, Vec<_>) =
+            wanted.iter().partition(|name| holds_path(name));
+        let lower = |names: Vec<&String>| {
+            names
+                .into_iter()
+                .map(|name| base_name(name).to_lowercase())
+                .collect()
+        };
+        Self {
+            search,
+            anywhere: lower(anywhere),
+            below_only: lower(below_only),
+            wanted,
+            visited: HashSet::new(),
+            found: Vec::new(),
+            looked_in: Vec::new(),
+        }
+    }
+
+    fn is_wanted(&self, path: &Path, place: ExePlace) -> bool {
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+            return false;
+        };
+        let name = name.to_lowercase();
+        self.anywhere.contains(&name)
+            || (place.is_below_game_folder() && self.below_only.contains(&name))
+    }
+
+    /// Looks for the exes spelled the way the config spells them, without
+    /// reading the folder's entries: no crowded folder can hide these.
+    fn look_at_exact(&mut self, folder: &Path, place: ExePlace) -> Result<(), Stop> {
+        for name in self.wanted {
+            self.search.cancel.check()?;
+            let path = folder.join(base_name(name));
+            if self.is_wanted(&path, place) && fs::symlink_metadata(&path).is_ok() {
+                self.weigh(&path, place)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn look_at_exact_in(&mut self, folders: &[PathBuf], place: ExePlace) -> Result<(), Stop> {
+        for folder in folders {
+            self.look_at_exact(folder, place)?;
+        }
+        Ok(())
+    }
+
+    /// Looks at every file of folders not seen before, and gives the folders in
+    /// them.
+    fn look_through(&mut self, folders: &[PathBuf], place: ExePlace) -> Result<Vec<PathBuf>, Stop> {
+        let mut inside = Vec::new();
+        for folder in folders {
+            if !self.visited.insert(folder.clone()) {
+                continue;
+            }
+            let listing = self.search.list(folder)?;
+            if listing.is_whole {
+                self.looked_in.push(folder.clone());
+            }
+            for entry in &listing.entries {
+                if entry.is_folder {
+                    inside.push(entry.path.clone());
+                } else if self.is_wanted(&entry.path, place) {
+                    self.weigh(&entry.path, place)?;
+                }
+            }
+        }
+        Ok(inside)
+    }
+
+    /// Keeps a file with a wanted name when it is a program, and names one that
+    /// cannot be read, once.
+    fn weigh(&mut self, path: &Path, place: ExePlace) -> Result<(), Stop> {
+        self.search.cancel.check()?;
+        match file_kind(path) {
+            Ok(FileKind::Program) => self.found.push(FoundExe {
+                path: path.to_path_buf(),
+                place,
+            }),
+            Ok(FileKind::Folder | FileKind::Empty | FileKind::Other) => {}
+            Err(error) => {
+                if !self.search.problems.iter().any(|known| known.path == path) {
+                    self.search.skip(path, ProblemKind::Exe(error.kind()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A search for the game folders that name one exe.
+struct FolderHunt<'h, 'c> {
+    search: &'h mut Search<'c>,
+    exe_name: &'h OsStr,
+    /// The folders whose config was read.
+    settled: HashSet<PathBuf>,
+    found: Vec<FoundFolder>,
+    looked_in: Vec<PathBuf>,
+}
+
+impl<'h, 'c> FolderHunt<'h, 'c> {
+    fn new(search: &'h mut Search<'c>, exe_name: &'h OsStr) -> Self {
+        Self {
+            search,
+            exe_name,
+            settled: HashSet::new(),
+            found: Vec::new(),
+            looked_in: Vec::new(),
+        }
+    }
+
+    /// The folders in a folder, each with its place.
+    fn folders_in(
+        &mut self,
+        folder: &Path,
+        place: FolderPlace,
+    ) -> Result<Vec<(PathBuf, FolderPlace)>, Stop> {
+        Ok(self
+            .search
+            .list(folder)?
+            .folders()
+            .map(|folder| (folder.to_path_buf(), place))
+            .collect())
+    }
+
+    /// Looks at a folder's config under its usual name.
+    fn look_at_exact(&mut self, folder: &Path, place: FolderPlace) -> Result<(), Stop> {
+        if !self.settled.contains(folder)
+            && let Some(config) = self.search.exact_config(folder)?
+        {
+            self.settle(folder, place, config);
+        }
+        Ok(())
+    }
+
+    /// Reads a folder's entries, and its config under a name in other letters.
+    fn look_through(&mut self, folder: &Path, place: FolderPlace) -> Result<Rc<Listing>, Stop> {
+        let listing = self.search.list(folder)?;
+        if listing.is_whole {
+            self.looked_in.push(folder.to_path_buf());
+        }
+        if !self.settled.contains(folder)
+            && let Some(config) = self.search.listed_config(folder)?
+        {
+            self.settle(folder, place, config);
+        }
+        Ok(listing)
+    }
+
+    /// Keeps a folder whose config names the exe. A name that came with a path
+    /// counts only for an exe below the folder.
+    fn settle(&mut self, folder: &Path, place: FolderPlace, config: Config) {
+        self.settled.insert(folder.to_path_buf());
+        match config {
+            Ok(names) => {
+                if names.iter().any(|name| {
+                    (place.holds_exe() || !holds_path(name))
+                        && same_name(OsStr::new(base_name(name)), self.exe_name)
+                }) {
+                    self.found.push(FoundFolder {
+                        path: folder.to_path_buf(),
+                        place,
+                    });
+                }
+            }
+            Err(problem) => self.search.skip(folder, ProblemKind::Config(problem)),
+        }
+    }
+}
+
+/// Whether two names are the same, ignoring upper and lower case.
+fn same_name(left: &OsStr, right: &OsStr) -> bool {
+    left == right
+        || left
+            .to_str()
+            .zip(right.to_str())
+            .is_some_and(|(left, right)| left.to_lowercase() == right.to_lowercase())
+}
+
+/// The file name part of a config name, which may be a Windows or POSIX path.
+fn base_name(wanted: &str) -> &str {
+    wanted.rsplit(['\\', '/']).next().unwrap_or(wanted)
+}
+
+/// Whether a config name carries a path.
+fn holds_path(wanted: &str) -> bool {
+    wanted.contains(['\\', '/'])
+}
+
+fn is_real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// What a path is, as far as a pick needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    Folder,
+    Empty,
+    /// A file that starts with `MZ`.
+    Program,
+    /// Any other file, a link, a pipe or a device.
+    Other,
+}
+
+/// Looks at a path, reading no more than its first two bytes. Only a regular
+/// file is opened: opening a pipe would wait for its other end.
+fn file_kind(path: &Path) -> io::Result<FileKind> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        return Ok(FileKind::Folder);
+    }
+    if !metadata.is_file() {
+        return Ok(FileKind::Other);
+    }
+    if metadata.len() == 0 {
+        return Ok(FileKind::Empty);
+    }
+    let mut head = [0_u8; 2];
+    match File::open(path)?.read_exact(&mut head) {
+        Ok(()) if head == MZ => Ok(FileKind::Program),
+        Ok(()) => Ok(FileKind::Other),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(FileKind::Other),
+        Err(error) => Err(error),
+    }
+}
