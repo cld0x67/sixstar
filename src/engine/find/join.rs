@@ -1,0 +1,477 @@
+//! Joining a game folder and an exe from anywhere in one folder of links.
+//!
+//! larp takes the folder of the exe it is given as the game folder, so both have
+//! to lie in one folder. The originals are only read: the joined folder holds
+//! one link for each entry of the game folder and one for the exe.
+//!
+//! The game can write in the joined folder and beside it. Nothing in there is
+//! followed, and only a link is ever removed: one whose name and target both
+//! stand in the record of the links made here. That record lies beside the
+//! joined folder, under its name with `.links` added, and is written before the
+//! links change, so a call that was cut short is completed by the next one.
+//!
+//! The joined folder is looked at before it is changed, so call [`join`] while
+//! no game runs in it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+
+use super::{
+    CONFIG_FILE, FileKind, Refused, Stop, base_name, characters, file_kind, resolve, same_name,
+    unreadable,
+};
+
+/// The largest record that is read, in bytes: over 100,000 links of usual length.
+const RECORD_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// What is joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Originals<'a> {
+    /// The game folder.
+    pub game_folder: &'a Path,
+    /// The exe, from anywhere.
+    pub exe: &'a Path,
+    /// The exe's name as the game config gives it. Of a name that is a path,
+    /// the last part counts.
+    pub exe_name: &'a str,
+}
+
+/// A joined folder that is ready for larp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    /// The joined folder, as a full path without links.
+    pub folder: PathBuf,
+    /// The exe in it, which is the path larp gets.
+    pub exe: PathBuf,
+    /// What the links lead to, for the sandbox to show read-only at these very
+    /// paths: the game folder, and the exe unless it lies in there. A link in the
+    /// game folder that leads out of it is not followed: what it leads to was not
+    /// picked.
+    ///
+    /// A file stands here as itself, never as the folder it lies in, because an
+    /// exe may lie loose in the person's home.
+    pub read_only: Vec<PathBuf>,
+    /// Places in the joined folder where the game put something of its own
+    /// instead of a link made here. They stay as the game left them.
+    pub kept: Vec<PathBuf>,
+}
+
+/// Why nothing was joined.
+///
+/// Only after [`Self::Unusable`] may the joined folder have changed, and the
+/// next call goes on from there.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JoinError {
+    /// The path larp would get holds a character its start cannot pass on.
+    #[error("larp would get the path {}, and its start cannot pass on {}", .0.path.display(), .0.character)]
+    Refused(Refused),
+    /// The game folder, the exe or something in the game folder is not there or
+    /// cannot be used.
+    #[error(transparent)]
+    Original(#[from] Stop),
+    /// The game folder holds no game config, as the empty folder does that an
+    /// unmounted drive leaves behind.
+    #[error("{} holds no game config", .0.display())]
+    NoConfig(PathBuf),
+    /// The name for the exe is no file name.
+    #[error("{0:?} is no name for an exe")]
+    ExeName(String),
+    /// The joined folder would hold an original, or lie in or beside one.
+    #[error("the joined folder {} and {} have to lie apart", folder.display(), original.display())]
+    Overlap {
+        /// The joined folder.
+        folder: PathBuf,
+        /// The original.
+        original: PathBuf,
+    },
+    /// Something that is no folder lies where the joined folder belongs.
+    #[error("{} is not a folder", .0.display())]
+    NotAFolder(PathBuf),
+    /// Files, folders or links that were not made here lie where links belong.
+    #[error("{} is in the way of a link to a game file", named(.0))]
+    InTheWay(Vec<PathBuf>),
+    /// The record beside the joined folder was not written here.
+    #[error("the list of links {} is damaged", .0.display())]
+    Record(PathBuf),
+    /// Reading or changing something in or beside the joined folder failed.
+    #[error("{} cannot be used: {kind}", path.display())]
+    Unusable {
+        /// What was read, made or removed.
+        path: PathBuf,
+        /// What that answered.
+        kind: io::ErrorKind,
+    },
+}
+
+/// Links an exe and every entry of a game folder into one folder.
+///
+/// `folder` is made when it is not there. It lies right in a folder that the
+/// game cannot replace: a link on the way to it is followed, a link in its
+/// place is refused.
+///
+/// Everything is looked at before anything changes. A link of an earlier call
+/// that nothing wants any more is removed, and whatever else lies in the folder
+/// stays.
+///
+/// # Errors
+///
+/// A [`JoinError`]. An original is never changed, whatever the answer.
+pub fn join(originals: &Originals<'_>, folder: &Path) -> Result<Joined, JoinError> {
+    let folder = without_links(folder)?;
+    let exe_name = OsStr::new(base_name(originals.exe_name));
+    if !is_file_name(exe_name) {
+        return Err(JoinError::ExeName(originals.exe_name.to_owned()));
+    }
+    let exe = folder.join(exe_name);
+    characters(&exe).map_err(JoinError::Refused)?;
+
+    let Wanted { links, read_only } = look_at(originals, exe_name, &folder)?;
+    let record_path = beside(&folder, ".links");
+    let recorded = read_record(&record_path)?;
+    let plan = Plan::new(&folder, exe_name, &links, &recorded)?;
+
+    fs::create_dir_all(&folder).map_err(|error| unusable(&folder, &error))?;
+    let mut during = recorded.clone();
+    for (name, targets) in &plan.record {
+        during
+            .entry(name.clone())
+            .or_default()
+            .extend(targets.iter().cloned());
+    }
+    if during != recorded {
+        write_record(&folder, &record_path, &during)?;
+    }
+    for path in &plan.stale {
+        link::remove(path).map_err(|error| unusable(path, &error))?;
+    }
+    for (path, original) in &plan.missing {
+        link::make(original, path).map_err(|error| unusable(path, &error))?;
+    }
+    if plan.record != during {
+        write_record(&folder, &record_path, &plan.record)?;
+    }
+    Ok(Joined {
+        folder,
+        exe,
+        read_only,
+        kept: plan.kept,
+    })
+}
+
+/// Everything here that knows how this system links a file or folder.
+mod link {
+    use std::path::Path;
+    use std::{fs, io, os::unix};
+
+    /// Makes a link, unless something lies in its place already.
+    pub(super) fn make(original: &Path, link: &Path) -> io::Result<()> {
+        unix::fs::symlink(original, link)
+    }
+
+    /// Removes a link and leaves what it leads to.
+    pub(super) fn remove(link: &Path) -> io::Result<()> {
+        fs::remove_file(link)
+    }
+}
+
+/// What the joined folder has to hold.
+struct Wanted {
+    /// Each link's name and the original it leads to.
+    links: BTreeMap<OsString, PathBuf>,
+    read_only: Vec<PathBuf>,
+}
+
+/// Looks at every original. A link in the game folder is followed here when it
+/// stays in the game folder, so that no link in the joined folder needs more
+/// than the game folder to be shown.
+fn look_at(
+    originals: &Originals<'_>,
+    exe_name: &OsStr,
+    folder: &Path,
+) -> Result<Wanted, JoinError> {
+    let game_folder = original(originals.game_folder, FileKind::Folder, Stop::NotAFolder)?;
+    let exe = original(originals.exe, FileKind::Program, Stop::NotAProgram)?;
+
+    let cannot_read = |error: io::Error| unreadable(&game_folder, &error);
+    let mut read_only = vec![game_folder.clone(), exe.clone()];
+    let mut reached = read_only.clone();
+    let mut links = BTreeMap::new();
+    let mut has_config = false;
+    for entry in fs::read_dir(&game_folder).map_err(cannot_read)? {
+        let entry = entry.map_err(cannot_read)?;
+        let name = entry.file_name();
+        has_config |= same_name(&name, OsStr::new(CONFIG_FILE));
+        // Windows programs ignore upper and lower case: a second file of this
+        // name could be started in place of the picked one.
+        if same_name(&name, exe_name) {
+            continue;
+        }
+        let mut target = entry.path();
+        if entry.file_type().map_err(cannot_read)?.is_symlink() {
+            let real = resolve(&target)?;
+            if real.starts_with(&game_folder) {
+                target = real;
+            } else {
+                reached.push(real);
+            }
+        }
+        links.insert(name, target);
+    }
+    if !has_config {
+        return Err(JoinError::NoConfig(game_folder));
+    }
+
+    let lies_beside = exe.parent() == folder.parent();
+    if let Some(original) = reached
+        .iter()
+        .find(|original| folder.starts_with(original) || original.starts_with(folder))
+        .or_else(|| lies_beside.then_some(&exe))
+    {
+        return Err(JoinError::Overlap {
+            folder: folder.to_path_buf(),
+            original: original.clone(),
+        });
+    }
+    links.insert(exe_name.to_owned(), exe);
+    // In this order a folder comes right before everything in it.
+    read_only.sort_unstable();
+    read_only.dedup_by(|next, kept| next.starts_with(kept));
+    Ok(Wanted { links, read_only })
+}
+
+/// An original's path without links, when it is of the kind it has to be.
+fn original(
+    path: &Path,
+    kind: FileKind,
+    otherwise: impl FnOnce(PathBuf) -> Stop,
+) -> Result<PathBuf, Stop> {
+    let real = resolve(path)?;
+    if file_kind(&real).map_err(|error| unreadable(path, &error))? == kind {
+        Ok(real)
+    } else {
+        Err(otherwise(path.to_path_buf()))
+    }
+}
+
+/// The names links were made under, each with the targets they were given. A
+/// name has two targets while one link takes the place of another.
+type Record = BTreeMap<OsString, BTreeSet<PathBuf>>;
+
+/// What has to change in the joined folder.
+struct Plan<'a> {
+    /// Links made here that have to go.
+    stale: Vec<PathBuf>,
+    /// Links that have to be made, with their originals.
+    missing: Vec<(PathBuf, &'a Path)>,
+    kept: Vec<PathBuf>,
+    /// The record once that is done.
+    record: Record,
+}
+
+impl<'a> Plan<'a> {
+    fn new(
+        folder: &Path,
+        exe_name: &OsStr,
+        links: &'a BTreeMap<OsString, PathBuf>,
+        recorded: &Record,
+    ) -> Result<Self, JoinError> {
+        let mut plan = Self {
+            stale: Vec::new(),
+            missing: Vec::new(),
+            kept: Vec::new(),
+            record: Record::new(),
+        };
+        let mut in_the_way = Vec::new();
+        for (name, original) in links {
+            let path = folder.join(name);
+            let targets = recorded.get(name);
+            match Place::look_at(&path)? {
+                Place::Vacant => plan.missing.push((path, original)),
+                Place::Link(target) if target == *original => {}
+                Place::Link(target) if targets.is_some_and(|made| made.contains(&target)) => {
+                    plan.stale.push(path.clone());
+                    plan.missing.push((path, original));
+                }
+                // The game may replace a file of its folder with a version of
+                // its own, but never the exe that is started.
+                Place::Link(_) | Place::Other if targets.is_some() && name != exe_name => {
+                    plan.kept.push(path);
+                }
+                Place::Link(_) | Place::Other => in_the_way.push(path),
+            }
+            plan.record
+                .insert(name.clone(), BTreeSet::from([original.clone()]));
+        }
+        if !in_the_way.is_empty() {
+            return Err(JoinError::InTheWay(in_the_way));
+        }
+        for (name, targets) in recorded {
+            if links.contains_key(name) {
+                continue;
+            }
+            let path = folder.join(name);
+            match Place::look_at(&path)? {
+                Place::Vacant => {}
+                Place::Link(target) if targets.contains(&target) => plan.stale.push(path),
+                // The game's own version stays known as one, for when its
+                // original is wanted again.
+                Place::Link(_) | Place::Other => {
+                    plan.record.insert(name.clone(), targets.clone());
+                }
+            }
+        }
+        Ok(plan)
+    }
+}
+
+/// What lies where a link belongs.
+enum Place {
+    Vacant,
+    /// A link, and the target it names.
+    Link(PathBuf),
+    Other,
+}
+
+impl Place {
+    fn look_at(path: &Path) -> Result<Self, JoinError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_symlink() => fs::read_link(path).map(Self::Link),
+            Ok(_) => Ok(Self::Other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Vacant),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| unusable(path, &error))
+    }
+}
+
+/// The joined folder's path without links, also when its end is not there yet.
+fn without_links(folder: &Path) -> Result<PathBuf, JoinError> {
+    let cannot_use = |error: io::Error| unusable(folder, &error);
+    let full = std::path::absolute(folder).map_err(cannot_use)?;
+    let (Some(parent), Some(_)) = (full.parent(), full.file_name()) else {
+        return Err(JoinError::NotAFolder(folder.to_path_buf()));
+    };
+    let mut real = full.clone();
+    for step in parent.ancestors() {
+        match fs::canonicalize(step) {
+            Ok(step_real) => {
+                real = full
+                    .strip_prefix(step)
+                    .map_or(real, |rest| step_real.join(rest));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(cannot_use(error)),
+        }
+    }
+    match fs::symlink_metadata(&real) {
+        Ok(metadata) if metadata.is_dir() => Ok(real),
+        Ok(_) => Err(JoinError::NotAFolder(real)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(real),
+        Err(error) => Err(cannot_use(error)),
+    }
+}
+
+/// The path beside a folder that has its name and an ending.
+fn beside(folder: &Path, ending: &str) -> PathBuf {
+    let mut path = folder.as_os_str().to_owned();
+    path.push(ending);
+    path.into()
+}
+
+/// Reads the record. The game can write there too, so it is judged like any
+/// other input: what it names can only ever make this module remove a link.
+fn read_record(path: &Path) -> Result<Record, JoinError> {
+    let cannot_use = |error: io::Error| unusable(path, &error);
+    match fs::symlink_metadata(path) {
+        // Opening a pipe would wait for its other end.
+        Ok(metadata) if !metadata.is_file() => return Err(JoinError::Record(path.to_path_buf())),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Record::new()),
+        Err(error) => return Err(cannot_use(error)),
+    }
+    let mut bytes = Vec::new();
+    let length = File::open(path)
+        .and_then(|file| file.take(RECORD_LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(cannot_use)?;
+    if length as u64 > RECORD_LIMIT {
+        return Err(JoinError::Record(path.to_path_buf()));
+    }
+    parse_record(&bytes).ok_or_else(|| JoinError::Record(path.to_path_buf()))
+}
+
+/// A record is each link's name and target in turn, with a zero byte after each:
+/// the one byte no path can hold.
+fn parse_record(bytes: &[u8]) -> Option<Record> {
+    let mut record = Record::new();
+    if bytes.is_empty() {
+        return Some(record);
+    }
+    let mut fields = bytes
+        .strip_suffix(b"\0")?
+        .split(|&byte| byte == 0)
+        .map(OsStr::from_bytes);
+    while let Some(name) = fields.next() {
+        let target = fields.next()?;
+        if !is_file_name(name) {
+            return None;
+        }
+        record
+            .entry(name.to_owned())
+            .or_default()
+            .insert(target.into());
+    }
+    Some(record)
+}
+
+/// Replaces the record in one step, so that it is always a whole one.
+fn write_record(folder: &Path, path: &Path, record: &Record) -> Result<(), JoinError> {
+    let mut bytes = Vec::new();
+    for (name, targets) in record {
+        for target in targets {
+            for field in [name.as_os_str(), target.as_os_str()] {
+                bytes.extend_from_slice(field.as_bytes());
+                bytes.push(0);
+            }
+        }
+    }
+    let new = beside(folder, ".links.new");
+    let write = || {
+        match fs::remove_file(&new) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        // Never the file a link in this place leads to.
+        let mut file = File::create_new(&new)?;
+        file.write_all(&bytes)?;
+        file.sync_all()
+    };
+    write().map_err(|error| unusable(&new, &error))?;
+    fs::rename(&new, path).map_err(|error| unusable(path, &error))
+}
+
+/// Whether a name is one file's name, and no path.
+fn is_file_name(name: &OsStr) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name)
+}
+
+fn unusable(path: &Path, error: &io::Error) -> JoinError {
+    JoinError::Unusable {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    }
+}
+
+/// The first path and how many more there are.
+fn named(paths: &[PathBuf]) -> String {
+    match paths {
+        [] => String::new(),
+        [path] => path.display().to_string(),
+        [path, more @ ..] => format!("{} (and {} more)", path.display(), more.len()),
+    }
+}

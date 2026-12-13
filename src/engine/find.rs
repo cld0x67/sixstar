@@ -22,6 +22,7 @@
 //! an answer when its [`Cancel`] is stopped.
 
 mod config;
+pub mod join;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -275,8 +276,9 @@ pub enum GameFolderHow {
     /// The picked folder itself.
     Picked,
     /// The only folder one level below the picked one with a config that can be
-    /// used. One whose config cannot be used is named in
-    /// [`FolderAnswer::problems`].
+    /// used, unless [`FolderAnswer::stopped`] is set: the search then ended
+    /// before it knew that there is no other. One whose config cannot be used is
+    /// named in [`FolderAnswer::problems`].
     Below,
 }
 
