@@ -1,0 +1,380 @@
+//! Turns a checked description into bubblewrap's arguments.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use command_fds::{CommandFdExt, FdMapping};
+
+use super::folders::Mount;
+use super::{Sandbox, names};
+
+/// The host name and the user name inside.
+const HOST: &str = "sandbox";
+const USER: &str = "player";
+
+/// The links or folders beside `/usr` that programs and their loader are found through.
+const PROGRAMS: [&str; 6] = ["bin", "lib", "lib32", "lib64", "libx32", "sbin"];
+
+/// What of `/etc` the graphics drivers, sound, fonts, certificates and names need. The rest tells
+/// about the person (`fstab`, `NetworkManager`, `ssh`, what is installed) and can hold passwords;
+/// of `pki` and `ssl` only the trust stores come, because keys lie beside them.
+const CONFIGURATION: [&str; 40] = [
+    "OpenCL",
+    "alsa",
+    "alternatives",
+    "asound.conf",
+    "ca-certificates",
+    "ca-certificates.conf",
+    "crypto-policies",
+    "drirc",
+    "egl",
+    "fonts",
+    "gai.conf",
+    "glvnd",
+    "host.conf",
+    "ld.so.cache",
+    "ld.so.conf",
+    "ld.so.conf.d",
+    "libva.conf",
+    "locale.alias",
+    "locale.conf",
+    "localtime",
+    "lsb-release",
+    "nsswitch.conf",
+    "nvidia",
+    "openal",
+    "os-release",
+    "pipewire",
+    "pki/ca-trust",
+    "pki/tls/cert.pem",
+    "pki/tls/certs",
+    "pki/tls/openssl.cnf",
+    "protocols",
+    "pulse",
+    "services",
+    "ssl/cert.pem",
+    "ssl/certs",
+    "ssl/openssl.cnf",
+    "timezone",
+    "vulkan",
+    "wireplumber",
+    "xdg/vulkan",
+];
+
+/// What of `/sys` the graphics drivers and Wine need besides the cards themselves: the processors
+/// and memory, and the links that lead from a device node to its card.
+const HARDWARE: [&str; 4] = ["bus/pci", "class/drm", "dev/char", "devices/system"];
+
+/// Runs inside the sandbox before the game. It makes `HOME` there, where a link that an earlier
+/// game left in its folder leads nowhere, then says so on its standard input, a socket, and waits
+/// for the answer. The end of that socket instead of an answer means that the launcher is gone.
+const GATE: &str = r#"mkdir -p -- "$HOME" && echo >&0 && read -r go && exec "$@" </dev/null 2>&1"#;
+
+pub(super) fn add(
+    command: &mut Command,
+    sandbox: &Sandbox,
+    wayland: &Path,
+    mounts: &[Mount],
+    environment: &BTreeMap<OsString, OsString>,
+) -> io::Result<()> {
+    let user = rustix::process::getuid().as_raw();
+    let home = sandbox.game.join("home");
+    let runtime = PathBuf::from(format!("/run/user/{user}"));
+    let mut layout = Layout {
+        command,
+        files: Vec::new(),
+    };
+
+    layout.command.args(["--new-session", "--hostname", HOST]);
+    layout.programs()?;
+    layout.configuration(user, &home)?;
+    layout.hardware(Path::new("/sys"))?;
+    // Nothing may be mounted over a part of `/proc`: the kernel then refuses Proton's container
+    // a `/proc` of its own (measured 2026-12-10 on Linux 7.3.8).
+    layout.command.args(["--proc", "/proc"]);
+    layout.devices()?;
+    for folder in ["/dev/shm", "/run", "/tmp", "/var/tmp"] {
+        layout.command.args(["--tmpfs", folder]);
+    }
+    layout.command.args(["--perms", "0700", "--dir"]);
+    layout.command.arg(&runtime);
+    layout.bind("--ro-bind", wayland, &runtime.join("wayland-0"));
+    layout.folders(mounts);
+    layout.command.args(["--remount-ro", "/"]);
+
+    layout.command.arg("--clearenv");
+    layout.variable("HOME", &home);
+    layout.variable("LOGNAME", USER);
+    layout.variable("PATH", "/usr/local/bin:/usr/bin:/bin");
+    layout.variable("USER", USER);
+    layout.variable("WAYLAND_DISPLAY", "wayland-0");
+    layout.variable("XDG_RUNTIME_DIR", &runtime);
+    for (name, value) in environment {
+        layout.variable(name, value);
+    }
+
+    layout.command.arg("--chdir").arg(&sandbox.game);
+    layout.command.args(["--", "/bin/sh", "-c", GATE, "sh"]);
+    layout.command.arg(&sandbox.program);
+    layout.command.args(&sandbox.arguments);
+
+    let Layout { command, files } = layout;
+    command.fd_mappings(files).map_err(io::Error::other)?;
+    Ok(())
+}
+
+struct Layout<'a> {
+    command: &'a mut Command,
+    /// What [`Self::file`] wrote, for bubblewrap to read.
+    files: Vec<FdMapping>,
+}
+
+impl Layout<'_> {
+    fn bind(&mut self, how: &str, from: &Path, to: &Path) {
+        self.command.arg(how).arg(from).arg(to);
+    }
+
+    fn variable(&mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
+        self.command.arg("--setenv").arg(name).arg(value);
+    }
+
+    /// Shows a path of the host as it is, a link as a link. One that is not there is left out.
+    fn same(&mut self, path: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(path) {
+            Ok(found) if found.is_symlink() => {
+                self.bind("--symlink", &fs::read_link(path)?, path);
+                Ok(())
+            }
+            Ok(_) => {
+                self.bind("--ro-bind", path, path);
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A file that only the sandbox has. `content` is far below the 64 KiB that a pipe holds, so
+    /// writing it does not block.
+    fn file(&mut self, path: &str, content: &[u8]) -> io::Result<()> {
+        let (reader, mut writer) = io::pipe()?;
+        writer.write_all(content)?;
+        // After the standard streams.
+        let child_fd = 3 + i32::try_from(self.files.len()).map_err(io::Error::other)?;
+        self.files.push(FdMapping {
+            parent_fd: reader.into(),
+            child_fd,
+        });
+        self.command
+            .args(["--perms", "0444", "--file", &child_fd.to_string(), path]);
+        Ok(())
+    }
+
+    fn programs(&mut self) -> io::Result<()> {
+        self.same(Path::new("/usr"))?;
+        for name in PROGRAMS {
+            self.same(&Path::new("/").join(name))?;
+        }
+        Ok(())
+    }
+
+    fn configuration(&mut self, user: u32, home: &Path) -> io::Result<()> {
+        for name in CONFIGURATION {
+            self.same(&Path::new("/etc").join(name))?;
+        }
+        let group = rustix::process::getgid().as_raw();
+        self.file("/etc/machine-id", b"")?;
+        self.file("/etc/hostname", format!("{HOST}\n").as_bytes())?;
+        self.file(
+            "/etc/hosts",
+            format!("127.0.0.1 localhost {HOST}\n::1 localhost\n").as_bytes(),
+        )?;
+        self.file(
+            "/etc/group",
+            format!("{USER}:x:{group}:\nnobody:x:65534:\n").as_bytes(),
+        )?;
+        let mut users = format!("{USER}:x:{user}:{group}::").into_bytes();
+        users.extend(passwd_field(home));
+        users.extend(b":/bin/sh\nnobody:x:65534:65534::/:/usr/bin/false\n");
+        self.file("/etc/passwd", &users)
+    }
+
+    fn hardware(&mut self, sys: &Path) -> io::Result<()> {
+        for name in HARDWARE {
+            self.same(&sys.join(name))?;
+        }
+        for card in cards(sys)? {
+            self.same(&card)?;
+        }
+        Ok(())
+    }
+
+    fn devices(&mut self) -> io::Result<()> {
+        let dev = Path::new("/dev");
+        self.command.arg("--dev").arg(dev);
+        for node in graphics_nodes(dev)? {
+            self.bind("--dev-bind", &node, &node);
+        }
+        Ok(())
+    }
+
+    fn folders(&mut self, mounts: &[Mount]) {
+        for mount in mounts {
+            let how = if mount.writable {
+                "--bind"
+            } else {
+                "--ro-bind"
+            };
+            self.bind(how, &mount.real, &mount.real);
+        }
+        // The description's spelling of a path that leads through a link. One below another
+        // mount is there already.
+        let links: BTreeMap<&Path, &Path> = mounts
+            .iter()
+            .filter(|mount| mount.given != mount.real)
+            .map(|mount| (mount.given.as_path(), mount.real.as_path()))
+            .collect();
+        for (&link, real) in &links {
+            let there = mounts.iter().any(|mount| link.starts_with(&mount.real))
+                || links
+                    .keys()
+                    .any(|&other| other != link && link.starts_with(other));
+            if !there {
+                self.bind("--symlink", real, link);
+            }
+        }
+    }
+}
+
+/// The home as a field of `passwd`, where `:` and a line break end it.
+fn passwd_field(home: &Path) -> &[u8] {
+    let home = home.as_os_str().as_bytes();
+    if home.iter().any(|byte| b":\n".contains(byte)) {
+        b"/"
+    } else {
+        home
+    }
+}
+
+/// The nodes through which programs reach a graphics card, and the driver that Wine's
+/// synchronisation uses when the host has it.
+fn graphics_nodes(dev: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(names(dev)?
+        .into_iter()
+        .filter(|name| name == "dri" || name == "ntsync" || name.as_bytes().starts_with(b"nvidia"))
+        .map(|name| dev.join(name))
+        .collect())
+}
+
+/// The folder of each graphics card. `class/drm` has every card that renders, the PCI list also one
+/// whose driver keeps out of `class/drm`, as NVIDIA's can.
+fn cards(sys: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    let class = sys.join("class/drm");
+    let rendering = names(&class)?
+        .into_iter()
+        .filter(|name| name.as_bytes().starts_with(b"renderD"))
+        .map(|name| class.join(name).join("device"));
+    let devices = sys.join("bus/pci/devices");
+    let displays = names(&devices)?
+        .into_iter()
+        .map(|name| devices.join(name))
+        .filter(|device| {
+            // PCI's class for display controllers.
+            fs::read(device.join("class")).is_ok_and(|class| class.starts_with(b"0x03"))
+        });
+    Ok(rendering
+        .chain(displays)
+        .filter_map(|device| fs::canonicalize(device).ok())
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn graphics_nodes_are_the_only_ones_taken() {
+        let dev = tempfile::tempdir().unwrap();
+        for name in [
+            "dri",
+            "nvidia-caps",
+            "nvidia0",
+            "nvidia1",
+            "nvidiactl",
+            "nvidia-uvm",
+            "ntsync",
+            "hidraw0",
+            "input",
+            "kmsg",
+            "notnvidia0",
+            "uinput",
+            "video0",
+        ] {
+            fs::create_dir_all(dev.path().join(name)).unwrap();
+        }
+        let nodes = graphics_nodes(dev.path()).unwrap();
+        let expected = [
+            "dri",
+            "ntsync",
+            "nvidia-caps",
+            "nvidia-uvm",
+            "nvidia0",
+            "nvidia1",
+            "nvidiactl",
+        ]
+        .map(|name| dev.path().join(name));
+        assert_eq!(nodes, expected);
+        assert_eq!(
+            graphics_nodes(&dev.path().join("gone")).unwrap(),
+            Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn cards_are_found_with_and_without_a_render_node() {
+        let sys = tempfile::tempdir().unwrap();
+        let sys = fs::canonicalize(sys.path()).unwrap();
+        for (device, class) in [
+            ("0000:03:00.0", "0x030000\n"),
+            ("0000:04:00.0", "0x030200\n"),
+            ("0000:05:00.0", "0x020000\n"),
+        ] {
+            let folder = sys.join("devices/pci0000:00").join(device);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("class"), class).unwrap();
+            fs::create_dir_all(sys.join("bus/pci/devices")).unwrap();
+            symlink(&folder, sys.join("bus/pci/devices").join(device)).unwrap();
+        }
+        let platform = sys.join("devices/platform/gpu");
+        fs::create_dir_all(&platform).unwrap();
+        for (node, device) in [
+            ("renderD128", sys.join("devices/pci0000:00/0000:03:00.0")),
+            ("renderD129", platform.clone()),
+            ("card2", sys.join("devices/pci0000:00/0000:05:00.0")),
+        ] {
+            let folder = sys.join("class/drm").join(node);
+            fs::create_dir_all(&folder).unwrap();
+            symlink(device, folder.join("device")).unwrap();
+        }
+        let expected = BTreeSet::from([
+            sys.join("devices/pci0000:00/0000:03:00.0"),
+            sys.join("devices/pci0000:00/0000:04:00.0"),
+            platform,
+        ]);
+        assert_eq!(cards(&sys).unwrap(), expected);
+    }
+
+    #[test]
+    fn home_that_would_break_the_user_list_is_left_out() {
+        let fields = ["/data/game/home", "/a:b/home", "/a\nroot:x:0:0::/:/bin/sh"]
+            .map(|home| passwd_field(Path::new(home)));
+        assert_eq!(fields, [b"/data/game/home".as_slice(), b"/", b"/"]);
+    }
+}

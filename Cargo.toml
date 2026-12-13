@@ -27,6 +27,19 @@ vulkano = { version = "0.35.2", default-features = false }
 tempfile = "3.27"
 i-slint-core = { version = "1.19.1", default-features = false } # reads the tree Slint hands to screen readers; `slint` pins it to its own version
 
+[target.'cfg(target_os = "linux")'.dependencies]
+close_fds = "0.3.2"
+command-fds = "0.3.4"
+keyutils = "0.4.0"
+rustix = { version = "1.1.6", features = ["event", "process"] }
+tempfile = "3.27"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32.13", features = ["server"] }
+wayland-server = "0.31.14"
+
 [build-dependencies]
 slint-build = "1.19.1"
 
