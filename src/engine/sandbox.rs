@@ -53,8 +53,9 @@ pub struct Sandbox {
     pub read_only: Vec<PathBuf>,
     /// The folders the person added.
     pub extra: Vec<ExtraFolder>,
-    /// The socket of the person's Wayland session.
-    pub wayland: PathBuf,
+    /// The socket of the person's Wayland session. A program that opens no window, such as one
+    /// that prepares the game's Windows folder, gets none.
+    pub wayland: Option<PathBuf>,
     /// Variables for the game. One that is not on the sandbox's list is refused.
     pub environment: Vec<(OsString, OsString)>,
     pub program: PathBuf,
@@ -86,14 +87,18 @@ impl Sandbox {
         if output.is_terminal() {
             return Err(Error::OutputIsATerminal);
         }
-        let wayland = folders::wayland_socket(self)?;
-        let mounts = folders::resolve(self, &wayland)?;
+        let wayland = self
+            .wayland
+            .as_deref()
+            .map(folders::wayland_socket)
+            .transpose()?;
+        let mounts = folders::resolve(self, wayland.as_deref())?;
         let environment = environment::build(self)?;
         let bubblewrap = usable_bubblewrap()?;
-        let restricted = connection::restrict(&wayland);
-        let socket = match &restricted {
-            Ok(restricted) => &restricted.socket,
-            Err(_) => wayland.as_path(),
+        let restricted = wayland.as_deref().map(connection::restrict);
+        let socket = match (&restricted, &wayland) {
+            (Some(Ok(restricted)), _) => Some(restricted.socket.as_ref()),
+            (_, wayland) => wayland.as_deref(),
         };
         let mut command = helper(bubblewrap);
         arguments::add(&mut command, self, socket, &mounts, &environment).map_err(Error::Start)?;

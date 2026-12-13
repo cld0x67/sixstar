@@ -1115,7 +1115,7 @@ fn every_path_of_the_description_is_checked() {
             " is not a full path".to_owned(),
         ),
         (
-            |sandbox| sandbox.wayland.set_file_name("wayland-8"),
+            |sandbox| sandbox.wayland.as_mut().unwrap().set_file_name("wayland-8"),
             format!("{root}/run/wayland-8 is no Wayland socket"),
         ),
         (
@@ -1211,7 +1211,7 @@ fn wayland_socket_may_be_named_through_a_link() {
     let user = rustix::process::getuid().as_raw();
     let asked = [format!("unix /run/user/{user}/wayland-0")];
     let mut sandbox = fixture.sandbox(&asked);
-    sandbox.wayland = link;
+    sandbox.wayland = Some(link);
     assert_eq!(
         probe::answers(&fixture::text(fixture.run(&sandbox))),
         format!("{} = wayland-7", asked[0])

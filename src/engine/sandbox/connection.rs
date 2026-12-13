@@ -55,6 +55,8 @@ pub enum WindowConnection {
     /// The one that every program of the person has. On some desktops the game can type keys,
     /// record the screen or read the clipboard through it.
     Plain(NotRestricted),
+    /// The description gave no Wayland socket: the program can open no window.
+    None,
 }
 
 /// Why the game's window has the plain connection.

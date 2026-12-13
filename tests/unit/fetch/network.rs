@@ -1,7 +1,7 @@
 //! Cut lines, wrong files, several addresses, and what a request may go to.
 
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -201,9 +201,8 @@ fn a_wrong_download_has_a_reason_of_its_own_and_leaves_the_version_before() {
     type Expected = fn(&FetchError) -> bool;
     let data = Scratch::new("reasons");
     let before = install(&data, "2.0", b"before");
-    let free = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
-    let nobody = free.local_addr().expect("the local address");
-    drop(free);
+    // A port below 1024 is never handed out for port 0, so no server of the tests can take it.
+    let nobody = SocketAddr::from(([127, 0, 0, 1], 1));
     let file = b"0123456789";
     let cases: [(&str, Answer, Expected, usize); 9] = [
         (

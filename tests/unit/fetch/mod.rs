@@ -5,7 +5,8 @@
 mod archives;
 mod limits;
 mod network;
-mod server;
+
+use crate::engine::test_server as server;
 
 use std::collections::BTreeMap;
 use std::env;

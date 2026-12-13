@@ -133,6 +133,16 @@ pub fn fetch(
     )
 }
 
+/// Whether the package is complete in the data folder as [`Existing::Trust`] takes it, so that
+/// [`fetch`] would need no network for it. Changes nothing.
+pub fn is_complete(data_folder: &Path, package: &Package) -> bool {
+    let version = data_folder
+        .join(TOOLS_FOLDER)
+        .join(&package.name)
+        .join(&package.version);
+    package.check().is_ok() && record::made_from(&version, package).is_some()
+}
+
 /// How patient a call is. Only a test build has the door to a server without HTTPS.
 #[derive(Debug, Clone)]
 pub(crate) struct Conduct {
@@ -147,7 +157,7 @@ pub(crate) struct Conduct {
 }
 
 impl Conduct {
-    const RELEASED: Self = Self {
+    pub(crate) const RELEASED: Self = Self {
         silence: Duration::from_secs(30),
         connect: Duration::from_secs(15),
         pauses: [Duration::from_secs(1), Duration::from_secs(4)],
@@ -155,6 +165,18 @@ impl Conduct {
         #[cfg(test)]
         door: None,
     };
+
+    /// A quick conduct that also asks the test server at `door`, for the tests of other parts.
+    #[cfg(test)]
+    pub(crate) fn through(door: std::net::SocketAddr) -> Self {
+        Self {
+            silence: Duration::from_secs(60),
+            connect: Duration::from_secs(60),
+            pauses: [Duration::from_millis(1), Duration::from_millis(2)],
+            report_every: Duration::ZERO,
+            door: Some(door),
+        }
+    }
 }
 
 pub(crate) fn fetch_with(

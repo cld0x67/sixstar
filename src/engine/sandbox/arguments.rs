@@ -78,7 +78,7 @@ const GATE: &str = r#"mkdir -p -- "$HOME" && echo >&0 && read -r go && exec "$@"
 pub(super) fn add(
     command: &mut Command,
     sandbox: &Sandbox,
-    wayland: &Path,
+    wayland: Option<&Path>,
     mounts: &[Mount],
     environment: &BTreeMap<OsString, OsString>,
 ) -> io::Result<()> {
@@ -103,7 +103,9 @@ pub(super) fn add(
     }
     layout.command.args(["--perms", "0700", "--dir"]);
     layout.command.arg(&runtime);
-    layout.bind("--ro-bind", wayland, &runtime.join("wayland-0"));
+    if let Some(wayland) = wayland {
+        layout.bind("--ro-bind", wayland, &runtime.join("wayland-0"));
+    }
     layout.folders(mounts);
     layout.command.args(["--remount-ro", "/"]);
 
@@ -112,7 +114,9 @@ pub(super) fn add(
     layout.variable("LOGNAME", USER);
     layout.variable("PATH", "/usr/local/bin:/usr/bin:/bin");
     layout.variable("USER", USER);
-    layout.variable("WAYLAND_DISPLAY", "wayland-0");
+    if wayland.is_some() {
+        layout.variable("WAYLAND_DISPLAY", "wayland-0");
+    }
     layout.variable("XDG_RUNTIME_DIR", &runtime);
     for (name, value) in environment {
         layout.variable(name, value);

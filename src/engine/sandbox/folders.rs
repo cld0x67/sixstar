@@ -64,19 +64,19 @@ impl Mount {
 }
 
 /// The session's socket without links.
-pub(super) fn wayland_socket(sandbox: &Sandbox) -> Result<PathBuf, Error> {
-    refuse_unclear(&sandbox.wayland)?;
+pub(super) fn wayland_socket(wayland: &Path) -> Result<PathBuf, Error> {
+    refuse_unclear(wayland)?;
     let is_socket =
         |path: &PathBuf| fs::metadata(path).is_ok_and(|found| found.file_type().is_socket());
-    fs::canonicalize(&sandbox.wayland)
+    fs::canonicalize(wayland)
         .ok()
         .filter(is_socket)
-        .ok_or_else(|| Error::NoWaylandSocket(sandbox.wayland.clone()))
+        .ok_or_else(|| Error::NoWaylandSocket(wayland.to_path_buf()))
 }
 
 /// Every mount of the description, a folder before what lies in it. `wayland` is the socket
 /// without links.
-pub(super) fn resolve(sandbox: &Sandbox, wayland: &Path) -> Result<Vec<Mount>, Error> {
+pub(super) fn resolve(sandbox: &Sandbox, wayland: Option<&Path>) -> Result<Vec<Mount>, Error> {
     refuse_unclear(&sandbox.program)?;
     let mut mounts = vec![Mount::new(&sandbox.game, true)?];
     for path in &sandbox.read_only {
@@ -109,11 +109,15 @@ pub(super) fn resolve(sandbox: &Sandbox, wayland: &Path) -> Result<Vec<Mount>, E
     Ok(mounts)
 }
 
-fn refuse_protected(sandbox: &Sandbox, wayland: &Path, mounts: &[Mount]) -> Result<(), Error> {
+fn refuse_protected(
+    sandbox: &Sandbox,
+    wayland: Option<&Path>,
+    mounts: &[Mount],
+) -> Result<(), Error> {
     // The person's own come first: they say more about a folder that shows several of these.
     let not_whole = [sandbox.person_home.as_path()]
         .into_iter()
-        .chain(wayland.parent())
+        .chain(wayland.and_then(Path::parent))
         .chain(NOT_WHOLE.map(Path::new))
         .map(|path| (path, false));
     let closed = [sandbox.config.as_path()]

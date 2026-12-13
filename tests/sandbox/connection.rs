@@ -36,6 +36,39 @@ fn run(fixture: &Fixture, sandbox: &Sandbox) -> (WindowConnection, String) {
     (window, fixture.answers())
 }
 
+/// A program that opens no window, as the one that makes the prefix, gets no socket of the session
+/// and no name of one, also while the session is open.
+#[test]
+fn without_a_socket_the_program_gets_none_and_no_name_of_one() {
+    let fixture = Fixture::new();
+    fixture.open_session();
+    let session = session_folder();
+    let mut sandbox = fixture.sandbox(&[
+        format!("list {}", session.display()),
+        format!("unix {}", session.join("wayland-0").display()),
+    ]);
+    sandbox.wayland = None;
+    let running = fixture.start(&sandbox).unwrap();
+    assert_eq!(*running.window(), WindowConnection::None);
+    wait_until("the program ends", || running.try_wait().is_some());
+    assert_eq!(
+        fixture.answers(),
+        format!(
+            "list {0} = \nunix {0}/wayland-0 = No such file or directory",
+            session.display()
+        )
+    );
+    let environment = fixture.inside(&["environment".to_owned()]);
+    assert!(
+        environment.contains("WAYLAND_DISPLAY=wayland-0"),
+        "{environment}"
+    );
+    let mut without = fixture.sandbox(&["environment".to_owned()]);
+    without.wayland = None;
+    let environment = probe::answers(&fixture::text(fixture.run(&without)));
+    assert!(!environment.contains("WAYLAND_DISPLAY"), "{environment}");
+}
+
 /// One socket is there, and it offers `offers`.
 fn one_socket(offers: &str) -> String {
     let [sockets, offered] = questions();

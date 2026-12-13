@@ -111,7 +111,7 @@ pub(super) fn read_pieces<E>(
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Record {
+pub(super) struct Record {
     /// The SHA-256 of the file that was downloaded, and what was made of it.
     sha256: Sha256,
     kind: Kind,
@@ -162,19 +162,20 @@ pub(super) fn holds(
     existing: Existing,
     reporter: &mut Reporter<'_>,
 ) -> Result<bool, FetchError> {
-    let Ok(file) = File::open(version.join(RECORD_FILE)) else {
+    let Some(record) = made_from(version, package) else {
         return Ok(false);
     };
-    let Ok(record) = serde_json::from_reader::<_, Record>(BufReader::new(file)) else {
-        return Ok(false);
-    };
-    if record.sha256 != package.sha256 || record.kind != package.kind {
-        return Ok(false);
-    }
     match existing {
         Existing::Trust => Ok(true),
         Existing::Check => unchanged(&version.join(FILES_FOLDER), &record.entries, reporter),
     }
+}
+
+/// The version's record, when the version was made from this very package.
+pub(super) fn made_from(version: &Path, package: &Package) -> Option<Record> {
+    let file = File::open(version.join(RECORD_FILE)).ok()?;
+    let record: Record = serde_json::from_reader(BufReader::new(file)).ok()?;
+    (record.sha256 == package.sha256 && record.kind == package.kind).then_some(record)
 }
 
 /// Looks at every name first, because a missing file is found at once that way, then reads the

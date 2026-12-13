@@ -36,11 +36,12 @@ impl Running {
     /// until then.
     pub(super) fn start(
         command: Command,
-        restricted: Result<Restricted, NotRestricted>,
+        restricted: Option<Result<Restricted, NotRestricted>>,
     ) -> Result<Self, Error> {
         let (restricted, window) = match restricted {
-            Ok(restricted) => (Some(restricted), WindowConnection::Restricted),
-            Err(why) => (None, WindowConnection::Plain(why)),
+            Some(Ok(restricted)) => (Some(restricted), WindowConnection::Restricted),
+            Some(Err(why)) => (None, WindowConnection::Plain(why)),
+            None => (None, WindowConnection::None),
         };
         let ended = Arc::<OnceLock<_>>::default();
         let end = Arc::clone(&ended);
