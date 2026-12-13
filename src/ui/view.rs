@@ -7,7 +7,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::markup::{
-    AppWindow, MainView, Panel, PathView, SlotView, StepState, StepView, SwitchView,
+    Air, AppWindow, MainView, Panel, PathView, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
     Access, Event, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step,
@@ -103,6 +103,7 @@ impl AppWindow {
             |model| view.set_log(model),
         );
         view.set_panel(panel);
+        view.set_pool_float(pool_float(screen));
     }
 
     /// Calls `report` on the window's thread for everything a person does. It must return at once:
@@ -237,6 +238,18 @@ fn missing_file(screen: &Screen) -> Option<&'static str> {
         (false, false) => {
             Some("Choose your game folder or the exe. The other one is found for you.")
         }
+    }
+}
+
+/// Flat after the game died, half full until a file is chosen.
+fn pool_float(screen: &Screen) -> Air {
+    let has_path = |slot: &Slot| matches!(slot, Slot::Filled { .. });
+    if matches!(screen.stage, Stage::Crashed(_)) {
+        Air::Flat
+    } else if has_path(&screen.folder) || has_path(&screen.exe) {
+        Air::Full
+    } else {
+        Air::Half
     }
 }
 

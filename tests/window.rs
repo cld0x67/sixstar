@@ -8,8 +8,10 @@ use std::process::{self, Command};
 
 use common::screens::{self, SIZES};
 use common::{HeadlessWindow, Picture, Request, Rgb};
+use i_slint_core::graphics::{IntSize, image_to_rgba8_with_target_size};
+use i_slint_core::window::WindowInner;
 use sixstar::ui::AppWindow;
-use slint::{ComponentHandle, LogicalSize};
+use slint::{ComponentHandle, Image, LogicalSize, Rgba8Pixel};
 
 const DESKTOP_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"];
 const PICTURE_DIR: &str = "SIXSTAR_PICTURE_DIR";
@@ -100,15 +102,20 @@ fn page_carries_the_measured_gradient_at_both_sizes() {
         ((510, 790), [0x4D, 0x31, 0x57]),
         ((100, 980), [0x43, 0x2B, 0x4F]),
     ];
+    // The pool float lies over the lower left of the page, 6 to 12 percent lighter than it.
+    let through_float = |drawn: u8, expected: u8| {
+        let lighter = |share: f64| share.mul_add(f64::from(255 - expected), f64::from(expected));
+        (lighter(0.06) - 6.0..=lighter(0.12) + 6.0).contains(&f64::from(drawn))
+    };
     for picture in draw_without_display("gradient", "found", None) {
-        for ((x, y), expected) in stops {
+        for (index, ((x, y), expected)) in stops.into_iter().enumerate() {
             let (x, y) = (x * picture.width / 1920, y * picture.height / 1080);
             let drawn = picture.pixel(x, y);
+            let pairs = || drawn.into_iter().zip(expected);
+            let bare = pairs().all(|(drawn, expected)| drawn.abs_diff(expected) <= 6);
+            let lower = index >= 2;
             assert!(
-                drawn
-                    .iter()
-                    .zip(expected)
-                    .all(|(drawn, expected)| drawn.abs_diff(expected) <= 6),
+                bare || lower && pairs().all(|(drawn, expected)| through_float(drawn, expected)),
                 "{}x{} at {x},{y}: {drawn:02X?}, expected {expected:02X?}",
                 picture.width,
                 picture.height
@@ -158,4 +165,108 @@ fn window_asks_for_its_title_and_sizes() {
         minimum: Some(LogicalSize::new(760.0, 560.0)),
     };
     assert_eq!(headless.request(), Some(expected));
+}
+
+fn asset(name: &str) -> Image {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join(name);
+    Image::load_from_path(&path).unwrap_or_else(|_| panic!("load {}", path.display()))
+}
+
+fn pixels(image: &Image) -> Vec<Rgba8Pixel> {
+    image
+        .to_rgba8()
+        .expect("an image with pixels")
+        .as_slice()
+        .to_vec()
+}
+
+#[test]
+fn window_carries_the_icon() {
+    let _headless = HeadlessWindow::install();
+    let window = AppWindow::new().expect("create the window");
+    let icon = WindowInner::from_pub(window.window())
+        .window_item()
+        .expect("a window")
+        .as_pin_ref()
+        .icon();
+    assert_eq!(pixels(&icon), pixels(&asset("icon.svg")));
+}
+
+#[test]
+fn icon_comes_in_every_size_drawn_from_its_svg() {
+    let svg = asset("icon.svg");
+    for size in [16_u32, 32, 48, 64, 128, 256, 512] {
+        let png = asset(&format!("icon-{size}.png"))
+            .to_rgba8()
+            .expect("a picture");
+        assert_eq!((png.width(), png.height()), (size, size));
+        let drawn = image_to_rgba8_with_target_size(&svg, IntSize::new(size, size))
+            .expect("the icon drawn at this size");
+        assert!(png.as_slice() == drawn.as_slice(), "{size}: not the SVG");
+    }
+}
+
+#[test]
+fn icon_at_32_still_has_a_body_and_two_grips() {
+    let icon = asset("icon-32.png").to_rgba8().expect("a picture");
+    let light_runs = |y: usize| {
+        let row = &icon.as_slice()[y * 32..(y + 1) * 32];
+        let light = row
+            .iter()
+            .map(|pixel| pixel.a == 255 && [pixel.r, pixel.g, pixel.b].iter().all(|&c| c > 0xC0));
+        light
+            .scan(false, |before, now| {
+                let starts = now && !*before;
+                *before = now;
+                Some(starts)
+            })
+            .filter(|&starts| starts)
+            .count()
+    };
+    assert_eq!((light_runs(12), light_runs(20)), (1, 2));
+}
+
+/// The float's outline and layers, without their colours.
+fn float_shape(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join(name);
+    let svg = fs::read_to_string(&path).expect("read the drawing");
+    let between = |start: &str, end: &str| {
+        let (_, after) = svg.split_once(start).expect("the start");
+        let (inside, _) = after.split_once(end).expect("the end");
+        inside.to_owned()
+    };
+    let outline = between(r#"<path id="outline" d=""#, r#"""#);
+    let layers = between(r#"<g id="float">"#, "</g>");
+    let mut shape = outline;
+    for line in layers.lines().map(str::trim) {
+        shape.push('\n');
+        let mut colour = false;
+        for (index, part) in line.split('"').enumerate() {
+            if index > 0 {
+                shape.push('"');
+            }
+            shape.push_str(if colour && part.starts_with('#') {
+                "#"
+            } else {
+                part
+            });
+            colour = part.ends_with("fill=") || part.ends_with("stroke=");
+        }
+    }
+    shape
+}
+
+#[test]
+fn icon_holds_the_float_of_the_window() {
+    let window = float_shape("float-full.svg");
+    assert!(
+        window.contains(r##"<use href="#outline" fill="#"/>"##) && window.contains("<circle "),
+        "{window}"
+    );
+    assert_ne!(float_shape("float-half.svg"), window);
+    assert_eq!(float_shape("icon.svg"), window);
 }

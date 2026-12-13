@@ -2,6 +2,7 @@
 mod common;
 
 mod controls;
+mod float;
 mod layout;
 mod look;
 mod opened;

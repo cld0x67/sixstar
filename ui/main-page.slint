@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import {
     ArrowButton, FittedText, Hairline, Heading, PlayBar, StepDot, SwitchRow, TextButton
 } from "controls.slint";
+import { Air } from "pool-float.slint";
 
 /// A path cut into the pieces its short form is put together from.
 export struct PathView {
@@ -55,6 +56,8 @@ export global MainView {
     in property <[StepView]> steps;
     in property <float> progress;
     in property <[string]> log;
+
+    in property <Air> pool-float;
 
     callback choose-folder();
     callback choose-exe();

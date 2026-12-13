@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280" width="480" height="280">
+  <!-- Tone on tone: the mask's grey is how much white lies over the page. -->
+  <defs>
+    <path id="outline" d="M200 84C244 74 298.5 61.1 332.7 62.6C369 69.3 393.3 88.4 400.4 122.7C415.2 159.6 421.1 217.7 417.7 256.4C415.2 289.3 397.5 298.6 372.2 294C343.5 292.1 329 284.1 313.8 270.9C300.4 249.9 271.8 231.9 237.4 226.1C223.9 226.3 207.1 224.7 198.9 224.9C192.9 224.7 176.1 226.3 162.6 226.1C128.2 231.9 99.6 249.9 86.2 270.9C71 284.1 56.5 292.1 27.8 294C2.5 298.6 -15.2 289.3 -17.7 256.4C-21.1 217.7 -15.2 159.6 -0.4 122.7C6.7 88.4 31 69.3 67.3 62.6C101.5 61.1 156 74 200 84Z"/>
+    <mask id="tone" maskUnits="userSpaceOnUse" x="0" y="0" width="480" height="280">
+      <g transform="translate(240 131) rotate(1 0 150) scale(0.8 0.3) translate(-200 0)">
+        <use href="#outline" fill="none" stroke="#161616" stroke-width="131" stroke-linejoin="round" stroke-dasharray="220 160 440 140 340 180" transform="translate(0 10)"/>
+        <use href="#outline" fill="none" stroke="#000" stroke-width="125" stroke-linejoin="round" transform="translate(0 10)"/>
+        <use href="#outline" fill="none" stroke="#161616" stroke-width="75" stroke-linejoin="round" stroke-dasharray="380 110 260 130 480 100" transform="translate(0 10)"/>
+        <use href="#outline" fill="none" stroke="#000" stroke-width="69" stroke-linejoin="round" transform="translate(0 10)"/>
+        <g id="float">
+          <use href="#outline" fill="#0F0F0F" transform="translate(0 4)"/>
+          <use href="#outline" fill="none" stroke="#1D1D1D" stroke-width="39" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 4)"/>
+          <use href="#outline" fill="none" stroke="#0F0F0F" stroke-width="36" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 4)"/>
+          <use href="#outline" fill="#171717"/>
+          <use href="#outline" fill="#191919" transform="translate(200 150) scale(0.7) translate(-206 -160)"/>
+          <use href="#outline" fill="none" stroke="#181818" stroke-width="36" stroke-linejoin="round" stroke-linecap="round"/>
+          <use href="#outline" fill="none" stroke="#1C1C1C" stroke-width="18" stroke-linejoin="round" stroke-linecap="round" transform="translate(-1 -1.5)"/>
+          <path d="M150 56C156 70 158 84 156 98" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M156 56C162 70 164 84 162 98" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M236 58C232 72 232 86 236 100" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M242 58C238 72 238 86 242 100" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M58 86C70 96 76 108 78 122" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M64 84C76 94 82 106 84 120" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M362 96C352 106 348 118 348 132" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M368 98C358 108 354 120 354 134" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M392 196C404 200 418 200 432 196" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M392 202C404 206 418 206 432 202" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M8 196C-4 200 -18 200 -32 196" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M8 202C-4 206 -18 206 -32 202" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M286 216C292 230 300 242 310 250" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M292 214C298 228 306 240 316 248" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M114 216C108 230 100 242 90 250" fill="none" stroke="#111111" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M108 214C102 228 94 240 84 248" fill="none" stroke="#1D1D1D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M101.5 136.5a10.5 10.5 0 0 1 21 0V145.5H131.5a10.5 10.5 0 0 1 0 21H122.5V175.5a10.5 10.5 0 0 1 -21 0V166.5H92.5a10.5 10.5 0 0 1 0 -21H101.5Z" fill="#0F0F0F" transform="translate(1.5 1.5)"/>
+          <path d="M101.5 136.5a10.5 10.5 0 0 1 21 0V145.5H131.5a10.5 10.5 0 0 1 0 21H122.5V175.5a10.5 10.5 0 0 1 -21 0V166.5H92.5a10.5 10.5 0 0 1 0 -21H101.5Z" fill="#1D1D1D"/>
+          <circle cx="289.5" cy="132.5" r="11" fill="#0F0F0F"/>
+          <circle cx="288" cy="131" r="11" fill="#1D1D1D"/>
+          <circle cx="314.5" cy="157.5" r="11" fill="#0F0F0F"/>
+          <circle cx="313" cy="156" r="11" fill="#1D1D1D"/>
+          <circle cx="264.5" cy="157.5" r="11" fill="#0F0F0F"/>
+          <circle cx="263" cy="156" r="11" fill="#1D1D1D"/>
+          <circle cx="289.5" cy="182.5" r="11" fill="#0F0F0F"/>
+          <circle cx="288" cy="181" r="11" fill="#1D1D1D"/>
+          <g transform="translate(372 246) rotate(-9)"><rect x="-26" y="-20" width="52" height="40" rx="7" fill="#1F1F1F"/><rect x="-21" y="-15" width="42" height="30" rx="4" fill="#1B1B1B"/></g>
+          <ellipse cx="344" cy="66" rx="8" ry="8" fill="#1A1A1A"/>
+        </g>
+      </g>
+    </mask>
+  </defs>
+  <rect width="480" height="280" fill="#fff" mask="url(#tone)"/>
+</svg>

@@ -37,6 +37,19 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
+    /// A picture from a renderer's own pixels, row by row.
+    pub(crate) fn from_rgba(width: usize, height: usize, pixels: &[Rgba8Pixel]) -> Self {
+        assert_eq!(pixels.len(), width * height);
+        Self {
+            width,
+            height,
+            pixels: pixels
+                .iter()
+                .map(|&Rgba8Pixel { r, g, b, .. }| [r, g, b])
+                .collect(),
+        }
+    }
+
     pub(crate) fn pixel(&self, x: usize, y: usize) -> Rgb {
         self.pixels[y * self.width + x]
     }
@@ -147,15 +160,7 @@ impl HeadlessWindow {
     pub(crate) fn picture(&self, width: u16, height: u16) -> Picture {
         self.resize(width, height);
         let snapshot = self.window.take_snapshot().expect("draw the window");
-        let pixels = snapshot
-            .as_slice()
-            .iter()
-            .map(|&Rgba8Pixel { r, g, b, .. }| [r, g, b]);
-        Picture {
-            width: width.into(),
-            height: height.into(),
-            pixels: pixels.collect(),
-        }
+        Picture::from_rgba(width.into(), height.into(), snapshot.as_slice())
     }
 
     /// Moves the clock that timers and animations read.

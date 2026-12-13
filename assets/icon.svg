@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <path id="outline" d="M200 60C240 60 290 52 322 56C356 60 378 78 386 104C396 140 404 200 402 246C400 282 380 304 352 304C326 304 312 286 300 262C288 236 268 212 236 210C222 210 210 212 200 212C190 212 178 210 164 210C132 212 112 236 100 262C88 286 74 304 48 304C20 304 0 282 -2 246C-4 200 4 140 14 104C22 78 44 60 78 56C110 52 160 60 200 60Z"/>
+    <linearGradient id="plum" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0.11" stop-color="#915187"/>
+      <stop offset="0.27" stop-color="#834B7E"/>
+      <stop offset="0.5" stop-color="#603C67"/>
+      <stop offset="0.73" stop-color="#4D3157"/>
+      <stop offset="0.93" stop-color="#432B4F"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#plum)"/>
+  <g transform="translate(256 133.2) scale(0.9 0.675) translate(-200 0)">
+    <g id="float">
+      <use href="#outline" fill="#E46A9E" transform="translate(0 12)"/>
+      <use href="#outline" fill="none" stroke="#FEC4D7" stroke-width="51" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 12)"/>
+      <use href="#outline" fill="none" stroke="#E46A9E" stroke-width="48" stroke-linejoin="round" stroke-linecap="round" transform="translate(0 12)"/>
+      <use href="#outline" fill="#F7C9DB"/>
+      <use href="#outline" fill="#FBDDE9" transform="translate(200 150) scale(0.7) translate(-206 -160)"/>
+      <use href="#outline" fill="none" stroke="#F3D5E2" stroke-width="48" stroke-linejoin="round" stroke-linecap="round"/>
+      <use href="#outline" fill="none" stroke="#FBEEF3" stroke-width="29.8" stroke-linejoin="round" stroke-linecap="round" transform="translate(-2 -4)"/>
+      <use href="#outline" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" transform="translate(-4 -8)"/>
+      <path d="M84 49C114 42 146 43 172 48" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M-4 150C-8 180 -8 210 -4 238" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M262 46C278 43 292 42 302 43" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M109.5 120.5a10.5 10.5 0 0 1 21 0V129.5H139.5a10.5 10.5 0 0 1 0 21H130.5V159.5a10.5 10.5 0 0 1 -21 0V150.5H100.5a10.5 10.5 0 0 1 0 -21H109.5Z" fill="#C8538A" transform="translate(1.5 5)"/>
+      <path d="M109.5 120.5a10.5 10.5 0 0 1 21 0V129.5H139.5a10.5 10.5 0 0 1 0 21H130.5V159.5a10.5 10.5 0 0 1 -21 0V150.5H100.5a10.5 10.5 0 0 1 0 -21H109.5Z" fill="#FD8AB4"/>
+      <path d="M112 119a6.5 6.5 0 0 1 13 0V131H137a6.5 6.5 0 0 1 0 13H125V156a6.5 6.5 0 0 1 -13 0V144H100a6.5 6.5 0 0 1 0 -13H112Z" fill="#FEC4D7"/>
+      <circle cx="281.5" cy="120" r="11" fill="#C8538A"/>
+      <circle cx="280" cy="115" r="11" fill="#FD8AB4"/>
+      <circle cx="277.5" cy="112" r="4.2" fill="#FEC4D7"/>
+      <circle cx="306.5" cy="145" r="11" fill="#C8538A"/>
+      <circle cx="305" cy="140" r="11" fill="#FD8AB4"/>
+      <circle cx="302.5" cy="137" r="4.2" fill="#FEC4D7"/>
+      <circle cx="256.5" cy="145" r="11" fill="#C8538A"/>
+      <circle cx="255" cy="140" r="11" fill="#FD8AB4"/>
+      <circle cx="252.5" cy="137" r="4.2" fill="#FEC4D7"/>
+      <circle cx="281.5" cy="170" r="11" fill="#C8538A"/>
+      <circle cx="280" cy="165" r="11" fill="#FD8AB4"/>
+      <circle cx="277.5" cy="162" r="4.2" fill="#FEC4D7"/>
+      <ellipse cx="339" cy="57" rx="9" ry="9" fill="#E46A9E"/>
+      <ellipse cx="338" cy="52" rx="8" ry="8" fill="#FD8AB4"/>
+      <ellipse cx="336" cy="50" rx="3.2" ry="3.2" fill="#FFFFFF"/>
+    </g>
+  </g>
+</svg>

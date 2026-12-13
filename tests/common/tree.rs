@@ -7,11 +7,11 @@ use i_slint_core::accessibility::{
 };
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{
-    AccessibleRole, ComplexText, FocusReason, Orientation, SimpleText, TextHorizontalAlignment,
-    TextWrap,
+    AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, FocusReason, ImageItem,
+    Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
 };
 use i_slint_core::window::{WindowAdapter, WindowInner};
-use slint::{Brush, ComponentHandle};
+use slint::{Brush, ComponentHandle, Image};
 
 use super::Rgb;
 
@@ -171,6 +171,44 @@ pub(crate) fn texts(window: &impl ComponentHandle) -> Vec<DrawnText> {
         .iter()
         .filter_map(|item| drawn_text(item, &adapter))
         .filter(|drawn| !drawn.text.is_empty())
+        .collect()
+}
+
+/// Every visible picture: where it stands and what it shows.
+pub(crate) fn images(window: &impl ComponentHandle) -> Vec<(Edges, Image)> {
+    visible_items(window)
+        .iter()
+        .filter_map(|item| {
+            let image = item.downcast::<ImageItem>()?;
+            Some((Edges::of(item), image.as_pin_ref().source()))
+        })
+        .collect()
+}
+
+/// Every visible rectangle that paints a background or a border.
+pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
+    let paints = |background: Brush, border: f32, border_color: Brush| {
+        !background.is_transparent() || border > 0.0 && !border_color.is_transparent()
+    };
+    let painting = |item: &ItemRc| {
+        if let Some(rectangle) = item.downcast::<Rectangle>() {
+            return !rectangle.as_pin_ref().background().is_transparent();
+        }
+        if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+            let rectangle = rectangle.as_pin_ref();
+            let border = rectangle.border_width().get();
+            return paints(rectangle.background(), border, rectangle.border_color());
+        }
+        item.downcast::<BorderRectangle>().is_some_and(|rectangle| {
+            let rectangle = rectangle.as_pin_ref();
+            let border = rectangle.border_width().get();
+            paints(rectangle.background(), border, rectangle.border_color())
+        })
+    };
+    visible_items(window)
+        .iter()
+        .filter(|item| painting(item))
+        .map(Edges::of)
         .collect()
 }
 
