@@ -3,10 +3,12 @@
 # a sound would be heard. Standard output and error belong to that command.
 #
 # $1 is `out` when the sound leaves through descriptor 8, and `silent` when it goes nowhere.
+# $2 is `in` when the microphone comes in through descriptor 7, and `none` when there is none.
 # Descriptor 9 gets one word, `ready` or the name of the program that failed.
 
 sound=$1
-shift
+microphone=$2
+shift 2
 
 own=$XDG_RUNTIME_DIR/sixstar-sound
 # Made here because pipewire-pulse looks for `pulse` and then makes it, and dies when a program that
@@ -15,9 +17,20 @@ own=$XDG_RUNTIME_DIR/sixstar-sound
 mkdir -p -m 0700 "$own" "$XDG_RUNTIME_DIR/pulse"
 export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
 
-output='node.name = sixstar node.description = Sixstar audio.position = [ FL FR ]'
+# The session manager makes the output with the highest priority the default one.
+output='node.name = sixstar node.description = Sixstar audio.position = [ FL FR ]
+    priority.session = 2000'
 tunnel=
 silence=
+loopback=
+if [ "$microphone" = in ]; then
+    # What the feeder plays to the sink comes out of the source, the only one besides the monitors.
+    loopback="{ name = libpipewire-module-loopback args = {
+        node.description = Microphone audio.position = [ FL FR ]
+        capture.props = { node.name = sixstar-microphone-feed media.class = Audio/Sink
+            priority.session = 0 }
+        playback.props = { node.name = sixstar-microphone media.class = Audio/Source } } }"
+fi
 if [ "$sound" = out ]; then
     # When the pipe is full it drops what does not fit, and never waits.
     tunnel="{ name = libpipewire-module-pipe-tunnel args = {
@@ -53,6 +66,7 @@ context.modules = [
     { name = libpipewire-module-link-factory }
     { name = libpipewire-module-session-manager }
     $tunnel
+    $loopback
 ]
 context.objects = [
     { factory = spa-node-factory args = {
@@ -86,13 +100,15 @@ fail() {
     exit 1
 }
 
-# Starts a program that goes on without being a child of the command: one that waits for all of its
-# children would never end.
+# Starts the program "$1" with the arguments after it, so that it goes on without being a child of
+# the command: one that waits for all of its children would never end. It reads what this function
+# is given to read: the shell gives a program it does not wait for /dev/null instead, unless that
+# program's own line says otherwise.
 start() {
     (
         # What an earlier game left in its home does not decide how these start.
         unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
-        HOME=$own PIPEWIRE_CONFIG_DIR=$own "$1" >/dev/null 2>&1 9>&- &
+        HOME=$own PIPEWIRE_CONFIG_DIR=$own "$@" <&0 >/dev/null 2>&1 7>&- 9>&- &
         echo $! >"$own/$1.pid"
     )
     started="$started $1"
@@ -122,16 +138,23 @@ server_answers() {
 # its end shows that it works.
 sound_is_heard() {
     head -c 3840 /dev/zero | timeout 5 pacat --playback >/dev/null 2>&1 &&
-        LC_ALL=C timeout 2 pactl info 2>/dev/null | grep -qx 'Default Sink: sixstar'
+        LC_ALL=C timeout 2 pactl info >"$own/info" 2>/dev/null &&
+        grep -qx 'Default Sink: sixstar' "$own/info" &&
+        { [ "$microphone" != in ] || grep -qx 'Default Source: sixstar-microphone' "$own/info"; }
 }
 
 started=
-start pipewire
+start pipewire </dev/null
 wait_for pipewire graph_stands
-start wireplumber 8>&-
-start pipewire-pulse 8>&-
+start wireplumber </dev/null 8>&-
+start pipewire-pulse </dev/null 8>&-
 wait_for pipewire-pulse server_answers
+if [ "$microphone" = in ]; then
+    # Plays what comes in to the microphone's sink, as the program inside asks for it.
+    start pacat --playback --raw --format=float32le --rate=48000 --channels=2 \
+        --latency-msec=20 --device=sixstar-microphone-feed 8>&- <&7
+fi
 wait_for wireplumber sound_is_heard
 
 echo ready >&9
-exec "$@" 8>&- 9>&-
+exec "$@" 7>&- 8>&- 9>&-

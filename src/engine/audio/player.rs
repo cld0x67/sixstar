@@ -1,4 +1,5 @@
-//! The thread that takes the game's sound out of the sandbox and plays it on the desktop.
+//! The threads that carry sound between the sandbox and the desktop, and the one that plays the
+//! game's sound there.
 
 use std::io::{self, PipeReader, PipeWriter, Read};
 use std::thread::{self, JoinHandle};
@@ -7,15 +8,20 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
-use super::bridge::{Bridge, CHANNELS, Frame};
+use super::Way;
+use super::bridge::{Bridge, CHANNELS, Frame, loudness};
 use super::desktop::{Address, Desktop, Event};
 
 /// How long until the desktop's sound server is tried again.
-const RETRY: Duration = Duration::from_millis(250);
+pub(super) const RETRY: Duration = Duration::from_millis(250);
+/// How long a server may take to open a stream, so that the caller learns within 2 s that it
+/// cannot be reached. One that answers takes milliseconds.
+const OPENING: Duration = Duration::from_secs(1);
 /// What a pipe holds unless somebody enlarges it.
 const PIPE: usize = 64 * 1024;
 
-/// Plays until it is dropped or nobody holds the other end of the pipe any more.
+/// Carries sound until it is dropped or nobody holds the other end of its pipe to the sandbox any
+/// more.
 #[derive(Debug)]
 pub(super) struct Player {
     /// Its end is the sign to stop.
@@ -24,27 +30,45 @@ pub(super) struct Player {
 }
 
 impl Player {
-    pub(super) fn start(samples: PipeReader, address: Option<Address>) -> io::Result<Self> {
+    /// Plays the game's sound on the desktop.
+    ///
+    /// `told` learns whether the desktop's sound server takes the sound, each time that changes.
+    pub(super) fn start(
+        samples: PipeReader,
+        address: Option<Address>,
+        told: impl Fn(bool) + Send + 'static,
+    ) -> io::Result<Self> {
         rustix::io::ioctl_fionbio(&samples, true)?;
+        Self::spawn("sound", move |stopped| {
+            Work {
+                samples: Samples {
+                    pipe: samples,
+                    buffer: vec![0; PIPE],
+                    filled: 0,
+                    given: 0,
+                },
+                stopped,
+                address,
+                start: Instant::now(),
+                stage: Stage::Away {
+                    retry_at: Duration::ZERO,
+                },
+                frames: Vec::new(),
+                reach: Reach::new(told),
+            }
+            .run();
+        })
+    }
+
+    /// Runs `work` on a thread named `name`, which ends when the pipe it is given ends.
+    pub(super) fn spawn(
+        name: &str,
+        work: impl FnOnce(PipeReader) + Send + 'static,
+    ) -> io::Result<Self> {
         let (stopped, stop) = io::pipe()?;
-        let work = Work {
-            samples: Samples {
-                pipe: samples,
-                buffer: vec![0; PIPE],
-                filled: 0,
-                given: 0,
-            },
-            stopped,
-            address,
-            start: Instant::now(),
-            stage: Stage::Away {
-                retry_at: Duration::ZERO,
-            },
-            frames: Vec::new(),
-        };
         let thread = thread::Builder::new()
-            .name("sound".to_owned())
-            .spawn(move || work.run())?;
+            .name(name.to_owned())
+            .spawn(move || work(stopped))?;
         Ok(Self {
             stop: Some(stop),
             thread: Some(thread),
@@ -71,9 +95,32 @@ struct Work {
     stage: Stage,
     /// Kept for its memory.
     frames: Vec<Frame>,
+    reach: Reach,
 }
 
-enum Stage {
+/// Whether the sound gets through the desktop, as the caller was last told.
+pub(super) struct Reach {
+    told: Box<dyn Fn(bool) + Send>,
+    reached: Option<bool>,
+}
+
+impl Reach {
+    pub(super) fn new(told: impl Fn(bool) + Send + 'static) -> Self {
+        Self {
+            told: Box::new(told),
+            reached: None,
+        }
+    }
+
+    pub(super) fn tell(&mut self, reached: bool) {
+        if self.reached != Some(reached) {
+            self.reached = Some(reached);
+            (self.told)(reached);
+        }
+    }
+}
+
+pub(super) enum Stage {
     Away {
         retry_at: Duration,
     },
@@ -81,7 +128,47 @@ enum Stage {
         desktop: Desktop,
         /// Stands as soon as the stream does.
         bridge: Option<Box<Bridge>>,
+        /// When a server that has not opened the stream yet counts as unreachable.
+        opened_by: Duration,
     },
+}
+
+impl Stage {
+    /// Connects to the server at `address` for a stream that goes `way`.
+    pub(super) fn connect(address: &Address, way: Way, now: Duration) -> io::Result<Self> {
+        Ok(Self::Connected {
+            desktop: Desktop::connect(address, way)?,
+            bridge: None,
+            opened_by: now + OPENING,
+        })
+    }
+
+    /// Whether the server took too long to open the stream: it is stuck, or too busy to be heard.
+    pub(super) fn is_overdue(&self, now: Duration) -> bool {
+        match self {
+            Self::Connected {
+                bridge: None,
+                opened_by,
+                ..
+            } => now >= *opened_by,
+            Self::Connected { .. } | Self::Away { .. } => false,
+        }
+    }
+
+    /// How long the thread may sleep before it tries the server again or gives up on its answer,
+    /// or `None` for as long as nothing happens.
+    pub(super) fn patience(&self, address: Option<&Address>, now: Duration) -> Option<Timespec> {
+        let until = match self {
+            Self::Away { retry_at } if address.is_some() => retry_at,
+            Self::Connected {
+                bridge: None,
+                opened_by,
+                ..
+            } => opened_by,
+            Self::Away { .. } | Self::Connected { .. } => return None,
+        };
+        Timespec::try_from(until.saturating_sub(now)).ok()
+    }
 }
 
 /// What woke the thread.
@@ -94,6 +181,9 @@ struct Woken {
 
 impl Work {
     fn run(mut self) {
+        if self.address.is_none() {
+            self.reach.tell(false);
+        }
         loop {
             let woken = match self.wait() {
                 Ok(woken) => woken,
@@ -108,40 +198,35 @@ impl Work {
                 return;
             }
             let now = self.start.elapsed();
-            if self.step(now, woken).is_err() {
-                // The server is not there, ended, or closed the stream. Another may come.
+            if self.step(now, woken).is_err() || self.stage.is_overdue(now) {
+                // The server is not there, ended, closed the stream or does not answer. Another may
+                // come.
                 self.stage = Stage::Away {
                     retry_at: now + RETRY,
                 };
+                self.reach.tell(false);
             }
         }
     }
 
     fn wait(&self) -> Result<Woken, Errno> {
-        let mut samples = PollFlags::empty();
-        let mut timeout = None;
-        let mut desktop = None;
-        match &self.stage {
-            Stage::Away { retry_at } if self.address.is_some() => {
-                let left = retry_at.saturating_sub(self.start.elapsed());
-                timeout = Some(Timespec {
-                    tv_sec: 0,
-                    tv_nsec: left.subsec_nanos().into(),
-                });
-            }
-            Stage::Away { .. } => {}
+        let timeout = self
+            .stage
+            .patience(self.address.as_ref(), self.start.elapsed());
+        let (samples, desktop) = match &self.stage {
+            Stage::Away { .. } => (PollFlags::empty(), None),
             Stage::Connected {
-                desktop: connection,
-                bridge,
+                desktop, bridge, ..
             } => {
-                if bridge.as_ref().is_some_and(|bridge| !bridge.is_full()) {
-                    samples = PollFlags::IN;
-                }
-                let mut wanted = PollFlags::IN;
-                wanted.set(PollFlags::OUT, connection.is_behind());
-                desktop = Some(PollFd::new(connection, wanted));
+                let room = bridge.as_ref().is_some_and(|bridge| !bridge.is_full());
+                let samples = if room {
+                    PollFlags::IN
+                } else {
+                    PollFlags::empty()
+                };
+                (samples, Some(desktop.poll_fd()))
             }
-        }
+        };
         // The end of either pipe is told whatever is asked for.
         let stopped = PollFd::new(&self.stopped, PollFlags::empty());
         let mut files = vec![stopped, PollFd::new(&self.samples.pipe, samples)];
@@ -161,14 +246,13 @@ impl Work {
                 if let Some(address) = &self.address
                     && now >= *retry_at
                 {
-                    self.stage = Stage::Connected {
-                        desktop: Desktop::connect(address)?,
-                        bridge: None,
-                    };
+                    self.stage = Stage::connect(address, Way::Speakers, now)?;
                 }
                 Ok(())
             }
-            Stage::Connected { desktop, bridge } => {
+            Stage::Connected {
+                desktop, bridge, ..
+            } => {
                 if woken.desktop {
                     for event in desktop.listen()? {
                         match (event, bridge.as_mut()) {
@@ -176,6 +260,7 @@ impl Work {
                                 // What waits there is from before the stream.
                                 drop(self.samples.read()?);
                                 *bridge = Some(Box::new(Bridge::new(now, length)));
+                                self.reach.tell(true);
                             }
                             (Event::Resized(length), Some(bridge)) => bridge.resize(length),
                             (Event::Asked(frames), Some(bridge)) => bridge.ask(now, frames),
@@ -224,11 +309,6 @@ impl Samples {
         self.given = size_of_val(frames);
         Ok(frames.iter().map(|frame| frame.map(loudness)))
     }
-}
-
-/// A sample as a part of full scale.
-fn loudness(sample: [u8; 4]) -> f32 {
-    i32::from_le_bytes(sample) as f32 / -(i32::MIN as f32)
 }
 
 #[cfg(test)]

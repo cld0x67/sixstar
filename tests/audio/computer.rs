@@ -1,21 +1,22 @@
 //! A person's computer with a desktop sound system of its own, in namespaces where nothing of the
 //! real one exists: no sound device, no session, no network.
 
+use std::collections::VecDeque;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use command_fds::{CommandFdExt, FdMapping};
 use rustix::process::{Pid, Signal, getpid, kill_process};
-use sixstar::engine::audio::{Audio, Inside, Settings};
+use sixstar::engine::audio::{Audio, Inside, Reach, Settings};
 
 use crate::recording::Recording;
 
@@ -24,6 +25,7 @@ const ENTERED: &str = "SIXSTAR_TEST_COMPUTER";
 const GAME: &str = "SIXSTAR_TEST_GAME";
 const FAKE: &str = "SIXSTAR_TEST_FAKE";
 const SILENT: &str = "SIXSTAR_TEST_SILENT";
+const HEARING: &str = "SIXSTAR_TEST_HEARING";
 
 /// Everything the desktop, the launcher and the game share.
 const SHARED: &str = "/tmp/shared";
@@ -157,8 +159,15 @@ pub(crate) fn start_desktop_without_output() -> Vec<Pid> {
     start_servers()
 }
 
-#[expect(clippy::zombie_processes, reason = "they end with the computer")]
+/// Starts the desktop's sound servers, each once the one before it listens.
 pub(crate) fn start_servers() -> Vec<Pid> {
+    // pipewire-pulse looks for this folder and then makes it, and ends when a program such as
+    // `pactl` makes it in between.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(runtime_folder().join("pulse"))
+        .expect("make a folder");
     let mut servers = Vec::new();
     for name in SERVERS {
         let log = fs::File::create(shared(&format!("{name}.log"))).expect("make a file");
@@ -167,14 +176,63 @@ pub(crate) fn start_servers() -> Vec<Pid> {
             .stderr(log)
             .spawn()
             .expect("start a server");
-        servers.push(Pid::from_child(&server));
-        if name == "pipewire" {
-            let socket = runtime_folder().join("pipewire-0");
-            wait_until("PipeWire listens", || UnixStream::connect(&socket).is_ok());
-        }
+        servers.push((name, server));
+        let socket = match name {
+            "pipewire" => "pipewire-0",
+            "pipewire-pulse" => "pulse/native",
+            _ => continue,
+        };
+        let socket = runtime_folder().join(socket);
+        serve_until(&mut servers, &format!("{name} listens"), || {
+            UnixStream::connect(&socket).is_ok()
+        });
     }
-    wait_until("the sound server answers", || run("pactl info").is_some());
+    serve_until(&mut servers, "the sound server answers", || {
+        run("pactl info").is_some()
+    });
     servers
+        .iter()
+        .map(|(_, server)| Pid::from_child(server))
+        .collect()
+}
+
+/// Waits until `done`, and fails at once when one of `servers` ended: that one never answers.
+fn serve_until(servers: &mut [(&str, Child)], what: &str, mut done: impl FnMut() -> bool) {
+    let mut ended = None;
+    let happened = happens_within(Duration::from_secs(60), || {
+        ended = servers.iter_mut().find_map(|(name, server)| {
+            let status = server.try_wait().expect("ask for a server")?;
+            Some((*name, status))
+        });
+        ended.is_some() || done()
+    });
+    let logs = || {
+        SERVERS
+            .map(|name| {
+                let log = fs::read_to_string(shared(&format!("{name}.log"))).unwrap_or_default();
+                format!("{name}:\n{log}")
+            })
+            .join("\n")
+    };
+    if let Some((name, status)) = ended {
+        panic!(
+            "never: {what}, because {name} ended with {status}\n{}",
+            logs()
+        );
+    }
+    assert!(happened, "never: {what}\n{}", logs());
+}
+
+/// Ends the desktop's sound system with `signal`, and waits until no program of it is left: a new
+/// one cannot start while the old one holds its lock. Those in the sandbox have the same names.
+pub(crate) fn end_desktop(servers: &[Pid], signal: Signal) {
+    for &server in servers {
+        kill_process(server, signal).expect("end a server");
+    }
+    wait_until("the sound system ends", || {
+        let left = processes(&SERVERS);
+        servers.iter().all(|server| !left.contains(server))
+    });
 }
 
 /// Adds a silent output, makes it the default one, and returns the number to remove it by.
@@ -209,9 +267,58 @@ pub(crate) fn ask(command: &str) -> String {
     run(command).unwrap_or_else(|| panic!("{command} failed"))
 }
 
-/// Records what an output of the desktop plays.
+pub(crate) const MICROPHONE: &str = "microphone";
+
+/// Adds a microphone, [`MICROPHONE`], that hears what is played to `voice`, makes it the default
+/// input, and returns the numbers to remove both by.
+pub(crate) fn add_microphone() -> [String; 2] {
+    let voice = ask("pactl load-module module-null-sink sink_name=voice rate=48000 channels=2");
+    // A monitor cannot be the default input.
+    let microphone = ask(&format!(
+        "pactl load-module module-remap-source master=voice.monitor source_name={MICROPHONE}"
+    ));
+    wait_until("the microphone is the default input", || {
+        ask("pactl info").contains(&format!("Default Source: {MICROPHONE}\n"))
+    });
+    [voice, microphone]
+}
+
+/// Plays the test's sound to `voice`, which the microphone hears.
 #[expect(clippy::zombie_processes, reason = "it ends with the computer")]
+pub(crate) fn speak() -> Pid {
+    let speaker = Command::new("pacat")
+        .args(["--playback", "--raw", "--format=float32le", "--rate=48000"])
+        .args(["--channels=2", "--latency-msec=100", "--device=voice"])
+        .arg(shared("sound"))
+        .spawn()
+        .expect("start a player");
+    Pid::from_child(&speaker)
+}
+
+/// The recording streams of the programs on the desktop, each by its names, as the desktop lists
+/// the programs that record. The streams of the sound server's own modules belong to no program.
+pub(crate) fn recording_streams() -> Vec<String> {
+    let list = ask("LC_ALL=C pactl list source-outputs");
+    list.split("Source Output #")
+        .skip(1)
+        .filter(|stream| !stream.contains("\tClient: n/a\n"))
+        .map(|stream| {
+            let names = stream.lines().map(str::trim).filter(|line| {
+                line.starts_with("application.name = ") || line.starts_with("media.name = ")
+            });
+            names.collect::<Vec<_>>().join(", ")
+        })
+        .collect()
+}
+
+/// Records what an output of the desktop plays.
 pub(crate) fn listen_to(output: &str) -> Recording {
+    record_from(&format!("{output}.monitor"))
+}
+
+/// Records what an input of the desktop gets.
+#[expect(clippy::zombie_processes, reason = "it ends with the computer")]
+pub(crate) fn record_from(input: &str) -> Recording {
     let mut recorder = Command::new("parec")
         .args([
             "--raw",
@@ -221,8 +328,7 @@ pub(crate) fn listen_to(output: &str) -> Recording {
         ])
         // Otherwise it goes on to another output when that becomes the default one.
         .arg("--property=node.dont-move=true")
-        .args(["--latency-msec=100", "--device"])
-        .arg(format!("{output}.monitor"))
+        .args(["--latency-msec=100", "--device", input])
         .stdout(Stdio::piped())
         .spawn()
         .expect("start a recorder");
@@ -234,8 +340,15 @@ pub(crate) fn listen_to(output: &str) -> Recording {
 pub(crate) struct Launcher {
     process: Child,
     orders: Option<ChildStdin>,
-    words: BufReader<ChildStdout>,
+    /// Each line it tells, with the moment it came.
+    lines: mpsc::Receiver<(Instant, String)>,
+    /// Lines read while another kind was looked for.
+    words: VecDeque<String>,
+    reaches: VecDeque<(Instant, String)>,
 }
+
+/// What the launcher tells of where the game's sound gets, as `told` gives it.
+const REACH: &str = "Reach ";
 
 impl Launcher {
     /// Starts `game`, a shell command, in the sandbox, and waits until it runs.
@@ -248,6 +361,20 @@ impl Launcher {
     /// The same with the sound switched off.
     pub(crate) fn silent(game: &str) -> Self {
         let mut launcher = Self::start(game, &[(SILENT, "yes")]);
+        assert_eq!(launcher.word(), "ready");
+        launcher
+    }
+
+    /// The same in a session that names no runtime folder, and so no sound server.
+    pub(crate) fn without_session(game: &str) -> Self {
+        let mut launcher = Self::start(game, &[("XDG_RUNTIME_DIR", "")]);
+        assert_eq!(launcher.word(), "ready");
+        launcher
+    }
+
+    /// The same with the microphone switched on too.
+    pub(crate) fn hearing(game: &str) -> Self {
+        let mut launcher = Self::start(game, &[(HEARING, "yes")]);
         assert_eq!(launcher.word(), "ready");
         launcher
     }
@@ -271,23 +398,90 @@ impl Launcher {
             .stdout(Stdio::piped())
             .spawn()
             .expect("start the launcher");
+        let words = BufReader::new(process.stdout.take().expect("a pipe was asked for"));
+        let (tell, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in words.lines() {
+                let line = line.expect("read from the launcher");
+                // The test harness in there speaks too, on the same line.
+                if let Some((_, word)) = line.split_once("launcher: ")
+                    && tell.send((Instant::now(), word.to_owned())).is_err()
+                {
+                    return;
+                }
+            }
+        });
         Self {
             orders: process.stdin.take(),
-            words: BufReader::new(process.stdout.take().expect("a pipe was asked for")),
+            lines,
+            words: VecDeque::new(),
+            reaches: VecDeque::new(),
             process,
         }
     }
 
     /// The next thing the launcher tells: `ready`, `over`, `stopped` or an error.
     pub(crate) fn word(&mut self) -> String {
-        for line in self.words.by_ref().lines() {
-            let line = line.expect("read from the launcher");
-            // The test harness in there speaks too, on the same line.
-            if let Some((_, word)) = line.split_once("launcher: ") {
-                return word.to_owned();
+        loop {
+            if let Some(word) = self.words.pop_front() {
+                return word;
+            }
+            self.read();
+        }
+    }
+
+    /// The next change in where the game's sound gets, and when it was told.
+    pub(crate) fn reach(&mut self) -> (Instant, String) {
+        loop {
+            if let Some(reach) = self.reaches.pop_front() {
+                return reach;
+            }
+            self.read();
+        }
+    }
+
+    /// The next change told for `way`, after those for the other way, which are left out.
+    pub(crate) fn next_reach_of(&mut self, way: &str) -> String {
+        loop {
+            let (_, reach) = self.reach();
+            if reach.starts_with(&format!("{REACH}{{ way: {way},")) {
+                return reach;
             }
         }
-        panic!("the launcher ended without a word");
+    }
+
+    /// Every change told so far and not read yet.
+    pub(crate) fn reaches_so_far(&mut self) -> Vec<String> {
+        self.has_told_more();
+        self.reaches.drain(..).map(|(_, reach)| reach).collect()
+    }
+
+    /// Whether the launcher told something that was not read yet.
+    pub(crate) fn has_told_more(&mut self) -> bool {
+        while let Ok((moment, line)) = self.lines.try_recv() {
+            self.sort(moment, line);
+        }
+        !self.words.is_empty() || !self.reaches.is_empty()
+    }
+
+    fn read(&mut self) {
+        // Longer than the longest game of these tests.
+        let (moment, line) = match self.lines.recv_timeout(Duration::from_secs(180)) {
+            Ok(told) => told,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the launcher told nothing in 180 s"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("the launcher ended without a word")
+            }
+        };
+        self.sort(moment, line);
+    }
+
+    fn sort(&mut self, moment: Instant, line: String) {
+        if line.starts_with(REACH) {
+            self.reaches.push_back((moment, line));
+        } else {
+            self.words.push_back(line);
+        }
     }
 
     /// Asks the launcher to end the game and its sound.
@@ -311,9 +505,11 @@ pub(crate) fn be_the_launcher() {
     let game = env::var_os(GAME).expect("only the other tests start this one");
     let settings = Settings {
         sound: env::var_os(SILENT).is_none(),
+        microphone: env::var_os(HEARING).is_some(),
     };
     let arguments = [OsString::from("-c"), game];
-    let (mut audio, inside) = match Audio::start(settings, "/bin/sh".into(), arguments) {
+    let told = |reach: Reach| say(&format!("{reach:?}"));
+    let (mut audio, inside) = match Audio::start(settings, "/bin/sh".into(), arguments, told) {
         Ok(started) => started,
         Err(error) => return say(&format!("{error:?}")),
     };

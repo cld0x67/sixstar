@@ -43,6 +43,11 @@ const MEAN_OVER: f64 = 1.0;
 /// A pause between two events counts no longer than this many seconds.
 const LONGEST_PAUSE: f64 = 0.1;
 
+/// A sample as a part of full scale.
+pub(super) fn loudness(sample: [u8; 4]) -> f32 {
+    i32::from_le_bytes(sample) as f32 / -(i32::MIN as f32)
+}
+
 const fn frames(time: Duration) -> usize {
     (time.as_millis() * RATE as u128 / 1000) as usize
 }
@@ -133,6 +138,11 @@ impl Bridge {
         self.receiver.length = length;
     }
 
+    /// What the receiver holds, as its requests tell it.
+    pub(super) fn holds(&self) -> usize {
+        self.receiver.holds()
+    }
+
     /// Whether the receiver stands still: nothing more should be taken until it asks again.
     pub(super) fn is_full(&self) -> bool {
         self.ready.len() >= FULL
@@ -156,6 +166,12 @@ impl Bridge {
         if receiver.holds() > 0 {
             receiver.step = frames.max(receiver.step - receiver.step / 16);
         }
+        self.keep_live();
+    }
+
+    /// While the receiver stands still, leaves out all but the newest sound it needs, for a sender
+    /// that cannot be held up.
+    pub(super) fn keep_live(&mut self) {
         if self.is_full() {
             self.leave_out(self.on_the_way().saturating_sub(self.target()));
         }
