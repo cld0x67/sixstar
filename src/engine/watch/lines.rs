@@ -1,0 +1,175 @@
+//! A file that grows, read as lines a person can read.
+
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+/// What one read takes at a time.
+const CHUNK: usize = 64 * 1024;
+/// What is kept of a line; the rest of a longer one is passed over unread.
+const LONGEST: usize = 8 * 1024;
+const CUT: &str = "...";
+
+const ESCAPE: u8 = 0x1b;
+const BELL: u8 = 0x07;
+
+#[derive(Debug)]
+pub(super) struct Lines {
+    path: PathBuf,
+    /// The file read so far, as device and inode, and the bytes of it read.
+    file: Option<(u64, u64)>,
+    offset: u64,
+    /// The unfinished last line, up to [`LONGEST`] bytes.
+    pending: Vec<u8>,
+    cut: bool,
+    unreadable: Option<ErrorKind>,
+}
+
+impl Lines {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            file: None,
+            offset: 0,
+            pending: Vec::new(),
+            cut: false,
+            unreadable: None,
+        }
+    }
+
+    /// Hands each line that ended since the last read to `each`, and says whether the file grew.
+    ///
+    /// A file that is shorter than what was read, or another file in its place, is read again from
+    /// its start. What the file holds beyond its size at the start of the read is left for the next
+    /// one, so that a file that grows fast cannot keep the caller here.
+    pub(super) fn read(&mut self, mut each: impl FnMut(String)) -> bool {
+        match self.read_new(&mut each) {
+            Ok(grew) => {
+                self.unreadable = None;
+                grew
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                self.unreadable = None;
+                false
+            }
+            Err(error) => {
+                self.unreadable = Some(error.kind());
+                false
+            }
+        }
+    }
+
+    fn read_new(&mut self, each: &mut impl FnMut(String)) -> io::Result<bool> {
+        let mut file = File::open(&self.path)?;
+        let metadata = file.metadata()?;
+        let id = (metadata.dev(), metadata.ino());
+        if self.file != Some(id) || metadata.len() < self.offset {
+            self.file = Some(id);
+            self.offset = 0;
+            self.pending.clear();
+            self.cut = false;
+        }
+        let Some(mut left) = metadata.len().checked_sub(self.offset).filter(|&n| n > 0) else {
+            return Ok(false);
+        };
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut buffer = vec![0; CHUNK];
+        while left > 0 {
+            let want = usize::try_from(left).map_or(CHUNK, |left| left.min(CHUNK));
+            let got = match file.read(&mut buffer[..want]) {
+                Ok(0) => break,
+                Ok(got) => got,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            self.offset += got as u64;
+            left = left.saturating_sub(got as u64);
+            self.take(&buffer[..got], each);
+        }
+        Ok(true)
+    }
+
+    fn take(&mut self, mut bytes: &[u8], each: &mut impl FnMut(String)) {
+        while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+            self.keep(&bytes[..end]);
+            each(readable(&self.pending, self.cut));
+            self.pending.clear();
+            self.cut = false;
+            bytes = &bytes[end + 1..];
+        }
+        self.keep(bytes);
+    }
+
+    fn keep(&mut self, bytes: &[u8]) {
+        let room = LONGEST.saturating_sub(self.pending.len());
+        self.cut |= bytes.len() > room;
+        self.pending
+            .extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    /// Hands the unfinished last line to `each`, as when the file will not grow any more.
+    pub(super) fn finish(&mut self, mut each: impl FnMut(String)) {
+        if !self.pending.is_empty() || self.cut {
+            each(readable(&self.pending, self.cut));
+        }
+        self.pending.clear();
+        self.cut = false;
+    }
+
+    pub(super) fn unreadable(&self) -> Option<ErrorKind> {
+        self.unreadable
+    }
+}
+
+/// The text of a line without terminal colours, other control codes and the line end, and with
+/// bytes that are no UTF-8 shown as such.
+fn readable(line: &[u8], cut: bool) -> String {
+    let mut kept = Vec::with_capacity(line.len());
+    let mut bytes = line.iter().copied();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            ESCAPE => skip_escape(&mut bytes),
+            b'\t' => kept.push(byte),
+            0..0x20 | 0x7f => {}
+            _ => kept.push(byte),
+        }
+    }
+    let mut text = String::from_utf8_lossy(&kept).into_owned();
+    text.truncate(text.trim_end().len());
+    if cut {
+        text.push_str(CUT);
+    }
+    text
+}
+
+/// Passes over what follows an escape: a control sequence up to its final byte, an operating
+/// system command up to its end, or one escape of its intermediates and final byte.
+fn skip_escape(bytes: &mut impl Iterator<Item = u8>) {
+    match bytes.next() {
+        Some(b'[') => {
+            for byte in bytes {
+                if (0x40..=0x7e).contains(&byte) {
+                    break;
+                }
+            }
+        }
+        Some(b']') => {
+            let mut escaped = false;
+            for byte in bytes {
+                if byte == BELL || (escaped && byte == b'\\') {
+                    break;
+                }
+                escaped = byte == ESCAPE;
+            }
+        }
+        Some(0x20..=0x2f) => {
+            for byte in bytes {
+                if !(0x20..=0x2f).contains(&byte) {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}

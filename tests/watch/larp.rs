@@ -1,0 +1,120 @@
+//! Lines as larp writes them into its log, after its source: the text of the `tracing` crate with
+//! terminal colours, and the line that the start's batch file adds when larp has ended.
+
+use std::fmt::Write;
+
+/// One log line: the bytes in the file, and the text a person reads.
+pub(crate) struct Line {
+    pub(crate) raw: String,
+    pub(crate) plain: String,
+}
+
+const TIME: &str = "2026-12-13T09:00:00.000000Z";
+
+fn line(level: &str, target: &str, message: &str, fields: &[(&str, String)]) -> Line {
+    let colour = match level {
+        "INFO" => "32",
+        "WARN" => "33",
+        _ => "31",
+    };
+    let mut raw = format!(
+        "\x1b[2m{TIME}\x1b[0m \x1b[{colour}m{level:>5}\x1b[0m \x1b[2m{target}\x1b[0m\x1b[2m:\x1b[0m {message}"
+    );
+    let mut plain = format!("{TIME} {level:>5} {target}: {message}");
+    for (key, value) in fields {
+        write!(raw, " \x1b[3m{key}\x1b[0m\x1b[2m=\x1b[0m{value}").unwrap();
+        write!(plain, " {key}={value}").unwrap();
+    }
+    raw.push('\n');
+    Line { raw, plain }
+}
+
+/// `crates/larp-gpu/src/pipeline/make.rs`: the pipelines that earlier runs listed are queued.
+pub(crate) fn queued(listed: u64, queued: u64) -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make",
+        "pipelines: those of the title's creations in earlier runs are queued",
+        &[
+            ("listed", listed.to_string()),
+            ("queued", queued.to_string()),
+            ("quad_mask_variants", "364".into()),
+            ("without_a_stored_shader", "0".into()),
+            ("ms", "2133".into()),
+        ],
+    )
+}
+
+/// `crates/larp-gpu/src/host.rs`: every 5 s while frames are presented, with the pipelines that
+/// are still queued or being made.
+pub(crate) fn being_made(making: u64) -> Line {
+    line(
+        "INFO",
+        "larp_gpu::host",
+        &format!(
+            "59.8 fps, 16.7 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms \
+             copying back 0.0 MB), 3 draws/frame; dropped per frame: 0 without a host pipeline \
+             ({making} being made), 0 indirect executions; the card about 12% busy"
+        ),
+        &[],
+    )
+}
+
+/// `crates/larp-gpu/src/pipeline/make.rs`: the queue is empty and the title gets its input.
+pub(crate) fn all_made(made: u64) -> Line {
+    line(
+        "INFO",
+        "larp_gpu::pipeline::make",
+        "pipelines: every queued one is made, the title gets its input",
+        &[
+            ("made", made.to_string()),
+            ("resident_graphics", "3193".into()),
+            ("loaded_with_blob", "5875".into()),
+        ],
+    )
+}
+
+/// `crates/larp-gpu/src/host.rs`: the first picture is on its way to the window.
+pub(crate) fn presenting() -> Line {
+    line(
+        "INFO",
+        "larp_gpu::host",
+        "swap chain: presenting to a window",
+        &[
+            ("width", "1920".into()),
+            ("height", "1080".into()),
+            ("format", "28".into()),
+            ("tearing", "false".into()),
+        ],
+    )
+}
+
+/// `crates/larp-gpu/src/stall.rs`: no frame has begun for a while.
+pub(crate) fn stall(frame: u64) -> Line {
+    line(
+        "WARN",
+        "larp_gpu::stall",
+        &format!(
+            "stall: no frame begun for 20 s (frame {frame}); the submitting thread is between \
+             submissions (of 0 lists) for 20061.1 ms"
+        ),
+        &[],
+    )
+}
+
+pub(crate) fn error(target: &str, message: &str) -> Line {
+    line("ERROR", target, message, &[])
+}
+
+pub(crate) fn info(message: &str) -> Line {
+    line("INFO", "larp_gpu::host", message, &[])
+}
+
+/// The start's batch file: `echo [larp exited with code %LARP_RC%] >> <log>` from cmd, which
+/// keeps the space before `>>` and ends the line with CR LF.
+pub(crate) fn exited(code: i32) -> Line {
+    Line {
+        raw: format!("[larp exited with code {code}] \r\n"),
+        plain: format!("[larp exited with code {code}]"),
+    }
+}

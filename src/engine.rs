@@ -9,3 +9,4 @@ pub mod hardware;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 pub mod state;
+pub mod watch;
