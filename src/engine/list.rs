@@ -1,0 +1,344 @@
+//! The signed list: which larp, Proton, presets and fixes everyone gets.
+//!
+//! A list comes from a web host nobody has to trust, so it counts only with the maker's signature
+//! over its raw bytes, and that is checked before one of them is read as JSON. What a signed list
+//! may say is bounded by the rules in `content` and the table in `setting`.
+//!
+//! The accepted list lies in the caller's folder together with its signature, and with every
+//! earlier list that handed over to another key. Each start checks them again from the key the
+//! launcher was built with, so the folder is trusted no more than a host is.
+
+mod built_in;
+mod content;
+mod setting;
+
+use std::cmp::Ordering;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use content::Key;
+pub use content::{
+    CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
+    LauncherFile, LeftOut, List, Measurement, Preset, Recompile, Remedy, Size, Source, System,
+    When,
+};
+use minisign_verify::{Error as SignatureError, PublicKey, Signature};
+use serde::{Deserialize, Serialize};
+pub use setting::{ALLOWED, Allowed, Place, Setting, Values};
+
+const FILE: &str = "list.json";
+const TEMP_FILE: &str = "list.json.tmp";
+/// A real list has a few dozen entries and stays far below.
+const MAX_LIST: usize = 1 << 20;
+/// The longest kind `minisign` makes has about 10,600 bytes.
+const MAX_SIGNATURE: usize = 16 << 10;
+/// Room for one list and several changes of the key.
+const MAX_KEPT: usize = 8 * MAX_LIST;
+/// `O_NONBLOCK` of the system's `fcntl.h`.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+const NONBLOCK: i32 = 0o4000;
+#[cfg(target_os = "macos")]
+const NONBLOCK: i32 = 0x4;
+#[cfg(all(
+    unix,
+    not(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))
+))]
+compile_error!("the value of O_NONBLOCK on this system is not known here");
+
+/// The list in use and the key the next one needs.
+#[derive(Debug)]
+pub struct Lists {
+    folder: PathBuf,
+    /// Signs the next list.
+    key: Key,
+    current: List,
+    /// What `current` was read from.
+    text: String,
+    /// What the kept file holds; empty while the built-in list is in use.
+    kept: Vec<Signed>,
+    refused_at_start: Option<Refused>,
+}
+
+impl Lists {
+    /// The newer of the list kept in `folder` and the one the launcher was built with.
+    pub fn open(folder: &Path) -> Self {
+        Self::open_from(folder, built_in::KEY, built_in::LIST)
+            .expect("the list and the key in the program are sound")
+    }
+
+    /// Like [`Lists::open`], with another key and another list in the place of the built-in ones.
+    pub fn open_from(folder: &Path, key: &str, built_in: &str) -> Result<Self, Refused> {
+        let key = content::public_key("key", key)?;
+        let current = List::read(built_in)?;
+        let mut lists = Self {
+            folder: folder.to_owned(),
+            key: current.next_key().cloned().unwrap_or(key),
+            current,
+            text: built_in.to_owned(),
+            kept: Vec::new(),
+            refused_at_start: None,
+        };
+        lists.refused_at_start = read_kept(&folder.join(FILE))
+            .and_then(|kept| lists.take_kept(kept))
+            .err();
+        Ok(lists)
+    }
+
+    pub fn current(&self) -> &List {
+        &self.current
+    }
+
+    /// The key the next list has to be signed with, as a list names it in `next_key`. A list
+    /// signed with another key is refused as [`Refused::ForeignKey`] until the list that hands
+    /// over from this key is accepted.
+    pub fn trusted_key(&self) -> &str {
+        &self.key.text
+    }
+
+    /// Why the kept list did not count at the start, when there was one that did not.
+    pub fn refused_at_start(&self) -> Option<&Refused> {
+        self.refused_at_start.as_ref()
+    }
+
+    /// Takes a list and its signature as a host sent them. The list is kept in the folder before
+    /// it counts; a refused one changes nothing.
+    pub fn accept(&mut self, list: &[u8], signature: &[u8]) -> Result<Accepted, Refused> {
+        let text = signed_text(list, signature, &self.key.public)?;
+        let new = List::read(text)?;
+        let (offered, current) = (new.serial, self.current.serial);
+        match offered.cmp(&current) {
+            Ordering::Less => return Err(Refused::Older { offered, current }),
+            Ordering::Equal if text == self.text => return Ok(Accepted::Unchanged),
+            Ordering::Equal => return Err(Refused::SameSerial { serial: offered }),
+            Ordering::Greater => {}
+        }
+        let mut kept = self.kept.clone();
+        kept.retain(|signed| signed.hands_over);
+        kept.push(Signed {
+            list: text.to_owned(),
+            signature: String::from_utf8_lossy(signature).into_owned(),
+            hands_over: false,
+        });
+        write_kept(&self.folder, &kept).map_err(|source| Refused::NotKept {
+            path: self.folder.clone(),
+            source,
+        })?;
+        self.start_using(new, kept);
+        Ok(Accepted::New)
+    }
+
+    /// Follows the kept lists from key to key and uses the last one when it is the newer one.
+    fn take_kept(&mut self, mut kept: Vec<Signed>) -> Result<(), Refused> {
+        let Some(last) = kept.pop() else {
+            return Ok(());
+        };
+        let mut key = self.key.clone();
+        // A launcher built with a later key cannot check the first handovers and needs none.
+        kept.retain_mut(|signed| {
+            let next = signed
+                .read(&key.public)
+                .ok()
+                .and_then(|list| list.next_key().cloned());
+            signed.hands_over = next.is_some();
+            key = next.unwrap_or_else(|| key.clone());
+            signed.hands_over
+        });
+        let newest = last.read(&key.public)?;
+        if newest.serial > self.current.serial {
+            kept.push(last);
+            self.key = key;
+            self.start_using(newest, kept);
+        }
+        Ok(())
+    }
+
+    /// `kept` ends with the list `new` was read from.
+    fn start_using(&mut self, new: List, mut kept: Vec<Signed>) {
+        if let Some(last) = kept.last_mut() {
+            self.text.clone_from(&last.list);
+            last.hands_over = new
+                .next_key()
+                .is_some_and(|next| next.public != self.key.public);
+        }
+        if let Some(next) = new.next_key() {
+            self.key = next.clone();
+        }
+        self.kept = kept;
+        self.current = new;
+    }
+}
+
+/// What became of a list that was not refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    New,
+    /// It is the one in use already.
+    Unchanged,
+}
+
+/// Why a list does not count. The one before it stays in use.
+#[derive(Debug, thiserror::Error)]
+pub enum Refused {
+    #[error("the list is larger than {limit} bytes")]
+    TooLarge { limit: usize },
+    #[error("the list has no signature")]
+    NoSignature,
+    #[error("the signature of the list cannot be read")]
+    BadSignature,
+    /// Not signed with [`Lists::trusted_key`]: the list that hands over from that key comes first.
+    #[error("the list is signed with a key this launcher does not trust")]
+    ForeignKey,
+    #[error("the list is not the one that was signed")]
+    Changed,
+    #[error("the list has format {format}: a newer launcher is needed to read it")]
+    NewerFormat { format: u64 },
+    #[error("the list cannot be read: {detail}")]
+    Unreadable { detail: String },
+    #[error("the {part} entry of the list cannot be used: {why}")]
+    Broken { part: &'static str, why: Fault },
+    #[error("the list has number {offered}, older than number {current} in use")]
+    Older { offered: u64, current: u64 },
+    #[error("the list differs from the one in use but has the same number {serial}")]
+    SameSerial { serial: u64 },
+    #[error("the kept list {} cannot be read: {source}", path.display())]
+    KeptUnreadable { path: PathBuf, source: io::Error },
+    #[error("cannot keep the list in {}: {source}", path.display())]
+    NotKept { path: PathBuf, source: io::Error },
+}
+
+/// A list with its signature, both exactly as they came.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Signed {
+    list: String,
+    signature: String,
+    /// Whether the lists after it are signed with another key than this one.
+    #[serde(skip)]
+    hands_over: bool,
+}
+
+impl Signed {
+    fn read(&self, key: &PublicKey) -> Result<List, Refused> {
+        let text = signed_text(self.list.as_bytes(), self.signature.as_bytes(), key)?;
+        List::read(text)
+    }
+}
+
+/// The text of a list, once its signature holds.
+fn signed_text<'a>(list: &'a [u8], signature: &[u8], key: &PublicKey) -> Result<&'a str, Refused> {
+    if list.len() > MAX_LIST {
+        return Err(Refused::TooLarge { limit: MAX_LIST });
+    }
+    if signature.trim_ascii().is_empty() {
+        return Err(Refused::NoSignature);
+    }
+    if signature.len() > MAX_SIGNATURE {
+        return Err(Refused::BadSignature);
+    }
+    let signature = str::from_utf8(signature)
+        .ok()
+        .and_then(|text| Signature::decode(text).ok())
+        .ok_or(Refused::BadSignature)?;
+    key.verify(list, &signature, false)
+        .map_err(|error| match error {
+            SignatureError::InvalidSignature => Refused::Changed,
+            SignatureError::UnexpectedKeyId => Refused::ForeignKey,
+            // A key of the other family (Ed25519 or SLH-DSA) and a legacy signature by this key
+            // both end here; allowing legacy signatures takes only the second past the check.
+            SignatureError::UnexpectedAlgorithm
+                if matches!(
+                    key.verify(list, &signature, true),
+                    Err(SignatureError::UnexpectedAlgorithm)
+                ) =>
+            {
+                Refused::ForeignKey
+            }
+            SignatureError::InvalidEncoding
+            | SignatureError::IoError(_)
+            | SignatureError::UnexpectedAlgorithm
+            | SignatureError::UnsupportedAlgorithm
+            | SignatureError::UnsupportedLegacyMode => Refused::BadSignature,
+        })?;
+    str::from_utf8(list).map_err(|error| Refused::Unreadable {
+        detail: error.to_string(),
+    })
+}
+
+/// What the kept file holds, unchecked; nothing when there is none.
+fn read_kept(file: &Path) -> Result<Vec<Signed>, Refused> {
+    let unreadable = |source| Refused::KeptUnreadable {
+        path: file.to_owned(),
+        source,
+    };
+    // A pipe would hold the open until a writer comes and a device would never end: the open does
+    // not wait, and the opened handle is judged, so that a swap under the name changes nothing.
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(NONBLOCK);
+    let opened = match options.open(file) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(error)),
+    };
+    if !opened.metadata().map_err(unreadable)?.is_file() {
+        let not_plain = io::Error::new(ErrorKind::InvalidInput, "it is not a plain file");
+        return Err(unreadable(not_plain));
+    }
+    let mut bytes = Vec::new();
+    opened
+        .take(MAX_KEPT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() > MAX_KEPT {
+        return Err(unreadable(ErrorKind::FileTooLarge.into()));
+    }
+    match serde_json::from_slice::<Vec<Signed>>(&bytes) {
+        Ok(kept) if !kept.is_empty() => Ok(kept),
+        Ok(_) | Err(_) => Err(unreadable(ErrorKind::InvalidData.into())),
+    }
+}
+
+/// Writes the kept file beside the old one and puts it in its place with one rename, so that a
+/// kill leaves the old one or the new one. The folder is the launcher's alone, and so is the file.
+fn write_kept(folder: &Path, kept: &[Signed]) -> io::Result<()> {
+    let bytes = serde_json::to_vec(kept)?;
+    if bytes.len() > MAX_KEPT {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    let mut new_folder = DirBuilder::new();
+    new_folder.recursive(true);
+    let mut new_file = OpenOptions::new();
+    new_file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        new_folder.mode(0o700);
+        new_file.mode(0o600);
+    }
+    new_folder.create(folder)?;
+    let temporary = folder.join(TEMP_FILE);
+    // A link to a file of the person can have the name already: it is removed, never opened.
+    match fs::remove_file(&temporary) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        Ok(()) | Err(_) => {}
+    }
+    let mut file = new_file.open(&temporary)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, folder.join(FILE))?;
+    #[cfg(unix)]
+    fs::File::open(folder)?.sync_all()?;
+    Ok(())
+}

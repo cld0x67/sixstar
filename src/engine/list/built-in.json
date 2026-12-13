@@ -1,0 +1,86 @@
+{
+  "format": 1,
+  "serial": 0,
+  "date": "2026-12-11",
+  "stale_after": "2027-03-11",
+  "next_key": "",
+  "launcher": {
+    "version": "0.1.0",
+    "news": "The first version.",
+    "files": []
+  },
+  "larp": [
+    {
+      "system": "linux",
+      "maker": "amd",
+      "version": "v1.3.0",
+      "file": {
+        "addresses": ["https://placeholder.invalid/larp.zip"],
+        "size": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "kind": "zip"
+      },
+      "shaders_compile_again": "full",
+      "test_build": false
+    },
+    {
+      "system": "linux",
+      "maker": "nvidia",
+      "version": "v1.3.0",
+      "file": {
+        "addresses": ["https://placeholder.invalid/larp.zip"],
+        "size": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "kind": "zip"
+      },
+      "shaders_compile_again": "full",
+      "test_build": false
+    }
+  ],
+  "proton": {
+    "version": "GE-Proton11-17",
+    "files": [
+      {
+        "addresses": ["https://placeholder.invalid/proton.tar.gz"],
+        "size": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "kind": "tar.gz"
+      }
+    ]
+  },
+  "umu": {
+    "version": "1.4.4",
+    "files": [
+      {
+        "addresses": ["https://placeholder.invalid/umu.zip"],
+        "size": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "kind": "zip"
+      }
+    ]
+  },
+  "sdl3": {
+    "version": "3.4.0",
+    "files": [
+      {
+        "addresses": ["https://placeholder.invalid/sdl3.zip"],
+        "size": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "kind": "zip"
+      }
+    ]
+  },
+  "d3dcompiler": {
+    "version": "47",
+    "files": [
+      {
+        "addresses": ["https://placeholder.invalid/d3dcompiler_47.dll"],
+        "size": 1,
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "kind": "plain"
+      }
+    ]
+  },
+  "presets": [],
+  "fixes": []
+}

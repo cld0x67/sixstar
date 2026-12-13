@@ -1,0 +1,918 @@
+//! What a list says, read into values that hold nothing unchecked.
+//!
+//! The signature says who wrote a list, this module says what a list may say. An entry that breaks
+//! a rule is left out alone with its reason. Only what no setup can do without (the version that
+//! counts, Proton, umu, the two libraries, one larp) refuses the whole list, because the last one
+//! still works; so does a sort with more entries than reading is worth.
+
+use std::time::{Duration, SystemTime};
+
+use minisign_verify::PublicKey;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use super::Refused;
+use super::setting::Setting;
+
+/// The only format this launcher reads.
+const FORMAT: u64 = 1;
+/// Past this many entries of one sort, reading them costs more memory than any real list is worth.
+const MAX_ENTRIES: usize = 256;
+const MAX_ADDRESS: usize = 2048;
+const MAX_FILE: u64 = 10_000_000_000;
+const MAX_NAME: usize = 64;
+const MAX_SENTENCE: usize = 300;
+/// How much of a foreign text an error repeats.
+const EXCERPT: usize = 120;
+
+/// One accepted list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct List {
+    /// Grows with every list.
+    pub serial: u64,
+    pub date: Date,
+    /// The day after which updates may be missing.
+    pub stale_after: Date,
+    /// `None` when the entry was left out.
+    pub launcher: Option<Launcher>,
+    /// At least one, and at most one for a system and card maker.
+    pub larp: Vec<Larp>,
+    pub proton: Component,
+    pub umu: Component,
+    pub sdl3: Component,
+    pub d3dcompiler: Component,
+    pub presets: Vec<Preset>,
+    pub fixes: Vec<Fix>,
+    /// Every entry that is missing above, and why.
+    pub left_out: Vec<LeftOut>,
+    next_key: Option<Key>,
+}
+
+/// A public key with the text a list or the program names it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Key {
+    pub(super) public: PublicKey,
+    pub(super) text: String,
+}
+
+impl List {
+    /// Whether the day the list was good for is over. The list stays in use either way: the
+    /// computer's clock may be the one that is wrong.
+    pub fn is_stale(&self, now: SystemTime) -> bool {
+        let today = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| {
+                since.as_secs() / Duration::from_hours(24).as_secs()
+            });
+        today > self.stale_after.days()
+    }
+
+    /// The key that signs from the next list on, when the list names one.
+    pub(super) fn next_key(&self) -> Option<&Key> {
+        self.next_key.as_ref()
+    }
+
+    pub(super) fn read(text: &str) -> Result<Self, Refused> {
+        // Alone first: a newer format may share no other field.
+        let RawFormat { format } = whole(text)?;
+        match format {
+            FORMAT => {}
+            0 => {
+                return Err(Refused::Unreadable {
+                    detail: "there is no format 0".to_owned(),
+                });
+            }
+            format => return Err(Refused::NewerFormat { format }),
+        }
+        let raw: RawList<'_> = whole(text)?;
+        let next_key = match raw.next_key.as_str() {
+            "" => None,
+            key => Some(public_key("next_key", key)?),
+        };
+        let mut left_out = Vec::new();
+        let larp = entries("larp", &raw.larp, &mut left_out, larp, |old, new| {
+            (old.system, old.maker) == (new.system, new.maker)
+        })
+        .and_then(|larp| {
+            if larp.is_empty() {
+                Err(Fault::NoEntry)
+            } else {
+                Ok(larp)
+            }
+        })
+        .map_err(|why| Refused::Broken { part: "larp", why })?;
+        let mut files = Vec::new();
+        let launcher = match launcher(raw.launcher.get(), &mut files) {
+            Ok(launcher) => Some(launcher),
+            Err(why) => {
+                left_out.push(LeftOut {
+                    part: "launcher",
+                    place: None,
+                    id: None,
+                    why,
+                });
+                None
+            }
+        };
+        left_out.append(&mut files);
+        let presets = entries("preset", &raw.presets, &mut left_out, preset, |old, new| {
+            old.id == new.id
+        })
+        .map_err(|why| Refused::Broken {
+            part: "preset",
+            why,
+        })?;
+        let fixes = entries("fix", &raw.fixes, &mut left_out, fix, |old, new| {
+            old.id == new.id
+        })
+        .map_err(|why| Refused::Broken { part: "fix", why })?;
+        Ok(Self {
+            serial: raw.serial,
+            date: raw.date,
+            stale_after: raw.stale_after,
+            launcher,
+            larp,
+            proton: component("proton", raw.proton)?,
+            umu: component("umu", raw.umu)?,
+            sdl3: component("sdl3", raw.sdl3)?,
+            d3dcompiler: component("d3dcompiler", raw.d3dcompiler)?,
+            presets,
+            fixes,
+            left_out,
+            next_key,
+        })
+    }
+}
+
+/// A day of the calendar, without a time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Date {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl Date {
+    /// Days since 1970-01-01, after the `days_from_civil` algorithm: the year starts in March, so
+    /// that the leap day is its last.
+    fn days(self) -> u64 {
+        let (month, day) = (u64::from(self.month), u64::from(self.day));
+        let year = u64::from(self.year) - u64::from(month <= 2);
+        let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+        year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468
+    }
+}
+
+impl TryFrom<String> for Date {
+    type Error = Fault;
+
+    fn try_from(text: String) -> Result<Self, Fault> {
+        date(&text).ok_or_else(|| Fault::Date(excerpt(&text)))
+    }
+}
+
+fn date(text: &str) -> Option<Date> {
+    let &[y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = text.as_bytes() else {
+        return None;
+    };
+    let number = |digits: &[u8]| {
+        digits.iter().try_fold(0_u16, |number, digit| {
+            let digit = digit.is_ascii_digit().then(|| digit - b'0')?;
+            Some(number * 10 + u16::from(digit))
+        })
+    };
+    let (year, month, day) = (
+        number(&[y1, y2, y3, y4])?,
+        number(&[m1, m2])?,
+        number(&[d1, d2])?,
+    );
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if year < 1970 || !(1..=days).contains(&day) {
+        return None;
+    }
+    Some(Date {
+        year,
+        month: u8::try_from(month).ok()?,
+        day: u8::try_from(day).ok()?,
+    })
+}
+
+/// The newest launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launcher {
+    pub version: String,
+    /// One sentence on what is new.
+    pub news: String,
+    /// At most one for a system.
+    pub files: Vec<LauncherFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LauncherFile {
+    pub system: System,
+    pub file: File,
+}
+
+/// The larp release for one system and card maker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Larp {
+    pub system: System,
+    pub maker: CardMaker,
+    pub version: String,
+    pub file: File,
+    /// What larp says about shaders that were compiled with the release before.
+    pub shaders_compile_again: Recompile,
+    /// Whether larp calls the release a test build.
+    pub test_build: bool,
+}
+
+/// A program or library larp needs, in one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Component {
+    pub version: String,
+    /// At least one.
+    pub files: Vec<File>,
+}
+
+/// One download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    /// HTTPS addresses in the order to try them, at least one.
+    pub addresses: Vec<String>,
+    /// In bytes.
+    pub size: u64,
+    pub sha256: [u8; 32],
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Kind {
+    #[serde(rename = "plain")]
+    Plain,
+    #[serde(rename = "zip")]
+    Zip,
+    #[serde(rename = "tar")]
+    Tar,
+    #[serde(rename = "tar.gz")]
+    TarGz,
+    #[serde(rename = "tar.xz")]
+    TarXz,
+    #[serde(rename = "tar.zst")]
+    TarZst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum System {
+    Linux,
+    Windows,
+    MacOs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardMaker {
+    Amd,
+    Nvidia,
+    Intel,
+    Apple,
+}
+
+/// How many of the compiled shaders are compiled again after an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Recompile {
+    None,
+    Partial,
+    Full,
+}
+
+/// A named set of settings for cards of one size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    /// The line under the name.
+    pub line: String,
+    /// The least video memory it is for, in MiB.
+    pub memory_from: u32,
+    /// The video memory it is no longer for, in MiB; `None` has no upper end.
+    pub memory_to: Option<u32>,
+    /// Of several choices with one name, the first whose `when` fits the computer counts.
+    pub settings: Vec<Choice>,
+    pub measured: Vec<Measurement>,
+}
+
+/// One setting of a preset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub setting: Setting,
+    pub source: Source,
+    pub when: When,
+}
+
+/// Who says that a setting is right for a preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Larp,
+    Measured,
+}
+
+/// The computers a choice is for: all that is given has to fit, and nothing given fits all. A
+/// condition this launcher does not know leaves the entry out, because without it the choice would
+/// count on computers it is not for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct When {
+    pub maker: Option<CardMaker>,
+    /// The card's family is one of these; empty means any. A family nobody knows fits no card.
+    pub families: Vec<String>,
+    /// The least video memory, in MiB.
+    pub memory_from: Option<u32>,
+    /// The display is at least this large and has the same shape.
+    pub display_from: Option<Size>,
+}
+
+/// Width and height in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a preset did on a computer of ours.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Measurement {
+    /// Average frames a second, without generated ones.
+    pub frames: f64,
+    /// The lowest frames a second.
+    pub lowest: f64,
+    /// In MiB.
+    pub video_memory: u32,
+    /// In MiB.
+    pub ram: u32,
+    /// In percent of the whole processor.
+    pub processor_load: f64,
+    pub machine: String,
+}
+
+/// A known crash and what ends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub id: String,
+    pub crash: Crash,
+    /// The cause in one sentence.
+    pub cause: String,
+    pub remedy: Remedy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Remedy {
+    /// The launcher can change this one setting.
+    Setting(Setting),
+    /// One sentence on what the person can do; the launcher can do nothing.
+    Step(String),
+}
+
+/// What a crash looks like: all that is given has to fit. At least one exit code or piece of log
+/// text is given. A condition this launcher does not know leaves the fix out, as in [`When`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crash {
+    /// The game ended with one of these, as a signed number; empty means any.
+    #[serde(default)]
+    pub exit_codes: Vec<i32>,
+    /// Every one of these appears in the log.
+    #[serde(default)]
+    pub log: Vec<String>,
+    /// None of these appears in the log.
+    #[serde(default)]
+    pub log_without: Vec<String>,
+    pub system: Option<System>,
+    pub maker: Option<CardMaker>,
+    /// A piece of the card's name.
+    pub card: Option<String>,
+    /// The most video memory it holds for, itself included, in MiB.
+    pub memory_most: Option<u32>,
+    /// larp is one of these versions; empty means any.
+    #[serde(default)]
+    pub larp: Vec<String>,
+}
+
+/// An entry of the list that does not count.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{part}{}{} is left out: {why}",
+    place.map_or_else(String::new, |place| format!(" {place}")),
+    id.as_ref().map_or_else(String::new, |id| format!(" ({id})"))
+)]
+pub struct LeftOut {
+    /// The sort of entry.
+    pub part: &'static str,
+    /// Its place among the entries of its sort, from 1; `None` when there is only one.
+    pub place: Option<usize>,
+    /// Its id, when it has a usable one.
+    pub id: Option<String>,
+    pub why: Fault,
+}
+
+/// What is wrong with an entry. The text of the list in it is shortened and can be shown.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Fault {
+    #[error("it does not have the form this launcher reads: {0}")]
+    Shape(String),
+    #[error("the {field} is empty")]
+    Empty { field: &'static str },
+    #[error("the {field} has {length} characters, more than {limit}")]
+    TooLong {
+        field: &'static str,
+        length: usize,
+        limit: usize,
+    },
+    #[error("the {field} has a character that cannot be shown")]
+    Hidden { field: &'static str },
+    #[error("the {field} \"{text}\" is not a plain word")]
+    Word { field: &'static str, text: String },
+    #[error("\"{0}\" is not a day like 2026-12-31")]
+    Date(String),
+    #[error("the address \"{0}\" is not a plain https address")]
+    Address(String),
+    #[error("a file has no address")]
+    NoAddress,
+    #[error("a file of {0} bytes is not between 1 byte and 10 GB")]
+    Size(u64),
+    #[error("\"{0}\" is not a SHA-256")]
+    Sha256(String),
+    #[error("it has no file")]
+    NoFile,
+    #[error("none of its entries can be used")]
+    NoEntry,
+    #[error("it has {count} entries, more than {limit}")]
+    TooMany { count: usize, limit: usize },
+    #[error("\"{0}\" is not a public key")]
+    Key(String),
+    #[error("this launcher does not know the setting \"{0}\"")]
+    UnknownSetting(String),
+    #[error("the setting {name} does not take the value \"{value}\"")]
+    Value { name: &'static str, value: String },
+    #[error("it is for no amount of video memory")]
+    Memory,
+    #[error("the measurement on \"{0}\" cannot be true")]
+    Measurement(String),
+    #[error("it names neither an exit code nor a piece of the log")]
+    NoCrash,
+    #[error("it names neither a setting nor a step")]
+    NoRemedy,
+    #[error("it names both a setting and a step")]
+    TwoRemedies,
+    #[error("an entry before it is for the same")]
+    Twice,
+}
+
+#[derive(Deserialize)]
+struct RawFormat {
+    format: u64,
+}
+
+#[derive(Deserialize)]
+struct RawList<'a> {
+    serial: u64,
+    date: Date,
+    stale_after: Date,
+    next_key: String,
+    #[serde(borrow)]
+    launcher: &'a RawValue,
+    #[serde(borrow)]
+    larp: Vec<&'a RawValue>,
+    #[serde(borrow)]
+    proton: &'a RawValue,
+    #[serde(borrow)]
+    umu: &'a RawValue,
+    #[serde(borrow)]
+    sdl3: &'a RawValue,
+    #[serde(borrow)]
+    d3dcompiler: &'a RawValue,
+    #[serde(borrow)]
+    presets: Vec<&'a RawValue>,
+    #[serde(borrow)]
+    fixes: Vec<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct RawLauncher<'a> {
+    version: String,
+    news: String,
+    #[serde(borrow)]
+    files: Vec<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct RawLauncherFile {
+    system: System,
+    file: RawFile,
+}
+
+#[derive(Deserialize)]
+struct RawLarp {
+    system: System,
+    maker: CardMaker,
+    version: String,
+    file: RawFile,
+    shaders_compile_again: Recompile,
+    test_build: bool,
+}
+
+#[derive(Deserialize)]
+struct RawComponent {
+    version: String,
+    files: Vec<RawFile>,
+}
+
+#[derive(Deserialize)]
+struct RawFile {
+    addresses: Vec<String>,
+    size: u64,
+    sha256: String,
+    kind: Kind,
+}
+
+/// The fields beside the settings are the preset's own limits: one this launcher does not know
+/// leaves the preset out, because without it the preset would count on cards it is not for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPreset {
+    id: String,
+    name: String,
+    line: String,
+    memory_from: u32,
+    memory_to: Option<u32>,
+    settings: Vec<RawChoice>,
+    #[serde(default)]
+    measured: Vec<Measurement>,
+}
+
+#[derive(Deserialize)]
+struct RawChoice {
+    name: String,
+    value: String,
+    source: Source,
+    #[serde(default)]
+    when: When,
+}
+
+#[derive(Deserialize)]
+struct RawSetting {
+    name: String,
+    value: String,
+}
+
+/// Like a preset's limits, the fields beside the crash are the fix's own: one this launcher does
+/// not know, such as a `when`, leaves the fix out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFix {
+    id: String,
+    crash: Crash,
+    cause: String,
+    setting: Option<RawSetting>,
+    step: Option<String>,
+}
+
+/// Reads every entry of one sort and leaves out the ones that break a rule or repeat another.
+fn entries<T>(
+    part: &'static str,
+    raw: &[&RawValue],
+    left_out: &mut Vec<LeftOut>,
+    read: impl Fn(&str) -> Result<T, Fault>,
+    same: impl Fn(&T, &T) -> bool,
+) -> Result<Vec<T>, Fault> {
+    if raw.len() > MAX_ENTRIES {
+        return Err(Fault::TooMany {
+            count: raw.len(),
+            limit: MAX_ENTRIES,
+        });
+    }
+    let mut kept: Vec<T> = Vec::new();
+    for (index, entry) in raw.iter().enumerate() {
+        let why = match read(entry.get()) {
+            Ok(new) if kept.iter().any(|old| same(old, &new)) => Fault::Twice,
+            Ok(new) => {
+                kept.push(new);
+                continue;
+            }
+            Err(why) => why,
+        };
+        left_out.push(LeftOut {
+            part,
+            place: Some(index + 1),
+            id: id(entry.get()),
+            why,
+        });
+    }
+    Ok(kept)
+}
+
+/// The id of an entry that may be broken otherwise.
+fn id(entry: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Named {
+        id: String,
+    }
+    let named: Named = serde_json::from_str(entry).ok()?;
+    word("id", named.id).ok()
+}
+
+fn launcher(entry: &str, left_out: &mut Vec<LeftOut>) -> Result<Launcher, Fault> {
+    let raw: RawLauncher<'_> = shape(entry)?;
+    Ok(Launcher {
+        version: word("version", raw.version)?,
+        news: text("sentence on what is new", raw.news, MAX_SENTENCE)?,
+        files: entries(
+            "launcher file",
+            &raw.files,
+            left_out,
+            launcher_file,
+            |old, new| old.system == new.system,
+        )?,
+    })
+}
+
+fn launcher_file(entry: &str) -> Result<LauncherFile, Fault> {
+    let raw: RawLauncherFile = shape(entry)?;
+    Ok(LauncherFile {
+        system: raw.system,
+        file: file(raw.file)?,
+    })
+}
+
+fn larp(entry: &str) -> Result<Larp, Fault> {
+    let raw: RawLarp = shape(entry)?;
+    Ok(Larp {
+        system: raw.system,
+        maker: raw.maker,
+        version: word("version", raw.version)?,
+        file: file(raw.file)?,
+        shaders_compile_again: raw.shaders_compile_again,
+        test_build: raw.test_build,
+    })
+}
+
+fn component(part: &'static str, entry: &RawValue) -> Result<Component, Refused> {
+    let read = || {
+        let raw: RawComponent = shape(entry.get())?;
+        if raw.files.is_empty() {
+            return Err(Fault::NoFile);
+        }
+        Ok(Component {
+            version: word("version", raw.version)?,
+            files: raw.files.into_iter().map(file).collect::<Result<_, _>>()?,
+        })
+    };
+    read().map_err(|why| Refused::Broken { part, why })
+}
+
+fn file(raw: RawFile) -> Result<File, Fault> {
+    if raw.addresses.is_empty() {
+        return Err(Fault::NoAddress);
+    }
+    if let Some(bad) = raw.addresses.iter().find(|address| !is_address(address)) {
+        return Err(Fault::Address(excerpt(bad)));
+    }
+    if !(1..=MAX_FILE).contains(&raw.size) {
+        return Err(Fault::Size(raw.size));
+    }
+    Ok(File {
+        sha256: sha256(&raw.sha256).ok_or_else(|| Fault::Sha256(excerpt(&raw.sha256)))?,
+        addresses: raw.addresses,
+        size: raw.size,
+        kind: raw.kind,
+    })
+}
+
+/// Takes the plain addresses release pages have: no user, no port, nothing to quote.
+fn is_address(text: &str) -> bool {
+    let Some((host, path)) = text
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    let in_host = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.');
+    let in_path = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~%!$&()*+,;=:@/?".contains(&byte);
+    text.len() <= MAX_ADDRESS
+        && is_word(host)
+        && host.bytes().all(in_host)
+        && path.bytes().all(in_path)
+}
+
+fn sha256(text: &str) -> Option<[u8; 32]> {
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    let mut sum = [0; 32];
+    if pairs.len() != sum.len() {
+        return None;
+    }
+    let half = |digit: u8| char::from(digit).to_digit(16);
+    for (byte, &[high, low]) in sum.iter_mut().zip(pairs) {
+        *byte = u8::try_from(half(high)? * 16 + half(low)?).ok()?;
+    }
+    Some(sum)
+}
+
+fn preset(entry: &str) -> Result<Preset, Fault> {
+    let raw: RawPreset = shape(entry)?;
+    if raw.memory_to.is_some_and(|to| to <= raw.memory_from) {
+        return Err(Fault::Memory);
+    }
+    Ok(Preset {
+        id: word("id", raw.id)?,
+        name: text("name", raw.name, MAX_NAME)?,
+        line: text("line under the name", raw.line, MAX_SENTENCE)?,
+        memory_from: raw.memory_from,
+        memory_to: raw.memory_to,
+        settings: raw
+            .settings
+            .into_iter()
+            .map(choice)
+            .collect::<Result<_, _>>()?,
+        measured: raw
+            .measured
+            .into_iter()
+            .map(measurement)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn choice(raw: RawChoice) -> Result<Choice, Fault> {
+    let mut when = raw.when;
+    when.families = words("card's family", when.families)?;
+    Ok(Choice {
+        setting: Setting::new(&raw.name, &raw.value)?,
+        source: raw.source,
+        when,
+    })
+}
+
+fn measurement(mut run: Measurement) -> Result<Measurement, Fault> {
+    run.machine = text("machine", run.machine, MAX_NAME)?;
+    let possible = run.frames > 0.0
+        && (0.0..=run.frames).contains(&run.lowest)
+        && (0.0..=100.0).contains(&run.processor_load);
+    if !possible {
+        return Err(Fault::Measurement(run.machine));
+    }
+    Ok(run)
+}
+
+fn fix(entry: &str) -> Result<Fix, Fault> {
+    let raw: RawFix = shape(entry)?;
+    Ok(Fix {
+        id: word("id", raw.id)?,
+        crash: crash(raw.crash)?,
+        cause: text("cause", raw.cause, MAX_SENTENCE)?,
+        remedy: match (raw.setting, raw.step) {
+            (Some(RawSetting { name, value }), None) => {
+                Remedy::Setting(Setting::new(&name, &value)?)
+            }
+            (None, Some(step)) => Remedy::Step(text("step", step, MAX_SENTENCE)?),
+            (None, None) => return Err(Fault::NoRemedy),
+            (Some(_), Some(_)) => return Err(Fault::TwoRemedies),
+        },
+    })
+}
+
+fn crash(mut crash: Crash) -> Result<Crash, Fault> {
+    if crash.exit_codes.is_empty() && crash.log.is_empty() {
+        return Err(Fault::NoCrash);
+    }
+    if crash.memory_most == Some(0) {
+        return Err(Fault::Memory);
+    }
+    let pieces = |pieces: Vec<String>| {
+        pieces
+            .into_iter()
+            .map(|piece| text("piece of the log", piece, MAX_SENTENCE))
+            .collect::<Result<_, _>>()
+    };
+    crash.log = pieces(crash.log)?;
+    crash.log_without = pieces(crash.log_without)?;
+    crash.card = crash
+        .card
+        .map(|card| text("card's name", card, MAX_NAME))
+        .transpose()?;
+    crash.larp = words("version", crash.larp)?;
+    Ok(crash)
+}
+
+pub(super) fn public_key(part: &'static str, text: &str) -> Result<Key, Refused> {
+    match PublicKey::from_base64(text) {
+        Ok(public) => Ok(Key {
+            public,
+            text: text.to_owned(),
+        }),
+        Err(_) => Err(Refused::Broken {
+            part,
+            why: Fault::Key(excerpt(text)),
+        }),
+    }
+}
+
+fn whole<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Refused> {
+    serde_json::from_str(text).map_err(|error| Refused::Unreadable {
+        detail: excerpt(&error.to_string()),
+    })
+}
+
+fn shape<'a, T: Deserialize<'a>>(entry: &'a str) -> Result<T, Fault> {
+    serde_json::from_str(entry).map_err(|error| Fault::Shape(excerpt(&error.to_string())))
+}
+
+/// A text that is shown to a person.
+fn text(field: &'static str, text: String, limit: usize) -> Result<String, Fault> {
+    let length = text.chars().count();
+    if length > limit {
+        return Err(Fault::TooLong {
+            field,
+            length,
+            limit,
+        });
+    }
+    if text.chars().any(is_hidden) {
+        return Err(Fault::Hidden { field });
+    }
+    if text.trim().is_empty() {
+        return Err(Fault::Empty { field });
+    }
+    Ok(text)
+}
+
+/// A text that may become part of a folder name.
+fn word(field: &'static str, text: String) -> Result<String, Fault> {
+    if text.len() <= MAX_NAME && is_word(&text) {
+        Ok(text)
+    } else {
+        Err(Fault::Word {
+            field,
+            text: excerpt(&text),
+        })
+    }
+}
+
+fn words(field: &'static str, texts: Vec<String>) -> Result<Vec<String>, Fault> {
+    texts.into_iter().map(|text| word(field, text)).collect()
+}
+
+/// Letters, digits and `-._+` between a letter or digit at each end: never `..`, a hidden file, a
+/// path or an option.
+fn is_word(text: &str) -> bool {
+    let plain = |byte: &u8| byte.is_ascii_alphanumeric();
+    text.as_bytes().first().is_some_and(plain)
+        && text.as_bytes().last().is_some_and(plain)
+        && text
+            .bytes()
+            .all(|byte| plain(&byte) || b"-._+".contains(&byte))
+}
+
+/// Control characters, and the ones that reorder or hide the text around them.
+fn is_hidden(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+        )
+}
+
+/// The start of a foreign text, safe to show.
+pub(super) fn excerpt(text: &str) -> String {
+    let mut characters = text.chars();
+    let mut start: String = characters
+        .by_ref()
+        .take(EXCERPT)
+        .map(|character| {
+            if is_hidden(character) {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                character
+            }
+        })
+        .collect();
+    if characters.next().is_some() {
+        start.push_str("...");
+    }
+    start
+}

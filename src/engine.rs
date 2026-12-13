@@ -6,6 +6,7 @@ pub mod fetch;
 pub mod find;
 #[cfg(target_os = "linux")]
 pub mod hardware;
+pub mod list;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 pub mod state;
