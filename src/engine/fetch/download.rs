@@ -1,0 +1,570 @@
+//! Loads a package's file piece by piece and proves its size and SHA-256.
+//!
+//! The network runs on a small runtime of this call alone and only while the call waits for it:
+//! what arrives is written before the next piece is asked for, so a slow disk slows the server
+//! down and the memory stays small.
+
+use std::error::Error;
+use std::fs::{self, File, OpenOptions};
+use std::future::Future;
+use std::io::{ErrorKind, Write};
+use std::time::Duration;
+
+use reqwest::header::{
+    ACCEPT_ENCODING, CONTENT_RANGE, ETAG, HeaderMap, HeaderName, IF_RANGE, LAST_MODIFIED, LOCATION,
+    RANGE, TRANSFER_ENCODING,
+};
+use reqwest::{Client, Response, StatusCode, Url, redirect};
+use serde::{Deserialize, Serialize};
+use tokio::runtime::{self, Runtime};
+
+use super::record::{Sha256, sha256_of};
+use super::{Conduct, FetchError, Package, Places, Reporter, Step, on_disk, system};
+
+const MOST_REDIRECTS: usize = 10;
+/// A try that brought this much makes the tries count from the start again, so a line that drops
+/// every few minutes still loads a large file.
+const WORTHWHILE: u64 = 64 * 1024;
+
+/// Leaves the package's file whole and proven in the work folder.
+pub(super) fn download(
+    conduct: &Conduct,
+    package: &Package,
+    places: &Places,
+    reporter: &mut Reporter<'_>,
+) -> Result<(), FetchError> {
+    let part = Part::open(package, places)?;
+    check_space(package, places, &part)?;
+    let mut loading = Loading {
+        conduct,
+        package,
+        reporter,
+        network: Network::new(conduct).map_err(|detail| FetchError::NoConnection {
+            address: package.addresses.join(", "),
+            detail,
+        })?,
+        part,
+    };
+    let mut last = None;
+    for address in &package.addresses {
+        match loading.load_from(address) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.is_about_the_address() => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| FetchError::NoAddress {
+        name: package.name.clone(),
+    }))
+}
+
+fn check_space(package: &Package, places: &Places, part: &Part<'_>) -> Result<(), FetchError> {
+    let free = system::free_space(&places.work).map_err(|source| on_disk(&places.work, source))?;
+    let needed = package
+        .size
+        .saturating_sub(part.length)
+        .saturating_add(package.unpacked_size);
+    if needed > free {
+        return Err(FetchError::NoSpace {
+            path: places.work.clone(),
+            missing: needed - free,
+        });
+    }
+    Ok(())
+}
+
+impl FetchError {
+    /// Whether another address of the same file can still bring it.
+    fn is_about_the_address(&self) -> bool {
+        match self {
+            Self::NoConnection { .. }
+            | Self::Cut { .. }
+            | Self::Status { .. }
+            | Self::NotHttps { .. }
+            | Self::WrongSize { .. }
+            | Self::WrongSha256 { .. } => true,
+            Self::Cancelled
+            | Self::Busy { .. }
+            | Self::NoSpace { .. }
+            | Self::DiskFull { .. }
+            | Self::Archive { .. }
+            | Self::File { .. }
+            | Self::BadName { .. }
+            | Self::NoAddress { .. } => false,
+        }
+    }
+}
+
+struct Loading<'a, 'r> {
+    conduct: &'a Conduct,
+    package: &'a Package,
+    reporter: &'a mut Reporter<'r>,
+    network: Network,
+    part: Part<'a>,
+}
+
+impl Loading<'_, '_> {
+    /// Loads the file from one address and proves it. A wrong SHA-256 is final for the address,
+    /// unless the file was put together from pieces that may not belong together: then it is
+    /// loaded once more from the start.
+    fn load_from(&mut self, address: &str) -> Result<(), FetchError> {
+        let mut started_over = false;
+        loop {
+            self.load_with_tries(address)?;
+            let found = self.part.sha256(self.reporter)?;
+            if found == self.package.sha256 {
+                return Ok(());
+            }
+            let pieced = self.part.pieced;
+            self.part.clear()?;
+            if started_over || !pieced {
+                return Err(FetchError::WrongSha256 {
+                    address: address.to_owned(),
+                    expected: self.package.sha256,
+                    found,
+                });
+            }
+            started_over = true;
+        }
+    }
+
+    fn load_with_tries(&mut self, address: &str) -> Result<(), FetchError> {
+        let mut furthest = self.part.length;
+        let mut pauses = self.conduct.pauses.iter();
+        loop {
+            let error = match self.load_rest(address) {
+                Err(error @ (FetchError::NoConnection { .. } | FetchError::Cut { .. })) => error,
+                done_or_final => return done_or_final,
+            };
+            if self.part.length >= furthest.saturating_add(WORTHWHILE) {
+                furthest = self.part.length;
+                pauses = self.conduct.pauses.iter();
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.reporter
+                .begin(Step::Waiting, self.part.length, self.package.size)?;
+            self.network
+                .wait(self.reporter, *pause, std::future::pending::<()>())?;
+        }
+    }
+
+    /// One try: asks for what is missing, and for everything when that cannot be had alone.
+    fn load_rest(&mut self, address: &str) -> Result<(), FetchError> {
+        let size = self.package.size;
+        loop {
+            self.reporter
+                .begin(Step::Downloading, self.part.length, size)?;
+            if self.part.length == size {
+                return Ok(());
+            }
+            let from = self.part.length;
+            let version = self.part.version_at(address);
+            let response = self.request(address, from, version)?;
+            let found = FileVersion::of(response.headers());
+            match response.status() {
+                StatusCode::PARTIAL_CONTENT if from > 0 => {
+                    let same_file = match (version, &found) {
+                        (Some(version), Some(found)) => Some(version == found),
+                        _ => None,
+                    };
+                    if same_file == Some(false) || !continues(&response, from, size) {
+                        self.part.clear()?;
+                        continue;
+                    }
+                    self.part.pieced |= same_file.is_none();
+                    self.part.note_source(address, found)?;
+                }
+                StatusCode::RANGE_NOT_SATISFIABLE if from > 0 => {
+                    self.part.clear()?;
+                    continue;
+                }
+                StatusCode::OK => {
+                    if let Some(found) = response.content_length()
+                        && found != size
+                    {
+                        return Err(self.wrong_size(address, Some(found)));
+                    }
+                    self.part.clear()?;
+                    self.part.note_source(address, found)?;
+                    self.reporter.begin(Step::Downloading, 0, size)?;
+                }
+                status => {
+                    return Err(FetchError::Status {
+                        address: address.to_owned(),
+                        status: status.as_u16(),
+                    });
+                }
+            }
+            return self.receive(address, response);
+        }
+    }
+
+    /// Follows redirects, each only to an address that a request may go to.
+    fn request(
+        &self,
+        address: &str,
+        from: u64,
+        version: Option<&FileVersion>,
+    ) -> Result<Response, FetchError> {
+        let mut url = Url::parse(address).map_err(|_malformed| FetchError::NotHttps {
+            address: address.to_owned(),
+        })?;
+        for _ in 0..=MOST_REDIRECTS {
+            if !self.conduct.allows(&url) {
+                return Err(FetchError::NotHttps {
+                    address: url.to_string(),
+                });
+            }
+            let mut request = self.network.client.get(url.clone());
+            if from > 0 {
+                request = request.header(RANGE, format!("bytes={from}-"));
+                if let Some(version) = version {
+                    request = request.header(IF_RANGE, &version.value);
+                }
+            }
+            let response =
+                match self
+                    .network
+                    .wait(self.reporter, self.conduct.silence, request.send())?
+                {
+                    Some(Ok(response)) => response,
+                    Some(Err(error)) if error.is_connect() => {
+                        return Err(FetchError::NoConnection {
+                            address: address.to_owned(),
+                            detail: detail_of(error),
+                        });
+                    }
+                    Some(Err(error)) => return Err(self.cut(address, detail_of(error))),
+                    None => return Err(self.silent(address)),
+                };
+            if !response.status().is_redirection() {
+                return Ok(response);
+            }
+            let target = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|target| target.to_str().ok())
+                .and_then(|target| url.join(target).ok());
+            let Some(target) = target else {
+                return Ok(response);
+            };
+            url = target;
+        }
+        Err(FetchError::NoConnection {
+            address: address.to_owned(),
+            detail: format!("more than {MOST_REDIRECTS} redirects"),
+        })
+    }
+
+    fn receive(&mut self, address: &str, mut response: Response) -> Result<(), FetchError> {
+        // A body that says where it ends and ends early is a smaller file. Without that, an early
+        // end looks the same as a cut line. Part of a file proves neither.
+        let end_is_told = response.status() == StatusCode::OK
+            && response.headers().contains_key(TRANSFER_ENCODING);
+        let size = self.package.size;
+        loop {
+            let silence = self.conduct.silence;
+            match self
+                .network
+                .wait(self.reporter, silence, response.chunk())?
+            {
+                Some(Ok(Some(piece))) => {
+                    let room = usize::try_from(size - self.part.length).unwrap_or(usize::MAX);
+                    if piece.len() > room {
+                        self.part.clear()?;
+                        return Err(self.wrong_size(address, None));
+                    }
+                    self.part.append(&piece)?;
+                    self.reporter.advance(self.part.length)?;
+                }
+                // Once every byte is there, how the connection ends says nothing about the file.
+                _ if self.part.length == size => return self.reporter.finish(),
+                Some(Ok(None)) if end_is_told => {
+                    let found = self.part.length;
+                    self.part.clear()?;
+                    return Err(self.wrong_size(address, Some(found)));
+                }
+                Some(Ok(None)) => {
+                    return Err(self.cut(address, "the server closed it".to_owned()));
+                }
+                Some(Err(error)) => return Err(self.cut(address, detail_of(error))),
+                None => return Err(self.silent(address)),
+            }
+        }
+    }
+
+    fn cut(&self, address: &str, detail: String) -> FetchError {
+        FetchError::Cut {
+            address: address.to_owned(),
+            received: self.part.length,
+            size: self.package.size,
+            detail,
+        }
+    }
+
+    fn silent(&self, address: &str) -> FetchError {
+        let seconds = self.conduct.silence.as_secs();
+        self.cut(address, format!("the server sent nothing for {seconds} s"))
+    }
+
+    fn wrong_size(&self, address: &str, found: Option<u64>) -> FetchError {
+        FetchError::WrongSize {
+            address: address.to_owned(),
+            expected: self.package.size,
+            found,
+        }
+    }
+}
+
+impl Conduct {
+    fn allows(&self, url: &Url) -> bool {
+        #[cfg(test)]
+        if let Some(door) = self.door
+            && url.scheme() == "http"
+            && url.socket_addrs(|| None).is_ok_and(|found| found == [door])
+        {
+            return true;
+        }
+        url.scheme() == "https"
+    }
+}
+
+/// Whether a partial answer goes on exactly where the file on the disk stops, in a file of the
+/// expected size.
+fn continues(response: &Response, from: u64, size: u64) -> bool {
+    let Some((start, total)) = response
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|range| range.to_str().ok())
+        .and_then(|range| range.strip_prefix("bytes "))
+        .and_then(|range| range.split_once('/'))
+        .and_then(|(span, total)| Some((span.split_once('-')?.0, total)))
+    else {
+        return false;
+    };
+    start.parse() == Ok(from) && (total == "*" || total.parse() == Ok(size))
+}
+
+/// The error with its causes in one line. The address is left out: after a redirect it can carry a
+/// signature.
+fn detail_of(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut detail = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        detail.push_str(": ");
+        detail.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    detail
+}
+
+struct Network {
+    client: Client,
+    /// Empty only while the value is dropped.
+    runtime: Option<Runtime>,
+}
+
+impl Network {
+    fn new(conduct: &Conduct) -> Result<Self, String> {
+        let runtime = runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        // A packed answer would have another size than the file.
+        let headers = HeaderMap::from_iter([(
+            ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static("identity"),
+        )]);
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .connect_timeout(conduct.connect)
+            .default_headers(headers)
+            .build()
+            .map_err(detail_of)?;
+        Ok(Self {
+            client,
+            runtime: Some(runtime),
+        })
+    }
+
+    /// Waits for the network, for at most `limit`; nothing comes back when that time ran out. A
+    /// cancel ends the wait at once.
+    fn wait<T>(
+        &self,
+        reporter: &Reporter<'_>,
+        limit: Duration,
+        work: impl Future<Output = T>,
+    ) -> Result<Option<T>, FetchError> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .expect("the runtime lives as long as the network");
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = reporter.cancel.cancelled() => Err(FetchError::Cancelled),
+                done = tokio::time::timeout(limit, work) => Ok(done.ok()),
+            }
+        })
+    }
+}
+
+impl Drop for Network {
+    /// A name lookup cannot be ended, and dropping the runtime would wait for it.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// What a server says about which version of the file it sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FileVersion {
+    etag: bool,
+    value: String,
+}
+
+impl FileVersion {
+    /// The strong entity tag or else the date. A weak tag does not promise the same bytes.
+    fn of(headers: &HeaderMap) -> Option<Self> {
+        let text = |name: HeaderName| {
+            let value = headers.get(name)?.to_str().ok()?;
+            Some(value.to_owned())
+        };
+        if let Some(value) = text(ETAG).filter(|tag| tag.starts_with('"')) {
+            return Some(Self { etag: true, value });
+        }
+        let value = text(LAST_MODIFIED)?;
+        Some(Self { etag: false, value })
+    }
+}
+
+/// Where the bytes on the disk came from, and which file they are to become.
+#[derive(Debug, Serialize, Deserialize)]
+struct Source {
+    sha256: Sha256,
+    size: u64,
+    address: String,
+    version: Option<FileVersion>,
+}
+
+/// The file as far as it was loaded.
+struct Part<'a> {
+    package: &'a Package,
+    places: &'a Places,
+    file: File,
+    length: u64,
+    source: Option<Source>,
+    /// Whether it was put together from pieces that nobody promised to be of one file.
+    pieced: bool,
+}
+
+impl<'a> Part<'a> {
+    /// Takes up what an earlier call left, if it was to become the same file.
+    fn open(package: &'a Package, places: &'a Places) -> Result<Self, FetchError> {
+        let path = &places.download;
+        let failed = |source| on_disk(path, source);
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .map_err(failed)?;
+        let length = file.metadata().map_err(failed)?.len();
+        let source = fs::read(&places.source)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Source>(&bytes).ok())
+            .filter(|source| source.sha256 == package.sha256 && source.size == package.size);
+        let fits = source.is_some() && length <= package.size;
+        let mut part = Self {
+            package,
+            places,
+            file,
+            length,
+            source,
+            pieced: length > 0,
+        };
+        if !fits {
+            part.clear()?;
+        }
+        Ok(part)
+    }
+
+    /// Starts over in a file of its own: the one there can be a second name of a version's file,
+    /// left by a kill after the switch, and must stay whole.
+    fn clear(&mut self) -> Result<(), FetchError> {
+        let path = &self.places.download;
+        let failed = |source| on_disk(path, source);
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(failed(error)),
+            Ok(()) | Err(_) => {}
+        }
+        self.file = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(path)
+            .map_err(failed)?;
+        self.length = 0;
+        self.source = None;
+        self.pieced = false;
+        Ok(())
+    }
+
+    fn append(&mut self, piece: &[u8]) -> Result<(), FetchError> {
+        let written = self.file.write_all(piece);
+        self.length = match &written {
+            Ok(()) => self.length.saturating_add(piece.len() as u64),
+            // A full disk can take a first part of the piece.
+            Err(_) => self.file.metadata().map_or(0, |metadata| metadata.len()),
+        };
+        written.map_err(|source| on_disk(&self.places.download, source))
+    }
+
+    /// Which version the bytes are of, when they came from this address.
+    fn version_at(&self, address: &str) -> Option<&FileVersion> {
+        let source = self.source.as_ref()?;
+        if source.address != address {
+            return None;
+        }
+        source.version.as_ref()
+    }
+
+    /// Writes down where the next bytes come from, before the first of them is written.
+    fn note_source(
+        &mut self,
+        address: &str,
+        version: Option<FileVersion>,
+    ) -> Result<(), FetchError> {
+        let source = Source {
+            sha256: self.package.sha256,
+            size: self.package.size,
+            address: address.to_owned(),
+            version,
+        };
+        let path = &self.places.source;
+        let beside = path.with_extension("new");
+        serde_json::to_vec(&source)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| fs::write(&beside, bytes))
+            .and_then(|()| fs::rename(&beside, path))
+            .map_err(|source| on_disk(path, source))?;
+        self.source = Some(source);
+        Ok(())
+    }
+
+    fn sha256(&self, reporter: &mut Reporter<'_>) -> Result<Sha256, FetchError> {
+        let path = &self.places.download;
+        reporter.begin(Step::Checking, 0, self.length)?;
+        let found = sha256_of(path, &mut 0, reporter)?.ok_or_else(|| {
+            on_disk(
+                path,
+                std::io::Error::other("the download cannot be read back"),
+            )
+        })?;
+        reporter.finish()?;
+        Ok(found)
+    }
+}

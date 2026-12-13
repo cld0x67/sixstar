@@ -1,0 +1,256 @@
+//! What a complete version holds, written beside its files before the version takes its place.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use aws_lc_rs::digest;
+use serde::{Deserialize, Serialize};
+
+use super::{Existing, FetchError, Kind, Package, Reporter, Step, on_disk, system};
+
+/// The folder of a version that holds what its maker packed. The record lies beside it, where no
+/// packed file can have its name.
+pub(super) const FILES_FOLDER: &str = "files";
+const RECORD_FILE: &str = "record.json";
+const BLOCK: usize = 128 * 1024;
+
+/// A SHA-256, read from and shown as 64 hexadecimal digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct Sha256([u8; 32]);
+
+impl FromStr for Sha256 {
+    type Err = ParseSha256Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+            return Err(ParseSha256Error);
+        };
+        let pairs: &[[u8; 2]; 32] = pairs.try_into().map_err(|_wrong_length| ParseSha256Error)?;
+        let mut bytes = [0; 32];
+        for (byte, &[high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = (digit(high)? << 4) | digit(low)?;
+        }
+        Ok(Self(bytes))
+    }
+}
+
+fn digit(character: u8) -> Result<u8, ParseSha256Error> {
+    match character {
+        b'0'..=b'9' => Ok(character - b'0'),
+        b'a'..=b'f' => Ok(character - b'a' + 10),
+        b'A'..=b'F' => Ok(character - b'A' + 10),
+        _ => Err(ParseSha256Error),
+    }
+}
+
+impl TryFrom<String> for Sha256 {
+    type Error = ParseSha256Error;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<Sha256> for String {
+    fn from(sha256: Sha256) -> Self {
+        sha256.to_string()
+    }
+}
+
+impl fmt::Display for Sha256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a SHA-256 is 64 hexadecimal digits")]
+pub struct ParseSha256Error;
+
+/// The SHA-256 of bytes that come in pieces.
+pub(super) struct Hasher(digest::Context);
+
+impl Hasher {
+    pub(super) fn new() -> Self {
+        Self(digest::Context::new(&digest::SHA256))
+    }
+
+    pub(super) fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub(super) fn finish(self) -> Sha256 {
+        let mut bytes = [0; 32];
+        bytes.copy_from_slice(self.0.finish().as_ref());
+        Sha256(bytes)
+    }
+}
+
+/// Reads to the end and gives each piece to `take`, with a buffer of fixed size.
+pub(super) fn read_pieces<E>(
+    source: &mut dyn Read,
+    read_error: impl Fn(io::Error) -> E,
+    mut take: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut buffer = vec![0; BLOCK];
+    loop {
+        let count = match source.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(read_error(error)),
+        };
+        take(&buffer[..count])?;
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Record {
+    /// The SHA-256 of the file that was downloaded, and what was made of it.
+    sha256: Sha256,
+    kind: Kind,
+    entries: Vec<(OsString, Entry)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Entry {
+    Folder,
+    File {
+        size: u64,
+        sha256: Sha256,
+        executable: bool,
+    },
+    Link {
+        target: OsString,
+    },
+}
+
+/// What a version holds, by its place below the files folder.
+pub(super) type Entries = BTreeMap<PathBuf, Entry>;
+
+pub(super) fn write(version: &Path, package: &Package, entries: Entries) -> Result<(), FetchError> {
+    let record = Record {
+        sha256: package.sha256,
+        kind: package.kind.clone(),
+        entries: entries
+            .into_iter()
+            .map(|(path, entry)| (path.into_os_string(), entry))
+            .collect(),
+    };
+    let path = version.join(RECORD_FILE);
+    let write = || -> io::Result<()> {
+        let mut file = BufWriter::new(File::create(&path)?);
+        serde_json::to_writer(&mut file, &record)?;
+        file.flush()
+    };
+    write().map_err(|source| on_disk(&path, source))
+}
+
+/// Whether the version was made from this very package, and on a check also whether everything
+/// the package put there is still there unchanged. Files that came later do not count.
+///
+/// A record that is missing or cannot be read is an answer too: such a version is not complete.
+pub(super) fn holds(
+    version: &Path,
+    package: &Package,
+    existing: Existing,
+    reporter: &mut Reporter<'_>,
+) -> Result<bool, FetchError> {
+    let Ok(file) = File::open(version.join(RECORD_FILE)) else {
+        return Ok(false);
+    };
+    let Ok(record) = serde_json::from_reader::<_, Record>(BufReader::new(file)) else {
+        return Ok(false);
+    };
+    if record.sha256 != package.sha256 || record.kind != package.kind {
+        return Ok(false);
+    }
+    match existing {
+        Existing::Trust => Ok(true),
+        Existing::Check => unchanged(&version.join(FILES_FOLDER), &record.entries, reporter),
+    }
+}
+
+/// Looks at every name first, because a missing file is found at once that way, then reads the
+/// files. A file that cannot be read counts as changed.
+fn unchanged(
+    files: &Path,
+    entries: &[(OsString, Entry)],
+    reporter: &mut Reporter<'_>,
+) -> Result<bool, FetchError> {
+    let mut to_read = Vec::new();
+    let mut total = 0_u64;
+    for (name, entry) in entries {
+        reporter.check_cancel()?;
+        let path = files.join(name);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return Ok(false);
+        };
+        let same = match entry {
+            Entry::Folder => metadata.is_dir(),
+            Entry::Link { target } => {
+                fs::read_link(&path).is_ok_and(|found| found.as_os_str() == target)
+            }
+            Entry::File {
+                size,
+                sha256,
+                executable,
+            } => {
+                total = total.saturating_add(*size);
+                to_read.push((path, sha256));
+                // A drive without Unix modes shows every file as executable, so a mark too many
+                // is no change.
+                metadata.is_file()
+                    && metadata.len() == *size
+                    && (!executable || system::is_executable(&metadata))
+            }
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    reporter.begin(Step::Checking, 0, total)?;
+    let mut done = 0;
+    for (path, expected) in to_read {
+        let Some(found) = sha256_of(&path, &mut done, reporter)? else {
+            return Ok(false);
+        };
+        if found != *expected {
+            return Ok(false);
+        }
+    }
+    reporter.finish()?;
+    Ok(true)
+}
+
+/// The SHA-256 of a file, or nothing when it cannot be read. `done` goes on from file to file.
+pub(super) fn sha256_of(
+    path: &Path,
+    done: &mut u64,
+    reporter: &mut Reporter<'_>,
+) -> Result<Option<Sha256>, FetchError> {
+    let Ok(mut file) = File::open(path) else {
+        return Ok(None);
+    };
+    let mut hasher = Hasher::new();
+    let read = read_pieces(
+        &mut file,
+        |_unreadable| None,
+        |piece| {
+            hasher.update(piece);
+            *done = done.saturating_add(piece.len() as u64);
+            reporter.advance(*done).map_err(Some)
+        },
+    );
+    match read {
+        Ok(()) => Ok(Some(hasher.finish())),
+        Err(None) => Ok(None),
+        Err(Some(error)) => Err(error),
+    }
+}

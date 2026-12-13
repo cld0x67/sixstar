@@ -1,0 +1,558 @@
+//! Drives the whole of `fetch` against a server on this computer. These are unit tests because the
+//! way to a server without HTTPS is only compiled into them; `tests/fetch.rs` sees the library as
+//! the released program does.
+
+mod archives;
+mod limits;
+mod network;
+mod server;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::net::SocketAddr;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::time::Duration;
+
+use super::record::Hasher;
+use super::*;
+use server::Server;
+
+/// A folder that goes away with the test, on the disk the build uses.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let program = env::current_exe().expect("this test program");
+        let build = program.ancestors().nth(2).expect("the build folder");
+        let root = build.join(format!("tmp/fetch-{name}-{}", process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("clear the old test folder");
+        }
+        fs::create_dir_all(&root).expect("make the test folder");
+        Self(root)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(_leftover) = fs::remove_dir_all(&self.0) {}
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+fn quick(door: SocketAddr) -> Conduct {
+    Conduct {
+        silence: Duration::from_secs(60),
+        connect: Duration::from_secs(60),
+        pauses: [Duration::from_millis(1), Duration::from_millis(2)],
+        report_every: Duration::ZERO,
+        door: Some(door),
+    }
+}
+
+/// `sha256_of_known_bytes` pins this against the published value.
+fn sha256(bytes: &[u8]) -> Sha256 {
+    let mut hasher = Hasher::new();
+    hasher.update(bytes);
+    hasher.finish()
+}
+
+/// Bytes that do not repeat with a period a wrong offset could hide behind.
+fn noise(length: usize) -> Vec<u8> {
+    let mut state = 1_u32;
+    std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    })
+    .take(length)
+    .collect()
+}
+
+fn package(version: &str, kind: Kind, file: &[u8], addresses: &[String]) -> Package {
+    Package {
+        name: "tool".to_owned(),
+        version: version.to_owned(),
+        addresses: addresses.to_vec(),
+        size: file.len() as u64,
+        sha256: sha256(file),
+        kind,
+        unpacked_size: 1 << 20,
+    }
+}
+
+fn plain(version: &str, file: &[u8], addresses: &[String]) -> Package {
+    let kind = Kind::File {
+        name: "tool.bin".to_owned(),
+    };
+    package(version, kind, file, addresses)
+}
+
+fn fetch_quick(data: &Path, package: &Package, door: SocketAddr) -> Result<PathBuf, FetchError> {
+    fetch_with(
+        &quick(door),
+        data,
+        package,
+        Existing::Trust,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+}
+
+/// Puts a version in place that holds `file` as `tool.bin`.
+fn install(data: &Path, version: &str, file: &[u8]) -> PathBuf {
+    let server = Server::of(file);
+    let package = plain(version, file, &[server.address("tool.bin")]);
+    fetch_quick(data, &package, server.door).expect("install a version")
+}
+
+/// Everything below a folder with its content, its mode where that counts, and where links lead.
+fn tree(root: &Path) -> BTreeMap<String, String> {
+    fn walk(root: &Path, folder: &Path, found: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(folder).expect("list a folder") {
+            let path = entry.expect("a folder entry").path();
+            let metadata = fs::symlink_metadata(&path).expect("look at an entry");
+            let name = path.strip_prefix(root).expect("a path below the root");
+            let mode = metadata.permissions().mode() & 0o7777;
+            let what = if metadata.is_symlink() {
+                let target = fs::read_link(&path).expect("read a link");
+                format!("link {}", target.display())
+            } else if metadata.is_dir() {
+                walk(root, &path, found);
+                "folder".to_owned()
+            } else {
+                let content = fs::read(&path).expect("read a file");
+                format!("{mode:o} {}", String::from_utf8_lossy(&content))
+            };
+            found.insert(name.display().to_string(), what);
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(root, root, &mut found);
+    found
+}
+
+fn expected_tree(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|&(name, what)| (name.to_owned(), what.to_owned()))
+        .collect()
+}
+
+/// The names below `tools/tool/` that a person or the launcher can take for a version.
+fn versions(data: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data.join("tools/tool"))
+        .expect("list the versions")
+        .map(|entry| entry.expect("a folder entry").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Runs one of the ignored tests of this file in a process of its own.
+fn child(test: &str) -> Command {
+    let mut command = Command::new(env::current_exe().expect("this test program"));
+    command.args([test, "--exact", "--ignored", "--nocapture"]);
+    command
+}
+
+#[test]
+fn sha256_of_known_bytes() {
+    // The example of FIPS 180-4 for "abc".
+    let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(sha256(b"abc").to_string(), expected);
+    assert_eq!(expected.parse(), Ok(sha256(b"abc")));
+    assert_eq!(expected.to_uppercase().parse(), Ok(sha256(b"abc")));
+    for wrong in [
+        "",
+        &expected[1..],
+        &format!("{expected}00"),
+        &expected.replace('b', "g"),
+    ] {
+        assert_eq!(wrong.parse::<Sha256>(), Err(ParseSha256Error), "{wrong}");
+    }
+}
+
+#[test]
+fn a_download_ends_complete_and_the_version_before_is_in_use_until_then() {
+    let data = Scratch::new("complete");
+    let earlier = install(&data, "1.0", b"earlier");
+    let same_name = install(&data, "2.0", b"made from another file");
+    let server = Server::of(b"new");
+    let new = plain("2.0", b"new", &[server.address("tool.bin")]);
+
+    let mut seen = Vec::new();
+    let folder = fetch_with(
+        &quick(server.door),
+        &data,
+        &new,
+        Existing::Trust,
+        &Cancel::default(),
+        &mut |progress| {
+            seen.push(progress);
+            let before = fs::read(same_name.join("tool.bin")).expect("the version before");
+            assert_eq!(before, b"made from another file", "at {progress:?}");
+            assert_eq!(versions(&data), ["1.0", "2.0"], "at {progress:?}");
+        },
+    )
+    .expect("fetch the new version");
+
+    assert_eq!(folder, data.join("tools/tool/2.0/files"));
+    assert_eq!(tree(&folder), expected_tree(&[("tool.bin", "644 new")]));
+    assert_eq!(
+        tree(&earlier),
+        expected_tree(&[("tool.bin", "644 earlier")])
+    );
+    assert_eq!(versions(&data), ["1.0", "2.0"]);
+    let last_of = |step| seen.iter().rfind(|progress| progress.step == step).copied();
+    for step in [Step::Downloading, Step::Checking] {
+        let whole = Progress {
+            step,
+            done: 3,
+            total: 3,
+        };
+        assert_eq!(last_of(step), Some(whole));
+    }
+}
+
+#[test]
+fn nothing_of_the_work_stays_beside_a_complete_version() {
+    let data = Scratch::new("tidy");
+    install(&data, "1.0", b"file");
+    let names: Vec<String> = tree(&data).into_keys().collect();
+    assert_eq!(
+        names,
+        [
+            "tools",
+            "tools/tool",
+            "tools/tool/.1.0.lock",
+            "tools/tool/1.0",
+            "tools/tool/1.0/files",
+            "tools/tool/1.0/files/tool.bin",
+            "tools/tool/1.0/record.json",
+        ]
+    );
+}
+
+#[test]
+fn a_cancel_ends_every_step_and_keeps_the_version_before() {
+    let file = archives::tar_gz(&[("tool", archives::file(b"new", 0o755))]);
+    for step in [Step::Downloading, Step::Checking, Step::Unpacking] {
+        let data = Scratch::new("cancel");
+        let before = install(&data, "2.0", b"before");
+        let server = Server::of(&file);
+        let new = package("2.0", Kind::TarGz, &file, &[server.address("new")]);
+        let cancel = Cancel::default();
+        let result = fetch_with(
+            &quick(server.door),
+            &data,
+            &new,
+            Existing::Trust,
+            &cancel,
+            &mut |progress| {
+                if progress.step == step {
+                    cancel.cancel();
+                }
+            },
+        );
+        assert!(
+            matches!(result, Err(FetchError::Cancelled)),
+            "{step:?}: {result:?}"
+        );
+        assert_eq!(tree(&before), expected_tree(&[("tool.bin", "644 before")]));
+        assert!(!data.join("tools/tool/.2.0.work/new").exists(), "{step:?}");
+
+        let folder = fetch_quick(&data, &new, server.door).expect("the next call");
+        assert_eq!(tree(&folder), expected_tree(&[("tool", "755 new")]));
+    }
+}
+
+#[test]
+fn a_cancel_from_another_thread_ends_a_wait_for_a_silent_server() {
+    let data = Scratch::new("cancel-wait");
+    let cancel = Cancel::default();
+    let asked = cancel.clone();
+    let server = Server::start(move |_, _, _| {
+        asked.cancel();
+        std::thread::sleep(Duration::from_secs(60));
+        Ok(())
+    });
+    let new = plain("2.0", b"new", &[server.address("new")]);
+    let started = Instant::now();
+    let result = fetch_with(
+        &quick(server.door),
+        &data,
+        &new,
+        Existing::Trust,
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(matches!(result, Err(FetchError::Cancelled)), "{result:?}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn a_complete_version_is_not_loaded_again() {
+    let data = Scratch::new("again");
+    let server = Server::of(b"file");
+    let package = plain("1.0", b"file", &[server.address("file")]);
+    for existing in [Existing::Trust, Existing::Trust, Existing::Check] {
+        let folder = fetch_with(
+            &quick(server.door),
+            &data,
+            &package,
+            existing,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("fetch the version");
+        assert_eq!(tree(&folder), expected_tree(&[("tool.bin", "644 file")]));
+    }
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn a_check_notices_what_was_changed_or_deleted_and_fetches_anew() {
+    type Damage = fn(&Path);
+    let file = archives::tar_gz(&[
+        ("bin/run", archives::file(b"run me", 0o755)),
+        ("empty", archives::folder()),
+        ("link", archives::link("bin/run")),
+        ("notes", archives::file(b"notes", 0o644)),
+    ]);
+    let whole = expected_tree(&[
+        ("bin", "folder"),
+        ("bin/run", "755 run me"),
+        ("empty", "folder"),
+        ("link", "link bin/run"),
+        ("notes", "644 notes"),
+    ]);
+    let damages: [(&str, Damage); 8] = [
+        ("content of the same length", |folder| {
+            fs::write(folder.join("notes"), "NOTES").expect("change a file");
+        }),
+        ("longer content", |folder| {
+            fs::write(folder.join("notes"), "notes and more").expect("change a file");
+        }),
+        ("a deleted file", |folder| {
+            fs::remove_file(folder.join("notes")).expect("delete a file");
+        }),
+        ("a deleted folder", |folder| {
+            fs::remove_dir(folder.join("empty")).expect("delete a folder");
+        }),
+        ("a link to somewhere else", |folder| {
+            fs::remove_file(folder.join("link")).expect("delete a link");
+            symlink("notes", folder.join("link")).expect("make a link");
+        }),
+        ("a file in place of a link", |folder| {
+            fs::remove_file(folder.join("link")).expect("delete a link");
+            fs::write(folder.join("link"), "run me").expect("make a file");
+        }),
+        ("the executable mark taken away", |folder| {
+            fs::set_permissions(folder.join("bin/run"), PermissionsExt::from_mode(0o644))
+                .expect("change a mode");
+        }),
+        ("no record", |folder| {
+            fs::remove_file(folder.with_file_name("record.json")).expect("delete the record");
+        }),
+    ];
+    for (what, damage) in damages {
+        let data = Scratch::new("check");
+        let server = Server::of(&file);
+        let package = package("1.0", Kind::TarGz, &file, &[server.address("file")]);
+        let call = |existing| {
+            fetch_with(
+                &quick(server.door),
+                &data,
+                &package,
+                existing,
+                &Cancel::default(),
+                &mut |_| {},
+            )
+            .expect("fetch the version")
+        };
+        let folder = call(Existing::Trust);
+        fs::write(folder.join("added later"), "").expect("add a file");
+        call(Existing::Check);
+        assert_eq!(server.requests().len(), 1, "a file that came later");
+
+        damage(&folder);
+        call(Existing::Check);
+        assert_eq!(server.requests().len(), 2, "{what}");
+        assert_eq!(tree(&folder), whole, "{what}");
+    }
+}
+
+#[test]
+fn a_version_made_from_another_file_is_replaced() {
+    let data = Scratch::new("other-file");
+    install(&data, "1.0", b"first edition");
+    let folder = install(&data, "1.0", b"second edition");
+    assert_eq!(
+        tree(&folder),
+        expected_tree(&[("tool.bin", "644 second edition")])
+    );
+}
+
+#[test]
+fn only_one_call_works_on_a_version() {
+    let data = Scratch::new("busy");
+    let server = Server::of(b"file");
+    let package = plain("1.0", b"file", &[server.address("file")]);
+    let other = plain("2.0", b"file", &[server.address("file")]);
+    let mut asked = false;
+    fetch_with(
+        &quick(server.door),
+        &data,
+        &package,
+        Existing::Trust,
+        &Cancel::default(),
+        &mut |_| {
+            if !asked {
+                asked = true;
+                let second = fetch_quick(&data, &package, server.door);
+                assert!(
+                    matches!(&second, Err(FetchError::Busy { name, version })
+                        if name == "tool" && version == "1.0"),
+                    "{second:?}"
+                );
+                fetch_quick(&data, &other, server.door).expect("another version");
+            }
+        },
+    )
+    .expect("the first call");
+    assert!(asked);
+    fetch_quick(&data, &package, server.door).expect("a call after the first one");
+}
+
+#[test]
+fn a_data_folder_that_is_gone_is_not_made() {
+    let root = Scratch::new("no-data");
+    let data = root.join("drive/data");
+    let server = Server::of(b"file");
+    let package = plain("1.0", b"file", &[server.address("file")]);
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(&result, Err(FetchError::File { path, .. }) if *path == data.join("tools")),
+        "{result:?}"
+    );
+    assert_eq!(tree(&root), BTreeMap::new());
+}
+
+#[test]
+fn a_name_that_could_lead_elsewhere_is_refused() {
+    let data = Scratch::new("names");
+    let server = Server::of(b"file");
+    let good = plain("1.0", b"file", &[server.address("file")]);
+    let names = [
+        "", ".", "..", ".hidden", "dot.", "a/b", "/abs", "a\\b", "a b", "a\nb", "\u{e9}", "c:",
+    ];
+    for name in names {
+        let wrong = [
+            Package {
+                name: name.to_owned(),
+                ..good.clone()
+            },
+            Package {
+                version: name.to_owned(),
+                ..good.clone()
+            },
+            Package {
+                kind: Kind::File {
+                    name: name.to_owned(),
+                },
+                ..good.clone()
+            },
+        ];
+        for package in wrong {
+            let result = fetch_quick(&data, &package, server.door);
+            assert!(
+                matches!(&result, Err(FetchError::BadName { name: found }) if found == name),
+                "{name:?}: {result:?}"
+            );
+        }
+    }
+    let nowhere = Package {
+        addresses: Vec::new(),
+        ..good
+    };
+    let result = fetch_quick(&data, &nowhere, server.door);
+    assert!(
+        matches!(result, Err(FetchError::NoAddress { .. })),
+        "{result:?}"
+    );
+    assert_eq!(tree(&data), BTreeMap::new());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn a_switch_that_was_killed_half_way_is_undone() {
+    let data = Scratch::new("half-switch");
+    let before = install(&data, "1.0", b"before");
+    let version = data.join("tools/tool/1.0");
+    let work = data.join("tools/tool/.1.0.work");
+    fs::create_dir_all(work.join("new")).expect("make the work folder");
+    fs::rename(&version, work.join("old")).expect("put the version aside");
+
+    let server = Server::start(|_, _, stream| server::head(stream, "404 Not Found", ""));
+    let new = plain("1.0", b"new", &[server.address("new")]);
+    let result = fetch_quick(&data, &new, server.door);
+    assert!(
+        matches!(result, Err(FetchError::Status { status: 404, .. })),
+        "{result:?}"
+    );
+    assert_eq!(tree(&before), expected_tree(&[("tool.bin", "644 before")]));
+}
+
+#[test]
+fn a_download_left_as_a_second_name_of_the_version_is_not_written_through() {
+    let data = Scratch::new("left-download");
+    let before = install(&data, "1.0", b"before");
+    // What a kill between the switch and the clearing of the work leaves of a plain file.
+    let work = data.join("tools/tool/.1.0.work");
+    fs::create_dir_all(&work).expect("make the work folder");
+    fs::hard_link(before.join("tool.bin"), work.join("download")).expect("a second name");
+
+    let server = Server::start(|_, _, stream| server::head(stream, "404 Not Found", ""));
+    let new = plain("1.0", b"second edition", &[server.address("new")]);
+    let result = fetch_quick(&data, &new, server.door);
+    assert!(
+        matches!(result, Err(FetchError::Status { status: 404, .. })),
+        "{result:?}"
+    );
+    assert_eq!(tree(&before), expected_tree(&[("tool.bin", "644 before")]));
+}
+
+#[test]
+fn two_renames_stand_in_where_names_cannot_be_exchanged() {
+    let root = Scratch::new("replace");
+    let (new, current, old) = (root.join("new"), root.join("current"), root.join("old"));
+    for (folder, file) in [(&new, "new"), (&current, "current"), (&old, "left over")] {
+        fs::create_dir_all(folder).expect("make a folder");
+        fs::write(folder.join(file), "").expect("make a file");
+    }
+    system::replace(&new, &current, &old).expect("replace the folder");
+    assert_eq!(
+        tree(&root),
+        expected_tree(&[
+            ("current", "folder"),
+            ("current/new", "644 "),
+            ("old", "folder"),
+            ("old/current", "644 "),
+        ])
+    );
+    // Nothing to put in its place: the one before comes back.
+    system::replace(&new, &current, &old).expect_err("a missing folder");
+    assert!(current.join("new").exists());
+}

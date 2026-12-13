@@ -1,0 +1,627 @@
+//! Cut lines, wrong files, several addresses, and what a request may go to.
+
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use super::server::{Request, head, send_chunked, send_file, send_whole};
+use super::*;
+
+/// The old version is whole, and nothing that looks like a version is beside it.
+fn assert_untouched(data: &Path, before: &Path, what: &str) {
+    assert_eq!(
+        tree(before),
+        expected_tree(&[("tool.bin", "644 before")]),
+        "{what}"
+    );
+    assert_eq!(versions(data), ["2.0"], "{what}");
+}
+
+fn loaded(folder: &Path) -> Vec<u8> {
+    fs::read(folder.join("tool.bin")).expect("the fetched file")
+}
+
+#[test]
+fn a_cut_download_goes_on_from_where_it_stopped() {
+    let data = Scratch::new("cut");
+    let file = noise(100_000);
+    let served = file.clone();
+    // The line is cut in the middle of the body, twice.
+    let cuts = [Some(1), Some(50_000), None];
+    let server = Server::start(move |number, request, stream| {
+        send_file(stream, request, &served, "\"v1\"", cuts[number])
+    });
+    let package = plain("1.0", &file, &[server.address("file")]);
+    let folder = fetch_quick(&data, &package, server.door).expect("fetch over a bad line");
+    assert!(loaded(&folder) == file);
+    assert_eq!(server.starts(), [0, 1, 50_001]);
+    let asked: Vec<_> = server.requests().into_iter().map(|r| r.if_range).collect();
+    assert_eq!(asked, [None, Some("\"v1\"".into()), Some("\"v1\"".into())]);
+}
+
+#[test]
+fn a_line_that_drops_again_and_again_still_brings_a_large_file() {
+    let data = Scratch::new("many-cuts");
+    let file = noise(1_000_000);
+    let served = file.clone();
+    let server = Server::start(move |_, request, stream| {
+        send_file(stream, request, &served, "\"v1\"", Some(70_000))
+    });
+    let package = plain("1.0", &file, &[server.address("file")]);
+    let folder = fetch_quick(&data, &package, server.door).expect("fetch over a bad line");
+    assert!(loaded(&folder) == file);
+    let expected: Vec<usize> = (0..15).map(|number| number * 70_000).collect();
+    assert_eq!(server.starts(), expected);
+}
+
+#[test]
+fn the_next_call_goes_on_from_where_the_last_one_stopped() {
+    let data = Scratch::new("next-call");
+    let file = noise(10_000);
+    let served = file.clone();
+    let server = Server::start(move |number, request, stream| {
+        send_file(
+            stream,
+            request,
+            &served,
+            "\"v1\"",
+            (number < 3).then_some(1000),
+        )
+    });
+    let package = plain("1.0", &file, &[server.address("file")]);
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(
+            &result,
+            Err(FetchError::Cut { address, received: 3000, size: 10_000, .. })
+                if *address == server.address("file")
+        ),
+        "{result:?}"
+    );
+    let mut first = None;
+    let folder = fetch_with(
+        &quick(server.door),
+        &data,
+        &package,
+        Existing::Trust,
+        &Cancel::default(),
+        &mut |progress| {
+            first.get_or_insert(progress);
+        },
+    )
+    .expect("the next call");
+    assert!(loaded(&folder) == file);
+    assert_eq!(server.starts(), [0, 1000, 2000, 3000]);
+    let start = Progress {
+        step: Step::Downloading,
+        done: 3000,
+        total: 10_000,
+    };
+    assert_eq!(first, Some(start));
+}
+
+#[test]
+fn a_server_that_cannot_go_on_sends_the_file_from_the_start() {
+    let data = Scratch::new("no-ranges");
+    let file = noise(10_000);
+    let served = file.clone();
+    let server = Server::start(move |number, _, stream| {
+        if number == 0 {
+            head(stream, "200 OK", "Content-Length: 10000\r\n")?;
+            return stream.write_all(&served[..6000]);
+        }
+        send_whole(stream, &served)
+    });
+    let package = plain("1.0", &file, &[server.address("file")]);
+    let folder = fetch_quick(&data, &package, server.door).expect("fetch the file");
+    assert!(loaded(&folder) == file);
+    assert_eq!(server.starts(), [0, 6000]);
+}
+
+/// The first answer is cut in a file that is another one at the next request. Each server tells
+/// that in its own way, or not at all.
+#[test]
+fn a_file_that_changed_meanwhile_is_loaded_from_the_start() {
+    type Second = fn(&Request, &mut TcpStream, &[u8]) -> io::Result<()>;
+    fn part(stream: &mut TcpStream, extra: &str, body: &[u8]) -> io::Result<()> {
+        let length = body.len();
+        head(
+            stream,
+            "206 Partial Content",
+            &format!("Content-Length: {length}\r\n{extra}"),
+        )?;
+        stream.write_all(body)
+    }
+    let seconds: [(&str, Second, &[usize]); 6] = [
+        (
+            "the whole new file",
+            |request, stream, new| send_file(stream, request, new, "\"new\"", None),
+            &[0, 4000],
+        ),
+        (
+            "a part with another tag",
+            |_, stream, new| {
+                let extra = "ETag: \"new\"\r\nContent-Range: bytes 4000-9999/10000\r\n";
+                part(stream, extra, &new[4000..])
+            },
+            &[0, 4000, 0],
+        ),
+        (
+            "a part without a tag",
+            |_, stream, new| {
+                let extra = "Content-Range: bytes 4000-9999/10000\r\n";
+                part(stream, extra, &new[4000..])
+            },
+            &[0, 4000, 0],
+        ),
+        (
+            "a part of a file of another size",
+            |_, stream, new| {
+                let extra = "ETag: \"old\"\r\nContent-Range: bytes 4000-9999/20000\r\n";
+                part(stream, extra, &new[4000..])
+            },
+            &[0, 4000, 0],
+        ),
+        (
+            "a part from another place",
+            |_, stream, new| {
+                let extra = "ETag: \"old\"\r\nContent-Range: bytes 1000-6999/10000\r\n";
+                part(stream, extra, &new[1000..7000])
+            },
+            &[0, 4000, 0],
+        ),
+        (
+            "no such part",
+            |_, stream, _| head(stream, "416 Range Not Satisfiable", "Content-Length: 0\r\n"),
+            &[0, 4000, 0],
+        ),
+    ];
+    for (what, second, starts) in seconds {
+        let data = Scratch::new("changed");
+        let new = noise(10_000);
+        let old = vec![b'o'; 10_000];
+        let served = new.clone();
+        let server = Server::start(move |number, request, stream| match number {
+            0 => send_file(stream, request, &old, "\"old\"", Some(4000)),
+            1 => second(request, stream, &served),
+            _ => send_file(stream, request, &served, "\"new\"", None),
+        });
+        let package = plain("1.0", &new, &[server.address("file")]);
+        let folder = fetch_quick(&data, &package, server.door)
+            .unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert!(loaded(&folder) == new, "{what}");
+        assert_eq!(server.starts(), starts, "{what}");
+    }
+}
+
+#[test]
+fn a_wrong_download_has_a_reason_of_its_own_and_leaves_the_version_before() {
+    type Answer = fn(usize, &Request, &mut TcpStream) -> io::Result<()>;
+    type Expected = fn(&FetchError) -> bool;
+    let data = Scratch::new("reasons");
+    let before = install(&data, "2.0", b"before");
+    let free = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+    let nobody = free.local_addr().expect("the local address");
+    drop(free);
+    let file = b"0123456789";
+    let cases: [(&str, Answer, Expected, usize); 9] = [
+        (
+            "a larger file",
+            |_, _, stream| send_whole(stream, b"0123456789a"),
+            |error| {
+                matches!(
+                    error,
+                    FetchError::WrongSize {
+                        expected: 10,
+                        found: Some(11),
+                        ..
+                    }
+                )
+            },
+            1,
+        ),
+        (
+            "a smaller file",
+            |_, _, stream| send_whole(stream, b"012345678"),
+            |error| {
+                matches!(
+                    error,
+                    FetchError::WrongSize {
+                        expected: 10,
+                        found: Some(9),
+                        ..
+                    }
+                )
+            },
+            1,
+        ),
+        (
+            "an empty file",
+            |_, _, stream| send_whole(stream, b""),
+            |error| {
+                matches!(
+                    error,
+                    FetchError::WrongSize {
+                        expected: 10,
+                        found: Some(0),
+                        ..
+                    }
+                )
+            },
+            1,
+        ),
+        (
+            "more than was said, without a size",
+            |_, _, stream| send_chunked(stream, &[b"01234", b"56789", b"a"]),
+            |error| {
+                matches!(
+                    error,
+                    FetchError::WrongSize {
+                        expected: 10,
+                        found: None,
+                        ..
+                    }
+                )
+            },
+            1,
+        ),
+        (
+            "less than was said, without a size",
+            |_, _, stream| send_chunked(stream, &[b"01234"]),
+            |error| {
+                matches!(
+                    error,
+                    FetchError::WrongSize {
+                        expected: 10,
+                        found: Some(5),
+                        ..
+                    }
+                )
+            },
+            1,
+        ),
+        (
+            "other content",
+            |_, _, stream| send_whole(stream, b"0123456780"),
+            |error| {
+                matches!(error, FetchError::WrongSha256 { expected, found, .. }
+                    if *expected == sha256(b"0123456789") && *found == sha256(b"0123456780"))
+            },
+            1,
+        ),
+        (
+            "no such file",
+            |_, _, stream| head(stream, "404 Not Found", "Content-Length: 0\r\n"),
+            |error| matches!(error, FetchError::Status { status: 404, .. }),
+            1,
+        ),
+        (
+            "a line that is cut at once",
+            |_, _, _| Ok(()),
+            |error| {
+                matches!(
+                    error,
+                    FetchError::Cut {
+                        received: 0,
+                        size: 10,
+                        ..
+                    }
+                )
+            },
+            3,
+        ),
+        (
+            "a line that is always cut at the same place",
+            |_, _, stream| {
+                head(stream, "200 OK", "Content-Length: 10\r\n")?;
+                stream.write_all(b"0123")
+            },
+            |error| {
+                matches!(
+                    error,
+                    FetchError::Cut {
+                        received: 4,
+                        size: 10,
+                        ..
+                    }
+                )
+            },
+            3,
+        ),
+    ];
+    for (what, answer, expected, requests) in cases {
+        let server = Server::start(answer);
+        let package = plain("2.0", file, &[server.address("file")]);
+        let error = fetch_quick(&data, &package, server.door).expect_err(what);
+        assert!(expected(&error), "{what}: {error:?}");
+        assert_eq!(server.requests().len(), requests, "{what}");
+        assert_untouched(&data, &before, what);
+    }
+
+    let package = plain("2.0", file, &[format!("http://{nobody}/file")]);
+    let error = fetch_quick(&data, &package, nobody).expect_err("nobody listens there");
+    assert!(
+        matches!(error, FetchError::NoConnection { .. }),
+        "{error:?}"
+    );
+    assert_untouched(&data, &before, "no connection");
+}
+
+#[test]
+fn nothing_beyond_the_stated_size_is_written() {
+    let data = Scratch::new("beyond");
+    let server = Server::start(|_, _, stream| {
+        head(stream, "200 OK", "Transfer-Encoding: chunked\r\n")?;
+        let piece = vec![b'x'; 0x1000];
+        // Goes on for ever, until the other side ends it.
+        loop {
+            stream.write_all(b"1000\r\n")?;
+            stream.write_all(&piece)?;
+            stream.write_all(b"\r\n")?;
+        }
+    });
+    let package = plain("1.0", &[b'x'; 10_000], &[server.address("file")]);
+    let part = data.join("tools/tool/.1.0.work/download");
+    let mut largest = 0;
+    let result = fetch_with(
+        &quick(server.door),
+        &data,
+        &package,
+        Existing::Trust,
+        &Cancel::default(),
+        &mut |_| largest = largest.max(fs::metadata(&part).map_or(0, |part| part.len())),
+    );
+    assert!(
+        matches!(result, Err(FetchError::WrongSize { found: None, .. })),
+        "{result:?}"
+    );
+    assert!(largest <= 10_000, "{largest}");
+    assert_eq!(fs::metadata(&part).expect("the download").len(), 0);
+}
+
+#[test]
+fn a_silent_server_counts_as_cut_after_three_tries_with_growing_pauses() {
+    let pauses = [Duration::from_millis(50), Duration::from_millis(150)];
+    let silent: [fn(&mut TcpStream) -> io::Result<()>; 2] = [
+        |_| Ok(()),
+        |stream| {
+            head(stream, "200 OK", "Content-Length: 10\r\n")?;
+            stream.write_all(b"0")
+        },
+    ];
+    for begin in silent {
+        let data = Scratch::new("silent");
+        let server = Server::start(move |_, _, stream| {
+            begin(stream)?;
+            thread::sleep(Duration::from_secs(60));
+            Ok(())
+        });
+        let package = plain("1.0", b"0123456789", &[server.address("file")]);
+        let conduct = Conduct {
+            silence: Duration::from_millis(300),
+            pauses,
+            ..quick(server.door)
+        };
+        let mut steps = Vec::new();
+        let result = fetch_with(
+            &conduct,
+            &data,
+            &package,
+            Existing::Trust,
+            &Cancel::default(),
+            &mut |progress| steps.push(progress.step),
+        );
+        assert!(matches!(result, Err(FetchError::Cut { .. })), "{result:?}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        for (pair, pause) in requests.windows(2).zip(pauses) {
+            assert!(pair[1].at - pair[0].at >= conduct.silence + pause);
+        }
+        steps.dedup();
+        assert_eq!(
+            steps,
+            [
+                Step::Downloading,
+                Step::Waiting,
+                Step::Downloading,
+                Step::Waiting,
+                Step::Downloading,
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_released_program_is_patient_and_has_no_door() {
+    let released = Conduct::RELEASED;
+    assert_eq!(released.silence, Duration::from_secs(30));
+    assert!(released.pauses[0] > Duration::ZERO);
+    assert!(released.pauses[1] > released.pauses[0]);
+    assert_eq!(released.door, None);
+}
+
+#[test]
+fn a_redirect_is_followed_and_goes_on_in_the_middle() {
+    let data = Scratch::new("redirect");
+    let file = noise(10_000);
+    let served = file.clone();
+    let bodies = AtomicUsize::new(0);
+    let server = Server::start(move |_, request, stream| match request.path.as_str() {
+        "/file" => head(
+            stream,
+            "302 Found",
+            "Location: /there\r\nContent-Length: 0\r\n",
+        ),
+        "/there" => {
+            let cut = (bodies.fetch_add(1, Ordering::SeqCst) == 0).then_some(4000);
+            send_file(stream, request, &served, "\"v1\"", cut)
+        }
+        _ => head(stream, "404 Not Found", ""),
+    });
+    let package = plain("1.0", &file, &[server.address("file")]);
+    let folder = fetch_quick(&data, &package, server.door).expect("follow the redirect");
+    assert!(loaded(&folder) == file);
+    assert_eq!(server.starts(), [0, 0, 4000, 4000]);
+}
+
+#[test]
+fn a_redirect_without_https_is_refused_before_a_request_goes_there() {
+    let data = Scratch::new("redirect-plain");
+    let elsewhere = Server::of(b"file");
+    let target = elsewhere.address("file");
+    let server = Server::start(move |_, _, stream| {
+        let location = format!("Location: {target}\r\nContent-Length: 0\r\n");
+        head(stream, "302 Found", &location)
+    });
+    let package = plain("1.0", b"file", &[server.address("file")]);
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(&result, Err(FetchError::NotHttps { address }) if *address == elsewhere.address("file")),
+        "{result:?}"
+    );
+    assert!(elsewhere.requests().is_empty());
+}
+
+#[test]
+fn redirects_in_a_circle_end() {
+    let data = Scratch::new("circle");
+    let server = Server::start(|_, _, stream| {
+        head(
+            stream,
+            "302 Found",
+            "Location: /file\r\nContent-Length: 0\r\n",
+        )
+    });
+    let package = plain("1.0", b"file", &[server.address("file")]);
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(result, Err(FetchError::NoConnection { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn the_next_address_is_asked_after_each_failure_of_the_one_before() {
+    let file = noise(10_000);
+    let failures: [(&str, usize, &[usize]); 5] = [
+        ("cut", 3, &[3000]),
+        ("missing", 1, &[0]),
+        ("larger", 1, &[0]),
+        ("other", 1, &[0]),
+        ("nowhere", 0, &[0]),
+    ];
+    for (first, tries, starts) in failures {
+        let data = Scratch::new("addresses");
+        let served = file.clone();
+        let server = Server::start(move |_, request, stream| match request.path.as_str() {
+            "/cut" => send_file(stream, request, &served, "\"v1\"", Some(1000)),
+            "/larger" => send_whole(stream, &[served.as_slice(), b"more"].concat()),
+            "/other" => send_whole(stream, &vec![b'x'; 10_000]),
+            "/good" => send_file(stream, request, &served, "\"good\"", None),
+            _ => head(stream, "404 Not Found", "Content-Length: 0\r\n"),
+        });
+        let first_address = match first {
+            "nowhere" => "ftp://127.0.0.1/file".to_owned(),
+            _ => server.address(first),
+        };
+        let package = plain("1.0", &file, &[first_address, server.address("good")]);
+        let folder = fetch_quick(&data, &package, server.door)
+            .unwrap_or_else(|error| panic!("{first}: {error}"));
+        assert!(loaded(&folder) == file, "{first}");
+        let (before, good): (Vec<_>, Vec<_>) = server
+            .requests()
+            .into_iter()
+            .partition(|request| request.path != "/good");
+        assert_eq!(before.len(), tries, "{first}");
+        let good: Vec<usize> = good.iter().map(|r| r.from.unwrap_or(0)).collect();
+        assert_eq!(good, starts, "{first}");
+    }
+}
+
+#[test]
+fn bytes_of_two_addresses_make_a_file_only_when_the_sha256_is_right() {
+    let data = Scratch::new("two-sources");
+    let file = noise(10_000);
+    let served = file.clone();
+    let server = Server::start(move |_, request, stream| match request.path.as_str() {
+        "/bad" => send_file(stream, request, &vec![b'x'; 10_000], "\"v1\"", Some(1000)),
+        _ => send_file(stream, request, &served, "\"v1\"", None),
+    });
+    let package = plain(
+        "1.0",
+        &file,
+        &[server.address("bad"), server.address("good")],
+    );
+    let folder = fetch_quick(&data, &package, server.door).expect("fetch the file");
+    assert!(loaded(&folder) == file);
+    let requests = server.requests();
+    let of_the_good: Vec<_> = requests.iter().filter(|r| r.path == "/good").collect();
+    assert_eq!(of_the_good.len(), 2);
+    assert_eq!(of_the_good[0].from, Some(3000));
+    // The tag of another address says nothing here.
+    assert_eq!(of_the_good[0].if_range, None);
+    assert_eq!(of_the_good[1].from, None);
+}
+
+#[test]
+fn the_reason_of_the_last_address_comes_back_and_a_cancel_ends_the_row() {
+    let data = Scratch::new("last-reason");
+    let server = Server::start(|_, request, stream| match request.path.as_str() {
+        "/other" => send_whole(stream, b"0123456780"),
+        _ => head(stream, "503 Service Unavailable", "Content-Length: 0\r\n"),
+    });
+    let (other, down) = (server.address("other"), server.address("down"));
+    let package = plain("1.0", b"0123456789", &[other.clone(), down.clone()]);
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(&result, Err(FetchError::Status { address, status: 503 }) if *address == down),
+        "{result:?}"
+    );
+    let package = plain("1.0", b"0123456789", &[down, other.clone()]);
+    let result = fetch_quick(&data, &package, server.door);
+    assert!(
+        matches!(&result, Err(FetchError::WrongSha256 { address, .. }) if *address == other),
+        "{result:?}"
+    );
+
+    let cancel = Cancel::default();
+    let asked = cancel.clone();
+    let server = Server::start(move |_, _, _| {
+        asked.cancel();
+        Ok(())
+    });
+    let addresses = [server.address("first"), server.address("second")];
+    let package = plain("1.0", b"0123456789", &addresses);
+    let result = fetch_with(
+        &quick(server.door),
+        &data,
+        &package,
+        Existing::Trust,
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(matches!(result, Err(FetchError::Cancelled)), "{result:?}");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn a_request_says_nothing_about_this_computer() {
+    let data = Scratch::new("plain-request");
+    let server = Server::of(b"file");
+    let package = plain("1.0", b"file", &[server.address("file")]);
+    fetch_quick(&data, &package, server.door).expect("fetch the file");
+    let request = server.requests()[0].all.to_ascii_lowercase();
+    let mut lines: Vec<&str> = request.lines().collect();
+    lines.sort_unstable();
+    let host = format!("host: {}", server.door);
+    assert_eq!(
+        lines,
+        [
+            "accept-encoding: identity",
+            "accept: */*",
+            "get /file http/1.1",
+            &host
+        ]
+    );
+}
