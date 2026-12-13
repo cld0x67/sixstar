@@ -1,0 +1,236 @@
+//! What `sixstar check` prints, for a tester to send along. It names no folder, so that no name of
+//! a person or computer gets into it.
+
+use std::env;
+use std::fmt::Write;
+use std::path::PathBuf;
+
+use sixstar::engine::hardware::{
+    self, Card, Computer, Feature, Kind, Maker, Needs, OldDriver, Problem, Report, Sandbox,
+};
+
+pub(crate) fn report() -> String {
+    let needs = Needs {
+        sandbox: Sandbox::Untried,
+        // The launcher's own folder lies in there unless the person moved it.
+        data_folder: env::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+        to_download: 0,
+        for_shaders: hardware::SHADER_SPACE,
+    };
+    text(&hardware::check(&Computer::this(), &needs))
+}
+
+fn text(report: &Report) -> String {
+    let mut lines = vec![format!("sixstar {}", env!("CARGO_PKG_VERSION"))];
+    lines.push("graphics cards:".to_owned());
+    if report.cards.is_empty() {
+        lines.push("  none".to_owned());
+    }
+    for card in &report.cards {
+        lines.extend(about_card(card, report.card.as_ref() == Some(card)));
+    }
+    let (blocking, advice): (Vec<_>, Vec<_>) =
+        report.problems.iter().partition(|problem| problem.blocks());
+    for (title, problems) in [("stops the game:", blocking), ("advice:", advice)] {
+        lines.push(title.to_owned());
+        if problems.is_empty() {
+            lines.push("  nothing".to_owned());
+        }
+        lines.extend(
+            problems
+                .into_iter()
+                .map(|problem| format!("  {}", sentence(problem))),
+        );
+    }
+    lines.push("not tried here: bubblewrap and its namespaces".to_owned());
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+fn about_card(card: &Card, picked: bool) -> Vec<String> {
+    let mark = if picked { " (the game runs here)" } else { "" };
+    let kind = match card.kind {
+        Kind::Own => "own card",
+        Kind::BuiltIn => "built into the processor",
+        Kind::Other => "other",
+        Kind::Software => "software",
+    };
+    let rays = if card.full_ray_tracing { "yes" } else { "no" };
+    let missing = if card.missing.is_empty() {
+        "nothing".to_owned()
+    } else {
+        features(&card.missing)
+    };
+    let pins: Vec<_> = card.pin().into_iter().map(|(name, _)| name).collect();
+    vec![
+        format!("  {}{mark}", card.name),
+        format!(
+            "    {}, {kind}, {}",
+            maker(card.maker),
+            gigabytes(card.video_memory)
+        ),
+        format!("    driver: {} {}", card.driver.name, card.driver.version),
+        format!("    missing for larp: {missing}"),
+        format!("    full ray tracing: {rays}"),
+        format!("    pinned by: {}", pins.join(", ")),
+    ]
+}
+
+fn sentence(problem: &Problem) -> String {
+    match problem {
+        Problem::NoGraphicsCard => "no graphics card".to_owned(),
+        Problem::NoVulkanLoader { package } => {
+            format!("the Vulkan loader is missing{}", brought_by(*package))
+        }
+        Problem::NoGraphicsDriver {
+            maker: of,
+            installed,
+            package,
+        } => format!(
+            "no driver shows the {} card: {}",
+            maker(*of),
+            driver_fix(*installed, *package)
+        ),
+        Problem::GraphicsDriverCrashed { status } => {
+            format!("a graphics driver crashed when it was asked ({status})")
+        }
+        Problem::GraphicsDriverHung { after } => format!(
+            "a graphics driver did not answer within {} s",
+            after.as_secs()
+        ),
+        Problem::GraphicsDriverRefused { reason } => {
+            format!("the graphics drivers listed no card: {reason}")
+        }
+        Problem::CardLacks {
+            card,
+            features: missing,
+            old_driver,
+        } => {
+            let mut text = format!("{card} lacks {}", features(missing));
+            if let Some(driver) = old_driver {
+                write!(text, "; {}", old(driver)).expect("a string takes every text");
+            }
+            text
+        }
+        Problem::TooLittleVideoMemory {
+            card,
+            found,
+            needed,
+        } => format!(
+            "{card} has {} of video memory, at least {} are needed",
+            gigabytes(*found),
+            gigabytes(*needed)
+        ),
+        Problem::TooLittleMemory { found, needed } => format!(
+            "{} of memory, at least {} are needed",
+            gigabytes(*found),
+            gigabytes(*needed)
+        ),
+        Problem::NoWaylandSession => "no Wayland session".to_owned(),
+        Problem::MissingProgram { program, package } => {
+            format!("{program} is missing{}", brought_by(*package))
+        }
+        Problem::NamespacesForbidden { .. } => {
+            "the system does not let bubblewrap make a sandbox".to_owned()
+        }
+        Problem::TooLittleSpace { missing, .. } => {
+            format!("{} of free space are missing", gigabytes(*missing))
+        }
+        Problem::CardsUnknown { reason } => {
+            format!("the graphics drivers could not be asked: {reason}")
+        }
+        Problem::UnusedCard {
+            maker: of,
+            installed,
+            package,
+        } => format!(
+            "the {} card stays unused: {}",
+            maker(*of),
+            driver_fix(*installed, *package)
+        ),
+        Problem::OldGraphicsDriver(driver) => old(driver),
+        Problem::PartialRayTracing { card } => {
+            format!("{card} has no full ray tracing: some places stay dark")
+        }
+        Problem::LowVideoMemory {
+            card,
+            found,
+            recommended,
+        } => format!(
+            "{card} has {} of video memory, {} are recommended",
+            gigabytes(*found),
+            gigabytes(*recommended)
+        ),
+        Problem::LowMemory { found, tight } => format!(
+            "{} of memory, more than {} are recommended",
+            gigabytes(*found),
+            gigabytes(*tight)
+        ),
+        Problem::LowSpaceForShaders { left, needed } => format!(
+            "{} of free space are left, shaders take up to {}",
+            gigabytes(*left),
+            gigabytes(*needed)
+        ),
+        Problem::NoNtsync { old_kernel: true } => {
+            "no /dev/ntsync: it needs Linux 6.14 or newer".to_owned()
+        }
+        Problem::NoNtsync { old_kernel: false } => {
+            "no /dev/ntsync: the kernel module ntsync is not loaded".to_owned()
+        }
+        Problem::NoDesktopPortal { package } => {
+            format!(
+                "no desktop portal for choosing files{}",
+                brought_by(*package)
+            )
+        }
+    }
+}
+
+fn maker(maker: Maker) -> &'static str {
+    match maker {
+        Maker::Amd => "AMD",
+        Maker::Nvidia => "NVIDIA",
+        Maker::Intel => "Intel",
+        Maker::Other => "another maker's",
+    }
+}
+
+fn features(features: &[Feature]) -> String {
+    let names: Vec<_> = features
+        .iter()
+        .map(|feature| match feature {
+            Feature::Vulkan13 => "Vulkan 1.3",
+            Feature::Direct3D12 => "Direct3D 12",
+            Feature::FeatureLevel12 => "Direct3D feature level 12_0",
+            Feature::Barycentrics => "barycentrics",
+            Feature::MeshShaders => "mesh shaders",
+            Feature::ShaderModel66 => "shader model 6.6",
+            Feature::RayTracing => "ray tracing",
+        })
+        .collect();
+    names.join(", ")
+}
+
+fn old(driver: &OldDriver) -> String {
+    format!(
+        "the graphics driver is {}, {} or newer is needed",
+        driver.found, driver.needed
+    )
+}
+
+fn driver_fix(installed: bool, package: Option<&str>) -> String {
+    if installed {
+        "its driver is installed and does not find it; restart the computer".to_owned()
+    } else {
+        format!("its driver is missing{}", brought_by(package))
+    }
+}
+
+fn brought_by(package: Option<&str>) -> String {
+    package.map_or_else(String::new, |package| format!(" (package {package})"))
+}
+
+fn gigabytes(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    format!("{:.1} GB", bytes as f64 / GIB)
+}
