@@ -18,11 +18,13 @@ lzma-rust2 = { version = "0.26", default-features = false, features = [
   "std",
   "xz",
 ] }
+pulseaudio = "0.3.2"
 quick-xml = "0.42"
 reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls",
 ] }
-rustix = { version = "1.1.6", features = ["fs", "process"] }
+rubato = { version = "5.1", default-features = false }
+rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
@@ -51,6 +53,7 @@ zip = { version = "9.9", default-features = false, features = [
 tempfile = "3.27"
 i-slint-core = { version = "1.19.1", default-features = false } # reads the tree Slint hands to screen readers; `slint` pins it to its own version
 lzma-rust2 = { version = "0.26", features = ["encoder"] }
+command-fds = "0.3.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 close_fds = "0.3.2"
