@@ -4,19 +4,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::cards::{Card, CardsError, DriverId, Feature, Kind, Maker, cards, pick};
-use super::system::{self, Computer, Facts, Thing};
+use super::system::{self, Computer, Facts, Installed, Thing, Version};
 
 const GIB: u64 = 1 << 30;
 
 /// What the sandbox runs to give the game a sound system. Playing it on the desktop needs no
 /// program.
-pub const SOUND_PROGRAMS: [&str; 5] = [
-    "pipewire",
-    "wireplumber",
-    "pipewire-pulse",
-    "pactl",
-    "pacat",
-];
+pub const SOUND_PROGRAMS: [&str; 5] = [PIPEWIRE, "wireplumber", PIPEWIRE_PULSE, "pactl", "pacat"];
+pub(super) const PIPEWIRE: &str = "pipewire";
+/// PipeWire's program that takes the place of PulseAudio.
+const PIPEWIRE_PULSE: &str = "pipewire-pulse";
+/// What umu, which starts the game under Proton, runs in.
+pub const PYTHON: &str = "python3";
 
 /// What the game's prepared shaders take on the disk: one full set is 17 GB.
 pub const SHADER_SPACE: u64 = 20 * GIB;
@@ -41,6 +40,11 @@ const TIGHT_MEMORY: Amount = Amount {
     nominal: 16 * GIB,
     counted: 16 * GIB + GIB / 2,
 };
+
+/// What umu, which starts the game under Proton, is written for.
+const OLDEST_PYTHON: ([u32; 3], &str) = ([3, 10, 0], "3.10");
+/// The sandbox's sound reaches the launcher through PipeWire's pipe tunnel, which came with it.
+const OLDEST_PIPEWIRE: ([u32; 3], &str) = ([0, 3, 52], "0.3.52");
 
 /// What vkd3d-proton, which draws the game under Proton, asks of each driver.
 const OLDEST_RADV: ([u32; 3], &str) = ([26, 1, 0], "Mesa 26.1");
@@ -101,6 +105,15 @@ pub struct OldDriver {
     pub needed: &'static str,
 }
 
+/// What keeps bubblewrap from making the sandbox's namespaces, which decides how to allow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamespaceRule {
+    /// AppArmor lets only the programs it names make them, as Ubuntu sets it up from 24.04.
+    AppArmor,
+    /// A setting of the kernel, or a rule nobody can read.
+    Kernel,
+}
+
 /// One thing that is missing or too small. Amounts are bytes; `package` is what the person's
 /// distribution calls the package that brings the thing, where that is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +129,9 @@ pub enum Problem {
         /// The driver is there and does not find its card, as after an update without a restart.
         installed: bool,
         package: Option<&'static str>,
+        /// The running kernel's headers, which `package` builds its module against, where they
+        /// are missing.
+        headers: Option<String>,
     },
     GraphicsDriverCrashed {
         status: String,
@@ -146,8 +162,21 @@ pub enum Problem {
         program: &'static str,
         package: Option<&'static str>,
     },
+    /// `found` is the version in the program's own words, `needed` the oldest that works.
+    OldProgram {
+        program: &'static str,
+        found: String,
+        needed: &'static str,
+        package: Option<&'static str>,
+    },
+    /// PulseAudio's own sound server is installed, and PipeWire's program that takes its place,
+    /// which the sandbox's sound runs, is not; `package` brings that program.
+    PlainPulseAudio {
+        package: Option<&'static str>,
+    },
     NamespacesForbidden {
         message: String,
+        rule: NamespaceRule,
     },
     /// Too little for what is still to be downloaded.
     TooLittleSpace {
@@ -165,6 +194,7 @@ pub enum Problem {
         maker: Maker,
         installed: bool,
         package: Option<&'static str>,
+        headers: Option<String>,
     },
     OldGraphicsDriver(OldDriver),
     /// Places with indirect light will be dark.
@@ -213,6 +243,8 @@ impl Problem {
             | Self::TooLittleMemory { .. }
             | Self::NoWaylandSession
             | Self::MissingProgram { .. }
+            | Self::OldProgram { .. }
+            | Self::PlainPulseAudio { .. }
             | Self::NamespacesForbidden { .. }
             | Self::TooLittleSpace { .. } => true,
             Self::CardsUnknown { .. }
@@ -277,40 +309,63 @@ fn about_cards(picked: Option<&Card>, cards: &[Card], facts: &Facts) -> Vec<Prob
     let Some(card) = picked else {
         return vec![match without_driver {
             None => Problem::NoGraphicsCard,
-            Some(maker) => Problem::NoGraphicsDriver {
-                maker,
-                installed: facts.drivers.contains(&maker),
-                package: facts.driver_package(maker),
-            },
+            Some(maker) => no_driver(maker, facts),
         }];
     };
     if wants_its_makers_driver(card) {
-        return vec![Problem::NoGraphicsDriver {
-            maker: card.maker,
-            installed: facts.drivers.contains(&card.maker),
-            package: facts.driver_package(card.maker),
-        }];
+        return vec![no_driver(card.maker, facts)];
     }
     let mut problems = judge(card);
     if let Some(maker) = without_driver.filter(|_| card.kind != Kind::Own) {
-        let installed = facts.drivers.contains(&maker);
-        let package = facts.driver_package(maker);
         // The card built into the processor is no reason to send the person away while the real one
         // only wants its driver.
         if problems.iter().any(Problem::blocks) {
-            return vec![Problem::NoGraphicsDriver {
-                maker,
-                installed,
-                package,
-            }];
+            return vec![no_driver(maker, facts)];
         }
+        let DriverHint {
+            installed,
+            package,
+            headers,
+        } = DriverHint::of(maker, facts);
         problems.push(Problem::UnusedCard {
             maker,
             installed,
             package,
+            headers,
         });
     }
     problems
+}
+
+/// What a card that no driver shows wants.
+struct DriverHint {
+    installed: bool,
+    package: Option<&'static str>,
+    headers: Option<String>,
+}
+
+impl DriverHint {
+    fn of(maker: Maker, facts: &Facts) -> Self {
+        Self {
+            installed: facts.driver_installed(maker),
+            package: facts.driver_package(maker),
+            headers: facts.headers_package(maker),
+        }
+    }
+}
+
+fn no_driver(maker: Maker, facts: &Facts) -> Problem {
+    let DriverHint {
+        installed,
+        package,
+        headers,
+    } = DriverHint::of(maker, facts);
+    Problem::NoGraphicsDriver {
+        maker,
+        installed,
+        package,
+        headers,
+    }
 }
 
 /// Mesa's driver for NVIDIA cards has no ray tracing. A card that it shows without barycentrics is
@@ -387,6 +442,13 @@ fn about_system(needs: &Needs, facts: &Facts) -> Vec<Problem> {
     if needs.sandbox != Sandbox::Off {
         problems.extend(about_sandbox(&needs.sandbox, facts));
     }
+    problems.extend(match &facts.python {
+        Installed::Absent => Some(Problem::MissingProgram {
+            program: PYTHON,
+            package: facts.package(Thing::Program(PYTHON)),
+        }),
+        Installed::There(version) => too_old(PYTHON, version.as_ref(), OLDEST_PYTHON, facts),
+    });
     if let Some(found) = facts.space {
         let left = found.checked_sub(needs.to_download);
         match left {
@@ -428,15 +490,43 @@ fn about_sandbox(sandbox: &Sandbox, facts: &Facts) -> Vec<Problem> {
         }),
         Sandbox::NamespacesForbidden { message } => problems.push(Problem::NamespacesForbidden {
             message: message.clone(),
+            rule: facts.namespace_rule,
         }),
         Sandbox::Off | Sandbox::Works | Sandbox::Untried => {}
     }
-    let absent = SOUND_PROGRAMS
-        .into_iter()
-        .filter(|program| !facts.programs.contains(program));
+    // Before PulseAudio: installing pipewire-pulse cannot help a PipeWire too old for the sandbox.
+    if let Installed::There(version) = &facts.pipewire {
+        problems.extend(too_old(PIPEWIRE, version.as_ref(), OLDEST_PIPEWIRE, facts));
+    }
+    // Where the two cannot be installed side by side, the one fix is to replace PulseAudio.
+    let plain_pulseaudio = facts.pulseaudio && !facts.programs.contains(&PIPEWIRE_PULSE);
+    if plain_pulseaudio {
+        problems.push(Problem::PlainPulseAudio {
+            package: facts.package(Thing::Program(PIPEWIRE_PULSE)),
+        });
+    }
+    let absent = SOUND_PROGRAMS.into_iter().filter(|program| {
+        !facts.programs.contains(program) && !(plain_pulseaudio && *program == PIPEWIRE_PULSE)
+    });
     problems.extend(absent.map(|program| Problem::MissingProgram {
         program,
         package: facts.package(Thing::Program(program)),
     }));
     problems
+}
+
+/// A version that cannot be read sends nobody away: the start names what fails.
+fn too_old(
+    program: &'static str,
+    version: Option<&Version>,
+    (oldest, needed): ([u32; 3], &'static str),
+    facts: &Facts,
+) -> Option<Problem> {
+    let version = version.filter(|version| version.number < oldest)?;
+    Some(Problem::OldProgram {
+        program,
+        found: version.text.clone(),
+        needed,
+        package: facts.package(Thing::Program(program)),
+    })
 }

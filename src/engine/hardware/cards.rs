@@ -221,8 +221,9 @@ pub fn cards(launcher: &Path) -> Result<Vec<Card>, CardsError> {
     vulkan::read(&bytes)
 }
 
-/// Ends a process that a driver may hold inside the kernel, where not even a kill ends it at once.
-fn abandon(mut child: Child) {
+/// Ends a process beside the caller: a driver may hold it inside the kernel, where not even a kill
+/// ends it at once.
+pub(super) fn abandon(mut child: Child) {
     thread::spawn(move || {
         child.kill()?;
         child.wait()

@@ -6,7 +6,8 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use sixstar::engine::hardware::{
-    self, Card, Computer, Feature, Kind, Maker, Needs, OldDriver, Problem, Report, Sandbox,
+    self, Card, Computer, Feature, Kind, Maker, NamespaceRule, Needs, OldDriver, Problem, Report,
+    Sandbox,
 };
 
 pub(crate) fn report() -> String {
@@ -86,10 +87,11 @@ fn sentence(problem: &Problem) -> String {
             maker: of,
             installed,
             package,
+            headers,
         } => format!(
             "no driver shows the {} card: {}",
             maker(*of),
-            driver_fix(*installed, *package)
+            driver_fix(*installed, *package, headers.as_deref())
         ),
         Problem::GraphicsDriverCrashed { status } => {
             format!("a graphics driver crashed when it was asked ({status})")
@@ -130,8 +132,25 @@ fn sentence(problem: &Problem) -> String {
         Problem::MissingProgram { program, package } => {
             format!("{program} is missing{}", brought_by(*package))
         }
-        Problem::NamespacesForbidden { .. } => {
-            "the system does not let bubblewrap make a sandbox".to_owned()
+        Problem::OldProgram {
+            program,
+            found,
+            needed,
+            package,
+        } => format!(
+            "{program} is {found}, {needed} or newer is needed{}",
+            brought_by(*package)
+        ),
+        Problem::PlainPulseAudio { package } => format!(
+            "PulseAudio is installed without pipewire-pulse, which the sandbox needs{}",
+            brought_by(*package)
+        ),
+        Problem::NamespacesForbidden { rule, .. } => {
+            let by = match rule {
+                NamespaceRule::AppArmor => "AppArmor's rule",
+                NamespaceRule::Kernel => "a kernel setting",
+            };
+            format!("{by} does not let bubblewrap make a sandbox")
         }
         Problem::TooLittleSpace { missing, .. } => {
             format!("{} of free space are missing", gigabytes(*missing))
@@ -143,10 +162,11 @@ fn sentence(problem: &Problem) -> String {
             maker: of,
             installed,
             package,
+            headers,
         } => format!(
             "the {} card stays unused: {}",
             maker(*of),
-            driver_fix(*installed, *package)
+            driver_fix(*installed, *package, headers.as_deref())
         ),
         Problem::OldGraphicsDriver(driver) => old(driver),
         Problem::PartialRayTracing { card } => {
@@ -218,11 +238,15 @@ fn old(driver: &OldDriver) -> String {
     )
 }
 
-fn driver_fix(installed: bool, package: Option<&str>) -> String {
-    if installed {
-        "its driver is installed and does not find it; restart the computer".to_owned()
-    } else {
-        format!("its driver is missing{}", brought_by(package))
+fn driver_fix(installed: bool, package: Option<&str>, headers: Option<&str>) -> String {
+    match (package, headers) {
+        _ if installed => {
+            "its driver is installed and does not find it; restart the computer".to_owned()
+        }
+        (Some(package), Some(headers)) => {
+            format!("its driver is missing (packages {package} and {headers})")
+        }
+        _ => format!("its driver is missing{}", brought_by(package)),
     }
 }
 

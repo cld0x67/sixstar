@@ -55,6 +55,7 @@ impl Desk {
         symlink(stand_in, &desk.computer.launcher).unwrap();
         desk.write("etc/os-release", "NAME=\"Arch Linux\"\nID=arch\n");
         desk.write("proc/sys/kernel/osrelease", "7.3.8-arch1-1\n");
+        desk.write("usr/lib/modules/7.3.8-arch1-1/pkgbase", "linux\n");
         desk.memory(32 * GIB);
         desk.write("dev/ntsync", "");
         desk.write(
@@ -65,10 +66,19 @@ impl Desk {
             "usr/share/xdg-desktop-portal/portals/gtk.portal",
             "[portal]\nInterfaces=org.freedesktop.impl.portal.FileChooser;\n",
         );
-        for program in PROGRAMS {
+        // Started for their versions; the others only have to be there.
+        for program in PROGRAMS
+            .into_iter()
+            .filter(|program| *program != "pipewire")
+        {
             let file = desk.write(&format!("usr/bin/{program}"), "");
             fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        desk.program(
+            "usr/bin/pipewire",
+            "echo pipewire\necho 'Compiled with libpipewire 1.6.12'\necho 'Linked with libpipewire 1.6.12'",
+        );
+        desk.program("usr/bin/python3", "echo 'Python 3.14.10'");
         desk.plug_in("0000:03:00.0", "0x030000", "0x1002");
         desk.cards(&[card("Good card")]);
         desk
@@ -87,6 +97,16 @@ impl Desk {
 
     pub(crate) fn remove(&self, path: &str) {
         fs::remove_file(self.path().join(path)).unwrap();
+    }
+
+    /// Puts a program at `path` that runs `script` in shell.
+    pub(crate) fn program(&self, path: &str, script: &str) {
+        self.write(&format!("{path}.sh"), &format!("{script}\n"));
+        let link = self.path().join(path);
+        if fs::symlink_metadata(&link).is_err() {
+            let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hardware/program.sh");
+            symlink(stand_in, link).unwrap();
+        }
     }
 
     pub(crate) fn memory(&self, bytes: u64) {

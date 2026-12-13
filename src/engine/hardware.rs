@@ -11,7 +11,10 @@ mod system;
 mod vulkan;
 
 pub use cards::{Card, CardsError, Driver, DriverId, Feature, Kind, Maker, cards, pick};
-pub use check::{Needs, OldDriver, Problem, Report, SHADER_SPACE, SOUND_PROGRAMS, Sandbox, check};
+pub use check::{
+    NamespaceRule, Needs, OldDriver, PYTHON, Problem, Report, SHADER_SPACE, SOUND_PROGRAMS,
+    Sandbox, check,
+};
 pub use system::Computer;
 pub use vulkan::answer;
 

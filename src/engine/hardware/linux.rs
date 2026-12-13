@@ -4,14 +4,19 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use rustix::process::{Signal, set_parent_process_death_signal};
 
-use super::cards::Maker;
-use super::check::SOUND_PROGRAMS;
+use super::cards::{Maker, abandon};
+use super::check::{NamespaceRule, PIPEWIRE, PYTHON, SOUND_PROGRAMS};
 
 /// The folders the sandbox finds programs in.
 const PROGRAM_FOLDERS: [&str; 3] = ["/usr/local/bin", "/usr/bin", "/bin"];
@@ -28,6 +33,14 @@ const PORTAL_PARTS: &str = "xdg-desktop-portal/portals";
 const FILE_CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
 /// The first kernel with `/dev/ntsync`.
 const NTSYNC_KERNEL: (u32, u32) = (6, 14);
+/// The name of the running kernel, which its modules lie under.
+const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
+const MODULES: &str = "/usr/lib/modules";
+/// `1` while AppArmor lets only the programs it names make user namespaces.
+const APPARMOR_USERNS: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+/// How long a program gets to say its version; a few milliseconds are usual.
+const VERSION_PATIENCE: Duration = Duration::from_secs(1);
+const LONGEST_VERSION: u64 = 4096;
 
 /// The computer and the session to look at.
 #[derive(Debug, Clone)]
@@ -72,6 +85,10 @@ impl Computer {
 
 /// What the check has to know about the system. `None` is an amount nobody could read.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the check reads once, no state"
+)]
 pub(super) struct Facts {
     /// The socket of a Wayland session that answers.
     pub(super) wayland: Option<PathBuf>,
@@ -89,8 +106,31 @@ pub(super) struct Facts {
     pub(super) card_makers: Vec<Maker>,
     /// The makers whose cards have a Vulkan driver installed that can run the game. Mesa's driver for
     /// NVIDIA cards cannot.
-    pub(super) drivers: Vec<Maker>,
+    drivers: Vec<Maker>,
+    pub(super) python: Installed,
+    pub(super) pipewire: Installed,
+    /// PulseAudio's own sound server is installed.
+    pub(super) pulseaudio: bool,
+    pub(super) namespace_rule: NamespaceRule,
     distribution: Option<Distribution>,
+    kernel: Kernel,
+    /// The running kernel lists a module of NVIDIA's; `None` when its list cannot be read.
+    nvidia_module: Option<bool>,
+}
+
+/// A program whose version counts.
+#[derive(Debug)]
+pub(super) enum Installed {
+    Absent,
+    /// `None` when it named no version that can be read.
+    There(Option<Version>),
+}
+
+#[derive(Debug)]
+pub(super) struct Version {
+    /// In the program's own words.
+    pub(super) text: String,
+    pub(super) number: [u32; 3],
 }
 
 /// A thing that a package can bring.
@@ -111,17 +151,52 @@ enum Distribution {
     OpenSuse,
 }
 
+/// What decides which Arch package brings NVIDIA's driver to the running kernel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kernel {
+    /// Arch's two kernels that NVIDIA's driver comes built for.
+    Linux,
+    LinuxLts,
+    /// Any other kernel with its headers, which dkms builds the driver against.
+    WithHeaders,
+    /// Any other kernel without them, from the package of this name.
+    Named(String),
+    /// One without headers whose package nobody can read, also one whose modules are gone.
+    Unknown,
+}
+
 impl Facts {
     pub(super) fn package(&self, thing: Thing) -> Option<&'static str> {
-        package(self.distribution?, thing)
+        package(self.distribution?, &self.kernel, thing)
     }
 
     pub(super) fn driver_package(&self, maker: Maker) -> Option<&'static str> {
         self.package(Thing::Driver(maker))
     }
+
+    /// The package of the headers that [`Self::driver_package`] builds its module against, where
+    /// they are missing. Arch names it after the kernel's own package.
+    pub(super) fn headers_package(&self, maker: Maker) -> Option<String> {
+        match (self.distribution?, maker, &self.kernel) {
+            (Distribution::Arch, Maker::Nvidia, Kernel::Named(name)) => {
+                Some(format!("{name}-headers"))
+            }
+            _ => None,
+        }
+    }
+
+    /// The driver is there and only waits for a restart. Where the check names the package that
+    /// brings NVIDIA's module, a restart helps only once the running kernel has one.
+    pub(super) fn driver_installed(&self, maker: Maker) -> bool {
+        let module_missing = maker == Maker::Nvidia
+            && self.distribution == Some(Distribution::Arch)
+            && self.nvidia_module == Some(false);
+        self.drivers.contains(&maker) && !module_missing
+    }
 }
 
 pub(super) fn facts(computer: &Computer, data_folder: &Path) -> Facts {
+    let modules = running_modules(computer);
     Facts {
         wayland: wayland(computer),
         memory: memory(computer),
@@ -135,7 +210,13 @@ pub(super) fn facts(computer: &Computer, data_folder: &Path) -> Facts {
         portal: portal(computer),
         card_makers: card_makers(computer),
         drivers: drivers(computer),
+        python: installed(computer, PYTHON, "Python "),
+        pipewire: installed(computer, PIPEWIRE, "Linked with libpipewire "),
+        pulseaudio: has_program(computer, "pulseaudio"),
+        namespace_rule: namespace_rule(computer),
         distribution: distribution(computer),
+        kernel: kernel_package(modules.as_deref(), nvidia_dkms(computer)),
+        nvidia_module: nvidia_module(modules.as_deref()),
     }
 }
 
@@ -173,16 +254,161 @@ fn space(folder: &Path) -> Option<u64> {
 }
 
 fn has_program(computer: &Computer, name: &str) -> bool {
-    PROGRAM_FOLDERS.into_iter().any(|folder| {
-        fs::metadata(computer.at(folder).join(name))
-            .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    program(computer, name).is_some()
+}
+
+fn program(computer: &Computer, name: &str) -> Option<PathBuf> {
+    PROGRAM_FOLDERS
+        .into_iter()
+        .map(|folder| computer.at(folder).join(name))
+        .find(|path| {
+            fs::metadata(path)
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// Asks the program with `--version`, and reads the version off the line that starts with
+/// `prefix`.
+fn installed(computer: &Computer, name: &str, prefix: &str) -> Installed {
+    let Some(path) = program(computer, name) else {
+        return Installed::Absent;
+    };
+    let text = says(&path).unwrap_or_default();
+    Installed::There(
+        text.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .and_then(version),
+    )
+}
+
+/// What `program --version` writes on either output within [`VERSION_PATIENCE`]. Python before
+/// 3.4 wrote it on the error output.
+fn says(program: &Path) -> Option<String> {
+    let (reader, writer) = io::pipe().ok()?;
+    let child = Command::new(program)
+        .arg("--version")
+        // A variable can make it write: PipeWire opens the file in `PIPEWIRE_LOG` before it
+        // answers.
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone().ok()?)
+        .stderr(writer)
+        .spawn()
+        .ok()?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = reader.take(LONGEST_VERSION).read_to_end(&mut bytes);
+        // Nobody waits for it any more when the program was too slow.
+        drop(sender.send(read.map(|_| bytes)));
+    });
+    let bytes = receiver.recv_timeout(VERSION_PATIENCE);
+    // Also one that has answered: it may linger, and nothing waits for it.
+    abandon(child);
+    String::from_utf8(bytes.ok()?.ok()?).ok()
+}
+
+/// Three numbers as a program writes them, the last one with whatever follows it, such as
+/// `3.13.0rc1` or `3.12.3+`.
+fn version(text: &str) -> Option<Version> {
+    let text = text.split_whitespace().next()?;
+    let mut parts = text.split('.');
+    let mut number = [0; 3];
+    for (slot, last) in number.iter_mut().zip([false, false, true]) {
+        let part = parts.next()?;
+        let digits = if last {
+            let end = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            part.get(..end)?
+        } else {
+            part
+        };
+        *slot = digits.parse().ok()?;
+    }
+    parts.next().is_none().then(|| Version {
+        text: text.to_owned(),
+        number,
     })
 }
 
+/// Only Ubuntu's kernel has the setting, and only while AppArmor runs; Ubuntu turns it on from
+/// 24.04. A system built on Ubuntu may bring a kernel of its own without it.
+fn namespace_rule(computer: &Computer) -> NamespaceRule {
+    match computer.line(APPARMOR_USERNS).as_deref() {
+        Some("1") => NamespaceRule::AppArmor,
+        _ => NamespaceRule::Kernel,
+    }
+}
+
 fn kernel(computer: &Computer) -> Option<(u32, u32)> {
-    let release = computer.line("/proc/sys/kernel/osrelease")?;
+    let release = computer.line(KERNEL_RELEASE)?;
     let mut numbers = release.split(|character: char| !character.is_ascii_digit());
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
+/// The folder of the running kernel's modules. An update of its package without a restart has
+/// removed it.
+fn running_modules(computer: &Computer) -> Option<PathBuf> {
+    let release = computer.line(KERNEL_RELEASE)?;
+    let mut parts = Path::new(&release).components();
+    let (Some(Component::Normal(folder)), None) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    Some(computer.at(MODULES).join(folder))
+}
+
+/// Arch's kernel packages write their own name beside the modules, and their headers packages
+/// put the headers there: the release alone names no package, and a kernel built by hand writes
+/// none. Once dkms builds NVIDIA's module, Arch's two kernels want their headers too: the packages
+/// built for them cannot be installed beside it.
+fn kernel_package(modules: Option<&Path>, dkms: bool) -> Kernel {
+    let Some(modules) = modules else {
+        return Kernel::Unknown;
+    };
+    let name = fs::read_to_string(modules.join("pkgbase"));
+    match name.as_deref().map_or("", str::trim_end) {
+        "linux" if !dkms => Kernel::Linux,
+        "linux-lts" if !dkms => Kernel::LinuxLts,
+        // What dkms itself looks for before it builds.
+        _ if modules.join("build/include").is_dir() => Kernel::WithHeaders,
+        name if is_package_name(name) => Kernel::Named(name.to_owned()),
+        _ => Kernel::Unknown,
+    }
+}
+
+/// The sources that dkms builds NVIDIA's module from are installed.
+fn nvidia_dkms(computer: &Computer) -> bool {
+    files(&computer.at("/usr/src")).iter().any(|sources| {
+        sources
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.starts_with("nvidia-"))
+            && sources.join("dkms.conf").is_file()
+    })
+}
+
+/// Arch's rule for the name of a package.
+fn is_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '.'])
+        && name.bytes().all(
+            |byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'@' | b'.' | b'_' | b'+' | b'-'),
+        )
+}
+
+/// Reads the list that loads the kernel's modules, in which each line starts with a module's path
+/// and a colon.
+fn nvidia_module(modules: Option<&Path>) -> Option<bool> {
+    let listed = fs::read_to_string(modules?.join("modules.dep")).ok()?;
+    Some(listed.lines().any(|line| {
+        let module = line.split_once(':').map_or(line, |(module, _)| module);
+        Path::new(module)
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(|name| name.strip_prefix("nvidia.ko"))
+            .is_some_and(|packed| ["", ".gz", ".xz", ".zst"].contains(&packed))
+    }))
 }
 
 /// The portal alone shows nothing: one of its parts for the desktop has to know file windows.
@@ -276,8 +502,9 @@ fn distribution(computer: &Computer) -> Option<Distribution> {
         })
 }
 
-/// The names in the distributions' own package indexes, all looked up on 2026-12-11.
-fn package(distribution: Distribution, thing: Thing) -> Option<&'static str> {
+/// The names in the distributions' own package indexes, looked up on 2026-12-11, Arch's for NVIDIA
+/// on 2026-12-13.
+fn package(distribution: Distribution, kernel: &Kernel, thing: Thing) -> Option<&'static str> {
     use Distribution::{Arch, Debian, Fedora, OpenSuse};
     let name = match (thing, distribution) {
         (Thing::Program("bwrap"), _) => "bubblewrap",
@@ -288,6 +515,8 @@ fn package(distribution: Distribution, thing: Thing) -> Option<&'static str> {
         (Thing::Program("pipewire-pulse"), Fedora | OpenSuse) => "pipewire-pulseaudio",
         (Thing::Program("pactl" | "pacat"), Arch) => "libpulse",
         (Thing::Program("pactl" | "pacat"), _) => "pulseaudio-utils",
+        (Thing::Program(PYTHON), Arch) => "python",
+        (Thing::Program(PYTHON), _) => "python3",
         (Thing::VulkanLoader, Arch) => "vulkan-icd-loader",
         (Thing::VulkanLoader, Debian | OpenSuse) => "libvulkan1",
         (Thing::VulkanLoader, Fedora) => "vulkan-loader",
@@ -295,8 +524,15 @@ fn package(distribution: Distribution, thing: Thing) -> Option<&'static str> {
         (Thing::Portal, _) => "xdg-desktop-portal-gtk",
         (Thing::Driver(Maker::Amd), Arch) => "vulkan-radeon",
         (Thing::Driver(Maker::Intel), Arch) => "vulkan-intel",
-        // `nvidia-utils` alone has no kernel module and keeps the one of Mesa's driver from loading.
-        (Thing::Driver(Maker::Nvidia), Arch) => "nvidia-open",
+        // Each brings the kernel module, which `nvidia-utils` alone lacks while it keeps the one of
+        // Mesa's driver from loading. Arch builds it for its own two kernels only; for every other
+        // kernel it is built on the computer, which needs that kernel's headers.
+        (Thing::Driver(Maker::Nvidia), Arch) => match kernel {
+            Kernel::Linux => "nvidia-open",
+            Kernel::LinuxLts => "nvidia-open-lts",
+            Kernel::WithHeaders | Kernel::Named(_) => "nvidia-open-dkms",
+            Kernel::Unknown => return None,
+        },
         (Thing::Driver(Maker::Amd), OpenSuse) => "libvulkan_radeon",
         (Thing::Driver(Maker::Intel), OpenSuse) => "libvulkan_intel",
         (Thing::Driver(Maker::Amd | Maker::Intel), Debian | Fedora) => "mesa-vulkan-drivers",
