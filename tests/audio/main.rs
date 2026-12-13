@@ -146,6 +146,10 @@ impl Session {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures delay and load: the optimised test leg runs it"
+)]
 fn tone_arrives_in_time_with_its_pitch_loudness_and_sides() {
     on_a_computer(
         "tone_arrives_in_time_with_its_pitch_loudness_and_sides",
@@ -244,6 +248,10 @@ fn program_that_dies_or_hangs_is_named_and_the_command_never_starts() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures delay and load: the optimised test leg runs it"
+)]
 fn sound_is_live_again_after_the_launcher_stood_still() {
     on_a_computer("sound_is_live_again_after_the_launcher_stood_still", || {
         let mut session = Session::start(36);
@@ -255,6 +263,10 @@ fn sound_is_live_again_after_the_launcher_stood_still() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures delay and load: the optimised test leg runs it"
+)]
 fn sound_is_live_again_after_the_desktop_stood_still() {
     on_a_computer("sound_is_live_again_after_the_desktop_stood_still", || {
         let mut session = Session::start(36);
@@ -266,6 +278,10 @@ fn sound_is_live_again_after_the_desktop_stood_still() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures delay and load: the optimised test leg runs it"
+)]
 fn sound_is_live_again_after_the_computer_slept() {
     on_a_computer("sound_is_live_again_after_the_computer_slept", || {
         let session = Session::start(16);
@@ -489,6 +505,10 @@ fn all_ends_after(end: fn(&mut Launcher)) {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures delay and load: the optimised test leg runs it"
+)]
 fn all_ends_with_the_game() {
     on_a_computer("all_ends_with_the_game", || {
         all_ends_after(|_| {
@@ -534,6 +554,10 @@ fn volume_mixer_shows_one_stream_named_sixstar() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "measures delay and load: the optimised test leg runs it"
+)]
 fn playing_takes_under_two_percent_of_a_core_on_a_thread_of_its_own() {
     on_a_computer(
         "playing_takes_under_two_percent_of_a_core_on_a_thread_of_its_own",
