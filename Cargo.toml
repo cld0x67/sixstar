@@ -59,6 +59,8 @@ command-fds = "0.3.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 close_fds = "0.3.2"
 command-fds = "0.3.4"
+# Slint's own font finder. Linked, a system without fontconfig could not even start the program.
+fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
 keyutils = "0.4.0"
 rustix = { version = "1.1.6", features = ["event", "process"] }
 tempfile = "3.27"

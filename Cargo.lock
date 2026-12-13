@@ -4706,6 +4706,7 @@ dependencies = [
  "close_fds",
  "command-fds",
  "flate2",
+ "fontique",
  "i-slint-core",
  "keyutils",
  "lzma-rust2",

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sixstar
+Comment=Sets up larp and starts the game, in one window
+Exec=sixstar
+Icon=io.github.uwuclxdy.sixstar
+Terminal=false
+Categories=Game;
+Keywords=larp;launcher;
+StartupNotify=true
+StartupWMClass=io.github.uwuclxdy.sixstar

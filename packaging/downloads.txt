@@ -1,0 +1,9 @@
+# What packaging/build-linux.sh downloads: SHA-256, name, address. Nothing is used before its hash matched.
+
+3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2 cargo-zigbuild.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz
+3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 cargo-about.tar.gz https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
+
+# An AppImage runtime with squashfs-tools 4.7.5 inside: started as `mksquashfs` it packs, as
+# `unsquashfs` it unpacks. Only the build runs it; none of its code goes into the files it makes.
+1a91044063c2735208e347ff19a35e5a2d1650e4a2f2a7b63fbd4a4218bd6ece mksquashfs https://github.com/VHSgunzo/uruntime/releases/download/v0.8.5/uruntime-appimage-squashfs-x86_64

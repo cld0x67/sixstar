@@ -1,0 +1,19 @@
+# What `packaging/notices.sh` may list: a crate under any other licence stops the build.
+# Of several licences a crate offers, the first one in this list is taken.
+accepted = [
+  "GPL-3.0-only", # Slint offers two more, neither of which is taken
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-DFS-2016",
+  "Unicode-3.0",
+  "CDLA-Permissive-2.0",
+  "MPL-2.0",
+  "Zlib",
+]
+targets = ["x86_64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
