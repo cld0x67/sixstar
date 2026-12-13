@@ -1,0 +1,252 @@
+use std::fs;
+use std::path::Path;
+use std::thread;
+
+use i_slint_core::{MotionPreference, context};
+use sixstar::ui::{Access, Screen, Stage};
+
+use crate::common::screens::{self, SIZES};
+use crate::common::tree::DrawnText;
+use crate::common::{Picture, Rgb};
+use crate::opened::Opened;
+
+/// Contrast as WCAG 2 defines it.
+fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let luminance = |color: Rgb| {
+        let linear = color.map(|channel| {
+            let channel = f64::from(channel) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let weighted = linear.into_iter().zip([0.2126, 0.7152, 0.0722]);
+        weighted
+            .map(|(channel, weight)| channel * weight)
+            .sum::<f64>()
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn contrast_knows_the_published_values() {
+    let rounded = |a, b| (contrast(a, b) * 100.0).round() / 100.0;
+    assert_eq!(rounded([0; 3], [255; 3]), 21.0);
+    assert_eq!(rounded([0x77; 3], [255; 3]), 4.48);
+}
+
+/// The lowest contrast of a text against the pixels around it: no letter reaches those, and the
+/// page and the bars run on evenly behind the text, so the brightest of them is among these.
+fn lowest_contrast(picture: &Picture, text: &DrawnText) -> f64 {
+    picture
+        .around(text.ink)
+        .map(|behind| contrast(text.color, behind))
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn every_text_stands_out_from_what_is_behind_it() {
+    let opened = Opened::new(&screens::empty(), SIZES[0]);
+    for (state, screen) in screens::all() {
+        opened.display(&screen);
+        for (width, height) in SIZES {
+            opened.headless.point_at((1.0, 1.0));
+            let picture = opened.headless.picture(width, height);
+            for text in opened.texts() {
+                let contrast = lowest_contrast(&picture, &text);
+                assert!(
+                    contrast >= 4.5,
+                    "{state} at {width}x{height}: {contrast:.2} for {text:?}"
+                );
+            }
+
+            // Under the pointer a button's text turns pink.
+            for control in opened.controls() {
+                opened.headless.point_at(control.edges.centre());
+                opened.settle();
+                let picture = opened.headless.picture(width, height);
+                for text in opened.texts() {
+                    let contrast = lowest_contrast(&picture, &text);
+                    assert!(
+                        contrast >= 4.5 || !control.edges.contains(text.edges),
+                        "{state} at {width}x{height}, pointer on {}: {contrast:.2} for {text:?}",
+                        control.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn button_under_the_pointer_turns_pink() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    assert_eq!(opened.text("LOGS").color, [0xF9, 0xF9, 0xF9]);
+    opened
+        .headless
+        .point_at(opened.control("Logs").edges.centre());
+    assert_eq!(opened.text("LOGS").color, [0xFE, 0xC4, 0xD7]);
+}
+
+#[test]
+fn line_under_the_title_shrinks_with_it() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for ((width, height), line, left, length) in [(SIZES[0], 84, 46, 340), (SIZES[1], 61, 28, 280)]
+    {
+        let picture = opened.headless.picture(width, height);
+        let above_page = |x: usize| {
+            let [on_line, below] = [line, line + 4].map(|y| picture.pixel(x, y)[0]);
+            on_line.saturating_sub(below)
+        };
+        assert!(above_page(left) > 100, "{width}x{height}");
+        // It fades to nothing at its end.
+        assert!(above_page(left + length * 4 / 5) > 12, "{width}x{height}");
+        assert!(above_page(left + length + 2) <= 2, "{width}x{height}");
+    }
+}
+
+#[test]
+fn text_without_room_ends_in_dots_and_never_in_half_a_letter() {
+    let (width, height) = SIZES[0];
+    let opened = Opened::new(&screens::found(), (width, height));
+    let log = |line: String| {
+        opened.display(&Screen {
+            stage: Stage::Crashed(vec![line]),
+            ..screens::found()
+        });
+        opened.headless.picture(width, height)
+    };
+    // The box has room for 40 of the log's letters, which are all equally wide.
+    let cut = log("0123456789".repeat(10));
+    let dotted = log("0123456789".repeat(4)[..39].to_owned() + "\u{2026}");
+    assert_eq!(cut.difference(&dotted), None);
+}
+
+fn with_other_switches(screen: Screen) -> Screen {
+    Screen {
+        allowed: [Access::Network, Access::Microphone].into(),
+        ..screen
+    }
+}
+
+#[test]
+fn state_looks_the_same_whatever_was_shown_before() {
+    let states: Vec<(&str, Screen)> = screens::all()
+        .into_iter()
+        .chain([
+            ("other switches", with_other_switches(screens::found())),
+            ("first start", Screen::default()),
+        ])
+        .collect();
+    let fresh: Vec<Picture> = states
+        .iter()
+        .map(|(_, screen)| {
+            let screen = screen.clone();
+            let drawn = thread::spawn(move || {
+                let (width, height) = SIZES[0];
+                Opened::new(&screen, SIZES[0])
+                    .headless
+                    .picture(width, height)
+            });
+            drawn.join().expect("draw it alone")
+        })
+        .collect();
+
+    let (width, height) = SIZES[0];
+    let opened = Opened::new(&Screen::default(), SIZES[0]);
+    for (before, first) in &states {
+        for ((after, second), alone) in states.iter().zip(&fresh) {
+            opened.display(first);
+            opened.headless.picture(width, height);
+            opened.display(second);
+            assert_eq!(
+                opened.headless.picture(width, height).difference(alone),
+                None,
+                "{after} after {before}"
+            );
+        }
+    }
+}
+
+#[test]
+fn less_motion_shows_the_end_at_once() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let (width, height) = SIZES[0];
+    let other = with_other_switches(screens::found());
+    opened.display(&other);
+    let ended = opened.headless.picture(width, height);
+    opened.display(&screens::found());
+    opened.headless.picture(width, height);
+
+    opened.window.display(&other);
+    assert_ne!(
+        opened.headless.picture(width, height).difference(&ended),
+        None,
+        "nothing moves here, so this test shows nothing"
+    );
+
+    opened.display(&screens::found());
+    opened.headless.picture(width, height);
+    context::with_existing_context(|context| {
+        context.set_motion_preference(MotionPreference::Reduced);
+    })
+    .expect("a window is open");
+    opened.window.display(&other);
+    assert_eq!(
+        opened.headless.picture(width, height).difference(&ended),
+        None
+    );
+}
+
+#[test]
+fn scaled_pictures_are_sharp_and_smooth() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("main-screen");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (scale, width, height) in [
+        (1.0_f32, 1000_u16, 680_u16),
+        (1.25, 1250, 850),
+        (1.5, 1500, 1020),
+        (2.0, 2000, 1360),
+    ] {
+        opened.headless.set_scale(scale);
+        let picture = opened.headless.picture(width, height);
+        picture.write(&dir.join(format!("found-scale-{scale}.ppm")));
+        let at = |logical: f32| (logical * scale) as usize;
+
+        // Through the upright of the title's first letter: one half-tone at most on each side.
+        let letter: Vec<u8> = (at(44.0)..at(54.0))
+            .map(|x| picture.pixel(x, at(50.0))[1])
+            .collect();
+        let white = letter.iter().filter(|&&green| green >= 0xF0).count();
+        let half = letter
+            .iter()
+            .filter(|&&green| (0x70..0xF0).contains(&green))
+            .count();
+        assert!(white >= at(4.0) && half <= 2, "scale {scale}: {letter:?}");
+
+        // Along the bar of Play, below its label: ever darker, never in a visible step.
+        let bar: Vec<u8> = (at(50.0)..at(524.0))
+            .map(|x| picture.pixel(x, at(392.0))[1])
+            .collect();
+        assert!(
+            bar.array_windows()
+                .all(|[left, right]| left.abs_diff(*right) <= 3),
+            "scale {scale}: {bar:?}"
+        );
+
+        // The lines between the rows are all equally thick.
+        let thickness = |(x, line): (f32, f32)| {
+            let [behind, ..] = picture.pixel(at(x), at(line - 6.0));
+            (at(line - 3.0)..at(line + 4.0))
+                .filter(|&y| picture.pixel(at(x), y)[0] > behind + 12)
+                .count()
+        };
+        let slots = [(300.0, 204.0), (300.0, 296.0)].map(thickness);
+        let switches = [(640.0, 170.0), (640.0, 223.0), (640.0, 276.0)].map(thickness);
+        let whole = scale.round() as usize;
+        assert_eq!((slots, switches), ([whole; 2], [whole; 3]), "scale {scale}");
+    }
+}

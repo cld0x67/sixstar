@@ -1,0 +1,348 @@
+import { Theme } from "theme.slint";
+
+export component Hairline inherits Rectangle {
+    in property <percent> strength: 30%;
+
+    // A whole number of screen pixels, or the line gets thicker and thinner from row to row.
+    height: max(1, round(1px / 1phx)) * 1phx;
+    background: Theme.fade(Theme.white, root.strength, 96%);
+}
+
+/// A page's name in capitals over the pink line. It is as high as both together.
+export component PageTitle inherits Rectangle {
+    in property <string> text;
+    in property <length> size;
+
+    width: 10 * self.size;
+    height: round(self.size * 1.37 / 1px) * 1px;
+
+    Text {
+        x: 0;
+        // Centres the letters on one em, without the face's own space above and below them.
+        y: (self.font-size - self.height) / 2;
+        text: root.text;
+        color: Theme.white;
+        font-family: Theme.display-font;
+        font-size: root.size;
+        font-weight: 600;
+        letter-spacing: 0.015 * self.font-size;
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        background: Theme.fade(Theme.pink, 100%, 100%);
+    }
+}
+
+/// One line of text that gives way to the window instead of leaving it: first its size, then its
+/// end.
+export component FittedText inherits Text {
+    in property <length> full-size;
+    in property <length> least-size;
+
+    font-size: full.preferred-width > self.width ? root.least-size : root.full-size;
+    overflow: elide;
+    vertical-alignment: center;
+
+    full := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.full-size;
+        font-weight: root.font-weight;
+        accessible-role: none;
+    }
+}
+
+export component Heading inherits Text {
+    height: 24px;
+    color: Theme.white;
+    font-family: Theme.display-font;
+    font-size: 16px;
+    font-weight: 500;
+    letter-spacing: 0.09 * self.font-size;
+    vertical-alignment: center;
+}
+
+/// What every control shares: the pointer, the keyboard, the white ring and the name a screen
+/// reader says.
+export component Control {
+    in property <bool> enabled: true;
+    in property <string> name;
+    in property <length> ring-gap: 3px;
+    in property <length> ring-radius: 4px;
+    /// The part the ring goes around.
+    in property <length> ring-x: 0px;
+    in property <length> ring-y: 0px;
+    in property <length> ring-width: self.width;
+    in property <length> ring-height: self.height;
+    out property <bool> has-hover: touch.has-hover;
+    out property <bool> has-ring: self.enabled && focus.has-focus && !self.by-pointer;
+    private property <bool> by-pointer;
+
+    callback activated();
+
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.activated();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            // The next Tab goes on from here, but a ring nobody asked for stays away.
+            root.by-pointer = true;
+            focus.focus();
+            root.activated();
+        }
+    }
+
+    @children
+
+    focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        enabled: root.enabled;
+        focus-lost(reason) => {
+            if (reason != FocusReason.window-activation) {
+                root.by-pointer = false;
+            }
+        }
+        key-pressed(event) => {
+            // A control that got disabled while the keyboard was on it still gets the keys.
+            if (!root.enabled || (event.text != Key.Space && event.text != Key.Return)) {
+                return reject;
+            }
+            root.by-pointer = false;
+            if (!event.repeat) {
+                root.activated();
+            }
+            return accept;
+        }
+    }
+
+    if root.has-ring: Rectangle {
+        x: root.ring-x - root.ring-gap - self.border-width;
+        y: root.ring-y - root.ring-gap - self.border-width;
+        width: root.ring-width + 2 * (root.ring-gap + self.border-width);
+        height: root.ring-height + 2 * (root.ring-gap + self.border-width);
+        border-width: 2px;
+        border-color: Theme.white;
+        border-radius: root.ring-radius;
+    }
+}
+
+export component TextButton inherits Control {
+    in property <string> text;
+
+    width: label.preferred-width;
+    height: 24px;
+    ring-gap: 4px;
+
+    label := Text {
+        x: 0;
+        y: 0;
+        height: 22px;
+        text: root.text;
+        color: root.has-hover ? Theme.error : Theme.white;
+        font-family: Theme.display-font;
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    Hairline {
+        y: parent.height - self.height;
+        background: @linear-gradient(90deg,
+            label.color.with-alpha(60%) 0%, label.color.with-alpha(12%) 100%);
+    }
+}
+
+component Chevron inherits Path {
+    in property <bool> left;
+
+    stroke: Theme.white;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: root.left ? "M 1 0 L 0 1 L 1 2" : "M 0 0 L 1 1 L 0 2";
+}
+
+export component ArrowButton inherits Control {
+    in property <bool> left;
+
+    ring-radius: self.ring-height / 2 + self.ring-gap + 2px;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.has-hover ? Theme.arrow.mix(Theme.white, 0.85) : Theme.arrow;
+
+        Chevron {
+            x: (parent.width - self.width) / 2 + (root.left ? -1px : 1px);
+            width: 8px;
+            height: 14px;
+            left: root.left;
+        }
+    }
+}
+
+/// The white bar that fades out to the right, the one loud thing on a page.
+export component SelectedBar inherits Rectangle {
+    // Half a cosine wave in short straight pieces: longer ones show their joints as stripes.
+    background: @linear-gradient(90deg,
+        Theme.white 0%,
+        Theme.white 36%,
+        Theme.white.with-alpha(99.9%) 40%,
+        Theme.white.with-alpha(99.1%) 44%,
+        Theme.white.with-alpha(97.3%) 48%,
+        Theme.white.with-alpha(94%) 52%,
+        Theme.white.with-alpha(89%) 56%,
+        Theme.white.with-alpha(82.2%) 60%,
+        Theme.white.with-alpha(73.5%) 64%,
+        Theme.white.with-alpha(63.2%) 68%,
+        Theme.white.with-alpha(51.7%) 72%,
+        Theme.white.with-alpha(39.6%) 76%,
+        Theme.white.with-alpha(27.6%) 80%,
+        Theme.white.with-alpha(16.7%) 84%,
+        Theme.white.with-alpha(7.9%) 88%,
+        Theme.white.with-alpha(2.1%) 92%,
+        Theme.white.with-alpha(0%) 96%);
+}
+
+export component PlayBar inherits Control {
+    in property <string> text;
+    in property <bool> short;
+    private property <length> nudge: self.has-hover ? 4px : 0px;
+
+    animate nudge { duration: 120ms; easing: ease-out; }
+
+    Rectangle {
+        visible: !root.enabled;
+        background: Theme.fade(Theme.white, 10%, 80%);
+    }
+
+    SelectedBar {
+        visible: root.enabled;
+    }
+
+    Text {
+        x: root.short ? 20px : 26px;
+        text: root.text;
+        color: root.enabled ? Theme.ink : Theme.body;
+        font-size: root.short ? 23px : 26px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+
+    Chevron {
+        visible: root.enabled;
+        x: parent.width - self.width - 7px + root.nudge;
+        width: 9px;
+        height: 16px;
+    }
+}
+
+export component SwitchRow inherits Control {
+    in property <string> line;
+    in property <bool> on;
+    in property <bool> last;
+
+    height: 53px;
+    ring-x: box.x;
+    ring-y: box.y;
+    ring-width: box.width;
+    ring-height: box.height;
+    accessible-role: switch;
+    accessible-description: root.line;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    Text {
+        x: 0;
+        y: 8px;
+        width: box.x - 16px;
+        height: 20px;
+        text: root.name;
+        color: Theme.white;
+        font-size: 16px;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    Text {
+        x: 0;
+        y: 28px;
+        width: box.x - 16px;
+        height: 17px;
+        text: root.line;
+        color: Theme.body;
+        font-size: 14px;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    box := Rectangle {
+        x: parent.width - self.width;
+        y: 15px;
+        width: 40px;
+        height: 22px;
+        border-width: 1px;
+        border-radius: 2px;
+        border-color: root.on || root.has-hover ? Theme.white : Theme.white.with-alpha(60%);
+        background: root.on ? Theme.white : Theme.white.with-alpha(0%);
+
+        Rectangle {
+            x: root.on ? 22px : 4px;
+            y: 4px;
+            width: 14px;
+            height: 14px;
+            border-radius: 1px;
+            background: root.on ? Theme.ink : Theme.body;
+
+            animate x { duration: 120ms; easing: ease-out; }
+        }
+
+        animate background { duration: 120ms; }
+    }
+
+    Hairline {
+        visible: !root.last;
+        y: parent.height - self.height;
+        strength: 18%;
+    }
+}
+
+export component StepDot inherits Control {
+    in property <bool> chosen;
+
+    width: 20px;
+    height: 24px;
+    ring-x: dot.x;
+    ring-y: dot.y;
+    ring-width: dot.width;
+    ring-height: dot.height;
+    ring-gap: 2px;
+    ring-radius: self.ring-height / 2 + self.ring-gap + 2px;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+
+    dot := Rectangle {
+        width: root.chosen ? 13px : 9px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.chosen || root.has-hover ? Theme.white : Theme.muted;
+    }
+}

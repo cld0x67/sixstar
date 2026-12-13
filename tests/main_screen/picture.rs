@@ -1,0 +1,87 @@
+use sixstar::ui::{Event, Picture, Reason, Screen};
+
+use crate::common::screens::{self, SIZES};
+use crate::opened::Opened;
+
+const CONTROLS: [&str; 2] = ["Previous picture setting", "Next picture setting"];
+
+fn with_profiles(profiles: &[&str], chosen: usize) -> Screen {
+    let profiles = profiles.iter().copied().map(String::from).collect();
+    Screen {
+        picture: Picture {
+            profiles,
+            chosen,
+            ..screens::empty().picture
+        },
+        ..screens::found()
+    }
+}
+
+#[test]
+fn arrows_go_round_at_both_ends() {
+    let cases = [
+        (0, [Event::PickProfile(2), Event::PickProfile(1)]),
+        (1, [Event::PickProfile(0), Event::PickProfile(2)]),
+        (2, [Event::PickProfile(1), Event::PickProfile(0)]),
+        // Left over from a longer list: the last one counts.
+        (usize::MAX, [Event::PickProfile(1), Event::PickProfile(0)]),
+    ];
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (chosen, events) in cases {
+        opened.display(&with_profiles(&["Sharp", "Balanced", "Light"], chosen));
+        for arrow in CONTROLS {
+            opened.headless.click(opened.control(arrow).edges.centre());
+        }
+        assert_eq!(opened.events(), events, "from {chosen}");
+    }
+}
+
+#[test]
+fn picture_part_is_left_out_without_a_profile() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    opened.display(&Screen::default());
+    let words = opened.words();
+    assert!(
+        !words
+            .iter()
+            .any(|text| text == "PICTURE" || text == "Chosen by you."),
+        "{words:?}"
+    );
+    opened.assert_tidy("no profile");
+}
+
+#[test]
+fn single_profile_has_nothing_to_choose() {
+    let opened = Opened::new(&with_profiles(&["Balanced"], 0), SIZES[0]);
+    opened.text("Balanced");
+    for name in CONTROLS.into_iter().chain(["Balanced"]) {
+        assert!(
+            opened.controls().iter().all(|control| control.name != name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn own_choice_says_so() {
+    let mut screen = with_profiles(&["Sharp", "Balanced"], 0);
+    screen.picture.reason = Reason::ChosenByPerson;
+    screen.folder = screens::empty().folder;
+    let opened = Opened::new(&screen, SIZES[0]);
+    opened.text("Chosen by you.");
+}
+
+#[test]
+fn long_names_shrink_into_their_room() {
+    let mut screen = with_profiles(&["Low memory, lower picture quality", "Balanced"], 0);
+    screen.picture.reason = Reason::PickedFor {
+        card: "GeForce RTX 4090 Laptop GPU".into(),
+        memory_gb: 16,
+    };
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.text("Low memory, lower picture quality");
+        opened.assert_tidy(&format!("{width}x{height}"));
+    }
+}

@@ -1,10 +1,14 @@
 //! The window. Its markup lives in `ui/*.slint`.
 
+mod screen;
+mod view;
+
 use std::env;
 
 use slint::{ComponentHandle, PlatformError};
 
 pub use crate::markup::AppWindow;
+pub use screen::{Access, Event, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step};
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";
 
@@ -26,6 +30,7 @@ pub fn run() -> Result<(), Error> {
         }
     })?;
     slint::set_xdg_app_id(APP_ID).map_err(Error::Window)?;
+    window.display(&Screen::default());
     window.run().map_err(Error::Window)
 }
 

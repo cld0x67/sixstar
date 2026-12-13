@@ -95,6 +95,7 @@ fn program_holds_every_font_file() {
         "barlow/Barlow-Regular.ttf",
         "barlow/Barlow-Medium.ttf",
         "barlow/Barlow-SemiBold.ttf",
+        "dejavu/DejaVuSansMono.ttf",
     ] {
         let font = fs::read(fonts.join(name)).expect("read the font");
         assert!(

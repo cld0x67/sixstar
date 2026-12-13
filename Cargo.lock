@@ -3981,6 +3981,7 @@ name = "sixstar"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "i-slint-core",
  "quick-xml 0.42.0",
  "rustix 1.1.6",
  "serde",

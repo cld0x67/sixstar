@@ -1,0 +1,243 @@
+//! Reads what a window holds: the tree Slint hands to screen readers, and the texts it draws.
+
+use std::rc::Rc;
+
+use i_slint_core::accessibility::{
+    AccessibilityAction, AccessibleStringProperty, nearest_accessible_item,
+};
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::{
+    AccessibleRole, ComplexText, FocusReason, Orientation, SimpleText, TextHorizontalAlignment,
+    TextWrap,
+};
+use i_slint_core::window::{WindowAdapter, WindowInner};
+use slint::{Brush, ComponentHandle};
+
+use super::Rgb;
+
+/// Left, top, right and bottom in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Edges {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+}
+
+impl Edges {
+    fn of(item: &ItemRc) -> Self {
+        let geometry = item.geometry();
+        let origin = item.map_to_window(geometry.origin);
+        Self {
+            left: origin.x,
+            top: origin.y,
+            right: origin.x + geometry.width(),
+            bottom: origin.y + geometry.height(),
+        }
+    }
+
+    pub(crate) fn centre(self) -> (f32, f32) {
+        (
+            f32::midpoint(self.left, self.right),
+            f32::midpoint(self.top, self.bottom),
+        )
+    }
+
+    /// Edges that only touch, or cross by the rounding of a length, do not overlap.
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self.left + 0.1 < other.right
+            && other.left + 0.1 < self.right
+            && self.top + 0.1 < other.bottom
+            && other.top + 0.1 < self.bottom
+    }
+
+    /// Within the two logical pixels that a text's width moves when its letters are placed on
+    /// finer pixels.
+    pub(crate) fn is_near(self, other: Self) -> bool {
+        [
+            self.left - other.left,
+            self.top - other.top,
+            self.right - other.right,
+            self.bottom - other.bottom,
+        ]
+        .into_iter()
+        .all(|difference| difference.abs() <= 2.0)
+    }
+
+    pub(crate) fn contains(self, other: Self) -> bool {
+        self.left - 0.1 <= other.left
+            && self.top - 0.1 <= other.top
+            && self.right + 0.1 >= other.right
+            && self.bottom + 0.1 >= other.bottom
+    }
+}
+
+/// One node a screen reader can stand on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Node {
+    pub(crate) role: AccessibleRole,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) value: String,
+    pub(crate) checked: Option<bool>,
+    pub(crate) enabled: bool,
+    pub(crate) edges: Edges,
+}
+
+impl Node {
+    fn of(item: &ItemRc) -> Self {
+        let property = |what| {
+            item.accessible_string_property(what)
+                .map(|value| value.to_string())
+        };
+        Self {
+            role: item.accessible_role(),
+            name: property(AccessibleStringProperty::Label).unwrap_or_default(),
+            description: property(AccessibleStringProperty::Description).unwrap_or_default(),
+            value: property(AccessibleStringProperty::Value).unwrap_or_default(),
+            checked: property(AccessibleStringProperty::Checked).map(|value| value == "true"),
+            enabled: property(AccessibleStringProperty::Enabled)
+                .is_none_or(|value| value == "true"),
+            edges: Edges::of(item),
+        }
+    }
+
+    pub(crate) fn is_control(&self) -> bool {
+        matches!(
+            self.role,
+            AccessibleRole::Button | AccessibleRole::Switch | AccessibleRole::RadioButton
+        )
+    }
+}
+
+/// One text on the screen.
+#[derive(Clone, Debug)]
+pub(crate) struct DrawnText {
+    pub(crate) text: String,
+    pub(crate) color: Rgb,
+    pub(crate) edges: Edges,
+    /// The part of `edges` that the letters reach.
+    pub(crate) ink: Edges,
+    /// The text is larger than the room it was given.
+    pub(crate) is_cut: bool,
+}
+
+/// Every visible node, in the order a screen reader walks them.
+pub(crate) fn nodes(window: &impl ComponentHandle) -> Vec<Node> {
+    visible_items(window)
+        .iter()
+        .filter(|item| item.is_accessible())
+        .map(Node::of)
+        .collect()
+}
+
+/// The node a screen reader stands on, where the keyboard is.
+pub(crate) fn focused(window: &impl ComponentHandle) -> Option<Node> {
+    let item = WindowInner::from_pub(window.window())
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    Some(Node::of(&nearest_accessible_item(item)))
+}
+
+/// Takes the keyboard off whatever it is on, so that the next Tab starts at the first control.
+pub(crate) fn clear_focus(window: &impl ComponentHandle) {
+    let window = WindowInner::from_pub(window.window());
+    let item = window.focus_item.borrow().upgrade();
+    if let Some(item) = item {
+        window.set_focus_item(&item, false, FocusReason::Programmatic);
+    }
+}
+
+/// Presses the control of this name the way a screen reader does.
+pub(crate) fn invoke(window: &impl ComponentHandle, name: &str) {
+    let items = visible_items(window);
+    let mut named = items.iter().filter(|item| {
+        item.is_accessible() && {
+            let node = Node::of(item);
+            node.is_control() && node.name == name
+        }
+    });
+    named
+        .next()
+        .expect("a control of this name")
+        .accessible_action(&AccessibilityAction::Default);
+}
+
+/// Every visible text that says something.
+pub(crate) fn texts(window: &impl ComponentHandle) -> Vec<DrawnText> {
+    let adapter = WindowInner::from_pub(window.window()).window_adapter();
+    visible_items(window)
+        .iter()
+        .filter_map(|item| drawn_text(item, &adapter))
+        .filter(|drawn| !drawn.text.is_empty())
+        .collect()
+}
+
+fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnText> {
+    let (text, brush, wrap, alignment) = if let Some(text) = item.downcast::<ComplexText>() {
+        let text = text.as_pin_ref();
+        let alignment = text.horizontal_alignment();
+        (text.text(), text.color(), text.wrap(), alignment)
+    } else {
+        let text = item.downcast::<SimpleText>()?;
+        let text = text.as_pin_ref();
+        let alignment = text.horizontal_alignment();
+        (text.text(), text.color(), TextWrap::NoWrap, alignment)
+    };
+    let Brush::SolidColor(color) = brush else {
+        panic!("{text}: not in one colour");
+    };
+    assert_eq!(color.alpha(), 255, "{text}: not opaque");
+
+    let edges = Edges::of(item);
+    let wanted = |orientation, across| {
+        let item_ref = item.borrow();
+        item_ref
+            .as_ref()
+            .layout_info(orientation, across, adapter, item)
+            .preferred
+    };
+    let width = edges.right - edges.left;
+    let wanted_width = wanted(Orientation::Horizontal, -1.0);
+    let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 0.5
+        || wrap == TextWrap::NoWrap && wanted_width > width + 0.5;
+    let unused = (width - wanted_width).max(0.0);
+    let unused_left = match alignment {
+        TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => 0.0,
+        TextHorizontalAlignment::Center => unused / 2.0,
+        TextHorizontalAlignment::End | TextHorizontalAlignment::Right => unused,
+        other => panic!("{text}: aligned in a new way: {other:?}"),
+    };
+    Some(DrawnText {
+        text: text.to_string(),
+        color: [color.red(), color.green(), color.blue()],
+        edges,
+        ink: Edges {
+            left: edges.left + unused_left,
+            right: edges.right - (unused - unused_left),
+            ..edges
+        },
+        is_cut,
+    })
+}
+
+fn visible_items(window: &impl ComponentHandle) -> Vec<ItemRc> {
+    fn walk(item: ItemRc, items: &mut Vec<ItemRc>) {
+        let mut next = item.first_child();
+        items.push(item);
+        while let Some(child) = next {
+            next = child.next_sibling();
+            walk(child, items);
+        }
+    }
+
+    let window = WindowInner::from_pub(window.window());
+    // What the next picture would do first: make the rows that came or went since the last one.
+    window.ensure_tree_instantiated();
+    let root = ItemRc::new_root(window.component());
+    let mut items = Vec::new();
+    walk(root, &mut items);
+    items.retain(ItemRc::is_visible);
+    items
+}

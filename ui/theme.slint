@@ -2,15 +2,18 @@ import "fonts/oswald/Oswald-Variable.ttf";
 import "fonts/barlow/Barlow-Regular.ttf";
 import "fonts/barlow/Barlow-Medium.ttf";
 import "fonts/barlow/Barlow-SemiBold.ttf";
+import "fonts/dejavu/DejaVuSansMono.ttf";
 
 export global Theme {
     out property <string> display-font: "Oswald";
     out property <string> text-font: "Barlow";
+    out property <string> log-font: "DejaVu Sans Mono";
 
     out property <color> white: #F9F9F9;
     out property <color> body: #E1DEE0;
     out property <color> ink: #242430;
     out property <color> pink: #FD8AB4;
+    out property <color> error: #FEC4D7;
     out property <color> muted: #ABABAB;
     out property <color> arrow: #32283C;
 
@@ -19,5 +22,11 @@ export global Theme {
     public pure function plum-page(width: length, height: length) -> brush {
         return @linear-gradient(180deg + atan2(height / 1px, width / 1px),
             #915187 11%, #834B7E 26.7%, #603C67 50%, #4D3157 73.3%, #432B4F 92.8%);
+    }
+
+    // Fades end in their own colour at no opacity: `transparent` is black, which greys the middle
+    // of the fade on a renderer that mixes the colours before it multiplies the opacity.
+    public pure function fade(color: color, from: percent, to: percent) -> brush {
+        return @linear-gradient(90deg, color.with-alpha(from) 0%, color.with-alpha(0) to);
     }
 }

@@ -1,0 +1,353 @@
+//! Puts a [`Screen`] into words and hands it to the markup, and turns what the markup reports into
+//! [`Event`]s.
+
+use std::path::Path;
+use std::rc::Rc;
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use crate::markup::{
+    AppWindow, MainView, Panel, PathView, SlotView, StepState, StepView, SwitchView,
+};
+use crate::ui::screen::{
+    Access, Event, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step,
+};
+
+/// The lines and steps the panels have room for in the smallest window.
+const LOG_LINES: usize = 6;
+const STEPS: usize = 5;
+/// Letters of a file name that stay readable however little room there is.
+const NAME_END: usize = 14;
+
+const NO_BREAK_SPACE: char = '\u{a0}';
+
+impl AppWindow {
+    /// Shows `screen` in place of what the window showed before.
+    ///
+    /// A [`Screen`] can cross threads, so slow work runs beside the window and hands in its result:
+    ///
+    /// ```no_run
+    /// use sixstar::ui::{AppWindow, Screen};
+    /// use slint::ComponentHandle;
+    ///
+    /// let window = AppWindow::new()?;
+    /// let weak = window.as_weak();
+    /// std::thread::spawn(move || {
+    ///     let screen = Screen::default();
+    ///     weak.upgrade_in_event_loop(move |window| window.display(&screen))
+    /// });
+    /// window.run()?;
+    /// # Ok::<(), slint::PlatformError>(())
+    /// ```
+    pub fn display(&self, screen: &Screen) {
+        let view = self.global::<MainView<'_>>();
+
+        view.set_folder(slot_view(&screen.folder, folder_note(&screen.folder)));
+        view.set_exe(slot_view(&screen.exe, exe_note(&screen.exe)));
+
+        let missing = missing_file(screen);
+        view.set_play_text(play_text(&screen.stage).into());
+        view.set_running(screen.stage == Stage::Running);
+        view.set_play_enabled(match screen.stage {
+            Stage::Running => true,
+            Stage::Ready | Stage::Crashed(_) => missing.is_none(),
+            Stage::Blocked(_) | Stage::Getting(_) => false,
+        });
+        view.set_status(status(&screen.stage, missing));
+
+        let switches = Access::ALL.map(|access| switch_view(access, &screen.allowed));
+        replace(&view.get_switches(), switches.to_vec(), |model| {
+            view.set_switches(model)
+        });
+
+        let Picture {
+            profiles,
+            chosen,
+            reason,
+        } = &screen.picture;
+        replace(
+            &view.get_profiles(),
+            profiles.iter().map(|name| printable(name).into()).collect(),
+            |model| view.set_profiles(model),
+        );
+        let chosen = (*chosen).min(profiles.len().saturating_sub(1));
+        view.set_profile(i32::try_from(chosen).unwrap_or(0));
+        view.set_profile_reason(match reason {
+            Reason::ChosenByPerson => "Chosen by you.".into(),
+            Reason::PickedFor { card, memory_gb } => {
+                let card = printable(card);
+                slint::format!("Picked for your {card}, {memory_gb}{NO_BREAK_SPACE}GB.")
+            }
+        });
+
+        let (panel, steps, log) = match &screen.stage {
+            Stage::Getting(steps) => (Panel::Getting, shown_steps(steps), [].as_slice()),
+            Stage::Crashed(log) => (
+                Panel::Crash,
+                [].as_slice(),
+                &log[log.len().saturating_sub(LOG_LINES)..],
+            ),
+            Stage::Ready | Stage::Blocked(_) | Stage::Running => {
+                (Panel::None, [].as_slice(), [].as_slice())
+            }
+        };
+        replace(
+            &view.get_steps(),
+            steps.iter().map(step_view).collect(),
+            |model| view.set_steps(model),
+        );
+        view.set_progress(active_step(steps).map_or(0.0, |(_, done, total)| share(done, total)));
+        replace(
+            &view.get_log(),
+            log.iter().map(|line| log_line(line).into()).collect(),
+            |model| view.set_log(model),
+        );
+        view.set_panel(panel);
+    }
+
+    /// Calls `report` on the window's thread for everything a person does. It must return at once:
+    /// the window stands still until it does.
+    pub fn on_event(&self, report: impl Fn(Event) + 'static) {
+        let report = Rc::new(report);
+        let view = self.global::<MainView<'_>>();
+        let always = |event: Event| {
+            let report = Rc::clone(&report);
+            move || report(event)
+        };
+
+        view.on_choose_folder(always(Event::ChooseFolder));
+        view.on_choose_exe(always(Event::ChooseExe));
+        view.on_play(always(Event::Play));
+        view.on_stop(always(Event::Stop));
+        view.on_cancel(always(Event::CancelGetting));
+        view.on_copy_report(always(Event::CopyReport));
+        view.on_open_full_log(always(Event::OpenFullLog));
+        view.on_open_logs(always(Event::OpenLogs));
+        view.on_open_settings(always(Event::OpenSettings));
+        view.on_switch_access({
+            let report = Rc::clone(&report);
+            move |index, on| {
+                let access = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| Access::ALL.get(index).copied());
+                if let Some(access) = access {
+                    report(Event::Allow(access, on));
+                }
+            }
+        });
+        view.on_pick_profile(move |index| {
+            if let Ok(index) = usize::try_from(index) {
+                report(Event::PickProfile(index));
+            }
+        });
+    }
+}
+
+/// Puts `rows` into `model` where it has as many already, because a new model builds its controls
+/// anew and the one a person is on would lose the keyboard.
+fn replace<T: Clone + PartialEq + 'static>(
+    model: &ModelRc<T>,
+    rows: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    if model.row_count() != rows.len() {
+        set(ModelRc::new(VecModel::from(rows)));
+        return;
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if model.row_data(index).as_ref() != Some(&row) {
+            model.set_row_data(index, row);
+        }
+    }
+}
+
+fn slot_view(slot: &Slot, note: &str) -> SlotView {
+    SlotView {
+        path: match slot {
+            Slot::Filled { path, .. } => path_view(path),
+            Slot::Empty | Slot::NotFound => PathView::default(),
+        },
+        note: note.into(),
+        is_problem: *slot == Slot::NotFound,
+    }
+}
+
+fn folder_note(folder: &Slot) -> &'static str {
+    match folder {
+        Slot::Empty => "The folder with the game's files.",
+        Slot::Filled { origin, .. } => match origin {
+            Origin::Chosen => "Chosen by you.",
+            Origin::FoundInside => "Found in your exe's folder.",
+            Origin::FoundBeside => "Found beside your exe's folder.",
+            Origin::FoundAbove => "Found above your exe's folder.",
+        },
+        Slot::NotFound => "No game folder near this exe.\nChoose the folder yourself.",
+    }
+}
+
+fn exe_note(exe: &Slot) -> &'static str {
+    match exe {
+        Slot::Empty => "The file that starts the game.",
+        Slot::Filled { origin, .. } => match origin {
+            Origin::Chosen => "Chosen by you.",
+            Origin::FoundInside => "Found in your game folder.",
+            Origin::FoundBeside => "Found beside your game folder.",
+            Origin::FoundAbove => "Found next to your game folder.",
+        },
+        Slot::NotFound => "No exe found in or beside this folder.\nChoose the exe yourself.",
+    }
+}
+
+fn path_view(path: &Path) -> PathView {
+    let whole = printable(&path.to_string_lossy());
+    let name_at = whole.trim_end_matches('/').rfind('/').unwrap_or(0);
+    let (folder, name) = whole.split_at(name_at);
+    let end_at = name
+        .char_indices()
+        .rev()
+        .nth(NAME_END - 1)
+        .map_or(0, |(at, _)| at);
+    let (name_start, name_end) = name.split_at(end_at);
+    PathView {
+        folder: folder.into(),
+        name: name.into(),
+        name_start: name_start.into(),
+        name_end: name_end.into(),
+        whole: whole.into(),
+    }
+}
+
+/// A line break or another control character inside a name or a log line would leave its row.
+fn printable(text: &str) -> String {
+    text.replace(char::is_control, "\u{fffd}")
+}
+
+/// Windows programs end their lines with a carriage return and line them up with tabs.
+fn log_line(line: &str) -> String {
+    printable(&line.trim_end().replace('\t', "    "))
+}
+
+/// The sentence that names the file to choose next.
+fn missing_file(screen: &Screen) -> Option<&'static str> {
+    let has_path = |slot: &Slot| matches!(slot, Slot::Filled { .. });
+    match (has_path(&screen.folder), has_path(&screen.exe)) {
+        (true, true) => None,
+        (true, false) => Some("Choose the game exe to play."),
+        (false, true) => Some("Choose the game folder to play."),
+        (false, false) => {
+            Some("Choose your game folder or the exe. The other one is found for you.")
+        }
+    }
+}
+
+fn play_text(stage: &Stage) -> &'static str {
+    match stage {
+        Stage::Ready | Stage::Blocked(_) | Stage::Getting(_) => "Play",
+        Stage::Running => "Stop",
+        Stage::Crashed(_) => "Play again",
+    }
+}
+
+fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
+    match (stage, missing) {
+        (Stage::Running, _) => "The game is running.".into(),
+        (Stage::Getting(steps), _) => match active_step(steps) {
+            Some((name, _, 0)) => slint::format!("Getting {}.", printable(name)),
+            Some((name, done, total)) => {
+                slint::format!("Getting {}. {}.", printable(name), amount(done, total))
+            }
+            None => "Getting ready.".into(),
+        },
+        (Stage::Ready | Stage::Blocked(_) | Stage::Crashed(_), Some(missing)) => missing.into(),
+        (Stage::Ready, None) => "Ready to play.".into(),
+        (Stage::Blocked(sentence), None) => sentence.into(),
+        (Stage::Crashed(_), None) => "The game stopped by itself.".into(),
+    }
+}
+
+fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> SwitchView {
+    let on = allowed.contains(&access);
+    let (name, line) = match (access, on) {
+        (Access::Sound, true) => ("Sound", "The game can play sound."),
+        (Access::Sound, false) => ("Sound", "The game can't play sound."),
+        (Access::Controller, true) => ("Controller", "The game can use a controller."),
+        (Access::Controller, false) => ("Controller", "The game can't use a controller."),
+        (Access::Network, true) => ("Network", "The game can go online."),
+        (Access::Network, false) => ("Network", "The game can't go online."),
+        (Access::Microphone, true) => ("Microphone", "The game can hear you."),
+        (Access::Microphone, false) => ("Microphone", "The game can't hear you."),
+    };
+    SwitchView {
+        name: name.into(),
+        line: line.into(),
+        on,
+    }
+}
+
+/// The steps the panel has room for, with the active one among them.
+fn shown_steps(steps: &[Step]) -> &[Step] {
+    let reached = steps
+        .iter()
+        .rposition(|step| step.progress != Progress::Waiting)
+        .unwrap_or(0);
+    let end = (reached + 2).clamp(STEPS.min(steps.len()), steps.len());
+    &steps[end.saturating_sub(STEPS)..end]
+}
+
+fn step_view(step: &Step) -> StepView {
+    let (state, amount) = match step.progress {
+        Progress::Waiting => (StepState::Waiting, SharedString::new()),
+        Progress::Active { total: 0, .. } => (StepState::Active, SharedString::new()),
+        Progress::Active { done, total } => (StepState::Active, amount(done, total)),
+        Progress::Done => (StepState::Done, "Done".into()),
+    };
+    StepView {
+        name: printable(&step.name).into(),
+        amount,
+        state,
+    }
+}
+
+/// Name, bytes done and bytes in total of the step that is under way.
+fn active_step(steps: &[Step]) -> Option<(&str, u64, u64)> {
+    steps.iter().find_map(|step| match step.progress {
+        Progress::Active { done, total } => Some((step.name.as_str(), done, total)),
+        Progress::Waiting | Progress::Done => None,
+    })
+}
+
+/// "1.2 of 2.9 GB". The amount done is rounded down and the total up, so the two read the same
+/// only once every byte is in.
+fn amount(done: u64, total: u64) -> SharedString {
+    const GB: u64 = 1_000_000_000;
+    const MB: u64 = 1_000_000;
+    // A total that rounds up to 1000 MB reads as 1.0 GB.
+    let (unit, name) = if total > 999 * MB {
+        (GB, "GB")
+    } else {
+        (MB, "MB")
+    };
+    let tenths = unit == GB || total < 10 * MB;
+    let step = if tenths { unit / 10 } else { unit };
+    let number = |steps: u64| {
+        if tenths {
+            format!("{}.{}", steps / 10, steps % 10)
+        } else {
+            format!("{steps}")
+        }
+    };
+    let total_steps = total.div_ceil(step);
+    let done_steps = if done >= total {
+        total_steps
+    } else {
+        done / step
+    };
+    slint::format!("{} of {} {name}", number(done_steps), number(total_steps))
+}
+
+fn share(done: u64, total: u64) -> f32 {
+    let thousandths = (u128::from(done.min(total)) * 1000)
+        .checked_div(total.into())
+        .unwrap_or(0);
+    u16::try_from(thousandths).map_or(1.0, f32::from) / 1000.0
+}

@@ -6,15 +6,26 @@
     reason = "each test file uses its own share"
 )]
 
+pub(crate) mod screens;
+pub(crate) mod tree;
+
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use slint::platform::software_renderer::SoftwareRenderer;
-use slint::platform::{self, Platform, Renderer, WindowAdapter, WindowEvent, WindowProperties};
-use slint::{LogicalSize, PhysicalSize, PlatformError, Rgba8Pixel, Window, WindowSize};
+use slint::platform::{
+    self, Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent, WindowProperties,
+};
+use slint::{
+    LogicalPosition, LogicalSize, PhysicalSize, PlatformError, Rgba8Pixel, SharedString, Window,
+    WindowSize,
+};
+
+use tree::Edges;
 
 pub(crate) type Rgb = [u8; 3];
 
@@ -30,17 +41,45 @@ impl Picture {
         self.pixels[y * self.width + x]
     }
 
-    /// First column, last column, first row and last row that hold a near-white pixel.
-    pub(crate) fn white_box(&self) -> Option<[usize; 4]> {
+    /// First column, last column, first row and last row that hold a near-white pixel, among the
+    /// given columns and rows.
+    pub(crate) fn white_box(
+        &self,
+        columns: Range<usize>,
+        rows: Range<usize>,
+    ) -> Option<[usize; 4]> {
         let white = |x, y| self.pixel(x, y).into_iter().all(|channel| channel > 190);
-        let column = |&x: &usize| (0..self.height).any(|y| white(x, y));
-        let row = |&y: &usize| (0..self.width).any(|x| white(x, y));
+        let column = |&x: &usize| rows.clone().any(|y| white(x, y));
+        let row = |&y: &usize| columns.clone().any(|x| white(x, y));
         Some([
-            (0..self.width).find(column)?,
-            (0..self.width).rfind(column)?,
-            (0..self.height).find(row)?,
-            (0..self.height).rfind(row)?,
+            columns.clone().find(column)?,
+            columns.clone().rfind(column)?,
+            rows.clone().find(row)?,
+            rows.clone().rfind(row)?,
         ])
+    }
+
+    /// The area outside which both pictures are equal.
+    pub(crate) fn difference(&self, other: &Self) -> Option<Edges> {
+        assert_eq!((self.width, self.height), (other.width, other.height));
+        let differs = |x, y| self.pixel(x, y) != other.pixel(x, y);
+        let column = |&x: &usize| (0..self.height).any(|y| differs(x, y));
+        let row = |&y: &usize| (0..self.width).any(|x| differs(x, y));
+        Some(Edges {
+            left: (0..self.width).find(column)? as f32,
+            top: (0..self.height).find(row)? as f32,
+            right: (0..self.width).rfind(column)? as f32 + 1.0,
+            bottom: (0..self.height).rfind(row)? as f32 + 1.0,
+        })
+    }
+
+    /// The pixels of the frame, one pixel wide, around these edges.
+    pub(crate) fn around(&self, edges: Edges) -> impl Iterator<Item = Rgb> {
+        let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
+        let (top, bottom) = (edges.top.floor() as usize - 1, edges.bottom.ceil() as usize);
+        let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
+        let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
+        rows.chain(columns).map(|(x, y)| self.pixel(x, y))
     }
 
     /// Writes a binary PPM, which image viewers open.
@@ -98,10 +137,15 @@ impl HeadlessWindow {
         window
     }
 
-    pub(crate) fn picture(&self, width: u16, height: u16) -> Picture {
+    /// Gives the window this many screen pixels without drawing it.
+    pub(crate) fn resize(&self, width: u16, height: u16) {
         self.window
             .set_size(PhysicalSize::new(width.into(), height.into()));
         platform::update_timers_and_animations();
+    }
+
+    pub(crate) fn picture(&self, width: u16, height: u16) -> Picture {
+        self.resize(width, height);
         let snapshot = self.window.take_snapshot().expect("draw the window");
         let pixels = snapshot
             .as_slice()
@@ -117,6 +161,43 @@ impl HeadlessWindow {
     /// Moves the clock that timers and animations read.
     pub(crate) fn advance(&self, time: Duration) {
         self.clock.set(self.clock.get() + time);
+        platform::update_timers_and_animations();
+    }
+
+    /// Draws with this many screen pixels to a logical one from now on.
+    pub(crate) fn set_scale(&self, scale_factor: f32) {
+        self.window
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    }
+
+    pub(crate) fn point_at(&self, (x, y): (f32, f32)) {
+        self.window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    }
+
+    pub(crate) fn click(&self, (x, y): (f32, f32)) {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        self.point_at((x, y));
+        self.window
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.window
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    pub(crate) fn press(&self, key: Key) {
+        let text = SharedString::from(key);
+        self.window
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.window
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// What a key sends while it is held down.
+    pub(crate) fn repeat(&self, key: Key) {
+        self.window
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: key.into() });
     }
 
     pub(crate) fn request(&self) -> Option<Request> {

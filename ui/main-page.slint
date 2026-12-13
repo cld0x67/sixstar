@@ -1,0 +1,636 @@
+import { Theme } from "theme.slint";
+import {
+    ArrowButton, FittedText, Hairline, Heading, PlayBar, StepDot, SwitchRow, TextButton
+} from "controls.slint";
+
+/// A path cut into the pieces its short form is put together from.
+export struct PathView {
+    whole: string,
+    folder: string,
+    name: string,
+    name-start: string,
+    name-end: string,
+}
+
+export struct SlotView {
+    /// Holds nothing while there is no file to show.
+    path: PathView,
+    note: string,
+    is-problem: bool,
+}
+
+export struct SwitchView {
+    name: string,
+    line: string,
+    on: bool,
+}
+
+export enum StepState { waiting, active, done }
+
+export struct StepView {
+    name: string,
+    amount: string,
+    state: StepState,
+}
+
+export enum Panel { none, getting, crash }
+
+export global MainView {
+    in property <SlotView> folder;
+    in property <SlotView> exe;
+
+    in property <string> play-text;
+    in property <bool> play-enabled;
+    /// Makes the bar ask for a stop instead of a start.
+    in property <bool> running;
+    in property <string> status;
+
+    in property <[SwitchView]> switches;
+
+    in property <[string]> profiles;
+    in property <int> profile;
+    in property <string> profile-reason;
+
+    in property <Panel> panel;
+    in property <[StepView]> steps;
+    in property <float> progress;
+    in property <[string]> log;
+
+    callback choose-folder();
+    callback choose-exe();
+    callback play();
+    callback stop();
+    callback cancel();
+    callback switch-access(index: int, on: bool);
+    callback pick-profile(index: int);
+    callback copy-report();
+    callback open-full-log();
+    callback open-logs();
+    callback open-settings();
+}
+
+component Line inherits Text {
+    height: 19px;
+    font-size: 14px;
+    line-height-factor: 19 / 16.8;
+}
+
+/// A path on one line. One that is too long loses its middle, never its last part.
+component PathLine inherits Rectangle {
+    in property <PathView> path;
+    out property <bool> shortened: whole.preferred-width > self.width;
+    private property <bool> name-fits: name.preferred-width + 40px <= self.width;
+
+    height: 19px;
+    accessible-role: text;
+    accessible-label: root.path.whole;
+
+    whole := Line {
+        x: 0;
+        visible: !root.shortened;
+        text: root.path.whole;
+        color: Theme.body;
+        accessible-role: none;
+    }
+
+    name := Line {
+        visible: false;
+        text: root.path.name;
+        accessible-role: none;
+    }
+
+    if root.shortened: HorizontalLayout {
+        Line {
+            horizontal-stretch: 1;
+            text: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
+            color: Theme.body;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Line {
+            horizontal-stretch: 0;
+            text: root.name-fits ? root.path.name : root.path.name-end;
+            color: Theme.body;
+            accessible-role: none;
+        }
+    }
+}
+
+component SlotRow inherits Rectangle {
+    in property <string> title;
+    in property <string> choose-text;
+    in property <string> choose-name;
+    in property <string> change-name;
+    in property <SlotView> slot;
+    in property <bool> short;
+    out property <bool> wants-whole-path:
+        self.filled && path.shortened && (hover.has-hover || button.has-ring);
+    out property <length> path-top: lines.y + path.y;
+    out property <length> path-width: path.width;
+    private property <bool> filled: self.slot.path.whole != "";
+
+    callback choose();
+
+    lines := VerticalLayout {
+        x: 0;
+        y: floor((parent.height - self.height) / 2px - 1) * 1px;
+        width: button.x - 20px;
+        height: self.preferred-height;
+
+        Text {
+            height: root.short ? 21px : 23px;
+            text: root.title;
+            color: Theme.white;
+            font-size: root.short ? 17px : 19px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            height: root.short ? 2px : 4px;
+        }
+
+        path := PathLine {
+            visible: root.filled;
+            height: root.filled ? 19px : 0px;
+            path: root.slot.path;
+
+            hover := TouchArea { }
+        }
+
+        Text {
+            text: root.slot.note;
+            color: root.slot.is-problem ? Theme.error : Theme.body;
+            font-size: 14px;
+            line-height-factor: 19 / 16.8;
+            wrap: word-wrap;
+        }
+    }
+
+    button := TextButton {
+        x: parent.width - self.width;
+        y: floor((parent.height - self.height) / 2px - 1) * 1px;
+        text: root.filled ? "CHANGE" : root.choose-text;
+        name: root.filled ? root.change-name : root.choose-name;
+        activated => {
+            root.choose();
+        }
+    }
+
+    Hairline {
+        y: parent.height - self.height;
+    }
+}
+
+component ProfilePicker inherits Rectangle {
+    private property <length> arrow-size: 36px;
+    private property <int> count: MainView.profiles.length;
+
+    height: reason.y + reason.height + (self.count > 1 ? 4px + 24px : 0px);
+
+    if root.count > 1: ArrowButton {
+        x: 0;
+        y: 0;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        left: true;
+        name: "Previous picture setting";
+        activated => {
+            MainView.pick-profile(mod(MainView.profile + root.count - 1, root.count));
+        }
+    }
+
+    FittedText {
+        x: root.arrow-size + 12px;
+        y: 0;
+        width: parent.width - 2 * self.x;
+        height: root.arrow-size;
+        text: MainView.profiles[MainView.profile];
+        color: Theme.white;
+        full-size: 21px;
+        least-size: 15px;
+        font-weight: 500;
+        horizontal-alignment: center;
+    }
+
+    if root.count > 1: ArrowButton {
+        x: parent.width - self.width;
+        y: 0;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        name: "Next picture setting";
+        activated => {
+            MainView.pick-profile(mod(MainView.profile + 1, root.count));
+        }
+    }
+
+    reason := FittedText {
+        x: 0;
+        y: root.arrow-size + 5px;
+        width: parent.width;
+        height: 19px;
+        text: MainView.profile-reason;
+        color: Theme.body;
+        full-size: 14px;
+        least-size: 12px;
+    }
+
+    if root.count > 1: HorizontalLayout {
+        y: reason.y + reason.height + 4px;
+        width: self.preferred-width;
+        height: 24px;
+        accessible-role: radio-group;
+        accessible-label: "Picture";
+
+        for profile[index] in MainView.profiles: StepDot {
+            name: profile;
+            chosen: index == MainView.profile;
+            activated => {
+                MainView.pick-profile(index);
+            }
+        }
+    }
+}
+
+component StepLine inherits Rectangle {
+    in property <StepView> step;
+
+    height: 21px;
+    accessible-role: text;
+    accessible-label: root.step.name;
+    accessible-value: root.step.amount;
+
+    Rectangle {
+        x: 0;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        border-width: root.step.state == StepState.waiting ? 1px : 0px;
+        border-color: Theme.muted;
+        background: root.step.state == StepState.done ? Theme.pink
+            : root.step.state == StepState.active ? Theme.white : Theme.white.with-alpha(0%);
+    }
+
+    Line {
+        x: 15px;
+        width: amount.x - self.x - 12px;
+        text: root.step.name;
+        color: root.step.state == StepState.active ? Theme.white : Theme.body;
+        font-weight: root.step.state == StepState.active ? 500 : 400;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    amount := Line {
+        x: parent.width - self.width;
+        text: root.step.amount;
+        color: root.step.state == StepState.active ? Theme.white : Theme.body;
+        accessible-role: none;
+    }
+}
+
+component GettingPanel inherits Rectangle {
+    height: self.preferred-height;
+    preferred-height: list.y + list.height + 8px + 4px;
+
+    Heading {
+        x: 0;
+        y: 0;
+        height: 22px; // As high as the button's text, for one line across the panel.
+        text: "GETTING READY";
+        font-size: 14px;
+    }
+
+    TextButton {
+        x: parent.width - self.width;
+        y: 0;
+        text: "CANCEL";
+        name: "Cancel";
+        activated => {
+            MainView.cancel();
+        }
+    }
+
+    list := VerticalLayout {
+        x: 0;
+        y: 26px;
+        height: self.preferred-height;
+
+        for step in MainView.steps: StepLine {
+            step: step;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 4px;
+        background: Theme.white.with-alpha(18%);
+        accessible-role: progress-indicator;
+        accessible-label: MainView.status;
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 1;
+        accessible-value: MainView.progress;
+
+        Rectangle {
+            x: 0;
+            width: parent.width * MainView.progress;
+            background: Theme.pink;
+        }
+    }
+}
+
+component CrashPanel inherits Rectangle {
+    height: self.preferred-height;
+    preferred-height: copy.y + copy.height;
+
+    box := Rectangle {
+        x: 0;
+        y: 0;
+        height: 122px;
+        background: Theme.ink.with-alpha(46%);
+        border-width: 1px;
+        border-color: Theme.white.with-alpha(14%);
+
+        VerticalLayout {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+
+            for line in MainView.log: Text {
+                height: 17px;
+                text: line;
+                color: Theme.body;
+                font-family: Theme.log-font;
+                font-size: 14px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    copy := TextButton {
+        x: 0;
+        y: box.height + 8px;
+        text: "COPY REPORT";
+        name: "Copy report";
+        activated => {
+            MainView.copy-report();
+        }
+    }
+
+    TextButton {
+        x: copy.width + 22px;
+        y: copy.y;
+        text: "OPEN FULL LOG";
+        name: "Open full log";
+        activated => {
+            MainView.open-full-log();
+        }
+    }
+}
+
+/// A row's path and note, unfolded over the short form: the first letter stays where it was.
+component WholePath inherits Rectangle {
+    in property <SlotView> slot;
+    in property <length> path-x;
+    in property <length> path-y;
+    in property <length> path-width;
+    in property <length> largest-height;
+
+    x: self.path-x - path.x;
+    y: self.path-y - path.y;
+    width: self.path-width + 2 * path.x;
+    height: min(path.y + path.preferred-height + note.height + 6px, self.largest-height);
+    background: Theme.arrow;
+    border-width: 1px;
+    border-color: Theme.white.with-alpha(30%);
+    border-radius: 2px;
+
+    // Keeps clicks off the controls it covers, and leaves the pointer to the path under its first
+    // line: the box goes away with that.
+    TouchArea {
+        y: path.y + 19px;
+        height: parent.height - self.y;
+    }
+
+    path := Text {
+        x: 10px;
+        y: 3px;
+        width: root.path-width;
+        height: note.y - self.y;
+        text: root.slot.path.whole;
+        color: Theme.white;
+        font-size: 14px;
+        line-height-factor: 19 / 16.8;
+        wrap: word-wrap;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    note := Text {
+        x: path.x;
+        y: parent.height - 6px - self.height;
+        width: root.path-width;
+        height: self.preferred-height;
+        text: root.slot.note;
+        color: Theme.body;
+        font-size: 14px;
+        line-height-factor: 19 / 16.8;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
+export component MainPage inherits Rectangle {
+    in property <bool> short;
+    in property <length> top;
+    in property <length> left-edge;
+    in property <length> right-edge;
+    in property <length> bottom-edge;
+    in property <length> left-width;
+    in property <length> gap;
+
+    // From 680 down to 600 high the rows give up their room little by little: the panel under Play
+    // needs it there.
+    private property <float> room: clamp((self.height - 600px) / 80px, 0, 1);
+    private property <length> slot-height: 73px + self.room * 19px;
+    private property <length> right-x: self.left-edge + self.left-width + self.gap;
+    private property <length> right-width: self.width - self.right-edge - self.right-x;
+    private property <bool> panel-under-play: self.height < 680px;
+
+    folder := SlotRow {
+        x: root.left-edge;
+        y: root.top + 17px + root.room * 11px;
+        width: root.left-width;
+        height: root.slot-height;
+        title: "Game folder";
+        choose-text: "CHOOSE FOLDER";
+        choose-name: "Choose folder";
+        change-name: "Change game folder";
+        slot: MainView.folder;
+        short: root.short;
+        choose => {
+            MainView.choose-folder();
+        }
+    }
+
+    exe := SlotRow {
+        x: root.left-edge;
+        y: folder.y + folder.height;
+        width: root.left-width;
+        height: root.slot-height;
+        title: "Game exe";
+        choose-text: "CHOOSE EXE";
+        choose-name: "Choose exe";
+        change-name: "Change game exe";
+        slot: MainView.exe;
+        short: root.short;
+        choose => {
+            MainView.choose-exe();
+        }
+    }
+
+    play := PlayBar {
+        x: root.left-edge;
+        y: exe.y + exe.height + 12px + root.room * 12px;
+        width: root.left-width;
+        height: 58px + root.room * 20px;
+        text: MainView.play-text;
+        name: MainView.play-text;
+        short: root.short;
+        enabled: MainView.play-enabled;
+        activated => {
+            if (MainView.running) {
+                MainView.stop();
+            } else {
+                MainView.play();
+            }
+        }
+    }
+
+    status := Text {
+        x: root.left-edge;
+        y: play.y + play.height + 7px + root.room * 8px;
+        width: root.left-width;
+        // A panel below has room for two lines above it, whatever the status says.
+        height: min(self.preferred-height, MainView.panel != Panel.none && root.panel-under-play
+            ? 2 * 22px : root.height - root.bottom-edge - self.y);
+        text: MainView.status;
+        color: Theme.body;
+        font-size: 15px;
+        line-height-factor: 22 / 18;
+        wrap: word-wrap;
+        overflow: elide;
+        // Read out when it changes, but not for every bit of a download.
+        accessible-live-region: MainView.panel == Panel.getting
+            ? AccessibleLiveness.off : AccessibleLiveness.polite;
+    }
+
+    if MainView.panel == Panel.getting && root.panel-under-play: GettingPanel {
+        x: root.left-edge;
+        y: status.y + status.height + 10px;
+        width: root.left-width;
+    }
+
+    if MainView.panel == Panel.crash && root.panel-under-play: CrashPanel {
+        x: root.left-edge;
+        y: status.y + status.height + 10px;
+        width: root.left-width;
+    }
+
+    may-use := Heading {
+        x: root.right-x;
+        y: root.top + 12px - root.room * 8px;
+        text: "THE GAME MAY USE";
+    }
+
+    Hairline {
+        x: root.right-x;
+        y: may-use.y + may-use.height + 4px;
+        width: root.right-width;
+        strength: 26%;
+    }
+
+    switches := VerticalLayout {
+        x: root.right-x;
+        y: may-use.y + may-use.height + 5px;
+        width: root.right-width;
+        height: self.preferred-height;
+
+        for switch[index] in MainView.switches: SwitchRow {
+            name: switch.name;
+            line: switch.line;
+            on: switch.on;
+            last: index == MainView.switches.length - 1;
+            activated => {
+                MainView.switch-access(index, !switch.on);
+            }
+        }
+    }
+
+    picture := Heading {
+        visible: MainView.profiles.length > 0;
+        x: root.right-x;
+        y: switches.y + switches.height + 6px;
+        text: "PICTURE";
+    }
+
+    profile := ProfilePicker {
+        visible: MainView.profiles.length > 0;
+        x: root.right-x;
+        y: picture.y + picture.height + 6px;
+        width: root.right-width;
+    }
+
+    if MainView.panel != Panel.none && !root.panel-under-play: Hairline {
+        x: root.right-x;
+        y: profile.y + profile.height + 4px;
+        width: root.right-width;
+    }
+
+    if MainView.panel == Panel.getting && !root.panel-under-play: GettingPanel {
+        x: root.right-x;
+        y: profile.y + profile.height + 14px;
+        width: root.right-width;
+    }
+
+    if MainView.panel == Panel.crash && !root.panel-under-play: CrashPanel {
+        x: root.right-x;
+        y: profile.y + profile.height + 12px;
+        width: root.right-width;
+    }
+
+    HorizontalLayout {
+        x: parent.width - root.right-edge - self.width;
+        y: parent.height - root.bottom-edge - self.height;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: 31px;
+
+        TextButton {
+            text: "LOGS";
+            name: "Logs";
+            activated => {
+                MainView.open-logs();
+            }
+        }
+
+        TextButton {
+            text: "MORE SETTINGS";
+            name: "More settings";
+            activated => {
+                MainView.open-settings();
+            }
+        }
+    }
+
+    if folder.wants-whole-path || exe.wants-whole-path: WholePath {
+        slot: folder.wants-whole-path ? MainView.folder : MainView.exe;
+        path-x: root.left-edge;
+        path-y: folder.wants-whole-path ? folder.y + folder.path-top : exe.y + exe.path-top;
+        path-width: folder.wants-whole-path ? folder.path-width : exe.path-width;
+        largest-height: root.height - self.y - root.bottom-edge;
+    }
+}

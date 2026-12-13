@@ -1,8 +1,20 @@
 import { Theme } from "theme.slint";
+import { PageTitle } from "controls.slint";
+import { MainPage } from "main-page.slint";
+
+export {
+    MainView, Panel, PathView, SlotView, StepState, StepView, SwitchView
+} from "main-page.slint";
 
 export component AppWindow inherits Window {
-    private property <bool> narrow: self.width <= 880px;
-    private property <bool> short: self.height <= 600px;
+    // A large window keeps the page together in its middle instead of pulling it apart.
+    private property <length> page-width: min(self.width, 1120px);
+    private property <length> page-height: min(self.height, 780px);
+    private property <bool> narrow: self.page-width <= 880px;
+    private property <bool> short: self.page-height <= 600px;
+    private property <length> left-edge: self.narrow ? 28px : 46px;
+    private property <length> right-edge: self.narrow ? 28px : 44px;
+    private property <length> columns: self.page-width - self.left-edge - self.right-edge;
 
     title: "Sixstar";
     preferred-width: 1000px;
@@ -12,17 +24,27 @@ export component AppWindow inherits Window {
     background: Theme.plum-page(self.width, self.height);
     default-font-family: Theme.text-font;
 
-    Text {
-        private property <length> top: root.short ? 24px : root.narrow ? 28px : 38px;
+    page := Rectangle {
+        width: root.page-width;
+        height: root.page-height;
 
-        x: root.narrow ? 28px : 46px;
-        // Centres the letters on one em, without the face's own space above and below them.
-        y: self.top + (self.font-size - self.height) / 2;
-        text: "SIXSTAR";
-        color: Theme.white;
-        font-family: Theme.display-font;
-        font-size: root.short ? 28px : root.narrow ? 30px : 34px;
-        font-weight: 600;
-        letter-spacing: 0.015 * self.font-size;
+        title := PageTitle {
+            x: root.left-edge;
+            y: root.short ? 24px : root.narrow ? 28px : 38px;
+            text: "SIXSTAR";
+            size: root.short ? 28px : root.narrow ? 30px : 34px;
+        }
+
+        MainPage {
+            short: root.short;
+            top: title.y + title.height;
+            left-edge: root.left-edge;
+            right-edge: root.right-edge;
+            bottom-edge: root.short ? 16px : 24px;
+            gap: root.narrow ? 28px : 62px;
+            // Half of a narrow page; on a wider one the share that gives 480 of 1000.
+            left-width: root.narrow
+                ? root.columns / 2 : min(480px, (root.columns - 62px) * 480 / 848);
+        }
     }
 }

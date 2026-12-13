@@ -6,24 +6,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
+use common::screens::{self, SIZES};
 use common::{HeadlessWindow, Picture, Request, Rgb};
 use sixstar::ui::AppWindow;
 use slint::{ComponentHandle, LogicalSize};
 
-const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
 const DESKTOP_VARIABLES: [&str; 3] = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"];
 const PICTURE_DIR: &str = "SIXSTAR_PICTURE_DIR";
+const PICTURE_STATE: &str = "SIXSTAR_PICTURE_STATE";
 
 /// Draws the window at each of `SIZES` in a process of its own, because this one's environment
 /// can hold a display and fontconfig reads its setup once per process.
-fn draw_without_display(name: &str, fontconfig_file: Option<&OsStr>) -> [Picture; 2] {
+fn draw_without_display(name: &str, state: &str, fontconfig_file: Option<&OsStr>) -> [Picture; 2] {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", process::id()));
     fs::create_dir_all(&dir).expect("create the picture directory");
 
     let mut child = Command::new(env::current_exe().expect("path of this test binary"));
     child
         .args(["--exact", "--ignored", "child_draws_the_window"])
-        .env(PICTURE_DIR, &dir);
+        .env(PICTURE_DIR, &dir)
+        .env(PICTURE_STATE, state);
     for variable in DESKTOP_VARIABLES {
         child.env_remove(variable);
     }
@@ -52,7 +54,7 @@ fn picture_path(dir: &Path, width: u16, height: u16) -> PathBuf {
 }
 
 fn assert_word_mark_at(picture: &Picture, designed: [usize; 4]) {
-    let drawn = picture.white_box().expect("a word mark");
+    let drawn = picture.white_box(0..400, 0..80).expect("a word mark");
     assert!(
         drawn
             .iter()
@@ -72,8 +74,15 @@ fn child_draws_the_window() {
         assert_eq!(env::var_os(variable), None, "{variable} must not be set");
     }
 
+    let state = env::var(PICTURE_STATE).expect("started by another test");
+    let (_, screen) = screens::all()
+        .into_iter()
+        .find(|(name, _)| *name == state)
+        .expect("a state with a screen");
+
     let headless = HeadlessWindow::install();
     let window = AppWindow::new().expect("create the window");
+    window.display(&screen);
     window.show().expect("show the window");
     for (width, height) in SIZES {
         headless
@@ -91,7 +100,7 @@ fn page_carries_the_measured_gradient_at_both_sizes() {
         ((510, 790), [0x4D, 0x31, 0x57]),
         ((100, 980), [0x43, 0x2B, 0x4F]),
     ];
-    for picture in draw_without_display("gradient", None) {
+    for picture in draw_without_display("gradient", "found", None) {
         for ((x, y), expected) in stops {
             let (x, y) = (x * picture.width / 1920, y * picture.height / 1080);
             let drawn = picture.pixel(x, y);
@@ -111,13 +120,14 @@ fn page_carries_the_measured_gradient_at_both_sizes() {
 // The designed places are where a browser draws the same word mark in Oswald SemiBold.
 
 #[test]
-fn word_mark_is_the_same_without_installed_fonts() {
+fn window_is_the_same_without_installed_fonts() {
     let no_fonts =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("no-fonts-{}.conf", process::id()));
     fs::write(&no_fonts, "<fontconfig></fontconfig>\n").expect("write the empty font setup");
 
-    let installed = draw_without_display("installed-fonts", None);
-    let bare = draw_without_display("no-fonts", Some(no_fonts.as_os_str()));
+    // The log of a crash stands in the one font no other state shows.
+    let installed = draw_without_display("installed-fonts", "crash", None);
+    let bare = draw_without_display("no-fonts", "crash", Some(no_fonts.as_os_str()));
 
     assert_word_mark_at(&bare[0], [48, 158, 42, 69]);
     assert_word_mark_at(&bare[1], [29, 121, 27, 49]);
