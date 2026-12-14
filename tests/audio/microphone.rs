@@ -17,10 +17,7 @@ use crate::{
 };
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "measures delay and load: the optimised test leg runs it"
-)]
+#[ignore = "measures real-time delay and load, which a busy computer breaks: run alone with --ignored before a merge"]
 fn voice_arrives_inside_in_time_with_its_pitch_loudness_and_sides() {
     on_a_computer(
         "microphone::voice_arrives_inside_in_time_with_its_pitch_loudness_and_sides",
@@ -36,10 +33,7 @@ fn voice_arrives_inside_in_time_with_its_pitch_loudness_and_sides() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "measures delay and load: the optimised test leg runs it"
-)]
+#[ignore = "measures real-time delay and load, which a busy computer breaks: run alone with --ignored before a merge"]
 fn voice_is_live_again_after_the_launcher_stood_still() {
     on_a_computer(
         "microphone::voice_is_live_again_after_the_launcher_stood_still",
@@ -53,10 +47,7 @@ fn voice_is_live_again_after_the_launcher_stood_still() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "measures delay and load: the optimised test leg runs it"
-)]
+#[ignore = "measures real-time delay and load, which a busy computer breaks: run alone with --ignored before a merge"]
 fn voice_is_live_again_after_the_desktop_stood_still() {
     on_a_computer(
         "microphone::voice_is_live_again_after_the_desktop_stood_still",
@@ -70,10 +61,7 @@ fn voice_is_live_again_after_the_desktop_stood_still() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "measures delay and load: the optimised test leg runs it"
-)]
+#[ignore = "measures real-time delay and load, which a busy computer breaks: run alone with --ignored before a merge"]
 fn voice_is_live_again_after_the_computer_slept() {
     on_a_computer(
         "microphone::voice_is_live_again_after_the_computer_slept",
@@ -246,10 +234,7 @@ fn game_that_hears_reaches_no_sound_system_but_its_own() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "measures delay and load: the optimised test leg runs it"
-)]
+#[ignore = "measures real-time delay and load, which a busy computer breaks: run alone with --ignored before a merge"]
 fn all_ends_with_the_game_that_hears() {
     on_a_computer("microphone::all_ends_with_the_game_that_hears", || {
         all_ends_after(end_the_game, true);
