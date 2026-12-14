@@ -1,13 +1,16 @@
 //! Asks the compositor for a connection with fewer rights than other programs have.
 
+use std::fs;
 use std::io::{self, ErrorKind, PipeWriter};
 use std::os::fd::AsFd;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use tempfile::TempPath;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -96,14 +99,20 @@ impl From<DispatchError> for NotRestricted {
     }
 }
 
-/// A socket on which the compositor takes programs with fewer rights.
+/// A socket on which the compositor takes programs with fewer rights, for as long as the sandbox
+/// runs.
 #[derive(Debug)]
 pub(super) struct Restricted {
-    /// Only bubblewrap needs the name: the socket stays in the sandbox after the file is gone.
+    /// The file stays while the sandbox runs: Proton's container binds the socket again by its name
+    /// inside, and a bind from a socket whose file is gone fails. A launcher that is killed leaves
+    /// it; the next start takes it away.
     pub(super) socket: TempPath,
     /// The compositor takes programs until this is closed.
-    pub(super) open: PipeWriter,
+    _open: PipeWriter,
 }
+
+/// How the sockets of the restricted connections begin.
+const PREFIX: &str = ".sixstar-";
 
 /// Makes the socket beside the plain one, `wayland`: the game gets no folder that shows it.
 pub(super) fn restrict(wayland: &Path) -> Result<Restricted, NotRestricted> {
@@ -117,8 +126,9 @@ pub(super) fn restrict(wayland: &Path) -> Result<Restricted, NotRestricted> {
         .ok_or(NotRestricted::NotOffered)?;
 
     let folder = wayland.parent().unwrap_or(wayland);
+    take_away_deserted(folder);
     let (listener, socket) = tempfile::Builder::new()
-        .prefix(".sixstar-")
+        .prefix(PREFIX)
         .make_in(folder, |path| UnixListener::bind(path))?
         .into_parts();
     let (end, open) = io::pipe()?;
@@ -140,8 +150,42 @@ pub(super) fn restrict(wayland: &Path) -> Result<Restricted, NotRestricted> {
         .find(|(_, interface)| DANGEROUS.contains(&interface.as_str()))
     {
         Some((_, interface)) => Err(NotRestricted::StillOffers(interface)),
-        None => Ok(Restricted { socket, open }),
+        None => Ok(Restricted {
+            socket,
+            _open: open,
+        }),
     }
+}
+
+/// Takes away the sockets that killed launchers left in `folder`: those of this launcher's name
+/// that nobody listens on any more. One that cannot be taken away costs nothing and goes with the
+/// session's folder.
+fn take_away_deserted(folder: &Path) {
+    let Ok(entries) = folder.read_dir() else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let is_ours = entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(PREFIX.as_bytes());
+        let is_socket = entry.file_type().is_ok_and(|kind| kind.is_socket());
+        let path = entry.path();
+        if is_ours && is_socket && is_deserted(&path) {
+            drop(fs::remove_file(path));
+        }
+    }
+}
+
+/// Whether the socket refuses programs. A socket with a listener that is too busy to take one more
+/// is not deserted: the question does not wait for it.
+fn is_deserted(socket: &Path) -> bool {
+    let Ok(address) = SocketAddrUnix::new(socket) else {
+        return false;
+    };
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)
+        .is_ok_and(|asking| connect(asking, &address) == Err(Errno::CONNREFUSED))
 }
 
 /// A connection of the launcher's own. The crate's way to wait for an answer has no time limit.

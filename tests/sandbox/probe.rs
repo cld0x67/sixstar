@@ -97,6 +97,11 @@ fn answer(question: &str) -> io::Result<String> {
         "files" => open_files()?.join(" "),
         "key" => key(rest)?,
         "container" => container(path)?,
+        "rebind" => rebind()?,
+        "await" => {
+            await_file(path);
+            "ok".to_owned()
+        }
         "leave-children" => leave_children()?,
         "stay" => loop {
             thread::park();
@@ -269,14 +274,46 @@ fn key(name: &str) -> io::Result<String> {
 
 /// Starts this probe once more, the way Proton starts its own container.
 fn container(game: &Path) -> io::Result<String> {
+    let questions = env::var_os(NESTED_QUESTIONS).unwrap_or_default();
+    nested(
+        &[OsStr::new("--bind"), game.as_os_str(), game.as_os_str()],
+        &questions,
+    )
+}
+
+/// Where the inner container finds the window's socket; Proton's has it in `/run/pressure-vessel`.
+const REBOUND: &str = "/tmp/wayland-0";
+
+/// Binds the window's socket into a container of its own, as Proton's container does, and asks what
+/// a program there is offered through it.
+fn rebind() -> io::Result<String> {
+    let folder = env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| io::Error::other("no session"))?;
+    let name = env::var_os("WAYLAND_DISPLAY").ok_or_else(|| io::Error::other("no display"))?;
+    let socket = Path::new(&folder).join(name);
+    let bind = [
+        OsStr::new("--ro-bind"),
+        socket.as_os_str(),
+        OsStr::new(REBOUND),
+    ];
+    nested(&bind, OsStr::new(&format!("offers {REBOUND}")))
+}
+
+/// Waits until the file is there: the test makes it once the start has returned.
+fn await_file(path: &Path) {
+    while !path.exists() {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn nested(binds: &[&OsStr], questions: &OsStr) -> io::Result<String> {
     let output = Command::new("bwrap")
         .args(["--unshare-user", "--unshare-pid", "--unshare-ipc"])
         .args(["--ro-bind", "/", "/", "--proc", "/proc"])
         .args(["--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"])
-        .args([OsStr::new("--bind"), game.as_os_str(), game.as_os_str()])
+        .args(binds)
         .arg(env::current_exe()?)
         .args(START)
-        .env(QUESTIONS, env::var_os(NESTED_QUESTIONS).unwrap_or_default())
+        .env(QUESTIONS, questions)
         .output()?;
     if !output.status.success() {
         let words = String::from_utf8_lossy(&output.stderr).into_owned();

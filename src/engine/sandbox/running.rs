@@ -50,24 +50,20 @@ impl Running {
         let (sender, started) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("sandbox".to_owned())
-            .spawn(move || {
-                let launched = launch(command);
-                let open = restricted.map(|Restricted { socket, open }| {
-                    drop(socket);
-                    open
-                });
-                match launched {
-                    Ok((helper, init, pid)) => {
-                        let init = Arc::new(init);
-                        // The other side waits for the answer, so sending it cannot fail.
-                        drop(sender.send(Ok((Arc::clone(&init), pid))));
-                        end.get_or_init(|| {
-                            wait_for_all(helper, &init).map_err(|error| error.kind())
-                        });
-                    }
-                    Err(error) => drop(sender.send(Err(error))),
+            .spawn(move || match launch(command) {
+                Ok((helper, init, pid)) => {
+                    let init = Arc::new(init);
+                    // The other side waits for the answer, so sending it cannot fail.
+                    drop(sender.send(Ok((Arc::clone(&init), pid))));
+                    let status = wait_for_all(helper, &init).map_err(|error| error.kind());
+                    // The socket's file is gone before the launcher learns of the end.
+                    drop(restricted);
+                    end.get_or_init(|| status);
                 }
-                drop(open);
+                Err(error) => {
+                    drop(restricted);
+                    drop(sender.send(Err(error)));
+                }
             })
             .map_err(Error::Start)?;
         let (init, pid) = started.recv().expect("the thread answers before it ends")?;

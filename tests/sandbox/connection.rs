@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -242,27 +243,48 @@ fn session_folder_that_takes_no_files_leaves_the_plain_connection() {
     assert_eq!(answers, one_socket(PLAIN));
 }
 
-/// The connection is there for as long as the sandbox and leaves nothing in the session's folder,
-/// however either of the two ends.
+/// The connection and its file are there for as long as the sandbox. However the sandbox ends, the
+/// compositor stops taking programs on it; the file is gone by the time the launcher learns of the
+/// end, but a killed launcher leaves it to the next start.
 #[test]
 fn restricted_connection_ends_with_the_sandbox() {
     let fixture = Fixture::new();
     let compositor = Compositor::start(&fixture, Answer::Restricts);
     let stays = ["namespace".to_owned(), "stay".to_owned()];
     let speaks = || fixture.answers().contains("namespace");
+    let session = || fixture::names(fixture.path("run"));
     let closes = || {
         wait_until("the connection closes", || {
             !compositor.has_restricted_connection()
         });
-        assert_eq!(fixture::names(fixture.path("run")), ["wayland-7"]);
     };
+    let with_its_file = || {
+        let names = session();
+        assert!(
+            matches!(&names[..], [file, plain] if file.starts_with(".sixstar-") && plain == "wayland-7"),
+            "{names:?}"
+        );
+    };
+
+    let running = fixture.start(&fixture.sandbox(&[])).unwrap();
+    running.wait().unwrap();
+    assert_eq!(session(), ["wayland-7"]);
+    closes();
 
     let running = fixture.start(&fixture.sandbox(&stays)).unwrap();
     wait_until("the probe stays", speaks);
     assert!(compositor.has_restricted_connection());
-    assert_eq!(fixture::names(fixture.path("run")), ["wayland-7"]);
+    with_its_file();
     running.stop().unwrap();
-    wait_until("the sandbox ends", || running.try_wait().is_some());
+    running.wait().unwrap();
+    assert_eq!(session(), ["wayland-7"]);
+    closes();
+
+    let running = fixture.start(&fixture.sandbox(&stays)).unwrap();
+    wait_until("the probe stays", speaks);
+    with_its_file();
+    drop(running);
+    wait_until("the file goes", || session() == ["wayland-7"]);
     closes();
 
     fs::remove_file(fixture.path("output")).unwrap();
@@ -272,12 +294,110 @@ fn restricted_connection_ends_with_the_sandbox() {
     launcher.0.kill().unwrap();
     launcher.0.wait().unwrap();
     closes();
+    with_its_file();
 
     // A file where the sandbox makes `HOME`, so its setup fails after the connection was made.
     fs::remove_dir(fixture.game().join("home")).unwrap();
     fs::write(fixture.game().join("home"), "").unwrap();
     fixture.start(&fixture.sandbox(&stays)).unwrap_err();
+    assert_eq!(session(), ["wayland-7"]);
     closes();
+}
+
+/// A start takes away the sockets of its own name that nobody listens on any more, and nothing else.
+#[test]
+fn start_takes_away_only_the_deserted_sockets_of_a_killed_launcher() {
+    let fixture = Fixture::new();
+    let _compositor = Compositor::start(&fixture, Answer::Restricts);
+    let session = fixture.path("run");
+    let deserted = |name: &str| drop(UnixListener::bind(session.join(name)).unwrap());
+    deserted(".sixstar-deserted");
+    deserted("other-deserted");
+    let _listening = UnixListener::bind(session.join(".sixstar-listening")).unwrap();
+    fs::write(session.join(".sixstar-file"), "").unwrap();
+    let elsewhere = fixture.path("deserted");
+    drop(UnixListener::bind(&elsewhere).unwrap());
+    symlink(&elsewhere, session.join(".sixstar-link")).unwrap();
+
+    let running = fixture.start(&fixture.sandbox(&[])).unwrap();
+    assert_eq!(*running.window(), WindowConnection::Restricted);
+    running.wait().unwrap();
+    assert_eq!(
+        fixture::names(&session),
+        [
+            ".sixstar-file",
+            ".sixstar-link",
+            ".sixstar-listening",
+            "other-deserted",
+            "wayland-7"
+        ]
+    );
+
+    // One that cannot be taken away changes nothing about the start.
+    deserted(".sixstar-deserted");
+    fs::set_permissions(&session, Permissions::from_mode(0o500)).unwrap();
+    let running = fixture.start(&fixture.sandbox(&[])).unwrap();
+    running.wait().unwrap();
+    fs::set_permissions(&session, Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(
+            running.window(),
+            WindowConnection::Plain(NotRestricted::Refused { message })
+                if message.starts_with("Permission denied")
+        ),
+        "{:?}",
+        running.window()
+    );
+    assert_eq!(
+        fixture::names(&session),
+        [
+            ".sixstar-deserted",
+            ".sixstar-file",
+            ".sixstar-link",
+            ".sixstar-listening",
+            "other-deserted",
+            "wayland-7"
+        ]
+    );
+}
+
+/// Proton's container binds the window's socket once more, by its name in the session's folder, after
+/// the start and for as long as the game runs.
+#[test]
+fn container_inside_the_sandbox_can_bind_the_window_s_socket_again() {
+    let cases = [
+        (
+            Answer::Restricts,
+            WindowConnection::Restricted,
+            "wl_compositor",
+        ),
+        (
+            Answer::NotOffered,
+            WindowConnection::Plain(NotRestricted::NotOffered),
+            "ext_data_control_manager_v1 wl_compositor",
+        ),
+    ];
+    for (answer, window, offers) in cases {
+        let fixture = Fixture::new();
+        let _compositor = Compositor::start(&fixture, answer);
+        let started = fixture.game().join("started");
+        let sandbox =
+            fixture.sandbox(&[format!("await {}", started.display()), "rebind".to_owned()]);
+        let running = fixture.start(&sandbox).unwrap();
+        fs::write(&started, "").unwrap();
+        wait_until("the program ends", || running.try_wait().is_some());
+        assert_eq!(
+            (running.window().clone(), fixture.answers()),
+            (
+                window,
+                format!(
+                    "await {} = ok\nrebind = offers /tmp/wayland-0 = {offers}",
+                    started.display()
+                )
+            ),
+            "{answer:?}"
+        );
+    }
 }
 
 #[test]
