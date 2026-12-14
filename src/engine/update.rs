@@ -1,0 +1,505 @@
+//! Asks the two hosts for the signed list and turns what they answer into facts for the window.
+//!
+//! [`Updates`] holds the list in use and the versions of larp and Proton that the start uses. A
+//! thread of its own asks the hosts one after the other, once a day and when the caller asks, but
+//! never while a game runs: a game that starts ends a check under way. No call of the caller's
+//! waits for a host, so a host that is gone, slow or wrong changes nothing but the facts.
+//!
+//! A host gets the plain request for a file and nothing else: no cookie, no version, no program
+//! name, nothing that tells one launcher from another.
+
+mod ask;
+mod launcher;
+mod versions;
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use crate::engine::fetch::{Cancel, Conduct};
+use crate::engine::list::{Accepted, CardMaker, List, Lists, Refused};
+
+pub use launcher::{Got, LauncherError, download_folder};
+pub use versions::{Before, NotSaved, Offer, Part, Use};
+
+use ask::{Cancelled, Network, Pair};
+use versions::Versions;
+
+/// Where the list lies, asked in this order. Each holds `sixstar.json` with its signature, and
+/// every list that handed over to a new key under the name [`ask::handover_file`] gives it.
+const HOSTS: [&str; 2] = [
+    "https://raw.githubusercontent.com/uwuclxdy/sixstar/list/",
+    "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
+];
+/// More key changes than this between two checks are not followed.
+const MOST_HANDOVERS: usize = 8;
+
+/// How patient the asking is.
+#[derive(Debug, Clone)]
+struct Pace {
+    /// How long after one check the next one is due.
+    day: Duration,
+    connect: Duration,
+    /// How long one file may take from the request to its last byte.
+    answer: Duration,
+    /// The longest wait between two looks at the calendar clock: a wait stops while the computer
+    /// sleeps, the calendar does not.
+    nap: Duration,
+}
+
+impl Pace {
+    const RELEASED: Self = Self {
+        day: Duration::from_hours(24),
+        connect: Duration::from_secs(15),
+        answer: Duration::from_secs(30),
+        nap: Duration::from_hours(1),
+    };
+}
+
+/// What the thread that asks the hosts tells the caller, on that thread.
+#[derive(Debug)]
+pub enum Event {
+    /// A check began.
+    Checking,
+    Checked(Checked),
+}
+
+/// How a check ended. The list in use before it stays in use unless it ended [`Checked::New`].
+#[derive(Debug)]
+pub enum Checked {
+    /// A newer list is in use. Its presets and fixes count from the next start of the game.
+    New(News),
+    /// No host has a newer list than the one in use.
+    UpToDate { at: SystemTime },
+    /// Each host that sent a list sent one that does not count, for this reason.
+    Refused(Vec<Refusal>),
+    /// No host sent a list.
+    NoAnswer {
+        /// Whether the daily check is on, so that the next try comes by itself.
+        daily: bool,
+        hosts: Vec<Unanswered>,
+    },
+    /// A game runs or started during the check; the hosts are asked after it ends.
+    AfterTheGame,
+}
+
+/// What a newer list brings, against the list before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    /// Whether the presets differ.
+    pub presets: bool,
+    /// How many fixes the list before did not have.
+    pub fixes: usize,
+    /// What the person can get now.
+    pub offers: Vec<Offer>,
+}
+
+/// A list a host sent that does not count.
+#[derive(Debug)]
+pub struct Refusal {
+    pub host: String,
+    pub why: Refused,
+}
+
+/// A host that sent no list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    pub host: String,
+    /// What went wrong, for the log.
+    pub detail: String,
+}
+
+/// The list, the versions the start uses, and the thread that asks the hosts.
+#[derive(Debug)]
+pub struct Updates {
+    shared: Arc<Shared>,
+    orders: Sender<Order>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    state: Mutex<State>,
+    folder: PathBuf,
+    hosts: Vec<String>,
+    pace: Pace,
+    conduct: Conduct,
+    maker: Option<CardMaker>,
+}
+
+#[derive(Debug)]
+struct State {
+    lists: Lists,
+    versions: Versions,
+    daily: bool,
+    /// Why no check may begin now.
+    hold: Option<Hold>,
+    /// The caller asked for a check that has not run yet.
+    asked: bool,
+    /// Ends the check under way.
+    asking: Option<Cancel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    GameRuns,
+    /// The [`Updates`] is gone.
+    Dropped,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Order {
+    /// Check now.
+    Now,
+    /// Something the schedule depends on changed.
+    Look,
+}
+
+impl Updates {
+    /// Takes the list in use and starts the thread that asks the hosts. `folder` keeps the versions
+    /// the person said yes to and the time of the last check; it belongs to the launcher alone, as
+    /// the folder of [`Lists`] does. `maker` picks larp's release; `told` gets every [`Event`].
+    pub fn start(
+        lists: Lists,
+        folder: &Path,
+        maker: Option<CardMaker>,
+        daily: bool,
+        told: impl FnMut(Event) + Send + 'static,
+    ) -> io::Result<Self> {
+        let hosts = HOSTS.map(str::to_owned).to_vec();
+        let conduct = Conduct::RELEASED;
+        Self::start_with(
+            lists,
+            folder,
+            maker,
+            daily,
+            (hosts, Pace::RELEASED, conduct),
+            told,
+        )
+    }
+
+    fn start_with(
+        lists: Lists,
+        folder: &Path,
+        maker: Option<CardMaker>,
+        daily: bool,
+        (hosts, pace, conduct): (Vec<String>, Pace, Conduct),
+        told: impl FnMut(Event) + Send + 'static,
+    ) -> io::Result<Self> {
+        let versions = Versions::open(folder, &lists);
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                lists,
+                versions,
+                daily,
+                hold: None,
+                asked: false,
+                asking: None,
+            }),
+            folder: folder.to_owned(),
+            hosts,
+            pace,
+            conduct,
+            maker,
+        });
+        let (orders, received) = mpsc::channel();
+        let worker = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("updates".to_owned())
+            .spawn(move || worker.work(&received, told))?;
+        Ok(Self { shared, orders })
+    }
+
+    /// Runs `read` on the lists. A check holds them only while it takes a list a host sent.
+    pub fn with_lists<T>(&self, read: impl FnOnce(&Lists) -> T) -> T {
+        read(&self.shared.lock().lists)
+    }
+
+    /// When the hosts were last asked to the end, by this launcher or an earlier start of it.
+    pub fn checked_at(&self) -> Option<SystemTime> {
+        self.shared.lock().versions.checked_at()
+    }
+
+    /// Asks the hosts now, or after the game when one runs.
+    pub fn check_now(&self) {
+        self.order(Order::Now);
+    }
+
+    /// Turns the daily check on or off.
+    pub fn set_daily(&self, on: bool) {
+        self.shared.lock().daily = on;
+        self.order(Order::Look);
+    }
+
+    /// Called when Play is pressed, before the setup: ends a check under way at once, and until
+    /// [`Updates::game_ended`] nothing is asked and no list is taken, so that what
+    /// [`Updates::for_start`] gave is what [`Updates::started`] keeps.
+    pub fn game_started(&self) {
+        self.shared.hold(Hold::GameRuns);
+    }
+
+    pub fn game_ended(&self) {
+        let mut state = self.shared.lock();
+        if state.hold == Some(Hold::GameRuns) {
+            state.hold = None;
+        }
+        drop(state);
+        self.order(Order::Look);
+    }
+
+    /// What the person can get now: a larp or Proton other than the one the start uses, and a
+    /// newer launcher.
+    pub fn offers(&self) -> Vec<Offer> {
+        let state = self.shared.lock();
+        state
+            .versions
+            .offers(state.lists.current(), self.shared.maker)
+    }
+
+    /// What the next start uses.
+    pub fn for_start(&self) -> Use {
+        let state = self.shared.lock();
+        state
+            .versions
+            .for_start(state.lists.current(), self.shared.maker)
+    }
+
+    /// The person said yes to the part as the list in use names it: the next start fetches and
+    /// uses it, and the one before stays until [`Updates::started`].
+    pub fn say_yes(&self, part: Part) -> Result<(), NotSaved> {
+        let mut state = self.shared.lock();
+        let State {
+            lists, versions, ..
+        } = &mut *state;
+        versions.say_yes(part, lists, &self.shared.folder)
+    }
+
+    /// A game started with what [`Updates::for_start`] gave: that is what the start uses from now
+    /// on, and the versions before it are no longer needed.
+    pub fn started(&self) -> Result<(), NotSaved> {
+        let mut state = self.shared.lock();
+        let State {
+            lists, versions, ..
+        } = &mut *state;
+        versions.started(lists, &self.shared.folder)
+    }
+
+    fn order(&self, order: Order) {
+        // The thread ends only with a panic, and then nothing is asked any more either way.
+        if let Err(_gone) = self.orders.send(order) {}
+    }
+}
+
+impl Drop for Updates {
+    fn drop(&mut self) {
+        self.shared.hold(Hold::Dropped);
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends the check under way; none begins until the hold is lifted.
+    fn hold(&self, hold: Hold) {
+        let mut state = self.lock();
+        if state.hold != Some(Hold::Dropped) {
+            state.hold = Some(hold);
+        }
+        if let Some(asking) = state.asking.take() {
+            asking.cancel();
+        }
+    }
+
+    /// Waits for each check that is due or asked for, until the [`Updates`] is dropped.
+    fn work(&self, orders: &Receiver<Order>, mut told: impl FnMut(Event)) {
+        loop {
+            let asked = match self.until_due(SystemTime::now()) {
+                Some(wait) if wait.is_zero() => false,
+                Some(wait) => match orders.recv_timeout(wait.min(self.pace.nap)) {
+                    Ok(Order::Now) => true,
+                    Ok(Order::Look) | Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+                None => match orders.recv() {
+                    Ok(Order::Now) => true,
+                    Ok(Order::Look) => continue,
+                    Err(_dropped) => return,
+                },
+            };
+            if let Some(checked) = self.check(asked, &mut told) {
+                told(Event::Checked(checked));
+            }
+        }
+    }
+
+    /// How long until a check is due; `None` while none is.
+    fn until_due(&self, now: SystemTime) -> Option<Duration> {
+        let state = self.lock();
+        if state.hold.is_some() {
+            return None;
+        }
+        if state.asked {
+            return Some(Duration::ZERO);
+        }
+        if !state.daily {
+            return None;
+        }
+        let Some(last) = state.versions.checked_at() else {
+            return Some(Duration::ZERO);
+        };
+        // A clock that went back puts the last check ahead: it counts as long ago.
+        Some(
+            now.duration_since(last)
+                .map_or(Duration::ZERO, |since| self.pace.day.saturating_sub(since)),
+        )
+    }
+
+    /// Asks the hosts unless a game runs; `None` when nobody needs to hear of it.
+    fn check(&self, asked: bool, told: &mut impl FnMut(Event)) -> Option<Checked> {
+        let (cancel, before) = {
+            let mut state = self.lock();
+            let asked = asked || state.asked;
+            match state.hold {
+                Some(Hold::Dropped) => return None,
+                Some(Hold::GameRuns) => {
+                    state.asked = asked;
+                    return asked.then_some(Checked::AfterTheGame);
+                }
+                None => {}
+            }
+            state.asked = false;
+            let cancel = Cancel::default();
+            state.asking = Some(cancel.clone());
+            (cancel, state.lists.current().clone())
+        };
+        told(Event::Checking);
+        let answers = self.ask_hosts(&cancel);
+        let now = SystemTime::now();
+        let mut state = self.lock();
+        state.asking = None;
+        let Ok(answers) = answers else {
+            // The person's question still stands after the game; a daily check is due anyway.
+            state.asked |= asked;
+            return (state.hold == Some(Hold::GameRuns)).then_some(Checked::AfterTheGame);
+        };
+        state.versions.checked(now, &self.folder);
+        Some(Self::verdict(&state, &before, answers, now, self.maker))
+    }
+
+    fn ask_hosts(&self, cancel: &Cancel) -> Result<Vec<(String, Answer)>, Cancelled> {
+        let network = match Network::new(&self.pace) {
+            Ok(network) => network,
+            Err(detail) => {
+                let gone = |host: &String| (host.clone(), Answer::Unanswered(detail.clone()));
+                return Ok(self.hosts.iter().map(gone).collect());
+            }
+        };
+        let mut answers = Vec::new();
+        for host in &self.hosts {
+            let answer = self.ask_host(&network, host, cancel)?;
+            let enough = matches!(answer, Answer::Took(Ok(_)));
+            answers.push((host.clone(), answer));
+            if enough {
+                break;
+            }
+        }
+        Ok(answers)
+    }
+
+    /// Takes the host's list, and first each list that hands over to the key that signed it.
+    fn ask_host(
+        &self,
+        network: &Network,
+        host: &str,
+        cancel: &Cancel,
+    ) -> Result<Answer, Cancelled> {
+        let list = match network.pair(host, ask::LIST_FILE, cancel)? {
+            Ok(list) => list,
+            Err(detail) => return Ok(Answer::Unanswered(detail)),
+        };
+        let mut handovers = 0;
+        loop {
+            let (taken, trusted) = self.take(&list, cancel)?;
+            if !matches!(taken, Err(Refused::ForeignKey)) || handovers == MOST_HANDOVERS {
+                return Ok(Answer::Took(taken));
+            }
+            handovers += 1;
+            let Some(file) = ask::handover_file(&trusted) else {
+                return Ok(Answer::Took(taken));
+            };
+            let Ok(handover) = network.pair(host, &file, cancel)? else {
+                return Ok(Answer::Took(taken));
+            };
+            if self.take(&handover, cancel)?.0.is_err() {
+                return Ok(Answer::Took(taken));
+            }
+        }
+    }
+
+    /// Hands a list to [`Lists::accept`], never once a game has started; also gives the key the
+    /// next list needs.
+    fn take(
+        &self,
+        (list, signature): &Pair,
+        cancel: &Cancel,
+    ) -> Result<(Result<Accepted, Refused>, String), Cancelled> {
+        let mut state = self.lock();
+        if cancel.is_cancelled() {
+            return Err(Cancelled);
+        }
+        let taken = state.lists.accept(list, signature);
+        Ok((taken, state.lists.trusted_key().to_owned()))
+    }
+
+    fn verdict(
+        state: &State,
+        before: &List,
+        answers: Vec<(String, Answer)>,
+        now: SystemTime,
+        maker: Option<CardMaker>,
+    ) -> Checked {
+        let current = state.lists.current();
+        if current.serial != before.serial {
+            let had = |id: &String| before.fixes.iter().any(|fix| &fix.id == id);
+            return Checked::New(News {
+                presets: current.presets != before.presets,
+                fixes: current.fixes.iter().filter(|fix| !had(&fix.id)).count(),
+                offers: state.versions.offers(current, maker),
+            });
+        }
+        let (mut refusals, mut unanswered) = (Vec::new(), Vec::new());
+        for (host, answer) in answers {
+            match answer {
+                // A host that lags behind has nothing new; for the person nothing changed.
+                Answer::Took(Ok(_) | Err(Refused::Older { .. } | Refused::SameSerial { .. })) => {
+                    return Checked::UpToDate { at: now };
+                }
+                Answer::Took(Err(why)) => refusals.push(Refusal { host, why }),
+                Answer::Unanswered(detail) => unanswered.push(Unanswered { host, detail }),
+            }
+        }
+        if refusals.is_empty() {
+            Checked::NoAnswer {
+                daily: state.daily,
+                hosts: unanswered,
+            }
+        } else {
+            Checked::Refused(refusals)
+        }
+    }
+}
+
+/// What one host gave.
+#[derive(Debug)]
+enum Answer {
+    Took(Result<Accepted, Refused>),
+    Unanswered(String),
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/update/mod.rs"]
+mod tests;

@@ -190,19 +190,11 @@ fn files(list: &List, proton: &state::Proton, card: Option<&Card>) -> Result<Fil
 /// The larp for this card's maker on Linux, or, where the list gives every maker on Linux the same
 /// file, that one.
 fn larp_for<'a>(larps: &'a [list::Larp], card: Option<&Card>) -> Result<&'a list::Larp, String> {
-    let mut linux = larps.iter().filter(|larp| larp.system == System::Linux);
-    let maker = card.and_then(card_maker);
-    if let Some(larp) = linux.clone().find(|larp| Some(larp.maker) == maker) {
-        return Ok(larp);
+    if !larps.iter().any(|larp| larp.system == System::Linux) {
+        return Err("the signed list names no larp for Linux".to_owned());
     }
-    let first = linux
-        .next()
-        .ok_or("the signed list names no larp for Linux")?;
-    if linux.all(|larp| larp.file == first.file) {
-        Ok(first)
-    } else {
-        Err("the signed list names no larp for this graphics card".to_owned())
-    }
+    list::Larp::for_card(larps, System::Linux, card.and_then(card_maker))
+        .ok_or_else(|| "the signed list names no larp for this graphics card".to_owned())
 }
 
 fn first(component: &list::Component) -> Result<&list::File, String> {

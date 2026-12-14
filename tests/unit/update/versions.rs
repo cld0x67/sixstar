@@ -1,0 +1,326 @@
+//! What a newer list brings, and which larp and Proton the start uses.
+
+use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use crate::engine::list::Recompile;
+
+const DAY: Duration = Duration::from_hours(24);
+
+/// A list with a newer larp, Proton and launcher, a changed preset and two new fixes.
+fn newer(serial: u64) -> Value {
+    let mut newer = list(serial);
+    newer["larp"] = json!([larp("v1.4.0", "full", 1500)]);
+    newer["larp"][0]["test_build"] = true.into();
+    newer["proton"] = json!({
+        "version": "GE-Proton11-18",
+        "files": [file("proton.tar.gz", "tar.gz", 2000), file("extra.tar.gz", "tar.gz", 500)],
+    });
+    newer["launcher"] = json!({
+        "version": "99.0.0",
+        "news": "Plays sooner.",
+        "files": [
+            { "system": "windows", "file": file("sixstar.zip", "zip", 90) },
+            { "system": "linux", "file": file("sixstar-99.0.0.AppImage", "plain", 120) },
+        ],
+    });
+    newer["presets"] = json!([preset("balanced", "1080p, textures softer.")]);
+    newer["fixes"] = json!([
+        fix("frame-generation"),
+        fix("stream-budget"),
+        fix("old-driver")
+    ]);
+    newer
+}
+
+fn offers_of_newer() -> Vec<Offer> {
+    vec![
+        Offer::Larp {
+            from: "v1.3.1".to_owned(),
+            to: "v1.4.0".to_owned(),
+            shaders_compile_again: Recompile::Full,
+            test_build: true,
+            size: 1500,
+        },
+        Offer::Proton {
+            from: "GE-Proton11-17".to_owned(),
+            to: "GE-Proton11-18".to_owned(),
+            size: 2500,
+        },
+        Offer::Launcher {
+            from: env!("CARGO_PKG_VERSION").to_owned(),
+            to: "99.0.0".to_owned(),
+            news: "Plays sooner.".to_owned(),
+            size: 120,
+        },
+    ]
+}
+
+fn versions(using: &Use) -> (Option<&str>, &str, Option<&str>, Option<&str>) {
+    (
+        using.larp.as_ref().map(|larp| larp.version.as_str()),
+        using.proton.version.as_str(),
+        using.before.larp.as_ref().map(|larp| larp.version.as_str()),
+        using
+            .before
+            .proton
+            .as_ref()
+            .map(|proton| proton.version.as_str()),
+    )
+}
+
+#[test]
+fn a_newer_list_comes_back_as_facts_and_changes_no_version_by_itself() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+
+    bench.updates.check_now();
+    let Checked::New(news) = bench.checked() else {
+        panic!("a newer list");
+    };
+    let expected = News {
+        presets: true,
+        fixes: 2,
+        offers: offers_of_newer(),
+    };
+    assert_eq!(news, expected);
+    assert_eq!(bench.updates.offers(), offers_of_newer());
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.3.1"), "GE-Proton11-17", None, None)
+    );
+}
+
+#[test]
+fn only_a_launcher_with_a_higher_plain_number_is_offered() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, DAY);
+    let cases = [
+        ("99.0.0-rc.1", false),
+        ("0.0.9", false),
+        (env!("CARGO_PKG_VERSION"), false),
+        ("99", true),
+        ("99.0.0", true),
+    ];
+    for (serial, (version, offered)) in (11..).zip(cases) {
+        let mut launcher = list(serial);
+        launcher["launcher"]["version"] = version.into();
+        host.put_list("sixstar.json", &launcher, &bench.key);
+        bench.updates.check_now();
+        assert!(matches!(bench.checked(), Checked::New(_)), "{version}");
+        let offers = bench.updates.offers();
+        let expected = offered.then(|| Offer::Launcher {
+            from: env!("CARGO_PKG_VERSION").to_owned(),
+            to: version.to_owned(),
+            news: "The first version.".to_owned(),
+            size: 100,
+        });
+        assert_eq!(offers, Vec::from_iter(expected), "{version}");
+    }
+}
+
+#[test]
+fn a_yes_takes_the_new_version_and_the_old_one_stays_until_the_new_one_started() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    bench.updates.say_yes(Part::Larp).unwrap();
+    let after_yes = (Some("v1.4.0"), "GE-Proton11-17", Some("v1.3.1"), None);
+    assert_eq!(versions(&bench.updates.for_start()), after_yes);
+    let [_larp, proton, launcher] = offers_of_newer().try_into().unwrap();
+    assert_eq!(bench.updates.offers(), [proton.clone(), launcher.clone()]);
+
+    bench.restart(&[gone()], false, DAY);
+    assert_eq!(versions(&bench.updates.for_start()), after_yes);
+
+    bench.updates.started().unwrap();
+    let started = (Some("v1.4.0"), "GE-Proton11-17", None, None);
+    assert_eq!(versions(&bench.updates.for_start()), started);
+    bench.restart(&[gone()], false, DAY);
+    assert_eq!(versions(&bench.updates.for_start()), started);
+    assert_eq!(bench.updates.offers(), [proton, launcher.clone()]);
+
+    bench.updates.say_yes(Part::Proton).unwrap();
+    let both = (
+        Some("v1.4.0"),
+        "GE-Proton11-18",
+        None,
+        Some("GE-Proton11-17"),
+    );
+    assert_eq!(versions(&bench.updates.for_start()), both);
+    assert_eq!(bench.updates.offers(), [launcher]);
+}
+
+#[test]
+fn before_the_first_start_the_list_in_use_counts() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    let Checked::New(news) = bench.checked() else {
+        panic!("a newer list");
+    };
+    let [_larp, _proton, launcher] = offers_of_newer().try_into().unwrap();
+    assert_eq!(news.offers, [launcher]);
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None)
+    );
+}
+
+#[test]
+fn a_version_kept_from_before_a_key_change_still_counts() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    let next = Key::new();
+    let mut hands_over = newer(11);
+    hands_over["next_key"] = next.public.clone().into();
+    host.put_list("sixstar.json", &hands_over, &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    bench.updates.started().unwrap();
+
+    let mut by_next = newer(12);
+    by_next["larp"] = json!([larp("v1.5.0", "none", 1600)]);
+    host.put_list("sixstar.json", &by_next, &next);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    bench.restart(&[gone()], false, DAY);
+    assert_eq!(bench.serial(), 12);
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None)
+    );
+}
+
+#[test]
+fn a_kept_version_whose_list_was_changed_is_not_used() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &list(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    bench.updates.started().unwrap();
+    host.put_list("sixstar.json", &newer(12), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    let record = bench.folder.path().join("updates.json");
+    let text = fs::read_to_string(&record).unwrap();
+    assert!(text.contains("v1.3.1"));
+    fs::write(&record, text.replace("v1.3.1", "v9.9.9")).unwrap();
+    bench.restart(&[gone()], false, DAY);
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None)
+    );
+
+    let mut unsigned: Value = serde_json::from_str(&text).unwrap();
+    unsigned["larp"]["in_use"]["signature"] = "".into();
+    unsigned["proton"]["in_use"]["signature"] = "".into();
+    fs::write(&record, unsigned.to_string()).unwrap();
+    bench.restart(&[gone()], false, DAY);
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None),
+        "a list without signature that is not the built-in one"
+    );
+
+    fs::write(&record, text).unwrap();
+    bench.restart(&[gone()], false, DAY);
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.3.1"), "GE-Proton11-17", None, None),
+        "the control"
+    );
+}
+
+#[test]
+fn a_yes_that_cannot_be_kept_changes_nothing() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    let folder = bench.folder.path();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = bench.updates.say_yes(Part::Larp);
+    let not_started = bench.updates.started();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let error = refused.unwrap_err();
+    assert_eq!(error.path, folder.join("updates.json"));
+    assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+    assert!(not_started.is_err());
+    let using = bench.updates.for_start();
+    assert_eq!(
+        versions(&using),
+        (Some("v1.3.1"), "GE-Proton11-17", None, None)
+    );
+    assert_eq!(bench.updates.offers(), offers_of_newer());
+}
+
+#[test]
+fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
+    let folder = Scratch::new("maker");
+    let key = Key::new();
+    let mut two_files = list(10);
+    let mut nvidia = larp("v1.3.1", "partial", 1000);
+    nvidia["maker"] = "nvidia".into();
+    nvidia["file"]["addresses"] = json!(["https://one.example/larp-nvidia.zip"]);
+    two_files["larp"] = json!([larp("v1.3.1", "partial", 1000), nvidia]);
+    let larp_of = |built_in: &Value, maker| {
+        let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
+        let settings = (vec![gone()], pace(DAY), Conduct::RELEASED);
+        let updates =
+            Updates::start_with(lists, folder.path(), maker, false, settings, |_| {}).unwrap();
+        let larp = updates.for_start().larp;
+        larp.map(|larp| (larp.maker, larp.file.addresses))
+    };
+    let shared = Some((
+        CardMaker::Amd,
+        vec!["https://one.example/larp.zip".to_owned()],
+    ));
+    assert_eq!(larp_of(&list(10), None), shared);
+    assert_eq!(larp_of(&list(10), Some(CardMaker::Intel)), shared);
+    assert_eq!(larp_of(&two_files, Some(CardMaker::Amd)), shared);
+    let own = Some((
+        CardMaker::Nvidia,
+        vec!["https://one.example/larp-nvidia.zip".to_owned()],
+    ));
+    assert_eq!(larp_of(&two_files, Some(CardMaker::Nvidia)), own);
+    assert_eq!(larp_of(&two_files, None), None);
+    assert_eq!(larp_of(&two_files, Some(CardMaker::Intel)), None);
+}
+
+#[test]
+fn a_time_of_the_last_check_out_of_range_counts_as_none() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[gone()], false, DAY);
+    host.put_list("sixstar.json", &list(11), &bench.key);
+    let record = json!({
+        "checked_at": u64::MAX,
+        "larp": { "in_use": null, "trying": null },
+        "proton": { "in_use": null, "trying": null },
+    });
+    fs::write(bench.folder.path().join("updates.json"), record.to_string()).unwrap();
+    bench.restart(&[host.address()], true, DAY);
+    assert!(
+        matches!(bench.checked(), Checked::New(_)),
+        "the check is due"
+    );
+}

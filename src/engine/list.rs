@@ -32,9 +32,9 @@ pub use setting::{ALLOWED, Allowed, Place, Setting, Values};
 const FILE: &str = "list.json";
 const TEMP_FILE: &str = "list.json.tmp";
 /// A real list has a few dozen entries and stays far below.
-const MAX_LIST: usize = 1 << 20;
+pub(crate) const MAX_LIST: usize = 1 << 20;
 /// The longest kind `minisign` makes has about 10,600 bytes.
-const MAX_SIGNATURE: usize = 16 << 10;
+pub(crate) const MAX_SIGNATURE: usize = 16 << 10;
 /// Room for one list and several changes of the key.
 const MAX_KEPT: usize = 8 * MAX_LIST;
 /// `O_NONBLOCK` of the system's `fcntl.h`.
@@ -69,6 +69,10 @@ pub struct Lists {
     /// What the kept file holds; empty while the built-in list is in use.
     kept: Vec<Signed>,
     refused_at_start: Option<Refused>,
+    /// The list the launcher was built with.
+    built_in: String,
+    /// The key that signs the first list after the built-in one.
+    first_key: Key,
 }
 
 impl Lists {
@@ -82,13 +86,16 @@ impl Lists {
     pub fn open_from(folder: &Path, key: &str, built_in: &str) -> Result<Self, Refused> {
         let key = content::public_key("key", key)?;
         let current = List::read(built_in)?;
+        let key = current.next_key().cloned().unwrap_or(key);
         let mut lists = Self {
             folder: folder.to_owned(),
-            key: current.next_key().cloned().unwrap_or(key),
+            first_key: key.clone(),
+            key,
             current,
             text: built_in.to_owned(),
             kept: Vec::new(),
             refused_at_start: None,
+            built_in: built_in.to_owned(),
         };
         lists.refused_at_start = read_kept(&folder.join(FILE))
             .and_then(|kept| lists.take_kept(kept))
@@ -137,6 +144,40 @@ impl Lists {
         })?;
         self.start_using(new, kept);
         Ok(Accepted::New)
+    }
+
+    /// The list in use and its signature, both as they came; the built-in list has no signature.
+    pub(crate) fn current_signed(&self) -> (&str, &str) {
+        self.kept
+            .last()
+            .map_or((self.built_in.as_str(), ""), |last| {
+                (last.list.as_str(), last.signature.as_str())
+            })
+    }
+
+    /// Reads a list as [`Lists::current_signed`] gave it at some time: the built-in list, or one
+    /// signed by a key this launcher has trusted since it was built.
+    pub(crate) fn read_earlier(&self, list: &str, signature: &str) -> Result<List, Refused> {
+        if signature.is_empty() {
+            return if list == self.built_in {
+                List::read(list)
+            } else {
+                Err(Refused::NoSignature)
+            };
+        }
+        let mut key = self.first_key.clone();
+        let mut handovers = self.kept.iter().filter(|signed| signed.hands_over);
+        loop {
+            match signed_text(list.as_bytes(), signature.as_bytes(), &key.public) {
+                Err(Refused::ForeignKey) => {}
+                signed => return List::read(signed?),
+            }
+            let next = handovers
+                .next()
+                .and_then(|handover| handover.read(&key.public).ok())
+                .and_then(|handover| handover.next_key().cloned());
+            key = next.ok_or(Refused::ForeignKey)?;
+        }
     }
 
     /// Follows the kept lists from key to key and uses the last one when it is the newer one.
@@ -281,6 +322,17 @@ fn read_kept(file: &Path) -> Result<Vec<Signed>, Refused> {
         path: file.to_owned(),
         source,
     };
+    let Some(bytes) = read_whole(file, MAX_KEPT).map_err(unreadable)? else {
+        return Ok(Vec::new());
+    };
+    match serde_json::from_slice::<Vec<Signed>>(&bytes) {
+        Ok(kept) if !kept.is_empty() => Ok(kept),
+        Ok(_) | Err(_) => Err(unreadable(ErrorKind::InvalidData.into())),
+    }
+}
+
+/// What a file of the launcher's own holds, up to `limit` bytes; nothing when there is no file.
+pub(crate) fn read_whole(file: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
     // A pipe would hold the open until a writer comes and a device would never end: the open does
     // not wait, and the opened handle is judged, so that a swap under the name changes nothing.
     let mut options = OpenOptions::new();
@@ -289,34 +341,40 @@ fn read_kept(file: &Path) -> Result<Vec<Signed>, Refused> {
     options.custom_flags(NONBLOCK);
     let opened = match options.open(file) {
         Ok(opened) => opened,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(unreadable(error)),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
-    if !opened.metadata().map_err(unreadable)?.is_file() {
-        let not_plain = io::Error::new(ErrorKind::InvalidInput, "it is not a plain file");
-        return Err(unreadable(not_plain));
+    if !opened.metadata()?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "it is not a plain file",
+        ));
     }
     let mut bytes = Vec::new();
-    opened
-        .take(MAX_KEPT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
-    if bytes.len() > MAX_KEPT {
-        return Err(unreadable(ErrorKind::FileTooLarge.into()));
+    let most = u64::try_from(limit).map_or(u64::MAX, |limit| limit.saturating_add(1));
+    opened.take(most).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(ErrorKind::FileTooLarge.into());
     }
-    match serde_json::from_slice::<Vec<Signed>>(&bytes) {
-        Ok(kept) if !kept.is_empty() => Ok(kept),
-        Ok(_) | Err(_) => Err(unreadable(ErrorKind::InvalidData.into())),
-    }
+    Ok(Some(bytes))
 }
 
-/// Writes the kept file beside the old one and puts it in its place with one rename, so that a
-/// kill leaves the old one or the new one. The folder is the launcher's alone, and so is the file.
 fn write_kept(folder: &Path, kept: &[Signed]) -> io::Result<()> {
     let bytes = serde_json::to_vec(kept)?;
     if bytes.len() > MAX_KEPT {
         return Err(ErrorKind::FileTooLarge.into());
     }
+    write_whole(folder, FILE, TEMP_FILE, &bytes)
+}
+
+/// Writes the file beside the old one and puts it in its place with one rename, so that a kill
+/// leaves the old one or the new one. The folder is the launcher's alone, and so is the file.
+pub(crate) fn write_whole(
+    folder: &Path,
+    name: &str,
+    temporary_name: &str,
+    bytes: &[u8],
+) -> io::Result<()> {
     let mut new_folder = DirBuilder::new();
     new_folder.recursive(true);
     let mut new_file = OpenOptions::new();
@@ -327,17 +385,17 @@ fn write_kept(folder: &Path, kept: &[Signed]) -> io::Result<()> {
         new_file.mode(0o600);
     }
     new_folder.create(folder)?;
-    let temporary = folder.join(TEMP_FILE);
+    let temporary = folder.join(temporary_name);
     // A link to a file of the person can have the name already: it is removed, never opened.
     match fs::remove_file(&temporary) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         Ok(()) | Err(_) => {}
     }
     let mut file = new_file.open(&temporary)?;
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, folder.join(FILE))?;
+    fs::rename(&temporary, folder.join(name))?;
     #[cfg(unix)]
     fs::File::open(folder)?.sync_all()?;
     Ok(())

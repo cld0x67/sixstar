@@ -234,6 +234,21 @@ pub struct Larp {
     pub test_build: bool,
 }
 
+impl Larp {
+    /// The release in `larps` for the system and the card's maker, or, where the list gives every
+    /// maker on the system the same file, that one, also for a card of another or unknown maker.
+    pub fn for_card(larps: &[Self], system: System, maker: Option<CardMaker>) -> Option<&Self> {
+        let mut on_system = larps.iter().filter(|larp| larp.system == system);
+        if let Some(larp) = on_system.clone().find(|larp| Some(larp.maker) == maker) {
+            return Some(larp);
+        }
+        let first = on_system.next()?;
+        on_system
+            .all(|larp| larp.file == first.file)
+            .then_some(first)
+    }
+}
+
 /// A program or library larp needs, in one version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {

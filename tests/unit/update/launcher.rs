@@ -1,0 +1,169 @@
+//! A newer launcher, brought into the download folder.
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+use aws_lc_rs::digest;
+
+use super::*;
+use crate::engine::fetch::{Conduct, FetchError};
+use crate::engine::list::{File, Kind};
+use crate::engine::update::launcher::{download_in, get};
+
+const NAME: &str = "sixstar-0.2.0.AppImage";
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    digest::digest(&digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .unwrap()
+}
+
+/// A host with the launcher's file, and the file as the list names it.
+fn hosted(bytes: &[u8], listed: &[u8]) -> (Host, File) {
+    let host = Host::new();
+    host.put(NAME, bytes);
+    let file = File {
+        addresses: vec![format!("{}{NAME}", host.address())],
+        size: u64::try_from(listed.len()).unwrap(),
+        sha256: sha256(listed),
+        kind: Kind::Plain,
+    };
+    (host, file)
+}
+
+fn get_into(host: &Host, file: &File, folder: &Scratch) -> Result<Got, LauncherError> {
+    get(
+        &Conduct::through(host.server.door),
+        "0.2.0".to_owned(),
+        file.clone(),
+        &folder.path().join("data"),
+        &folder.path().join("Downloads"),
+        &Cancel::default(),
+        &mut |_| {},
+    )
+}
+
+#[test]
+fn the_new_launcher_lands_in_the_download_folder_beside_what_is_there() {
+    let bytes = b"the new launcher".repeat(1000);
+    let (host, file) = hosted(&bytes, &bytes);
+    let folder = Scratch::new("launcher");
+    let downloads = folder.path().join("Downloads");
+    fs::create_dir_all(folder.path().join("data")).unwrap();
+
+    let got = get_into(&host, &file, &folder).unwrap();
+    let expected = Got {
+        version: "0.2.0".to_owned(),
+        path: downloads.join(NAME),
+    };
+    assert_eq!(got, expected);
+    assert_eq!(fs::read(&got.path).unwrap(), bytes);
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&got.path).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+
+    assert_eq!(get_into(&host, &file, &folder).unwrap(), expected);
+    let person = b"a file of the person".to_vec();
+    fs::write(&got.path, &person).unwrap();
+    let again = get_into(&host, &file, &folder).unwrap();
+    assert_eq!(again.path, downloads.join("sixstar-0.2.0 (2).AppImage"));
+    assert_eq!(fs::read(&again.path).unwrap(), bytes);
+    assert_eq!(fs::read(downloads.join(NAME)).unwrap(), person);
+    let mut names: Vec<_> = fs::read_dir(&downloads)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["sixstar-0.2.0 (2).AppImage", NAME]);
+}
+
+#[test]
+fn a_damaged_launcher_is_named_and_never_lands() {
+    let bytes = b"the new launcher".repeat(1000);
+    let mut damaged = bytes.clone();
+    damaged[10] = b'X';
+    let (host, file) = hosted(&damaged, &bytes);
+    let folder = Scratch::new("damaged");
+    fs::create_dir_all(folder.path().join("data")).unwrap();
+
+    let error = get_into(&host, &file, &folder).unwrap_err();
+    assert!(
+        matches!(&error, LauncherError::Damaged { version, source: FetchError::WrongSha256 { .. } } if version == "0.2.0"),
+        "{error:?}"
+    );
+    assert!(!folder.path().join("Downloads").exists());
+}
+
+#[test]
+fn an_address_whose_name_is_no_plain_name_gives_the_file_a_name_of_its_own() {
+    let bytes = b"the new launcher".to_vec();
+    let host = Host::new();
+    host.put("Sixstar%200.2.0.AppImage", &bytes);
+    let file = File {
+        addresses: vec![format!("{}Sixstar%200.2.0.AppImage", host.address())],
+        size: u64::try_from(bytes.len()).unwrap(),
+        sha256: sha256(&bytes),
+        kind: Kind::Plain,
+    };
+    let folder = Scratch::new("named");
+    fs::create_dir_all(folder.path().join("data")).unwrap();
+
+    let got = get_into(&host, &file, &folder).unwrap();
+    assert_eq!(got.path, folder.path().join("Downloads/sixstar-0.2.0"));
+    assert_eq!(fs::read(&got.path).unwrap(), bytes);
+}
+
+#[test]
+fn a_list_without_a_launcher_for_this_system_names_none() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, Duration::from_hours(24));
+    let mut windows_only = list(11);
+    windows_only["launcher"]["files"][0]["system"] = "windows".into();
+    host.put_list("sixstar.json", &windows_only, &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    let folder = Scratch::new("none");
+    let got = bench.updates.get_launcher(
+        folder.path(),
+        folder.path(),
+        &Cancel::default(),
+        &mut |_| {},
+    );
+    assert!(matches!(got, Err(LauncherError::NoFile)), "{got:?}");
+}
+
+#[test]
+fn the_download_folder_is_the_one_user_dirs_names() {
+    let home = Path::new("/home/someone");
+    let cases = [
+        (
+            "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n",
+            Some("/home/someone/Downloads"),
+        ),
+        (
+            "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Herunterladen\"\n",
+            Some("/home/someone/Herunterladen"),
+        ),
+        (
+            "XDG_DOWNLOAD_DIR=\"/data/incoming\"\n",
+            Some("/data/incoming"),
+        ),
+        ("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", None),
+        ("XDG_DOWNLOAD_DIR=\"$HOME\"\n", None),
+        ("XDG_DOWNLOAD_DIR=\"$HOMEDIR/Downloads\"\n", None),
+        ("XDG_DOWNLOAD_DIR=\"downloads\"\n", None),
+        ("XDG_DOWNLOAD_DIR=$HOME/Downloads\n", None),
+        ("", None),
+    ];
+    for (dirs, expected) in cases {
+        assert_eq!(
+            download_in(dirs, home),
+            expected.map(PathBuf::from),
+            "{dirs:?}"
+        );
+    }
+}

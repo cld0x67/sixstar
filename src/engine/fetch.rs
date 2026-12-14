@@ -103,7 +103,7 @@ impl Cancel {
         *self.0.borrow()
     }
 
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         // The sender lives in `self`, so the wait ends only with the value.
         if let Err(_closed) = self.0.subscribe().wait_for(|cancelled| *cancelled).await {}
     }
@@ -241,7 +241,7 @@ impl Package {
 
 /// Whether the name is one path component on every system, and none of the dotted names the work
 /// on a version uses.
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b".-_+".contains(&byte);
     !name.is_empty()
         && name.len() <= LONGEST_NAME
