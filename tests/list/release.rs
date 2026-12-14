@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use sixstar::engine::list::{Lists, Refused};
@@ -21,10 +21,22 @@ fn program_carries_a_list_and_trusts_no_key_of_a_test() {
     assert!(matches!(refused, Err(Refused::ForeignKey)), "{refused:?}");
 }
 
-/// Compiles the module that holds the key and the list the way a build with these settings does.
+/// The module that holds the key and the list.
+fn module() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/list/built_in.rs")
+}
+
+/// Compiles the module the way a build with these settings does.
 fn build(optimised: bool, environment: &[(&str, &str)]) -> Result<(), String> {
+    build_module(&module(), optimised, environment)
+}
+
+fn build_module(
+    module: &Path,
+    optimised: bool,
+    environment: &[(&str, &str)],
+) -> Result<(), String> {
     let folder = Folder::new();
-    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/list/built_in.rs");
     let program = folder.path().join("program.rs");
     let source = format!("#[path = {module:?}]\nmod built_in;\n");
     fs::write(&program, source).unwrap();
@@ -61,7 +73,15 @@ fn build_for_people_refuses_a_test_key() {
 
 #[test]
 fn package_refuses_placeholder_files() {
-    let refused = build(true, &[("SIXSTAR_RELEASE", "1")]).unwrap_err();
+    let release = [("SIXSTAR_RELEASE", "1")];
+    assert_eq!(build(true, &release), Ok(()));
+    let folder = Folder::new();
+    let copy = folder.path().join("built_in.rs");
+    fs::copy(module(), &copy).unwrap();
+    let placeholder = r#"{"file": {"addresses": ["https://placeholder.invalid/larp.zip"]}}"#;
+    fs::write(folder.path().join("built-in.json"), placeholder).unwrap();
+    let refused = build_module(&copy, true, &release).unwrap_err();
     let reason = "the built-in list still names placeholder files";
     assert!(refused.contains(reason), "{refused}");
+    assert_eq!(build_module(&copy, true, &[]), Ok(()));
 }

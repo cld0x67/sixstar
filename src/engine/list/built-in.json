@@ -1,8 +1,8 @@
 {
   "format": 1,
   "serial": 0,
-  "date": "2026-12-11",
-  "stale_after": "2027-03-11",
+  "date": "2026-12-13",
+  "stale_after": "2027-03-13",
   "next_key": "",
   "launcher": {
     "version": "0.1.0",
@@ -13,11 +13,11 @@
     {
       "system": "linux",
       "maker": "amd",
-      "version": "v1.3.0",
+      "version": "v1.3.1",
       "file": {
-        "addresses": ["https://placeholder.invalid/larp.zip"],
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
+        "size": 134542175,
+        "sha256": "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
         "kind": "zip"
       },
       "shaders_compile_again": "full",
@@ -26,11 +26,63 @@
     {
       "system": "linux",
       "maker": "nvidia",
-      "version": "v1.3.0",
+      "version": "v1.3.1",
       "file": {
-        "addresses": ["https://placeholder.invalid/larp.zip"],
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
+        "size": 134542175,
+        "sha256": "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
+        "kind": "zip"
+      },
+      "shaders_compile_again": "full",
+      "test_build": false
+    },
+    {
+      "system": "linux",
+      "maker": "intel",
+      "version": "v1.3.1",
+      "file": {
+        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
+        "size": 134542175,
+        "sha256": "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
+        "kind": "zip"
+      },
+      "shaders_compile_again": "full",
+      "test_build": false
+    },
+    {
+      "system": "windows",
+      "maker": "nvidia",
+      "version": "v1.3.1",
+      "file": {
+        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip"],
+        "size": 133940605,
+        "sha256": "646510d49837cad8b7efc6adb5b48a7e1abcad36da95a07bee05cde66e6dd7a8",
+        "kind": "zip"
+      },
+      "shaders_compile_again": "full",
+      "test_build": false
+    },
+    {
+      "system": "windows",
+      "maker": "amd",
+      "version": "v1.3.1",
+      "file": {
+        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip"],
+        "size": 134476888,
+        "sha256": "cc0a6fc2a5e7551d432a38a36b60c4f24f2aca9f9630ce2b7064aab55f50fa50",
+        "kind": "zip"
+      },
+      "shaders_compile_again": "full",
+      "test_build": false
+    },
+    {
+      "system": "windows",
+      "maker": "intel",
+      "version": "v1.3.1",
+      "file": {
+        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip"],
+        "size": 135903790,
+        "sha256": "165a771190c5693ceb1f7d63743f861cf1ee8e04ffa4935ebc94bc4f14e17e2b",
         "kind": "zip"
       },
       "shaders_compile_again": "full",
@@ -41,9 +93,9 @@
     "version": "GE-Proton11-17",
     "files": [
       {
-        "addresses": ["https://placeholder.invalid/proton.tar.gz"],
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "addresses": ["https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"],
+        "size": 598770705,
+        "sha256": "2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78",
         "kind": "tar.gz"
       }
     ]
@@ -52,20 +104,26 @@
     "version": "1.4.4",
     "files": [
       {
-        "addresses": ["https://placeholder.invalid/umu.zip"],
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-        "kind": "zip"
+        "addresses": ["https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar"],
+        "size": 430080,
+        "sha256": "eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851",
+        "kind": "tar"
+      },
+      {
+        "addresses": ["https://repo.steampowered.com/steamrt4/images/4.0.20261209.273066/SteamLinuxRuntime_4.tar.xz"],
+        "size": 175324116,
+        "sha256": "137c4bbb3527de425518e404b9b188c88f07886fecc29504134f29e7f28ee0ef",
+        "kind": "tar.xz"
       }
     ]
   },
   "sdl3": {
-    "version": "3.4.0",
+    "version": "3.4.22",
     "files": [
       {
-        "addresses": ["https://placeholder.invalid/sdl3.zip"],
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "addresses": ["https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip"],
+        "size": 1168379,
+        "sha256": "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
         "kind": "zip"
       }
     ]
@@ -74,13 +132,283 @@
     "version": "47",
     "files": [
       {
-        "addresses": ["https://placeholder.invalid/d3dcompiler_47.dll"],
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "addresses": ["https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab"],
+        "size": 9495635,
+        "sha256": "d951f1eefc051643ed28a0ba8bee804097bb9d6e7ee309d5c1be04f8272c0486",
         "kind": "plain"
       }
     ]
   },
-  "presets": [],
-  "fixes": []
+  "presets": [
+    {
+      "id": "very-low",
+      "name": "Very Low",
+      "line": "720p, textures much softer. Made for cards under 6 GB.",
+      "memory_from": 0,
+      "memory_to": 5500,
+      "settings": [
+        { "name": "--console", "value": "series-s", "source": "larp" },
+        { "name": "--stream-budget", "value": "2400", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "1280x720", "source": "larp" },
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_UPSCALER", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_UPSCALER_SCALE", "value": "performance", "source": "larp" },
+        { "name": "LARP_TEXTURE_DETAIL", "value": "2 levels down", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
+        { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+        { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_DISPLAY_MODE", "value": "borderless", "source": "larp" }
+      ]
+    },
+    {
+      "id": "low",
+      "name": "Low",
+      "line": "1080p, textures much softer. Made for 6 GB cards.",
+      "memory_from": 5500,
+      "memory_to": 7000,
+      "settings": [
+        { "name": "--console", "value": "series-s", "source": "larp" },
+        { "name": "--stream-budget", "value": "2400", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_UPSCALER", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_UPSCALER_SCALE", "value": "performance", "source": "larp" },
+        { "name": "LARP_TEXTURE_DETAIL", "value": "2 levels down", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
+        { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+        { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_DISPLAY_MODE", "value": "borderless", "source": "larp" }
+      ]
+    },
+    {
+      "id": "balanced",
+      "name": "Balanced",
+      "line": "1080p, textures a bit softer. Made for 8 GB cards.",
+      "memory_from": 7000,
+      "memory_to": 9000,
+      "settings": [
+        { "name": "--console", "value": "series-s", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_UPSCALER", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_UPSCALER_SCALE", "value": "balanced", "source": "larp" },
+        { "name": "LARP_TEXTURE_DETAIL", "value": "1 level down", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
+        { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+        { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_DISPLAY_MODE", "value": "borderless", "source": "larp" }
+      ]
+    },
+    {
+      "id": "high",
+      "name": "High",
+      "line": "1440p on a 16:9 screen of 1440p or more, full textures. Made for 10 to 12 GB cards.",
+      "memory_from": 9000,
+      "memory_to": 13500,
+      "settings": [
+        { "name": "--console", "value": "series-s", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "2560x1440", "source": "larp", "when": { "display_from": { "width": 2560, "height": 1440 } } },
+        { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_UPSCALER", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_UPSCALER_SCALE", "value": "quality", "source": "larp" },
+        { "name": "LARP_TEXTURE_DETAIL", "value": "full", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "maker": "nvidia", "families": ["rtx40", "rtx50"] } },
+        { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "maker": "amd", "families": ["rdna2", "rdna3", "rdna4"] } },
+        { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATOR", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_FRAME_GENERATOR", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" },
+        { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_DISPLAY_MODE", "value": "borderless", "source": "larp" }
+      ]
+    },
+    {
+      "id": "very-high",
+      "name": "Very High",
+      "line": "1440p on a 16:9 screen of 1440p or more, 4K on a 4K screen from 20 GB, full textures. Made for cards with 16 GB and more.",
+      "memory_from": 13500,
+      "settings": [
+        { "name": "--console", "value": "series-x", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "3840x2160", "source": "measured", "when": { "memory_from": 20000, "display_from": { "width": 3840, "height": 2160 } } },
+        { "name": "LARP_RESOLUTION", "value": "2560x1440", "source": "larp", "when": { "display_from": { "width": 2560, "height": 1440 } } },
+        { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_UPSCALER", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_UPSCALER_SCALE", "value": "quality", "source": "larp" },
+        { "name": "LARP_TEXTURE_DETAIL", "value": "full", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "maker": "nvidia", "families": ["rtx40", "rtx50"] } },
+        { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "maker": "amd", "families": ["rdna2", "rdna3", "rdna4"] } },
+        { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
+        { "name": "LARP_FRAME_GENERATOR", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_FRAME_GENERATOR", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" },
+        { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_DISPLAY_MODE", "value": "borderless", "source": "larp" }
+      ]
+    }
+  ],
+  "fixes": [
+    {
+      "id": "series-s-native",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2219650", "rdx 0x882000 rsi", "rdi 0x882000 rsp"]
+      },
+      "cause": "The Series S profile has no room for native 1080p upscaling.",
+      "setting": { "name": "LARP_UPSCALER_SCALE", "value": "quality" }
+    },
+    {
+      "id": "render-target-pool",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2473e88"],
+        "larp": ["v1.3.0"]
+      },
+      "cause": "With native upscaling at this output size, the game needs more memory for its pictures than this larp gives it.",
+      "setting": { "name": "LARP_UPSCALER_SCALE", "value": "quality" }
+    },
+    {
+      "id": "stream-budget",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2279daa"],
+        "memory_most": 7200,
+        "larp": ["v1.3.0", "v1.3.1"]
+      },
+      "cause": "The game waited for textures that larp gave it too little video memory to stream.",
+      "setting": { "name": "--stream-budget", "value": "2400" }
+    },
+    {
+      "id": "nvidia-shader-heap",
+      "crash": {
+        "exit_codes": [-2005270523, -2005270522],
+        "log": ["shader heap: 512 MiB, the driver's default"],
+        "system": "windows",
+        "maker": "nvidia"
+      },
+      "cause": "NVIDIA's driver gives larp 512 MB for shaders, and the game fills it.",
+      "step": "Open a terminal as administrator in larp's bin folder and run larp.exe nv-profile --mb 2048 on a card with 12 GB or more, or --mb 1024 on a card with 8 to 10 GB."
+    },
+    {
+      "id": "replacement-shaders",
+      "crash": {
+        "exit_codes": [1],
+        "log": ["no replacement shaders: none of these folders exists"]
+      },
+      "cause": "larp was started outside its full package, without its replacement shaders.",
+      "step": "Use larp's full package, and keep larp.exe in its bin folder beside shader-replace, dlss and fsr."
+    },
+    {
+      "id": "integrated-card",
+      "crash": {
+        "exit_codes": [-1073740791],
+        "log": ["no readback buffer for a texture the CPU reads by address (WaterTarget)"],
+        "system": "windows"
+      },
+      "cause": "Windows started the game on the processor's built-in graphics, or the card ran out of memory.",
+      "step": "In Windows Settings, under System, Display, Graphics, add larp.exe and set it to High performance."
+    },
+    {
+      "id": "missing-graphics-file",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x3e42541"]
+      },
+      "cause": "A file the game's pictures need is missing from the game's files.",
+      "step": "Copy the game's files again from a complete copy, and pick that folder in Sixstar."
+    },
+    {
+      "id": "files-not-beside-exe",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2237178"]
+      },
+      "cause": "The game cannot open the game's files: one is missing, damaged or renamed, or the game's executable lies in another folder.",
+      "step": "Keep the game's executable in the same folder as the game's files, with no copies named like (1)."
+    },
+    {
+      "id": "files-not-beside-exe-2",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2237320"]
+      },
+      "cause": "The game cannot open the game's files: one is missing, damaged or renamed, or the game's executable lies in another folder.",
+      "step": "Keep the game's executable in the same folder as the game's files, with no copies named like (1)."
+    },
+    {
+      "id": "damaged-files",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1ce6e13"]
+      },
+      "cause": "Some of the game's files were cut short or filled with zeros when they were copied.",
+      "step": "Compare the game's files with a complete copy, by size and then by SHA-256, and copy the ones that differ again."
+    },
+    {
+      "id": "damaged-files-2",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x29defb1"]
+      },
+      "cause": "Some of the game's files were cut short or filled with zeros when they were copied.",
+      "step": "Compare the game's files with a complete copy, by size and then by SHA-256, and copy the ones that differ again."
+    },
+    {
+      "id": "update-larp",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2473e88"],
+        "larp": ["v1.3.0"]
+      },
+      "cause": "This larp version has a bug that ends the game here.",
+      "step": "Update larp: its newer versions fix this crash."
+    },
+    {
+      "id": "amd-shader-compiler",
+      "crash": {
+        "exit_codes": [-1073741819],
+        "log": ["amdxc64.dll"],
+        "system": "windows",
+        "maker": "amd"
+      },
+      "cause": "AMD's shader compiler for Windows crashed on the game's shaders.",
+      "step": "Use larp's newest AMD build, delete larp's cache folder after the update, and start with the Series S profile."
+    },
+    {
+      "id": "nvidia-proton-compiler",
+      "crash": {
+        "exit_codes": [3],
+        "log": ["libnvidia-glvkspirv.so"],
+        "system": "linux",
+        "maker": "nvidia"
+      },
+      "cause": "The shader compiler of this Proton crashed on NVIDIA's driver.",
+      "step": "Use GE-Proton 11-17, the Proton Sixstar was tested with."
+    },
+    {
+      "id": "nvidia-proton-first-frame",
+      "crash": {
+        "exit_codes": [-2147483645],
+        "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2215c35", "stall: no frame begun for ", " s (frame 1); "],
+        "log_without": ["swap chain: presenting"],
+        "system": "linux",
+        "maker": "nvidia"
+      },
+      "cause": "This Proton never showed the game's first picture.",
+      "step": "Use GE-Proton 11-17, the Proton Sixstar was tested with."
+    },
+    {
+      "id": "radeon-rx-9000-mesa",
+      "crash": {
+        "exit_codes": [-2005270523],
+        "log": ["; device removed: "],
+        "system": "linux",
+        "maker": "amd",
+        "card": "RX 90"
+      },
+      "cause": "Mesa 26.2 and older fail at ray tracing on Radeon RX 9000 cards.",
+      "step": "Update Mesa to 26.3 or newer."
+    }
+  ]
 }

@@ -8,6 +8,7 @@ pub mod find;
 pub mod hardware;
 pub mod host_environment;
 pub mod list;
+pub mod preset;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 #[cfg(target_os = "linux")]

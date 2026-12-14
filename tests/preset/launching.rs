@@ -1,0 +1,372 @@
+//! What larp is started with: the preset's choices for the computer and the person's changes.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use sixstar::engine::list::{CardMaker, Fault, List, Source};
+use sixstar::engine::preset::{By, Card, Computer, Launch, Unusable, pick};
+
+use crate::{card, computer, list, preset};
+
+fn one(settings: Value) -> List {
+    list(json!([preset("only", 0, None, settings)]), json!([]))
+}
+
+fn launch(list: &List, computer: &Computer, changes: &[(&str, &str)]) -> Launch {
+    let changes: BTreeMap<String, String> = changes
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    Launch::new(list.presets.first(), computer, &changes)
+}
+
+/// Each setting as `name=value`, in order.
+fn set(launch: &Launch) -> Vec<String> {
+    launch
+        .settings
+        .iter()
+        .map(|set| format!("{}={}", set.setting.name(), set.setting.value()))
+        .collect()
+}
+
+#[test]
+fn first_choice_whose_condition_fits_counts() {
+    let list = one(json!([
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_UPSCALER", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
+        { "name": "LARP_UPSCALER", "value": "off", "source": "measured", "when": { "maker": "amd" } },
+        { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
+    ]));
+    let nvidia = computer(
+        Some(card("Card", Some(CardMaker::Nvidia), Some(8192))),
+        None,
+    );
+    assert_eq!(
+        set(&launch(&list, &nvidia, &[])),
+        ["LARP_UPSCALER=dlss", "LARP_REFLEX=boost"]
+    );
+    let amd = computer(Some(card("Card", Some(CardMaker::Amd), Some(8192))), None);
+    let started = launch(&list, &amd, &[]);
+    assert_eq!(set(&started), ["LARP_UPSCALER=fsr"]);
+    assert_eq!(started.settings[0].by, By::Preset(Source::Larp));
+    // None fits: larp keeps its own default.
+    for other in [
+        computer(Some(card("Card", Some(CardMaker::Intel), Some(8192))), None),
+        computer(Some(card("Card", None, Some(8192))), None),
+        computer(None, None),
+    ] {
+        assert_eq!(set(&launch(&list, &other, &[])), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn family_memory_and_display_conditions_need_the_fact() {
+    let list = one(json!([
+        { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "families": ["rtx40", "rdna3"] } },
+        { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "3840x2160", "source": "measured", "when": { "memory_from": 19456, "display_from": { "width": 3840, "height": 2160 } } },
+        { "name": "LARP_RESOLUTION", "value": "2560x1440", "source": "larp", "when": { "display_from": { "width": 2560, "height": 1440 } } },
+        { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
+    ]));
+    let cases = [
+        (
+            "NVIDIA GeForce RTX 4090",
+            CardMaker::Nvidia,
+            Some(24564),
+            Some((3840, 2160)),
+            ["2x", "3840x2160"],
+        ),
+        (
+            "NVIDIA GeForce RTX 4090",
+            CardMaker::Nvidia,
+            Some(19456),
+            Some((3840, 2160)),
+            ["2x", "3840x2160"],
+        ),
+        (
+            "NVIDIA GeForce RTX 4080",
+            CardMaker::Nvidia,
+            Some(19455),
+            Some((3840, 2160)),
+            ["2x", "2560x1440"],
+        ),
+        (
+            "NVIDIA GeForce RTX 4090",
+            CardMaker::Nvidia,
+            None,
+            Some((3840, 2160)),
+            ["2x", "2560x1440"],
+        ),
+        (
+            "NVIDIA GeForce RTX 3090",
+            CardMaker::Nvidia,
+            Some(24576),
+            Some((5120, 2880)),
+            ["off", "3840x2160"],
+        ),
+        (
+            "AMD Radeon RX 7900 XTX (RADV NAVI31)",
+            CardMaker::Amd,
+            Some(24560),
+            Some((2560, 1440)),
+            ["2x", "2560x1440"],
+        ),
+        (
+            "AMD Radeon RX 6800 XT",
+            CardMaker::Amd,
+            Some(16384),
+            Some((3440, 1440)),
+            ["off", "1920x1080"],
+        ),
+        (
+            "AMD Radeon RX 6800 XT",
+            CardMaker::Amd,
+            Some(16384),
+            Some((2560, 1600)),
+            ["off", "1920x1080"],
+        ),
+        (
+            "AMD Radeon RX 6800 XT",
+            CardMaker::Amd,
+            Some(16384),
+            Some((2559, 1439)),
+            ["off", "1920x1080"],
+        ),
+        (
+            "AMD Radeon RX 6800 XT",
+            CardMaker::Amd,
+            Some(16384),
+            None,
+            ["off", "1920x1080"],
+        ),
+        (
+            "AMD Radeon Graphics (RADV GFX1103_R1)",
+            CardMaker::Amd,
+            Some(4096),
+            Some((1920, 1080)),
+            ["2x", "1920x1080"],
+        ),
+        (
+            "Intel(R) Arc(TM) A770 Graphics",
+            CardMaker::Intel,
+            Some(16384),
+            Some((2560, 1440)),
+            ["off", "2560x1440"],
+        ),
+    ];
+    for (name, maker, mib, display, [generation, resolution]) in cases {
+        let computer = computer(Some(card(name, Some(maker), mib)), display);
+        assert_eq!(
+            set(&launch(&list, &computer, &[])),
+            [
+                format!("LARP_FRAME_GENERATION={generation}"),
+                format!("LARP_RESOLUTION={resolution}"),
+            ],
+            "{name} {mib:?} {display:?}"
+        );
+    }
+}
+
+#[test]
+fn card_family_comes_from_its_name() {
+    let cases = [
+        ("NVIDIA GeForce RTX 2060", CardMaker::Nvidia, Some("rtx20")),
+        (
+            "NVIDIA GeForce RTX 3080 Ti",
+            CardMaker::Nvidia,
+            Some("rtx30"),
+        ),
+        (
+            "NVIDIA GeForce RTX 4060 Laptop GPU",
+            CardMaker::Nvidia,
+            Some("rtx40"),
+        ),
+        ("NVIDIA GeForce RTX 5090", CardMaker::Nvidia, Some("rtx50")),
+        ("NVIDIA RTX 4000 Ada Generation", CardMaker::Nvidia, None),
+        ("NVIDIA RTX A4000", CardMaker::Nvidia, None),
+        ("NVIDIA GeForce GTX 1660 SUPER", CardMaker::Nvidia, None),
+        ("NVIDIA GeForce RTX 40900", CardMaker::Nvidia, None),
+        ("AMD Radeon RX 5700 XT", CardMaker::Amd, Some("rdna1")),
+        (
+            "AMD Radeon RX 6600 (RADV NAVI23)",
+            CardMaker::Amd,
+            Some("rdna2"),
+        ),
+        ("AMD Radeon RX 7900 XTX", CardMaker::Amd, Some("rdna3")),
+        (
+            "AMD Radeon RX 9070 XT (RADV GFX1201)",
+            CardMaker::Amd,
+            Some("rdna4"),
+        ),
+        ("AMD Radeon RX 580 Series", CardMaker::Amd, None),
+        (
+            "AMD Radeon Graphics (RADV GFX1036)",
+            CardMaker::Amd,
+            Some("rdna2"),
+        ),
+        (
+            "AMD Radeon 890M (RADV GFX1150)",
+            CardMaker::Amd,
+            Some("rdna3"),
+        ),
+        ("AMD Custom GPU 0405 (RADV VANGOGH)", CardMaker::Amd, None),
+        ("AMD Radeon Graphics (RADV GFX90C)", CardMaker::Amd, None),
+        // A family belongs to its maker.
+        ("Some RTX 4070", CardMaker::Amd, None),
+        ("Intel(R) Arc(TM) B580 Graphics", CardMaker::Intel, None),
+    ];
+    for (name, maker, family) in cases {
+        assert_eq!(card(name, Some(maker), None).family(), family, "{name}");
+    }
+    assert_eq!(card("NVIDIA GeForce RTX 4090", None, None).family(), None);
+}
+
+#[test]
+fn person_changes_win_and_bad_ones_are_left_out() {
+    let list = one(json!([
+        { "name": "--console", "value": "series-s", "source": "larp" },
+        { "name": "LARP_UPSCALER_SCALE", "value": "balanced", "source": "larp" },
+        { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+    ]));
+    let computer = computer(Some(card("Card", Some(CardMaker::Amd), Some(8192))), None);
+    let started = launch(
+        &list,
+        &computer,
+        &[
+            ("LARP_UPSCALER_SCALE", "quality"),
+            ("--stream-budget", "2400"),
+            ("LARP_DLSS_PATH", "C:\\x.dll"),
+            ("LARP_FRAME_RATE", "0"),
+        ],
+    );
+    assert_eq!(
+        set(&started),
+        [
+            "--console=series-s",
+            "LARP_UPSCALER_SCALE=quality",
+            "LARP_FRAME_RATE=30",
+            "--stream-budget=2400",
+        ]
+    );
+    let by: Vec<By> = started.settings.iter().map(|set| set.by).collect();
+    assert_eq!(
+        by,
+        [
+            By::Preset(Source::Larp),
+            By::Person,
+            By::Preset(Source::Larp),
+            By::Person
+        ]
+    );
+    assert_eq!(
+        started.unusable,
+        [
+            Unusable {
+                name: "LARP_DLSS_PATH".to_owned(),
+                why: Fault::UnknownSetting("LARP_DLSS_PATH".to_owned()),
+            },
+            Unusable {
+                name: "LARP_FRAME_RATE".to_owned(),
+                why: Fault::Value {
+                    name: "LARP_FRAME_RATE",
+                    value: "0".to_owned(),
+                },
+            },
+        ]
+    );
+    let variables: Vec<(&str, &str)> = started.variables().collect();
+    assert_eq!(
+        variables,
+        [
+            ("LARP_UPSCALER_SCALE", "quality"),
+            ("LARP_FRAME_RATE", "30")
+        ]
+    );
+    let arguments: Vec<&str> = started.arguments().collect();
+    assert_eq!(
+        arguments,
+        ["--console", "series-s", "--stream-budget", "2400"]
+    );
+    assert_eq!(started.value("LARP_UPSCALER_SCALE"), Some("quality"));
+    assert_eq!(started.value("LARP_REFLEX"), None);
+}
+
+#[test]
+fn without_a_preset_only_the_person_changes_count() {
+    let computer = computer(None, None);
+    let changes = BTreeMap::from([("LARP_REFLEX".to_owned(), "off".to_owned())]);
+    let started = Launch::new(None, &computer, &changes);
+    assert_eq!(set(&started), ["LARP_REFLEX=off"]);
+}
+
+#[test]
+fn choice_and_changes_stay_when_a_new_list_arrives() {
+    let old = list(
+        json!([
+            preset(
+                "low",
+                0,
+                Some(8000),
+                json!([{ "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" }])
+            ),
+            preset(
+                "high",
+                8000,
+                None,
+                json!([{ "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" }])
+            ),
+        ]),
+        json!([]),
+    );
+    let new = list(
+        json!([
+            preset(
+                "low",
+                0,
+                Some(6000),
+                json!([{ "name": "LARP_FRAME_RATE", "value": "40", "source": "measured" }])
+            ),
+            preset(
+                "high",
+                6000,
+                None,
+                json!([{ "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" }])
+            ),
+        ]),
+        json!([]),
+    );
+    let computer = computer(Some(card("Card", Some(CardMaker::Amd), Some(7000))), None);
+    let changes = BTreeMap::from([("LARP_REFLEX".to_owned(), "off".to_owned())]);
+    for (list, rate) in [(&old, "LARP_FRAME_RATE=30"), (&new, "LARP_FRAME_RATE=40")] {
+        let picked = pick(list, &computer, Some("low")).unwrap();
+        assert_eq!(picked.preset.id, "low");
+        assert_eq!(picked.gone, None);
+        let started = Launch::new(Some(picked.preset), &computer, &changes);
+        assert_eq!(set(&started), [rate, "LARP_REFLEX=off"]);
+    }
+    // Without a choice, the new limits move the same card.
+    assert_eq!(pick(&new, &computer, None).unwrap().preset.id, "high");
+    let gone = list(json!([preset("medium", 0, None, json!([]))]), json!([]));
+    let picked = pick(&gone, &computer, Some("low")).unwrap();
+    assert_eq!(
+        (picked.preset.id.as_str(), picked.gone.as_deref()),
+        ("medium", Some("low"))
+    );
+    let started = Launch::new(Some(picked.preset), &computer, &changes);
+    assert_eq!(set(&started), ["LARP_REFLEX=off"]);
+}
+
+#[test]
+fn card_of_unknown_family_fits_no_family_condition() {
+    let list = one(json!([
+        { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "families": ["rtx40"] } },
+    ]));
+    let unknown = Card {
+        name: "NVIDIA Graphics Device".to_owned(),
+        maker: Some(CardMaker::Nvidia),
+        video_memory: Some(16 << 30),
+    };
+    assert_eq!(unknown.family(), None);
+    let started = launch(&list, &computer(Some(unknown), None), &[]);
+    assert_eq!(set(&started), Vec::<String>::new());
+}
