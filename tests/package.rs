@@ -55,13 +55,17 @@ fn run(command: &mut Command, programs: &Path) -> (bool, String) {
     )
 }
 
-/// Copies what the scripts read from the repository, without the program's own source.
+/// Copies what the scripts read from the repository, without the program's own source: the files
+/// at the top of each folder, never the folders inside it, which no script reads.
 fn copy_packaging(to: &Path) {
     for folder in ["packaging", "ui/fonts/oswald"] {
         let copy = to.join(folder);
         fs::create_dir_all(&copy).expect("make the folder");
         for entry in fs::read_dir(repository().join(folder)).expect("list the folder") {
             let entry = entry.expect("read the folder");
+            if entry.file_type().expect("read the entry's type").is_dir() {
+                continue;
+            }
             fs::copy(entry.path(), copy.join(entry.file_name())).expect("copy the file");
         }
     }

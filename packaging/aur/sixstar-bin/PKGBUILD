@@ -1,0 +1,33 @@
+# Maintainer line: whoever uploads the package adds it here before the upload, with the name and address they choose to publish.
+# shellcheck shell=bash disable=SC2034,SC2154,SC2164 # makepkg reads these, sets srcdir and pkgdir, and stops at the first failed command
+pkgname=sixstar-bin
+_name=sixstar
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Sets up larp and starts the game, in one window'
+arch=('x86_64')
+url='https://github.com/uwuclxdy/sixstar'
+license=('GPL-3.0-only')
+# namcap sees only the linked libraries: the program loads the others itself and runs the programs.
+depends=(
+    # the sandbox, its sound, and Python for the program that starts the game under Proton
+    'bubblewrap' 'libpulse' 'pipewire' 'pipewire-pulse' 'python' 'wireplumber'
+    # the window on Wayland, its fonts and icon, and the search for the graphics card
+    'fontconfig' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libxkbcommon' 'vulkan-icd-loader' 'wayland'
+    # the window on X11
+    'libx11' 'libxcursor' 'libxi' 'libxkbcommon-x11' 'libxrender'
+)
+optdepends=('xdg-desktop-portal-gtk: the window to pick the game with, where the desktop brings none')
+provides=("$_name")
+conflicts=("$_name")
+# The release build strips the program itself (`strip = true` in Cargo.toml).
+options=('!strip' '!debug')
+source_x86_64=("$url/releases/download/v$pkgver/$_name-$pkgver-x86_64.tar.gz")
+sha256sums_x86_64=('869dfea55e0c52959059eba24f68c0162e0c38386e1d672e86f23d0eacccc571')
+
+package() {
+    cd "$_name-$pkgver-$CARCH"
+    install -Dm755 "bin/$_name" -t "$pkgdir/usr/bin/"
+    cp -dr --no-preserve=ownership share "$pkgdir/usr/"
+    mv "$pkgdir/usr/share/licenses/$_name" "$pkgdir/usr/share/licenses/$pkgname"
+}

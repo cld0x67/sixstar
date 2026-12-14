@@ -1,0 +1,63 @@
+# Maintainer line: whoever uploads the package adds it here before the upload, with the name and address they choose to publish.
+# shellcheck shell=bash disable=SC2034,SC2154,SC2164 # makepkg reads these, sets srcdir and pkgdir, and stops at the first failed command
+pkgname=sixstar
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Sets up larp and starts the game, in one window'
+arch=('x86_64')
+url='https://github.com/uwuclxdy/sixstar'
+license=('GPL-3.0-only')
+# namcap sees only the linked libraries: the program loads the others itself and runs the programs.
+depends=(
+    # the sandbox, its sound, and Python for the program that starts the game under Proton
+    'bubblewrap' 'libpulse' 'pipewire' 'pipewire-pulse' 'python' 'wireplumber'
+    # the window on Wayland, its fonts and icon, and the search for the graphics card
+    'fontconfig' 'glibc' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'libxkbcommon' 'vulkan-icd-loader'
+    'wayland'
+    # the window on X11
+    'libx11' 'libxcursor' 'libxi' 'libxkbcommon-x11' 'libxrender'
+)
+makedepends=('cargo' 'git')
+optdepends=('xdg-desktop-portal-gtk: the window to pick the game with, where the desktop brings none')
+# The checksum of a git source is that of `git archive` of the tag: it pins the tagged commit.
+source=("git+$url.git#tag=v$pkgver")
+sha256sums=('001d09ae3b99564bfb508db894bbd4bfbabb31dd6edda4a5d76fe2df82c0d8e1')
+
+_app_id=io.github.uwuclxdy.sixstar
+
+prepare() {
+    cd "$pkgname"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "$pkgname"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    # The program keeps the folders it was built from: give them the neutral names the release gives
+    # them, never this computer's home or user name.
+    # shellcheck source=/dev/null # the helper comes with the source, not beside this file
+    . packaging/private.sh
+    local folders folder name rust_flags
+    folders=$(private_folders)
+    read -ra rust_flags <<<"${RUSTFLAGS-}"
+    while IFS=$'\t' read -r folder name; do
+        rust_flags+=("--remap-path-prefix=$folder=$name")
+        CFLAGS+=" $(printf %q "-ffile-prefix-map=$folder=$name")"
+        CXXFLAGS+=" $(printf %q "-ffile-prefix-map=$folder=$name")"
+    done <<<"$folders"
+    CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f' && printf %s "${rust_flags[*]}")
+    export CARGO_ENCODED_RUSTFLAGS CFLAGS CXXFLAGS CC_SHELL_ESCAPED_FLAGS=1
+    cargo build --frozen --release --bin "$pkgname"
+}
+
+# No check(): the tests start bubblewrap and unshare, which need user namespaces that a build chroot
+# need not grant.
+
+package() {
+    cd "$pkgname"
+    install -Dm755 "target/release/$pkgname" -t "$pkgdir/usr/bin/"
+    install -Dm644 "packaging/$_app_id.desktop" -t "$pkgdir/usr/share/applications/"
+    cp -dr --no-preserve=ownership assets/icons "$pkgdir/usr/share/"
+}
