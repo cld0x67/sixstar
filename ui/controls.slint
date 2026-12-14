@@ -77,11 +77,14 @@ export component Control {
     in property <length> ring-width: self.width;
     in property <length> ring-height: self.height;
     out property <bool> has-hover: touch.has-hover;
+    /// The keyboard is on it, whether a Tab or a click put it there.
+    out property <bool> has-focus: focus.has-focus;
     out property <bool> has-ring: self.enabled && focus.has-focus && !self.by-pointer;
     private property <bool> by-pointer;
 
     callback activated();
 
+    forward-focus: focus;
     accessible-role: button;
     accessible-label: root.name;
     accessible-enabled: root.enabled;

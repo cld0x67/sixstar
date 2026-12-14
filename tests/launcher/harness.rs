@@ -1,0 +1,247 @@
+//! Runs the launcher on a test's own folders, system check and desktop portal, and hands over the
+//! screens it shows.
+
+#![allow(
+    dead_code,
+    clippy::allow_attributes,
+    reason = "each test file uses its own share"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use sixstar::engine::find;
+use sixstar::engine::hardware::{Needs, Problem, Report, Sandbox};
+use sixstar::engine::state::{Folders, Settings};
+use sixstar::ui::{Event, Launcher, Parts, Portal, Screen};
+
+/// Long enough for a search over a few test folders under any load.
+const WAIT: Duration = Duration::from_secs(20);
+
+pub(crate) const CONFIG: &[u8] =
+    b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Game configVersion=\"1\">\n  \
+<ExecutableList>\n    <Executable Name=\"game.exe\" Id=\"Game\" IsDevOnly=\"false\" />\n  \
+</ExecutableList>\n</Game>\n";
+pub(crate) const EXE: &[u8] = b"MZ this is no real program";
+
+/// A folder of the test's own under the build's folder for tests, with the launcher's two folders
+/// and a place for game folders.
+pub(crate) struct Home {
+    pub(crate) root: PathBuf,
+    /// Two levels down and beside a file, as the search's own tests lay theirs out.
+    pub(crate) games: PathBuf,
+}
+
+/// Tells apart two homes of one name that tests of one process make at the same time.
+static HOMES: AtomicUsize = AtomicUsize::new(0);
+
+impl Home {
+    pub(crate) fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "launcher-{name}-{}-{}",
+            std::process::id(),
+            HOMES.fetch_add(1, Ordering::Relaxed)
+        ));
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("clear the old test folder");
+        }
+        let games = root.join("around/games");
+        fs::create_dir_all(&games).expect("create the games folder");
+        fs::write(games.join("readme.txt"), b"text").expect("write the games folder's file");
+        let root = fs::canonicalize(root).expect("resolve the test folder");
+        let games = root.join("around/games");
+        Self { root, games }
+    }
+
+    pub(crate) fn folders(&self) -> Folders {
+        Folders {
+            config: self.root.join("config"),
+            data: self.root.join("data"),
+        }
+    }
+
+    pub(crate) fn settings(&self) -> Settings {
+        let loaded = Settings::load(&self.folders().config);
+        assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+        loaded.settings
+    }
+
+    /// A game folder whose config names `game.exe`.
+    pub(crate) fn game_folder(&self, name: &str) -> PathBuf {
+        let folder = self.games.join(name);
+        fs::create_dir_all(&folder).expect("create a game folder");
+        fs::write(folder.join("MicrosoftGame.Config"), CONFIG).expect("write a game config");
+        folder
+    }
+
+    pub(crate) fn exe(&self, path: &str) -> PathBuf {
+        self.file(path, EXE)
+    }
+
+    pub(crate) fn file(&self, path: &str, contents: &[u8]) -> PathBuf {
+        let path = self.games.join(path);
+        fs::create_dir_all(path.parent().expect("a file's folder")).expect("create its folder");
+        fs::write(&path, contents).expect("write a file");
+        path
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.root));
+    }
+}
+
+/// The system check a test hands in: it answers with the problems the test set, and keeps what it
+/// was asked.
+#[derive(Clone, Default)]
+pub(crate) struct FakeCheck {
+    pub(crate) problems: Arc<Mutex<Vec<Problem>>>,
+    pub(crate) asked: Arc<Mutex<Vec<Needs>>>,
+    pub(crate) trials: Arc<AtomicUsize>,
+}
+
+impl FakeCheck {
+    pub(crate) fn finding(problems: Vec<Problem>) -> Self {
+        let check = Self::default();
+        *check.problems.lock().expect("the problems") = problems;
+        check
+    }
+
+    pub(crate) fn asked(&self) -> Vec<Needs> {
+        self.asked.lock().expect("what the check was asked").clone()
+    }
+
+    pub(crate) fn trials(&self) -> usize {
+        self.trials.load(Ordering::SeqCst)
+    }
+}
+
+/// A launcher on a test's folders, and the screens it showed.
+pub(crate) struct Run {
+    pub(crate) launcher: Launcher,
+    screens: mpsc::Receiver<Screen>,
+    /// The last screen shown; none before the first.
+    last: Option<Screen>,
+    pub(crate) log: Arc<Mutex<Vec<String>>>,
+}
+
+pub(crate) struct Setup {
+    pub(crate) portal: Portal,
+    pub(crate) exe_from_folder: fn(&Path, &find::Cancel) -> Result<find::FolderAnswer, find::Stop>,
+    pub(crate) folder_from_exe: fn(&Path, &find::Cancel) -> Result<find::ExeAnswer, find::Stop>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            // No bus answers there: the window offers to type the path.
+            portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
+            exe_from_folder: find::exe_from_folder,
+            folder_from_exe: find::folder_from_exe,
+        }
+    }
+}
+
+impl Run {
+    pub(crate) fn start(home: &Home, check: &FakeCheck) -> Self {
+        Self::start_with(home, check, Setup::default())
+    }
+
+    pub(crate) fn start_with(home: &Home, check: &FakeCheck, setup: Setup) -> Self {
+        let (sender, screens) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let parts = Parts {
+            folders: Ok(home.folders()),
+            home: Some(home.root.clone()),
+            portal: setup.portal,
+            exe_from_folder: setup.exe_from_folder,
+            folder_from_exe: setup.folder_from_exe,
+            check: {
+                let check = check.clone();
+                Arc::new(move |needs: &Needs| {
+                    check
+                        .asked
+                        .lock()
+                        .expect("the asked list")
+                        .push(needs.clone());
+                    Report {
+                        cards: Vec::new(),
+                        card: None,
+                        wayland: None,
+                        problems: check.problems.lock().expect("the problems").clone(),
+                    }
+                })
+            },
+            trial: {
+                let trials = Arc::clone(&check.trials);
+                Arc::new(move || {
+                    trials.fetch_add(1, Ordering::SeqCst);
+                    Sandbox::Works
+                })
+            },
+            log: {
+                let log = Arc::clone(&log);
+                Arc::new(move |line: &str| log.lock().expect("the log").push(line.to_owned()))
+            },
+        };
+        let launcher = Launcher::start(parts, move |screen| {
+            drop(sender.send(screen));
+        })
+        .expect("start the launcher");
+        Self {
+            launcher,
+            screens,
+            last: None,
+            log,
+        }
+    }
+
+    pub(crate) fn handle(&self, event: Event) {
+        self.launcher.handle(event);
+    }
+
+    /// The screen shown now, when `wanted` accepts it, or the first one after it that it accepts.
+    pub(crate) fn until(&mut self, what: &str, wanted: impl Fn(&Screen) -> bool) -> Screen {
+        let end = Instant::now() + WAIT;
+        loop {
+            if let Some(last) = self.last.as_ref().filter(|last| wanted(last)) {
+                return last.clone();
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            match self.screens.recv_timeout(left) {
+                Ok(screen) => self.last = Some(screen),
+                Err(error) => {
+                    panic!(
+                        "{what}: no such screen ({error}); the last was {:?}",
+                        self.last
+                    )
+                }
+            }
+        }
+    }
+
+    /// The next screen shown.
+    pub(crate) fn next(&mut self) -> Screen {
+        let screen = self.screens.recv_timeout(WAIT).expect("a screen");
+        self.last = Some(screen.clone());
+        screen
+    }
+
+    /// The screens shown within `time`.
+    pub(crate) fn during(&mut self, time: Duration) -> Vec<Screen> {
+        let end = Instant::now() + time;
+        let mut shown = Vec::new();
+        while let Ok(screen) = self
+            .screens
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
+            self.last = Some(screen.clone());
+            shown.push(screen);
+        }
+        shown
+    }
+}

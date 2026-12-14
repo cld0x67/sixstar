@@ -1,7 +1,7 @@
 //! What the window shows and what a person did in it, with nothing about how it is drawn.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +38,56 @@ pub enum Slot {
     },
     /// The other one was chosen and this one could not be found from it.
     NotFound,
+    /// A path that can be played, with a sentence of its own in place of how it was found.
+    Told {
+        path: PathBuf,
+        sentence: String,
+    },
+    /// Nothing that can be played, and the sentence that says why and what to do.
+    Refused {
+        path: Option<PathBuf>,
+        sentence: String,
+    },
+    /// A search from the path in this slot is under way; `slow` once it took longer than a person
+    /// waits without a word.
+    Searching {
+        path: PathBuf,
+        slow: bool,
+    },
+    /// Several paths fit and none is taken: the person picks one from the list.
+    Several {
+        path: Option<PathBuf>,
+        sentence: String,
+        matches: Vec<Match>,
+    },
+    /// No window to choose in: the person types the path.
+    Typing {
+        sentence: String,
+    },
+}
+
+impl Slot {
+    /// The path the game can be played with, where the slot holds one.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Filled { path, .. } | Self::Told { path, .. } => Some(path),
+            Self::Empty
+            | Self::NotFound
+            | Self::Refused { .. }
+            | Self::Searching { .. }
+            | Self::Several { .. }
+            | Self::Typing { .. } => None,
+        }
+    }
+}
+
+/// One path of a [`Slot::Several`] list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    pub path: PathBuf,
+    /// How it was found; `None` where the list's sentence says it.
+    pub origin: Option<Origin>,
 }
 
 /// How a path came into its slot. Where it was found is told from the chosen game folder, or from
@@ -48,6 +98,15 @@ pub enum Origin {
     FoundInside,
     FoundBeside,
     FoundAbove,
+    /// The game folder, found in the folder the person chose.
+    FoundBelow,
+}
+
+/// Which of the two slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Folder,
+    Exe,
 }
 
 /// What the launcher is doing. A missing folder or exe keeps Play disabled in every stage but
@@ -56,6 +115,10 @@ pub enum Origin {
 pub enum Stage {
     #[default]
     Ready,
+    /// Ready, with one sentence of advice in place of "Ready to play.".
+    Advised(String),
+    /// The system check has not answered yet.
+    Checking,
     /// Something besides the two files is missing: one sentence naming it and how to fix it.
     Blocked(String),
     Getting(Vec<Step>),
@@ -121,10 +184,14 @@ pub enum Reason {
 }
 
 /// What a person asked for. The window changes nothing by itself: it shows the next [`Screen`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     ChooseFolder,
     ChooseExe,
+    /// A path typed into a [`Slot::Typing`] and confirmed with Enter.
+    Typed(Which, PathBuf),
+    /// Index into the [`Slot::Several`] list of that slot.
+    PickMatch(Which, usize),
     Play,
     Stop,
     CancelGetting,

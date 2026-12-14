@@ -5,6 +5,7 @@ mod tester;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use sixstar::engine::hardware;
@@ -37,7 +38,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         None if cli.play => play::play(),
-        None => match ui::run() {
+        None => match ui::run(ui::Parts::this_computer(Arc::new(|line: &str| {
+            eprintln!("{line}");
+        }))) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("error: {error}");

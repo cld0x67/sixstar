@@ -161,9 +161,39 @@ fn status_names_the_one_missing_thing() {
             "Install bubblewrap to play.",
         ),
         (
-            "the folder before something else",
+            "something else before the folder",
+            Screen {
+                stage: blocked.clone(),
+                exe: exe.clone(),
+                ..screens::empty()
+            },
+            "Install bubblewrap to play.",
+        ),
+        (
+            "something else before both",
             Screen {
                 stage: blocked,
+                ..screens::empty()
+            },
+            "Install bubblewrap to play.",
+        ),
+        (
+            "the folder before advice",
+            Screen {
+                stage: Stage::Advised(
+                    "The game runs faster on Linux 6.14 or newer. Install your system's updates \
+                     to get it."
+                        .into(),
+                ),
+                exe: exe.clone(),
+                ..screens::empty()
+            },
+            "Choose the game folder to play.",
+        ),
+        (
+            "the folder before the check",
+            Screen {
+                stage: Stage::Checking,
                 exe,
                 ..screens::empty()
             },
@@ -200,6 +230,24 @@ fn status_names_the_one_missing_thing() {
             "{missing}: {:?}",
             opened.words()
         );
+        // What stops the game stands in the error colour; the slots still ask for their files.
+        let colour = if matches!(screen.stage, Stage::Blocked(_)) {
+            [0xFE, 0xC4, 0xD7]
+        } else {
+            [0xE1, 0xDE, 0xE0]
+        };
+        assert_eq!(opened.text(sentence).color, colour, "{missing}");
+        for (slot, choose) in [
+            (&screen.folder, "CHOOSE FOLDER"),
+            (&screen.exe, "CHOOSE EXE"),
+        ] {
+            if slot.path().is_none() {
+                assert!(
+                    opened.words().iter().any(|text| text == choose),
+                    "{missing}: {choose}"
+                );
+            }
+        }
     }
 }
 

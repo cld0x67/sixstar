@@ -68,6 +68,21 @@ impl State {
             .as_deref()
             .or_else(|| loaded.settings.game_exe.as_deref().and_then(Path::parent));
         check_data_folder(&data, &config, game)?;
+        // A chosen folder that was used and has lost its lock file lies on a drive that is not
+        // mounted: made anew, it would lie on the disk under the mount point, without the saves.
+        let gone = loaded.settings.data_folder.is_some()
+            && loaded.settings.used_data_folder.as_deref() == Some(data.as_path())
+            && !instance::was_claimed(&data);
+        if gone {
+            return Err(DataFolderError::Io {
+                path: data,
+                source: io::Error::new(
+                    ErrorKind::NotFound,
+                    "the data folder used before is empty or gone: its drive may not be there",
+                ),
+            }
+            .into());
+        }
         let data_claim = instance::DataClaim::acquire(&data)?;
         let recovered = loaded
             .unreadable
@@ -90,9 +105,12 @@ impl State {
         &mut self.settings
     }
 
-    /// Writes the settings file; the launcher holds the only copy, so a crash never splits it.
+    /// Writes the settings file; the launcher holds the only copy, so a crash never splits it. The
+    /// file also names the data folder in use, which a later start does not make anew once gone.
     pub fn save(&self) -> Result<(), SaveError> {
-        self.settings.save(&self.config)
+        let mut settings = self.settings.clone();
+        settings.used_data_folder = Some(self.data.clone());
+        settings.save(&self.config)
     }
 
     /// The reason the old settings file was unreadable and where it was kept, when it happened.

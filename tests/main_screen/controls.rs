@@ -42,28 +42,39 @@ fn controls_of_states() -> [StateControls; 6] {
         (
             "empty",
             screens::empty(),
-            order(&[choose_folder, choose_exe], &[]),
+            order(&[choose_folder, choose_exe.clone()], &[]),
         ),
         (
             "found",
             screens::found(),
-            order(&[change_folder, change_exe, ("Play", Event::Play)], &[]),
+            order(
+                &[
+                    change_folder.clone(),
+                    change_exe.clone(),
+                    ("Play", Event::Play),
+                ],
+                &[],
+            ),
         ),
         (
             "getting",
             screens::getting(),
-            order(&[change_folder, change_exe], &[cancel]),
+            order(&[change_folder.clone(), change_exe.clone()], &[cancel]),
         ),
         (
             "stuck",
             screens::stuck(),
-            order(&[change_folder, choose_exe], &[]),
+            order(&[change_folder.clone(), choose_exe], &[]),
         ),
         (
             "crash",
             screens::crash(),
             order(
-                &[change_folder, change_exe, ("Play again", Event::Play)],
+                &[
+                    change_folder.clone(),
+                    change_exe.clone(),
+                    ("Play again", Event::Play),
+                ],
                 &[copy, full_log],
             ),
         ),
@@ -97,7 +108,11 @@ fn tab_walks_the_controls_and_space_or_enter_presses_them() {
             opened.headless.press(Key::Tab);
             assert_eq!(opened.focused().as_deref(), Some(name), "{state}");
             opened.headless.press(Key::Space);
-            assert_eq!(opened.events(), [event], "{state}: Space on {name}");
+            assert_eq!(
+                opened.events(),
+                std::slice::from_ref(&event),
+                "{state}: Space on {name}"
+            );
             opened.headless.press(Key::Return);
             assert_eq!(opened.events(), [event], "{state}: Enter on {name}");
         }

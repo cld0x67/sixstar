@@ -191,12 +191,57 @@ impl HeadlessWindow {
             .dispatch_event(WindowEvent::PointerReleased { position, button });
     }
 
+    /// Turns the wheel under the pointer: a negative `delta_y` moves what is below into view.
+    pub(crate) fn scroll(&self, (x, y): (f32, f32), delta_y: f32) {
+        self.point_at((x, y));
+        self.window.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y,
+        });
+        self.advance(Duration::from_secs(1));
+    }
+
+    /// Holds the button down at `from`, moves to `to` in ten steps of 20 ms, and lets go there.
+    pub(crate) fn drag(&self, from: (f32, f32), to: (f32, f32)) {
+        let button = PointerEventButton::Left;
+        self.point_at(from);
+        self.window.dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(from.0, from.1),
+            button,
+        });
+        for step in 1..=10_u8 {
+            let share = f32::from(step) / 10.0;
+            self.advance(Duration::from_millis(20));
+            self.point_at((
+                (to.0 - from.0).mul_add(share, from.0),
+                (to.1 - from.1).mul_add(share, from.1),
+            ));
+        }
+        self.window.dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(to.0, to.1),
+            button,
+        });
+        self.advance(Duration::from_secs(1));
+    }
+
     pub(crate) fn press(&self, key: Key) {
         let text = SharedString::from(key);
         self.window
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         self.window
             .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Types each letter as its own key press.
+    pub(crate) fn type_text(&self, text: &str) {
+        for letter in text.chars() {
+            let text = SharedString::from(letter.to_string());
+            self.window
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            self.window
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
     }
 
     /// What a key sends while it is held down.

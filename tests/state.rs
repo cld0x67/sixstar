@@ -1348,6 +1348,64 @@ fn a_chosen_data_folder_is_used_at_the_next_start() {
     );
 }
 
+/// Chooses `chosen` as the data folder and saves once from a start that used it.
+fn used_once(folders: &Folders, chosen: &Path) {
+    let mut settings = Settings::default();
+    settings.data_folder = Some(chosen.to_owned());
+    settings.save(&folders.config).expect("save the choice");
+    let state = State::open(folders.clone()).expect("open the chosen data folder");
+    state.save().expect("save once with it");
+}
+
+fn refused_as_gone(result: Result<State, StartError>, chosen: &Path) {
+    match result {
+        Err(StartError::DataFolder(DataFolderError::Io { path, source })) => {
+            assert_eq!(path, chosen);
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("expected the gone data folder to be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_used_data_folder_on_a_drive_that_is_gone_is_not_made_anew() {
+    let root = scratch("gone-drive");
+    let folders = folders(&root);
+    let drive = root.join("drive");
+    let chosen = drive.join("sixstar");
+    used_once(&folders, &chosen);
+    fs::remove_dir_all(&drive).expect("unplug the drive");
+
+    refused_as_gone(State::open(folders), &chosen);
+    assert!(!drive.exists(), "the data folder was made anew");
+}
+
+#[test]
+fn a_used_data_folder_that_is_an_empty_mount_point_now_is_left_empty() {
+    let root = scratch("empty-mount-point");
+    let folders = folders(&root);
+    let chosen = root.join("mount-point");
+    used_once(&folders, &chosen);
+    fs::remove_dir_all(&chosen).expect("unplug the drive");
+    fs::create_dir_all(&chosen).expect("leave the empty mount point");
+
+    refused_as_gone(State::open(folders), &chosen);
+    assert!(entries(&chosen).is_empty(), "{:?}", entries(&chosen));
+}
+
+#[test]
+fn the_default_data_folder_is_made_anew_when_it_is_gone() {
+    let root = scratch("default-gone");
+    let folders = folders(&root);
+    {
+        let state = State::open(folders.clone()).expect("open the default data folder");
+        state.save().expect("save once with it");
+    }
+    fs::remove_dir_all(&folders.data).expect("remove the data folder");
+    let state = State::open(folders.clone()).expect("make the default data folder again");
+    assert_eq!(state.data_folder(), folders.data);
+}
+
 #[test]
 fn a_change_saved_through_the_state_survives_a_restart() {
     let root = scratch("state-save");

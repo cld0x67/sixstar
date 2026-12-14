@@ -1,0 +1,350 @@
+//! Choose opens the desktop's own window through the desktop portal; where none answers, the slot
+//! asks for the path to be typed (C1-a). Each test runs a bus of its own with a portal of its own on
+//! it, never the session's.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+
+use rustix::process::{Pid, Signal, kill_process};
+use sixstar::engine::hardware::Problem;
+use sixstar::ui::{Event, Origin, Portal, PortalError, Slot, Stage, Which};
+use zbus::blocking::connection::Builder;
+use zbus::blocking::{Connection, MessageIterator};
+use zbus::message::Type;
+use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+
+use crate::{FakeCheck, Home, Run, Setup};
+
+/// A D-Bus daemon of the test's own, with no service it could start by itself.
+struct Bus {
+    daemon: Child,
+    address: String,
+    /// A socket's path has room for about a hundred bytes: the build's folder is too deep.
+    _sockets: tempfile::TempDir,
+}
+
+impl Bus {
+    fn start(folder: &Path) -> Self {
+        let sockets = tempfile::Builder::new()
+            .prefix("sixstar-bus")
+            .tempdir()
+            .expect("create the bus's folder");
+        let config = folder.join("bus.conf");
+        fs::write(
+            &config,
+            format!(
+                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
+                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\
+                 <type>session</type><listen>unix:tmpdir={}</listen><auth>EXTERNAL</auth>\
+                 <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n",
+                sockets.path().display()
+            ),
+        )
+        .expect("write the bus's config");
+        // `timeout` ends the daemon even when the test dies before its `Drop`.
+        let mut daemon = Command::new("timeout")
+            .args(["120", "dbus-daemon", "--nofork", "--print-address"])
+            .arg(format!("--config-file={}", config.display()))
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.take().expect("the daemon's output"))
+            .read_line(&mut address)
+            .expect("read the bus's address");
+        let address = address.trim().to_owned();
+        assert!(address.starts_with("unix:"), "no address: {address:?}");
+        Self {
+            daemon,
+            address,
+            _sockets: sockets,
+        }
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let pid = Pid::from_raw(i32::try_from(self.daemon.id()).expect("a process id"))
+            .expect("a process id");
+        // A daemon that already ended takes no signal; `wait` collects it all the same.
+        let _signalled = kill_process(pid, Signal::TERM);
+        drop(self.daemon.wait());
+    }
+}
+
+/// How the test's portal ends a choice.
+#[derive(Clone)]
+enum Answer {
+    Chosen(String),
+    Cancelled,
+    Failed,
+    /// Opens its window, then ends without an answer.
+    Vanishes,
+}
+
+/// What the test's portal was asked.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    title: String,
+    directory: bool,
+    current_folder: Option<Vec<u8>>,
+}
+
+/// Owns the portal's name on `bus` and answers every choice with `answer`.
+fn portal(bus: &Bus, answer: Answer) -> mpsc::Receiver<Asked> {
+    let connection = Builder::address(bus.address.as_str())
+        .expect("the bus's address")
+        .build()
+        .expect("connect the test's portal");
+    // Listening starts before the name is taken: a call that comes before the thread runs waits
+    // in the stream instead of being dropped.
+    let messages = MessageIterator::from(&connection);
+    connection
+        .request_name("org.freedesktop.portal.Desktop")
+        .expect("the portal's name");
+    let (sender, asked) = mpsc::channel();
+    thread::spawn(move || serve(&connection, messages, &answer, &sender));
+    asked
+}
+
+fn serve(
+    connection: &Connection,
+    messages: MessageIterator,
+    answer: &Answer,
+    asked: &mpsc::Sender<Asked>,
+) {
+    for message in messages {
+        let Ok(message) = message else { return };
+        let header = message.header();
+        if header.message_type() != Type::MethodCall
+            || header
+                .member()
+                .is_none_or(|member| member.as_str() != "OpenFile")
+        {
+            continue;
+        }
+        let (_parent, title, options): (String, String, HashMap<String, OwnedValue>) =
+            message.body().deserialize().expect("OpenFile's arguments");
+        let text = |name: &str| -> Option<String> {
+            String::try_from(options.get(name)?.try_clone().ok()?).ok()
+        };
+        let token = text("handle_token").expect("a handle token");
+        let sender = header.sender().expect("a caller").to_string();
+        let handle = format!(
+            "/org/freedesktop/portal/desktop/request/{}/{token}",
+            sender.trim_start_matches(':').replace('.', "_")
+        );
+        connection
+            .reply(
+                &header,
+                &ObjectPath::try_from(handle.as_str()).expect("a path"),
+            )
+            .expect("answer OpenFile");
+        let directory = options
+            .get("directory")
+            .and_then(|value| bool::try_from(value).ok())
+            .unwrap_or(false);
+        let current_folder = options
+            .get("current_folder")
+            .and_then(|value| Vec::<u8>::try_from(value.try_clone().ok()?).ok());
+        drop(asked.send(Asked {
+            title,
+            directory,
+            current_folder,
+        }));
+        let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
+            Answer::Chosen(uri) => (0, HashMap::from([("uris", Value::from(vec![uri.clone()]))])),
+            Answer::Cancelled => (1, HashMap::new()),
+            Answer::Failed => (2, HashMap::new()),
+            // Its connection closes with the thread, which gives up the portal's name.
+            Answer::Vanishes => return,
+        };
+        connection
+            .emit_signal(
+                Some(sender.as_str()),
+                handle.as_str(),
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(code, results),
+            )
+            .expect("send the answer");
+    }
+}
+
+#[test]
+fn a_folder_is_chosen_in_the_portals_window() {
+    let home = Home::new("portal-folder");
+    let bus = Bus::start(&home.root);
+    let asked = portal(
+        &bus,
+        Answer::Chosen("file:///mnt/my%20games/f%C3%BCr%FF".to_owned()),
+    );
+    let chosen = Portal::at(bus.address.clone())
+        .choose(Which::Folder, Some(Path::new("/mnt")))
+        .expect("a choice");
+    assert_eq!(
+        chosen,
+        Some(PathBuf::from(std::ffi::OsString::from(
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(
+                b"/mnt/my games/f\xc3\xbcr\xff"
+            )
+        )))
+    );
+    assert_eq!(
+        asked.recv().expect("the portal was asked"),
+        Asked {
+            title: "Game folder".to_owned(),
+            directory: true,
+            current_folder: Some(b"/mnt\0".to_vec()),
+        }
+    );
+}
+
+#[test]
+fn an_exe_is_chosen_as_a_file_and_a_closed_window_chooses_nothing() {
+    let home = Home::new("portal-exe");
+    let bus = Bus::start(&home.root);
+    let asked = portal(&bus, Answer::Cancelled);
+    let chosen = Portal::at(bus.address.clone())
+        .choose(Which::Exe, None)
+        .expect("an answer");
+    assert_eq!(chosen, None);
+    assert_eq!(
+        asked.recv().expect("the portal was asked"),
+        Asked {
+            title: "Game exe".to_owned(),
+            directory: false,
+            current_folder: None,
+        }
+    );
+}
+
+#[test]
+fn a_portal_that_fails_or_is_not_there_is_an_error() {
+    let home = Home::new("portal-errors");
+    let bus = Bus::start(&home.root);
+    let nobody = Portal::at(bus.address.clone()).choose(Which::Folder, None);
+    assert!(
+        matches!(nobody, Err(PortalError::Bus(_))),
+        "no portal on the bus: {nobody:?}"
+    );
+    let _asked = portal(&bus, Answer::Failed);
+    let failed = Portal::at(bus.address.clone()).choose(Which::Folder, None);
+    assert!(
+        matches!(failed, Err(PortalError::Ended(2))),
+        "the portal failed: {failed:?}"
+    );
+}
+
+#[test]
+fn a_portal_that_ends_with_its_window_open_lets_the_path_be_typed() {
+    let home = Home::new("portal-vanishes");
+    let bus = Bus::start(&home.root);
+    let asked = portal(&bus, Answer::Vanishes);
+    let (sender, answer) = mpsc::channel();
+    let portal_at = Portal::at(bus.address.clone());
+    thread::spawn(move || drop(sender.send(portal_at.choose(Which::Folder, None))));
+    asked.recv().expect("the portal was asked");
+    let answer = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("an answer once the portal ended");
+    assert!(
+        matches!(answer, Err(PortalError::Gone)),
+        "the portal ended: {answer:?}"
+    );
+
+    let _asked = portal(&bus, Answer::Vanishes);
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..Setup::default()
+        },
+    );
+    run.handle(Event::ChooseFolder);
+    run.until("the box to type in", |screen| {
+        matches!(screen.folder, Slot::Typing { .. })
+    });
+}
+
+#[test]
+fn change_runs_the_search_on_what_the_portal_chose() {
+    let home = Home::new("portal-search");
+    let game = home.game_folder("my-game");
+    let exe = home.exe("my-game/game.exe");
+    let bus = Bus::start(&home.root);
+    let _asked = portal(&bus, Answer::Chosen(format!("file://{}", game.display())));
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..Setup::default()
+        },
+    );
+    run.handle(Event::ChooseFolder);
+    let screen = run.until("the exe is found", |screen| {
+        matches!(screen.exe, Slot::Filled { .. })
+    });
+    assert_eq!(
+        screen.folder,
+        Slot::Filled {
+            path: game,
+            origin: Origin::Chosen
+        }
+    );
+    assert_eq!(
+        screen.exe,
+        Slot::Filled {
+            path: exe,
+            origin: Origin::FoundInside
+        }
+    );
+}
+
+#[test]
+fn without_a_portal_the_path_is_typed_and_searched_from() {
+    let home = Home::new("typed");
+    let game = home.game_folder("my-game");
+    let exe = home.exe("my-game/game.exe");
+    let check = FakeCheck::finding(vec![Problem::NoDesktopPortal {
+        package: Some("xdg-desktop-portal-gtk"),
+    }]);
+    let mut run = Run::start(&home, &check);
+    let sentence = "Choosing folders in a window needs the xdg-desktop-portal-gtk package. Until \
+                    it's installed, type the path instead.";
+    let screen = run.until("the check answered", |screen| {
+        matches!(screen.stage, Stage::Advised(_))
+    });
+    assert_eq!(screen.stage, Stage::Advised(sentence.to_owned()));
+
+    run.handle(Event::ChooseExe);
+    let screen = run.until("the slot asks for the path", |screen| {
+        matches!(screen.exe, Slot::Typing { .. })
+    });
+    assert_eq!(
+        screen.exe,
+        Slot::Typing {
+            sentence: sentence.to_owned()
+        }
+    );
+
+    run.handle(Event::Typed(Which::Exe, exe));
+    let screen = run.until("the folder is found", |screen| {
+        matches!(screen.folder, Slot::Filled { .. })
+    });
+    assert_eq!(
+        screen.folder,
+        Slot::Filled {
+            path: game,
+            origin: Origin::FoundInside
+        }
+    );
+}

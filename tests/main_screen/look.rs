@@ -11,7 +11,7 @@ use crate::common::{Picture, Rgb};
 use crate::opened::Opened;
 
 /// Contrast as WCAG 2 defines it.
-fn contrast(a: Rgb, b: Rgb) -> f64 {
+pub(crate) fn contrast(a: Rgb, b: Rgb) -> f64 {
     let luminance = |color: Rgb| {
         let linear = color.map(|channel| {
             let channel = f64::from(channel) / 255.0;
@@ -39,7 +39,7 @@ fn contrast_knows_the_published_values() {
 
 /// The lowest contrast of a text against the pixels around it: no letter reaches those, and the
 /// page and the bars run on evenly behind the text, so the brightest of them is among these.
-fn lowest_contrast(picture: &Picture, text: &DrawnText) -> f64 {
+pub(crate) fn lowest_contrast(picture: &Picture, text: &DrawnText) -> f64 {
     picture
         .around(text.ink)
         .map(|behind| contrast(text.color, behind))

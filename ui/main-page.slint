@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import {
-    ArrowButton, FittedText, Hairline, Heading, PlayBar, StepDot, SwitchRow, TextButton
+    ArrowButton, Control, FittedText, Hairline, Heading, PlayBar, StepDot, SwitchRow, TextButton
 } from "controls.slint";
 import { Air } from "pool-float.slint";
 
@@ -13,11 +13,41 @@ export struct PathView {
     name-end: string,
 }
 
+/// One path of a list to pick from, with how it was found.
+export struct MatchView {
+    path: PathView,
+    note: string,
+}
+
+/// A shortened path that is asked to be read whole, and where its short form stands.
+struct Unfolding {
+    /// Holds nothing while nobody asks.
+    path: string,
+    note: string,
+    /// The pointer asks, not the keyboard.
+    by-pointer: bool,
+    /// The keyboard is on the row the path stands in, so the box takes the row's ring.
+    ring: bool,
+    /// The short form's first letter, and the width of its line.
+    x: length,
+    y: length,
+    width: length,
+    /// How far the box reaches left of the first letter and above it.
+    pad-x: length,
+    pad-y: length,
+    /// What the pointer may stand on without folding the path: the short form's own place.
+    keep-top: length,
+    keep-bottom: length,
+}
+
 export struct SlotView {
     /// Holds nothing while there is no file to show.
     path: PathView,
     note: string,
     is-problem: bool,
+    /// Asks for the path to be typed instead of chosen.
+    typing: bool,
+    matches: [MatchView],
 }
 
 export struct SwitchView {
@@ -45,6 +75,8 @@ export global MainView {
     /// Makes the bar ask for a stop instead of a start.
     in property <bool> running;
     in property <string> status;
+    /// The status names what stops the game.
+    in property <bool> status-is-problem;
 
     in property <[SwitchView]> switches;
 
@@ -61,6 +93,9 @@ export global MainView {
 
     callback choose-folder();
     callback choose-exe();
+    /// `slot` is 0 for the game folder and 1 for the game exe.
+    callback typed(slot: int, text: string);
+    callback pick-match(slot: int, index: int);
     callback play();
     callback stop();
     callback cancel();
@@ -120,20 +155,273 @@ component PathLine inherits Rectangle {
     }
 }
 
+/// A box to type a path into, for a desktop without a window to choose one in.
+component TypeField inherits Rectangle {
+    in property <string> name;
+
+    callback accepted(text: string);
+
+    height: 26px;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: input.has-focus ? Theme.white : Theme.white.with-alpha(30%);
+    background: Theme.ink.with-alpha(46%);
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 2 * self.x;
+        height: parent.height;
+        color: Theme.white;
+        font-size: 14px;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-label: root.name;
+        accepted => {
+            root.accepted(self.text);
+        }
+    }
+}
+
+/// One path of a list to pick from: a click or Enter takes it.
+component MatchRow inherits Control {
+    in property <MatchView> match;
+    in property <length> inset;
+    in property <length> path-y;
+    out property <bool> shortened: path.shortened;
+
+    height: 46px;
+    // Inside the row, which the list's box cuts off at its edges.
+    ring-gap: 1px;
+    ring-radius: 3px;
+    ring-x: 3px;
+    ring-y: 3px;
+    ring-width: self.width - 6px;
+    ring-height: self.height - 6px;
+    accessible-description: root.match.note;
+
+    Rectangle {
+        background: root.has-hover ? Theme.white.with-alpha(8%) : Theme.white.with-alpha(0%);
+    }
+
+    path := PathLine {
+        x: root.inset;
+        y: root.path-y;
+        width: parent.width - 2 * self.x;
+        path: root.match.path;
+        accessible-role: none;
+    }
+
+    Line {
+        x: root.inset;
+        y: 24px;
+        width: parent.width - 2 * self.x;
+        text: root.match.note;
+        color: Theme.body;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+/// The paths a search found where it may take none of them: the person picks one. A list longer
+/// than its box scrolls, shows a bar for the part in view, and keeps the keyboard on a row all in
+/// view: Tab scrolls to the row it reaches, and a row the box stops showing all of, after a scroll
+/// or a lower window, hands the keyboard to the nearest row the box shows. A row whose path is
+/// shortened asks for it to be read whole while the pointer or the keyboard is on it; the box
+/// would cut that off, so the page draws it.
+component MatchList inherits Rectangle {
+    in property <[MatchView]> matches;
+    in property <int> rows-shown;
+    private property <length> row-height: 46px;
+    private property <length> inset: 12px;
+    private property <bool> overflows: self.matches.length > self.rows-shown;
+    private property <length> bar-room: self.overflows ? 10px : 0px;
+    private property <length> hidden-height: max(0px, flick.content-height - flick.height);
+    private property <int> first-in-view: ceil(-flick.content-y / root.row-height);
+    private property <int> last-in-view:
+        floor((flick.height - flick.content-y) / root.row-height) - 1;
+    /// The row that is to take the keyboard from one that left the box.
+    private property <int> handed-to: -1;
+    /// The rows with a shortened path that the pointer and the keyboard are on, and which of the
+    /// two came last. A row moved away under a still pointer keeps its hover: only one the box
+    /// shows counts.
+    private property <int> pointed: -1;
+    private property <int> ringed: -1;
+    private property <bool> pointer-last;
+    private property <bool> pointed-in-box: self.pointed >= 0
+        && (self.pointed + 1) * self.row-height + flick.content-y > 0
+        && self.pointed * self.row-height + flick.content-y < flick.height;
+    private property <int> unfolded:
+        self.pointed-in-box && (self.pointer-last || self.ringed < 0) ? self.pointed : self.ringed;
+    private property <MatchView> unfolded-match: self.matches[max(0, self.unfolded)];
+    private property <length> unfolded-top:
+        flick.y + flick.content-y + self.unfolded * self.row-height;
+    out property <Unfolding> unfolding: {
+        path: self.unfolded >= 0 && self.unfolded < self.matches.length
+            ? self.unfolded-match.path.whole : "",
+        note: self.unfolded-match.note,
+        by-pointer: self.unfolded == self.pointed,
+        ring: self.unfolded == self.ringed,
+        x: flick.x + self.inset,
+        y: self.unfolded-top + self.path-y(self.unfolded-match.note),
+        width: flick.width - 2 * self.inset,
+        pad-x: self.inset,
+        pad-y: self.path-y(self.unfolded-match.note),
+        keep-top: max(self.unfolded-top, flick.y),
+        keep-bottom: min(self.unfolded-top + self.row-height, flick.y + flick.height),
+    };
+
+    callback picked(index: int);
+
+    /// Without a line of how it was found, the path takes the middle of its row.
+    pure function path-y(note: string) -> length {
+        note == "" ? (root.row-height - 19px) / 2 : 5px
+    }
+
+    height: self.matches.length == 0 ? 0px
+        : min(self.matches.length, self.rows-shown) * self.row-height + 2px;
+    background: Theme.ink.with-alpha(46%);
+    border-width: self.matches.length == 0 ? 0px : 1px;
+    border-color: Theme.white.with-alpha(14%);
+
+    changed matches => {
+        flick.content-y = 0;
+        root.pointed = -1;
+        root.ringed = -1;
+    }
+
+    /// Scrolls just far enough that the row at `index` is all in view.
+    function show(index: int) {
+        if (index * root.row-height < -flick.content-y) {
+            flick.content-y = -index * root.row-height;
+        } else if ((index + 1) * root.row-height > flick.height - flick.content-y) {
+            flick.content-y = flick.height - (index + 1) * root.row-height;
+        }
+    }
+
+    function scroll-to(hidden-above: length) {
+        flick.content-y = -clamp(hidden-above, 0px, root.hidden-height);
+    }
+
+    flick := Flickable {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px - root.bar-room;
+        height: parent.height - 2px;
+        content-height: root.matches.length * root.row-height;
+
+        for match[index] in root.matches: MatchRow {
+            y: index * root.row-height;
+            width: parent.width;
+            name: match.path.whole;
+            match: match;
+            inset: root.inset;
+            path-y: root.path-y(match.note);
+            activated => {
+                root.picked(index);
+            }
+            property <bool> unfolds-for-pointer: self.shortened && self.has-hover;
+            property <bool> unfolds-for-keyboard: self.shortened && self.has-ring;
+            changed unfolds-for-pointer => {
+                if (self.unfolds-for-pointer) {
+                    root.pointed = index;
+                    root.pointer-last = true;
+                } else if (root.pointed == index) {
+                    root.pointed = -1;
+                }
+            }
+            changed unfolds-for-keyboard => {
+                if (self.unfolds-for-keyboard) {
+                    root.ringed = index;
+                    root.pointer-last = false;
+                } else if (root.ringed == index) {
+                    root.ringed = -1;
+                }
+            }
+            property <bool> in-view: root.first-in-view <= index && index <= root.last-in-view;
+            property <bool> handed: root.handed-to == index;
+            changed has-ring => {
+                if (self.has-ring) {
+                    root.show(index);
+                }
+            }
+            changed in-view => {
+                if (!self.in-view && self.has-focus) {
+                    root.handed-to = max(0, min(root.matches.length - 1,
+                        index < root.first-in-view ? root.first-in-view : root.last-in-view));
+                }
+            }
+            changed handed => {
+                if (self.handed) {
+                    root.handed-to = -1;
+                    self.focus();
+                }
+            }
+        }
+    }
+
+    if root.overflows: Rectangle {
+        x: flick.x + flick.width + 3px;
+        y: flick.y + flick.height * (-flick.content-y) / flick.content-height;
+        width: 4px;
+        height: flick.height * flick.height / flick.content-height;
+        border-radius: 2px;
+        background: Theme.white.with-alpha(46%);
+    }
+
+    // The bar's column: dragging along it moves the list as far as the bar moves.
+    if root.overflows: TouchArea {
+        x: flick.x + flick.width;
+        y: flick.y;
+        width: root.bar-room;
+        height: flick.height;
+        property <length> hidden-at-press;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.hidden-at-press = -flick.content-y;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(self.hidden-at-press
+                    + (self.mouse-y - self.pressed-y) * flick.content-height / flick.height);
+            }
+        }
+        scroll-event(event) => {
+            root.scroll-to(-flick.content-y - event.delta-y);
+            accept
+        }
+    }
+}
+
 component SlotRow inherits Rectangle {
     in property <string> title;
     in property <string> choose-text;
     in property <string> choose-name;
     in property <string> change-name;
+    in property <string> type-name;
     in property <SlotView> slot;
     in property <bool> short;
-    out property <bool> wants-whole-path:
-        self.filled && path.shortened && (hover.has-hover || button.has-ring);
-    out property <length> path-top: lines.y + path.y;
-    out property <length> path-width: path.width;
+    out property <Unfolding> unfolding: {
+        path: self.filled && path.shortened && (hover.has-hover || button.has-ring)
+            ? self.slot.path.whole : "",
+        note: self.slot.note,
+        by-pointer: hover.has-hover,
+        ring: false,
+        x: lines.x + path.x,
+        y: lines.y + path.y,
+        width: path.width,
+        pad-x: 10px,
+        pad-y: 3px,
+        keep-top: lines.y + path.y,
+        keep-bottom: lines.y + path.y + path.height,
+    };
+    /// What a long sentence or the box to type in needs beyond the row's usual height.
+    out property <length> needed-height: lines.preferred-height + 8px;
     private property <bool> filled: self.slot.path.whole != "";
 
     callback choose();
+    callback typed(text: string);
 
     lines := VerticalLayout {
         x: 0;
@@ -160,6 +448,17 @@ component SlotRow inherits Rectangle {
             path: root.slot.path;
 
             hover := TouchArea { }
+        }
+
+        if root.slot.typing: TypeField {
+            name: root.type-name;
+            accepted(text) => {
+                root.typed(text);
+            }
+        }
+
+        if root.slot.typing: Rectangle {
+            height: 3px;
         }
 
         Text {
@@ -394,36 +693,43 @@ component CrashPanel inherits Rectangle {
     }
 }
 
-/// A row's path and note, unfolded over the short form: the first letter stays where it was.
+/// A path and its note, unfolded over the short form: the first letter stays where it was, unless
+/// the window ends below before the box does. Then the box moves up as far as it needs.
 component WholePath inherits Rectangle {
-    in property <SlotView> slot;
-    in property <length> path-x;
-    in property <length> path-y;
-    in property <length> path-width;
-    in property <length> largest-height;
+    in property <Unfolding> unfolding;
+    /// The part of the window, from top to bottom, that the box stays in.
+    in property <length> room-top;
+    in property <length> room-bottom;
 
-    x: self.path-x - path.x;
-    y: self.path-y - path.y;
-    width: self.path-width + 2 * path.x;
-    height: min(path.y + path.preferred-height + note.height + 6px, self.largest-height);
+    x: self.unfolding.x - self.unfolding.pad-x;
+    width: self.unfolding.width + 2 * self.unfolding.pad-x;
+    height: min(path.y + path.preferred-height + note.height + 6px,
+        self.room-bottom - self.room-top);
+    y: max(self.room-top,
+        min(self.unfolding.y - self.unfolding.pad-y, self.room-bottom - self.height));
     background: Theme.arrow;
-    border-width: 1px;
-    border-color: Theme.white.with-alpha(30%);
-    border-radius: 2px;
+    border-width: self.unfolding.ring ? 2px : 1px;
+    border-color: self.unfolding.ring ? Theme.white : Theme.white.with-alpha(30%);
+    border-radius: self.unfolding.ring ? 3px : 2px;
 
-    // Keeps clicks off the controls it covers, and leaves the pointer to the path under its first
-    // line: the box goes away with that.
+    // Keep clicks off the controls it covers, and leave the pointer to the short form: the box
+    // goes away when the pointer leaves that.
     TouchArea {
-        y: path.y + 19px;
-        height: parent.height - self.y;
+        y: 0;
+        height: clamp(root.unfolding.keep-top - root.y, 0px, root.height);
+    }
+
+    TouchArea {
+        y: clamp(root.unfolding.keep-bottom - root.y, 0px, root.height);
+        height: root.height - self.y;
     }
 
     path := Text {
-        x: 10px;
-        y: 3px;
-        width: root.path-width;
+        x: root.unfolding.pad-x;
+        y: root.unfolding.pad-y;
+        width: root.unfolding.width;
         height: note.y - self.y;
-        text: root.slot.path.whole;
+        text: root.unfolding.path;
         color: Theme.white;
         font-size: 14px;
         line-height-factor: 19 / 16.8;
@@ -435,9 +741,9 @@ component WholePath inherits Rectangle {
     note := Text {
         x: path.x;
         y: parent.height - 6px - self.height;
-        width: root.path-width;
+        width: root.unfolding.width;
         height: self.preferred-height;
-        text: root.slot.note;
+        text: root.unfolding.note;
         color: Theme.body;
         font-size: 14px;
         line-height-factor: 19 / 16.8;
@@ -467,37 +773,69 @@ export component MainPage inherits Rectangle {
         x: root.left-edge;
         y: root.top + 17px + root.room * 11px;
         width: root.left-width;
-        height: root.slot-height;
+        height: max(root.slot-height, self.needed-height);
         title: "Game folder";
         choose-text: "CHOOSE FOLDER";
         choose-name: "Choose folder";
         change-name: "Change game folder";
+        // PLACEHOLDER(copy): the name a screen reader says for the box to type the folder in.
+        type-name: "Game folder path";
         slot: MainView.folder;
         short: root.short;
         choose => {
             MainView.choose-folder();
         }
+        typed(text) => {
+            MainView.typed(0, text);
+        }
+    }
+
+    folder-matches := MatchList {
+        x: root.left-edge;
+        y: folder.y + folder.height + (self.matches.length > 0 ? 6px : 0px);
+        width: root.left-width;
+        matches: MainView.folder.matches;
+        rows-shown: root.short ? 2 : 3;
+        picked(index) => {
+            MainView.pick-match(0, index);
+        }
     }
 
     exe := SlotRow {
         x: root.left-edge;
-        y: folder.y + folder.height;
+        y: folder-matches.y + folder-matches.height;
         width: root.left-width;
-        height: root.slot-height;
+        height: max(root.slot-height, self.needed-height);
         title: "Game exe";
         choose-text: "CHOOSE EXE";
         choose-name: "Choose exe";
         change-name: "Change game exe";
+        // PLACEHOLDER(copy): the name a screen reader says for the box to type the exe in.
+        type-name: "Game exe path";
         slot: MainView.exe;
         short: root.short;
         choose => {
             MainView.choose-exe();
         }
+        typed(text) => {
+            MainView.typed(1, text);
+        }
+    }
+
+    exe-matches := MatchList {
+        x: root.left-edge;
+        y: exe.y + exe.height + (self.matches.length > 0 ? 6px : 0px);
+        width: root.left-width;
+        matches: MainView.exe.matches;
+        rows-shown: root.short ? 2 : 3;
+        picked(index) => {
+            MainView.pick-match(1, index);
+        }
     }
 
     play := PlayBar {
         x: root.left-edge;
-        y: exe.y + exe.height + 12px + root.room * 12px;
+        y: exe-matches.y + exe-matches.height + 12px + root.room * 12px;
         width: root.left-width;
         height: 58px + root.room * 20px;
         text: MainView.play-text;
@@ -521,7 +859,7 @@ export component MainPage inherits Rectangle {
         height: min(self.preferred-height, MainView.panel != Panel.none && root.panel-under-play
             ? 2 * 22px : root.height - root.bottom-edge - self.y);
         text: MainView.status;
-        color: Theme.body;
+        color: MainView.status-is-problem ? Theme.error : Theme.body;
         font-size: 15px;
         line-height-factor: 22 / 18;
         wrap: word-wrap;
@@ -629,11 +967,42 @@ export component MainPage inherits Rectangle {
         }
     }
 
-    if folder.wants-whole-path || exe.wants-whole-path: WholePath {
-        slot: folder.wants-whole-path ? MainView.folder : MainView.exe;
-        path-x: root.left-edge;
-        path-y: folder.wants-whole-path ? folder.y + folder.path-top : exe.y + exe.path-top;
-        path-width: folder.wants-whole-path ? folder.path-width : exe.path-width;
-        largest-height: root.height - self.y - root.bottom-edge;
+    // Last, so that nothing lies on top of it, and outside the lists, whose boxes would cut it off.
+    if root.unfolding.path != "": WholePath {
+        unfolding: root.unfolding;
+        room-top: root.top;
+        room-bottom: root.height - root.bottom-edge;
+    }
+
+    /// The path to read whole: the pointer's before the keyboard's.
+    private property <Unfolding> unfolding: root.first(
+        root.first(root.placed(folder.unfolding, folder.x, folder.y),
+            root.placed(exe.unfolding, exe.x, exe.y)),
+        root.first(root.placed(folder-matches.unfolding, folder-matches.x, folder-matches.y),
+            root.placed(exe-matches.unfolding, exe-matches.x, exe-matches.y)));
+
+    pure function first(one: Unfolding, other: Unfolding) -> Unfolding {
+        root.rank(other) > root.rank(one) ? other : one
+    }
+
+    pure function rank(unfolding: Unfolding) -> int {
+        unfolding.path == "" ? 0 : unfolding.by-pointer ? 2 : 1
+    }
+
+    /// The same, measured from the page instead of from the part at `x` and `y`.
+    pure function placed(unfolding: Unfolding, x: length, y: length) -> Unfolding {
+        {
+            path: unfolding.path,
+            note: unfolding.note,
+            by-pointer: unfolding.by-pointer,
+            ring: unfolding.ring,
+            x: unfolding.x + x,
+            y: unfolding.y + y,
+            width: unfolding.width,
+            pad-x: unfolding.pad-x,
+            pad-y: unfolding.pad-y,
+            keep-top: unfolding.keep-top + y,
+            keep-bottom: unfolding.keep-bottom + y,
+        }
     }
 }

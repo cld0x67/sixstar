@@ -5,10 +5,10 @@ use std::rc::Rc;
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, nearest_accessible_item,
 };
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{
-    AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, FocusReason, ImageItem,
-    Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
+    AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Flickable, FocusReason,
+    ImageItem, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
 };
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use slint::{Brush, ComponentHandle, Image};
@@ -120,6 +120,8 @@ pub(crate) struct DrawnText {
     pub(crate) ink: Edges,
     /// The text is larger than the room it was given.
     pub(crate) is_cut: bool,
+    /// A box around the text, such as a list's, shows only part of it.
+    pub(crate) is_clipped: bool,
 }
 
 /// Every visible node, in the order a screen reader walks them.
@@ -185,31 +187,84 @@ pub(crate) fn images(window: &impl ComponentHandle) -> Vec<(Edges, Image)> {
         .collect()
 }
 
+/// The box of every visible scrolling area: what lies outside it is cut off.
+pub(crate) fn scroll_boxes(window: &impl ComponentHandle) -> Vec<Edges> {
+    visible_items(window)
+        .iter()
+        .filter(|item| item.downcast::<Flickable>().is_some())
+        .map(Edges::of)
+        .collect()
+}
+
 /// Every visible rectangle that paints a background or a border.
 pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
+    visible_items(window)
+        .iter()
+        .filter(|item| paints(item))
+        .map(Edges::of)
+        .collect()
+}
+
+/// What the window draws after this text and over some of it: shapes that paint, pictures and
+/// other texts.
+pub(crate) fn drawn_over(window: &impl ComponentHandle, text: &DrawnText) -> Vec<Edges> {
+    let adapter = WindowInner::from_pub(window.window()).window_adapter();
+    let items = visible_items(window);
+    let at = items
+        .iter()
+        .position(|item| {
+            drawn_text(item, &adapter)
+                .is_some_and(|drawn| drawn.text == text.text && drawn.edges == text.edges)
+        })
+        .unwrap_or_else(|| panic!("{text:?}: not drawn"));
+    items[at + 1..]
+        .iter()
+        .filter(|item| {
+            paints(item)
+                || item.downcast::<ImageItem>().is_some()
+                || drawn_text(item, &adapter).is_some_and(|drawn| !drawn.text.is_empty())
+        })
+        .map(Edges::of)
+        .filter(|edges| edges.overlaps(text.edges))
+        .collect()
+}
+
+fn paints(item: &ItemRc) -> bool {
     let paints = |background: Brush, border: f32, border_color: Brush| {
         !background.is_transparent() || border > 0.0 && !border_color.is_transparent()
     };
-    let painting = |item: &ItemRc| {
-        if let Some(rectangle) = item.downcast::<Rectangle>() {
-            return !rectangle.as_pin_ref().background().is_transparent();
+    if let Some(rectangle) = item.downcast::<Rectangle>() {
+        return !rectangle.as_pin_ref().background().is_transparent();
+    }
+    if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+        let rectangle = rectangle.as_pin_ref();
+        let border = rectangle.border_width().get();
+        return paints(rectangle.background(), border, rectangle.border_color());
+    }
+    item.downcast::<BorderRectangle>().is_some_and(|rectangle| {
+        let rectangle = rectangle.as_pin_ref();
+        let border = rectangle.border_width().get();
+        paints(rectangle.background(), border, rectangle.border_color())
+    })
+}
+
+/// The part of the window that the items around `item` that cut off their children leave it.
+fn room_of(item: &ItemRc) -> Option<Edges> {
+    let mut room: Option<Edges> = None;
+    let mut parent = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = parent {
+        if ancestor.borrow().as_ref().clips_children() {
+            let edges = Edges::of(&ancestor);
+            room = Some(room.map_or(edges, |room| Edges {
+                left: room.left.max(edges.left),
+                top: room.top.max(edges.top),
+                right: room.right.min(edges.right),
+                bottom: room.bottom.min(edges.bottom),
+            }));
         }
-        if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
-            let rectangle = rectangle.as_pin_ref();
-            let border = rectangle.border_width().get();
-            return paints(rectangle.background(), border, rectangle.border_color());
-        }
-        item.downcast::<BorderRectangle>().is_some_and(|rectangle| {
-            let rectangle = rectangle.as_pin_ref();
-            let border = rectangle.border_width().get();
-            paints(rectangle.background(), border, rectangle.border_color())
-        })
-    };
-    visible_items(window)
-        .iter()
-        .filter(|item| painting(item))
-        .map(Edges::of)
-        .collect()
+        parent = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    room
 }
 
 fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnText> {
@@ -257,16 +312,27 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
             ..edges
         },
         is_cut,
+        is_clipped: room_of(item).is_some_and(|room| !room.contains(edges)),
     })
 }
 
 fn visible_items(window: &impl ComponentHandle) -> Vec<ItemRc> {
-    fn walk(item: ItemRc, items: &mut Vec<ItemRc>) {
+    /// `boxes` are the scrolling areas around `item`. Slint counts an item that only touches the
+    /// edge of one as visible, though none of it is drawn.
+    fn walk(item: ItemRc, boxes: &[Edges], items: &mut Vec<ItemRc>) {
+        let edges = Edges::of(&item);
+        let has_area = edges.right > edges.left && edges.bottom > edges.top;
+        let mut inner = boxes.to_vec();
+        if item.downcast::<Flickable>().is_some() {
+            inner.push(edges);
+        }
         let mut next = item.first_child();
-        items.push(item);
+        if !has_area || boxes.iter().all(|scroll_box| scroll_box.overlaps(edges)) {
+            items.push(item);
+        }
         while let Some(child) = next {
             next = child.next_sibling();
-            walk(child, items);
+            walk(child, &inner, items);
         }
     }
 
@@ -275,7 +341,7 @@ fn visible_items(window: &impl ComponentHandle) -> Vec<ItemRc> {
     window.ensure_tree_instantiated();
     let root = ItemRc::new_root(window.component());
     let mut items = Vec::new();
-    walk(root, &mut items);
+    walk(root, &[], &mut items);
     items.retain(ItemRc::is_visible);
     items
 }

@@ -74,6 +74,10 @@ pub struct Settings {
     pub extra_variables: BTreeMap<String, String>,
     /// Whether the launcher looks for updates once a day.
     pub daily_update_check: bool,
+    /// The data folder the launcher held when it last saved: one the person chose that is gone
+    /// later lay on a drive that is not there, and is not made anew in its place.
+    #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
+    pub(super) used_data_folder: Option<PathBuf>,
     /// Settings a newer launcher wrote; this one keeps them as they are.
     #[serde(flatten)]
     unknown: Map<String, Value>,
@@ -100,6 +104,7 @@ impl Default for Settings {
             ntsync: false,
             extra_variables: BTreeMap::new(),
             daily_update_check: true,
+            used_data_folder: None,
             unknown: Map::new(),
         }
     }

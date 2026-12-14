@@ -81,6 +81,11 @@ pub(super) struct DataClaim {
     _file: File,
 }
 
+/// Whether a launcher has claimed the data folder before: the lock file stays after the claim.
+pub(super) fn was_claimed(data_folder: &Path) -> bool {
+    fs::symlink_metadata(data_folder.join(LOCK_FILE)).is_ok()
+}
+
 impl DataClaim {
     pub(super) fn acquire(data_folder: &Path) -> Result<Self, StartError> {
         fs::create_dir_all(data_folder).map_err(|source| data_folder_error(data_folder, source))?;

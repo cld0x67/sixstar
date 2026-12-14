@@ -1,14 +1,29 @@
 //! The window. Its markup lives in `ui/*.slint`.
 
+#[cfg(target_os = "linux")]
+mod launcher;
+#[cfg(target_os = "linux")]
+mod portal;
 mod screen;
 mod view;
+mod words;
 
 use std::env;
+#[cfg(target_os = "linux")]
+use std::io;
+#[cfg(target_os = "linux")]
+use std::rc::Rc;
 
 use slint::{ComponentHandle, PlatformError};
 
 pub use crate::markup::AppWindow;
-pub use screen::{Access, Event, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step};
+#[cfg(target_os = "linux")]
+pub use launcher::{Check, Launcher, Log, Parts, Trial};
+#[cfg(target_os = "linux")]
+pub use portal::{Portal, PortalError};
+pub use screen::{
+    Access, Event, Match, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step, Which,
+};
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";
 
@@ -18,10 +33,46 @@ pub enum Error {
     NoDesktopSession,
     #[error("the window failed: {0}")]
     Window(PlatformError),
+    #[cfg(target_os = "linux")]
+    #[error("the launcher cannot start: {0}")]
+    Launcher(io::Error),
+}
+
+/// Shows the window connected to the engine through `parts`, and returns once it is closed.
+#[cfg(target_os = "linux")]
+pub fn run(parts: Parts) -> Result<(), Error> {
+    use slint::winit_030::winit::event::WindowEvent;
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+    let window = open()?;
+    let weak = window.as_weak();
+    let launcher = Launcher::start(parts, move |screen| {
+        // A window that closed meanwhile shows nothing more.
+        let _closed = weak.upgrade_in_event_loop(move |window| window.display(&screen));
+    })
+    .map_err(Error::Launcher)?;
+    let launcher = Rc::new(launcher);
+    window.on_event({
+        let launcher = Rc::clone(&launcher);
+        move |event| launcher.handle(event)
+    });
+    window.window().on_winit_window_event(move |_, event| {
+        if matches!(event, WindowEvent::Focused(true)) {
+            launcher.came_to_front();
+        }
+        EventResult::Propagate
+    });
+    window.run().map_err(Error::Window)
 }
 
 /// Shows the window and returns once it is closed.
+#[cfg(not(target_os = "linux"))]
 pub fn run() -> Result<(), Error> {
+    let window = open()?;
+    window.run().map_err(Error::Window)
+}
+
+fn open() -> Result<AppWindow, Error> {
     let window = AppWindow::new().map_err(|error| {
         if desktop_session_is_set() {
             Error::Window(error)
@@ -31,7 +82,7 @@ pub fn run() -> Result<(), Error> {
     })?;
     slint::set_xdg_app_id(APP_ID).map_err(Error::Window)?;
     window.display(&Screen::default());
-    window.run().map_err(Error::Window)
+    Ok(window)
 }
 
 /// Winit looks at the same three variables and takes an empty one as unset.
