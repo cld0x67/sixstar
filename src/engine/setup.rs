@@ -25,6 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use inside::Folder;
+pub(crate) use prefix::windows_path;
 
 use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,

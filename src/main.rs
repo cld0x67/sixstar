@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod play;
 mod tester;
 
 use std::io::{self, Write};
@@ -12,6 +13,9 @@ use sixstar::ui;
 #[derive(Parser)]
 #[command(version, about, disable_help_subcommand = true)]
 struct Cli {
+    /// Start the game without a window, for Lutris and Steam
+    #[arg(long)]
+    play: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -21,13 +25,18 @@ enum Command {
     /// Print the graphics cards and what stops the game from starting
     #[command(hide = true)]
     Check,
+    /// Print what larp would be started with, and start nothing
+    #[command(hide = true)]
+    PrintStart,
     /// Ask the graphics drivers for this program
     #[command(name = hardware::ASK, hide = true)]
     Ask,
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    match cli.command {
+        None if cli.play => play::play(),
         None => match ui::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -36,6 +45,7 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Check) => print(&tester::report()),
+        Some(Command::PrintStart) => play::print_start(),
         Some(Command::Ask) => print(&hardware::answer()),
     }
 }
@@ -45,5 +55,17 @@ fn print(text: &str) -> ExitCode {
     match io::stdout().write_all(text.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn command_line_has_no_conflicting_definitions() {
+        Cli::command().debug_assert();
     }
 }

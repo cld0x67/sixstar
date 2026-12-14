@@ -269,7 +269,7 @@ fn has_sha256(bytes: &[u8], expected: Sha256) -> bool {
 }
 
 /// The path as Wine shows it on drive `Z:`, when it is Unicode.
-pub(super) fn windows_path(path: &Path) -> Option<OsString> {
+pub(crate) fn windows_path(path: &Path) -> Option<OsString> {
     let text = path.to_str()?;
     Some(format!("Z:{}", text.replace('/', "\\")).into())
 }

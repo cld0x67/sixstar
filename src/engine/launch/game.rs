@@ -1,0 +1,462 @@
+//! Carries out a [`Start`]: one game at a time, watched until it ends.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use command_fds::CommandFdExt;
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open, pidfd_send_signal};
+
+use super::awake::{Awake, KeptAwake};
+use super::lock::GameLock;
+use super::plan::{Isolation, Start};
+use super::processes;
+use crate::engine::audio::{self, Audio, Reach};
+use crate::engine::sandbox::{self, ExtraFolder, Running, Sandbox, WindowConnection};
+use crate::engine::setup::Host;
+use crate::engine::watch::{Ended, Ending, Status, Watch};
+
+/// Names the processes of a game started without the sandbox, which can leave the process group
+/// it was started in. Only the launcher's start sets it.
+const MARKER: &str = "SIXSTAR_RUN";
+/// How long the processes of a stopped game have to end, from the moment Stop was asked.
+const STOP_PATIENCE: Duration = Duration::from_secs(5);
+const SWEEP_EVERY: Duration = Duration::from_millis(50);
+
+/// What of the person's session a start uses besides the [`Start`] itself.
+#[derive(Debug, Clone)]
+pub struct Desktop {
+    /// What the sandbox never shows the game.
+    pub host: Host,
+    /// The launcher's own environment, which a start without the sandbox gets, under the
+    /// variables of the [`Start`].
+    pub environment: BTreeMap<OsString, OsString>,
+    /// The address of the session bus, where the desktop is asked to stay awake.
+    pub session_bus: Option<String>,
+}
+
+/// Why the game was not started. Nothing of it runs after any of these.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("a game of this data folder runs already")]
+    AlreadyRunning,
+    #[error("cannot use {}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+    #[error(transparent)]
+    Sandbox(#[from] sandbox::Error),
+    #[error(transparent)]
+    Sound(#[from] audio::Error),
+    #[error("umu could not be started: {0}")]
+    Start(io::Error),
+}
+
+/// A game that was started. It runs until it ends by itself or [`Self::stop`] ends it; dropping
+/// this ends a sandboxed one at once.
+#[derive(Debug)]
+pub struct Game {
+    inner: Arc<Inner>,
+    watch: Watch,
+    log: PathBuf,
+    awake: Awake,
+    /// The game's sound; it ends with the sandbox.
+    _audio: Option<Audio>,
+    _lock: GameLock,
+}
+
+/// Stops a game from another thread.
+#[derive(Debug, Clone)]
+pub struct Stopper(Arc<Inner>);
+
+/// How a game ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub ending: Ending,
+    /// The run log, which holds all larp wrote.
+    pub log: PathBuf,
+    /// Who kept the desktop awake; the log says it, the window does not.
+    pub kept_awake: KeptAwake,
+}
+
+#[derive(Debug)]
+struct Inner {
+    process: Process,
+    stopped: AtomicBool,
+}
+
+#[derive(Debug)]
+enum Process {
+    Sandboxed(Running),
+    Plain {
+        child: Mutex<Child>,
+        /// The marker as the processes' environment holds it, `NAME=value`.
+        marker: Vec<u8>,
+    },
+}
+
+/// Starts the game as `start` says, and asks the desktop to stay awake while it runs.
+///
+/// Blocks until the game's sound stands in the sandbox, about half a second. `told` learns, for a
+/// sandboxed game, each change of whether its sound and microphone reach the desktop, as
+/// [`Audio::start`] tells it: it must return at once.
+///
+/// # Errors
+///
+/// A [`StartError`]; the game has not started then, and nothing of it runs.
+pub fn start(
+    start: &Start,
+    desktop: &Desktop,
+    told: impl FnMut(Reach) + Send + 'static,
+) -> Result<Game, StartError> {
+    let lock = GameLock::take(&start.data_folder)
+        .map_err(|source| StartError::File {
+            path: start.data_folder.clone(),
+            source,
+        })?
+        .ok_or(StartError::AlreadyRunning)?;
+    write_batch(&start.batch, &start.batch_text)?;
+    if let Some(cache) = start
+        .variables
+        .get(OsStr::new("__GL_SHADER_DISK_CACHE_PATH"))
+    {
+        let cache = Path::new(cache);
+        fs::create_dir_all(cache).map_err(|source| StartError::File {
+            path: cache.to_owned(),
+            source,
+        })?;
+    }
+    let log = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(&start.log)
+        .map_err(|source| StartError::File {
+            path: start.log.clone(),
+            source,
+        })?;
+    let started = Instant::now();
+    let (process, audio) = match &start.isolation {
+        Isolation::Sandbox(fence) => {
+            let (mut audio, inside) = Audio::start(
+                audio::Settings {
+                    sound: fence.sound,
+                    microphone: fence.microphone,
+                },
+                start.program.clone(),
+                start.arguments.iter().cloned(),
+                told,
+            )?;
+            let sandbox = Sandbox {
+                person_home: desktop.host.person_home.clone(),
+                config: desktop.host.config.clone(),
+                game: fence.game.clone(),
+                read_only: fence.read_only.clone(),
+                extra: fence
+                    .extra
+                    .iter()
+                    .map(|folder| ExtraFolder {
+                        path: folder.path.clone(),
+                        writable: folder.writable,
+                    })
+                    .collect(),
+                wayland: Some(fence.wayland.clone()),
+                environment: start
+                    .variables
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+                program: inside.program,
+                arguments: inside.arguments,
+            };
+            let running = sandbox.start_with(log, inside.descriptors)?;
+            if let Err(error) = audio.wait() {
+                drop(running.stop());
+                drop(running.wait());
+                return Err(error.into());
+            }
+            (Process::Sandboxed(running), Some(audio))
+        }
+        Isolation::None => {
+            let marker = marker();
+            let (name, value) = split_marker(&marker);
+            let errors = log.try_clone().map_err(|source| StartError::File {
+                path: start.log.clone(),
+                source,
+            })?;
+            // umu holds the lock too until the game's process ends: a launcher that is killed
+            // leaves this game running, and a second start beside it must be refused.
+            let held = lock.share().map_err(|source| StartError::File {
+                path: start.data_folder.clone(),
+                source,
+            })?;
+            let child = Command::new(&start.program)
+                .args(&start.arguments)
+                .env_clear()
+                .envs(&desktop.environment)
+                .envs(&start.variables)
+                .env(name, value)
+                .current_dir(start.batch.parent().unwrap_or(&start.data_folder))
+                .stdin(Stdio::null())
+                .stdout(log)
+                .stderr(errors)
+                .process_group(0)
+                .preserved_fds(vec![held])
+                .spawn()
+                .map_err(StartError::Start)?;
+            (
+                Process::Plain {
+                    child: Mutex::new(child),
+                    marker,
+                },
+                None,
+            )
+        }
+    };
+    Ok(Game {
+        inner: Arc::new(Inner {
+            process,
+            stopped: AtomicBool::new(false),
+        }),
+        watch: Watch::new(start.log.clone(), started),
+        log: start.log.clone(),
+        awake: Awake::ask(desktop.session_bus.clone()),
+        _audio: audio,
+        _lock: lock,
+    })
+}
+
+impl Game {
+    /// What the log said so far. Asked every [`crate::engine::watch::INTERVAL`], it knows what
+    /// larp writes within a second.
+    pub fn status(&mut self) -> Status {
+        let processor_time = processes::processor_time(&self.inner.members());
+        self.watch.poll(Instant::now(), processor_time)
+    }
+
+    /// Whether the game's process has ended. [`Self::wait`] then returns at once, or after it has
+    /// ended what the game left behind.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        match &self.inner.process {
+            Process::Sandboxed(running) => running.try_wait().is_some(),
+            Process::Plain { child, .. } => {
+                lock(child).try_wait().map_or(true, |ended| ended.is_some())
+            }
+        }
+    }
+
+    /// How the game's window reaches the desktop, for a sandboxed game.
+    #[must_use]
+    pub fn window(&self) -> Option<&WindowConnection> {
+        match &self.inner.process {
+            Process::Sandboxed(running) => Some(running.window()),
+            Process::Plain { .. } => None,
+        }
+    }
+
+    /// Ends the game and everything it started.
+    ///
+    /// # Errors
+    ///
+    /// When the system refuses to end it.
+    pub fn stop(&self) -> io::Result<()> {
+        self.inner.stop()
+    }
+
+    /// Stops the game from another thread.
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        Stopper(Arc::clone(&self.inner))
+    }
+
+    /// Waits until the game and everything it started have ended, and judges the run.
+    #[must_use]
+    pub fn wait(self) -> Outcome {
+        let code = self.inner.wait();
+        let ended = if self.inner.stopped.load(Ordering::SeqCst) {
+            Ended::Stopped
+        } else {
+            Ended::ByItself { code }
+        };
+        let kept_awake = self.awake.answer();
+        Outcome {
+            ending: self.watch.end(ended),
+            log: self.log,
+            kept_awake,
+        }
+    }
+}
+
+impl Stopper {
+    /// As [`Game::stop`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Game::stop`].
+    pub fn stop(&self) -> io::Result<()> {
+        self.0.stop()
+    }
+}
+
+impl Inner {
+    /// The mark goes first: a game that ends of the kill must already count as stopped. A kill the
+    /// system refuses takes the mark back.
+    fn stop(&self) -> io::Result<()> {
+        self.stopped.store(true, Ordering::SeqCst);
+        let stopped = self.kill();
+        if stopped.is_err() {
+            self.stopped.store(false, Ordering::SeqCst);
+        }
+        stopped
+    }
+
+    fn kill(&self) -> io::Result<()> {
+        match &self.process {
+            Process::Sandboxed(running) => running.stop(),
+            Process::Plain { child, marker } => {
+                {
+                    let mut child = lock(child);
+                    // Until it is waited for, its number stays its own, and so does its group's.
+                    if child.try_wait()?.is_none() {
+                        let group = Pid::from_child(&child);
+                        match kill_process_group(group, Signal::KILL) {
+                            Ok(()) | Err(Errno::SRCH) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                }
+                sweep(marker);
+                Ok(())
+            }
+        }
+    }
+
+    /// The exit code of the game's process, once it and everything it started have ended.
+    fn wait(&self) -> Option<i32> {
+        match &self.process {
+            Process::Sandboxed(running) => {
+                let status = running.wait().ok()?;
+                status.code()
+            }
+            Process::Plain { child, marker } => {
+                let status = wait_child(child);
+                // What the game left running ends with it: Wine's server, a crash handler.
+                let deadline = Instant::now() + STOP_PATIENCE;
+                while sweep(marker) && Instant::now() < deadline {
+                    thread::sleep(SWEEP_EVERY);
+                }
+                let status = status?;
+                status.code()
+            }
+        }
+    }
+
+    fn members(&self) -> Vec<u32> {
+        match &self.process {
+            Process::Sandboxed(running) => processes::descendants(running.process_id()),
+            Process::Plain { marker, .. } => processes::marked(marker),
+        }
+    }
+}
+
+fn wait_child(child: &Mutex<Child>) -> Option<ExitStatus> {
+    loop {
+        let ended = lock(child).try_wait();
+        match ended {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        thread::sleep(SWEEP_EVERY);
+    }
+}
+
+/// Ends each process that carries the game's marker. Whether there was one.
+fn sweep(marker: &[u8]) -> bool {
+    let found = processes::marked(marker);
+    for &process in &found {
+        let Some(pid) = i32::try_from(process).ok().and_then(Pid::from_raw) else {
+            continue;
+        };
+        // Held, the number cannot pass to another process; the check after it makes sure the
+        // process held is still one of the game's.
+        let Ok(handle) = pidfd_open(pid, PidfdFlags::empty()) else {
+            continue;
+        };
+        if processes::holds(process, marker) {
+            // One that ended meanwhile is no matter; the next sweep finds any other.
+            let _ = pidfd_send_signal(&handle, Signal::KILL);
+        }
+    }
+    !found.is_empty()
+}
+
+fn lock(child: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `SIXSTAR_RUN=<launcher's number>-<time>`, which no other start of this computer has.
+fn marker() -> Vec<u8> {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("{MARKER}={}-{time}", std::process::id()).into_bytes()
+}
+
+fn split_marker(marker: &[u8]) -> (&OsStr, &OsStr) {
+    let (name, value) = marker.split_at(MARKER.len());
+    (
+        OsStr::from_bytes(name),
+        OsStr::from_bytes(value.strip_prefix(b"=").unwrap_or(value)),
+    )
+}
+
+/// Writes the batch file whole or not at all: a start never reads half of one.
+fn write_batch(path: &Path, text: &str) -> Result<(), StartError> {
+    let error = |source| StartError::File {
+        path: path.to_owned(),
+        source,
+    };
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    clear(&temporary).map_err(error)?;
+    // `rename` replaces a file or a link, never a folder.
+    if fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
+        clear(path).map_err(error)?;
+    }
+    let mut file: File = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(error)?;
+    io::Write::write_all(&mut file, text.as_bytes()).map_err(error)?;
+    file.sync_all().map_err(error)?;
+    drop(file);
+    fs::rename(&temporary, path).map_err(error)
+}
+
+/// Removes what lies at `path` in the game's folder, which only the game can have put there under
+/// the launcher's name. A link goes, never what it leads to.
+fn clear(path: &Path) -> io::Result<()> {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}

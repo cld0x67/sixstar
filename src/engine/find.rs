@@ -493,7 +493,7 @@ pub fn folder_from_exe(picked: &Path, cancel: &Cancel) -> Result<ExeAnswer, Stop
 }
 
 /// Refuses a picked path larp's start cannot pass on.
-fn characters(path: &Path) -> Result<(), Refused> {
+pub(crate) fn characters(path: &Path) -> Result<(), Refused> {
     let character = path
         .as_os_str()
         .as_bytes()

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::{OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,12 +76,17 @@ const HARDWARE: [&str; 4] = ["bus/pci", "class/drm", "dev/char", "devices/system
 /// for the answer. The end of that socket instead of an answer means that the launcher is gone.
 const GATE: &str = r#"mkdir -p -- "$HOME" && echo >&0 && read -r go && exec "$@" </dev/null 2>&1"#;
 
+/// The number of the first file that bubblewrap reads: the numbers below it, the standard streams
+/// aside, are the program's own, where a POSIX shell takes a descriptor by one digit.
+const FIRST_FILE: i32 = 10;
+
 pub(super) fn add(
     command: &mut Command,
     sandbox: &Sandbox,
     wayland: Option<&Path>,
     mounts: &[Mount],
     environment: &BTreeMap<OsString, OsString>,
+    descriptors: Vec<(RawFd, OwnedFd)>,
 ) -> io::Result<()> {
     let user = rustix::process::getuid().as_raw();
     let home = sandbox.game.join("home");
@@ -127,7 +133,16 @@ pub(super) fn add(
     layout.command.arg(&sandbox.program);
     layout.command.args(&sandbox.arguments);
 
-    let Layout { command, files } = layout;
+    let Layout { command, mut files } = layout;
+    // Below the numbers of the files; a clash is refused below.
+    files.extend(
+        descriptors
+            .into_iter()
+            .map(|(child_fd, parent_fd)| FdMapping {
+                parent_fd,
+                child_fd,
+            }),
+    );
     command.fd_mappings(files).map_err(io::Error::other)?;
     Ok(())
 }
@@ -168,8 +183,7 @@ impl Layout<'_> {
     fn file(&mut self, path: &str, content: &[u8]) -> io::Result<()> {
         let (reader, mut writer) = io::pipe()?;
         writer.write_all(content)?;
-        // After the standard streams.
-        let child_fd = 3 + i32::try_from(self.files.len()).map_err(io::Error::other)?;
+        let child_fd = FIRST_FILE + i32::try_from(self.files.len()).map_err(io::Error::other)?;
         self.files.push(FdMapping {
             parent_fd: reader.into(),
             child_fd,

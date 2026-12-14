@@ -27,6 +27,8 @@ pub struct Running {
     /// The sandbox's process 1. The kernel ends every other process in there before this one is
     /// gone.
     init: Arc<OwnedFd>,
+    /// Its number, valid while [`Self::try_wait`] gives `None`.
+    pid: u32,
     ended: Arc<OnceLock<Result<ExitStatus, io::ErrorKind>>>,
     window: WindowConnection,
 }
@@ -55,10 +57,10 @@ impl Running {
                     open
                 });
                 match launched {
-                    Ok((helper, init)) => {
+                    Ok((helper, init, pid)) => {
                         let init = Arc::new(init);
                         // The other side waits for the answer, so sending it cannot fail.
-                        drop(sender.send(Ok(Arc::clone(&init))));
+                        drop(sender.send(Ok((Arc::clone(&init), pid))));
                         end.get_or_init(|| {
                             wait_for_all(helper, &init).map_err(|error| error.kind())
                         });
@@ -68,12 +70,20 @@ impl Running {
                 drop(open);
             })
             .map_err(Error::Start)?;
-        let init = started.recv().expect("the thread answers before it ends")?;
+        let (init, pid) = started.recv().expect("the thread answers before it ends")?;
         Ok(Self {
             init,
+            pid,
             ended,
             window,
         })
+    }
+
+    /// The process number of the sandbox's process 1, as the launcher's system sees it. Every
+    /// other process of the sandbox descends from it.
+    #[must_use]
+    pub fn process_id(&self) -> u32 {
+        self.pid
     }
 
     /// What connects the game's window to the desktop, for the launcher's own window to say.
@@ -119,7 +129,7 @@ impl Drop for Running {
     }
 }
 
-fn launch(mut command: Command) -> Result<(Child, OwnedFd), Error> {
+fn launch(mut command: Command) -> Result<(Child, OwnedFd, u32), Error> {
     leave_the_keys_behind().map_err(Error::Start)?;
     let (gate, inner_gate) = UnixStream::pair().map_err(Error::Start)?;
     let (errors, inner_errors) = io::pipe().map_err(Error::Start)?;
@@ -133,7 +143,7 @@ fn launch(mut command: Command) -> Result<(Child, OwnedFd), Error> {
     // Until these copies are closed, `gate` and `errors` never reach their end.
     drop(command);
     match open_gate(&helper, gate) {
-        Ok(init) => Ok((helper, init)),
+        Ok((init, pid)) => Ok((helper, init, pid)),
         Err(error) => Err(give_up(&mut helper, &error, errors)),
     }
 }
@@ -151,7 +161,7 @@ fn leave_the_keys_behind() -> io::Result<()> {
 }
 
 /// Waits until the sandbox stands, then lets the program in.
-fn open_gate(helper: &Child, mut gate: UnixStream) -> io::Result<OwnedFd> {
+fn open_gate(helper: &Child, mut gate: UnixStream) -> io::Result<(OwnedFd, u32)> {
     gate.set_read_timeout(Some(PATIENCE))?;
     gate.read_exact(&mut [0])?;
     // The sandbox waits for the answer below, so its process 1 is alive and the number is still its
@@ -163,9 +173,10 @@ fn open_gate(helper: &Child, mut gate: UnixStream) -> io::Result<OwnedFd> {
         .next()
         .and_then(|number| Pid::from_raw(number.parse().ok()?))
         .ok_or_else(|| io::Error::other("bubblewrap has no child process"))?;
+    let pid = init.as_raw_pid().unsigned_abs();
     let init = pidfd_open(init, PidfdFlags::empty())?;
     gate.write_all(b"\n")?;
-    Ok(init)
+    Ok((init, pid))
 }
 
 /// Bubblewrap itself can end before the last process of the sandbox: it only waits for the exit

@@ -42,6 +42,7 @@ thiserror = "2.0"
 tokio = { version = "1.54", default-features = false, features = [
   "macros",
   "rt",
+  "signal",
   "sync",
   "time",
 ] }
@@ -66,6 +67,8 @@ rustix = { version = "1.1.6", features = ["event", "process"] }
 tempfile = "3.27"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+# Asks the desktop to stay awake while the game runs; Slint's screen reader support brings it already.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-protocols = { version = "0.32.13", features = ["server"] }

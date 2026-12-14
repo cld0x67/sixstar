@@ -77,7 +77,7 @@ fn about_card(card: &Card, picked: bool) -> Vec<String> {
     ]
 }
 
-fn sentence(problem: &Problem) -> String {
+pub(crate) fn sentence(problem: &Problem) -> String {
     match problem {
         Problem::NoGraphicsCard => "no graphics card".to_owned(),
         Problem::NoVulkanLoader { package } => {

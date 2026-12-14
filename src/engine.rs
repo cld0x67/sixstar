@@ -7,6 +7,8 @@ pub mod find;
 #[cfg(target_os = "linux")]
 pub mod hardware;
 pub mod host_environment;
+#[cfg(target_os = "linux")]
+pub mod launch;
 pub mod list;
 pub mod preset;
 #[cfg(target_os = "linux")]

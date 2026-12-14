@@ -14,7 +14,7 @@ mod running;
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
-use std::os::fd::OwnedFd;
+use std::os::fd::{OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -62,7 +62,7 @@ pub struct Sandbox {
     pub arguments: Vec<OsString>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraFolder {
     pub path: PathBuf,
     pub writable: bool,
@@ -83,6 +83,20 @@ impl Sandbox {
     /// The folders, variables and `output` are judged first, then [`check`] runs. After any error
     /// nothing of the game has run and nothing on the disk has changed.
     pub fn start(&self, output: impl Into<OwnedFd>) -> Result<Running, Error> {
+        self.start_with(output, Vec::new())
+    }
+
+    /// [`Self::start`], and the program also gets `descriptors`, each under its number. The
+    /// numbers 0 to 2 and from 10 up are the sandbox's own.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_with(
+        &self,
+        output: impl Into<OwnedFd>,
+        descriptors: Vec<(RawFd, OwnedFd)>,
+    ) -> Result<Running, Error> {
         let output = output.into();
         if output.is_terminal() {
             return Err(Error::OutputIsATerminal);
@@ -101,7 +115,15 @@ impl Sandbox {
             (_, wayland) => wayland.as_deref(),
         };
         let mut command = helper(bubblewrap);
-        arguments::add(&mut command, self, socket, &mounts, &environment).map_err(Error::Start)?;
+        arguments::add(
+            &mut command,
+            self,
+            socket,
+            &mounts,
+            &environment,
+            descriptors,
+        )
+        .map_err(Error::Start)?;
         command.stdout(output);
         Running::start(command, restricted)
     }

@@ -59,9 +59,10 @@ fn help_goes_to_stdout() {
     let help = "\
 Sets up larp and starts the game, in one window
 
-Usage: sixstar
+Usage: sixstar [OPTIONS]
 
 Options:
+      --play     Start the game without a window, for Lutris and Steam
   -h, --help     Print help
   -V, --version  Print version
 ";
@@ -76,7 +77,7 @@ fn unknown_option_gets_the_usage_on_stderr() {
     let usage = "\
 error: unexpected argument '--no-such-option' found
 
-Usage: sixstar
+Usage: sixstar [OPTIONS]
 
 For more information, try '--help'.
 ";
