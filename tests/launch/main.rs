@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 mod awake;
+mod bench;
 #[path = "../audio/computer.rs"]
 #[expect(
     dead_code,

@@ -87,6 +87,45 @@ For more information, try '--help'.
     );
 }
 
+/// The bench's switches exist on the hidden bench command alone, and it needs a route.
+#[test]
+fn bench_switches_reach_no_other_start() {
+    for (args, usage) in [
+        (["--play", "--sandbox-off"].as_slice(), "sixstar --play"),
+        (
+            ["print-start", "--sandbox-off"].as_slice(),
+            "sixstar print-start",
+        ),
+        (
+            ["print-start", "--route", "route.txt"].as_slice(),
+            "sixstar print-start",
+        ),
+    ] {
+        let flag = args[1];
+        let refused = format!(
+            "error: unexpected argument '{flag}' found\n\nUsage: {usage}\n\nFor more information, \
+             try '--help'.\n"
+        );
+        assert_eq!(
+            run(args, &[]),
+            (Some(2), String::new(), refused),
+            "{args:?}"
+        );
+    }
+    let no_route = "\
+error: the following required arguments were not provided:
+  --route <FILE>
+
+Usage: sixstar bench --route <FILE>
+
+For more information, try '--help'.
+";
+    assert_eq!(
+        run(&["bench"], &[]),
+        (Some(2), String::new(), no_route.to_owned())
+    );
+}
+
 #[test]
 fn program_holds_every_font_file() {
     let program = fs::read(PROGRAM).expect("read the program");

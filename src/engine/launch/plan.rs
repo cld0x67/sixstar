@@ -24,6 +24,12 @@ const BATCH: &str = "sixstar-start.cmd";
 const LARP_PATH: &str = "SIXSTAR_LARP";
 const GAME_PATH: &str = "SIXSTAR_GAME";
 const LOG_PATH: &str = "SIXSTAR_LOG";
+/// The copy of a bench's route, beside the batch file: the game reads its own folder in the sandbox
+/// and without it.
+const ROUTE: &str = "sixstar-route.txt";
+/// larp presses the gamepad's buttons as the file it names says. No setting of the table can name
+/// it: only [`Start::follow`] sets it.
+const INPUT_SCRIPT: &str = "LARP_INPUT_SCRIPT";
 /// The folder of NVIDIA's own shader cache, below larp's caches.
 const NVIDIA_SHADER_CACHE: &str = "gl-shader-cache";
 /// What the release's `bin/` holds besides `larp.exe`.
@@ -72,6 +78,8 @@ pub struct Start {
     /// Where the batch file goes, and what it says.
     pub batch: PathBuf,
     pub batch_text: String,
+    /// The route larp follows in place of a person's hands, set by [`Start::follow`] alone.
+    pub route: Option<Route>,
     /// larp's arguments after `--execute`, from the preset.
     pub larp_arguments: Vec<String>,
     pub log: PathBuf,
@@ -80,6 +88,14 @@ pub struct Start {
     /// Switches that are on and that this launcher cannot give the game yet. The game starts
     /// without what they would allow, never with less protection.
     pub withheld: Vec<Switch>,
+}
+
+/// larp's input script: timed presses of the gamepad's buttons, one step a line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    /// Where the start writes it, in the game's folder.
+    pub path: PathBuf,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,12 +289,30 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         variables: variables.0,
         batch,
         batch_text,
+        route: None,
         larp_arguments,
         log: inputs.log.to_owned(),
         data_folder: inputs.data_folder.to_owned(),
         isolation,
         withheld,
     })
+}
+
+impl Start {
+    /// Has larp press the gamepad's buttons as `script` says, for a run nobody plays. The start
+    /// writes the script into the game's folder and names it in `LARP_INPUT_SCRIPT`, which no
+    /// setting can name.
+    ///
+    /// # Errors
+    ///
+    /// A [`PlanError`] when the game's folder has a path larp cannot be given.
+    pub fn follow(&mut self, script: String) -> Result<(), PlanError> {
+        let path = self.batch.with_file_name(ROUTE);
+        self.variables
+            .insert(INPUT_SCRIPT.into(), windows(&path)?.into());
+        self.route = Some(Route { path, text: script });
+        Ok(())
+    }
 }
 
 /// What larp's release does for each maker, and the pin of [`Card::pin`].

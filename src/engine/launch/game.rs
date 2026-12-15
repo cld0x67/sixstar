@@ -67,7 +67,7 @@ pub enum StartError {
 pub struct Game {
     inner: Arc<Inner>,
     watch: Watch,
-    log: PathBuf,
+    pub(super) log: PathBuf,
     awake: Awake,
     /// The game's sound; it ends with the sandbox.
     _audio: Option<Audio>,
@@ -124,7 +124,10 @@ pub fn start(
             source,
         })?
         .ok_or(StartError::AlreadyRunning)?;
-    write_batch(&start.batch, &start.batch_text)?;
+    write_whole(&start.batch, &start.batch_text)?;
+    if let Some(route) = &start.route {
+        write_whole(&route.path, &route.text)?;
+    }
     if let Some(cache) = start
         .variables
         .get(OsStr::new("__GL_SHADER_DISK_CACHE_PATH"))
@@ -421,8 +424,9 @@ fn split_marker(marker: &[u8]) -> (&OsStr, &OsStr) {
     )
 }
 
-/// Writes the batch file whole or not at all: a start never reads half of one.
-fn write_batch(path: &Path, text: &str) -> Result<(), StartError> {
+/// Writes a file of the start into the game's folder whole or not at all: a start never reads half
+/// of one, and never writes through a link the game left in its place.
+fn write_whole(path: &Path, text: &str) -> Result<(), StartError> {
     let error = |source| StartError::File {
         path: path.to_owned(),
         source,

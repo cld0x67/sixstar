@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod bench;
 mod play;
 mod tester;
 
@@ -29,6 +30,9 @@ enum Command {
     /// Print what larp would be started with, and start nothing
     #[command(hide = true)]
     PrintStart,
+    /// Start the game with larp following a route, and sum up its frames in the world
+    #[command(hide = true)]
+    Bench(bench::Options),
     /// Ask the graphics drivers for this program
     #[command(name = hardware::ASK, hide = true)]
     Ask,
@@ -49,6 +53,7 @@ fn main() -> ExitCode {
         },
         Some(Command::Check) => print(&tester::report()),
         Some(Command::PrintStart) => play::print_start(),
+        Some(Command::Bench(options)) => bench::bench(options),
         Some(Command::Ask) => print(&hardware::answer()),
     }
 }

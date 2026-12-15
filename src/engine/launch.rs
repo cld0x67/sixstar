@@ -7,6 +7,7 @@
 //! carries it out.
 
 mod awake;
+mod bench;
 mod game;
 mod lock;
 mod plan;
@@ -14,7 +15,8 @@ mod processes;
 mod signals;
 
 pub use awake::KeptAwake;
+pub use bench::{Benched, Cut, Measure, Summary, Timing, Told, bench};
 pub use game::{Desktop, Game, Outcome, StartError, Stopper, start};
 pub use lock::is_running;
-pub use plan::{Fence, Inputs, Isolation, PlanError, Start, Switch, plan};
+pub use plan::{Fence, Inputs, Isolation, PlanError, Route, Start, Switch, plan};
 pub use signals::{Signals, stop_on_signals};

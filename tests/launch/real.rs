@@ -362,3 +362,72 @@ fn real_paths_and_settings_reach_larp_exactly() {
     );
     assert_eq!(outcome.log, log);
 }
+
+/// The bench's route reaches larp in the sandbox: a Windows program reads `LARP_INPUT_SCRIPT` and
+/// the file it names, through Proton's own container.
+#[test]
+#[ignore = "starts Proton and a Windows program of the test's own in the sandbox"]
+fn real_route_reaches_larp_in_the_sandbox() {
+    let data = data();
+    let mut ready = prepare(&data);
+    ready.larp_exe = probe(&ready.game.join("probe"));
+    let joined = game(&ready, "the game exit-0.exe");
+    let log = data.join("logs/sixstar-run-real-route.log");
+    fs::write(&log, "").expect("empty the log");
+    let wayland = wayland(&data);
+    let mut settings = Settings::default();
+    settings.sound = false;
+    let mut start = launch::plan(&Inputs {
+        settings: &settings,
+        card: None,
+        preset: &[],
+        ready: &ready,
+        game: &joined,
+        data_folder: &data,
+        log: &log,
+        wayland: Some(&wayland),
+        processors: 12,
+    })
+    .expect("a start");
+    start
+        .follow("# idle\n20s press A\n26s press A\n".to_owned())
+        .expect("the route");
+    assert!(matches!(start.isolation, Isolation::Sandbox(_)));
+    let desktop = launch::Desktop {
+        host: host(&data),
+        environment: BTreeMap::default(),
+        session_bus: None,
+    };
+    let started = Instant::now();
+    let game = launch::start(&start, &desktop, |_| {}).expect("the start");
+    let benched = launch::bench(
+        game,
+        launch::Timing {
+            seconds: None,
+            limit: Duration::from_secs(120),
+        },
+        |_| {},
+    );
+    let said = fs::read_to_string(&log).expect("read the log");
+    eprintln!(
+        "ended after {:.1} s:\n{said}",
+        started.elapsed().as_secs_f64()
+    );
+    let probe_said: Vec<&str> = said
+        .lines()
+        .filter(|line| {
+            line.starts_with("variable LARP_INPUT_SCRIPT=") || line.starts_with("script ")
+        })
+        .collect();
+    let expected = [
+        format!(
+            "variable LARP_INPUT_SCRIPT={}",
+            win(&ready.game.join("sixstar-route.txt"))
+        ),
+        "script # idle".to_owned(),
+        "script 20s press A".to_owned(),
+        "script 26s press A".to_owned(),
+    ];
+    assert_eq!(probe_said, expected, "{said}");
+    assert_eq!(benched.outcome.ending.verdict, Verdict::Ended);
+}

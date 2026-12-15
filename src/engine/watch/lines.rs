@@ -15,7 +15,7 @@ const ESCAPE: u8 = 0x1b;
 const BELL: u8 = 0x07;
 
 #[derive(Debug)]
-pub(super) struct Lines {
+pub(crate) struct Lines {
     path: PathBuf,
     /// The file read so far, as device and inode, and the bytes of it read.
     file: Option<(u64, u64)>,
@@ -27,7 +27,7 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    pub(super) fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self {
             path,
             file: None,
@@ -43,7 +43,7 @@ impl Lines {
     /// A file that is shorter than what was read, or another file in its place, is read again from
     /// its start. What the file holds beyond its size at the start of the read is left for the next
     /// one, so that a file that grows fast cannot keep the caller here.
-    pub(super) fn read(&mut self, mut each: impl FnMut(String)) -> bool {
+    pub(crate) fn read(&mut self, mut each: impl FnMut(String)) -> bool {
         match self.read_new(&mut each) {
             Ok(grew) => {
                 self.unreadable = None;
@@ -109,7 +109,7 @@ impl Lines {
     }
 
     /// Hands the unfinished last line to `each`, as when the file will not grow any more.
-    pub(super) fn finish(&mut self, mut each: impl FnMut(String)) {
+    pub(crate) fn finish(&mut self, mut each: impl FnMut(String)) {
         if !self.pending.is_empty() || self.cut {
             each(readable(&self.pending, self.cut));
         }

@@ -407,6 +407,11 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
             Fault::UnknownSetting("LARP_LOOP_EXIT".to_owned()),
         ),
         (
+            "LARP_INPUT_SCRIPT",
+            "Z:\\route.txt",
+            Fault::UnknownSetting("LARP_INPUT_SCRIPT".to_owned()),
+        ),
+        (
             "LARP_FRAME_RATE",
             "0",
             Fault::Value {

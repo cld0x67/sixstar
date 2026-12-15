@@ -5,7 +5,7 @@
 //! never stops a game, and a long silence is a fact for the person, never a reason.
 
 mod larp;
-mod lines;
+pub(crate) mod lines;
 mod report;
 
 use std::collections::VecDeque;
