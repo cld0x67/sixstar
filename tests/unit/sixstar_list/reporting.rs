@@ -604,7 +604,12 @@ fn paths_with_spaces_are_quoted_in_the_minisign_command() {
     serve(&server);
     let draft_path = write_json(home.path(), "draft.json", &draft());
     let mut options = options(&draft_path, &out);
-    options.key = Path::new("/no such/key here/sixstar.key").to_owned();
+    let key = if cfg!(windows) {
+        Path::new(r"C:\no such\key here\sixstar.key")
+    } else {
+        Path::new("/no such/key here/sixstar.key")
+    };
+    options.key = key.to_owned();
     let local = Local::new(&server);
 
     let report = run_with(&options, &local).expect("a list is made");
@@ -613,12 +618,14 @@ fn paths_with_spaces_are_quoted_in_the_minisign_command() {
         .rev()
         .find(|line| !line.trim().is_empty())
         .unwrap();
+    let key_text = std::path::absolute(key).expect("an absolute key path");
     assert_eq!(
         last.trim_start(),
         format!(
-            "minisign -S -s '/no such/key here/sixstar.key' -m '{}' -x '{}'",
-            out.join("sixstar.json").display(),
-            out.join("sixstar.json.minisig").display()
+            "minisign -S -s {} -m {} -x {}",
+            command_word(&key_text),
+            command_word(&out.join("sixstar.json")),
+            command_word(&out.join("sixstar.json.minisig"))
         )
     );
     assert!(out.join("sixstar.json").exists());
@@ -632,7 +639,12 @@ fn tool_never_touches_a_key_and_ends_with_one_minisign_command() {
     serve(&server);
     let draft_path = write_json(home.path(), "draft.json", &draft());
     let mut options = options(&draft_path, &out);
-    options.key = Path::new("/no/such/key/sixstar.key").to_owned();
+    let key = if cfg!(windows) {
+        Path::new(r"C:\no\such\key\sixstar.key")
+    } else {
+        Path::new("/no/such/key/sixstar.key")
+    };
+    options.key = key.to_owned();
     let local = Local::new(&server);
 
     let report = run_with(&options, &local).expect("no key is needed");
@@ -650,12 +662,14 @@ fn tool_never_touches_a_key_and_ends_with_one_minisign_command() {
         .rev()
         .find(|line| !line.trim().is_empty())
         .unwrap();
+    let key_text = std::path::absolute(key).expect("an absolute key path");
     assert_eq!(
         last.trim_start(),
         format!(
-            "minisign -S -s /no/such/key/sixstar.key -m {} -x {}",
-            out.join("sixstar.json").display(),
-            out.join("sixstar.json.minisig").display()
+            "minisign -S -s {} -m {} -x {}",
+            command_word(&key_text),
+            command_word(&out.join("sixstar.json")),
+            command_word(&out.join("sixstar.json.minisig"))
         )
     );
     assert!(!out.join("sixstar.json.minisig").exists());
@@ -690,8 +704,8 @@ fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
     assert!(
         report.contains(&format!(
             "mkdir -p .sixstar-list-1 && mv {} {} .sixstar-list-1/",
-            out.join("sixstar.json").display(),
-            out.join("sixstar.json.minisig").display()
+            command_word(&out.join("sixstar.json")),
+            command_word(&out.join("sixstar.json.minisig"))
         )),
         "{report}"
     );

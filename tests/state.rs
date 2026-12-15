@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use sixstar::engine::state::{
     DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, Section, Settings, StartError,
-    State, Unreadable,
+    State, Unreadable, past_runs,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -139,6 +139,17 @@ fn byte_path(base: &Path, suffix: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(bytes))
 }
 
+/// A path field as `settings.json` stores it: Unix path bytes, Windows UTF-16 code units.
+#[cfg(unix)]
+fn stored_path(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+#[cfg(windows)]
+fn stored_path(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
 fn marked_settings(marker: &str) -> Settings {
     let mut settings = Settings::default();
     settings.sound = marker == "old";
@@ -229,6 +240,8 @@ fn ntsync_is_on_by_default_and_a_file_that_names_it_keeps_its_value() {
     assert!(Settings::load(&config).settings.ntsync);
 }
 
+// The XDG base directory rule is Linux's.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_default_folders_follow_the_xdg_variables() {
     let home = Path::new("/home/someone");
@@ -581,15 +594,17 @@ fn a_newer_file_keeps_settings_this_launcher_does_not_know() {
     let root = scratch("newer");
     let config = root.join("config");
     fs::create_dir_all(&config).expect("create the config folder");
-    let newer = r#"{
+    let p = stored_path("/p");
+    let g = stored_path("/g");
+    let newer = serde_json::json!({
         "version": 2,
         "sound": false,
         "profile": {"kind": "named", "name": "high", "source": "measured"},
-        "proton": {"kind": "installed", "path": [47, 112], "verified": true},
+        "proton": {"kind": "installed", "path": p, "verified": true},
         "future_setting": {"deep": [1, true, "kept"]},
-        "extra_folders": [{"path": [47, 103], "writable": true, "recursive": true}]
-    }"#;
-    fs::write(config.join("settings.json"), newer).expect("write the newer settings");
+        "extra_folders": [{"path": g, "writable": true, "recursive": true}]
+    });
+    fs::write(config.join("settings.json"), newer.to_string()).expect("write the newer settings");
 
     let loaded = Settings::load(&config);
     assert!(
@@ -623,7 +638,7 @@ fn a_newer_file_keeps_settings_this_launcher_does_not_know() {
     assert_eq!(saved["extra_folders"][0]["recursive"], true);
     assert_eq!(saved["profile"]["source"], "measured");
     assert_eq!(saved["proton"]["verified"], true);
-    assert_eq!(saved["proton"]["path"], serde_json::json!([47, 112]));
+    assert_eq!(saved["proton"]["path"], serde_json::json!(p));
     assert_eq!(saved["sound"], false);
 
     let with_automatic = r#"{
@@ -1389,7 +1404,16 @@ fn a_data_folder_that_overlaps_the_config_folder_is_refused() {
             }
             #[cfg(not(target_os = "linux"))]
             assert_eq!(entries(&config), ["instance.lock"], "{}", data.display());
-            assert!(!data.join("instance.lock").exists(), "{}", data.display());
+            // On Windows and macOS the config claim's own lock is `instance.lock` in the config
+            // folder; the entries check above covers that same path, also through a link.
+            let same_folder = data == config
+                || fs::canonicalize(&data)
+                    .ok()
+                    .zip(fs::canonicalize(&config).ok())
+                    .is_some_and(|(data, config)| data == config);
+            if !same_folder {
+                assert!(!data.join("instance.lock").exists(), "{}", data.display());
+            }
         }
     }
 
@@ -1706,6 +1730,34 @@ fn fewer_than_twenty_logs_all_stay() {
             "sixstar-run-000001.log",
             "sixstar-run-000002.log",
             "sixstar-run-000003.log"
+        ]
+    );
+}
+
+#[test]
+fn past_runs_are_listed_newest_first() {
+    let root = scratch("past-runs");
+    let data = root.join("data");
+    for _ in 0..3 {
+        RunLog::create(&data).expect("start a log");
+    }
+    let runs = past_runs(&data).expect("list the runs");
+    let names: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            run.path
+                .file_name()
+                .expect("a log name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sixstar-run-000003.log",
+            "sixstar-run-000002.log",
+            "sixstar-run-000001.log"
         ]
     );
 }

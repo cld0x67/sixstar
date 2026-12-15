@@ -78,11 +78,20 @@ fn new_tree() -> BTreeMap<String, String> {
 fn assert_survived(data: &Path, package: &Package, door: SocketAddr, what: &str) {
     let in_use = data.join("tools/tool/2.0/files");
     let old = expected_tree(&[("tool.bin", "644 before")]);
-    let found = tree(&in_use);
-    assert!(found == old || found == new_tree(), "{what}: {found:?}");
-    assert_eq!(versions(data), ["2.0"], "{what}");
+    if in_use.exists() {
+        let found = tree(&in_use);
+        assert!(found == old || found == new_tree(), "{what}: {found:?}");
+    } else {
+        // A system that cannot exchange folders puts the version before aside first; a kill
+        // between its two renames leaves it in the work folder for the next call to restore.
+        assert!(
+            data.join("tools/tool/.2.0.work/old").exists(),
+            "{what}: the version in use is gone with nothing to restore"
+        );
+    }
     let next = fetch_quick(data, package, door).unwrap_or_else(|error| panic!("{what}: {error}"));
     assert_eq!(tree(&next), new_tree(), "{what}");
+    assert_eq!(versions(data), ["2.0"], "{what}");
     assert!(!data.join("tools/tool/.2.0.work").exists(), "{what}");
 }
 
@@ -107,9 +116,12 @@ fn killed_at_any_step_the_version_in_use_is_whole_and_the_next_call_completes() 
         }
         #[cfg(unix)]
         assert_eq!(output.status.signal(), Some(SIGABRT), "{output:?}");
-        // The CRT of Windows ends `abort` with the exit code 3.
+        // A panic ends a test binary with code 101; any other failure is the abort.
         #[cfg(windows)]
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(
+            !output.status.success() && output.status.code() != Some(101),
+            "{output:?}"
+        );
         assert_survived(&data, &package, server.door, &format!("event {kills}"));
         kills += 1;
     }
@@ -227,13 +239,13 @@ fn a_full_disk_and_too_little_space_have_reasons_of_their_own() {
         "mount -t tmpfs -o size={SMALL_DISK} sixstar-test \"${DATA}\" && exec \"$0\" \"$@\""
     );
     let program = child("engine::fetch::tests::limits::fills_a_small_disk");
-    let output = Command::new("unshare")
+    let mut command = Command::new("unshare");
+    command
         .args(["--user", "--map-root-user", "--mount", "sh", "-c", &script])
         .arg(program.get_program())
         .args(program.get_args().collect::<Vec<&OsStr>>())
-        .env(DATA, &*data)
-        .output()
-        .expect("run unshare");
+        .env(DATA, &*data);
+    let output = output_within(&mut command, Duration::from_secs(60));
     assert!(
         output.status.success(),
         "{}\n{}",

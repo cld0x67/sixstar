@@ -50,7 +50,7 @@ impl RunLog {
             options.mode(0o600);
             match options.open(&path) {
                 Ok(file) => break (path, file),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) if super::name_is_taken(&path, &error) => {}
                 Err(source) => return Err(LogError::File { path, source }),
             }
         };
@@ -189,16 +189,20 @@ mod tests {
 
     #[test]
     fn an_old_log_that_cannot_be_deleted_is_named_and_one_already_gone_is_not() {
-        let gone = Path::new("/proc/self/fd/no-such-log");
-        let mut logs: Vec<(u64, PathBuf)> =
-            (1..=20).map(|number| (number, gone.to_owned())).collect();
+        let program = std::env::current_exe().expect("this test program");
+        let gone = program.with_file_name(format!("sixstar-no-such-log-{}", std::process::id()));
+        let mut logs: Vec<(u64, PathBuf)> = (1..=20).map(|number| (number, gone.clone())).collect();
         assert!(trim(logs.clone(), 21).is_none());
 
         // A folder cannot be removed as a file, whoever runs the test.
-        logs.push((0, PathBuf::from("/")));
+        let folder = program
+            .parent()
+            .expect("the test program's folder")
+            .to_owned();
+        logs.push((0, folder.clone()));
         let error = trim(logs, 21);
         assert!(
-            matches!(&error, Some(LogError::Remove { path, .. }) if path == "/"),
+            matches!(&error, Some(LogError::Remove { path, .. }) if path == &folder),
             "{error:?}"
         );
     }

@@ -77,6 +77,14 @@ impl ConfigClaim {
                 path: config_folder.to_owned(),
                 source,
             })?;
+            // A folder an earlier run closed to others would refuse the lock file; the caller
+            // closes it again once the claim is held.
+            super::settings::close_to_others(config_folder).map_err(|source| {
+                StartError::ConfigFolder {
+                    path: config_folder.to_owned(),
+                    source,
+                }
+            })?;
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -137,14 +145,18 @@ pub(super) fn was_claimed(data_folder: &Path) -> bool {
 }
 
 impl DataClaim {
-    pub(super) fn acquire(data_folder: &Path) -> Result<Self, StartError> {
+    pub(super) fn acquire_with(
+        data_folder: &Path,
+        link: impl Fn(&Path, &Path) -> io::Result<()> + Copy,
+    ) -> Result<Self, StartError> {
         fs::create_dir_all(data_folder).map_err(|source| data_folder_error(data_folder, source))?;
         let lock = data_folder.join(LOCK_FILE);
-        // Where a launcher has been, one may be running, and nothing is written before the lock is
-        // held. Where none has been, a refusal must leave no lock file behind.
+        // Where a launcher has been, one may be running, and a refusal must leave no lock file
+        // behind; the probes leave no file behind in either phase.
         let claimed_before = lock.exists();
         if !claimed_before {
             check_takes_new_files(data_folder)?;
+            check_makes_links(data_folder, link)?;
         }
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -166,8 +178,8 @@ impl DataClaim {
         }
         if claimed_before {
             check_takes_new_files(data_folder)?;
+            check_makes_links(data_folder, link)?;
         }
-        check_makes_links(data_folder)?;
         Ok(Self { _file: file })
     }
 }
@@ -192,7 +204,7 @@ fn make_and_remove_file(folder: &Path) -> io::Result<()> {
         let path = folder.join(format!(".write-check-{number}"));
         match File::create_new(&path) {
             Ok(_) => return fs::remove_file(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(error) if super::name_is_taken(&path, &error) => {
                 number = number.wrapping_add(1);
             }
             Err(error) => return Err(error),
@@ -202,9 +214,13 @@ fn make_and_remove_file(folder: &Path) -> io::Result<()> {
 
 /// Refuses a data folder where no hard link can be made, as FAT and exFAT allow none: an archive
 /// with a link could not be unpacked there. A probe file is made and linked under the folder; any
-/// failure but a name that is taken means the drive cannot link. The caller must hold the claim.
-fn check_makes_links(data_folder: &Path) -> Result<(), StartError> {
-    links_can_be_made_with(data_folder, |source, link| fs::hard_link(source, link)).map_err(|_| {
+/// failure but a name that is taken means the drive cannot link. A first claim probes before its
+/// lock file is made; a folder claimed before is probed with the claim held.
+fn check_makes_links(
+    data_folder: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()> + Copy,
+) -> Result<(), StartError> {
+    links_can_be_made_with(data_folder, link).map_err(|_| {
         DataFolderError::NoLinks {
             path: data_folder.to_owned(),
         }
@@ -224,7 +240,7 @@ fn links_can_be_made_with(
         let second = folder.join(format!(".link-check-{number}.link"));
         let file = match File::create_new(&source) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(error) if super::name_is_taken(&source, &error) => {
                 number = number.wrapping_add(1);
                 continue;
             }
@@ -236,7 +252,7 @@ fn links_can_be_made_with(
                 fs::remove_file(&second)?;
                 return fs::remove_file(&source);
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(error) if super::name_is_taken(&second, &error) => {
                 drop(file);
                 fs::remove_file(&source)?;
                 number = number.wrapping_add(1);
@@ -309,6 +325,37 @@ mod tests {
             "{error}"
         );
         fs::remove_dir(&folder).expect("remove the probe folder");
+    }
+
+    /// A data folder on a drive without links is refused when the launcher opens it, before a
+    /// lock file is made, and the sentence names the folder.
+    #[test]
+    fn a_folder_that_cannot_make_links_is_refused_when_the_launcher_opens_it() {
+        let root = test_folder("sixstar-open-no-links");
+        fs::create_dir_all(&root).expect("create the test folder");
+        let folders = crate::engine::state::Folders {
+            config: root.join("config-home"),
+            data: root.join("data-home"),
+        };
+        let data = super::super::resolve(&folders.data);
+        let result = crate::engine::state::State::open_with_links(folders.clone(), |_, _| {
+            Err(io::ErrorKind::Unsupported.into())
+        });
+        let error = result.expect_err("no links");
+        let sentence = error.to_string();
+        assert!(sentence.contains(&data.display().to_string()), "{sentence}");
+        assert!(
+            matches!(
+                &error,
+                StartError::DataFolder(DataFolderError::NoLinks { path }) if path == &data
+            ),
+            "{error:?}"
+        );
+        assert!(
+            !folders.data.join(LOCK_FILE).exists(),
+            "the refusal left a lock file in the data folder"
+        );
+        fs::remove_dir_all(&root).expect("remove the test folder");
     }
 
     /// A folder where links work is accepted, and one where every probe name is taken steps past

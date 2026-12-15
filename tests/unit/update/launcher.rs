@@ -8,7 +8,7 @@ use aws_lc_rs::digest;
 use super::*;
 use crate::engine::fetch::{Conduct, FetchError};
 use crate::engine::list::{File, Kind};
-use crate::engine::update::launcher::{download_in, get};
+use crate::engine::update::launcher::{download_folder, download_in, get};
 
 const NAME: &str = "sixstar-0.2.0.AppImage";
 
@@ -120,9 +120,17 @@ fn an_address_whose_name_is_no_plain_name_gives_the_file_a_name_of_its_own() {
 fn a_list_without_a_launcher_for_this_system_names_none() {
     let host = Host::new();
     let bench = Bench::new(&[host.address()], false, Duration::from_hours(24));
-    let mut windows_only = list(11);
-    windows_only["launcher"]["files"][0]["system"] = "windows".into();
-    host.put_list("sixstar.json", &windows_only, &bench.key);
+    let mut other_only = list(11);
+    let other = if cfg!(target_os = "windows") {
+        "linux"
+    } else {
+        "windows"
+    };
+    other_only["launcher"]["files"] = json!([{
+        "system": other,
+        "file": file("sixstar-0.2.0.zip", "zip", 90)
+    }]);
+    host.put_list("sixstar.json", &other_only, &bench.key);
     bench.updates.check_now();
     assert!(matches!(bench.checked(), Checked::New(_)));
 
@@ -166,4 +174,32 @@ fn the_download_folder_is_the_one_user_dirs_names() {
             "{dirs:?}"
         );
     }
+}
+
+#[test]
+fn the_download_folder_is_downloads_under_home() {
+    let home = Scratch::new("download-home");
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let test = "engine::update::tests::launcher::the_download_folder_child";
+    let output = std::process::Command::new(std::env::current_exe().expect("this test program"))
+        .args([test, "--exact", "--ignored", "--nocapture"])
+        .env_clear()
+        .env(variable, home.path())
+        .output()
+        .expect("start the test binary");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+#[test]
+#[ignore = "started by the_download_folder_is_downloads_under_home"]
+fn the_download_folder_child() {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = PathBuf::from(std::env::var_os(variable).expect("the test set the home variable"));
+    assert_eq!(download_folder(), Some(home.join("Downloads")));
 }

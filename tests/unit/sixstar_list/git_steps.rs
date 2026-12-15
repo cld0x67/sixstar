@@ -35,10 +35,12 @@ fn git_bytes(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Vec<u8> {
 /// Runs the report's indented command lines in `checkout`, with the two hosts swapped for the
 /// local bare repositories.
 fn run_printed_steps(report: &str, checkout: &Path, gh: &str, cb: &str, envs: &[(&str, &str)]) {
+    let quote = |path: &str| format!("'{}'", path.replace('\\', "/").replace('\'', "'\\''"));
+    let (gh, cb) = (quote(gh), quote(cb));
     let mut script = String::new();
     for line in report.lines() {
         if let Some(command) = line.strip_prefix("     ") {
-            script.push_str(&command.replace(GITHUB, gh).replace(CODEBERG, cb));
+            script.push_str(&command.replace(GITHUB, &gh).replace(CODEBERG, &cb));
             script.push('\n');
         }
     }

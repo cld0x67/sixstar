@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use serde_json::json;
 use sixstar::engine::list::{Accepted, Lists};
@@ -55,17 +54,7 @@ impl TestKey {
 }
 
 fn minisign(folder: &Scratch, arguments: &[&str]) {
-    let output = Command::new("minisign")
-        .args(arguments)
-        .current_dir(folder.path())
-        .env("HOME", folder.path())
-        .stdin(Stdio::null())
-        .output()
-        .expect("these tests need the program minisign");
-    assert!(
-        output.status.success(),
-        "minisign {arguments:?}: {output:?}"
-    );
+    super::minisign_support::minisign(folder.path(), arguments);
 }
 
 #[test]
@@ -132,14 +121,14 @@ fn a_list_naming_next_key_yields_its_handover_and_signs_both() {
     assert_eq!(commands.len(), 2, "{report}");
     let list_sig = out.join("sixstar.json.minisig");
     let handover_sig = out.join(format!("{handover_name}.minisig"));
-    let key_text = options.key.display().to_string();
+    let key_text = command_word(&options.key);
     let expected: Vec<String> = [(&list_path, &list_sig), (&handover_path, &handover_sig)]
         .into_iter()
         .map(|(file, signature)| {
             format!(
                 "minisign -S -s {key_text} -m {} -x {}",
-                file.display(),
-                signature.display()
+                command_word(file),
+                command_word(signature)
             )
         })
         .collect();

@@ -63,7 +63,6 @@ fontique = { version = "0.12.0", default-features = false, features = ["fontconf
 keyutils = "0.4.0"
 pulseaudio = "0.3.2"
 rubato = { version = "5.1", default-features = false }
-rustix = { version = "1.1.6", features = ["event", "process"] }
 tempfile = "3.27"
 vulkano = { version = "0.35.2", default-features = false }
 wayland-client = "0.31.15"
@@ -81,7 +80,6 @@ fs4 = "0.13"
 same-file = "1.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-command-fds = "0.3.4"
 wayland-protocols = { version = "0.32.13", features = ["server"] }
 wayland-server = "0.31.14"
 

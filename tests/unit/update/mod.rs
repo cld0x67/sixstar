@@ -1,6 +1,10 @@
 //! Drives `update` against servers on this computer, with keys and lists the tests make. These are
 //! unit tests because the way to a server without HTTPS is only compiled into them. The lists are
-//! signed by the real `minisign`, which has to be installed.
+//! signed by real `minisign` 2.0.1 where installed, else the Ed25519 test signer in
+//! `tests/support/minisign.rs`.
+
+#[path = "../../support/minisign.rs"]
+mod minisign_support;
 
 mod asking;
 mod launcher;
@@ -12,7 +16,7 @@ use std::fs;
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -37,7 +41,9 @@ impl Scratch {
         let program = env::current_exe().expect("this test program");
         let build = program.ancestors().nth(2).expect("the build folder");
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = build.join(format!("tmp/update-{name}-{}-{number}", process::id()));
+        let root = build
+            .join("tmp")
+            .join(format!("update-{name}-{}-{number}", process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).expect("clear the old test folder");
         }
@@ -98,18 +104,15 @@ impl Key {
 
 /// Runs the tool with the folder as its home, so that it never sees the real one.
 fn minisign(folder: &Scratch, arguments: &[&str]) {
-    let output = Command::new("minisign")
-        .args(arguments)
-        .current_dir(folder.path())
-        .env("HOME", folder.path())
-        .stdin(Stdio::null())
-        .output()
-        .expect("these tests need the program minisign");
-    assert!(
-        output.status.success(),
-        "minisign {arguments:?}: {output:?}"
-    );
+    minisign_support::minisign(folder.path(), arguments);
 }
+
+#[cfg(target_os = "linux")]
+const SYSTEM_NAME: &str = "linux";
+#[cfg(target_os = "windows")]
+const SYSTEM_NAME: &str = "windows";
+#[cfg(target_os = "macos")]
+const SYSTEM_NAME: &str = "macos";
 
 /// A list with one entry of each sort.
 fn list(serial: u64) -> Value {
@@ -122,7 +125,11 @@ fn list(serial: u64) -> Value {
         "launcher": {
             "version": "0.1.0",
             "news": "The first version.",
-            "files": [{ "system": "linux", "file": file("sixstar-0.1.0.AppImage", "plain", 100) }],
+            "files": [
+                { "system": "linux", "file": file("sixstar-0.1.0.AppImage", "plain", 100) },
+                { "system": "windows", "file": file("sixstar-0.1.0-windows.zip", "zip", 100) },
+                { "system": "macos", "file": file("sixstar-0.1.0-macos.zip", "zip", 100) },
+            ],
         },
         "larp": [larp("v1.3.1", "partial", 1000)],
         "proton": { "version": "GE-Proton11-17", "files": [file("proton.tar.gz", "tar.gz", 2000)] },
@@ -136,7 +143,7 @@ fn list(serial: u64) -> Value {
 
 fn larp(version: &str, shaders: &str, size: u64) -> Value {
     json!({
-        "system": "linux",
+        "system": SYSTEM_NAME,
         "maker": "amd",
         "version": version,
         "file": file("larp.zip", "zip", size),

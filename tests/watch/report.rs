@@ -179,16 +179,21 @@ fn this_person_is_read_from_the_system() {
             .to_owned(),
         home: env::var_os("HOME").map_or_default(PathBuf::from),
     };
-    // macOS has no `/proc`; the system's own call is the next best witness of the host name.
+    // macOS has no `/proc`; the `hostname` program is an independent witness of the host name.
     #[cfg(target_os = "macos")]
     let expected = Person {
         user: env::var("USER")
             .or_else(|_| env::var("LOGNAME"))
             .unwrap_or_default(),
-        host: rustix::system::uname()
-            .nodename()
-            .to_string_lossy()
-            .into_owned(),
+        host: String::from_utf8(
+            std::process::Command::new("hostname")
+                .output()
+                .expect("run hostname")
+                .stdout,
+        )
+        .expect("hostname is text")
+        .trim_end()
+        .to_owned(),
         home: env::var_os("HOME").map_or_default(PathBuf::from),
     };
     assert_eq!(person, expected);

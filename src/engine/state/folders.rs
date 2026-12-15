@@ -145,7 +145,13 @@ mod tests {
     fn the_windows_folders_come_from_its_variables() {
         // The values are absolute for whichever system the test runs on; the Windows spellings
         // reach the resolver from the real environment in `the_folders_follow_the_environment`.
+        #[cfg(windows)]
+        let appdata = Path::new(r"C:\Users\zebra\AppData\Roaming");
+        #[cfg(windows)]
+        let local = Path::new(r"C:\Users\zebra\AppData\Local");
+        #[cfg(not(windows))]
         let appdata = Path::new("/c/Users/zebra/AppData/Roaming");
+        #[cfg(not(windows))]
         let local = Path::new("/c/Users/zebra/AppData/Local");
         assert_eq!(
             Folders::windows(Some(appdata.as_os_str()), Some(local.as_os_str())).expect("resolve"),
@@ -175,12 +181,16 @@ mod tests {
 
     #[test]
     fn the_macos_folders_lie_under_the_application_support_folder() {
+        #[cfg(windows)]
+        let home = Path::new(r"C:\Users\zebra");
+        #[cfg(not(windows))]
         let home = Path::new("/Users/zebra");
+        let support = home.join("Library/Application Support").join(APP_FOLDER);
         assert_eq!(
             Folders::macos(Some(home.as_os_str())).expect("resolve"),
             Folders {
-                config: home.join("Library/Application Support/sixstar/config"),
-                data: home.join("Library/Application Support/sixstar/data"),
+                config: support.join("config"),
+                data: support.join("data"),
             }
         );
         for value in ["", "relative"] {

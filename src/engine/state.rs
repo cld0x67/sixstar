@@ -37,10 +37,18 @@ impl State {
     /// Opening creates the data folder and its lock file and nothing else (on Windows and macOS
     /// the config claim is a lock file in the config folder, so it makes that folder too): a
     /// missing settings file stays missing until [`State::save`], and an unreadable one is moved
-    /// aside only once both claims are held, so a refused start writes no file. A config folder
-    /// that is there is opened to its user alone before the settings are read, because its mode
-    /// can also keep this user out of them.
+    /// aside only once both claims are held, so a refused start writes no settings file (on
+    /// Windows and macOS the config claim may leave its lock file in the config folder). A config
+    /// folder that is there is opened to its user alone before the settings are read, because its
+    /// mode can also keep this user out of them.
     pub fn open(folders: Folders) -> Result<Self, StartError> {
+        Self::open_with_links(folders, |source, second| fs::hard_link(source, second))
+    }
+
+    fn open_with_links(
+        folders: Folders,
+        link: impl Fn(&Path, &Path) -> io::Result<()> + Copy,
+    ) -> Result<Self, StartError> {
         let Folders {
             config,
             data: default_data,
@@ -84,7 +92,7 @@ impl State {
             }
             .into());
         }
-        let data_claim = instance::DataClaim::acquire(&data)?;
+        let data_claim = instance::DataClaim::acquire_with(&data, link)?;
         let recovered = loaded
             .unreadable
             .map(|reason| settings::recover(&config, reason));
@@ -255,5 +263,69 @@ fn resolve(path: &Path) -> PathBuf {
             }
         }
     }
+    #[cfg(windows)]
+    let resolved = without_verbatim(resolved);
     resolved
+}
+
+/// Without the `\\?\` prefix `canonicalize` adds on Windows, which a window or a program of the
+/// system would see; a verbatim path of another kind stays as it is.
+#[cfg(windows)]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let prefix = [
+        u16::from(b'\\'),
+        u16::from(b'\\'),
+        u16::from(b'?'),
+        u16::from(b'\\'),
+    ];
+    if !wide.starts_with(&prefix) {
+        return path;
+    }
+    let rest = &wide[prefix.len()..];
+    let unc = [
+        u16::from(b'U'),
+        u16::from(b'N'),
+        u16::from(b'C'),
+        u16::from(b'\\'),
+    ];
+    if rest.starts_with(&unc) {
+        let mut plain = vec![u16::from(b'\\'), u16::from(b'\\')];
+        plain.extend_from_slice(&rest[unc.len()..]);
+        return PathBuf::from(OsString::from_wide(&plain));
+    }
+    if rest.get(1) == Some(&u16::from(b':')) {
+        return PathBuf::from(OsString::from_wide(rest));
+    }
+    path
+}
+
+/// Whether a failed creation at `path` means a name is taken there already: Windows refuses a
+/// name held by a folder with a permission error where Unix says it already exists.
+pub(super) fn name_is_taken(path: &Path, error: &io::Error) -> bool {
+    error.kind() == ErrorKind::AlreadyExists
+        || (error.kind() == ErrorKind::PermissionDenied && fs::symlink_metadata(path).is_ok())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::without_verbatim;
+    use std::path::PathBuf;
+
+    #[test]
+    fn canonical_paths_lose_the_verbatim_prefix() {
+        assert_eq!(
+            without_verbatim(PathBuf::from(r"\\?\C:\Users\me\data")),
+            PathBuf::from(r"C:\Users\me\data")
+        );
+        assert_eq!(
+            without_verbatim(PathBuf::from(r"\\?\UNC\server\share\sixstar")),
+            PathBuf::from(r"\\server\share\sixstar")
+        );
+        let volume = PathBuf::from(r"\\?\Volume{1234}\sixstar");
+        assert_eq!(without_verbatim(volume.clone()), volume);
+    }
 }

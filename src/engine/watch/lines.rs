@@ -4,9 +4,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-#[cfg(windows)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// What one read takes at a time.
 const CHUNK: usize = 64 * 1024;
@@ -64,7 +62,7 @@ impl Lines {
                 false
             }
             Err(error) => {
-                self.unreadable = Some(error.kind());
+                self.unreadable = Some(unreadable_kind(&self.path, &error));
                 false
             }
         }
@@ -76,7 +74,7 @@ impl Lines {
         #[cfg(unix)]
         let id = identity(&metadata);
         #[cfg(windows)]
-        let id = identity(&self.path)?;
+        let id = identity(&file)?;
         if self.file.as_ref() != Some(&id) || metadata.len() < self.offset {
             self.file = Some(id);
             self.offset = 0;
@@ -135,16 +133,29 @@ impl Lines {
     }
 }
 
+/// Windows refuses to open a folder with a permission error where Unix names the directory.
+#[cfg(windows)]
+fn unreadable_kind(path: &Path, error: &io::Error) -> ErrorKind {
+    if error.kind() == ErrorKind::PermissionDenied && path.is_dir() {
+        ErrorKind::IsADirectory
+    } else {
+        error.kind()
+    }
+}
+
+#[cfg(not(windows))]
+fn unreadable_kind(_path: &Path, error: &io::Error) -> ErrorKind {
+    error.kind()
+}
+
 #[cfg(unix)]
 fn identity(metadata: &std::fs::Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }
 
 #[cfg(windows)]
-fn identity(path: &Path) -> io::Result<Identity> {
-    // The open above already proved the file is there, and its share mode lets a writer hold it
-    // meanwhile; the handle the system's answer is read from is opened by path.
-    same_file::Handle::from_path(path)
+fn identity(file: &File) -> io::Result<Identity> {
+    same_file::Handle::from_file(file.try_clone()?)
 }
 
 /// The text of a line without terminal colours, other control codes and the line end, and with

@@ -118,8 +118,9 @@ impl Cancel {
 ///
 /// The call blocks until then, so it belongs on a thread of its own, outside any async runtime;
 /// `progress` is called on that thread. A version that is complete already needs no network. After
-/// an error or a kill the version that was there before is still in place, and the next call goes
-/// on from the bytes that were loaded.
+/// an error or a kill the version that was there before is still in place (on a system that cannot
+/// exchange folders, a kill between its two renames leaves it in the work folder, where the next
+/// call puts it back), and the next call goes on from the bytes that were loaded.
 pub fn fetch(
     data_folder: &Path,
     package: &Package,

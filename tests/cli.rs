@@ -60,51 +60,67 @@ fn version_goes_to_stdout() {
     assert_eq!(run(&["--version"], &[]), (Some(0), version, String::new()));
 }
 
+/// The program's own file name, as clap prints it in usage lines.
+fn program_name() -> String {
+    Path::new(env!("CARGO_BIN_EXE_sixstar"))
+        .file_name()
+        .expect("the program's file name")
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[test]
 fn help_goes_to_stdout() {
-    let help = "\
+    let help = format!(
+        "\
 Sets up larp and starts the game, in one window
 
-Usage: sixstar [OPTIONS]
+Usage: {program} [OPTIONS]
 
 Options:
       --play     Start the game without a window, for Lutris and Steam
   -h, --help     Print help
   -V, --version  Print version
-";
-    assert_eq!(
-        run(&["--help"], &[]),
-        (Some(0), help.to_owned(), String::new())
+",
+        program = program_name()
     );
+    assert_eq!(run(&["--help"], &[]), (Some(0), help, String::new()));
 }
 
 #[test]
 fn unknown_option_gets_the_usage_on_stderr() {
-    let usage = "\
+    let usage = format!(
+        "\
 error: unexpected argument '--no-such-option' found
 
-Usage: sixstar [OPTIONS]
+Usage: {program} [OPTIONS]
 
 For more information, try '--help'.
-";
+",
+        program = program_name()
+    );
     assert_eq!(
         run(&["--no-such-option"], &[]),
-        (Some(2), String::new(), usage.to_owned())
+        (Some(2), String::new(), usage)
     );
 }
 
 /// The bench's switches exist on the hidden bench command alone, and it needs a route.
 #[test]
 fn bench_switches_reach_no_other_start() {
+    let program = program_name();
     for (args, usage) in [
-        (["--play", "--sandbox-off"].as_slice(), "sixstar --play"),
+        (
+            ["--play", "--sandbox-off"].as_slice(),
+            format!("{program} --play"),
+        ),
         (
             ["print-start", "--sandbox-off"].as_slice(),
-            "sixstar print-start",
+            format!("{program} print-start"),
         ),
         (
             ["print-start", "--route", "route.txt"].as_slice(),
-            "sixstar print-start",
+            format!("{program} print-start"),
         ),
     ] {
         let flag = args[1];

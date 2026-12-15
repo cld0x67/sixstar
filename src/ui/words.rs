@@ -496,10 +496,16 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
         FolderError::NoHome { .. } => {
             "Sixstar can't find your home folder. Start it from your desktop's menu.".to_owned()
         }
-        FolderError::WindowsVariable { .. } | FolderError::HomeVariable { .. } => {
-            "PLACEHOLDER(copy) Sixstar can't find its settings folder. Start it from your \
-             desktop's menu."
-                .to_owned()
+        FolderError::WindowsVariable { folder, .. } | FolderError::HomeVariable { folder, .. } => {
+            let what = if *folder == "config" {
+                "settings"
+            } else {
+                folder
+            };
+            format!(
+                "PLACEHOLDER(copy) Sixstar can't find its {what} folder. Start it from your \
+                 desktop's menu."
+            )
         }
     }
 }
@@ -1022,6 +1028,36 @@ mod tests {
         assert_eq!(size(GIB, Round::Down), "1.0\u{a0}GB");
         assert_eq!(size(u64::MAX, Round::Up), "17179869184.0\u{a0}GB");
         assert_eq!(size(0, Round::Down), "0\u{a0}MB");
+    }
+
+    #[test]
+    fn a_data_folder_without_links_says_so_and_a_missing_folder_names_it() {
+        let home = Path::new("/home/someone");
+        let error = StartError::DataFolder(crate::engine::state::DataFolderError::NoLinks {
+            path: home.join("data"),
+        });
+        assert_eq!(
+            start_error(&error, Some(home)),
+            "PLACEHOLDER(copy) The data folder ~/data is on a drive that can't make links, such as \
+             a FAT or exFAT drive: downloads can't unpack there. Choose another data folder in More \
+             settings."
+        );
+        assert_eq!(
+            folder_error(&FolderError::WindowsVariable {
+                folder: "data",
+                variable: "LOCALAPPDATA"
+            }),
+            "PLACEHOLDER(copy) Sixstar can't find its data folder. Start it from your desktop's \
+             menu."
+        );
+        assert_eq!(
+            folder_error(&FolderError::HomeVariable {
+                folder: "config",
+                variable: "HOME"
+            }),
+            "PLACEHOLDER(copy) Sixstar can't find its settings folder. Start it from your \
+             desktop's menu."
+        );
     }
 
     #[test]

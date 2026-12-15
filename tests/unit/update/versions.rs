@@ -8,6 +8,22 @@ use crate::engine::list::Recompile;
 
 const DAY: Duration = Duration::from_hours(24);
 
+/// The size of the launcher file the list names for this system.
+fn launcher_size() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        120
+    }
+    #[cfg(target_os = "windows")]
+    {
+        90
+    }
+    #[cfg(target_os = "macos")]
+    {
+        130
+    }
+}
+
 /// A list with a newer larp, Proton and launcher, a changed preset and two new fixes.
 fn newer(serial: u64) -> Value {
     let mut newer = list(serial);
@@ -23,6 +39,7 @@ fn newer(serial: u64) -> Value {
         "files": [
             { "system": "windows", "file": file("sixstar.zip", "zip", 90) },
             { "system": "linux", "file": file("sixstar-99.0.0.AppImage", "plain", 120) },
+            { "system": "macos", "file": file("sixstar-99.0.0-macos.zip", "zip", 130) },
         ],
     });
     newer["presets"] = json!([preset("balanced", "1080p, textures softer.")]);
@@ -52,7 +69,7 @@ fn offers_of_newer() -> Vec<Offer> {
             from: env!("CARGO_PKG_VERSION").to_owned(),
             to: "99.0.0".to_owned(),
             news: "Plays sooner.".to_owned(),
-            size: 120,
+            size: launcher_size(),
         },
     ]
 }

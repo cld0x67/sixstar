@@ -1,8 +1,11 @@
 //! Folders, keys and lists of a test's own.
 
+#[path = "../support/minisign.rs"]
+mod minisign_support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
@@ -80,17 +83,12 @@ impl Key {
 
 /// Runs the tool with the folder as its home, so that it never sees the real one.
 fn minisign(folder: &Folder, arguments: &[&str]) {
-    let output = Command::new("minisign")
-        .args(arguments)
-        .current_dir(folder.path())
-        .env("HOME", folder.path())
-        .stdin(Stdio::null())
-        .output()
-        .expect("these tests need the program minisign");
-    assert!(
-        output.status.success(),
-        "minisign {arguments:?}: {output:?}"
-    );
+    minisign_support::minisign(folder.path(), arguments);
+}
+
+/// Whether a real `minisign` of the version that reads these keys is installed.
+pub(crate) fn real_minisign() -> bool {
+    minisign_support::real_available()
 }
 
 /// A launcher with a key of its own and a built-in list with number 10.

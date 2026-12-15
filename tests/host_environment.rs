@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use sixstar::engine::host_environment::{cleaned, current};
 
@@ -9,6 +10,30 @@ fn variables(pairs: &[(&str, &str)]) -> BTreeMap<OsString, OsString> {
         .iter()
         .map(|&(name, value)| (name.into(), value.into()))
         .collect()
+}
+
+fn os_variables(pairs: Vec<(&str, OsString)>) -> BTreeMap<OsString, OsString> {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (OsString::from(name), value))
+        .collect()
+}
+
+/// An absolute path under the root of this system's disk.
+fn at(parts: &[&str]) -> PathBuf {
+    let mut path = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    for part in parts {
+        path.push(part);
+    }
+    path
+}
+
+fn at_os(parts: &[&str]) -> OsString {
+    at(parts).into_os_string()
+}
+
+fn list(paths: &[OsString]) -> OsString {
+    env::join_paths(paths.iter().map(OsString::as_os_str)).expect("a path list")
 }
 
 #[test]
@@ -33,22 +58,43 @@ fn what_the_runtime_sets_is_gone() {
 
 #[test]
 fn path_lists_keep_what_lies_outside_the_appimage() {
-    let inside = variables(&[
-        ("APPDIR", "/tmp/image"),
-        ("PATH", "/tmp/image/usr/bin:/usr/local/bin::/usr/bin"),
+    let appdir = at_os(&["tmp", "image"]);
+    let usr_bin = at_os(&["usr", "bin"]);
+    let usr_local_bin = at_os(&["usr", "local", "bin"]);
+    let usr_share = at_os(&["usr", "share"]);
+    let other_inside_named = at_os(&["tmp", "image-2", "lib"]);
+    let other_foreign = at_os(&["srv", "tmp", "image"]);
+    let inside = os_variables(vec![
+        ("APPDIR", appdir.clone()),
+        (
+            "PATH",
+            list(&[
+                at_os(&["tmp", "image", "usr", "bin"]),
+                usr_local_bin.clone(),
+                OsString::new(),
+                usr_bin.clone(),
+            ]),
+        ),
         (
             "XDG_DATA_DIRS",
-            "/usr/share:/tmp/image/usr/share:/tmp/image",
+            list(&[
+                usr_share.clone(),
+                at_os(&["tmp", "image", "usr", "share"]),
+                appdir,
+            ]),
         ),
-        ("LD_LIBRARY_PATH", "/tmp/image/usr/lib"),
-        ("OTHER", "/tmp/image-2/lib:/srv/tmp/image"),
-        ("EMPTY", ""),
+        ("LD_LIBRARY_PATH", at_os(&["tmp", "image", "usr", "lib"])),
+        (
+            "OTHER",
+            list(&[other_inside_named.clone(), other_foreign.clone()]),
+        ),
+        ("EMPTY", OsString::new()),
     ]);
-    let outside = variables(&[
-        ("PATH", "/usr/local/bin::/usr/bin"),
-        ("XDG_DATA_DIRS", "/usr/share"),
-        ("OTHER", "/tmp/image-2/lib:/srv/tmp/image"),
-        ("EMPTY", ""),
+    let outside = os_variables(vec![
+        ("PATH", list(&[usr_local_bin, OsString::new(), usr_bin])),
+        ("XDG_DATA_DIRS", list(&[usr_share])),
+        ("OTHER", list(&[other_inside_named, other_foreign])),
+        ("EMPTY", OsString::new()),
     ]);
     assert_eq!(cleaned(inside), outside);
 }
@@ -116,32 +162,44 @@ const STARTED_INSIDE: &str = "SIXSTAR_TEST_STARTED_INSIDE";
 
 #[test]
 fn current_environment_leaves_the_appimage_out() {
-    let inside = [
-        ("APPDIR", "/tmp/.mount_sixstaAbCdEf"),
-        ("APPIMAGE", "/downloads/Sixstar.AppImage"),
-        ("ARGV0", "./Sixstar.AppImage"),
-        ("OWD", "/downloads"),
-        ("PATH", "/tmp/.mount_sixstaAbCdEf/usr/bin:/usr/bin"),
-        ("HOME", "/person"),
+    let mount_bin = at(&["tmp", ".mount_sixstaAbCdEf", "usr", "bin"]).into_os_string();
+    let system_bin = at_os(&["usr", "bin"]);
+    let inside = vec![
+        ("APPDIR", at_os(&["tmp", ".mount_sixstaAbCdEf"])),
+        ("APPIMAGE", at_os(&["downloads", "Sixstar.AppImage"])),
+        ("ARGV0", OsString::from("./Sixstar.AppImage")),
+        ("OWD", at_os(&["downloads"])),
+        ("PATH", list(&[mount_bin, system_bin.clone()])),
+        ("HOME", OsString::from("/person")),
     ];
     if env::var_os(STARTED_INSIDE).is_some() {
-        let outside = variables(&[
-            ("PATH", "/usr/bin"),
-            ("HOME", "/person"),
-            (STARTED_INSIDE, "1"),
+        let outside = os_variables(vec![
+            ("PATH", list(&[system_bin])),
+            ("HOME", OsString::from("/person")),
+            (STARTED_INSIDE, OsString::from("1")),
         ]);
-        assert_eq!(current(), outside);
+        let found = current();
+        // macOS adds this variable to every process; it is not the launcher's environment.
+        #[cfg(target_os = "macos")]
+        let found = {
+            let mut found = found;
+            let _ = found.remove(&OsString::from("__CF_USER_TEXT_ENCODING"));
+            found
+        };
+        assert_eq!(found, outside);
         return;
     }
 
     let test = "current_environment_leaves_the_appimage_out";
-    let output = std::process::Command::new(env::current_exe().expect("the test binary"))
+    let mut command = std::process::Command::new(env::current_exe().expect("the test binary"));
+    command
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env_clear()
-        .envs(inside)
-        .env(STARTED_INSIDE, "1")
-        .output()
-        .expect("start the test binary");
+        .env(STARTED_INSIDE, "1");
+    for (name, value) in &inside {
+        command.env(name, value);
+    }
+    let output = command.output().expect("start the test binary");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),

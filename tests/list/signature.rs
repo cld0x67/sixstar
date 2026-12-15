@@ -3,7 +3,7 @@
 use serde_json::Value;
 use sixstar::engine::list::{Accepted, Lists, Refused};
 
-use crate::bench::{Bench, Folder, Key, list, open};
+use crate::bench::{Bench, Folder, Key, list, open, real_minisign};
 
 #[test]
 fn list_signed_by_the_real_tool_is_accepted() {
@@ -119,7 +119,16 @@ fn signed_list_that_is_no_text_is_refused() {
 #[test]
 fn launcher_that_missed_key_changes_takes_the_handovers_in_order() {
     let mut bench = Bench::new();
-    let (second, third) = (Key::new(), Key::slh_dsa());
+    // The test signer without the tool makes Ed25519 keys only; a real `minisign` signs with
+    // SLH-DSA too.
+    let (second, third) = (
+        Key::new(),
+        if real_minisign() {
+            Key::slh_dsa()
+        } else {
+            Key::new()
+        },
+    );
     let signed = |list: Value, key: &Key| {
         let text = list.to_string();
         let signature = key.sign(text.as_bytes());

@@ -396,7 +396,9 @@ pub(crate) fn write_whole(
     file.sync_all()?;
     drop(file);
     fs::rename(&temporary, folder.join(name))?;
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fs::File::open(folder)?.sync_all()?;
+    // No way to flush a folder's own list of names exists on macOS or Windows; the file's bytes
+    // are on the disk by now.
     Ok(())
 }

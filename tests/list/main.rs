@@ -1,4 +1,5 @@
-//! Drives the signed list with keys made by the real `minisign`, which has to be installed.
+//! Drives the signed list with real `minisign` 2.0.1 where installed, else the Ed25519 test signer
+//! in `tests/support/minisign.rs`.
 
 mod bench;
 mod content;

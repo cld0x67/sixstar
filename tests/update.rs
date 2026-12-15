@@ -17,10 +17,12 @@ fn with_no_check_the_start_uses_the_built_in_list() {
 
     let using = updates.for_start();
     let larp = using.larp.map(|larp| larp.version);
-    assert_eq!(
-        (larp.as_deref(), using.proton.version.as_str()),
-        (Some("v1.3.1"), "GE-Proton11-17")
-    );
+    // The built-in list names no larp for macOS.
+    #[cfg(target_os = "macos")]
+    let expected: (Option<&str>, &str) = (None, "GE-Proton11-17");
+    #[cfg(not(target_os = "macos"))]
+    let expected: (Option<&str>, &str) = (Some("v1.3.1"), "GE-Proton11-17");
+    assert_eq!((larp.as_deref(), using.proton.version.as_str()), expected);
     assert_eq!(using.before, Before::default());
     assert_eq!(updates.offers(), []);
     assert_eq!(updates.checked_at(), None);

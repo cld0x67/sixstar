@@ -1,5 +1,8 @@
 //! Drives `sixstar-list` against files and servers the tests make themselves.
 
+#[path = "../../support/minisign.rs"]
+mod minisign_support;
+
 mod addresses;
 mod git_steps;
 mod handover;
@@ -30,8 +33,8 @@ impl Scratch {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let program = env::current_exe().expect("this test program");
         let build = program.ancestors().nth(2).expect("the build folder");
-        let root = build.join(format!(
-            "tmp/sixstar-list-{name}-{}-{}",
+        let root = build.join("tmp").join(format!(
+            "sixstar-list-{name}-{}-{}",
             process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -44,6 +47,17 @@ impl Scratch {
 
     pub(crate) fn path(&self) -> &Path {
         &self.0
+    }
+}
+
+/// The path as the report writes it in a shell command: single quotes around a path that holds
+/// whitespace, and around any Windows path because of its backslash.
+pub(crate) fn command_word(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) || text.chars().any(char::is_whitespace) {
+        format!("'{text}'")
+    } else {
+        text
     }
 }
 

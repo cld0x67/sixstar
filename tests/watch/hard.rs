@@ -88,6 +88,45 @@ fn a_log_cut_to_zero_is_read_again_from_its_start() {
 }
 
 #[test]
+fn a_log_replaced_by_another_file_is_read_again_from_its_start() {
+    let (_folder, log) = log();
+    let now = Instant::now();
+    let mut watch = Watch::new(log.clone(), now);
+    append(&log, &queued(93_535, 93_535).raw);
+    assert_eq!(
+        watch.poll(now, Duration::ZERO).shaders,
+        Some(Shaders {
+            left: 93_535,
+            all: Some(93_535)
+        })
+    );
+
+    let replacement = log.with_file_name("replacement.log");
+    append(&replacement, &queued(50, 50).raw);
+    append(&replacement, &presenting().raw);
+    append(&replacement, &being_made(7).raw);
+    append(&replacement, &being_made(8).raw);
+    let before = fs::metadata(&log).unwrap().len();
+    let after = fs::metadata(&replacement).unwrap().len();
+    assert!(
+        after > before,
+        "the replacement {after} is longer than {before}"
+    );
+    fs::rename(&replacement, &log).unwrap();
+    assert_eq!(
+        watch.poll(now, Duration::ZERO),
+        Status {
+            shaders: Some(Shaders {
+                left: 8,
+                all: Some(50)
+            }),
+            pictures: true,
+            ..Status::default()
+        }
+    );
+}
+
+#[test]
 fn colours_and_bytes_that_are_not_text_leave_readable_lines() {
     let (_folder, log) = log();
     let watch = Watch::new(log.clone(), Instant::now());

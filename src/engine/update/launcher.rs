@@ -216,7 +216,7 @@ fn holds(path: &Path, package: &Package) -> bool {
     }
 }
 
-/// The person's download folder: on Windows `Downloads` in the home folder, on Unix
+/// The person's download folder: on Windows and macOS `Downloads` in the home folder, on Linux
 /// `XDG_DOWNLOAD_DIR` in `user-dirs.dirs`, else `Downloads` in the home folder.
 pub fn download_folder() -> Option<PathBuf> {
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
@@ -224,9 +224,9 @@ pub fn download_folder() -> Option<PathBuf> {
     if !home.is_absolute() {
         return None;
     }
-    #[cfg(windows)]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     return Some(home.join("Downloads"));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         let config = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -240,8 +240,8 @@ pub fn download_folder() -> Option<PathBuf> {
 }
 
 /// The folder a `user-dirs.dirs` file names: `"$HOME/..."` or an absolute path. The tests drive it
-/// on every system, though only Unix reads such a file.
-#[cfg(any(not(windows), test))]
+/// on every system, though only Linux reads such a file.
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn download_in(dirs: &str, home: &Path) -> Option<PathBuf> {
     let value = dirs
         .lines()

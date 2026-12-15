@@ -29,7 +29,9 @@ impl Scratch {
     fn new(name: &str) -> Self {
         let program = env::current_exe().expect("this test program");
         let build = program.ancestors().nth(2).expect("the build folder");
-        let root = build.join(format!("tmp/fetch-{name}-{}", process::id()));
+        let root = build
+            .join("tmp")
+            .join(format!("fetch-{name}-{}", process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).expect("clear the old test folder");
         }
@@ -153,7 +155,12 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
                 let content = fs::read(&path).expect("read a file");
                 format!("{mode:o} {}", String::from_utf8_lossy(&content))
             };
-            found.insert(name.display().to_string(), what);
+            let key = name
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            found.insert(key, what);
         }
     }
     #[cfg(windows)]
@@ -169,8 +176,10 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
 /// The record's files that carry the executable mark, by their place below the files folder.
 #[cfg(windows)]
 fn executable_names(root: &Path) -> BTreeMap<PathBuf, bool> {
-    let Some(record) = fs::read_to_string(root.join("record.json"))
-        .ok()
+    let Some(record) = [Some(root.to_owned()), root.parent().map(Path::to_owned)]
+        .into_iter()
+        .flatten()
+        .find_map(|folder| fs::read_to_string(folder.join("record.json")).ok())
         .and_then(|text| serde_json::from_str::<super::record::Record>(&text).ok())
     else {
         return BTreeMap::new();
@@ -221,27 +230,14 @@ fn output_within(command: &mut Command, longest: Duration) -> process::Output {
         .stderr(process::Stdio::piped())
         .spawn()
         .expect("run the other process");
+    let stdout = other.stdout.take().expect("the child's stdout is piped");
+    let stderr = other.stderr.take().expect("the child's stderr is piped");
+    let read_out = std::thread::spawn(move || read_pipe(stdout));
+    let read_err = std::thread::spawn(move || read_pipe(stderr));
     let deadline = Instant::now() + longest;
-    loop {
+    let status = loop {
         if let Some(status) = other.try_wait().expect("watch the other process") {
-            let mut output = process::Output {
-                status,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            };
-            if let Some(mut stdout) = other.stdout.take() {
-                use std::io::Read as _;
-                stdout
-                    .read_to_end(&mut output.stdout)
-                    .expect("read the output");
-            }
-            if let Some(mut stderr) = other.stderr.take() {
-                use std::io::Read as _;
-                stderr
-                    .read_to_end(&mut output.stderr)
-                    .expect("read the error output");
-            }
-            return output;
+            break status;
         }
         if Instant::now() >= deadline {
             drop(other.kill());
@@ -249,7 +245,19 @@ fn output_within(command: &mut Command, longest: Duration) -> process::Output {
             panic!("the child ran longer than {} seconds", longest.as_secs());
         }
         std::thread::sleep(Duration::from_millis(10));
+    };
+    process::Output {
+        status,
+        stdout: read_out.join().expect("the stdout reader"),
+        stderr: read_err.join().expect("the stderr reader"),
     }
+}
+
+/// Reads a pipe to its end, so that a child writing more than a pipe's buffer cannot block.
+fn read_pipe(mut pipe: impl std::io::Read) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    drop(pipe.read_to_end(&mut bytes));
+    bytes
 }
 
 #[test]

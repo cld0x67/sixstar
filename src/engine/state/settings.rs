@@ -423,9 +423,9 @@ pub enum SaveError {
     Io { path: PathBuf, source: io::Error },
 }
 
-/// Opens the config folder to its user alone, whoever made it; a missing one stays missing. The
-/// caller must have claimed the folder. Windows needs no change of permissions: a folder under
-/// the person's profile is already theirs alone.
+/// Opens the config folder to its user alone, whoever made it; a missing one stays missing.
+/// Windows needs no change of permissions: a folder under the person's profile is already theirs
+/// alone.
 pub(super) fn close_to_others(config_folder: &Path) -> io::Result<()> {
     match fs::metadata(config_folder) {
         Ok(metadata) if metadata.is_dir() => {
