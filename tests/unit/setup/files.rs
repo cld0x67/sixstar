@@ -24,7 +24,8 @@ const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
 const KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
 /// Where the lists here say their files lie; [`served`] turns it into the fixture's server.
 const LISTED: &str = "https://files.example/";
-const FIRST_LARP: &str =
+const FIRST_LARP: &str = "https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
+const GITHUB_LARP: &str =
     "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
 
 fn card(maker: Maker) -> Card {
@@ -54,7 +55,7 @@ fn updates(folder: &Path, text: &str, maker: Option<CardMaker>) -> Updates {
 fn package(
     name: &str,
     version: &str,
-    address: &str,
+    addresses: &[&str],
     size: u64,
     sha256: &str,
     kind: Kind,
@@ -63,7 +64,10 @@ fn package(
     Package {
         name: name.to_owned(),
         version: version.to_owned(),
-        addresses: vec![address.to_owned()],
+        addresses: addresses
+            .iter()
+            .map(|&address| address.to_owned())
+            .collect(),
         size,
         sha256: sha256.parse().expect("a SHA-256"),
         kind,
@@ -87,7 +91,7 @@ fn signed_list_gives_setup_the_files_it_names() {
         package(
             "larp",
             "v1.3.1",
-            FIRST_LARP,
+            &[FIRST_LARP, GITHUB_LARP],
             134_542_175,
             "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
             Kind::Zip,
@@ -99,7 +103,9 @@ fn signed_list_gives_setup_the_files_it_names() {
         Proton::Download(package(
             "proton",
             "GE-Proton11-17",
-            "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz",
+            &[
+                "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
+            ],
             598_770_705,
             "2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78",
             Kind::TarGz,
@@ -111,7 +117,9 @@ fn signed_list_gives_setup_the_files_it_names() {
         package(
             "umu",
             "1.4.4",
-            "https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar",
+            &[
+                "https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar"
+            ],
             430_080,
             "eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851",
             Kind::Tar,
@@ -123,7 +131,9 @@ fn signed_list_gives_setup_the_files_it_names() {
         package(
             "sdl3",
             "3.4.22",
-            "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
+            &[
+                "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip"
+            ],
             1_168_379,
             "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
             Kind::Zip,
@@ -135,7 +145,9 @@ fn signed_list_gives_setup_the_files_it_names() {
         package(
             "d3dcompiler",
             "47",
-            "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab",
+            &[
+                "https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab"
+            ],
             9_495_635,
             "d951f1eefc051643ed28a0ba8bee804097bb9d6e7ee309d5c1be04f8272c0486",
             Kind::CabinetMember {
@@ -154,7 +166,9 @@ fn signed_list_gives_setup_the_files_it_names() {
         package(
             "runtime",
             "1.4.4",
-            "https://repo.steampowered.com/steamrt4/images/4.0.20261209.273066/SteamLinuxRuntime_4.tar.xz",
+            &[
+                "https://repo.steampowered.com/steamrt4/images/4.0.20261209.273066/SteamLinuxRuntime_4.tar.xz"
+            ],
             175_324_116,
             "137c4bbb3527de425518e404b9b188c88f07886fecc29504134f29e7f28ee0ef",
             Kind::TarXz,
@@ -243,6 +257,124 @@ fn larp_is_the_one_for_the_cards_maker_or_the_only_one_for_linux() {
         larp_address(&windows.to_string(), Some(&amd)),
         Err("the signed list names no larp for Linux".to_owned())
     );
+}
+
+/// A larp the list names at two addresses comes from the second when the first answers 404; a
+/// file whose size or SHA-256 differs from the list's is refused and never put in place.
+#[test]
+fn a_larp_comes_from_its_next_listed_address_and_a_file_unlike_the_list_is_refused() {
+    let larp_path = "/larp-v1";
+    let missing = format!("{LISTED}absent-larp.zip");
+    let good = format!("{LISTED}{}", &larp_path[1..]);
+    let fixture = Fixture::new("larp-addresses");
+    let fetched = fixture.files();
+    let config = fixture.home.join(".config/sixstar");
+    let amd = card(Maker::Amd);
+    let tested = state::Proton::tested();
+    let list = {
+        let mut list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7);
+        list["larp"][0]["file"]["addresses"] = json!([missing, good]);
+        list.to_string()
+    };
+    let files = Files::for_start(
+        &updates(&config, &list, Some(CardMaker::Amd)),
+        Some(&amd),
+        &tested,
+    )
+    .expect("the files");
+    assert_eq!(files.larp.addresses, [missing, good]);
+    let ready = fixture
+        .prepare(
+            &served(&fixture, &fetched.shader_compiler, files),
+            &mut Vec::new(),
+        )
+        .expect("the setup from the second address");
+    assert_eq!(fs::read(&ready.larp_exe).expect("read larp"), b"larp v1");
+    let asked: Vec<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .filter(|path| path == "/absent-larp.zip" || path == larp_path)
+        .collect();
+    assert_eq!(asked, ["/absent-larp.zip", larp_path]);
+
+    for case in ["size", "sha"] {
+        let fixture = Fixture::new(&format!("larp-{case}"));
+        let fetched = fixture.files();
+        let path = format!("larp-{case}");
+        let wrong_path = format!("/{path}");
+        let original = fixture
+            .served
+            .lock()
+            .expect("the served files")
+            .get(larp_path)
+            .cloned()
+            .expect("larp's file");
+        let wrong = match case {
+            "size" => [original.as_slice(), b"!"].concat(),
+            _ => {
+                let mut wrong = original;
+                wrong[0] ^= 0xff;
+                wrong
+            }
+        };
+        fixture
+            .served
+            .lock()
+            .expect("the served files")
+            .insert(wrong_path.clone(), wrong);
+        let config = fixture.home.join(".config/sixstar");
+        let list = {
+            let mut list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7);
+            list["larp"][0]["file"]["addresses"] = json!([
+                format!("{LISTED}absent-larp.zip"),
+                format!("{LISTED}{path}"),
+            ]);
+            list.to_string()
+        };
+        let files = Files::for_start(
+            &updates(&config, &list, Some(CardMaker::Amd)),
+            Some(&amd),
+            &tested,
+        )
+        .expect("the files");
+        let result = fixture.prepare(
+            &served(&fixture, &fetched.shader_compiler, files),
+            &mut Vec::new(),
+        );
+        match (case, &result) {
+            (
+                "size",
+                Err(SetupError::Fetch {
+                    part: Part::Larp,
+                    source: FetchError::WrongSize { .. },
+                    ..
+                }),
+            )
+            | (
+                "sha",
+                Err(SetupError::Fetch {
+                    part: Part::Larp,
+                    source: FetchError::WrongSha256 { .. },
+                    ..
+                }),
+            ) => {}
+            _ => panic!("{case}: {result:?}"),
+        }
+        assert!(
+            !fixture.data.join("tools/larp/v1").exists(),
+            "{case}: a file unlike the list was put in place"
+        );
+        let asked: Vec<String> = fixture
+            .server
+            .requests()
+            .into_iter()
+            .map(|request| request.path)
+            .filter(|path| path == "/absent-larp.zip" || *path == wrong_path)
+            .collect();
+        assert_eq!(asked, ["/absent-larp.zip", wrong_path.as_str()]);
+    }
 }
 
 /// What the start uses of `list` before anything was kept.

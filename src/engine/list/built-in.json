@@ -15,7 +15,7 @@
       "maker": "amd",
       "version": "v1.3.1",
       "file": {
-        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
+        "addresses": ["https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip", "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
         "size": 134542175,
         "sha256": "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
         "kind": "zip"
@@ -28,7 +28,7 @@
       "maker": "nvidia",
       "version": "v1.3.1",
       "file": {
-        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
+        "addresses": ["https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip", "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
         "size": 134542175,
         "sha256": "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
         "kind": "zip"
@@ -41,7 +41,7 @@
       "maker": "intel",
       "version": "v1.3.1",
       "file": {
-        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
+        "addresses": ["https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip", "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip"],
         "size": 134542175,
         "sha256": "f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e",
         "kind": "zip"
@@ -54,7 +54,7 @@
       "maker": "nvidia",
       "version": "v1.3.1",
       "file": {
-        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip"],
+        "addresses": ["https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip", "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip"],
         "size": 133940605,
         "sha256": "646510d49837cad8b7efc6adb5b48a7e1abcad36da95a07bee05cde66e6dd7a8",
         "kind": "zip"
@@ -67,7 +67,7 @@
       "maker": "amd",
       "version": "v1.3.1",
       "file": {
-        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip"],
+        "addresses": ["https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip", "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip"],
         "size": 134476888,
         "sha256": "cc0a6fc2a5e7551d432a38a36b60c4f24f2aca9f9630ce2b7064aab55f50fa50",
         "kind": "zip"
@@ -80,7 +80,7 @@
       "maker": "intel",
       "version": "v1.3.1",
       "file": {
-        "addresses": ["https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip"],
+        "addresses": ["https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip", "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip"],
         "size": 135903790,
         "sha256": "165a771190c5693ceb1f7d63743f861cf1ee8e04ffa4935ebc94bc4f14e17e2b",
         "kind": "zip"

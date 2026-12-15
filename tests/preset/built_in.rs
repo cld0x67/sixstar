@@ -350,10 +350,10 @@ fn file(file: &File) -> String {
 #[test]
 fn files_are_the_measured_ones() {
     let list = built_in();
-    let linux = "134542175 f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
-    let nvidia = "133940605 646510d49837cad8b7efc6adb5b48a7e1abcad36da95a07bee05cde66e6dd7a8 zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip";
-    let amd = "134476888 cc0a6fc2a5e7551d432a38a36b60c4f24f2aca9f9630ce2b7064aab55f50fa50 zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip";
-    let arc = "135903790 165a771190c5693ceb1f7d63743f861cf1ee8e04ffa4935ebc94bc4f14e17e2b zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip";
+    let linux = "134542175 f290cb841ea9287383e3ba559795ff3d44477ae27f0ca99d64f7c9e738be999e zip https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
+    let nvidia = "133940605 646510d49837cad8b7efc6adb5b48a7e1abcad36da95a07bee05cde66e6dd7a8 zip https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip";
+    let amd = "134476888 cc0a6fc2a5e7551d432a38a36b60c4f24f2aca9f9630ce2b7064aab55f50fa50 zip https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-amd-windows-amd-FULL.zip";
+    let arc = "135903790 165a771190c5693ceb1f7d63743f861cf1ee8e04ffa4935ebc94bc4f14e17e2b zip https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-arc-windows-arc-FULL.zip";
     let larp: Vec<String> = list
         .larp
         .iter()
