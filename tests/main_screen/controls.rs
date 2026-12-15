@@ -311,15 +311,12 @@ fn screen_reader_hears_how_far_the_download_is() {
             .find(|node| node.role == role && node.name == name);
         node.map(|node| node.value.as_str())
     };
-    let status = "Getting Proton 9.0. 1.2 of 2.9 GB.";
+    let status = "Getting Proton 9.0: 41%.";
     assert_eq!(
         told(AccessibleRole::ProgressIndicator, status),
         Some("0.413")
     );
     assert_eq!(told(AccessibleRole::Text, "Launcher 1.3.0"), Some("Done"));
-    assert_eq!(
-        told(AccessibleRole::Text, "Proton 9.0"),
-        Some("1.2 of 2.9 GB")
-    );
+    assert_eq!(told(AccessibleRole::Text, "Proton 9.0"), Some("41%"));
     assert_eq!(told(AccessibleRole::Text, "Proton runtime"), Some(""));
 }

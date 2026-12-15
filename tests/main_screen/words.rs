@@ -59,7 +59,7 @@ const GETTING: [&str; 9] = [
     "Launcher 1.3.0",
     "Done",
     "Proton 9.0",
-    "1.2 of 2.9 GB",
+    "41%",
     "Proton runtime",
     "Controller support",
     "Shader compiler",
@@ -92,7 +92,7 @@ fn every_state_says_its_words_in_reading_order() {
         (
             "getting",
             &FOUND_SLOTS,
-            ["Play", "Getting Proton 9.0. 1.2 of 2.9 GB."],
+            ["Play", "Getting Proton 9.0: 41%."],
             &GETTING,
         ),
         (
@@ -465,55 +465,46 @@ fn long_log_line_stays_on_its_row_in_the_box() {
 }
 
 #[test]
-fn download_sizes_stay_short_and_never_look_finished_early() {
+fn download_progress_counts_in_percent_and_never_looks_finished_early() {
     let cases = [
-        ((0, 2_900_000_000), "Getting Proton. 0.0 of 2.9 GB."),
-        (
-            (2_899_999_999, 2_900_000_000),
-            "Getting Proton. 2.8 of 2.9 GB.",
-        ),
-        (
-            (999_999_999, 1_000_000_000),
-            "Getting Proton. 0.9 of 1.0 GB.",
-        ),
-        ((999_999_998, 999_999_999), "Getting Proton. 0.9 of 1.0 GB."),
-        ((3_900_000, 40_000_000), "Getting Proton. 3 of 40 MB."),
-        ((1_250_000, 9_990_000), "Getting Proton. 1.2 of 10.0 MB."),
-        // A total just over a printed step never reads as reached while bytes are left.
-        ((10_000_000, 10_900_000), "Getting Proton. 10 of 11 MB."),
-        (
-            (1_000_000_000, 1_050_000_000),
-            "Getting Proton. 1.0 of 1.1 GB.",
-        ),
-        ((900_000, 999_000), "Getting Proton. 0.9 of 1.0 MB."),
-        ((10_900_000, 10_900_000), "Getting Proton. 11 of 11 MB."),
-        ((998_000_000, 999_000_000), "Getting Proton. 998 of 999 MB."),
-        ((9_999_999, 10_000_000), "Getting Proton. 9 of 10 MB."),
+        ((1_200_000_000, 2_900_000_000), Some("41%")),
+        ((0, 2_900_000_000), Some("0%")),
+        ((2_899_999_999, 2_900_000_000), Some("99%")),
+        ((999_999_999, 1_000_000_000), Some("99%")),
+        ((3_900_000, 40_000_000), Some("9%")),
+        ((1_250_000, 9_990_000), Some("12%")),
+        ((2_900_000_000, 2_900_000_000), Some("100%")),
         // A server that sends more than it announced.
-        (
-            (5_000_000_000, 2_900_000_000),
-            "Getting Proton. 2.9 of 2.9 GB.",
-        ),
-        ((5, 0), "Getting Proton."),
-        (
-            (u64::MAX, u64::MAX),
-            "Getting Proton. 18446744073.8 of 18446744073.8 GB.",
-        ),
+        ((5_000_000_000, 2_900_000_000), Some("100%")),
+        ((u64::MAX - 1, u64::MAX), Some("99%")),
+        ((u64::MAX, u64::MAX), Some("100%")),
+        // A total nobody knows.
+        ((5, 0), None),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for ((done, total), status) in cases {
+    for ((done, total), percent) in cases {
         let step = Step {
-            name: "Proton".into(),
+            name: "Proton 9.0".into(),
             progress: Progress::Active { done, total },
         };
         opened.display(&Screen {
             stage: Stage::Getting(vec![step]),
             ..screens::found()
         });
-        assert!(
-            opened.words().iter().any(|text| text == status),
-            "{done} of {total}: {:?}",
-            opened.words()
+        let words = opened.words();
+        let status = percent.map_or_else(
+            || "Getting Proton 9.0.".to_owned(),
+            |percent| format!("Getting Proton 9.0: {percent}."),
+        );
+        // A row without an amount is followed by the footer.
+        let row = words.iter().position(|text| text == "Proton 9.0");
+        assert_eq!(
+            (
+                words.get(FOUND_SLOTS.len() + 1),
+                row.and_then(|row| words.get(row + 1))
+            ),
+            (Some(&status), Some(&percent.unwrap_or("LOGS").to_owned())),
+            "{done} of {total}: {words:?}"
         );
     }
 }

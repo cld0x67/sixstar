@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{AppWindow, Event, Screen};
 use slint::ComponentHandle;
 use slint::platform::Key;
@@ -72,6 +73,13 @@ impl Opened {
         only(self.controls(), name, |node| &node.name)
     }
 
+    /// The box to type in that a screen reader calls `name`.
+    pub(crate) fn field(&self, name: &str) -> Node {
+        let mut fields = self.nodes();
+        fields.retain(|node| node.role == AccessibleRole::TextInput);
+        only(fields, name, |node| &node.name)
+    }
+
     /// The control the keyboard is on.
     pub(crate) fn focused(&self) -> Option<String> {
         tree::focused(&self.window).map(|node| node.name)
@@ -103,12 +111,43 @@ impl Opened {
     /// Panics where a text is cut, or where a text or a control leaves the window or runs into
     /// another one.
     pub(crate) fn assert_tidy(&self, what: &str) {
+        self.tidy(what, |edges| edges);
+    }
+
+    /// The same for a page whose boxes scroll up and down: the part of a text or a control that
+    /// such a box cuts off is not there.
+    pub(crate) fn assert_tidy_in_view(&self, what: &str) {
+        let boxes = tree::scroll_boxes(&self.window);
+        self.tidy(what, |edges| {
+            boxes
+                .iter()
+                .filter(|scroll_box| {
+                    let (centre, _) = edges.centre();
+                    scroll_box.overlaps(edges)
+                        && scroll_box.left <= centre
+                        && centre <= scroll_box.right
+                })
+                .fold(edges, |edges, scroll_box| Edges {
+                    top: edges.top.max(scroll_box.top),
+                    bottom: edges.bottom.min(scroll_box.bottom),
+                    ..edges
+                })
+        });
+    }
+
+    fn tidy(&self, what: &str, shown: impl Fn(Edges) -> Edges) {
         let window = self.window.window();
         let size = window.size().to_logical(window.scale_factor());
-        let controls = self.controls();
-        let texts = self.texts();
+        let mut controls = self.controls();
+        let mut texts = self.texts();
         for text in &texts {
             assert!(!text.is_cut, "{what}: cut: {text:?}");
+        }
+        for text in &mut texts {
+            text.edges = shown(text.edges);
+        }
+        for control in &mut controls {
+            control.edges = shown(control.edges);
         }
 
         let text_places = texts.iter().map(|text| (&text.text, text.edges));

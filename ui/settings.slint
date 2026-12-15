@@ -1,0 +1,1394 @@
+import { Theme } from "theme.slint";
+import {
+    ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Press, Question, SelectedBar,
+    TextButton
+} from "controls.slint";
+
+export enum PageView { main, settings, logs }
+
+export enum SectionView { proton, folders, updates, advanced }
+
+/// A folder the game may reach beside its own.
+export struct FolderView {
+    path: string,
+    writable: bool,
+    problem: string,
+}
+
+/// One setting of the picture profile: its value and where it stands among the values it takes.
+export struct ProfileSettingView {
+    name: string,
+    source: string,
+    value: string,
+    chosen: int,
+    count: int,
+}
+
+/// One start of the game.
+export struct RunView {
+    when: string,
+    ending: string,
+}
+
+export global SettingsView {
+    in property <PageView> page;
+    in property <SectionView> section;
+    in property <bool> sandbox-off;
+
+    in property <[string]> builds;
+    in property <int> build;
+    /// Why the chosen build cannot be used.
+    in property <string> build-refused;
+    in property <bool> raw-input;
+    in property <bool> no-frame;
+    in property <bool> hdr;
+    in property <bool> ntsync;
+    /// Each as `NAME=value`.
+    in property <[string]> variables;
+    in property <bool> proton-changed;
+    /// The form for a new variable is open.
+    in-out property <bool> adding-variable;
+    /// Why the table of settings refuses the name or the value typed into the form.
+    in-out property <string> name-refused;
+    in-out property <string> value-refused;
+
+    in property <string> data-folder;
+    in property <string> data-folder-problem;
+    in property <[FolderView]> extra;
+    in property <bool> folders-changed;
+
+    in property <string> launcher-version;
+    in property <string> larp-version;
+    in property <string> proton-version;
+    in property <string> update-news;
+    in property <bool> daily;
+    in property <bool> updates-changed;
+
+    in property <[ProfileSettingView]> profile-settings;
+    in property <bool> advanced-changed;
+
+    in property <[RunView]> runs;
+    in property <int> run;
+    /// Why the chosen log cannot be shown.
+    in property <string> log-problem;
+    /// The chosen log's lines. Only the ones in view are ever asked for.
+    in property <[string]> log;
+    /// Counts the logs shown, so that each new one starts at its top.
+    in property <int> log-generation;
+
+    callback back();
+    callback show-section(section: SectionView);
+    callback recommended(section: SectionView);
+    callback pick-build(index: int);
+    /// `which`: 0 raw input, 1 no frame, 2 HDR, 3 ntsync.
+    callback proton-switch(which: int, on: bool);
+    callback open-winecfg();
+    callback reset-windows-folder();
+    /// Checks the variable and reports it where the table takes it.
+    callback add-variable(name: string, value: string);
+    callback remove-variable(index: int);
+    callback choose-data-folder();
+    callback add-extra-folder();
+    callback extra-writable(index: int, on: bool);
+    callback remove-extra-folder(index: int);
+    callback check-updates();
+    callback daily-check(on: bool);
+    callback pick-profile-setting(index: int, choice: int);
+    callback sandbox-off-asked(off: bool);
+    callback pick-log(index: int);
+    callback open-settings();
+    callback open-logs();
+}
+
+/// The window is 600 high or lower: the words of the settings get smaller.
+export global Density {
+    in-out property <bool> short;
+}
+
+component Label inherits Text {
+    color: Theme.white;
+    font-size: Density.short ? 14px : 15px;
+    line-height-factor: 19 / 18;
+    wrap: word-wrap;
+    vertical-alignment: center;
+}
+
+component Line inherits Text {
+    color: Theme.body;
+    font-size: Density.short ? 12px : 13px;
+    line-height-factor: 17 / 15.6;
+    wrap: word-wrap;
+}
+
+/// A row with its words on the left and room for controls on the right, which its children fill.
+component Row inherits Rectangle {
+    in property <string> label;
+    in property <string> line;
+    /// Why the row's value cannot be used, under its line.
+    in property <string> problem;
+    in property <length> least-height: 47px;
+    /// What the controls on the right take, with the gap before them.
+    in property <length> controls-width;
+    in property <bool> last;
+    in property <TextWrap> label-wrap: word-wrap;
+    in property <TextWrap> line-wrap: word-wrap;
+    private property <length> words-width: self.width - self.controls-width;
+
+    /// What its words need, and at least `least-height`.
+    out property <length> needed-height: max(self.least-height, words.preferred-height + 14px);
+
+    height: self.needed-height;
+
+    words := VerticalLayout {
+        x: 0;
+        y: round((parent.height - self.height) / 2px) * 1px;
+        width: root.words-width;
+        height: self.preferred-height;
+        spacing: 2px;
+
+        Label {
+            text: root.label;
+            wrap: root.label-wrap;
+        }
+
+        if root.line != "": Line {
+            text: root.line;
+            wrap: root.line-wrap;
+        }
+
+        if root.problem != "": Line {
+            text: root.problem;
+            color: Theme.error;
+        }
+    }
+
+    @children
+
+    Hairline {
+        visible: !root.last;
+        y: parent.height - self.height;
+        strength: 18%;
+    }
+}
+
+/// A square switch of 40 by 22.
+component Switch inherits Control {
+    in property <bool> on;
+
+    width: 40px;
+    height: 22px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    Rectangle {
+        border-width: 1px;
+        border-radius: 2px;
+        border-color: root.on || root.has-hover ? Theme.white : Theme.white.with-alpha(60%);
+        background: root.on ? Theme.white : Theme.white.with-alpha(0%);
+
+        Rectangle {
+            x: root.on ? 22px : 4px;
+            y: 4px;
+            width: 14px;
+            height: 14px;
+            border-radius: 1px;
+            background: root.on ? Theme.ink : Theme.body;
+
+            animate x { duration: 120ms; easing: ease-out; }
+        }
+
+        animate background { duration: 120ms; }
+    }
+}
+
+/// Two round arrows with the value between them. With one value only the value stands there.
+component Picker inherits Rectangle {
+    in property <string> value;
+    in property <bool> value-dim;
+    in property <int> chosen;
+    in property <int> count;
+    in property <string> previous-name;
+    in property <string> next-name;
+    in property <length> arrow-size;
+
+    callback pick(index: int);
+
+    // As wide as the sketch's, and wider for a longer value, up to where the words beside it
+    // still have room.
+    // On whole pixels, so that the arrows and their rings stay sharp.
+    width: clamp(ceil((value.full-width + 2 * self.arrow-size + 16px) / 1px) * 1px, 144px, 224px);
+    height: self.arrow-size;
+
+    if root.count > 1: ArrowButton {
+        x: 0;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        left: true;
+        name: root.previous-name;
+        activated => {
+            root.pick(mod(root.chosen + root.count - 1, root.count));
+        }
+    }
+
+    value := FittedText {
+        x: root.arrow-size + 4px;
+        width: parent.width - 2 * self.x;
+        text: root.value;
+        color: root.value-dim ? Theme.body : Theme.white;
+        full-size: 15px;
+        least-size: 12px;
+        font-weight: 500;
+        horizontal-alignment: center;
+    }
+
+    if root.count > 1: ArrowButton {
+        x: parent.width - self.width;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        name: root.next-name;
+        activated => {
+            root.pick(mod(root.chosen + 1, root.count));
+        }
+    }
+}
+
+/// A box to type one line into.
+component Field inherits Rectangle {
+    in property <string> name;
+    out property <string> text: input.text;
+
+    callback accepted();
+    /// The person changed its text.
+    callback edited();
+
+    height: 26px;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: input.has-focus ? Theme.white : Theme.white.with-alpha(30%);
+    background: Theme.ink.with-alpha(46%);
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 2 * self.x;
+        height: parent.height;
+        color: Theme.white;
+        font-size: 14px;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-label: root.name;
+        accepted => {
+            root.accepted();
+        }
+        edited => {
+            root.edited();
+        }
+        changed has-focus => {
+            if (self.has-focus) {
+                FocusSpot.reveal(self.absolute-position.y, self.height);
+            }
+        }
+    }
+
+    public function focus-it() {
+        input.focus();
+    }
+}
+
+/// The name and value of a new variable, and why the table refuses them. Escape in it closes it.
+component VariableForm inherits FocusScope {
+    private property <string> refusal: SettingsView.name-refused + SettingsView.value-refused;
+
+    /// It closes; `Press` says whether a key or a click closed it.
+    callback closed();
+
+    enabled: false;
+    key-pressed(event) => {
+        if (event.text == Key.Escape) {
+            Press.by-pointer = false;
+            root.close();
+            return accept;
+        }
+        reject
+    }
+
+    function close() {
+        root.closed();
+        root.forget-refusals();
+        SettingsView.adding-variable = false;
+    }
+
+    /// The table judges the name and the value as a pair: a change to either takes its verdict
+    /// away.
+    function forget-refusals() {
+        SettingsView.name-refused = "";
+        SettingsView.value-refused = "";
+    }
+
+    /// Hands the variable on; the form closes once the table takes it.
+    function add() {
+        SettingsView.add-variable(name.text, value.text);
+        if (!SettingsView.adding-variable) {
+            root.closed();
+        }
+    }
+
+    height: fields.y + fields.height
+        + (problems.preferred-height > 0 ? 4px + problems.preferred-height : 0px) + 10px;
+
+    // A refusal can stand below what the box shows.
+    changed refusal => {
+        if (self.refusal != "") {
+            FocusSpot.reveal(self.absolute-position.y, self.height);
+        }
+    }
+
+    fields := HorizontalLayout {
+        x: 0;
+        y: 10px;
+        width: parent.width;
+        height: 26px;
+        spacing: 10px;
+
+        //the names a screen reader says for the two fields and the button.
+        name := Field {
+            horizontal-stretch: 3;
+            name: "Variable name";
+            accepted => {
+                value.focus-it();
+            }
+            edited => {
+                root.forget-refusals();
+            }
+        }
+
+        value := Field {
+            horizontal-stretch: 2;
+            name: "Variable value";
+            accepted => {
+                Press.by-pointer = false;
+                root.add();
+            }
+            edited => {
+                root.forget-refusals();
+            }
+        }
+
+        //ADD; CANCEL is the getting panel's.
+        TextButton {
+            text: "ADD";
+            name: "Add";
+            activated => {
+                root.add();
+            }
+        }
+
+        TextButton {
+            text: "CANCEL";
+            name: "Cancel";
+            activated => {
+                root.close();
+            }
+        }
+    }
+
+    problems := VerticalLayout {
+        x: 0;
+        y: fields.y + fields.height + 4px;
+        width: parent.width;
+        height: self.preferred-height;
+
+        if SettingsView.name-refused != "": Line {
+            text: SettingsView.name-refused;
+            color: Theme.error;
+        }
+
+        if SettingsView.value-refused != "": Line {
+            text: SettingsView.value-refused;
+            color: Theme.error;
+        }
+    }
+
+    init => {
+        name.focus-it();
+    }
+}
+
+/// One entry of a list a page picks from: white and loud while it is the chosen one.
+component MenuRow inherits Control {
+    in property <string> text;
+    in property <string> line;
+    in property <bool> chosen;
+    in property <bool> short;
+    in property <bool> last;
+
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-description: root.line;
+
+    SelectedBar {
+        visible: root.chosen;
+    }
+
+    Rectangle {
+        visible: !root.chosen && root.has-hover;
+        background: Theme.white.with-alpha(8%);
+    }
+
+    VerticalLayout {
+        x: root.short ? 20px : 24px;
+        width: parent.width - 2 * self.x;
+        alignment: center;
+        spacing: 1px;
+
+        Text {
+            text: root.text;
+            color: root.chosen ? Theme.ink : Theme.white;
+            font-size: root.short ? 16px : 18px;
+            font-weight: 600;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.line != "": Text {
+            text: root.line;
+            color: root.chosen ? Theme.ink : Theme.body;
+            font-size: 14px;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    Hairline {
+        visible: !root.last && !root.chosen;
+        y: parent.height - self.height;
+        strength: 26%;
+    }
+}
+
+/// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
+/// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
+/// The bar stands outside, so that the content's width never depends on its height.
+component Scroller inherits Rectangle {
+    in property <length> content-height;
+    /// Its page is in front, so the keyboard's moves are its own.
+    in property <bool> active;
+    /// What it shows past its left, right and bottom edges, so that the ring of a control at one
+    /// of them stays whole.
+    in property <length> ring-room: 0px;
+    out property <length> content-y: flick.content-y;
+    /// The width its content gets.
+    out property <length> inner-width: self.width;
+    private property <bool> overflows: self.content-height > self.height + 0.5px;
+    private property <length> hidden-height: max(0px, self.content-height - self.height);
+    /// The share of the box that the part in view is, but never too short to see or to take.
+    private property <length> bar-height:
+        min(self.height, max(24px, self.height * self.height / self.content-height));
+    private property <int> spot: FocusSpot.serial;
+
+    changed spot => {
+        if (root.active) {
+            root.reveal(FocusSpot.top, FocusSpot.height);
+        }
+        FocusSpot.take();
+    }
+
+    /// Scrolls just far enough that the part from `top` down `height`, in window coordinates, is
+    /// all in view.
+    function reveal(top: length, height: length) {
+        if (top < root.absolute-position.y) {
+            root.scroll-to(-flick.content-y - (root.absolute-position.y - top) - 4px);
+        } else if (top + height > root.absolute-position.y + root.height) {
+            root.scroll-to(-flick.content-y
+                + (top + height - root.absolute-position.y - root.height) + 4px);
+        }
+    }
+
+    function scroll-to(hidden-above: length) {
+        flick.content-y = -clamp(hidden-above, 0px, root.hidden-height);
+    }
+
+    public function to-top() {
+        flick.content-y = 0;
+    }
+
+    // As far below the content as past the box's bottom, so that it scrolls no further than
+    // before.
+    flick := Flickable {
+        x: -root.ring-room;
+        y: 0;
+        width: parent.width + 2 * root.ring-room;
+        height: parent.height + root.ring-room;
+        content-width: self.width;
+        content-height: root.content-height + root.ring-room;
+
+        Rectangle {
+            x: root.ring-room;
+            y: 0;
+            width: root.width;
+            height: root.content-height;
+
+            @children
+        }
+    }
+
+    if root.overflows: Rectangle {
+        x: root.width + 8px;
+        y: (root.height - root.bar-height) * (-flick.content-y) / root.hidden-height;
+        width: 4px;
+        height: root.bar-height;
+        border-radius: 2px;
+        background: Theme.white.with-alpha(46%);
+    }
+
+    if root.overflows: TouchArea {
+        x: root.width;
+        width: 18px;
+        property <length> hidden-at-press;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.hidden-at-press = -flick.content-y;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(self.hidden-at-press + (self.mouse-y - self.pressed-y)
+                    * root.hidden-height / (root.height - root.bar-height));
+            }
+        }
+        scroll-event(event) => {
+            root.scroll-to(-flick.content-y - event.delta-y);
+            accept
+        }
+    }
+}
+
+/// The controls of the Proton section, top to bottom.
+component ProtonSection inherits VerticalLayout {
+    in property <bool> short;
+    private property <length> row-height: self.short ? 40px : 47px;
+    private property <length> arrow-size: self.short ? 26px : 28px;
+
+    if SettingsView.builds.length > 0: Row {
+        label: "Proton version";
+        problem: SettingsView.build-refused;
+        least-height: root.short ? 44px : 52px;
+        controls-width: build.width + 16px;
+
+        build := Picker {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            arrow-size: root.arrow-size;
+            value: SettingsView.builds[SettingsView.build];
+            value-dim: SettingsView.build-refused != "";
+            chosen: SettingsView.build;
+            count: SettingsView.builds.length;
+            //the names a screen reader says for the arrows.
+            previous-name: "Previous Proton version";
+            next-name: "Next Proton version";
+            pick(index) => {
+                SettingsView.pick-build(index);
+            }
+        }
+    }
+
+    for toggle[index] in [
+        //the names of the two Wayland driver options.
+        { name: "Wayland driver: raw mouse input", on: SettingsView.raw-input },
+        { name: "Wayland driver: no window frame", on: SettingsView.no-frame },
+        { name: "HDR", on: SettingsView.hdr },
+        { name: "ntsync", on: SettingsView.ntsync },
+    ]: Row {
+        label: toggle.name;
+        least-height: root.row-height;
+        controls-width: 56px;
+
+        Switch {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            name: toggle.name;
+            on: toggle.on;
+            activated => {
+                SettingsView.proton-switch(index, !toggle.on);
+            }
+        }
+    }
+
+    Row {
+        label: "Windows settings";
+        least-height: root.row-height;
+        controls-width: winecfg.width + 16px;
+
+        winecfg := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            text: "OPEN WINECFG";
+            //the name a screen reader says for OPEN WINECFG.
+            name: "Open winecfg";
+            activated => {
+                SettingsView.open-winecfg();
+            }
+        }
+    }
+
+    Row {
+        label: "Reset Windows folder but keep saves";
+        line: "Your saves stay.";
+        least-height: root.short ? 47px : 60px;
+        controls-width: reset.width + 16px;
+
+        reset := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            text: "RESET";
+            //the name a screen reader says for RESET.
+            name: "Reset Windows folder";
+            property <bool> asking: Question.asking == Asking.reset;
+            // The answer gives the keyboard back here.
+            changed asking => {
+                if (!self.asking) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                Question.asking = Asking.reset;
+            }
+        }
+    }
+
+    Row {
+        label: "Extra variables";
+        line: SettingsView.variables.length == 0 ? "None set." : "";
+        least-height: root.short ? 47px : 60px;
+        controls-width: add.width + 16px;
+        last: SettingsView.variables.length == 0 && !SettingsView.adding-variable;
+
+        add := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            text: "ADD VARIABLE";
+            //the name a screen reader says for ADD VARIABLE.
+            name: "Add variable";
+            activated => {
+                SettingsView.adding-variable = true;
+            }
+        }
+    }
+
+    if SettingsView.adding-variable: VariableForm {
+        closed => {
+            add.take-focus();
+        }
+    }
+
+    for variable[index] in SettingsView.variables: Row {
+        label: variable;
+        label-wrap: char-wrap;
+        least-height: root.row-height;
+        controls-width: remove.width + 16px;
+        last: index == SettingsView.variables.length - 1;
+
+        remove := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            //the button and the name a screen reader says for it.
+            text: "REMOVE";
+            name: "Remove " + variable;
+            // Its row goes: the keyboard moves to the button that adds one.
+            activated => {
+                add.take-focus();
+                SettingsView.remove-variable(index);
+            }
+        }
+    }
+}
+
+component FoldersSection inherits VerticalLayout {
+    in property <bool> short;
+    private property <length> row-height: self.short ? 40px : 47px;
+
+    Row {
+        //the data folder's row.
+        label: "Data folder";
+        line: SettingsView.data-folder;
+        line-wrap: char-wrap;
+        problem: SettingsView.data-folder-problem;
+        least-height: root.short ? 47px : 60px;
+        controls-width: change.width + 16px;
+
+        change := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            text: "CHANGE";
+            //the name a screen reader says for CHANGE.
+            name: "Change data folder";
+            activated => {
+                SettingsView.choose-data-folder();
+            }
+        }
+    }
+
+    Row {
+        //the extra folders' row and its button.
+        label: "Extra folders";
+        line: SettingsView.extra.length == 0 ? "None set." : "";
+        least-height: SettingsView.extra.length == 0 ? (root.short ? 47px : 60px) : root.row-height;
+        controls-width: add.width + 16px;
+        last: SettingsView.extra.length == 0;
+
+        add := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            text: "ADD FOLDER";
+            name: "Add folder";
+            activated => {
+                SettingsView.add-extra-folder();
+            }
+        }
+    }
+
+    for folder[index] in SettingsView.extra: Row {
+        label: folder.path;
+        label-wrap: char-wrap;
+        //whether the game may write to the folder.
+        line: folder.writable ? "Writable" : "Read-only";
+        problem: folder.problem;
+        least-height: root.short ? 47px : 60px;
+        controls-width: switch.width + remove.width + 32px;
+        last: index == SettingsView.extra.length - 1;
+
+        switch := Switch {
+            x: remove.x - self.width - 16px;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            //the name a screen reader says for the switch.
+            name: "Writable: " + folder.path;
+            on: folder.writable;
+            activated => {
+                SettingsView.extra-writable(index, !folder.writable);
+            }
+        }
+
+        remove := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            //the button and the name a screen reader says for it.
+            text: "REMOVE";
+            name: "Remove " + folder.path;
+            // Its row goes: the keyboard moves to the button that adds one.
+            activated => {
+                add.take-focus();
+                SettingsView.remove-extra-folder(index);
+            }
+        }
+    }
+}
+
+component UpdatesSection inherits VerticalLayout {
+    in property <bool> short;
+    private property <length> row-height: self.short ? 40px : 47px;
+
+    //the names beside the versions.
+    for version in [
+        { name: "Sixstar", value: SettingsView.launcher-version },
+        { name: "larp", value: SettingsView.larp-version },
+        { name: "Proton", value: SettingsView.proton-version },
+    ]: Row {
+        visible: version.value != "";
+        height: self.visible ? self.needed-height : 0px;
+        label: version.name;
+        least-height: max(root.row-height, value.preferred-height + 14px);
+        controls-width: value.width + 16px;
+
+        value := Text {
+            x: parent.width - self.width;
+            // At most as wide as the Proton version's picker: a longer name of a build wraps.
+            width: min(self.preferred-width, 224px);
+            text: version.value;
+            color: Theme.white;
+            font-size: 15px;
+            font-weight: 500;
+            wrap: char-wrap;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    if SettingsView.update-news != "": Rectangle {
+        height: news.preferred-height + 16px;
+
+        news := Line {
+            x: 0;
+            y: 8px;
+            width: parent.width;
+            height: self.preferred-height;
+            text: SettingsView.update-news;
+            font-size: Density.short ? 13px : 14px;
+        }
+
+        Hairline {
+            y: parent.height - self.height;
+            strength: 18%;
+        }
+    }
+
+    Row {
+        //the row of Check now.
+        label: "Check for updates";
+        least-height: root.row-height;
+        controls-width: check.width + 16px;
+
+        check := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            text: "CHECK NOW";
+            name: "Check now";
+            activated => {
+                SettingsView.check-updates();
+            }
+        }
+    }
+
+    Row {
+        //the daily check's switch.
+        label: "Check every day";
+        least-height: root.row-height;
+        controls-width: 56px;
+        last: true;
+
+        Switch {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            name: "Check every day";
+            on: SettingsView.daily;
+            activated => {
+                SettingsView.daily-check(!SettingsView.daily);
+            }
+        }
+    }
+}
+
+component AdvancedSection inherits VerticalLayout {
+    in property <bool> short;
+    private property <length> arrow-size: self.short ? 26px : 28px;
+
+    Row {
+        //the sandbox switch's name.
+        label: "Sandbox";
+        // While it is off, the red line over every page says so.
+        //the sandbox switch's line while it is on.
+        line: SettingsView.sandbox-off
+            ? "" : "The game sees only its own folders and the extra folders.";
+        least-height: root.short ? 47px : 60px;
+        controls-width: 56px;
+        last: SettingsView.profile-settings.length == 0;
+
+        Switch {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            name: "Sandbox";
+            on: !SettingsView.sandbox-off;
+            property <bool> asking: Question.asking == Asking.sandbox-off;
+            // The answer gives the keyboard back here.
+            changed asking => {
+                if (!self.asking) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                if (SettingsView.sandbox-off) {
+                    SettingsView.sandbox-off-asked(false);
+                } else {
+                    Question.asking = Asking.sandbox-off;
+                }
+            }
+        }
+    }
+
+    if SettingsView.profile-settings.length > 0: Rectangle {
+        height: heading.height + 16px;
+
+        heading := Text {
+            x: 0;
+            y: 10px;
+            height: self.preferred-height;
+            //the heading over the picture profile's settings.
+            text: "PICTURE SETTINGS";
+            color: Theme.white;
+            font-family: Theme.display-font;
+            font-size: 14px;
+            font-weight: 500;
+            letter-spacing: 0.09 * self.font-size;
+            vertical-alignment: center;
+        }
+    }
+
+    for setting[index] in SettingsView.profile-settings: Row {
+        label: setting.name;
+        label-wrap: char-wrap;
+        line: setting.source;
+        least-height: root.short ? 47px : 60px;
+        controls-width: picker.width + 16px;
+        last: index == SettingsView.profile-settings.length - 1;
+
+        picker := Picker {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            arrow-size: root.arrow-size;
+            value: setting.value;
+            chosen: setting.chosen;
+            count: setting.count;
+            //the names a screen reader says for the arrows.
+            previous-name: "Previous " + setting.name;
+            next-name: "Next " + setting.name;
+            pick(choice) => {
+                SettingsView.pick-profile-setting(index, choice);
+            }
+        }
+    }
+}
+
+/// A question with two answers in place of the page; the safe one has the keyboard, and Escape
+/// gives it too.
+component QuestionBox inherits Rectangle {
+    in property <string> text;
+    in property <string> safe-text;
+    in property <string> safe-name;
+    in property <string> risky-text;
+    in property <string> risky-name;
+
+    callback answered(risky: bool);
+
+    FocusScope {
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Press.by-pointer = false;
+                root.answered(false);
+                return accept;
+            }
+            reject
+        }
+
+        box := Rectangle {
+            x: round((parent.width - self.width) / 2px) * 1px;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            width: min(460px, parent.width - 56px);
+            height: words.preferred-height + 30px + 24px + 22px;
+            background: Theme.arrow;
+            border-width: 1px;
+            border-color: Theme.white.with-alpha(30%);
+            border-radius: 2px;
+
+            words := Text {
+                x: 22px;
+                y: 20px;
+                width: parent.width - 2 * self.x;
+                height: self.preferred-height;
+                text: root.text;
+                color: Theme.white;
+                font-size: 15px;
+                line-height-factor: 22 / 18;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                x: parent.width - self.width - 22px;
+                y: words.y + words.height + 20px;
+                width: self.preferred-width;
+                height: 24px;
+                spacing: 28px;
+
+                safe := TextButton {
+                    text: root.safe-text;
+                    name: root.safe-name;
+                    activated => {
+                        root.answered(false);
+                    }
+                }
+
+                TextButton {
+                    text: root.risky-text;
+                    name: root.risky-name;
+                    activated => {
+                        root.answered(true);
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        safe.focus();
+    }
+}
+
+/// More settings: the sections on the left, the chosen one's controls on the right.
+export component SettingsPage inherits Rectangle {
+    /// The page is open, a question over it or not: the chosen section takes the keyboard when it
+    /// opens, so that Escape has a way in.
+    in property <bool> shown;
+    in property <bool> short;
+    in property <length> top;
+    in property <length> left-edge;
+    in property <length> right-edge;
+    in property <length> bottom-edge;
+    in property <length> left-width;
+    in property <length> gap;
+    private property <length> right-x: self.left-edge + self.left-width + self.gap;
+    private property <length> right-width: self.width - self.right-edge - self.right-x;
+    private property <length> menu-top: self.top + (self.short ? 18px : 30px);
+    private property <length> menu-row: self.short ? 50px : 64px;
+    private property <SectionView> shown-section: SettingsView.section;
+    /// Counts the asks that the chosen section's row take the keyboard.
+    private property <int> keyboard-to-section;
+
+    // Another section, or the page opened again, starts at its top without the form for a new
+    // variable.
+    changed shown-section => {
+        root.start-over();
+    }
+    changed shown => {
+        root.start-over();
+    }
+
+    function start-over() {
+        body.to-top();
+        SettingsView.adding-variable = false;
+        SettingsView.name-refused = "";
+        SettingsView.value-refused = "";
+    }
+
+    VerticalLayout {
+        x: root.left-edge;
+        y: root.menu-top;
+        width: root.left-width;
+        height: self.preferred-height;
+        accessible-role: radio-group;
+        //the name a screen reader says for the list of sections.
+        accessible-label: "Sections";
+
+        for entry[index] in [
+            { name: "Proton", value: SectionView.proton },
+            { name: "Folders", value: SectionView.folders },
+            { name: "Updates", value: SectionView.updates },
+            { name: "Advanced", value: SectionView.advanced },
+        ]: MenuRow {
+            height: root.menu-row;
+            name: entry.name;
+            text: entry.name;
+            short: root.short;
+            chosen: SettingsView.section == entry.value;
+            property <bool> greets: root.shown && self.chosen;
+            // A row the keyboard chose keeps it as the key left it.
+            changed greets => {
+                if (self.greets && !self.has-focus) {
+                    self.take-focus();
+                }
+            }
+            init => {
+                if (self.greets) {
+                    self.take-focus();
+                }
+            }
+            property <int> asked: root.keyboard-to-section;
+            changed asked => {
+                if (self.chosen) {
+                    self.take-focus();
+                }
+            }
+            last: index == 3;
+            activated => {
+                SettingsView.show-section(entry.value);
+            }
+        }
+    }
+
+    heading := Text {
+        x: root.right-x;
+        y: root.menu-top + (root.short ? 12px : 13px) + round((24px - self.height) / 2px) * 1px;
+        height: self.preferred-height;
+        //the headings FOLDERS, UPDATES and ADVANCED.
+        text: SettingsView.section == SectionView.proton ? "PROTON"
+            : SettingsView.section == SectionView.folders ? "FOLDERS"
+            : SettingsView.section == SectionView.updates ? "UPDATES" : "ADVANCED";
+        color: Theme.white;
+        font-family: Theme.display-font;
+        font-size: root.short ? 18px : 20px;
+        font-weight: 600;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+    }
+
+    heading-line := Hairline {
+        x: root.right-x;
+        y: heading.y + heading.height + (root.short ? 11px : 14px);
+        width: root.right-width;
+        strength: 26%;
+    }
+
+    body := Scroller {
+        x: root.right-x;
+        y: heading-line.y + heading-line.height;
+        width: root.right-width;
+        height: footer.y - 12px - self.y;
+        active: SettingsView.page == PageView.settings;
+        ring-room: 6px;
+        content-height: recommended.y + recommended.height;
+
+        section := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: body.inner-width;
+            height: self.preferred-height;
+
+            if SettingsView.section == SectionView.proton: ProtonSection {
+                short: root.short;
+            }
+            if SettingsView.section == SectionView.folders: FoldersSection {
+                short: root.short;
+            }
+            if SettingsView.section == SectionView.updates: UpdatesSection {
+                short: root.short;
+            }
+            if SettingsView.section == SectionView.advanced: AdvancedSection {
+                short: root.short;
+            }
+        }
+
+        recommended := TextButton {
+            x: 0;
+            y: section.height + (root.short ? 14px : 24px) - 8px;
+            text: "BACK TO RECOMMENDED";
+            name: "Back to recommended";
+            enabled: SettingsView.section == SectionView.proton ? SettingsView.proton-changed
+                : SettingsView.section == SectionView.folders ? SettingsView.folders-changed
+                : SettingsView.section == SectionView.updates ? SettingsView.updates-changed
+                : SettingsView.advanced-changed;
+            // It goes off under the keyboard once the section holds the recommended values: the
+            // section's row takes the keyboard, as when the page opens.
+            changed enabled => {
+                if (!self.enabled && self.has-focus) {
+                    root.keyboard-to-section += 1;
+                }
+            }
+            activated => {
+                SettingsView.recommended(SettingsView.section);
+            }
+        }
+    }
+
+    footer := HorizontalLayout {
+        x: parent.width - root.right-edge - self.width;
+        y: parent.height - root.bottom-edge - self.height;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: 31px;
+
+        TextButton {
+            text: "LOGS";
+            name: "Logs";
+            activated => {
+                SettingsView.open-logs();
+            }
+        }
+
+        TextButton {
+            text: "BACK";
+            name: "Back";
+            activated => {
+                SettingsView.back();
+            }
+        }
+    }
+}
+
+/// Logs: the game's last starts on the left, the chosen one's log on the right.
+export component LogsPage inherits Rectangle {
+    /// The page is in front: the chosen start, or Back without one, takes the keyboard.
+    in property <bool> shown;
+    in property <bool> short;
+    in property <length> top;
+    in property <length> left-edge;
+    in property <length> right-edge;
+    in property <length> bottom-edge;
+    in property <length> left-width;
+    in property <length> gap;
+    private property <length> list-top: self.top + (self.short ? 18px : 30px);
+    private property <length> right-x: self.left-edge + self.left-width + self.gap;
+    private property <length> right-width: self.width - self.right-edge - self.right-x;
+    private property <length> run-row: self.short ? 50px : 60px;
+    private property <length> line-height: 17px;
+
+    if SettingsView.runs.length == 0: Text {
+        x: root.left-edge;
+        y: root.list-top;
+        width: root.left-width;
+        //Logs before the first start of the game.
+        text: "No game was started yet.";
+        color: Theme.body;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+
+    // Its top as far above the first start as the ring of that start reaches.
+    starts := Scroller {
+        x: root.left-edge;
+        y: root.list-top - self.ring-room;
+        width: root.left-width;
+        height: footer.y - 12px - self.y;
+        active: SettingsView.page == PageView.logs;
+        ring-room: 6px;
+        content-height: self.ring-room + SettingsView.runs.length * root.run-row;
+
+        VerticalLayout {
+            x: 0;
+            y: starts.ring-room;
+            width: starts.inner-width;
+            height: self.preferred-height;
+            accessible-role: radio-group;
+            //the name a screen reader says for the list of starts.
+            accessible-label: "Starts of the game";
+
+            for run[index] in SettingsView.runs: MenuRow {
+                height: root.run-row;
+                name: run.when;
+                text: run.when;
+                line: run.ending;
+                short: root.short;
+                chosen: index == SettingsView.run;
+                property <bool> greets: root.shown && self.chosen;
+                // A row the keyboard chose keeps it as the key left it.
+                changed greets => {
+                    if (self.greets && !self.has-focus) {
+                        self.take-focus();
+                    }
+                }
+                init => {
+                    if (self.greets) {
+                        self.take-focus();
+                    }
+                }
+                last: index == SettingsView.runs.length - 1;
+                activated => {
+                    SettingsView.pick-log(index);
+                }
+            }
+        }
+    }
+
+    if SettingsView.runs.length > 0: Rectangle {
+        x: root.right-x;
+        y: root.list-top;
+        width: root.right-width;
+        height: footer.y - 12px - self.y;
+        background: Theme.ink.with-alpha(46%);
+        border-width: 1px;
+        border-color: Theme.white.with-alpha(14%);
+
+        if SettingsView.log-problem != "": Text {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+            text: SettingsView.log-problem;
+            color: Theme.error;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+
+        // Room on the right for its bar, inside the box.
+        lines := Scroller {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px - 16px;
+            height: parent.height - 2px;
+            content-height: SettingsView.log.length * root.line-height + 18px;
+            // Only the lines in view are drawn: a log can hold millions.
+            property <int> shown: ceil(self.height / root.line-height) + 1;
+            property <int> first: max(0, floor(-self.content-y / root.line-height));
+            property <int> generation: SettingsView.log-generation;
+
+            changed generation => {
+                self.to-top();
+            }
+
+            for row in lines.shown: Text {
+                property <int> index: lines.first + row;
+                x: 11px;
+                y: 9px + self.index * root.line-height;
+                width: lines.inner-width - 2 * self.x;
+                height: root.line-height;
+                visible: self.index < SettingsView.log.length;
+                text: self.visible ? SettingsView.log[self.index] : "";
+                color: Theme.body;
+                font-family: Theme.log-font;
+                font-size: 13px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    footer := HorizontalLayout {
+        x: parent.width - root.right-edge - self.width;
+        y: parent.height - root.bottom-edge - self.height;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        spacing: 31px;
+
+        TextButton {
+            text: "MORE SETTINGS";
+            name: "More settings";
+            activated => {
+                SettingsView.open-settings();
+            }
+        }
+
+        TextButton {
+            text: "BACK";
+            name: "Back";
+            property <bool> greets: root.shown && SettingsView.runs.length == 0;
+            changed greets => {
+                if (self.greets) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                SettingsView.back();
+            }
+        }
+    }
+}
+
+/// The question that stands over every page while one is asked.
+export component Questions inherits Rectangle {
+    if Question.asking == Asking.sandbox-off: QuestionBox {
+        text: "Turn the sandbox off? The game can then read and change all your files and reach the programs you run.";
+        safe-text: "KEEP IT ON";
+        safe-name: "Keep it on";
+        risky-text: "TURN IT OFF";
+        risky-name: "Turn it off";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.sandbox-off-asked(true);
+            }
+        }
+    }
+
+    if Question.asking == Asking.reset: QuestionBox {
+        text: "Reset the game's Windows folder? Your saves, game settings and shader caches stay.";
+        safe-text: "CANCEL";
+        safe-name: "Cancel";
+        risky-text: "RESET";
+        risky-name: "Reset";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.reset-windows-folder();
+            }
+        }
+    }
+}

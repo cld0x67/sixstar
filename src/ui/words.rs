@@ -2,12 +2,13 @@
 //! window: it goes to the terminal, and each value here has one sentence of its own.
 
 use std::path::Path;
+use std::time::SystemTime;
 
 use crate::engine::find::{Character, Stop};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
-use crate::ui::screen::Which;
+use crate::ui::screen::{Ending, Source, Which};
 
 /// For whatever has no sentence of its own: the launcher's own fault.
 pub(crate) const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. \
@@ -508,6 +509,48 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
     shown.replace(char::is_control, "\u{fffd}")
 }
 
+/// A variable the table of settings does not take, beside the field it was typed into.
+pub(crate) fn refused_variable(name: &str) -> String {
+    format!("The game may not get the variable {name}. Remove it on the Proton page.")
+}
+
+/// How a start of the game ended.
+pub(crate) fn ending(ending: Ending) -> &'static str {
+    match ending {
+        Ending::Stopped => "The game was stopped.",
+        Ending::Closed => "The game closed normally.",
+        Ending::Crashed => "The game stopped by itself.",
+    }
+}
+
+/// Who says that a profile's setting is right.
+pub(crate) fn source(source: Source) -> &'static str {
+    match source {
+        Source::Larp => "larp's recommendation",
+        Source::Measured => "Measured by us",
+        Source::Person => "Changed by you",
+    }
+}
+
+/// How long ago `then` was. The window has no time zone, so it never names a time of day.
+pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    let seconds = now.duration_since(then).map_or(0, |since| since.as_secs());
+    let (count, one, many) = match seconds {
+        ..MINUTE => return "Just now".to_owned(),
+        MINUTE..HOUR => (seconds / MINUTE, "minute", "minutes"),
+        HOUR..DAY => (seconds / HOUR, "hour", "hours"),
+        DAY.. => (seconds / DAY, "day", "days"),
+    };
+    if count == 1 {
+        format!("1 {one} ago")
+    } else {
+        format!("{count} {many} ago")
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::time::Duration;
@@ -516,6 +559,39 @@ mod tests {
     use crate::engine::hardware::OldDriver;
 
     const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn a_start_is_told_by_how_long_ago_it_was() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let ago = |seconds| {
+            let then = now
+                .checked_sub(Duration::from_secs(seconds))
+                .expect("a time after 1970");
+            ago(then, now)
+        };
+        assert_eq!(
+            [
+                0, 59, 60, 119, 120, 3599, 3600, 7199, 7200, 86_399, 86_400, 172_800
+            ]
+            .map(ago),
+            [
+                "Just now",
+                "Just now",
+                "1 minute ago",
+                "1 minute ago",
+                "2 minutes ago",
+                "59 minutes ago",
+                "1 hour ago",
+                "1 hour ago",
+                "2 hours ago",
+                "23 hours ago",
+                "1 day ago",
+                "2 days ago",
+            ]
+        );
+        // A start after now, from a clock that was set back.
+        assert_eq!(super::ago(now + Duration::from_secs(5), now), "Just now");
+    }
 
     /// Every value of the check against its row of the window's sentences, written out by hand.
     #[test]

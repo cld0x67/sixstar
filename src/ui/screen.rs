@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +14,10 @@ pub struct Screen {
     /// What the sandbox lets the game use.
     pub allowed: BTreeSet<Access>,
     pub picture: Picture,
+    /// The page in front; the others keep what they show.
+    pub page: Page,
+    pub more: More,
+    pub logs: Logs,
 }
 
 impl Default for Screen {
@@ -23,7 +29,252 @@ impl Default for Screen {
             stage: Stage::default(),
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
             picture: Picture::default(),
+            page: Page::default(),
+            more: More::default(),
+            logs: Logs::default(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Main,
+    Settings(Section),
+    Logs,
+}
+
+/// A part of More settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Proton,
+    Folders,
+    Updates,
+    Advanced,
+}
+
+impl Section {
+    /// In the order the window lists them.
+    pub const ALL: [Self; 4] = [Self::Proton, Self::Folders, Self::Updates, Self::Advanced];
+}
+
+/// What More settings shows. Each section's `changed` says that it holds other values than the
+/// recommended ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct More {
+    pub proton: ProtonSettings,
+    pub folders: FolderSettings,
+    pub updates: UpdateSettings,
+    pub advanced: AdvancedSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProtonSettings {
+    /// The builds to pick from. Without one the version row says nothing.
+    pub builds: Vec<ProtonBuild>,
+    /// Index into `builds`; one past the end stands for the last.
+    pub chosen: usize,
+    /// The switches that are on.
+    pub on: BTreeSet<ProtonSwitch>,
+    /// Extra environment variables for the game, in the order they are shown.
+    pub variables: Vec<Variable>,
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtonBuild {
+    pub name: String,
+    /// Why it cannot be used, shown while it is the chosen one.
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProtonSwitch {
+    /// Wine's Wayland driver reads the mouse without the desktop's acceleration.
+    RawInput,
+    /// Wine's Wayland driver draws no frame around the game's window.
+    NoFrame,
+    Hdr,
+    Ntsync,
+}
+
+impl ProtonSwitch {
+    /// In the order the window lists them.
+    pub const ALL: [Self; 4] = [Self::RawInput, Self::NoFrame, Self::Hdr, Self::Ntsync];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variable {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderSettings {
+    /// The data folder in use; `None` until it is known.
+    pub data_folder: Option<PathBuf>,
+    /// Why the data folder cannot be used.
+    pub data_folder_problem: Option<String>,
+    pub extra: Vec<ExtraFolder>,
+    pub changed: bool,
+}
+
+/// A folder the game may reach beside its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraFolder {
+    pub path: PathBuf,
+    pub writable: bool,
+    /// Why the sandbox cannot show it to the game.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateSettings {
+    /// This launcher's version.
+    pub launcher: String,
+    /// The larp the signed list names for this computer's card, and the chosen Proton build;
+    /// `None` where there is none.
+    pub larp: Option<String>,
+    pub proton: Option<String>,
+    /// What the last or the running check found.
+    pub news: Option<String>,
+    pub daily: bool,
+    pub changed: bool,
+}
+
+impl Default for UpdateSettings {
+    /// The first start: nothing downloaded yet, the daily check on.
+    fn default() -> Self {
+        Self {
+            launcher: env!("CARGO_PKG_VERSION").to_owned(),
+            larp: None,
+            proton: None,
+            news: None,
+            daily: true,
+            changed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdvancedSettings {
+    pub sandbox_off: bool,
+    /// The picture profile's settings, one by one.
+    pub profile: Vec<ProfileSetting>,
+    pub changed: bool,
+}
+
+/// One setting of the picture profile and the values it can take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileSetting {
+    pub name: String,
+    pub choices: Vec<String>,
+    /// Index into `choices`; one past the end stands for the last.
+    pub chosen: usize,
+    pub source: Source,
+}
+
+/// Who says that a profile's setting is right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// larp's own recommendation.
+    Larp,
+    /// Measured by the launcher's makers.
+    Measured,
+    /// Changed by the person.
+    Person,
+}
+
+/// The logs of the game's last starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Logs {
+    /// Newest first.
+    pub runs: Vec<Run>,
+    /// Index into `runs`; one past the end stands for the last.
+    pub chosen: usize,
+    /// The chosen run's log.
+    pub text: LogText,
+}
+
+/// One start of the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub started: SystemTime,
+    /// `None` where nobody recorded it.
+    pub ending: Option<Ending>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The person stopped the game.
+    Stopped,
+    /// The game ended by itself without an error.
+    Closed,
+    /// The game ended by itself with an error.
+    Crashed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LogText {
+    /// No run is chosen.
+    #[default]
+    None,
+    Reading,
+    Read(LogLines),
+    Unreadable,
+}
+
+/// A log's text and where each of its lines starts. Cloning it copies no text, and two copies of
+/// one compare equal without reading it.
+#[derive(Clone, Debug, Eq)]
+pub struct LogLines(Arc<Lines>);
+
+impl PartialEq for LogLines {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Lines {
+    text: Box<str>,
+    /// The byte where each line starts, and one past the end.
+    starts: Box<[usize]>,
+}
+
+impl LogLines {
+    /// Splits `text` at its line ends. A last line without one counts as a line too.
+    #[must_use]
+    pub fn new(text: String) -> Self {
+        let mut starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        if starts.last() != Some(&text.len()) {
+            starts.push(text.len());
+        }
+        Self(Arc::new(Lines {
+            text: text.into_boxed_str(),
+            starts: starts.into_boxed_slice(),
+        }))
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.starts.len().saturating_sub(1)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The line at `index` without its line end.
+    #[must_use]
+    pub fn line(&self, index: usize) -> Option<&str> {
+        let start = *self.0.starts.get(index)?;
+        let end = *self.0.starts.get(index.checked_add(1)?)?;
+        let line = self.0.text.get(start..end)?;
+        Some(line.strip_suffix('\n').unwrap_or(line))
     }
 }
 
@@ -202,4 +453,32 @@ pub enum Event {
     OpenFullLog,
     OpenLogs,
     OpenSettings,
+    /// From More settings or Logs to the main screen.
+    Back,
+    ShowSection(Section),
+    /// "Back to recommended" of a section.
+    Recommended(Section),
+    /// Index into [`ProtonSettings::builds`].
+    PickProton(usize),
+    ProtonSwitch(ProtonSwitch, bool),
+    OpenWinecfg,
+    /// The person confirmed the reset of the game's Windows folder.
+    ResetWindowsFolder,
+    /// A variable whose name and value the table of settings takes.
+    AddVariable(Variable),
+    /// Index into [`ProtonSettings::variables`].
+    RemoveVariable(usize),
+    ChooseDataFolder,
+    AddExtraFolder,
+    /// Index into [`FolderSettings::extra`].
+    ExtraWritable(usize, bool),
+    RemoveExtraFolder(usize),
+    CheckUpdates,
+    DailyCheck(bool),
+    /// Indices into [`AdvancedSettings::profile`] and that setting's choices.
+    PickProfileSetting(usize, usize),
+    /// `true` only after the person confirmed it.
+    SandboxOff(bool),
+    /// Index into [`Logs::runs`].
+    PickLog(usize),
 }

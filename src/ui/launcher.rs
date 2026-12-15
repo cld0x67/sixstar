@@ -13,12 +13,24 @@ use crate::engine::find::{
     self, Cancel, ExeAnswer, ExePlace, FolderAnswer, FolderOutcome, FolderPlace, GameFolderHow,
     ProblemKind, Stop,
 };
-use crate::engine::hardware::{self, Computer, Needs, Problem, Report, Sandbox};
+use crate::engine::hardware::{self, Computer, Maker, Needs, Problem, Report, Sandbox};
+use crate::engine::list::{CardMaker, Larp, Lists, Setting, System};
 use crate::engine::sandbox;
-use crate::engine::state::{FolderError, Folders, Settings, State};
+use crate::engine::state::{
+    self, ExtraFolder, FolderError, Folders, Proton, Section as Part, Settings, State,
+};
 use crate::ui::portal::{Portal, PortalError};
-use crate::ui::screen::{Access, Event, Match, Origin, Screen, Slot, Stage, Which};
+use crate::ui::screen::{
+    self as shown, Access, Event, LogLines, LogText, Match, More, Origin, Page, ProtonBuild,
+    ProtonSwitch, Run, Screen, Section, Slot, Stage, Variable, Which,
+};
 use crate::ui::words;
+
+/// The Wayland driver options the Proton section switches, by the variable each sets to 1.
+const RAW_INPUT: &str = "WAYLANDDRV_RAWINPUT";
+const NO_FRAME: &str = "PROTON_NO_WM_DECORATION";
+/// The most of a log the window holds: the end of a longer one.
+const LOG_SHOWN: u64 = 64 << 20;
 
 /// A search that has not answered by then says so in its slot.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -138,6 +150,8 @@ enum Message {
     Found(u64, Found),
     Slow(u64),
     Checked(Report),
+    /// The text of a log, by the number of the read; `None` where it could not be read.
+    LogRead(u64, Option<LogLines>),
 }
 
 /// What a search answered, with the path it started from.
@@ -176,6 +190,22 @@ struct Worker {
     choosing: bool,
     check: CheckRun,
     report: Option<Report>,
+    /// What More settings changes, as the person has it. The settings file gets it at each save.
+    more: Settings,
+    /// The section More settings opens on.
+    section: Section,
+    /// The version of the Proton build the launcher was tested with.
+    tested_proton: String,
+    /// The larp releases the signed list names.
+    larps: Vec<Larp>,
+    /// The run logs on the Logs page, in its order.
+    runs: Vec<PathBuf>,
+    /// Counts the reads of a log; only the last one's text is shown.
+    log_read: u64,
+    /// The sandbox switch the last check that started was asked with.
+    checked_sandbox_off: Option<bool>,
+    /// The installed Proton builds the person chose since the start, kept to choose again.
+    installed_protons: Vec<PathBuf>,
 }
 
 /// One check runs at a time; a reason to check again while it runs starts the next one after it.
@@ -205,10 +235,24 @@ impl Worker {
             choosing: false,
             check: CheckRun::Idle,
             report: None,
+            more: Settings::default(),
+            section: Section::Proton,
+            tested_proton: String::new(),
+            larps: Vec::new(),
+            runs: Vec::new(),
+            log_read: 0,
+            checked_sandbox_off: None,
+            installed_protons: Vec::new(),
         }
     }
 
     fn run(mut self, receiver: &mpsc::Receiver<Message>) {
+        if let Ok(folders) = &self.parts.folders {
+            let lists = Lists::open(&folders.config);
+            self.tested_proton
+                .clone_from(&lists.current().proton.version);
+            self.larps.clone_from(&lists.current().larp);
+        }
         self.open_state();
         self.start_check();
         self.show();
@@ -245,6 +289,11 @@ impl Worker {
                     self.check = CheckRun::Idle;
                     if again {
                         self.start_check();
+                    }
+                }
+                Message::LogRead(read, lines) => {
+                    if read == self.log_read {
+                        self.screen.logs.text = lines.map_or(LogText::Unreadable, LogText::Read);
                     }
                 }
             }
@@ -319,6 +368,12 @@ impl Worker {
         .into_iter()
         .filter_map(|(access, on)| on.then_some(access))
         .collect::<BTreeSet<_>>();
+        self.more = settings.clone();
+        if let Proton::Installed { path, .. } = &settings.proton
+            && !self.installed_protons.contains(path)
+        {
+            self.installed_protons.push(path.clone());
+        }
     }
 
     /// Keeps the paths and switches on the screen, when the settings are open. A slot still waiting
@@ -347,6 +402,19 @@ impl Worker {
         settings.controllers = allowed(Access::Controller);
         settings.network = allowed(Access::Network);
         settings.microphone = allowed(Access::Microphone);
+        let more = &self.more;
+        settings.data_folder.clone_from(&more.data_folder);
+        settings.extra_folders.clone_from(&more.extra_folders);
+        settings.sandbox_off = more.sandbox_off;
+        settings.profile_switches.clone_from(&more.profile_switches);
+        settings.proton.clone_from(&more.proton);
+        settings
+            .wayland_driver_options
+            .clone_from(&more.wayland_driver_options);
+        settings.hdr = more.hdr;
+        settings.ntsync = more.ntsync;
+        settings.extra_variables.clone_from(&more.extra_variables);
+        settings.daily_update_check = more.daily_update_check;
         match state.save() {
             Ok(()) => {
                 self.unsaved = false;
@@ -360,9 +428,7 @@ impl Worker {
     }
 
     fn sandbox_off(&self) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|state| state.settings().sandbox_off)
+        self.more.sandbox_off
     }
 
     fn start_check(&mut self) {
@@ -372,6 +438,7 @@ impl Worker {
         }
         self.check = CheckRun::Running;
         let sandbox_off = self.sandbox_off();
+        self.checked_sandbox_off = Some(sandbox_off);
         let data_folder = match (&self.state, &self.parts.folders) {
             (Some(state), _) => state.data_folder().to_path_buf(),
             (None, Ok(folders)) => folders.data.clone(),
@@ -413,6 +480,90 @@ impl Worker {
                 }
                 self.save();
             }
+            Event::OpenSettings => self.screen.page = Page::Settings(self.section),
+            Event::ShowSection(section) => {
+                self.section = section;
+                self.screen.page = Page::Settings(section);
+            }
+            Event::Back => self.screen.page = Page::Main,
+            Event::OpenLogs => {
+                self.screen.page = Page::Logs;
+                self.list_logs();
+            }
+            Event::PickLog(index) => self.read_log(index),
+            Event::Recommended(section) => {
+                match section {
+                    Section::Proton => self.more.reset(Part::Proton),
+                    Section::Folders => self.more.reset(Part::Folders),
+                    Section::Updates => self.more.reset(Part::Updates),
+                    Section::Advanced => {
+                        self.more.reset(Part::Advanced);
+                        self.more.profile_switches.clear();
+                    }
+                }
+                self.changed();
+            }
+            Event::PickProton(index) => {
+                // In the order the Proton section lists them.
+                let proton = match index.checked_sub(1) {
+                    None => Some(Proton::tested()),
+                    Some(index) => self
+                        .installed_protons
+                        .get(index)
+                        .cloned()
+                        .map(Proton::installed),
+                };
+                if let Some(proton) = proton
+                    && !same_build(&proton, &self.more.proton)
+                {
+                    self.more.proton = proton;
+                    self.changed();
+                }
+            }
+            Event::ProtonSwitch(switch, on) => {
+                let more = &mut self.more;
+                match switch {
+                    ProtonSwitch::RawInput => switch_option(more, RAW_INPUT, on),
+                    ProtonSwitch::NoFrame => switch_option(more, NO_FRAME, on),
+                    ProtonSwitch::Hdr => more.hdr = on,
+                    ProtonSwitch::Ntsync => more.ntsync = on,
+                }
+                self.changed();
+            }
+            Event::AddVariable(Variable { name, value }) => {
+                // The window refuses these first; one that gets here anyway is not kept.
+                if Setting::new(&name, &value).is_ok() {
+                    self.more.extra_variables.insert(name, value);
+                    self.changed();
+                }
+            }
+            Event::RemoveVariable(index) => {
+                let name = self.more.extra_variables.keys().nth(index).cloned();
+                if let Some(name) = name {
+                    self.more.extra_variables.remove(&name);
+                    self.changed();
+                }
+            }
+            Event::ExtraWritable(index, writable) => {
+                if let Some(folder) = self.more.extra_folders.get_mut(index) {
+                    folder.writable = writable;
+                    self.changed();
+                }
+            }
+            Event::RemoveExtraFolder(index) => {
+                if index < self.more.extra_folders.len() {
+                    self.more.extra_folders.remove(index);
+                    self.changed();
+                }
+            }
+            Event::DailyCheck(on) => {
+                self.more.daily_update_check = on;
+                self.changed();
+            }
+            Event::SandboxOff(off) => {
+                self.more.sandbox_off = off;
+                self.changed();
+            }
             // Later rows connect these.
             Event::Play
             | Event::Stop
@@ -420,8 +571,187 @@ impl Worker {
             | Event::PickProfile(_)
             | Event::CopyReport
             | Event::OpenFullLog
-            | Event::OpenLogs
-            | Event::OpenSettings => {}
+            | Event::OpenWinecfg
+            | Event::ResetWindowsFolder
+            | Event::ChooseDataFolder
+            | Event::AddExtraFolder
+            | Event::CheckUpdates
+            | Event::PickProfileSetting(..) => {}
+        }
+    }
+
+    /// A change in More settings: kept like the others.
+    fn changed(&mut self) {
+        self.touched = true;
+        self.save();
+        // The sandbox's own conditions are asked again, or no longer.
+        if Some(self.sandbox_off()) != self.checked_sandbox_off {
+            self.start_check();
+        }
+    }
+
+    /// Lists the run logs and reads the newest.
+    fn list_logs(&mut self) {
+        // Without a home folder there is no data folder to look in.
+        let runs = match self.data_folder().map(|folder| state::past_runs(&folder)) {
+            None => Vec::new(),
+            Some(Ok(runs)) => runs,
+            Some(Err(error)) => {
+                self.log("the run logs", &error);
+                Vec::new()
+            }
+        };
+        self.screen.logs.runs = runs
+            .iter()
+            .map(|run| Run {
+                started: run.started,
+                // Nothing records how a run ended yet.
+                ending: None,
+            })
+            .collect();
+        self.runs = runs.into_iter().map(|run| run.path).collect();
+        self.read_log(0);
+    }
+
+    /// Reads the log at `index` of the list beside the window, and shows it once it is read.
+    fn read_log(&mut self, index: usize) {
+        self.log_read = self.log_read.wrapping_add(1);
+        let Some(path) = self.runs.get(index).cloned() else {
+            self.screen.logs.chosen = 0;
+            self.screen.logs.text = LogText::None;
+            return;
+        };
+        self.screen.logs.chosen = index;
+        self.screen.logs.text = LogText::Reading;
+        let (read, sender, log) = (
+            self.log_read,
+            self.sender.clone(),
+            Arc::clone(&self.parts.log),
+        );
+        self.spawn("log reader", move || {
+            let lines = match log_end(&path) {
+                Ok(text) => Some(LogLines::new(text)),
+                Err(error) => {
+                    log(&format!("reading {}: {error}", path.display()));
+                    None
+                }
+            };
+            deliver(&sender, Message::LogRead(read, lines));
+        });
+    }
+
+    fn data_folder(&self) -> Option<PathBuf> {
+        match (&self.state, &self.parts.folders) {
+            (Some(state), _) => Some(state.data_folder().to_path_buf()),
+            (None, Ok(folders)) => Some(folders.data.clone()),
+            (None, Err(_)) => None,
+        }
+    }
+
+    /// More settings as `more` holds them.
+    fn more_shown(&self) -> More {
+        let settings = &self.more;
+        let recommended = |part: Part| {
+            let mut recommended = settings.clone();
+            recommended.reset(part);
+            if part == Part::Advanced {
+                recommended.profile_switches.clear();
+            }
+            recommended == *settings
+        };
+        let option = |name: &str| {
+            settings
+                .wayland_driver_options
+                .get(name)
+                .map(String::as_str)
+        };
+        let installed = self.installed_protons.iter().map(|path| ProtonBuild {
+            name: path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            refused: None,
+        });
+        let builds: Vec<ProtonBuild> = [ProtonBuild {
+            name: self.tested_proton.clone(),
+            refused: None,
+        }]
+        .into_iter()
+        .chain(installed)
+        .collect();
+        let chosen = match &settings.proton {
+            Proton::Installed { path, .. } => self
+                .installed_protons
+                .iter()
+                .position(|installed| installed == path)
+                .map_or(0, |index| index + 1),
+            Proton::Tested { .. } | Proton::Unknown { .. } => 0,
+        };
+        // The versions the signed list names for this computer's card, and the chosen Proton.
+        let proton_version = builds.get(chosen).map(|build| build.name.clone());
+        let card_maker = self
+            .report
+            .as_ref()
+            .and_then(|report| report.card.as_ref())
+            .and_then(|card| match card.maker {
+                Maker::Amd => Some(CardMaker::Amd),
+                Maker::Nvidia => Some(CardMaker::Nvidia),
+                Maker::Intel => Some(CardMaker::Intel),
+                Maker::Other => None,
+            });
+        let larp_version =
+            Larp::for_card(&self.larps, System::Linux, card_maker).map(|larp| larp.version.clone());
+        More {
+            proton: shown::ProtonSettings {
+                builds,
+                chosen,
+                on: [
+                    (ProtonSwitch::RawInput, option(RAW_INPUT) == Some("1")),
+                    (ProtonSwitch::NoFrame, option(NO_FRAME) == Some("1")),
+                    (ProtonSwitch::Hdr, settings.hdr),
+                    (ProtonSwitch::Ntsync, settings.ntsync),
+                ]
+                .into_iter()
+                .filter_map(|(switch, on)| on.then_some(switch))
+                .collect(),
+                variables: settings
+                    .extra_variables
+                    .iter()
+                    .map(|(name, value)| Variable {
+                        name: name.clone(),
+                        value: value.clone(),
+                    })
+                    .collect(),
+                changed: !recommended(Part::Proton),
+            },
+            folders: shown::FolderSettings {
+                data_folder: self.data_folder(),
+                data_folder_problem: None,
+                extra: settings
+                    .extra_folders
+                    .iter()
+                    .map(|ExtraFolder { path, writable, .. }| shown::ExtraFolder {
+                        path: path.clone(),
+                        writable: *writable,
+                        problem: None,
+                    })
+                    .collect(),
+                changed: !recommended(Part::Folders),
+            },
+            updates: shown::UpdateSettings {
+                larp: larp_version,
+                proton: proton_version,
+                daily: settings.daily_update_check,
+                changed: !recommended(Part::Updates),
+                ..shown::UpdateSettings::default()
+            },
+            advanced: shown::AdvancedSettings {
+                sandbox_off: settings.sandbox_off,
+                // The picture profile's settings come with the presets.
+                profile: Vec::new(),
+                changed: !recommended(Part::Advanced),
+            },
         }
     }
 
@@ -797,11 +1127,60 @@ impl Worker {
 
     fn show(&mut self) {
         self.screen.stage = self.stage();
+        self.screen.more = self.more_shown();
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
             (self.show)(self.screen.clone());
         }
     }
+}
+
+/// Both name the same build, whatever a newer launcher kept beside it.
+fn same_build(one: &Proton, other: &Proton) -> bool {
+    match (one, other) {
+        (Proton::Tested { .. }, Proton::Tested { .. }) => true,
+        (Proton::Installed { path, .. }, Proton::Installed { path: other, .. }) => path == other,
+        _ => false,
+    }
+}
+
+/// Sets a Wayland driver option to 1, or removes it.
+fn switch_option(settings: &mut Settings, name: &str, on: bool) {
+    if on {
+        settings
+            .wayland_driver_options
+            .insert(name.to_owned(), "1".to_owned());
+    } else {
+        settings.wayland_driver_options.remove(name);
+    }
+}
+
+/// The text of a log, or its last part where it is longer than the window holds: from the first
+/// line that starts in that part, or all of it where no line starts there.
+fn log_end(path: &Path) -> io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let skipped = length.saturating_sub(LOG_SHOWN);
+    // With the byte before the part shown, which says whether a line starts right at that part.
+    let from = skipped.saturating_sub(1);
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.take(LOG_SHOWN + (skipped - from))
+        .read_to_end(&mut bytes)?;
+    // Up to the first line end, a line cut off, unless nothing follows that end: then the part
+    // shown, without the byte before it.
+    if skipped > 0 {
+        let first_line = bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .filter(|&at| at + 1 < bytes.len())
+            .map_or(1, |at| at + 1);
+        bytes.drain(..first_line);
+    }
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 fn other(which: Which) -> Which {
@@ -833,5 +1212,55 @@ fn folder_origin(place: FolderPlace) -> Origin {
             Origin::FoundBeside
         }
         FolderPlace::Above | FolderPlace::AboveTwoLevels => Origin::FoundAbove,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_longer_than_what_is_shown_keeps_its_end() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sixstar-run-000001.log");
+        let shown = usize::try_from(LOG_SHOWN).unwrap();
+        // The part cut off ends in the middle of a line, which goes; the lines after it stay.
+        let mut lines = vec![b'x'; shown + 3];
+        lines.extend(b"\nlast\n");
+        std::fs::write(&path, &lines).unwrap();
+        assert_eq!(log_end(&path).unwrap(), "last\n");
+
+        // One line longer than what is shown, ending in its line end: its end stays.
+        let mut line = vec![b'x'; shown + 3];
+        line.push(b'\n');
+        std::fs::write(&path, &line).unwrap();
+        let end = log_end(&path).unwrap();
+        assert!(
+            end.as_bytes() == &line[4..],
+            "{} bytes kept of {shown}",
+            end.len()
+        );
+
+        // One line longer than what is shown, without a line end: its end stays too.
+        line.pop();
+        std::fs::write(&path, &line).unwrap();
+        let end = log_end(&path).unwrap();
+        assert!(
+            end.as_bytes() == &line[3..],
+            "{} bytes kept of {shown}",
+            end.len()
+        );
+
+        // Cut right after a line end: no line is cut, so every line shown stays.
+        let mut lines = b"cut\n".to_vec();
+        lines.extend(vec![b'y'; shown - 4]);
+        lines.extend(b"\nok\n");
+        std::fs::write(&path, &lines).unwrap();
+        let end = log_end(&path).unwrap();
+        assert!(
+            end.as_bytes() == &lines[4..],
+            "{} bytes kept of {shown}",
+            end.len()
+        );
     }
 }

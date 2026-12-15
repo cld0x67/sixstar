@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod launcher;
+mod pages;
 #[cfg(target_os = "linux")]
 mod portal;
 mod screen;
@@ -22,7 +23,10 @@ pub use launcher::{Check, Launcher, Log, Parts, Trial};
 #[cfg(target_os = "linux")]
 pub use portal::{Portal, PortalError};
 pub use screen::{
-    Access, Event, Match, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step, Which,
+    Access, AdvancedSettings, Ending, Event, ExtraFolder, FolderSettings, LogLines, LogText, Logs,
+    Match, More, Origin, Page, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings,
+    ProtonSwitch, Reason, Run, Screen, Section, Slot, Source, Stage, Step, UpdateSettings,
+    Variable, Which,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

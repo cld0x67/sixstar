@@ -40,6 +40,8 @@ export component PageTitle inherits Rectangle {
 export component FittedText inherits Text {
     in property <length> full-size;
     in property <length> least-size;
+    /// How wide the text is at its full size.
+    out property <length> full-width: full.preferred-width;
 
     font-size: full.preferred-width > self.width ? root.least-size : root.full-size;
     overflow: elide;
@@ -64,6 +66,46 @@ export component Heading inherits Text {
     vertical-alignment: center;
 }
 
+/// The question that stands in place of the page, when one does.
+export enum Asking { nothing, sandbox-off, reset }
+
+export global Question {
+    in-out property <Asking> asking;
+}
+
+/// How the last control was pressed. What that opened or closed hands the keyboard on with a ring
+/// after a key, and without one after a click, as the click leaves its own control; before any
+/// press, as after a click.
+export global Press {
+    in-out property <bool> by-pointer: true;
+}
+
+/// What is to be brought into view, in window coordinates, for a box that scrolls: where the
+/// keyboard went, or a sentence that appeared. `serial` counts the asks; two asks before a box
+/// took the first are both kept, as one part that reaches over both.
+export global FocusSpot {
+    out property <length> top;
+    out property <length> height;
+    out property <int> serial;
+    private property <int> taken;
+
+    public function reveal(top: length, height: length) {
+        if (self.serial == self.taken) {
+            self.top = top;
+            self.height = height;
+        } else {
+            self.height = max(self.top + self.height, top + height) - min(self.top, top);
+            self.top = min(self.top, top);
+        }
+        self.serial += 1;
+    }
+
+    /// The boxes have taken the asks so far.
+    public function take() {
+        self.taken = self.serial;
+    }
+}
+
 /// What every control shares: the pointer, the keyboard, the white ring and the name a screen
 /// reader says.
 export component Control {
@@ -81,8 +123,27 @@ export component Control {
     out property <bool> has-focus: focus.has-focus;
     out property <bool> has-ring: self.enabled && focus.has-focus && !self.by-pointer;
     private property <bool> by-pointer;
+    private property <length> ring-border: 2px;
+    /// How far the ring reaches past the part it goes around.
+    private property <length> ring-reach: self.ring-gap + self.ring-border;
 
     callback activated();
+
+    /// Takes the keyboard from the press that led here: with a ring after a key, without one
+    /// after a click.
+    public function take-focus() {
+        root.by-pointer = Press.by-pointer;
+        focus.focus();
+    }
+
+    // With its ring, which a box that scrolls would otherwise cut off at its edge.
+    changed has-focus => {
+        if (self.has-focus) {
+            FocusSpot.reveal(
+                self.absolute-position.y + self.ring-y - self.ring-reach,
+                self.ring-height + 2 * self.ring-reach);
+        }
+    }
 
     forward-focus: focus;
     accessible-role: button;
@@ -100,6 +161,7 @@ export component Control {
         clicked => {
             // The next Tab goes on from here, but a ring nobody asked for stays away.
             root.by-pointer = true;
+            Press.by-pointer = true;
             focus.focus();
             root.activated();
         }
@@ -124,6 +186,7 @@ export component Control {
                 return reject;
             }
             root.by-pointer = false;
+            Press.by-pointer = false;
             if (!event.repeat) {
                 root.activated();
             }
@@ -132,11 +195,11 @@ export component Control {
     }
 
     if root.has-ring: Rectangle {
-        x: root.ring-x - root.ring-gap - self.border-width;
-        y: root.ring-y - root.ring-gap - self.border-width;
-        width: root.ring-width + 2 * (root.ring-gap + self.border-width);
-        height: root.ring-height + 2 * (root.ring-gap + self.border-width);
-        border-width: 2px;
+        x: root.ring-x - root.ring-reach;
+        y: root.ring-y - root.ring-reach;
+        width: root.ring-width + 2 * root.ring-reach;
+        height: root.ring-height + 2 * root.ring-reach;
+        border-width: root.ring-border;
         border-color: Theme.white;
         border-radius: root.ring-radius;
     }
@@ -154,7 +217,8 @@ export component TextButton inherits Control {
         y: 0;
         height: 22px;
         text: root.text;
-        color: root.has-hover ? Theme.error : Theme.white;
+        // Disabled: a dimmer white that still reads, and no line under it.
+        color: !root.enabled ? Theme.body : root.has-hover ? Theme.error : Theme.white;
         font-family: Theme.display-font;
         font-size: 14px;
         font-weight: 500;
@@ -164,6 +228,7 @@ export component TextButton inherits Control {
     }
 
     Hairline {
+        visible: root.enabled;
         y: parent.height - self.height;
         background: @linear-gradient(90deg,
             label.color.with-alpha(60%) 0%, label.color.with-alpha(12%) 100%);

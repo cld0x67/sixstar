@@ -1,12 +1,18 @@
 import { Theme } from "theme.slint";
-import { PageTitle } from "controls.slint";
+import { Asking, PageTitle, Question } from "controls.slint";
 import { MainPage, MainView } from "main-page.slint";
 import { PoolFloat } from "pool-float.slint";
+import {
+    Density, LogsPage, PageView, Questions, SettingsPage, SettingsView
+} from "settings.slint";
 
 export {
     MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
 } from "main-page.slint";
 export { Air } from "pool-float.slint";
+export {
+    FolderView, PageView, ProfileSettingView, RunView, SectionView, SettingsView
+} from "settings.slint";
 
 export component AppWindow inherits Window {
     // A large window keeps the page together in its middle instead of pulling it apart.
@@ -16,10 +22,20 @@ export component AppWindow inherits Window {
     private property <bool> short: self.page-height <= 600px;
     private property <length> left-edge: self.narrow ? 28px : 46px;
     private property <length> right-edge: self.narrow ? 28px : 44px;
+    private property <length> gap: self.narrow ? 28px : 62px;
     private property <length> columns: self.page-width - self.left-edge - self.right-edge;
     // Half of a narrow page; on a wider one the share that gives 480 of 1000.
     private property <length> left-width: self.narrow
         ? self.columns / 2 : min(480px, (self.columns - 62px) * 480 / 848);
+    private property <length> right-x: self.left-edge + self.left-width + self.gap;
+    private property <bool> asking: Question.asking != Asking.nothing;
+
+    init => {
+        Density.short = self.short;
+    }
+    changed short => {
+        Density.short = self.short;
+    }
 
     title: "Sixstar";
     icon: @image-url("../assets/icon.svg");
@@ -30,38 +46,116 @@ export component AppWindow inherits Window {
     background: Theme.plum-page(self.width, self.height);
     default-font-family: Theme.text-font;
 
-    page := Rectangle {
-        width: root.page-width;
-        height: root.page-height;
+    // More settings and Logs lie on the game's blue page, which fades in over the plum one.
+    Rectangle {
+        background: Theme.blue-page;
+        opacity: SettingsView.page == PageView.main ? 0 : 1;
 
-        // First, so that everything else lies on top of it. Its drawing is 12 by 7, its ink 17 from
-        // the left edge with its ripples running off the bottom, as in the sketch. Every edge on a
-        // whole screen pixel: a fraction of one moves its thin lines by one in the OpenGL renderer
-        // (measured 2026-12-13 on llvmpipe: 19 of 255 away from the CPU's picture at 422 by 246, 2
-        // at 420 by 245).
-        PoolFloat {
-            width: floor(min(468px, root.left-width * 1.03) / 12phx) * 12phx;
-            height: self.width * 7 / 12;
-            x: floor((17px - self.width * 0.03) / 1phx) * 1phx;
-            y: parent.height - self.height + floor(self.height * 0.08 / 1phx) * 1phx;
-            air: MainView.pool-float;
+        animate opacity { duration: 300ms; easing: ease-in-out; }
+    }
+
+    // Escape leaves More settings and Logs. It reaches here from the control the keyboard is on.
+    FocusScope {
+        enabled: false;
+        key-pressed(event) => {
+            if (event.text == Key.Escape && SettingsView.page != PageView.main && !root.asking) {
+                SettingsView.back();
+                return accept;
+            }
+            reject
         }
 
-        title := PageTitle {
-            x: root.left-edge;
-            y: root.short ? 24px : root.narrow ? 28px : 38px;
-            text: "SIXSTAR";
-            size: root.short ? 28px : root.narrow ? 30px : 34px;
-        }
+        page := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.page-width;
+            height: root.page-height;
 
-        MainPage {
-            short: root.short;
-            top: title.y + title.height;
-            left-edge: root.left-edge;
-            right-edge: root.right-edge;
-            bottom-edge: root.short ? 16px : 24px;
-            gap: root.narrow ? 28px : 62px;
-            left-width: root.left-width;
+            // First, so that everything else lies on top of it. Its drawing is 12 by 7, its ink 17
+            // from the left edge with its ripples running off the bottom, as in the sketch. Every
+            // edge on a whole screen pixel: a fraction of one moves its thin lines by one in the
+            // OpenGL renderer (measured 2026-12-13 on llvmpipe: 19 of 255 away from the CPU's
+            // picture at 422 by 246, 2 at 420 by 245).
+            PoolFloat {
+                width: floor(min(468px, root.left-width * 1.03) / 12phx) * 12phx;
+                height: self.width * 7 / 12;
+                x: floor((17px - self.width * 0.03) / 1phx) * 1phx;
+                y: parent.height - self.height + floor(self.height * 0.08 / 1phx) * 1phx;
+                air: MainView.pool-float;
+            }
+
+            title := PageTitle {
+                x: root.left-edge;
+                y: root.short ? 24px : root.narrow ? 28px : 38px;
+                text: SettingsView.page == PageView.settings ? "MORE SETTINGS"
+                    : SettingsView.page == PageView.logs ? "LOGS" : "SIXSTAR";
+                size: root.short ? 28px : root.narrow ? 30px : 34px;
+            }
+
+            MainPage {
+                visible: SettingsView.page == PageView.main && !root.asking;
+                short: root.short;
+                top: title.y + title.height;
+                left-edge: root.left-edge;
+                right-edge: root.right-edge;
+                bottom-edge: root.short ? 16px : 24px;
+                gap: root.gap;
+                left-width: root.left-width;
+            }
+
+            SettingsPage {
+                visible: SettingsView.page == PageView.settings && !root.asking;
+                shown: SettingsView.page == PageView.settings;
+                short: root.short;
+                top: title.y + title.height;
+                left-edge: root.left-edge;
+                right-edge: root.right-edge;
+                bottom-edge: root.short ? 16px : 24px;
+                gap: root.gap;
+                left-width: root.left-width;
+            }
+
+            LogsPage {
+                visible: SettingsView.page == PageView.logs && !root.asking;
+                shown: self.visible;
+                short: root.short;
+                top: title.y + title.height;
+                left-edge: root.left-edge;
+                right-edge: root.right-edge;
+                bottom-edge: root.short ? 16px : 24px;
+                gap: root.gap;
+                left-width: root.left-width;
+            }
+
+            // Stays as long as the sandbox is off, on every page, and has nothing to close it.
+            if SettingsView.sandbox-off: Rectangle {
+                x: root.right-x;
+                y: title.y;
+                width: root.page-width - root.right-edge - root.right-x;
+                height: off-line.height + 8px;
+                background: Theme.danger;
+                border-radius: 2px;
+
+                off-line := Text {
+                    x: 10px;
+                    y: 4px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    text: "The sandbox is off: the game can read and change all your files.";
+                    color: Theme.white;
+                    font-size: 14px;
+                    font-weight: 600;
+                    line-height-factor: 16 / 16.8;
+                    wrap: word-wrap;
+                }
+            }
+
+            Questions {
+                x: root.left-edge;
+                y: title.y + title.height;
+                width: root.page-width - root.left-edge - root.right-edge;
+                height: root.page-height - self.y - (root.short ? 16px : 24px);
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use crate::markup::{
     Air, AppWindow, MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView,
 };
+use crate::ui::pages;
 use crate::ui::screen::{
     Access, Event, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step, Which,
 };
@@ -111,12 +112,14 @@ impl AppWindow {
         );
         view.set_panel(panel);
         view.set_pool_float(pool_float(screen));
+        pages::display(self, screen);
     }
 
     /// Calls `report` on the window's thread for everything a person does. It must return at once:
     /// the window stands still until it does.
     pub fn on_event(&self, report: impl Fn(Event) + 'static) {
-        let report = Rc::new(report);
+        let report: Rc<dyn Fn(Event)> = Rc::new(report);
+        pages::on_event(self, &report);
         let view = self.global::<MainView<'_>>();
         let always = |event: Event| {
             let report = Rc::clone(&report);
@@ -171,7 +174,7 @@ impl AppWindow {
 
 /// Puts `rows` into `model` where it has as many already, because a new model builds its controls
 /// anew and the one a person is on would lose the keyboard.
-fn replace<T: Clone + PartialEq + 'static>(
+pub(super) fn replace<T: Clone + PartialEq + 'static>(
     model: &ModelRc<T>,
     rows: Vec<T>,
     set: impl FnOnce(ModelRc<T>),
@@ -289,12 +292,12 @@ fn path_view(path: &Path) -> PathView {
 }
 
 /// A line break or another control character inside a name or a log line would leave its row.
-fn printable(text: &str) -> String {
+pub(super) fn printable(text: &str) -> String {
     text.replace(char::is_control, "\u{fffd}")
 }
 
 /// Windows programs end their lines with a carriage return and line them up with tabs.
-fn log_line(line: &str) -> String {
+pub(super) fn log_line(line: &str) -> String {
     printable(&line.trim_end().replace('\t', "    "))
 }
 
@@ -343,7 +346,7 @@ fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
         (Stage::Getting(steps), _) => match active_step(steps) {
             Some((name, _, 0)) => slint::format!("Getting {}.", printable(name)),
             Some((name, done, total)) => {
-                slint::format!("Getting {}. {}.", printable(name), amount(done, total))
+                slint::format!("Getting {}: {}.", printable(name), percent(done, total))
             }
             None => "Getting ready.".into(),
         },
@@ -390,7 +393,7 @@ fn step_view(step: &Step) -> StepView {
     let (state, amount) = match step.progress {
         Progress::Waiting => (StepState::Waiting, SharedString::new()),
         Progress::Active { total: 0, .. } => (StepState::Active, SharedString::new()),
-        Progress::Active { done, total } => (StepState::Active, amount(done, total)),
+        Progress::Active { done, total } => (StepState::Active, percent(done, total)),
         Progress::Done => (StepState::Done, "Done".into()),
     };
     StepView {
@@ -408,33 +411,12 @@ fn active_step(steps: &[Step]) -> Option<(&str, u64, u64)> {
     })
 }
 
-/// "1.2 of 2.9 GB". The amount done is rounded down and the total up, so the two read the same
-/// only once every byte is in.
-fn amount(done: u64, total: u64) -> SharedString {
-    const GB: u64 = 1_000_000_000;
-    const MB: u64 = 1_000_000;
-    // A total that rounds up to 1000 MB reads as 1.0 GB.
-    let (unit, name) = if total > 999 * MB {
-        (GB, "GB")
-    } else {
-        (MB, "MB")
-    };
-    let tenths = unit == GB || total < 10 * MB;
-    let step = if tenths { unit / 10 } else { unit };
-    let number = |steps: u64| {
-        if tenths {
-            format!("{}.{}", steps / 10, steps % 10)
-        } else {
-            format!("{steps}")
-        }
-    };
-    let total_steps = total.div_ceil(step);
-    let done_steps = if done >= total {
-        total_steps
-    } else {
-        done / step
-    };
-    slint::format!("{} of {} {name}", number(done_steps), number(total_steps))
+/// "41%" of a known total. Rounded down, so 100% shows only once every byte is in.
+fn percent(done: u64, total: u64) -> SharedString {
+    let percent = (u128::from(done.min(total)) * 100)
+        .checked_div(total.into())
+        .unwrap_or(0);
+    slint::format!("{percent}%")
 }
 
 fn share(done: u64, total: u64) -> f32 {

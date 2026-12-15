@@ -111,7 +111,7 @@ fn long_sentence_for_something_missing_wraps() {
 fn long_step_name_leaves_the_panel_where_it_can_be_used() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for name in ["D".repeat(300), "Proton runtime ".repeat(20)] {
-        let status = format!("Getting {name}. 0.1 of 2.9 MB.");
+        let status = format!("Getting {name}: 3%.");
         opened.display(&Screen {
             stage: Stage::Getting(vec![Step {
                 name,

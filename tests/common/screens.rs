@@ -1,8 +1,13 @@
 //! One screen for each state the main screen can be in. Versions, paths and log lines are samples.
 
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
-use sixstar::ui::{Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step};
+use sixstar::ui::{
+    AdvancedSettings, Ending, ExtraFolder, FolderSettings, LogLines, LogText, Logs, More, Origin,
+    Page, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason,
+    Run, Screen, Section, Slot, Source, Stage, Step, UpdateSettings,
+};
 
 pub(crate) const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
 
@@ -93,5 +98,93 @@ pub(crate) fn filled(path: impl AsRef<Path>, origin: Origin) -> Slot {
     Slot::Filled {
         path: path.as_ref().to_owned(),
         origin,
+    }
+}
+
+/// More settings on `section`, over the found main screen, with every part filled as a person may
+/// have it.
+pub(crate) fn settings(section: Section) -> Screen {
+    let build = |name: &str| ProtonBuild {
+        name: name.into(),
+        refused: None,
+    };
+    let setting = |name: &str, choices: &[&str], chosen, source| ProfileSetting {
+        name: name.into(),
+        choices: choices.iter().copied().map(String::from).collect(),
+        chosen,
+        source,
+    };
+    Screen {
+        page: Page::Settings(section),
+        more: More {
+            proton: ProtonSettings {
+                builds: vec![build("8.0"), build("9.0"), build("GE-Proton 11-17")],
+                chosen: 1,
+                on: [ProtonSwitch::RawInput, ProtonSwitch::Ntsync].into(),
+                variables: Vec::new(),
+                changed: true,
+            },
+            folders: FolderSettings {
+                data_folder: Some("/mnt/games/sixstar".into()),
+                data_folder_problem: None,
+                extra: vec![
+                    ExtraFolder {
+                        path: "/mnt/games/screenshots".into(),
+                        writable: true,
+                        problem: None,
+                    },
+                    ExtraFolder {
+                        path: "/mnt/music".into(),
+                        writable: false,
+                        problem: None,
+                    },
+                ],
+                changed: true,
+            },
+            updates: UpdateSettings {
+                launcher: "0.1.0".into(),
+                larp: Some("1.3.0".into()),
+                proton: Some("9.0".into()),
+                news: Some("You're up to date. Last checked today at 14:02.".into()),
+                daily: false,
+                changed: true,
+            },
+            advanced: AdvancedSettings {
+                sandbox_off: false,
+                profile: vec![
+                    setting("LARP_UPSCALER", &["off", "dlss", "fsr"], 2, Source::Larp),
+                    setting("LARP_FRAME_RATE", &["30", "40", "60"], 2, Source::Measured),
+                    setting("LARP_SHARPENING", &["0", "1"], 0, Source::Person),
+                ],
+                changed: true,
+            },
+        },
+        ..found()
+    }
+}
+
+/// Logs, with three starts of the game, the newest chosen.
+pub(crate) fn logs(now: SystemTime) -> Screen {
+    let run = |hours_ago: u64, ending| Run {
+        started: now
+            .checked_sub(Duration::from_secs(hours_ago * 3600 + 120))
+            .expect("a time after 1970"),
+        ending,
+    };
+    let text = (1..=60)
+        .map(|line| format!("00:14:{:02} game   line {line}\n", line % 60))
+        .collect::<String>();
+    Screen {
+        page: Page::Logs,
+        logs: Logs {
+            runs: vec![
+                run(0, Some(Ending::Crashed)),
+                run(3, Some(Ending::Stopped)),
+                run(50, Some(Ending::Closed)),
+            ],
+            chosen: 0,
+            text: LogText::Read(LogLines::new(text)),
+        },
+        ..found()
     }
 }

@@ -6,5 +6,6 @@ mod chooser;
 mod harness;
 mod kept;
 mod search;
+mod settings;
 
 pub(crate) use harness::{CONFIG, EXE, FakeCheck, Home, Run, Setup};

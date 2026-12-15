@@ -1,0 +1,321 @@
+//! Puts More settings and Logs into the markup, and turns what the markup reports there into
+//! [`Event`]s.
+
+use std::any::Any;
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString};
+
+use crate::engine::list::{Fault, Setting};
+use crate::markup::{
+    AppWindow, FolderView, PageView, ProfileSettingView, RunView, SectionView, SettingsView,
+};
+use crate::ui::screen::{
+    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Variable,
+};
+use crate::ui::view::{log_line, printable, replace};
+use crate::ui::words;
+
+/// Shows the pages of `screen` other than the main one.
+pub(super) fn display(window: &AppWindow, screen: &Screen) {
+    let view = window.global::<SettingsView<'_>>();
+    match screen.page {
+        Page::Main => view.set_page(PageView::Main),
+        Page::Settings(section) => {
+            view.set_page(PageView::Settings);
+            view.set_section(section_view(section));
+        }
+        Page::Logs => view.set_page(PageView::Logs),
+    }
+    show_more(&view, &screen.more);
+    show_logs(&view, &screen.logs, SystemTime::now());
+}
+
+fn show_more(view: &SettingsView<'_>, more: &More) {
+    let proton = &more.proton;
+    replace(
+        &view.get_builds(),
+        proton
+            .builds
+            .iter()
+            .map(|build| printable(&build.name).into())
+            .collect(),
+        |model| view.set_builds(model),
+    );
+    let chosen = proton.chosen.min(proton.builds.len().saturating_sub(1));
+    view.set_build(i32::try_from(chosen).unwrap_or(0));
+    view.set_build_refused(
+        proton
+            .builds
+            .get(chosen)
+            .and_then(|build| build.refused.as_deref())
+            .map_or_else(SharedString::new, |refused| printable(refused).into()),
+    );
+    let on = |switch| proton.on.contains(&switch);
+    view.set_raw_input(on(ProtonSwitch::RawInput));
+    view.set_no_frame(on(ProtonSwitch::NoFrame));
+    view.set_hdr(on(ProtonSwitch::Hdr));
+    view.set_ntsync(on(ProtonSwitch::Ntsync));
+    replace(
+        &view.get_variables(),
+        proton
+            .variables
+            .iter()
+            .map(|Variable { name, value }| printable(&format!("{name}={value}")).into())
+            .collect(),
+        |model| view.set_variables(model),
+    );
+    view.set_proton_changed(proton.changed);
+
+    let folders = &more.folders;
+    view.set_data_folder(
+        folders
+            .data_folder
+            .as_deref()
+            .map_or_else(SharedString::new, |path| {
+                printable(&path.to_string_lossy()).into()
+            }),
+    );
+    view.set_data_folder_problem(text(folders.data_folder_problem.as_deref()));
+    replace(
+        &view.get_extra(),
+        folders
+            .extra
+            .iter()
+            .map(|folder| FolderView {
+                path: printable(&folder.path.to_string_lossy()).into(),
+                writable: folder.writable,
+                problem: text(folder.problem.as_deref()),
+            })
+            .collect(),
+        |model| view.set_extra(model),
+    );
+    view.set_folders_changed(folders.changed);
+
+    let updates = &more.updates;
+    view.set_launcher_version(printable(&updates.launcher).into());
+    view.set_larp_version(text(updates.larp.as_deref()));
+    view.set_proton_version(text(updates.proton.as_deref()));
+    view.set_update_news(text(updates.news.as_deref()));
+    view.set_daily(updates.daily);
+    view.set_updates_changed(updates.changed);
+
+    let advanced = &more.advanced;
+    view.set_sandbox_off(advanced.sandbox_off);
+    replace(
+        &view.get_profile_settings(),
+        advanced
+            .profile
+            .iter()
+            .map(|setting| {
+                let chosen = setting.chosen.min(setting.choices.len().saturating_sub(1));
+                ProfileSettingView {
+                    name: printable(&setting.name).into(),
+                    source: words::source(setting.source).into(),
+                    value: setting
+                        .choices
+                        .get(chosen)
+                        .map_or_else(SharedString::new, |value| printable(value).into()),
+                    chosen: i32::try_from(chosen).unwrap_or(0),
+                    count: i32::try_from(setting.choices.len()).unwrap_or(i32::MAX),
+                }
+            })
+            .collect(),
+        |model| view.set_profile_settings(model),
+    );
+    view.set_advanced_changed(advanced.changed);
+}
+
+fn show_logs(view: &SettingsView<'_>, logs: &Logs, now: SystemTime) {
+    replace(
+        &view.get_runs(),
+        logs.runs
+            .iter()
+            .map(|run| RunView {
+                when: words::ago(run.started, now).into(),
+                ending: run.ending.map_or("", words::ending).into(),
+            })
+            .collect(),
+        |model| view.set_runs(model),
+    );
+    let chosen = logs.chosen.min(logs.runs.len().saturating_sub(1));
+    view.set_run(i32::try_from(chosen).unwrap_or(0));
+    view.set_log_problem(match logs.text {
+        LogText::Unreadable => words::FAULT.into(),
+        LogText::None | LogText::Reading | LogText::Read(_) => SharedString::new(),
+    });
+    let lines = match &logs.text {
+        LogText::Read(lines) => Some(lines),
+        LogText::None | LogText::Reading | LogText::Unreadable => None,
+    };
+    let shown = view.get_log();
+    let same = shown
+        .as_any()
+        .downcast_ref::<LogModel>()
+        .map(|model| &model.lines)
+        == lines;
+    if !same {
+        view.set_log(lines.map_or_else(ModelRc::default, |lines| {
+            ModelRc::new(LogModel {
+                lines: lines.clone(),
+                notify: ModelNotify::default(),
+            })
+        }));
+        view.set_log_generation(view.get_log_generation().wrapping_add(1));
+    }
+}
+
+/// A log's lines as the markup asks for them: one at a time, and only those in view.
+struct LogModel {
+    lines: LogLines,
+    notify: ModelNotify,
+}
+
+impl Model for LogModel {
+    type Data = SharedString;
+
+    fn row_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<SharedString> {
+        self.lines.line(row).map(|line| log_line(line).into())
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+fn text(text: Option<&str>) -> SharedString {
+    text.map_or_else(SharedString::new, |text| printable(text).into())
+}
+
+fn section_view(section: Section) -> SectionView {
+    match section {
+        Section::Proton => SectionView::Proton,
+        Section::Folders => SectionView::Folders,
+        Section::Updates => SectionView::Updates,
+        Section::Advanced => SectionView::Advanced,
+    }
+}
+
+fn section(view: SectionView) -> Section {
+    match view {
+        SectionView::Proton => Section::Proton,
+        SectionView::Folders => Section::Folders,
+        SectionView::Updates => Section::Updates,
+        SectionView::Advanced => Section::Advanced,
+    }
+}
+
+/// Calls `report` for everything a person does on these pages.
+pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
+    let view = window.global::<SettingsView<'_>>();
+    let with = |make: fn() -> Event| {
+        let report = Rc::clone(report);
+        move || report(make())
+    };
+    let index = |make: fn(usize) -> Event| {
+        let report = Rc::clone(report);
+        move |index: i32| {
+            if let Ok(index) = usize::try_from(index) {
+                report(make(index));
+            }
+        }
+    };
+
+    view.on_back(with(|| Event::Back));
+    view.on_open_settings(with(|| Event::OpenSettings));
+    view.on_open_logs(with(|| Event::OpenLogs));
+    view.on_open_winecfg(with(|| Event::OpenWinecfg));
+    view.on_reset_windows_folder(with(|| Event::ResetWindowsFolder));
+    view.on_choose_data_folder(with(|| Event::ChooseDataFolder));
+    view.on_add_extra_folder(with(|| Event::AddExtraFolder));
+    view.on_check_updates(with(|| Event::CheckUpdates));
+    view.on_pick_build(index(Event::PickProton));
+    view.on_remove_variable(index(Event::RemoveVariable));
+    view.on_remove_extra_folder(index(Event::RemoveExtraFolder));
+    view.on_pick_log(index(Event::PickLog));
+    view.on_show_section({
+        let report = Rc::clone(report);
+        move |shown| report(Event::ShowSection(section(shown)))
+    });
+    view.on_recommended({
+        let report = Rc::clone(report);
+        move |shown| report(Event::Recommended(section(shown)))
+    });
+    view.on_proton_switch({
+        let report = Rc::clone(report);
+        move |which, on| {
+            let switch = usize::try_from(which)
+                .ok()
+                .and_then(|which| ProtonSwitch::ALL.get(which).copied());
+            if let Some(switch) = switch {
+                report(Event::ProtonSwitch(switch, on));
+            }
+        }
+    });
+    view.on_extra_writable({
+        let report = Rc::clone(report);
+        move |index, on| {
+            if let Ok(index) = usize::try_from(index) {
+                report(Event::ExtraWritable(index, on));
+            }
+        }
+    });
+    view.on_daily_check({
+        let report = Rc::clone(report);
+        move |on| report(Event::DailyCheck(on))
+    });
+    view.on_sandbox_off_asked({
+        let report = Rc::clone(report);
+        move |off| report(Event::SandboxOff(off))
+    });
+    view.on_pick_profile_setting({
+        let report = Rc::clone(report);
+        move |index, choice| {
+            if let (Ok(index), Ok(choice)) = (usize::try_from(index), usize::try_from(choice)) {
+                report(Event::PickProfileSetting(index, choice));
+            }
+        }
+    });
+    view.on_add_variable({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move |name, value| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let view = window.global::<SettingsView<'_>>();
+            let (name, value) = (name.trim(), value.trim());
+            if name.is_empty() {
+                return;
+            }
+            let (name_refused, value_refused) = match Setting::new(name, value) {
+                Ok(_) => {
+                    view.set_name_refused(SharedString::new());
+                    view.set_value_refused(SharedString::new());
+                    view.set_adding_variable(false);
+                    report(Event::AddVariable(Variable {
+                        name: name.to_owned(),
+                        value: value.to_owned(),
+                    }));
+                    return;
+                }
+                Err(Fault::UnknownSetting(_)) => {
+                    (words::refused_variable(&printable(name)), String::new())
+                }
+                // The table holds no sentence for a value it refuses.
+                Err(_) => (String::new(), words::FAULT.to_owned()),
+            };
+            view.set_name_refused(name_refused.into());
+            view.set_value_refused(value_refused.into());
+        }
+    });
+}

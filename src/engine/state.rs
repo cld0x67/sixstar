@@ -14,7 +14,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 pub use folders::{FolderError, Folders};
-pub use log::{LogError, RunLog};
+pub use log::{LogError, PastRun, RunLog, past_runs};
 pub use settings::{
     ExtraFolder, Loaded, Profile, Proton, Recovered, SaveError, Section, Settings, Unreadable,
 };

@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 pub(super) const FOLDER: &str = "logs";
 // A chosen data folder can hold a `logs` folder of the person, and only names of this launcher may
@@ -69,6 +70,42 @@ impl RunLog {
     pub fn cleanup_error(&self) -> Option<&LogError> {
         self.cleanup_error.as_ref()
     }
+}
+
+/// A run log left by an earlier start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastRun {
+    pub path: PathBuf,
+    /// When the log was made, which is when the run started; where the file system keeps no such
+    /// time, when the run last wrote to it.
+    pub started: SystemTime,
+}
+
+/// Every run log in the data folder, the newest first. A data folder without a log folder has
+/// none, and a log that went away meanwhile is left out.
+pub fn past_runs(data_folder: &Path) -> Result<Vec<PastRun>, LogError> {
+    let folder = data_folder.join(FOLDER);
+    let logs = match previous_logs(&folder) {
+        Err(LogError::Folder { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        logs => logs?,
+    };
+    let mut runs = Vec::with_capacity(logs.len());
+    for (number, path) in logs {
+        let started = fs::metadata(&path)
+            .and_then(|metadata| metadata.created().or_else(|_| metadata.modified()));
+        match started {
+            Ok(started) => runs.push((started, number, path)),
+            Err(source) if source.kind() == ErrorKind::NotFound => {}
+            Err(source) => return Err(LogError::File { path, source }),
+        }
+    }
+    runs.sort_unstable_by(|one, other| other.cmp(one));
+    Ok(runs
+        .into_iter()
+        .map(|(started, _, path)| PastRun { path, started })
+        .collect())
 }
 
 /// Deletes the oldest logs so that twenty stay with the new one, and gives the first failure.
