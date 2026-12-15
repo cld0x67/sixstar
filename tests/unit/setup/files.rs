@@ -2,15 +2,21 @@
 //! call it: the list in use, the versions the person kept and the card. The lists name files this
 //! fixture serves, under addresses of a list's own form; the setup then fetches them from here.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
 use super::*;
+use crate::engine::find::join::Joined;
 use crate::engine::hardware::{Card, Driver, DriverId, Kind as CardKind, Maker};
+use crate::engine::launch::{self, Desktop, Inputs, Outcome};
 use crate::engine::list::{self, CardMaker, List, Lists, System};
 use crate::engine::state;
 use crate::engine::update::{self, Before, Updates, Use};
+use crate::engine::watch::Verdict;
 
 /// The text of the list the program is built with.
 const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
@@ -514,6 +520,52 @@ fn minisign(folder: &Path, arguments: &[&str]) {
     );
 }
 
+/// Plays the game once for the person on `ready`, through the same start the window and `--play`
+/// use: the versions of `updates` it started are recorded, when the config folder lets it.
+fn play_once(fixture: &Fixture, ready: &Ready, amd: &Card, updates: &Updates) -> Outcome {
+    let joined = Joined {
+        folder: fixture.data.join("game/joined"),
+        exe: fixture.data.join("game/joined/game.exe"),
+        read_only: Vec::new(),
+        kept: Vec::new(),
+    };
+    fs::create_dir_all(&joined.folder).expect("make the joined folder");
+    fs::write(&joined.exe, "MZ").expect("write the game's exe");
+    fs::write(ready.proton.join("behaviour"), "quiet").expect("make the stand-in umu end quietly");
+    let mut settings = state::Settings::default();
+    settings.sandbox_off = true;
+    let log = fixture.data.join("logs/sixstar-run-play.log");
+    let plan = launch::plan(&Inputs {
+        settings: &settings,
+        card: Some(amd),
+        preset: &[],
+        ready,
+        game: &joined,
+        data_folder: &fixture.data,
+        log: &log,
+        wayland: None,
+        processors: 12,
+    })
+    .expect("a start");
+    let desktop = Desktop {
+        host: Host {
+            person_home: fixture.home.clone(),
+            config: fixture.home.join(".config/sixstar"),
+        },
+        environment: BTreeMap::from([
+            (
+                OsString::from("HOME"),
+                fixture.home.clone().into_os_string(),
+            ),
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+        ]),
+        session_bus: None,
+    };
+    plan.start_for_person(&desktop, |_| {}, updates)
+        .expect("the start")
+        .wait()
+}
+
 /// A person played with the larp and Proton of one list. A newer list in use names others: the
 /// start keeps theirs with nothing to download until they say yes to the new larp, which is then
 /// what the setup brings. A person with nothing installed and nothing kept gets the list's own.
@@ -545,13 +597,18 @@ fn the_versions_the_person_has_stay_until_they_say_yes() {
 
     let first = start(&config, false);
     let played = Files::for_start(&first, Some(&amd), &tested).expect("the files played");
-    fixture
+    let ready = fixture
         .prepare(
             &served(&fixture, &fetched.shader_compiler, played.clone()),
             &mut Vec::new(),
         )
         .expect("the setup");
-    first.started().expect("the versions kept");
+    // The person plays once through the same start the window and --play use, which records the
+    // versions it started: the test makes no record of its own.
+    assert_eq!(
+        play_once(&fixture, &ready, &amd, &first).ending.verdict,
+        Verdict::Ended
+    );
     drop(first);
 
     let later = start(&config, true);
@@ -607,4 +664,31 @@ fn the_versions_the_person_has_stay_until_they_say_yes() {
     let nothing = Files::for_start(&start(&fresh, true), Some(&amd), &tested)
         .expect("the files of a first start");
     assert_eq!(nothing, newest);
+}
+
+/// A config folder that cannot keep the record does not stop the game from starting: the list in
+/// use names the next start's versions again.
+#[test]
+fn a_start_whose_versions_cannot_be_kept_still_starts() {
+    let fixture = Fixture::new("not-kept");
+    let fetched = fixture.files();
+    let config = fixture.home.join(".config/sixstar");
+    let old = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7).to_string();
+    let first = updates(&config, &old, Some(CardMaker::Amd));
+    let amd = card(Maker::Amd);
+    let tested = state::Proton::tested();
+    let played = Files::for_start(&first, Some(&amd), &tested).expect("the files played");
+    let ready = fixture
+        .prepare(
+            &served(&fixture, &fetched.shader_compiler, played),
+            &mut Vec::new(),
+        )
+        .expect("the setup");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o500))
+        .expect("keep the config folder from writing");
+    let outcome = play_once(&fixture, &ready, &amd, &first);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700))
+        .expect("let the config folder be written again");
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert!(!config.join("updates.json").exists());
 }

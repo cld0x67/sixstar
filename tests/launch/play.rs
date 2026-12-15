@@ -1,20 +1,34 @@
 //! `sixstar --play` and `sixstar print-start` as Lutris, Steam and a terminal call them, and the
 //! hidden `sixstar bench`, with the folders of a person of the test's own.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::Value;
 use sixstar::engine::launch;
+use sixstar::engine::state::Settings;
 
-use crate::fixture::Fixture;
+use crate::fixture::{BUILT_IN, Fixture, environment, win};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_sixstar");
 
 /// Exit code and what the program said on stderr, started outside any desktop session, with the
 /// fixture's home and its data folder as the launcher's.
 fn run(fixture: &Fixture, arguments: &[&str]) -> (Option<i32>, String) {
+    let (code, _stdout, stderr) = run_with(fixture, arguments, &[]);
+    (code, stderr)
+}
+
+/// As [`run`], with `environment` added to the launcher's own environment, and the program's
+/// standard output too.
+fn run_with(
+    fixture: &Fixture,
+    arguments: &[&str],
+    environment: &[(&str, &str)],
+) -> (Option<i32>, String, String) {
     let data_home = fixture.path("xdg-data");
     if !data_home.exists() {
         fs::create_dir_all(&data_home).expect("make the data home");
@@ -27,12 +41,62 @@ fn run(fixture: &Fixture, arguments: &[&str]) -> (Option<i32>, String) {
         .env("HOME", fixture.path("home"))
         .env("XDG_CONFIG_HOME", fixture.path("home/.config"))
         .env("XDG_DATA_HOME", &data_home)
+        .envs(environment.iter().copied())
         .output()
         .expect("start the program");
     (
         output.status.code(),
+        String::from_utf8(output.stdout).expect("UTF-8 on stdout"),
         String::from_utf8(output.stderr).expect("UTF-8 on stderr"),
     )
+}
+
+/// The settings of a person who picked the fixture's game folder and exe, with the sandbox off so
+/// no Wayland session is needed.
+fn sandbox_off_settings(fixture: &Fixture) -> Settings {
+    let mut settings = Settings::default();
+    settings.game_folder = Some(fixture.path("disk/Game Folder"));
+    settings.game_exe = Some(fixture.path("disk/Game Folder/game.exe"));
+    settings.sandbox_off = true;
+    settings.sound = false;
+    settings
+}
+
+/// The launcher's environment for a Wayland desktop of the test's own, with three variables on no
+/// list of Sixstar's.
+fn launcher_environment(fixture: &Fixture) -> Vec<(String, String)> {
+    let home = fixture.path("home");
+    let runtime = fixture.path("run");
+    [
+        ("USER", "person"),
+        ("LOGNAME", "person"),
+        ("LANG", "de_DE.UTF-8"),
+        ("LC_TIME", "de_DE.UTF-8"),
+        ("TZ", ":Europe/Berlin"),
+        ("DISPLAY", ":77"),
+        ("XAUTHORITY", "/run/user/1000/xauth"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().expect("Unicode")),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("PULSE_SERVER", "unix:/opt/pulse/native"),
+        ("HOME", home.to_str().expect("Unicode")),
+        ("PROTON_ENABLE_HDR", "1"),
+        (
+            "VK_ICD_FILENAMES",
+            "/usr/share/vulkan/icd.d/radeon_icd.json",
+        ),
+        ("LARP_INPUT_SCRIPT", "Z:\\route-from-the-shell.txt"),
+        ("DXVK_HUD", "fps"),
+        // What Lutris or Steam sets when they call `--play`.
+        ("SteamPath", "/opt/steam"),
+        ("SteamAppId", "1"),
+        ("STEAM_COMPAT_DATA_PATH", "/opt/steam/prefix"),
+        ("LD_LIBRARY_PATH", "/opt/steam/lib"),
+        ("LD_PRELOAD", "/opt/steam/preload.so"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect()
 }
 
 #[test]
@@ -185,4 +249,357 @@ fn bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use() {
     assert_eq!(config(&fixture), before);
     assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
     assert_eq!(fixture.log_text(), "");
+}
+
+/// larp's lines of a game in the world, its environment first, left running for the bench to stop.
+const WORLD: &str = "\
+env | sort
+cat <<'LINES'
+2026-12-31T23:59:58.000000Z  INFO larp_gpu::host: 25.0 fps, 16.0 ms/frame (0.2 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 500 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; the card about 50% busy
+2027-01-01T00:00:03.000000Z  INFO larp_gpu::host: 60.0 fps, 16.0 ms/frame (0.2 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 700 draws/frame; dropped per frame: 0 without a host pipeline (0 being made), 0 indirect executions; the card about 50% busy
+LINES
+sleep 1000
+";
+
+/// The environment of a game that runs and ends normally, its own variables printed.
+const PLAY_GAME: &str = "env | sort; echo '[larp exited with code 0]'";
+
+/// The variables the sandbox itself sets in a game: its layout and its sound bridge.
+const SANDBOX_OWN: [&str; 7] = [
+    "HOME",
+    "LOGNAME",
+    "PATH",
+    "PULSE_SERVER",
+    "USER",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+];
+
+/// The variables only a game without the sandbox has, for its window and session.
+const DESKTOP_ONLY: [&str; 3] = ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"];
+
+fn pairs(environment: &[(String, String)]) -> Vec<(&str, &str)> {
+    environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
+}
+
+/// `--play` keeps the versions it started once the game has started, and never before: a start
+/// that is refused, and `print-start` and `bench`, leave no record.
+#[test]
+fn play_records_the_start_once_the_game_has_started_and_print_start_and_bench_never_do() {
+    // A game that ends normally: --play records what it started.
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let (code, stdout, stderr) = run_with(&fixture, &["--play"], &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let record: Value = serde_json::from_slice(
+        &fs::read(fixture.path("home/.config/sixstar/updates.json")).expect("the versions kept"),
+    )
+    .expect("the record as JSON");
+    for part in ["larp", "proton"] {
+        assert_eq!(
+            record[part]["in_use"]["list"].as_str(),
+            Some(BUILT_IN),
+            "{part}"
+        );
+        assert_eq!(
+            record[part]["in_use"]["signature"].as_str(),
+            Some(""),
+            "{part}"
+        );
+        assert!(record[part]["trying"].is_null(), "{part}");
+    }
+    assert!(record["checked_at"].is_null());
+
+    // A game that dies in its first moment still started.
+    let dies = Fixture::new();
+    dies.set_up("exit 1");
+    dies.write_settings(&sandbox_off_settings(&dies));
+    let (code, _stdout, _stderr) = run_with(&dies, &["--play"], &[]);
+    assert_eq!(code, Some(1));
+    assert!(dies.path("home/.config/sixstar/updates.json").exists());
+
+    // A refused start records nothing.
+    let refused = Fixture::new();
+    refused.set_up(PLAY_GAME);
+    let mut settings = sandbox_off_settings(&refused);
+    settings.game_folder = None;
+    settings.game_exe = None;
+    refused.write_settings(&settings);
+    let (code, _stdout, said) = run_with(&refused, &["--play"], &[]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("choose the game's folder and exe"), "{said}");
+    assert!(!refused.path("home/.config/sixstar/updates.json").exists());
+
+    // print-start and bench start nothing for the person.
+    let printing = Fixture::new();
+    printing.set_up(PLAY_GAME);
+    printing.write_settings(&sandbox_off_settings(&printing));
+    let (code, printed, said) = run_with(&printing, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(printed.starts_with("program: "), "{printed}");
+    assert!(!printing.path("home/.config/sixstar/updates.json").exists());
+
+    let benching = Fixture::new();
+    benching.set_up(WORLD);
+    benching.write_settings(&sandbox_off_settings(&benching));
+    let route = benching.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode");
+    let (code, stdout, said) = run_with(
+        &benching,
+        &["bench", "--route", route, "--sandbox-off", "--seconds", "1"],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{stdout}{said}");
+    assert!(!benching.path("home/.config/sixstar/updates.json").exists());
+}
+
+/// Without the sandbox the game gets the desktop's variables and Sixstar's own settings, never
+/// the launcher's other variables: a switch means the same with and without the sandbox.
+#[test]
+fn play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launchers() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let mut settings = sandbox_off_settings(&fixture);
+    settings
+        .extra_variables
+        .insert("WAYLANDDRV_RAWINPUT".to_owned(), "1".to_owned());
+    settings
+        .profile_switches
+        .insert("LARP_FRAME_RATE".to_owned(), "40".to_owned());
+    settings.hdr = false;
+    fixture.write_settings(&settings);
+    let launcher = launcher_environment(&fixture);
+    let (code, stdout, stderr) = run_with(&fixture, &["--play"], &pairs(&launcher));
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let game = environment(&fixture.latest_log_text());
+    for name in [
+        "PROTON_ENABLE_HDR",
+        "VK_ICD_FILENAMES",
+        "LARP_INPUT_SCRIPT",
+        "DXVK_HUD",
+        "SteamPath",
+        "SteamAppId",
+        "STEAM_COMPAT_DATA_PATH",
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+    ] {
+        assert!(!game.contains_key(name), "{name} crossed");
+    }
+    let home = fixture.path("home");
+    let runtime = fixture.path("run");
+    for (name, value) in [
+        ("WAYLANDDRV_RAWINPUT", "1".to_owned()),
+        ("LARP_FRAME_RATE", "40".to_owned()),
+        ("GAMEID", "umu-default".to_owned()),
+        (
+            "WINEPREFIX",
+            fixture.path("data/game/prefix").display().to_string(),
+        ),
+        ("PROTON_ENABLE_WAYLAND", "1".to_owned()),
+        ("HOME", home.display().to_string()),
+        ("XDG_RUNTIME_DIR", runtime.display().to_string()),
+        ("USER", "person".to_owned()),
+        ("LOGNAME", "person".to_owned()),
+        ("DISPLAY", ":77".to_owned()),
+        ("XAUTHORITY", "/run/user/1000/xauth".to_owned()),
+        ("WAYLAND_DISPLAY", "wayland-0".to_owned()),
+        (
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/run/user/1000/bus".to_owned(),
+        ),
+        ("PULSE_SERVER", "unix:/opt/pulse/native".to_owned()),
+        ("LANG", "de_DE.UTF-8".to_owned()),
+        ("LC_TIME", "de_DE.UTF-8".to_owned()),
+        ("TZ", ":Europe/Berlin".to_owned()),
+    ] {
+        assert_eq!(game.get(name), Some(&value), "{name}");
+    }
+
+    // The HDR switch on gives the game HDR, though the launcher's own environment says nothing
+    // about it.
+    settings.hdr = true;
+    fixture.write_settings(&settings);
+    let without_launcher_hdr: Vec<(String, String)> = launcher
+        .into_iter()
+        .filter(|(name, _)| name != "PROTON_ENABLE_HDR")
+        .collect();
+    let (code, stdout, stderr) = run_with(&fixture, &["--play"], &pairs(&without_launcher_hdr));
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let game = environment(&fixture.latest_log_text());
+    for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
+        assert_eq!(game.get(name).map(String::as_str), Some("1"), "{name}");
+    }
+}
+
+/// The bench's two sides, with the sandbox and without it, get the same variables apart from the
+/// sandbox's own and the desktop's, and neither gets a variable of the launcher's that is on no
+/// list of Sixstar's.
+#[test]
+fn bench_with_and_without_the_sandbox_differs_only_by_the_sandbox() {
+    let fixture = Fixture::new();
+    fixture.set_up(WORLD);
+    let mut settings = sandbox_off_settings(&fixture);
+    settings.sandbox_off = false;
+    settings
+        .extra_variables
+        .insert("WAYLANDDRV_RAWINPUT".to_owned(), "1".to_owned());
+    settings
+        .profile_switches
+        .insert("LARP_FRAME_RATE".to_owned(), "40".to_owned());
+    fixture.write_settings(&settings);
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode").to_owned();
+    let launcher = launcher_environment(&fixture);
+    let launcher_pairs = pairs(&launcher);
+    let mut logs = Vec::new();
+    for sandbox_off in [false, true] {
+        let mut arguments = vec![
+            "bench",
+            "--route",
+            route.as_str(),
+            "--preset",
+            "low",
+            "--seconds",
+            "1",
+        ];
+        if sandbox_off {
+            arguments.push("--sandbox-off");
+        }
+        let (code, stdout, stderr) = run_with(&fixture, &arguments, &launcher_pairs);
+        assert_eq!(
+            code,
+            Some(0),
+            "sandbox off: {sandbox_off}\n{stdout}{stderr}"
+        );
+        logs.push(environment(&fixture.latest_log_text()));
+        fixture.remove_latest_log();
+    }
+    let [on, off] = logs.as_slice() else {
+        unreachable!("two logs")
+    };
+    assert!(
+        !fixture.path("home/.config/sixstar/updates.json").exists(),
+        "a bench recorded a start"
+    );
+    for name in [
+        "VK_ICD_FILENAMES",
+        "DXVK_HUD",
+        "PROTON_ENABLE_HDR",
+        "SteamPath",
+        "SteamAppId",
+        "STEAM_COMPAT_DATA_PATH",
+        "LD_LIBRARY_PATH",
+        "LD_PRELOAD",
+    ] {
+        assert!(!on.contains_key(name), "{name} crossed into the sandbox");
+        assert!(
+            !off.contains_key(name),
+            "{name} crossed without the sandbox"
+        );
+    }
+    let route_windows = win(&fixture.path("data/game/sixstar-route.txt"));
+    assert_eq!(
+        on.get("LARP_INPUT_SCRIPT"),
+        Some(&route_windows),
+        "the sandbox's route"
+    );
+    assert_eq!(
+        off.get("LARP_INPUT_SCRIPT"),
+        Some(&route_windows),
+        "the route without the sandbox"
+    );
+    let shared = |variables: &BTreeMap<String, String>| {
+        variables
+            .iter()
+            .filter(|(name, _)| {
+                !SANDBOX_OWN.contains(&name.as_str())
+                    && !DESKTOP_ONLY.contains(&name.as_str())
+                    && name.as_str() != "SIXSTAR_RUN"
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(
+        shared(off),
+        shared(on),
+        "the two sides differ beyond the sandbox"
+    );
+    for (name, value) in [
+        ("LARP_RESOLUTION", "1920x1080"),
+        ("LARP_DISPLAY_MODE", "borderless"),
+        ("LARP_FRAME_RATE", "40"),
+        ("WAYLANDDRV_RAWINPUT", "1"),
+        ("GAMEID", "umu-default"),
+        ("PROTON_ENABLE_WAYLAND", "1"),
+        ("VKD3D_CONFIG", "pipeline_library_app_cache"),
+        ("LANG", "de_DE.UTF-8"),
+        ("LC_TIME", "de_DE.UTF-8"),
+        ("TZ", ":Europe/Berlin"),
+    ] {
+        assert_eq!(on.get(name).map(String::as_str), Some(value), "on: {name}");
+        assert_eq!(
+            off.get(name).map(String::as_str),
+            Some(value),
+            "off: {name}"
+        );
+    }
+    // The sandbox's own variables on its side.
+    let user = rustix::process::getuid().as_raw();
+    assert_eq!(
+        on.get("HOME").map(String::as_str),
+        fixture.path("data/game/home").to_str()
+    );
+    assert_eq!(
+        on.get("PATH").map(String::as_str),
+        Some("/usr/local/bin:/usr/bin:/bin")
+    );
+    assert_eq!(on.get("USER").map(String::as_str), Some("player"));
+    assert_eq!(on.get("LOGNAME").map(String::as_str), Some("player"));
+    assert_eq!(
+        on.get("WAYLAND_DISPLAY").map(String::as_str),
+        Some("wayland-0")
+    );
+    let sandbox_runtime = format!("/run/user/{user}");
+    assert_eq!(
+        on.get("XDG_RUNTIME_DIR").map(String::as_str),
+        Some(sandbox_runtime.as_str())
+    );
+    let pulse = format!("unix:{sandbox_runtime}/pulse/native");
+    assert_eq!(
+        on.get("PULSE_SERVER").map(String::as_str),
+        Some(pulse.as_str())
+    );
+    // The desktop's own on the side without the sandbox.
+    let home = fixture.path("home");
+    let runtime = fixture.path("run");
+    for (name, value) in [
+        ("HOME", home.display().to_string()),
+        ("PATH", "/usr/bin:/bin".to_owned()),
+        ("USER", "person".to_owned()),
+        ("LOGNAME", "person".to_owned()),
+        ("WAYLAND_DISPLAY", "wayland-0".to_owned()),
+        ("XDG_RUNTIME_DIR", runtime.display().to_string()),
+        ("DISPLAY", ":77".to_owned()),
+        ("XAUTHORITY", "/run/user/1000/xauth".to_owned()),
+        (
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/run/user/1000/bus".to_owned(),
+        ),
+        ("PULSE_SERVER", "unix:/opt/pulse/native".to_owned()),
+    ] {
+        assert_eq!(off.get(name), Some(&value), "off: {name}");
+    }
+    for name in DESKTOP_ONLY {
+        assert!(!on.contains_key(name), "{name} crossed into the sandbox");
+    }
+    assert!(
+        off.get("SIXSTAR_RUN")
+            .is_some_and(|value| !value.is_empty())
+    );
 }

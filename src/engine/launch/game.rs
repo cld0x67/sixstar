@@ -23,8 +23,10 @@ use super::lock::GameLock;
 use super::plan::{Isolation, Start};
 use super::processes;
 use crate::engine::audio::{self, Audio, Reach};
+use crate::engine::host_environment;
 use crate::engine::sandbox::{self, ExtraFolder, Running, Sandbox, WindowConnection};
 use crate::engine::setup::Host;
+use crate::engine::update::Updates;
 use crate::engine::watch::{Ended, Ending, Status, Watch};
 
 /// Names the processes of a game started without the sandbox, which can leave the process group
@@ -39,8 +41,8 @@ const SWEEP_EVERY: Duration = Duration::from_millis(50);
 pub struct Desktop {
     /// What the sandbox never shows the game.
     pub host: Host,
-    /// The launcher's own environment, which a start without the sandbox gets, under the
-    /// variables of the [`Start`].
+    /// The launcher's own environment, from which a start without the sandbox takes the desktop's
+    /// variables; the variables of the [`Start`] come over them.
     pub environment: BTreeMap<OsString, OsString>,
     /// The address of the session bus, where the desktop is asked to stay awake.
     pub session_bus: Option<String>,
@@ -202,11 +204,13 @@ pub fn start(
                 path: start.data_folder.clone(),
                 source,
             })?;
+            let environment =
+                host_environment::without_sandbox(&desktop.environment, &start.variables)
+                    .map_err(sandbox::Error::Variable)?;
             let child = Command::new(&start.program)
                 .args(&start.arguments)
                 .env_clear()
-                .envs(&desktop.environment)
-                .envs(&start.variables)
+                .envs(&environment)
                 .env(name, value)
                 .current_dir(start.batch.parent().unwrap_or(&start.data_folder))
                 .stdin(Stdio::null())
@@ -236,6 +240,27 @@ pub fn start(
         _audio: audio,
         _lock: lock,
     })
+}
+
+impl Start {
+    /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as
+    /// the ones the person has: the versions last played.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`].
+    pub fn start_for_person(
+        &self,
+        desktop: &Desktop,
+        told: impl FnMut(Reach) + Send + 'static,
+        updates: &Updates,
+    ) -> Result<Game, StartError> {
+        let game = start(self, desktop, told)?;
+        // When the folder cannot keep it, nothing is recorded and the list in use names the next
+        // start, as when the time of a check cannot be saved.
+        if let Err(_unsaved) = updates.started() {}
+        Ok(game)
+    }
 }
 
 impl Game {

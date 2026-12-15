@@ -51,6 +51,10 @@ pub(crate) struct Planned {
     pub(crate) start: Start,
     /// The id of the preset the start was made with.
     pub(crate) preset: Option<String>,
+    updates: Updates,
+    /// Whether a game that starts records the versions it started: `--play` alone, never
+    /// `print-start` or `bench`.
+    record: bool,
     host: Host,
     _log: RunLog,
     _state: State,
@@ -189,6 +193,8 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     Ok(Planned {
         start,
         preset: preset_id,
+        updates,
+        record: play && bench.is_none(),
         host,
         _log: log,
         _state: state,
@@ -212,8 +218,13 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
             "this launcher cannot give the game its {switch} yet"
         ));
     }
-    let game = launch::start(start, &desktop, |reach| say(reached(reach)))
-        .map_err(|error| error.to_string())?;
+    let told = |reach| say(reached(reach));
+    let game = if planned.record {
+        start.start_for_person(&desktop, told, &planned.updates)
+    } else {
+        launch::start(start, &desktop, told)
+    }
+    .map_err(|error| error.to_string())?;
     match launch::stop_on_signals(game.stopper()) {
         Ok(signals) => Ok((game, signals)),
         Err(error) => {

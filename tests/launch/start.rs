@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::launch::{self, Isolation, Outcome, StartError};
+use sixstar::engine::list::Setting;
 use sixstar::engine::sandbox;
 use sixstar::engine::state::{ExtraFolder as PickedFolder, Settings};
 use sixstar::engine::watch::{Crash, Verdict};
 
-use crate::fixture::{Fixture, wait_until};
+use crate::fixture::{Fixture, environment, wait_until};
 
 /// Set for the launcher that the tests start and kill: the fixture's folder.
 const LAUNCHER_ROOT: &str = "SIXSTAR_TEST_LAUNCHER_ROOT";
@@ -226,16 +227,10 @@ fn sandbox_off(fixture: &Fixture) -> launch::Start {
     fixture.plan(&settings, None, &[]).expect("a start")
 }
 
-/// The desktop's environment with a variable that names this fixture, which every process of the
-/// game inherits unless it clears its environment.
-fn desktop_with_a_name(fixture: &Fixture) -> (launch::Desktop, String) {
-    let mut desktop = fixture.desktop();
-    let name = format!("SIXSTAR_TEST_RUN={}", fixture.root.display());
-    let (variable, value) = name.split_once('=').expect("a pair");
-    desktop
-        .environment
-        .insert(OsString::from(variable), OsString::from(value));
-    (desktop, name)
+/// An environment entry every process of this fixture's game carries, which no other process has:
+/// its prefix folder, on the list Sixstar's own variables are.
+fn game_entry(fixture: &Fixture) -> String {
+    format!("WINEPREFIX={}", fixture.path("data/game/prefix").display())
 }
 
 pub(crate) fn with_environment(entry: &str) -> Vec<u32> {
@@ -275,11 +270,31 @@ fn sandbox_off_starts_with_the_launchers_home_and_the_prefix_folders() {
 }
 
 #[test]
+fn start_without_sandbox_refuses_a_variable_off_the_list_and_starts_nothing() {
+    let fixture = Fixture::new();
+    let ran = fixture.path("data/game/umu-ran");
+    fixture.umu(&format!("touch '{}'", ran.display()));
+    let mut start = sandbox_off(&fixture);
+    start
+        .variables
+        .insert(OsString::from("LD_PRELOAD"), OsString::from("/tmp/x.so"));
+    let refused = launch::start(&start, &fixture.desktop(), |_| {});
+    match &refused {
+        Err(StartError::Sandbox(sandbox::Error::Variable(name)))
+            if name.to_str() == Some("LD_PRELOAD") => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(!ran.exists(), "umu ran");
+    lock_frees(&fixture);
+}
+
+#[test]
 fn stop_ends_a_game_without_sandbox_and_what_left_its_group_within_5_s() {
     let fixture = Fixture::new();
     fixture
         .umu("trap '' TERM INT HUP; setsid sleep 1000 & (trap '' TERM; sleep 1000) & sleep 1000");
-    let (desktop, name) = desktop_with_a_name(&fixture);
+    let desktop = fixture.desktop();
+    let name = game_entry(&fixture);
     // A process of the person's beside the game, which the stop must leave alone.
     let mut bystander = Command::new("sleep")
         .arg("1000")
@@ -353,7 +368,8 @@ fn every_variable_of_the_table_of_settings_reaches_a_sandboxed_game() {
 fn game_without_sandbox_that_ends_takes_what_it_left_running_with_it() {
     let fixture = Fixture::new();
     fixture.umu("setsid sleep 1000 & echo '[larp exited with code 0]'");
-    let (desktop, name) = desktop_with_a_name(&fixture);
+    let desktop = fixture.desktop();
+    let name = game_entry(&fixture);
     let game = launch::start(&sandbox_off(&fixture), &desktop, |_| {}).expect("the start");
     let outcome = run_to_end(game);
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
@@ -401,8 +417,8 @@ fn launcher_without_sandbox() {
     let root = PathBuf::from(env::var_os(LAUNCHER_ROOT).expect("only a test starts this"));
     let fixture = Fixture::at(root);
     fixture.umu("sleep 1000");
-    let (desktop, _) = desktop_with_a_name(&fixture);
-    let game = launch::start(&sandbox_off(&fixture), &desktop, |_| {}).expect("the start");
+    let game =
+        launch::start(&sandbox_off(&fixture), &fixture.desktop(), |_| {}).expect("the start");
     fs::write(fixture.path("run/started"), "").expect("say so");
     thread::sleep(Duration::from_secs(600));
     drop(game);
@@ -424,7 +440,7 @@ fn killed_launcher_leaves_its_game_without_sandbox_the_only_one() {
     let pid = Pid::from_raw(i32::try_from(launcher.id()).expect("a number")).expect("not 0");
     kill_process(pid, Signal::KILL).expect("kill the launcher");
     drop(launcher.wait());
-    let (_, name) = desktop_with_a_name(&fixture);
+    let name = game_entry(&fixture);
     let left = with_environment(&name);
     let second = launch::start(&sandbox_off(&fixture), &fixture.desktop(), |_| {});
     let second_started = second.is_ok();
@@ -445,24 +461,179 @@ fn killed_launcher_leaves_its_game_without_sandbox_the_only_one() {
     lock_frees(&fixture);
 }
 
-/// The environment the game gets without the sandbox, as the launcher's own.
+/// The desktop's variables and the start's own, and nothing else of the launcher's: the switches
+/// and the Proton page's extra variables reach a start without the sandbox as they reach a
+/// sandboxed one.
 #[test]
-fn desktop_environment_is_the_base_of_a_start_without_sandbox() {
+fn a_start_without_sandbox_gets_the_desktops_and_the_starts_variables_alone() {
     let fixture = Fixture::new();
-    fixture.umu("echo \"$PATH|$LANG|$PROTONPATH\"");
+    fixture.umu("env | sort");
+    let mut settings = Settings::default();
+    settings.sandbox_off = true;
+    settings.sound = false;
+    settings.hdr = true;
+    settings
+        .extra_variables
+        .insert("WAYLANDDRV_RAWINPUT".to_owned(), "1".to_owned());
+    let preset = [Setting::new("LARP_FRAME_RATE", "40").expect("on the table")];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let home = fixture.path("home");
+    let runtime = fixture.path("run");
     let mut desktop = fixture.desktop();
-    desktop.environment = BTreeMap::from([
-        ("PATH".into(), "/usr/bin:/bin".into()),
-        ("LANG".into(), "de_DE.UTF-8".into()),
-        // The start's own variables win over the launcher's.
-        ("PROTONPATH".into(), "/elsewhere".into()),
-    ]);
-    let outcome =
-        run_to_end(launch::start(&sandbox_off(&fixture), &desktop, |_| {}).expect("the start"));
+    desktop.environment = [
+        ("HOME", home.to_str().expect("Unicode")),
+        ("PATH", "/usr/bin:/bin"),
+        ("USER", "person"),
+        ("LOGNAME", "person"),
+        ("DISPLAY", ":77"),
+        ("XAUTHORITY", "/run/user/1000/xauth"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().expect("Unicode")),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        // The folder of the sound server, as PulseAudio's own programs look for it.
+        ("PULSE_RUNTIME_PATH", "/run/user/1000/pulse"),
+        ("LANG", "de_DE.UTF-8"),
+        ("LC_TIME", "de_DE.UTF-8"),
+        ("TZ", ":Europe/Berlin"),
+        // None of these is on a list of Sixstar's.
+        ("PROTON_ENABLE_HDR", "0"),
+        (
+            "VK_ICD_FILENAMES",
+            "/usr/share/vulkan/icd.d/radeon_icd.json",
+        ),
+        ("LARP_INPUT_SCRIPT", "Z:\\route-from-the-shell.txt"),
+        ("DXVK_HUD", "fps"),
+        ("LD_PRELOAD", "/tmp/x.so"),
+        ("API_TOKEN", "a secret"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .collect();
+    let outcome = run_to_end(launch::start(&start, &desktop, |_| {}).expect("the start"));
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
-    let expected = format!(
-        "/usr/bin:/bin|de_DE.UTF-8|{}\n",
-        fixture.path("data/tools/proton/P").display()
+    let mut expected: BTreeMap<String, String> = start
+        .variables
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_str().expect("a Unicode name").to_owned(),
+                value.to_str().expect("a Unicode value").to_owned(),
+            )
+        })
+        .collect();
+    for (name, value) in [
+        ("HOME", home.to_str().expect("Unicode")),
+        ("PATH", "/usr/bin:/bin"),
+        ("USER", "person"),
+        ("LOGNAME", "person"),
+        ("DISPLAY", ":77"),
+        ("XAUTHORITY", "/run/user/1000/xauth"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().expect("Unicode")),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("PULSE_RUNTIME_PATH", "/run/user/1000/pulse"),
+        ("LANG", "de_DE.UTF-8"),
+        ("LC_TIME", "de_DE.UTF-8"),
+        ("TZ", ":Europe/Berlin"),
+    ] {
+        expected.insert(name.to_owned(), value.to_owned());
+    }
+    let mut game = environment(&fixture.log_text());
+    assert!(
+        game.remove("SIXSTAR_RUN")
+            .is_some_and(|value| !value.is_empty()),
+        "the launcher's mark"
     );
-    assert_eq!(fixture.log_text(), expected);
+    for (name, value) in [
+        ("LARP_FRAME_RATE", "40"),
+        ("WAYLANDDRV_RAWINPUT", "1"),
+        ("PROTON_ENABLE_HDR", "1"),
+        ("DXVK_HDR", "1"),
+        ("LARP_HDR", "1"),
+    ] {
+        assert_eq!(game.get(name).map(String::as_str), Some(value), "{name}");
+    }
+    assert_eq!(game, expected);
+    for name in [
+        "VK_ICD_FILENAMES",
+        "LARP_INPUT_SCRIPT",
+        "DXVK_HUD",
+        "LD_PRELOAD",
+        "API_TOKEN",
+    ] {
+        assert!(!game.contains_key(name), "{name} crossed");
+    }
+}
+
+/// On X11 a start without the sandbox keeps the display it needs, asks for no Wayland driver and
+/// needs no session bus.
+#[test]
+fn x11_start_without_sandbox_keeps_the_display_and_runs_without_a_session_bus() {
+    let fixture = Fixture::new();
+    fixture.umu("env | sort");
+    let mut settings = Settings::default();
+    settings.sandbox_off = true;
+    settings.sound = false;
+    let ready = fixture.ready();
+    let joined = fixture.joined();
+    let log = fixture.log();
+    let start = launch::plan(&launch::Inputs {
+        settings: &settings,
+        card: None,
+        preset: &[],
+        ready: &ready,
+        game: &joined,
+        data_folder: &fixture.data(),
+        log: &log,
+        wayland: None,
+        processors: crate::fixture::PROCESSORS,
+    })
+    .expect("a start");
+    let home = fixture.path("home");
+    let runtime = fixture.path("run");
+    let mut desktop = fixture.desktop();
+    desktop.environment = [
+        ("HOME", home.to_str().expect("Unicode")),
+        ("PATH", "/usr/bin:/bin"),
+        ("DISPLAY", ":0"),
+        ("XAUTHORITY", "/run/user/1000/xauth"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().expect("Unicode")),
+        ("LC_ALL", "de_DE.UTF-8"),
+        ("TZ", "Europe/Berlin"),
+        ("PULSE_SERVER", "unix:/opt/pulse/native"),
+        ("PROTON_ENABLE_HDR", "1"),
+        (
+            "VK_ICD_FILENAMES",
+            "/usr/share/vulkan/icd.d/radeon_icd.json",
+        ),
+        ("LARP_INPUT_SCRIPT", "Z:\\route-from-the-shell.txt"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .collect();
+    let outcome = run_to_end(launch::start(&start, &desktop, |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let game = environment(&fixture.log_text());
+    for (name, value) in [
+        ("HOME", home.to_str().expect("Unicode")),
+        ("PATH", "/usr/bin:/bin"),
+        ("DISPLAY", ":0"),
+        ("XAUTHORITY", "/run/user/1000/xauth"),
+        ("XDG_RUNTIME_DIR", runtime.to_str().expect("Unicode")),
+        ("LC_ALL", "de_DE.UTF-8"),
+        ("TZ", "Europe/Berlin"),
+        ("PULSE_SERVER", "unix:/opt/pulse/native"),
+    ] {
+        assert_eq!(game.get(name).map(String::as_str), Some(value), "{name}");
+    }
+    for name in [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "WAYLAND_DISPLAY",
+        "PROTON_ENABLE_WAYLAND",
+        "PROTON_ENABLE_HDR",
+        "VK_ICD_FILENAMES",
+        "LARP_INPUT_SCRIPT",
+    ] {
+        assert!(!game.contains_key(name), "{name} crossed");
+    }
 }

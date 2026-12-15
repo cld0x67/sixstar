@@ -5,12 +5,14 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use sixstar::engine::find::join::Joined;
 use sixstar::engine::hardware::Card;
 use sixstar::engine::launch::{self, Desktop, Inputs, Start};
@@ -20,6 +22,27 @@ use sixstar::engine::state::Settings;
 use tempfile::TempDir;
 
 pub(crate) const PROCESSORS: usize = 24;
+
+/// The text of the signed list the program carries, which the ready setup below matches.
+pub(crate) const BUILT_IN: &str = include_str!("../../src/engine/list/built-in.json");
+
+/// The shell variables `env | sort` adds in a stand-in game's log, which the game's own
+/// environment does not hold.
+const SHELLS_OWN: [&str; 3] = ["PWD", "SHLVL", "_"];
+
+/// The variables the stand-in game printed with `env | sort`, apart from its shell's.
+pub(crate) fn environment(log: &str) -> BTreeMap<String, String> {
+    log.lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            let name_like = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            (name_like && !SHELLS_OWN.contains(&name)).then(|| (name.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
 
 #[derive(Debug)]
 pub(crate) struct Fixture {
@@ -72,6 +95,7 @@ impl Fixture {
                 "MZ UpdateFfxApiProviderEx",
             ),
             ("disk/Game Folder/game.exe", "MZ"),
+            ("disk/Game Folder/MicrosoftGame.Config", "<config/>"),
             ("data/game/joined/game.exe", "MZ"),
         ] {
             fs::write(fixture.path(file), content).expect("write a file");
@@ -197,6 +221,194 @@ impl Fixture {
 
     pub(crate) fn log_text(&self) -> String {
         fs::read_to_string(self.log()).unwrap_or_default()
+    }
+
+    /// What the latest run log holds: the launcher numbers them one after the other.
+    pub(crate) fn latest_log_text(&self) -> String {
+        let latest = fs::read_dir(self.path("data/logs"))
+            .expect("read the logs folder")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("sixstar-run-"))
+            .max()
+            .expect("a run log");
+        fs::read_to_string(self.path(&format!("data/logs/{latest}"))).unwrap_or_default()
+    }
+
+    /// Removes the latest run log, so that the next start gets the same log name again, as a
+    /// cleaned-up data folder gives it.
+    pub(crate) fn remove_latest_log(&self) {
+        let latest = fs::read_dir(self.path("data/logs"))
+            .expect("read the logs folder")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("sixstar-run-"))
+            })
+            .max()
+            .expect("a run log");
+        fs::remove_file(latest).expect("remove the run log");
+    }
+
+    /// Writes the person's settings file for the program to read.
+    pub(crate) fn write_settings(&self, settings: &Settings) {
+        let folder = self.path("home/.config/sixstar");
+        fs::create_dir_all(&folder).expect("make the config folder");
+        fs::write(
+            folder.join("settings.json"),
+            serde_json::to_vec(settings).expect("the settings as JSON"),
+        )
+        .expect("write the settings");
+    }
+
+    /// A file of the fixture's own, its folders made, with its mode.
+    fn file_at(&self, path: &str, content: &[u8], mode: u32) {
+        let full = self.path(path);
+        fs::create_dir_all(full.parent().expect("a parent")).expect("make the folder");
+        fs::write(&full, content).expect("write the file");
+        fs::set_permissions(&full, fs::Permissions::from_mode(mode)).expect("set the mode");
+    }
+
+    /// A path below the fixture's root, as the data folder spells it.
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .expect("below the fixture")
+            .to_str()
+            .expect("a Unicode path")
+            .to_owned()
+    }
+
+    /// A version of the signed list's files as a finished fetch leaves it: its record names the
+    /// download and no entry, and its files lie where setup finds them.
+    fn version(&self, name: &str, version: &str, package: &Value, kind: &Value) -> PathBuf {
+        let folder = self.path(&format!("data/tools/{name}/{version}"));
+        fs::create_dir_all(folder.join("files")).expect("make the version's folder");
+        let record = json!({
+            "sha256": package["sha256"],
+            "kind": kind,
+            "entries": [],
+        });
+        fs::write(
+            folder.join("record.json"),
+            serde_json::to_vec(&record).expect("the record as JSON"),
+        )
+        .expect("write the record");
+        folder
+    }
+
+    /// Fills the data folder as a finished setup leaves it, matching the list the program
+    /// carries, with umu a shell script `body`: `--play` and `bench` find it ready and download
+    /// nothing.
+    pub(crate) fn set_up(&self, body: &str) {
+        let list: Value = serde_json::from_str(BUILT_IN).expect("the program's list");
+        let text = |value: &Value| value.as_str().expect("a string").to_owned();
+        // larp
+        let larp = list["larp"]
+            .as_array()
+            .expect("larps")
+            .iter()
+            .find(|larp| larp["system"] == "linux")
+            .expect("a larp for Linux");
+        let larp_version = text(&larp["version"]);
+        let larp = self.version("larp", &larp_version, &larp["file"], &json!("Zip"));
+        let larp_rel = self.relative(&larp);
+        self.file_at(&format!("{larp_rel}/files/bin/larp.exe"), b"MZ", 0o644);
+        // sdl3
+        let sdl3_version = text(&list["sdl3"]["version"]);
+        let sdl3 = self.version(
+            "sdl3",
+            &sdl3_version,
+            &list["sdl3"]["files"][0],
+            &json!("Zip"),
+        );
+        let sdl3_rel = self.relative(&sdl3);
+        self.file_at(&format!("{sdl3_rel}/files/SDL3.dll"), b"MZ", 0o644);
+        // umu and its runtime
+        let umu_version = text(&list["umu"]["version"]);
+        let umu = self.version("umu", &umu_version, &list["umu"]["files"][0], &json!("Tar"));
+        let umu_rel = self.relative(&umu);
+        self.file_at(
+            &format!("{umu_rel}/files/umu/umu-run"),
+            format!("#!/bin/sh\n{body}\n").as_bytes(),
+            0o755,
+        );
+        let runtime = self.version(
+            "runtime",
+            &umu_version,
+            &list["umu"]["files"][1],
+            &json!("TarXz"),
+        );
+        let runtime_rel = self.relative(&runtime);
+        self.file_at(
+            &format!("{runtime_rel}/files/SteamLinuxRuntime_4/_v2-entry-point"),
+            b"#!/bin/sh\nexit 0\n",
+            0o755,
+        );
+        // proton
+        let proton_version = text(&list["proton"]["version"]);
+        let proton = self.version(
+            "proton",
+            &proton_version,
+            &list["proton"]["files"][0],
+            &json!("TarGz"),
+        );
+        let proton_files = proton.join("files");
+        let proton_rel = self.relative(&proton_files);
+        self.file_at(
+            &format!("{proton_rel}/proton"),
+            b"#!/bin/sh\nexit 0\n",
+            0o755,
+        );
+        self.file_at(
+            &format!("{proton_rel}/toolmanifest.vdf"),
+            b"\"manifest\"\n{\n  \"require_tool_appid\" \"4183110\"\n}\n",
+            0o644,
+        );
+        // Microsoft's shader compiler, taken out of the cabinet the list names
+        let compiler_version = text(&list["d3dcompiler"]["version"]);
+        let compiler = self.version(
+            "d3dcompiler",
+            &compiler_version,
+            &list["d3dcompiler"]["files"][0],
+            &json!({
+                "CabinetMember": {
+                    "member": "fil3585cb2ea5db13cc0838f8d06b5c9679",
+                    "name": "d3dcompiler_47.dll",
+                    "size": 4_753_904,
+                    "sha256": "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914",
+                }
+            }),
+        );
+        let compiler_rel = self.relative(&compiler.join("files"));
+        self.file_at(
+            &format!("{compiler_rel}/d3dcompiler_47.dll"),
+            b"the compiler's bytes of a test",
+            0o644,
+        );
+        // the prefix, finished, with larp's two settings
+        let prefix = self.path("data/game/prefix");
+        fs::create_dir_all(prefix.join("pfx/drive_c/windows/system32")).expect("make the prefix");
+        fs::write(
+            prefix.join(".sixstar-made"),
+            proton_files.as_os_str().as_bytes(),
+        )
+        .expect("mark the prefix");
+        fs::write(
+            prefix.join("pfx/user.reg"),
+            "WINE REGISTRY Version 2\n\n\
+             [Software\\\\Wine\\\\AppDefaults\\\\larp.exe] 1797178870\n\
+             \"Version\"=\"win11\"\n\n\
+             [Software\\\\Wine\\\\DllOverrides] 1797178870\n\
+             \"d3dcompiler_47\"=\"native\"\n",
+        )
+        .expect("write the registry");
+        // the joined folder is made anew by the start, from the picked game folder
+        if let Err(error) = fs::remove_dir_all(self.path("data/game/joined"))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            panic!("clear the joined folder: {error}");
+        }
     }
 }
 

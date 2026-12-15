@@ -2,73 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
 
 use super::{Error, Sandbox};
-
-/// Crosses from the launcher's own environment. Exact names only: a family such as `PROTON_` or
-/// `VK_` also matches the tokens of programs and services that share the prefix.
-const INHERITED: [&str; 16] = [
-    "LANG",
-    "LANGUAGE",
-    "LC_ADDRESS",
-    "LC_ALL",
-    "LC_COLLATE",
-    "LC_CTYPE",
-    "LC_IDENTIFICATION",
-    "LC_MEASUREMENT",
-    "LC_MESSAGES",
-    "LC_MONETARY",
-    "LC_NAME",
-    "LC_NUMERIC",
-    "LC_PAPER",
-    "LC_TELEPHONE",
-    "LC_TIME",
-    "TZ",
-];
-
-/// What a description may set besides [`INHERITED`] and [`GIVEN_FAMILIES`].
-const GIVEN: [&str; 14] = [
-    "DRI_PRIME",
-    "GAMEID",
-    "PROTONPATH",
-    // The paths the batch file that starts larp reads: its own bytes reach `cmd` in another
-    // code page than UTF-8 (measured 2026-12-13, GE-Proton11-17).
-    "SIXSTAR_GAME",
-    "SIXSTAR_LARP",
-    "SIXSTAR_LOG",
-    "STORE",
-    "TMPDIR",
-    "XDG_CACHE_HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    // On the table of settings without a family below: Wine's Wayland driver, and Mesa's own
-    // spelling.
-    "WAYLANDDRV_RAWINPUT",
-    "radv_disable_dcc_stores",
-];
-
-/// The settings of larp, Proton, umu, Wine and the graphics drivers.
-const GIVEN_FAMILIES: [&str; 16] = [
-    "ACO_",
-    "AMD_",
-    "DXVK_",
-    "LARP_",
-    "MESA_",
-    "PRESSURE_VESSEL_",
-    "PROTON_",
-    "RADV_",
-    "SDL_",
-    "STEAM_COMPAT_",
-    "UMU_",
-    "VK_",
-    "VKD3D_",
-    "WINE",
-    "__GL_",
-    "__NV_",
-];
+use crate::engine::host_environment::{INHERITED, may_be_given};
 
 /// Set unless the description says otherwise: umu tries to update its runtime and Wine looks for an
 /// X11 server on their own.
@@ -94,23 +31,12 @@ pub(super) fn build(sandbox: &Sandbox) -> Result<BTreeMap<OsString, OsString>, E
     Ok(environment)
 }
 
-fn may_be_given(name: &OsStr) -> bool {
-    let Some(text) = name.to_str() else {
-        return false;
-    };
-    INHERITED.contains(&text)
-        || GIVEN.contains(&text)
-        || GIVEN_FAMILIES.iter().any(|family| text.starts_with(family))
-            // A `=` would set another variable than the one the list was asked about.
-            && name
-                .as_bytes()
-                .iter()
-                .all(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use crate::engine::host_environment::may_be_given;
 
     #[test]
     fn only_listed_names_and_whole_families_may_be_given() {
