@@ -1,0 +1,710 @@
+//! What the tool says it changed, who it talks to, and what it leaves for the maker.
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use sixstar::engine::list::{List, Lists};
+
+use crate::run_with;
+
+use super::*;
+
+const READ_KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
+const KEEP_HANDOVERS: &str =
+    "Keep every earlier sixstar-key-*.json and its .minisig on the branch too.";
+
+/// The standard draft, numbered 4, with the files already measured as the server serves them.
+fn measured_before() -> Value {
+    let mut value = draft();
+    value["serial"] = json!(4);
+    let measured = [
+        ("/launcher/files/0/file", LAUNCHER_BYTES.len(), LAUNCHER_SHA),
+        ("/larp/0/file", LARP_BYTES.len(), LARP_SHA),
+        ("/proton/files/0", PROTON_BYTES.len(), PROTON_SHA),
+        ("/umu/files/0", UMU_BYTES.len(), UMU_SHA),
+        ("/sdl3/files/0", SDL3_BYTES.len(), SDL3_SHA),
+        ("/d3dcompiler/files/0", CAB_BYTES.len(), CAB_SHA),
+    ];
+    for (pointer, size, sha) in measured {
+        let file = value.pointer_mut(pointer).expect("a fixture file");
+        file["size"] = json!(size);
+        file["sha256"] = json!(sha);
+    }
+    value
+}
+
+fn low_preset() -> Value {
+    let mut low = draft()["presets"][0].clone();
+    low["id"] = json!("low");
+    low["name"] = json!("Low");
+    low["line"] = json!("1080p, textures much softer. Made for 6 GB cards.");
+    low["memory_from"] = json!(5500);
+    low["memory_to"] = json!(7000);
+    low
+}
+
+fn file_value(address: &str, size: u64, sha: &str, kind: &str) -> Value {
+    json!({
+        "addresses": [address],
+        "size": size,
+        "sha256": sha,
+        "kind": kind,
+    })
+}
+
+fn file_text(address: &str, size: u64, sha: &str, kind: &str) -> String {
+    format!("size {size} sha256 {sha} kind {kind} addresses [{address}]")
+}
+
+fn parsed(value: &Value) -> List {
+    let lists = Lists::open_from(Path::new("/dev/null"), READ_KEY, &value.to_string())
+        .expect("a valid fixture list");
+    lists.current().clone()
+}
+
+/// The lines of the change list the report prints before `Wrote:`.
+fn changes_of(report: &str) -> Vec<String> {
+    let mut lines = report.lines();
+    let header = lines.next().expect("the header line");
+    assert!(header.starts_with("Changes against "), "{header}");
+    let mut changes = Vec::new();
+    for line in lines {
+        if line == "Wrote:" {
+            return changes;
+        }
+        changes.push(
+            line.strip_prefix("  ")
+                .expect("an indented change")
+                .to_owned(),
+        );
+    }
+    panic!("the report has no Wrote: line");
+}
+
+fn host_bases() -> Vec<String> {
+    let source =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/update.rs"))
+            .expect("the launcher's update module");
+    let start = source.find("const HOSTS").expect("HOSTS in update.rs");
+    let rest = &source[start..];
+    let open = rest.find('[').expect("HOSTS array");
+    let close = rest[open..].find("];").expect("HOSTS end");
+    let block = &rest[open + 1..open + close];
+    let hosts: Vec<String> = block
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(hosts.len(), 2, "{hosts:?}");
+    hosts
+}
+
+#[test]
+fn the_report_says_what_changed_against_the_list_before() {
+    let home = Scratch::new("report-changes");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    let mut old = measured_before();
+    old["date"] = json!("2026-12-14");
+    old["stale_after"] = json!("2027-03-14");
+    old["launcher"]["version"] = json!("0.1.0");
+    old["launcher"]["news"] = json!("Old news.");
+    old["larp"][0]["version"] = json!("v1.3.1");
+    old["larp"][0]["shaders_compile_again"] = json!("none");
+    old["larp"][0]["test_build"] = json!(true);
+    old["proton"]["version"] = json!("GE-Proton11-16");
+    old["presets"][0]["line"] = json!("Old line.");
+    old["presets"].as_array_mut().unwrap().push(low_preset());
+    old["fixes"] = json!([]);
+    fs::write(out.join("sixstar.json"), old.to_string()).unwrap();
+
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("a report");
+    assert_eq!(
+        report.lines().next().unwrap(),
+        format!("Changes against {}:", out.join("sixstar.json").display())
+    );
+    assert_eq!(
+        changes_of(&report),
+        [
+            "serial: 4 -> 5",
+            "date: 2026-12-14 -> 2026-12-15",
+            "stale_after: 2027-03-14 -> 2027-03-15",
+            "launcher version: \"0.1.0\" -> \"0.2.0\"",
+            "launcher news: \"Old news.\" -> \"Plays sooner.\"",
+            "larp linux/amd version: \"v1.3.1\" -> \"v1.3.2\"",
+            "larp linux/amd shaders_compile_again: none -> full",
+            "larp linux/amd test_build: true -> false",
+            "proton version: \"GE-Proton11-16\" -> \"GE-Proton11-17\"",
+            "preset balanced line: \"Old line.\" -> \"1080p, textures a bit softer. Made for 8 GB cards.\"",
+            "preset low: removed (name \"Low\", line \"1080p, textures much softer. Made for 6 GB cards.\", memory_from 5500, memory_to 7000, settings: --console=series-s (larp), measured: (none))",
+            "fix frame-generation: added (crash: exit_codes=[-2005270523], cause: \"The graphics driver gave up.\", remedy: setting LARP_FRAME_GENERATION=off)",
+        ]
+    );
+}
+
+#[test]
+fn fields_that_did_not_change_are_not_reported() {
+    let home = Scratch::new("report-quiet");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("sixstar.json"), measured_before().to_string()).unwrap();
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("a quiet report");
+    assert_eq!(changes_of(&report), ["serial: 4 -> 5"]);
+}
+
+#[test]
+fn added_and_removed_entries_print_their_fields() {
+    let old = measured_before();
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+    let mut old_without_launcher = old.clone();
+    old_without_launcher["launcher"] = json!({});
+
+    let launcher_summary = format!(
+        "version \"0.2.0\", news \"Plays sooner.\", files: linux {}",
+        file_text(
+            &format!("https://files.example{LAUNCHER_PATH}"),
+            LAUNCHER_BYTES.len() as u64,
+            LAUNCHER_SHA,
+            "plain"
+        )
+    );
+    assert_eq!(
+        crate::report::changes(&parsed(&old_without_launcher), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!("launcher: added ({launcher_summary})"),
+        ]
+    );
+    old_without_launcher["serial"] = json!(5);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&old_without_launcher), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!("launcher: removed ({launcher_summary})"),
+        ]
+    );
+
+    let mut with_windows = new.clone();
+    let mut larp = draft()["larp"][0].clone();
+    larp["system"] = json!("windows");
+    larp["file"] = file_value(
+        &format!("https://files.example{LARP_PATH}"),
+        LARP_BYTES.len() as u64,
+        LARP_SHA,
+        "zip",
+    );
+    with_windows["larp"].as_array_mut().unwrap().push(larp);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&with_windows), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!(
+                "larp windows/amd: added (version \"v1.3.2\", {}, shaders_compile_again full, test_build false)",
+                file_text(
+                    &format!("https://files.example{LARP_PATH}"),
+                    LARP_BYTES.len() as u64,
+                    LARP_SHA,
+                    "zip"
+                )
+            ),
+        ]
+    );
+    let mut old_with_windows = with_windows.clone();
+    old_with_windows["serial"] = json!(5);
+    assert_eq!(
+        crate::report::changes(&parsed(&with_windows), "", &parsed(&old_with_windows), ""),
+        ["serial: 5 -> 5".to_owned()]
+    );
+    let mut old_two_larps = with_windows.clone();
+    old_two_larps["serial"] = json!(4);
+    old_two_larps["larp"].as_array_mut().unwrap().remove(0);
+    assert_eq!(
+        crate::report::changes(&parsed(&with_windows), "", &parsed(&old_two_larps), ""),
+        [
+            "serial: 5 -> 4".to_owned(),
+            format!(
+                "larp linux/amd: removed (version \"v1.3.2\", {}, shaders_compile_again full, test_build false)",
+                file_text(
+                    &format!("https://files.example{LARP_PATH}"),
+                    LARP_BYTES.len() as u64,
+                    LARP_SHA,
+                    "zip"
+                )
+            ),
+        ]
+    );
+
+    let low_summary = "name \"Low\", line \"1080p, textures much softer. Made for 6 GB cards.\", memory_from 5500, memory_to 7000, settings: --console=series-s (larp), measured: (none)";
+    let mut new_with_low = new.clone();
+    new_with_low["presets"]
+        .as_array_mut()
+        .unwrap()
+        .push(low_preset());
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new_with_low), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!("preset low: added ({low_summary})"),
+        ]
+    );
+    let mut old_with_low = old.clone();
+    old_with_low["presets"]
+        .as_array_mut()
+        .unwrap()
+        .push(low_preset());
+    assert_eq!(
+        crate::report::changes(&parsed(&old_with_low), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!("preset low: removed ({low_summary})"),
+        ]
+    );
+
+    let mut old_without_fix = old.clone();
+    old_without_fix["fixes"] = json!([]);
+    assert_eq!(
+        crate::report::changes(&parsed(&old_without_fix), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "fix frame-generation: added (crash: exit_codes=[-2005270523], cause: \"The graphics driver gave up.\", remedy: setting LARP_FRAME_GENERATION=off)".to_owned(),
+        ]
+    );
+    let mut old_extra_fix = old;
+    old_extra_fix["fixes"].as_array_mut().unwrap().push(json!({
+        "id": "extra-fix",
+        "crash": { "log": ["one line"] },
+        "cause": "A cause.",
+        "step": "Do the thing.",
+    }));
+    assert_eq!(
+        crate::report::changes(&parsed(&old_extra_fix), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "fix extra-fix: removed (crash: log=[\"one line\"], cause: \"A cause.\", remedy: step \"Do the thing.\")".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn changed_fields_and_orders_are_reported() {
+    let old = measured_before();
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+
+    let launcher_address = format!("https://files.example{LAUNCHER_PATH}");
+    let launcher = file_text(
+        &launcher_address,
+        LAUNCHER_BYTES.len() as u64,
+        LAUNCHER_SHA,
+        "plain",
+    );
+    let mut with_windows_launcher = new.clone();
+    with_windows_launcher["launcher"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "system": "windows",
+            "file": file_value(
+                &launcher_address,
+                LAUNCHER_BYTES.len() as u64,
+                LAUNCHER_SHA,
+                "plain"
+            ),
+        }));
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&with_windows_launcher), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!("launcher file windows: added ({launcher})"),
+        ]
+    );
+    let mut old_launcher_file = old.clone();
+    old_launcher_file["launcher"]["files"][0]["file"]["size"] = json!(9);
+    assert_eq!(
+        crate::report::changes(&parsed(&old_launcher_file), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!(
+                "launcher file linux: {} -> {launcher}",
+                file_text(&launcher_address, 9, LAUNCHER_SHA, "plain")
+            ),
+        ]
+    );
+    let mut old_compiler = old.clone();
+    old_compiler["d3dcompiler"]["version"] = json!("46");
+    old_compiler["d3dcompiler"]["files"][0]["size"] = json!(5);
+    assert_eq!(
+        crate::report::changes(&parsed(&old_compiler), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "d3dcompiler version: \"46\" -> \"47\"".to_owned(),
+            format!(
+                "d3dcompiler file 1: {} -> {}",
+                file_text("https://files.example/files/61d.cab", 5, CAB_SHA, "plain"),
+                file_text(
+                    &format!("https://files.example{CAB_PATH}"),
+                    CAB_BYTES.len() as u64,
+                    CAB_SHA,
+                    "plain"
+                )
+            ),
+        ]
+    );
+
+    let mut old_files = old.clone();
+    old_files["launcher"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "system": "windows",
+            "file": file_value(
+                &format!("https://files.example{LAUNCHER_PATH}"),
+                LAUNCHER_BYTES.len() as u64,
+                LAUNCHER_SHA,
+                "plain"
+            ),
+        }));
+    old_files["proton"]["files"][0]["size"] = json!(9);
+    old_files["sdl3"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(file_value(
+            "https://files.example/files/sdl3-extra.dll",
+            4,
+            SDL3_SHA,
+            "plain",
+        ));
+    let mut new_files = new.clone();
+    new_files["umu"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(file_value(
+            "https://files.example/files/umu-extra.tar",
+            3,
+            UMU_SHA,
+            "tar",
+        ));
+    assert_eq!(
+        crate::report::changes(&parsed(&old_files), "", &parsed(&new_files), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            format!(
+                "launcher file windows: removed ({})",
+                file_text(
+                    &format!("https://files.example{LAUNCHER_PATH}"),
+                    LAUNCHER_BYTES.len() as u64,
+                    LAUNCHER_SHA,
+                    "plain"
+                )
+            ),
+            format!(
+                "proton file 1: {} -> {}",
+                file_text(
+                    &format!("https://files.example{PROTON_PATH}"),
+                    9,
+                    PROTON_SHA,
+                    "tar.gz"
+                ),
+                file_text(
+                    &format!("https://files.example{PROTON_PATH}"),
+                    PROTON_BYTES.len() as u64,
+                    PROTON_SHA,
+                    "tar.gz"
+                )
+            ),
+            format!(
+                "umu file 2: added ({})",
+                file_text(
+                    "https://files.example/files/umu-extra.tar",
+                    3,
+                    UMU_SHA,
+                    "tar"
+                )
+            ),
+            format!(
+                "sdl3 file 2: removed ({})",
+                file_text(
+                    "https://files.example/files/sdl3-extra.dll",
+                    4,
+                    SDL3_SHA,
+                    "plain"
+                )
+            ),
+        ]
+    );
+
+    let mut old_larp = old.clone();
+    let old_sha = "a".repeat(64);
+    old_larp["larp"][0]["version"] = json!("v1.3.1");
+    old_larp["larp"][0]["file"] =
+        file_value("https://files.example/old/larp.tar", 9, &old_sha, "tar");
+    old_larp["larp"][0]["shaders_compile_again"] = json!("none");
+    old_larp["larp"][0]["test_build"] = json!(true);
+    assert_eq!(
+        crate::report::changes(&parsed(&old_larp), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "larp linux/amd version: \"v1.3.1\" -> \"v1.3.2\"".to_owned(),
+            "larp linux/amd size: 9 -> 10".to_owned(),
+            format!("larp linux/amd sha256: {old_sha} -> {LARP_SHA}"),
+            "larp linux/amd kind: tar -> zip".to_owned(),
+            format!(
+                "larp linux/amd addresses: [https://files.example/old/larp.tar] -> [https://files.example{LARP_PATH}]"
+            ),
+            "larp linux/amd shaders_compile_again: none -> full".to_owned(),
+            "larp linux/amd test_build: true -> false".to_owned(),
+        ]
+    );
+
+    let mut old_preset = old.clone();
+    old_preset["presets"][0]["name"] = json!("Old Balanced");
+    old_preset["presets"][0]["memory_from"] = json!(6000);
+    old_preset["presets"][0]["memory_to"] = json!(9500);
+    old_preset["presets"][0]["settings"][0]["value"] = json!("series-x");
+    old_preset["presets"][0]["measured"] = json!([{
+        "frames": 30.0,
+        "lowest": 20.0,
+        "video_memory": 8000,
+        "ram": 16000,
+        "processor_load": 80.0,
+        "machine": "box",
+    }]);
+    assert_eq!(
+        crate::report::changes(&parsed(&old_preset), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "preset balanced name: \"Old Balanced\" -> \"Balanced\"".to_owned(),
+            "preset balanced memory_from: 6000 -> 7000".to_owned(),
+            "preset balanced memory_to: 9500 -> 9000".to_owned(),
+            "preset balanced settings: --console=series-x (larp) -> --console=series-s (larp)".to_owned(),
+            "preset balanced measured: frames=30 lowest=20 video_memory=8000 ram=16000 processor_load=80 machine=\"box\" -> (none)".to_owned(),
+        ]
+    );
+
+    let mut old_fix = old.clone();
+    old_fix["fixes"][0]["crash"] = json!({ "exit_codes": [-1] });
+    old_fix["fixes"][0]["cause"] = json!("Old cause.");
+    old_fix["fixes"][0]["setting"] = json!({ "name": "LARP_FRAME_GENERATION", "value": "2x" });
+    assert_eq!(
+        crate::report::changes(&parsed(&old_fix), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "fix frame-generation crash: exit_codes=[-1] -> exit_codes=[-2005270523]".to_owned(),
+            "fix frame-generation cause: \"Old cause.\" -> \"The graphics driver gave up.\"".to_owned(),
+            "fix frame-generation remedy: setting LARP_FRAME_GENERATION=2x -> setting LARP_FRAME_GENERATION=off".to_owned(),
+        ]
+    );
+
+    let mut old_order = old.clone();
+    old_order["presets"]
+        .as_array_mut()
+        .unwrap()
+        .push(low_preset());
+    let mut new_order = new.clone();
+    new_order["presets"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, low_preset());
+    assert_eq!(
+        crate::report::changes(&parsed(&old_order), "", &parsed(&new_order), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "preset order: [balanced, low] -> [low, balanced]".to_owned(),
+        ]
+    );
+    let mut old_fix_order = old.clone();
+    old_fix_order["fixes"].as_array_mut().unwrap().push(json!({
+        "id": "second-fix",
+        "crash": { "exit_codes": [-1] },
+        "cause": "A cause.",
+        "step": "A step.",
+    }));
+    let mut new_fix_order = new.clone();
+    new_fix_order["fixes"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "id": "second-fix",
+            "crash": { "exit_codes": [-1] },
+            "cause": "A cause.",
+            "step": "A step.",
+        }),
+    );
+    assert_eq!(
+        crate::report::changes(&parsed(&old_fix_order), "", &parsed(&new_fix_order), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "fix order: [frame-generation, second-fix] -> [second-fix, frame-generation]"
+                .to_owned(),
+        ]
+    );
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), "ABC"),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "next_key: \"\" -> \"ABC\"".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn an_existing_temporary_file_is_left_alone() {
+    let home = Scratch::new("temp-file");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let sentinel = out.join(".sixstar.json.tmp");
+    fs::write(&sentinel, b"a person's file").unwrap();
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("a list is made");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"a person's file");
+    assert!(out.join("sixstar.json").exists());
+}
+
+#[test]
+fn a_colliding_unique_temp_name_is_not_truncated() {
+    let home = Scratch::new("temp-collide");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let test_pid = std::process::id();
+    let sentinel = out.join(format!(".sixstar.json.{test_pid}.0.tmp"));
+    fs::write(&sentinel, b"a person's file").unwrap();
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("a list is made");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"a person's file");
+    assert!(out.join("sixstar.json").exists());
+    assert!(!out.join(format!(".sixstar.json.{test_pid}.1.tmp")).exists());
+}
+
+#[test]
+fn paths_with_spaces_are_quoted_in_the_minisign_command() {
+    let home = Scratch::new("report-spaces");
+    let out = home.path().join("out with space");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let mut options = options(&draft_path, &out);
+    options.key = Path::new("/no such/key here/sixstar.key").to_owned();
+    let local = Local::new(&server);
+
+    let report = run_with(&options, &local).expect("a list is made");
+    let last = report
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap();
+    assert_eq!(
+        last.trim_start(),
+        format!(
+            "minisign -S -s '/no such/key here/sixstar.key' -m '{}' -x '{}'",
+            out.join("sixstar.json").display(),
+            out.join("sixstar.json.minisig").display()
+        )
+    );
+    assert!(out.join("sixstar.json").exists());
+}
+
+#[test]
+fn tool_never_touches_a_key_and_ends_with_one_minisign_command() {
+    let home = Scratch::new("report-key");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let mut options = options(&draft_path, &out);
+    options.key = Path::new("/no/such/key/sixstar.key").to_owned();
+    let local = Local::new(&server);
+
+    let report = run_with(&options, &local).expect("no key is needed");
+    assert_eq!(
+        report
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("minisign -S "))
+            .count(),
+        1,
+        "{report}"
+    );
+    let last = report
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap();
+    assert_eq!(
+        last.trim_start(),
+        format!(
+            "minisign -S -s /no/such/key/sixstar.key -m {} -x {}",
+            out.join("sixstar.json").display(),
+            out.join("sixstar.json.minisig").display()
+        )
+    );
+    assert!(!out.join("sixstar.json.minisig").exists());
+    assert!(out.join("sixstar.json").exists());
+    for (method, _) in server.requests() {
+        assert_eq!(method, "GET");
+    }
+}
+
+#[test]
+fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
+    let home = Scratch::new("report-hosts");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("host steps");
+    let hosts = host_bases();
+    for host in &hosts {
+        assert!(report.contains(host), "{host} is missing from:\n{report}");
+    }
+    assert!(report.contains("nothing was pushed"), "{report}");
+    assert!(report.contains("branch named list"), "{report}");
+    assert!(report.contains(KEEP_HANDOVERS), "{report}");
+    assert!(report.contains("sixstar.json.minisig"), "{report}");
+    assert!(
+        report.contains("git fetch https://github.com/uwuclxdy/sixstar list || git fetch https://codeberg.org/uwuclxdy/sixstar list"),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!(
+            "mkdir -p .sixstar-list-1 && mv {} {} .sixstar-list-1/",
+            out.join("sixstar.json").display(),
+            out.join("sixstar.json.minisig").display()
+        )),
+        "{report}"
+    );
+    assert!(
+        report.contains("if git rev-parse --verify -q FETCH_HEAD >/dev/null; then git switch -C list-1 FETCH_HEAD; else git switch --orphan list-1; fi && mv .sixstar-list-1/* . && rmdir .sixstar-list-1 && git add sixstar.json sixstar.json.minisig && git commit -m \"chore(list): publish serial 1\""),
+        "{report}"
+    );
+    assert!(
+        report.contains("git push https://github.com/uwuclxdy/sixstar list-1:list && git push https://codeberg.org/uwuclxdy/sixstar list-1:list"),
+        "{report}"
+    );
+    assert!(!out.join("sixstar.json.minisig").exists());
+    for (method, _) in server.requests() {
+        assert_eq!(method, "GET");
+    }
+}

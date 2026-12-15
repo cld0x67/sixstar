@@ -1,0 +1,702 @@
+//! What changed against the list before, and the words the tool prints for the maker.
+
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use sixstar::engine::fetch::Sha256;
+use sixstar::engine::list::{
+    CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher, List, Measurement,
+    Preset, Recompile, Remedy, Source, System, When,
+};
+
+/// The addresses `src/engine/update.rs` asks, in the same order. The test compares both.
+pub(crate) const SOURCE_HOSTS: [&str; 2] = [
+    "https://raw.githubusercontent.com/uwuclxdy/sixstar/list/",
+    "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
+];
+
+/// The repositories the two hosts serve the list branch from.
+const PUSH_HOSTS: [&str; 2] = [
+    "https://github.com/uwuclxdy/sixstar",
+    "https://codeberg.org/uwuclxdy/sixstar",
+];
+
+/// The lines the report prints for the new list against the one before.
+pub(crate) fn changes(
+    before: &List,
+    before_next_key: &str,
+    after: &List,
+    after_next_key: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(format!("serial: {} -> {}", before.serial, after.serial));
+    push(
+        &mut out,
+        "date",
+        &date_text(before.date),
+        &date_text(after.date),
+    );
+    push(
+        &mut out,
+        "stale_after",
+        &date_text(before.stale_after),
+        &date_text(after.stale_after),
+    );
+    push(
+        &mut out,
+        "next_key",
+        &quote(before_next_key),
+        &quote(after_next_key),
+    );
+
+    match (&before.launcher, &after.launcher) {
+        (None, None) => {}
+        (None, Some(new)) => out.push(format!("launcher: added ({})", launcher_summary(new))),
+        (Some(old), None) => out.push(format!("launcher: removed ({})", launcher_summary(old))),
+        (Some(old), Some(new)) => {
+            push(
+                &mut out,
+                "launcher version",
+                &quote(&old.version),
+                &quote(&new.version),
+            );
+            push(
+                &mut out,
+                "launcher news",
+                &quote(&old.news),
+                &quote(&new.news),
+            );
+            let new_files: BTreeMap<&str, &File> = new
+                .files
+                .iter()
+                .map(|entry| (system_name(entry.system), &entry.file))
+                .collect();
+            for entry in &old.files {
+                let system = system_name(entry.system);
+                match new_files.get(system) {
+                    Some(file) => push(
+                        &mut out,
+                        &format!("launcher file {system}"),
+                        &file_text(&entry.file),
+                        &file_text(file),
+                    ),
+                    None => out.push(format!(
+                        "launcher file {system}: removed ({})",
+                        file_text(&entry.file)
+                    )),
+                }
+            }
+            let old_systems: Vec<&str> = old
+                .files
+                .iter()
+                .map(|entry| system_name(entry.system))
+                .collect();
+            for entry in &new.files {
+                let system = system_name(entry.system);
+                if !old_systems.contains(&system) {
+                    out.push(format!(
+                        "launcher file {system}: added ({})",
+                        file_text(&entry.file)
+                    ));
+                }
+            }
+        }
+    }
+
+    diff_larps(&before.larp, &after.larp, &mut out);
+    component_changes("proton", &before.proton, &after.proton, &mut out);
+    component_changes("umu", &before.umu, &after.umu, &mut out);
+    component_changes("sdl3", &before.sdl3, &after.sdl3, &mut out);
+    component_changes(
+        "d3dcompiler",
+        &before.d3dcompiler,
+        &after.d3dcompiler,
+        &mut out,
+    );
+    diff_presets(&before.presets, &after.presets, &mut out);
+    diff_fixes(&before.fixes, &after.fixes, &mut out);
+    out
+}
+
+fn push(out: &mut Vec<String>, label: &str, old: &str, new: &str) {
+    if old != new {
+        out.push(format!("{label}: {old} -> {new}"));
+    }
+}
+
+fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn date_text(date: Date) -> String {
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+fn system_name(system: System) -> &'static str {
+    match system {
+        System::Linux => "linux",
+        System::Windows => "windows",
+        System::MacOs => "macos",
+    }
+}
+
+fn maker_name(maker: CardMaker) -> &'static str {
+    match maker {
+        CardMaker::Amd => "amd",
+        CardMaker::Nvidia => "nvidia",
+        CardMaker::Intel => "intel",
+        CardMaker::Apple => "apple",
+    }
+}
+
+fn recompile_name(recompile: Recompile) -> &'static str {
+    match recompile {
+        Recompile::None => "none",
+        Recompile::Partial => "partial",
+        Recompile::Full => "full",
+    }
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Plain => "plain",
+        Kind::Zip => "zip",
+        Kind::Tar => "tar",
+        Kind::TarGz => "tar.gz",
+        Kind::TarXz => "tar.xz",
+        Kind::TarZst => "tar.zst",
+    }
+}
+
+fn source_name(source: Source) -> &'static str {
+    match source {
+        Source::Larp => "larp",
+        Source::Measured => "measured",
+    }
+}
+
+fn file_text(file: &File) -> String {
+    format!(
+        "size {} sha256 {} kind {} addresses [{}]",
+        file.size,
+        Sha256::from(file.sha256),
+        kind_name(file.kind),
+        file.addresses.join(", ")
+    )
+}
+
+fn when_text(when: &When) -> String {
+    let mut parts = Vec::new();
+    if let Some(maker) = when.maker {
+        parts.push(format!("maker={}", maker_name(maker)));
+    }
+    if !when.families.is_empty() {
+        parts.push(format!("families=[{}]", when.families.join(", ")));
+    }
+    if let Some(memory) = when.memory_from {
+        parts.push(format!("memory_from={memory}"));
+    }
+    if let Some(size) = when.display_from {
+        parts.push(format!("display_from={}x{}", size.width, size.height));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" when {}", parts.join(", "))
+    }
+}
+
+fn settings_text(choices: &[Choice]) -> String {
+    if choices.is_empty() {
+        return "(none)".to_owned();
+    }
+    choices
+        .iter()
+        .map(|choice| {
+            format!(
+                "{}={} ({}{})",
+                choice.setting.name(),
+                choice.setting.value(),
+                source_name(choice.source),
+                when_text(&choice.when)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn measured_text(measured: &[Measurement]) -> String {
+    if measured.is_empty() {
+        return "(none)".to_owned();
+    }
+    measured
+        .iter()
+        .map(|run| {
+            format!(
+                "frames={} lowest={} video_memory={} ram={} processor_load={} machine={}",
+                run.frames,
+                run.lowest,
+                run.video_memory,
+                run.ram,
+                run.processor_load,
+                quote(&run.machine)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn crash_text(crash: &Crash) -> String {
+    let mut parts = Vec::new();
+    if !crash.exit_codes.is_empty() {
+        let codes: Vec<String> = crash.exit_codes.iter().map(ToString::to_string).collect();
+        parts.push(format!("exit_codes=[{}]", codes.join(", ")));
+    }
+    if !crash.log.is_empty() {
+        let lines: Vec<String> = crash.log.iter().map(|line| quote(line)).collect();
+        parts.push(format!("log=[{}]", lines.join(", ")));
+    }
+    if !crash.log_without.is_empty() {
+        let lines: Vec<String> = crash.log_without.iter().map(|line| quote(line)).collect();
+        parts.push(format!("log_without=[{}]", lines.join(", ")));
+    }
+    if let Some(system) = crash.system {
+        parts.push(format!("system={}", system_name(system)));
+    }
+    if let Some(maker) = crash.maker {
+        parts.push(format!("maker={}", maker_name(maker)));
+    }
+    if let Some(card) = &crash.card {
+        parts.push(format!("card={}", quote(card)));
+    }
+    if let Some(memory) = crash.memory_most {
+        parts.push(format!("memory_most={memory}"));
+    }
+    if !crash.larp.is_empty() {
+        parts.push(format!("larp=[{}]", crash.larp.join(", ")));
+    }
+    if parts.is_empty() {
+        "(any crash)".to_owned()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn remedy_text(fix: &Fix) -> String {
+    match &fix.remedy {
+        Remedy::Setting(setting) => format!("setting {}={}", setting.name(), setting.value()),
+        Remedy::Step(step) => format!("step {}", quote(step)),
+    }
+}
+
+fn launcher_summary(launcher: &Launcher) -> String {
+    let files = if launcher.files.is_empty() {
+        "(none)".to_owned()
+    } else {
+        launcher
+            .files
+            .iter()
+            .map(|entry| format!("{} {}", system_name(entry.system), file_text(&entry.file)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    format!(
+        "version {}, news {}, files: {files}",
+        quote(&launcher.version),
+        quote(&launcher.news)
+    )
+}
+
+fn larp_summary(larp: &Larp) -> String {
+    format!(
+        "version {}, {}, shaders_compile_again {}, test_build {}",
+        quote(&larp.version),
+        file_text(&larp.file),
+        recompile_name(larp.shaders_compile_again),
+        larp.test_build
+    )
+}
+
+fn preset_summary(preset: &Preset) -> String {
+    format!(
+        "name {}, line {}, memory_from {}, memory_to {}, settings: {}, measured: {}",
+        quote(&preset.name),
+        quote(&preset.line),
+        preset.memory_from,
+        memory_to_text(preset.memory_to),
+        settings_text(&preset.settings),
+        measured_text(&preset.measured)
+    )
+}
+
+fn fix_summary(fix: &Fix) -> String {
+    format!(
+        "crash: {}, cause: {}, remedy: {}",
+        crash_text(&fix.crash),
+        quote(&fix.cause),
+        remedy_text(fix)
+    )
+}
+
+fn diff_larps(before: &[Larp], after: &[Larp], out: &mut Vec<String>) {
+    let key = |larp: &Larp| format!("{}/{}", system_name(larp.system), maker_name(larp.maker));
+    let new: BTreeMap<String, &Larp> = after.iter().map(|larp| (key(larp), larp)).collect();
+    let old_keys: Vec<String> = before.iter().map(key).collect();
+    for larp in before {
+        let name = key(larp);
+        match new.get(&name) {
+            None => out.push(format!("larp {name}: removed ({})", larp_summary(larp))),
+            Some(next) => {
+                push(
+                    out,
+                    &format!("larp {name} version"),
+                    &quote(&larp.version),
+                    &quote(&next.version),
+                );
+                push(
+                    out,
+                    &format!("larp {name} size"),
+                    &larp.file.size.to_string(),
+                    &next.file.size.to_string(),
+                );
+                push(
+                    out,
+                    &format!("larp {name} sha256"),
+                    &Sha256::from(larp.file.sha256).to_string(),
+                    &Sha256::from(next.file.sha256).to_string(),
+                );
+                push(
+                    out,
+                    &format!("larp {name} kind"),
+                    kind_name(larp.file.kind),
+                    kind_name(next.file.kind),
+                );
+                push(
+                    out,
+                    &format!("larp {name} addresses"),
+                    &format!("[{}]", larp.file.addresses.join(", ")),
+                    &format!("[{}]", next.file.addresses.join(", ")),
+                );
+                push(
+                    out,
+                    &format!("larp {name} shaders_compile_again"),
+                    recompile_name(larp.shaders_compile_again),
+                    recompile_name(next.shaders_compile_again),
+                );
+                push(
+                    out,
+                    &format!("larp {name} test_build"),
+                    &larp.test_build.to_string(),
+                    &next.test_build.to_string(),
+                );
+            }
+        }
+    }
+    for larp in after {
+        let name = key(larp);
+        if !old_keys.contains(&name) {
+            out.push(format!("larp {name}: added ({})", larp_summary(larp)));
+        }
+    }
+}
+
+fn component_changes(part: &str, before: &Component, after: &Component, out: &mut Vec<String>) {
+    push(
+        out,
+        &format!("{part} version"),
+        &quote(&before.version),
+        &quote(&after.version),
+    );
+    if before.files == after.files {
+        return;
+    }
+    let count = before.files.len().max(after.files.len());
+    for index in 0..count {
+        match (before.files.get(index), after.files.get(index)) {
+            (Some(old), Some(new)) => push(
+                out,
+                &format!("{part} file {}", index + 1),
+                &file_text(old),
+                &file_text(new),
+            ),
+            (None, Some(new)) => out.push(format!(
+                "{part} file {}: added ({})",
+                index + 1,
+                file_text(new)
+            )),
+            (Some(old), None) => out.push(format!(
+                "{part} file {}: removed ({})",
+                index + 1,
+                file_text(old)
+            )),
+            (None, None) => {}
+        }
+    }
+}
+
+fn diff_presets(before: &[Preset], after: &[Preset], out: &mut Vec<String>) {
+    let new: BTreeMap<&str, &Preset> = after
+        .iter()
+        .map(|preset| (preset.id.as_str(), preset))
+        .collect();
+    let old_ids: Vec<&str> = before.iter().map(|preset| preset.id.as_str()).collect();
+    let new_ids: Vec<&str> = after.iter().map(|preset| preset.id.as_str()).collect();
+    for preset in before {
+        match new.get(preset.id.as_str()) {
+            None => out.push(format!(
+                "preset {}: removed ({})",
+                preset.id,
+                preset_summary(preset)
+            )),
+            Some(next) => {
+                let id = &preset.id;
+                push(
+                    out,
+                    &format!("preset {id} name"),
+                    &quote(&preset.name),
+                    &quote(&next.name),
+                );
+                push(
+                    out,
+                    &format!("preset {id} line"),
+                    &quote(&preset.line),
+                    &quote(&next.line),
+                );
+                push(
+                    out,
+                    &format!("preset {id} memory_from"),
+                    &preset.memory_from.to_string(),
+                    &next.memory_from.to_string(),
+                );
+                push(
+                    out,
+                    &format!("preset {id} memory_to"),
+                    &memory_to_text(preset.memory_to),
+                    &memory_to_text(next.memory_to),
+                );
+                push(
+                    out,
+                    &format!("preset {id} settings"),
+                    &settings_text(&preset.settings),
+                    &settings_text(&next.settings),
+                );
+                push(
+                    out,
+                    &format!("preset {id} measured"),
+                    &measured_text(&preset.measured),
+                    &measured_text(&next.measured),
+                );
+            }
+        }
+    }
+    for preset in after {
+        if !old_ids.contains(&preset.id.as_str()) {
+            out.push(format!(
+                "preset {}: added ({})",
+                preset.id,
+                preset_summary(preset)
+            ));
+        }
+    }
+    let mut old_sorted = old_ids.clone();
+    old_sorted.sort_unstable();
+    let mut new_sorted = new_ids.clone();
+    new_sorted.sort_unstable();
+    if old_sorted == new_sorted && old_ids != new_ids {
+        out.push(format!(
+            "preset order: [{}] -> [{}]",
+            old_ids.join(", "),
+            new_ids.join(", ")
+        ));
+    }
+}
+
+fn memory_to_text(memory: Option<u32>) -> String {
+    memory.map_or_else(|| "(none)".to_owned(), |memory| memory.to_string())
+}
+
+fn diff_fixes(before: &[Fix], after: &[Fix], out: &mut Vec<String>) {
+    let new: BTreeMap<&str, &Fix> = after.iter().map(|fix| (fix.id.as_str(), fix)).collect();
+    let old_ids: Vec<&str> = before.iter().map(|fix| fix.id.as_str()).collect();
+    let new_ids: Vec<&str> = after.iter().map(|fix| fix.id.as_str()).collect();
+    for fix in before {
+        match new.get(fix.id.as_str()) {
+            None => out.push(format!("fix {}: removed ({})", fix.id, fix_summary(fix))),
+            Some(next) => {
+                let id = &fix.id;
+                push(
+                    out,
+                    &format!("fix {id} crash"),
+                    &crash_text(&fix.crash),
+                    &crash_text(&next.crash),
+                );
+                push(
+                    out,
+                    &format!("fix {id} cause"),
+                    &quote(&fix.cause),
+                    &quote(&next.cause),
+                );
+                push(
+                    out,
+                    &format!("fix {id} remedy"),
+                    &remedy_text(fix),
+                    &remedy_text(next),
+                );
+            }
+        }
+    }
+    for fix in after {
+        if !old_ids.contains(&fix.id.as_str()) {
+            out.push(format!("fix {}: added ({})", fix.id, fix_summary(fix)));
+        }
+    }
+    let mut old_sorted = old_ids.clone();
+    old_sorted.sort_unstable();
+    let mut new_sorted = new_ids.clone();
+    new_sorted.sort_unstable();
+    if old_sorted == new_sorted && old_ids != new_ids {
+        out.push(format!(
+            "fix order: [{}] -> [{}]",
+            old_ids.join(", "),
+            new_ids.join(", ")
+        ));
+    }
+}
+
+/// The whole report: the change list, what was written, how to put it on both hosts, and the
+/// minisign command(s) last.
+pub(crate) fn render(
+    before_label: &str,
+    changed: &[String],
+    list_path: &Path,
+    handover: Option<&Path>,
+    serial: u64,
+    key: &Path,
+) -> String {
+    let mut out = String::new();
+    put(&mut out, format_args!("Changes against {before_label}:\n"));
+    for line in changed {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("Wrote:\n");
+    put(&mut out, format_args!("  {}\n", list_path.display()));
+    if let Some(path) = handover {
+        put(&mut out, format_args!("  {}\n", path.display()));
+    }
+    out.push('\n');
+    out.push_str("Put the files on both hosts (nothing was pushed):\n");
+    out.push_str("  The launcher reads them at the root of a branch named list:\n");
+    put(&mut out, format_args!("    GitHub: {}\n", SOURCE_HOSTS[0]));
+    put(
+        &mut out,
+        format_args!("    Codeberg: {}\n", SOURCE_HOSTS[1]),
+    );
+    let mut files = Vec::from(file_names(list_path));
+    let mut to_sign = vec![list_path.to_owned()];
+    if let Some(path) = handover {
+        files.extend(file_names(path));
+        to_sign.push(path.to_owned());
+    }
+    put(
+        &mut out,
+        format_args!(
+            "  Files for the list branch, at its root: {}\n",
+            files.join(", ")
+        ),
+    );
+    out.push_str("  Keep every earlier sixstar-key-*.json and its .minisig on the branch too.\n");
+    out.push_str("  1. Run the minisign command(s) at the end; each writes its .minisig file beside the list.\n");
+    put(
+        &mut out,
+        format_args!(
+            "  2. In a checkout of the sixstar repository with a clean working tree, from its top folder, move the files above aside, start branch list-{serial} from the hosts' list branch (or new when there is none), put them at its root, and commit:\n"
+        ),
+    );
+    let staging = format!(".sixstar-list-{serial}");
+    let mut moved = vec![list_path.to_owned(), with_minisig(list_path)];
+    if let Some(path) = handover {
+        moved.push(path.to_owned());
+        moved.push(with_minisig(path));
+    }
+    let sources: Vec<String> = moved.iter().map(|path| shell_word(path)).collect();
+    put(
+        &mut out,
+        format_args!(
+            "     mkdir -p {staging} && mv {} {staging}/\n",
+            sources.join(" ")
+        ),
+    );
+    put(
+        &mut out,
+        format_args!(
+            "     git fetch {} list || git fetch {} list\n",
+            PUSH_HOSTS[0], PUSH_HOSTS[1]
+        ),
+    );
+    put(
+        &mut out,
+        format_args!(
+            "     if git rev-parse --verify -q FETCH_HEAD >/dev/null; then git switch -C list-{serial} FETCH_HEAD; else git switch --orphan list-{serial}; fi && mv {staging}/* . && rmdir {staging} && git add {} && git commit -m \"chore(list): publish serial {serial}\"\n",
+            files.join(" ")
+        ),
+    );
+    out.push_str("  3. Push the branch to both hosts:\n");
+    put(
+        &mut out,
+        format_args!(
+            "     git push {} list-{serial}:list && git push {} list-{serial}:list\n",
+            PUSH_HOSTS[0], PUSH_HOSTS[1]
+        ),
+    );
+    out.push('\n');
+    out.push_str("Run to sign (sixstar-list never touches a key):\n");
+    for file in &to_sign {
+        out.push_str("  ");
+        out.push_str(&minisign_command(key, file));
+        out.push('\n');
+    }
+    out
+}
+
+fn put(out: &mut String, text: fmt::Arguments<'_>) {
+    out.write_fmt(text).expect("a string takes every text");
+}
+
+fn file_names(list: &Path) -> [String; 2] {
+    let name = list
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    [name.clone(), format!("{name}.minisig")]
+}
+
+fn with_minisig(list: &Path) -> PathBuf {
+    let name = list
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    list.with_file_name(format!("{name}.minisig"))
+}
+
+fn minisign_command(key: &Path, list: &Path) -> String {
+    format!(
+        "minisign -S -s {} -m {} -x {}",
+        shell_word(key),
+        shell_word(list),
+        shell_word(&with_minisig(list))
+    )
+}
+
+fn shell_word(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || "-._/:+".contains(letter));
+    if plain {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
