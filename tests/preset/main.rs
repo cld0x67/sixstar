@@ -2,6 +2,7 @@
 
 mod built_in;
 mod fixes;
+mod frame_generation;
 mod launching;
 mod picking;
 

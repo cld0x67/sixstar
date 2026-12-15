@@ -12,12 +12,28 @@ use sixstar::engine::watch::{Ended, LAST_LINES, Watch};
 use crate::fixes::{crashed, fixed};
 use crate::{BUILT_IN, card, computer, nowhere};
 
-fn built_in() -> List {
+pub(crate) fn built_in() -> List {
     let lists = Lists::open(&nowhere());
     assert!(lists.refused_at_start().is_none());
     let list = lists.current().clone();
     assert_eq!(list.left_out, []);
     list
+}
+
+/// Each of a launch's settings as `name=value` and its source.
+pub(crate) fn labelled(launch: &Launch) -> Vec<String> {
+    launch
+        .settings
+        .iter()
+        .map(|set| {
+            let source = match set.by {
+                By::Preset(Source::Larp) => "larp",
+                By::Preset(Source::Measured) => "measured",
+                By::Person => "person",
+            };
+            format!("{}={} ({source})", set.setting.name(), set.setting.value())
+        })
+        .collect()
 }
 
 #[test]
@@ -91,18 +107,7 @@ fn started(card: Card, display: (u32, u32)) -> (String, Vec<String>) {
     let picked = pick(&list, &computer, None).unwrap();
     let launch = Launch::new(Some(picked.preset), &computer, &BTreeMap::new());
     assert_eq!(launch.unusable, []);
-    let settings = launch
-        .settings
-        .iter()
-        .map(|set| {
-            let source = match set.by {
-                By::Preset(Source::Larp) => "larp",
-                By::Preset(Source::Measured) => "measured",
-                By::Person => "person",
-            };
-            format!("{}={} ({source})", set.setting.name(), set.setting.value())
-        })
-        .collect();
+    let settings = labelled(&launch);
     (picked.preset.id.clone(), settings)
 }
 
@@ -268,7 +273,7 @@ fn presets_set_what_the_research_gives_for_each_card() {
                 "LARP_UPSCALER=fsr (larp)",
                 "LARP_UPSCALER_SCALE=quality (larp)",
                 "LARP_TEXTURE_DETAIL=full (larp)",
-                "LARP_FRAME_GENERATION=2x (larp)",
+                "LARP_FRAME_GENERATION=off (larp)",
                 "LARP_FRAME_GENERATOR=fsr (larp)",
                 "LARP_FRAME_RATE=60 (larp)",
                 "LARP_DISPLAY_MODE=borderless (larp)",
