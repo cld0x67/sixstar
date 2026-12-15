@@ -15,12 +15,12 @@ use std::time::{Duration, Instant};
 use sixstar::engine::fetch::Cancel;
 use sixstar::engine::find::join::Joined;
 use sixstar::engine::launch::{self, Inputs, Isolation};
-use sixstar::engine::list::Setting;
-use sixstar::engine::setup::{self, Files, Host, Proton, Ready};
-use sixstar::engine::state::Settings;
+use sixstar::engine::list::{Lists, Setting};
+use sixstar::engine::setup::{self, Files, Host, Ready};
+use sixstar::engine::state::{self, Settings};
+use sixstar::engine::update::Updates;
 use sixstar::engine::watch::{Crash, Verdict};
 
-use crate::files;
 use crate::fixture::win;
 
 const REAL_DATA: &str = "SIXSTAR_REAL_DATA";
@@ -38,16 +38,16 @@ fn host(data: &Path) -> Host {
     }
 }
 
+/// Gets the data folder ready with what a start needs from the list the program is built with, as
+/// `--play` reads it.
 fn prepare(data: &Path) -> Ready {
-    let files = Files {
-        larp: files::larp(),
-        proton: Proton::Download(files::proton()),
-        umu: files::umu(),
-        sdl3: files::sdl3(),
-        shader_compiler: files::d3dcompiler(),
-        runtime: files::runtime(),
-    };
-    setup::prepare(data, &files, &host(data), &Cancel::default(), &mut |_| {}).expect("the setup")
+    let host = host(data);
+    let lists = Lists::open(&host.config);
+    let updates =
+        Updates::start(lists, &host.config, None, false, |_| {}).expect("the update thread");
+    let files =
+        Files::for_start(&updates, None, &state::Proton::tested()).expect("the files of the list");
+    setup::prepare(data, &files, &host, &Cancel::default(), &mut |_| {}).expect("the setup")
 }
 
 /// Builds the probe as `bin/larp.exe` in `folder`.

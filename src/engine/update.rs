@@ -260,10 +260,19 @@ impl Updates {
 
     /// What the next start uses.
     pub fn for_start(&self) -> Use {
+        self.with_start(self.shared.maker, |_, kept| kept)
+    }
+
+    /// Runs `read` on the list in use and on what the next start uses on a card of `maker`, both as
+    /// they stand at one moment: no list is taken while `read` runs, so it must not wait.
+    pub(crate) fn with_start<T>(
+        &self,
+        maker: Option<CardMaker>,
+        read: impl FnOnce(&List, Use) -> T,
+    ) -> T {
         let state = self.shared.lock();
-        state
-            .versions
-            .for_start(state.lists.current(), self.shared.maker)
+        let current = state.lists.current();
+        read(current, state.versions.for_start(current, maker))
     }
 
     /// The person said yes to the part as the list in use names it: the next start fetches and

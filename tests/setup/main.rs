@@ -3,8 +3,6 @@
 
 #![cfg(target_os = "linux")]
 
-mod real;
-
 use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -12,7 +10,10 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::fetch::Cancel;
-use sixstar::engine::setup::{self, Event, Files, Host, Proton, Ready};
+use sixstar::engine::list::Lists;
+use sixstar::engine::setup::{self, Event, Files, Host, Ready};
+use sixstar::engine::state;
+use sixstar::engine::update::Updates;
 
 /// The data folder of these runs, kept between them; a folder beside it stands in for the home.
 const REAL_DATA: &str = "SIXSTAR_REAL_DATA";
@@ -21,15 +22,12 @@ fn data() -> PathBuf {
     PathBuf::from(std::env::var_os(REAL_DATA).expect("SIXSTAR_REAL_DATA names a folder"))
 }
 
-fn files() -> Files {
-    Files {
-        larp: real::larp(),
-        proton: Proton::Download(real::proton()),
-        umu: real::umu(),
-        sdl3: real::sdl3(),
-        shader_compiler: real::d3dcompiler(),
-        runtime: real::runtime(),
-    }
+/// What a start needs from the list the program is built with, as `--play` reads it.
+fn files(host: &Host) -> Files {
+    let lists = Lists::open(&host.config);
+    let updates =
+        Updates::start(lists, &host.config, None, false, |_| {}).expect("the update thread");
+    Files::for_start(&updates, None, &state::Proton::tested()).expect("the files of the list")
 }
 
 fn host(data: &Path) -> Host {
@@ -47,10 +45,11 @@ fn host(data: &Path) -> Host {
 )]
 fn prepare(data: &Path) -> Ready {
     let started = Instant::now();
+    let host = host(data);
     let ready = setup::prepare(
         data,
-        &files(),
-        &host(data),
+        &files(&host),
+        &host,
         &Cancel::default(),
         &mut |event| {
             if !matches!(event, Event::Fetching { .. }) {

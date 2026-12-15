@@ -13,6 +13,8 @@ use serde_json::value::RawValue;
 
 use super::Refused;
 use super::setting::Setting;
+#[cfg(target_os = "linux")]
+use crate::engine::hardware::{Card, Maker};
 
 /// The only format this launcher reads.
 const FORMAT: u64 = 1;
@@ -299,6 +301,19 @@ pub enum CardMaker {
     Nvidia,
     Intel,
     Apple,
+}
+
+#[cfg(target_os = "linux")]
+impl CardMaker {
+    /// The maker of the computer's card as a list names it; `None` for one no list names.
+    pub fn of(card: &Card) -> Option<Self> {
+        match card.maker {
+            Maker::Amd => Some(Self::Amd),
+            Maker::Nvidia => Some(Self::Nvidia),
+            Maker::Intel => Some(Self::Intel),
+            Maker::Other => None,
+        }
+    }
 }
 
 /// How many of the compiled shaders are compiled again after an update.

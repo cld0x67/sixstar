@@ -12,6 +12,7 @@
 //!   umu's runtime.
 //! - `logs/sixstar-setup.log` what Proton said while it made the prefix.
 
+mod files;
 mod inside;
 mod larp;
 mod prefix;
@@ -24,6 +25,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use files::FilesError;
 use inside::Folder;
 pub(crate) use prefix::windows_path;
 
@@ -52,8 +54,8 @@ const STEAM_TOOLS: [&str; 2] = [
 /// How the folder of each GE-Proton release is named.
 const GE_PROTON: &str = "GE-Proton";
 
-/// What the start needs, in [`fetch`]'s terms.
-#[derive(Debug, Clone)]
+/// What the start needs, in [`fetch`]'s terms: [`Files::for_start`] reads it from the signed list.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
     pub larp: Package,
     pub proton: Proton,
@@ -67,7 +69,7 @@ pub struct Files {
     pub runtime: Package,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Proton {
     Download(Package),
     /// A Proton the person installed, used read-only where it lies.
