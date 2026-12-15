@@ -216,6 +216,7 @@ fn back_to_recommended_turns_the_sandbox_on_and_asks_after_it_again() {
 fn an_installed_proton_can_be_chosen_again_after_the_tested_one() {
     let home = Home::new("installed-proton");
     let installed = home.root.join("GE-Proton11-20");
+    crate::more::proton(&installed, Some(crate::more::STEAM_RUNTIME_4));
     let mut kept = Settings::default();
     kept.proton = Proton::installed(installed.clone());
     kept.save(&home.folders().config)

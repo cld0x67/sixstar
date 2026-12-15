@@ -33,6 +33,16 @@ pub struct Portal {
     address: Option<String>,
 }
 
+/// What the person chooses in the desktop's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The game folder or the game exe.
+    Slot(Which),
+    DataFolder,
+    /// A folder the game may reach beside its own.
+    ExtraFolder,
+}
+
 /// Why no window to choose in could be shown.
 #[derive(Debug, thiserror::Error)]
 pub enum PortalError {
@@ -61,16 +71,16 @@ impl Portal {
         }
     }
 
-    /// Shows the desktop's window to choose the game folder or the game exe, starting in
-    /// `start_in`, and waits until the person chose one or closed it, which gives `None`. Blocks
-    /// for as long as the window is open, so it belongs on a thread other than the window's.
+    /// Shows the desktop's window to choose what `choice` names, starting in `start_in`, and waits
+    /// until the person chose one or closed it, which gives `None`. Blocks for as long as the
+    /// window is open, so it belongs on a thread other than the window's.
     ///
     /// # Errors
     ///
     /// A [`PortalError`] when no portal answers or it shows no window.
     pub fn choose(
         &self,
-        which: Which,
+        choice: Choice,
         start_in: Option<&Path>,
     ) -> Result<Option<PathBuf>, PortalError> {
         let builder = match &self.address {
@@ -94,9 +104,12 @@ impl Portal {
         let all = MessageIterator::from(&connection);
         let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
 
-        let (title, directory) = match which {
-            Which::Folder => ("Game folder", true),
-            Which::Exe => ("Game exe", false),
+        // The names of the rows the choice is for.
+        let (title, directory) = match choice {
+            Choice::Slot(Which::Folder) => ("Game folder", true),
+            Choice::Slot(Which::Exe) => ("Game exe", false),
+            Choice::DataFolder => ("Data folder", true),
+            Choice::ExtraFolder => ("Extra folders", true),
         };
         let mut options: HashMap<&str, Value<'_>> = HashMap::from([
             ("handle_token", Value::from(token.as_str())),

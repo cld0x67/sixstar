@@ -1,8 +1,10 @@
-//! Connects the window to the engine: the two searches, the settings and the system check. All of
-//! it runs beside the window, so a drive that sleeps or a driver that hangs never freezes it.
+//! Connects the window to the engine: the two searches, the settings with the folders and Protons
+//! of More settings, and the system check. All of it runs beside the window, so a drive that
+//! sleeps or a driver that hangs never freezes it.
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -16,13 +18,14 @@ use crate::engine::find::{
 use crate::engine::hardware::{self, Computer, Maker, Needs, Problem, Report, Sandbox};
 use crate::engine::list::{CardMaker, Larp, Lists, Setting, System};
 use crate::engine::sandbox;
+use crate::engine::setup;
 use crate::engine::state::{
-    self, ExtraFolder, FolderError, Folders, Proton, Section as Part, Settings, State,
+    self, ExtraFolder, FolderError, Folders, Proton, Section as Part, Settings, StartError, State,
 };
-use crate::ui::portal::{Portal, PortalError};
+use crate::ui::portal::{Choice, Portal, PortalError};
 use crate::ui::screen::{
     self as shown, Access, Event, LogLines, LogText, Match, More, Origin, Page, ProtonBuild,
-    ProtonSwitch, Run, Screen, Section, Slot, Stage, Variable, Which,
+    ProtonSwitch, Run, Screen, Section, Slot, Spot, Stage, Variable, Which,
 };
 use crate::ui::words;
 
@@ -45,7 +48,8 @@ pub type Log = dyn Fn(&str) + Send + Sync;
 /// What the launcher works with, so that a test can hand in its own.
 pub struct Parts {
     pub folders: Result<Folders, FolderError>,
-    /// Shown as `~` in the window's sentences.
+    /// The person's home: shown as `~` in the window's sentences, kept from the game by the
+    /// sandbox, and where Steam keeps the Protons they installed.
     pub home: Option<PathBuf>,
     pub portal: Portal,
     pub exe_from_folder: fn(&Path, &Cancel) -> Result<FolderAnswer, Stop>,
@@ -146,12 +150,77 @@ enum Message {
     Quit,
     Event(Event),
     Front,
-    Chosen(Which, Result<Option<PathBuf>, PortalError>),
+    Chosen(Choice, Result<Option<PathBuf>, PortalError>),
     Found(u64, Found),
     Slow(u64),
     Checked(Report),
     /// The text of a log, by the number of the read; `None` where it could not be read.
     LogRead(u64, Option<LogLines>),
+    /// The installed Protons the picker lists after the tested one.
+    Protons(Vec<Build>),
+    /// By the number of the judgement, a sentence for each extra folder the sandbox would refuse.
+    FoldersJudged(u64, Vec<Option<String>>),
+}
+
+/// An installed Proton the picker lists.
+#[derive(Clone)]
+struct Build {
+    path: PathBuf,
+    /// Why it cannot be picked.
+    refused: Option<String>,
+}
+
+/// What the extra folders are judged on: what the sandbox would be given at the next start.
+#[derive(Clone, PartialEq, Eq)]
+struct FolderInputs {
+    home: PathBuf,
+    config: PathBuf,
+    data_folder: PathBuf,
+    installed_proton: Option<PathBuf>,
+    /// The game folder and the exe that are played.
+    game: Vec<PathBuf>,
+    /// Each extra folder and whether it is writable.
+    extra: Vec<(PathBuf, bool)>,
+    wayland: Option<PathBuf>,
+}
+
+impl FolderInputs {
+    /// The sandbox of the next start, as far as its folders go. Its extra folders are the person's,
+    /// then the folder of the logs.
+    fn sandbox(&self) -> sandbox::Sandbox {
+        let shown = setup::shown_folders(&self.data_folder, self.installed_proton.as_deref());
+        // The start adds the run log, which the game may write, before it is made: a writable
+        // folder that holds it overlaps it as it overlaps its folder, and its folder, which the
+        // game only reads here, keeps nothing in it from being written.
+        let logs = sandbox::ExtraFolder {
+            path: shown.logs,
+            writable: false,
+        };
+        sandbox::Sandbox {
+            person_home: self.home.clone(),
+            config: self.config.clone(),
+            game: shown.game,
+            read_only: shown
+                .read_only
+                .into_iter()
+                .chain(self.game.clone())
+                .collect(),
+            extra: self
+                .extra
+                .iter()
+                .map(|(path, writable)| sandbox::ExtraFolder {
+                    path: path.clone(),
+                    writable: *writable,
+                })
+                .chain([logs])
+                .collect(),
+            wayland: self.wayland.clone(),
+            // The folders are judged alone: nothing runs.
+            environment: Vec::new(),
+            program: PathBuf::new(),
+            arguments: Vec::new(),
+        }
+    }
 }
 
 /// What a search answered, with the path it started from.
@@ -168,17 +237,28 @@ enum Found {
     },
 }
 
+/// Why the settings could not be opened, in the sentence beside Play.
+enum Unopened {
+    /// The data folder was refused, so nobody holds the settings.
+    DataFolder(String),
+    Other(String),
+}
+
 struct Worker {
     parts: Parts,
     show: Box<dyn Fn(Screen) + Send>,
     sender: mpsc::Sender<Message>,
     state: Option<State>,
     /// Why the settings could not be opened: blocks Play.
-    state_problem: Option<String>,
+    state_problem: Option<Unopened>,
+    /// Why the data folder the start found, or the one the person chose last, cannot be used.
+    data_folder_problem: Option<String>,
     /// The settings file could not be read: said until the first saved change.
     recovered: Option<String>,
     /// The last change could not be saved.
     unsaved: bool,
+    /// The control of More settings that last change was made with.
+    unsaved_spot: Option<Spot>,
     /// The person changed something since the start.
     touched: bool,
     screen: Screen,
@@ -206,6 +286,14 @@ struct Worker {
     checked_sandbox_off: Option<bool>,
     /// The installed Proton builds the person chose since the start, kept to choose again.
     installed_protons: Vec<PathBuf>,
+    /// The installed GE-Protons found, newest first, then those chosen since the start.
+    protons: Vec<Build>,
+    /// A build the picker shows that cannot be picked, while the person looks at it.
+    viewed_proton: Option<PathBuf>,
+    /// Counts the judgements of the extra folders; only the last one's answer is taken.
+    folders_judged: u64,
+    /// What the extra folders were last judged on, and the answer once it came.
+    extra_judged: Option<(FolderInputs, Option<Vec<Option<String>>>)>,
 }
 
 /// One check runs at a time; a reason to check again while it runs starts the next one after it.
@@ -224,8 +312,10 @@ impl Worker {
             sender,
             state: None,
             state_problem: None,
+            data_folder_problem: None,
             recovered: None,
             unsaved: false,
+            unsaved_spot: None,
             touched: false,
             screen: Screen::default(),
             shown: None,
@@ -243,6 +333,10 @@ impl Worker {
             log_read: 0,
             checked_sandbox_off: None,
             installed_protons: Vec::new(),
+            protons: Vec::new(),
+            viewed_proton: None,
+            folders_judged: 0,
+            extra_judged: None,
         }
     }
 
@@ -255,18 +349,22 @@ impl Worker {
         }
         self.open_state();
         self.start_check();
+        self.find_protons();
         self.show();
         while let Ok(message) = receiver.recv() {
             match message {
                 Message::Quit => return,
                 Message::Event(event) => self.event(event),
+                // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => {
                     if self.state.is_none() {
                         self.open_state();
                     }
                     self.start_check();
+                    self.find_protons();
+                    self.extra_judged = None;
                 }
-                Message::Chosen(which, answer) => self.chosen(which, answer),
+                Message::Chosen(choice, answer) => self.chosen(choice, answer),
                 Message::Found(search, found) => {
                     if search == self.search {
                         self.cancel = None;
@@ -296,6 +394,21 @@ impl Worker {
                         self.screen.logs.text = lines.map_or(LogText::Unreadable, LogText::Read);
                     }
                 }
+                Message::Protons(builds) => {
+                    self.protons = builds;
+                    if let Some(viewed) = &self.viewed_proton
+                        && !self.protons.iter().any(|build| build.path == *viewed)
+                    {
+                        self.viewed_proton = None;
+                    }
+                }
+                Message::FoldersJudged(judged, verdicts) => {
+                    if judged == self.folders_judged
+                        && let Some((_, answer)) = &mut self.extra_judged
+                    {
+                        *answer = Some(verdicts);
+                    }
+                }
             }
             self.show();
         }
@@ -312,13 +425,14 @@ impl Worker {
             Ok(folders) => folders.clone(),
             Err(error) => {
                 self.log("the folders", error);
-                self.state_problem = Some(words::folder_error(error));
+                self.state_problem = Some(Unopened::Other(words::folder_error(error)));
                 return;
             }
         };
         match State::open(folders.clone()) {
             Ok(state) => {
                 self.state_problem = None;
+                self.data_folder_problem = None;
                 self.recovered = state
                     .recovered()
                     .map(|recovered| words::recovered(recovered, self.parts.home.as_deref()));
@@ -339,7 +453,19 @@ impl Worker {
             }
             Err(error) => {
                 self.log("the settings", &error);
-                self.state_problem = Some(words::start_error(&error, self.parts.home.as_deref()));
+                let sentence = words::start_error(&error, self.parts.home.as_deref());
+                self.state_problem = Some(match error {
+                    StartError::DataFolder(_) => {
+                        self.data_folder_problem = Some(sentence.clone());
+                        Unopened::DataFolder(sentence)
+                    }
+                    StartError::ConfigFolder { .. }
+                    | StartError::ConfigInUse { .. }
+                    | StartError::DataInUse { .. } => {
+                        self.data_folder_problem = None;
+                        Unopened::Other(sentence)
+                    }
+                });
                 if !self.touched {
                     self.load(&Settings::load(&folders.config).settings);
                 }
@@ -415,6 +541,8 @@ impl Worker {
         settings.ntsync = more.ntsync;
         settings.extra_variables.clone_from(&more.extra_variables);
         settings.daily_update_check = more.daily_update_check;
+        // A change of More settings names its control after this.
+        self.unsaved_spot = None;
         match state.save() {
             Ok(()) => {
                 self.unsaved = false;
@@ -467,8 +595,10 @@ impl Worker {
 
     fn event(&mut self, event: Event) {
         match event {
-            Event::ChooseFolder => self.choose(Which::Folder),
-            Event::ChooseExe => self.choose(Which::Exe),
+            Event::ChooseFolder => self.choose(Choice::Slot(Which::Folder)),
+            Event::ChooseExe => self.choose(Choice::Slot(Which::Exe)),
+            Event::ChooseDataFolder => self.choose(Choice::DataFolder),
+            Event::AddExtraFolder => self.choose(Choice::ExtraFolder),
             Event::Typed(which, path) => self.pick(which, path),
             Event::PickMatch(which, index) => self.pick_match(which, index),
             Event::Allow(access, on) => {
@@ -480,46 +610,56 @@ impl Worker {
                 }
                 self.save();
             }
-            Event::OpenSettings => self.screen.page = Page::Settings(self.section),
+            // A build that cannot be picked is shown only while the person looks at it.
+            Event::OpenSettings => {
+                self.viewed_proton = None;
+                self.screen.page = Page::Settings(self.section);
+            }
             Event::ShowSection(section) => {
+                self.viewed_proton = None;
                 self.section = section;
                 self.screen.page = Page::Settings(section);
             }
-            Event::Back => self.screen.page = Page::Main,
+            Event::Back => {
+                self.viewed_proton = None;
+                self.screen.page = Page::Main;
+            }
             Event::OpenLogs => {
+                self.viewed_proton = None;
                 self.screen.page = Page::Logs;
                 self.list_logs();
             }
             Event::PickLog(index) => self.read_log(index),
             Event::Recommended(section) => {
+                let spot = Spot::Recommended(section);
                 match section {
-                    Section::Proton => self.more.reset(Part::Proton),
-                    Section::Folders => self.more.reset(Part::Folders),
-                    Section::Updates => self.more.reset(Part::Updates),
+                    Section::Proton => {
+                        self.more.reset(Part::Proton);
+                        self.viewed_proton = None;
+                        self.changed(spot);
+                    }
+                    Section::Folders => {
+                        // The data folder in use stays until the recommended one is judged.
+                        let in_use = self.more.data_folder.clone();
+                        self.more.reset(Part::Folders);
+                        let recommended = std::mem::replace(&mut self.more.data_folder, in_use);
+                        self.changed(spot);
+                        if recommended != self.more.data_folder {
+                            self.change_data_folder(recommended);
+                        }
+                    }
+                    Section::Updates => {
+                        self.more.reset(Part::Updates);
+                        self.changed(spot);
+                    }
                     Section::Advanced => {
                         self.more.reset(Part::Advanced);
                         self.more.profile_switches.clear();
+                        self.changed(spot);
                     }
                 }
-                self.changed();
             }
-            Event::PickProton(index) => {
-                // In the order the Proton section lists them.
-                let proton = match index.checked_sub(1) {
-                    None => Some(Proton::tested()),
-                    Some(index) => self
-                        .installed_protons
-                        .get(index)
-                        .cloned()
-                        .map(Proton::installed),
-                };
-                if let Some(proton) = proton
-                    && !same_build(&proton, &self.more.proton)
-                {
-                    self.more.proton = proton;
-                    self.changed();
-                }
-            }
+            Event::PickProton(index) => self.pick_proton(index),
             Event::ProtonSwitch(switch, on) => {
                 let more = &mut self.more;
                 match switch {
@@ -528,41 +668,41 @@ impl Worker {
                     ProtonSwitch::Hdr => more.hdr = on,
                     ProtonSwitch::Ntsync => more.ntsync = on,
                 }
-                self.changed();
+                self.changed(Spot::Switch(switch));
             }
             Event::AddVariable(Variable { name, value }) => {
                 // The window refuses these first; one that gets here anyway is not kept.
                 if Setting::new(&name, &value).is_ok() {
                     self.more.extra_variables.insert(name, value);
-                    self.changed();
+                    self.changed(Spot::Variables);
                 }
             }
             Event::RemoveVariable(index) => {
                 let name = self.more.extra_variables.keys().nth(index).cloned();
                 if let Some(name) = name {
                     self.more.extra_variables.remove(&name);
-                    self.changed();
+                    self.changed(Spot::Variables);
                 }
             }
             Event::ExtraWritable(index, writable) => {
                 if let Some(folder) = self.more.extra_folders.get_mut(index) {
                     folder.writable = writable;
-                    self.changed();
+                    self.changed(Spot::Writable(index));
                 }
             }
             Event::RemoveExtraFolder(index) => {
                 if index < self.more.extra_folders.len() {
                     self.more.extra_folders.remove(index);
-                    self.changed();
+                    self.changed(Spot::ExtraFolders);
                 }
             }
             Event::DailyCheck(on) => {
                 self.more.daily_update_check = on;
-                self.changed();
+                self.changed(Spot::DailyCheck);
             }
             Event::SandboxOff(off) => {
                 self.more.sandbox_off = off;
-                self.changed();
+                self.changed(Spot::Sandbox);
             }
             // Later rows connect these.
             Event::Play
@@ -573,21 +713,181 @@ impl Worker {
             | Event::OpenFullLog
             | Event::OpenWinecfg
             | Event::ResetWindowsFolder
-            | Event::ChooseDataFolder
-            | Event::AddExtraFolder
             | Event::CheckUpdates
             | Event::PickProfileSetting(..) => {}
         }
     }
 
-    /// A change in More settings: kept like the others.
-    fn changed(&mut self) {
+    /// A change in More settings, made with the control at `spot`: kept like the others.
+    fn changed(&mut self, spot: Spot) {
         self.touched = true;
         self.save();
+        self.unsaved_spot = self.unsaved.then_some(spot);
         // The sandbox's own conditions are asked again, or no longer.
         if Some(self.sandbox_off()) != self.checked_sandbox_off {
             self.start_check();
         }
+    }
+
+    /// Picks the build at `index` of the Proton section's list. One that cannot be picked is shown
+    /// with why, and the one in use stays.
+    fn pick_proton(&mut self, index: usize) {
+        let proton = match index.checked_sub(1) {
+            None => Proton::tested(),
+            Some(index) => match self.builds().get(index) {
+                Some(Build {
+                    path,
+                    refused: Some(_),
+                }) => {
+                    self.viewed_proton = Some(path.clone());
+                    return;
+                }
+                Some(Build {
+                    path,
+                    refused: None,
+                }) => Proton::installed(path.clone()),
+                None => return,
+            },
+        };
+        self.viewed_proton = None;
+        if let Proton::Installed { path, .. } = &proton
+            && !self.installed_protons.contains(path)
+        {
+            self.installed_protons.push(path.clone());
+        }
+        if !same_build(&proton, &self.more.proton) {
+            self.more.proton = proton;
+            self.changed(Spot::ProtonVersion);
+        }
+    }
+
+    /// The installed Protons in the order the Proton section lists them after the tested one: those
+    /// found, then those chosen since the start that were not.
+    fn builds(&self) -> Vec<Build> {
+        let mut builds = self.protons.clone();
+        for path in &self.installed_protons {
+            if !builds.iter().any(|build| build.path == *path) {
+                builds.push(Build {
+                    path: path.clone(),
+                    refused: None,
+                });
+            }
+        }
+        builds
+    }
+
+    /// Looks beside the window for the GE-Protons installed for Steam, and judges the ones chosen
+    /// since the start as the start would.
+    fn find_protons(&self) {
+        let Some(home) = self.parts.home.clone() else {
+            return;
+        };
+        let chosen = self.installed_protons.clone();
+        let sender = self.sender.clone();
+        self.spawn("protons", move || {
+            let mut builds: Vec<Build> = setup::installed_protons(&home)
+                .into_iter()
+                .map(|installed| Build {
+                    refused: installed.refused.as_ref().and_then(|refused| {
+                        words::refused_proton(refused, &folder_name(&installed.path))
+                    }),
+                    path: installed.path,
+                })
+                .collect();
+            for path in chosen {
+                let real = fs::canonicalize(&path).ok();
+                match builds
+                    .iter_mut()
+                    .find(|build| Some(&build.path) == real.as_ref())
+                {
+                    // Under the name the settings keep it by.
+                    Some(found) => found.path = path,
+                    None => {
+                        let refused =
+                            setup::check_installed_proton(&path)
+                                .err()
+                                .and_then(|refused| {
+                                    words::refused_proton(&refused, &folder_name(&path))
+                                });
+                        builds.push(Build { path, refused });
+                    }
+                }
+            }
+            deliver(&sender, Message::Protons(builds));
+        });
+    }
+
+    /// Tries `chosen` as the data folder, `None` for the recommended one: the settings name it, and
+    /// `engine/state` judges it as at a start. A refused folder leaves the one in use, with why
+    /// beside the data folder's row.
+    fn change_data_folder(&mut self, chosen: Option<PathBuf>) {
+        let Ok(folders) = self.parts.folders.as_ref().map(Folders::clone) else {
+            return;
+        };
+        self.touched = true;
+        // The recommended folder chosen by hand stays the recommended one.
+        let chosen = chosen.filter(|chosen| *chosen != folders.data);
+        if self.state.is_some() && chosen == self.more.data_folder {
+            self.data_folder_problem = None;
+            return;
+        }
+        let in_use = self.more.data_folder.clone();
+        // Written while this launcher holds the settings, or while nobody does after a start that
+        // was refused for its data folder alone; dropping the state lets the choice be claimed. A
+        // file that cannot be read is moved aside by the save, never written over.
+        let written = match self.state.take() {
+            Some(mut state) => {
+                state.settings_mut().data_folder.clone_from(&chosen);
+                match state.save() {
+                    Ok(()) => Some(state.settings().clone()),
+                    Err(error) => {
+                        self.log("saving the settings", &error);
+                        state.settings_mut().data_folder.clone_from(&in_use);
+                        self.state = Some(state);
+                        self.data_folder_problem = Some(words::DATA_FOLDER_NOT_SAVED.to_owned());
+                        None
+                    }
+                }
+            }
+            None if matches!(self.state_problem, Some(Unopened::DataFolder(_))) => {
+                let mut settings = Settings::load(&folders.config).settings;
+                settings.data_folder.clone_from(&chosen);
+                match settings.save(&folders.config) {
+                    Ok(()) => Some(settings),
+                    Err(error) => {
+                        self.log("saving the settings", &error);
+                        self.data_folder_problem = Some(words::DATA_FOLDER_NOT_SAVED.to_owned());
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let Some(mut settings) = written else {
+            return;
+        };
+        match State::open(folders.clone()) {
+            Ok(state) => {
+                self.state = Some(state);
+                self.state_problem = None;
+                self.data_folder_problem = None;
+                self.more.data_folder = chosen;
+                // Also names the folder as used, so that a later start does not make it anew.
+                self.save();
+            }
+            Err(error) => {
+                self.log("the data folder chosen", &error);
+                let refused = words::start_error(&error, self.parts.home.as_deref());
+                settings.data_folder = in_use;
+                if let Err(error) = settings.save(&folders.config) {
+                    self.log("saving the settings", &error);
+                }
+                self.open_state();
+                self.data_folder_problem = Some(refused);
+            }
+        }
+        // The space and the folders of the data folder in use are looked at again.
+        self.start_check();
     }
 
     /// Lists the run logs and reads the newest.
@@ -665,13 +965,10 @@ impl Worker {
                 .get(name)
                 .map(String::as_str)
         };
-        let installed = self.installed_protons.iter().map(|path| ProtonBuild {
-            name: path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
-            refused: None,
+        let listed = self.builds();
+        let installed = listed.iter().map(|build| ProtonBuild {
+            name: folder_name(&build.path),
+            refused: build.refused.clone(),
         });
         let builds: Vec<ProtonBuild> = [ProtonBuild {
             name: self.tested_proton.clone(),
@@ -680,16 +977,24 @@ impl Worker {
         .into_iter()
         .chain(installed)
         .collect();
-        let chosen = match &settings.proton {
-            Proton::Installed { path, .. } => self
-                .installed_protons
+        // In the list's order, after the tested build.
+        let place = |path: &PathBuf| {
+            listed
                 .iter()
-                .position(|installed| installed == path)
-                .map_or(0, |index| index + 1),
+                .position(|build| build.path == *path)
+                .map(|index| index + 1)
+        };
+        let in_use = match &settings.proton {
+            Proton::Installed { path, .. } => place(path).unwrap_or(0),
             Proton::Tested { .. } | Proton::Unknown { .. } => 0,
         };
-        // The versions the signed list names for this computer's card, and the chosen Proton.
-        let proton_version = builds.get(chosen).map(|build| build.name.clone());
+        let chosen = self
+            .viewed_proton
+            .as_ref()
+            .and_then(place)
+            .unwrap_or(in_use);
+        // The versions the signed list names for this computer's card, and the Proton in use.
+        let proton_version = builds.get(in_use).map(|build| build.name.clone());
         let card_maker = self
             .report
             .as_ref()
@@ -702,6 +1007,7 @@ impl Worker {
             });
         let larp_version =
             Larp::for_card(&self.larps, System::Linux, card_maker).map(|larp| larp.version.clone());
+        let verdicts = self.extra_verdicts();
         More {
             proton: shown::ProtonSettings {
                 builds,
@@ -726,16 +1032,20 @@ impl Worker {
                 changed: !recommended(Part::Proton),
             },
             folders: shown::FolderSettings {
-                data_folder: self.data_folder(),
-                data_folder_problem: None,
+                data_folder: self.shown_data_folder(),
+                data_folder_problem: self.data_folder_problem.clone(),
                 extra: settings
                     .extra_folders
                     .iter()
-                    .map(|ExtraFolder { path, writable, .. }| shown::ExtraFolder {
-                        path: path.clone(),
-                        writable: *writable,
-                        problem: None,
-                    })
+                    .enumerate()
+                    .map(
+                        |(index, ExtraFolder { path, writable, .. })| shown::ExtraFolder {
+                            path: path.clone(),
+                            writable: *writable,
+                            problem: verdicts
+                                .and_then(|verdicts| verdicts.get(index).cloned().flatten()),
+                        },
+                    )
                     .collect(),
                 changed: !recommended(Part::Folders),
             },
@@ -752,7 +1062,91 @@ impl Worker {
                 profile: Vec::new(),
                 changed: !recommended(Part::Advanced),
             },
+            unsaved: self.unsaved_spot,
         }
+    }
+
+    /// The data folder the Folders page names: the one in use, or the one chosen while none is.
+    fn shown_data_folder(&self) -> Option<PathBuf> {
+        match (&self.state, &self.more.data_folder) {
+            (None, Some(chosen)) => Some(chosen.clone()),
+            _ => self.data_folder(),
+        }
+    }
+
+    /// What the extra folders are judged on now; `None` where nothing would show them to a game.
+    fn folder_inputs(&self) -> Option<FolderInputs> {
+        let settings = &self.more;
+        if settings.sandbox_off || settings.extra_folders.is_empty() {
+            return None;
+        }
+        let installed_proton = match &settings.proton {
+            Proton::Installed { path, .. } => Some(path.clone()),
+            Proton::Tested { .. } | Proton::Unknown { .. } => None,
+        };
+        Some(FolderInputs {
+            home: self.parts.home.clone()?,
+            config: self.parts.folders.as_ref().ok()?.config.clone(),
+            data_folder: self.data_folder()?,
+            installed_proton,
+            game: [self.screen.folder.path(), self.screen.exe.path()]
+                .into_iter()
+                .flatten()
+                .map(Path::to_path_buf)
+                .collect(),
+            extra: settings
+                .extra_folders
+                .iter()
+                .map(|folder| (folder.path.clone(), folder.writable))
+                .collect(),
+            wayland: self
+                .report
+                .as_ref()
+                .and_then(|report| report.wayland.clone()),
+        })
+    }
+
+    /// Judges the extra folders beside the window, as the sandbox would at the start, whenever
+    /// what it would be given differs from what they were judged on.
+    fn judge_extra_folders(&mut self) {
+        let inputs = self.folder_inputs();
+        if self.extra_judged.as_ref().map(|(judged, _)| judged) == inputs.as_ref() {
+            return;
+        }
+        let Some(inputs) = inputs else {
+            self.extra_judged = None;
+            return;
+        };
+        self.folders_judged = self.folders_judged.wrapping_add(1);
+        self.extra_judged = Some((inputs.clone(), None));
+        let (judged, sender, log) = (
+            self.folders_judged,
+            self.sender.clone(),
+            Arc::clone(&self.parts.log),
+        );
+        self.spawn("extra folders", move || {
+            // The person's folders; the launcher's own come after them.
+            let verdicts = sandbox::check_extra(&inputs.sandbox())
+                .into_iter()
+                .take(inputs.extra.len())
+                .map(|verdict| {
+                    let refused = verdict.err()?;
+                    log(&format!(
+                        "the sandbox would refuse an extra folder: {refused}"
+                    ));
+                    Some(words::extra_folder(&refused, &inputs.home, &inputs.config))
+                })
+                .collect();
+            deliver(&sender, Message::FoldersJudged(judged, verdicts));
+        });
+    }
+
+    /// For each extra folder, why the sandbox would refuse it, once it was judged as it is now.
+    fn extra_verdicts(&self) -> Option<&[Option<String>]> {
+        let (judged, verdicts) = self.extra_judged.as_ref()?;
+        (Some(judged) == self.folder_inputs().as_ref())
+            .then_some(verdicts.as_deref())
+            .flatten()
     }
 
     fn slot(&mut self, which: Which) -> &mut Slot {
@@ -769,32 +1163,54 @@ impl Worker {
         }
     }
 
-    /// Opens the desktop's window to choose in, beside the launcher's, in the folder the slot's
-    /// path lies in.
-    fn choose(&mut self, which: Which) {
+    /// Opens the desktop's window to choose in, beside the launcher's, in the folder the path it
+    /// chooses lies in now.
+    fn choose(&mut self, choice: Choice) {
         if self.choosing {
             return;
         }
         self.choosing = true;
-        let start_in = self
-            .slot(which)
-            .path()
+        let now = match choice {
+            Choice::Slot(which) => self.slot(which).path().map(Path::to_path_buf),
+            Choice::DataFolder => self.shown_data_folder(),
+            Choice::ExtraFolder => self
+                .more
+                .extra_folders
+                .last()
+                .map(|folder| folder.path.clone()),
+        };
+        // A path that is not a full one, such as a refused data folder, starts nowhere.
+        let start_in = now
+            .as_deref()
+            .filter(|now| now.is_absolute())
             .and_then(Path::parent)
             .map(Path::to_path_buf);
         let portal = self.parts.portal.clone();
         let sender = self.sender.clone();
         self.spawn("chooser", move || {
-            let answer = portal.choose(which, start_in.as_deref());
-            deliver(&sender, Message::Chosen(which, answer));
+            let answer = portal.choose(choice, start_in.as_deref());
+            deliver(&sender, Message::Chosen(choice, answer));
         });
     }
 
-    fn chosen(&mut self, which: Which, answer: Result<Option<PathBuf>, PortalError>) {
+    fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
         self.choosing = false;
-        match answer {
-            Ok(Some(path)) => self.pick(which, path),
-            Ok(None) => {}
-            Err(error) => {
+        match (choice, answer) {
+            (_, Ok(None)) => {}
+            (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
+            (Choice::DataFolder, Ok(Some(path))) => self.change_data_folder(Some(path)),
+            (Choice::ExtraFolder, Ok(Some(path))) => {
+                if !self
+                    .more
+                    .extra_folders
+                    .iter()
+                    .any(|folder| folder.path == path)
+                {
+                    self.more.extra_folders.push(ExtraFolder::new(path, false));
+                    self.changed(Spot::ExtraFolders);
+                }
+            }
+            (Choice::Slot(which), Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
                 let package = self.report.as_ref().and_then(|report| {
                     report.problems.iter().find_map(|problem| match problem {
@@ -805,6 +1221,11 @@ impl Worker {
                 *self.slot(which) = Slot::Typing {
                     sentence: words::no_portal(package),
                 };
+            }
+            // The Folders page has no box to type a path in; the system check names the portal
+            // that is missing beside Play.
+            (Choice::DataFolder | Choice::ExtraFolder, Err(error)) => {
+                self.log("the desktop's window to choose in", &error);
             }
         }
     }
@@ -1104,14 +1525,23 @@ impl Worker {
 
     /// What stands beside Play: the first thing that stops the game, else advice.
     fn stage(&self) -> Stage {
-        if let Some(problem) = &self.state_problem {
-            return Stage::Blocked(problem.clone());
+        if let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
+            &self.state_problem
+        {
+            return Stage::Blocked(sentence.clone());
         }
         let Some(report) = &self.report else {
             return Stage::Checking;
         };
         if let Some(problem) = report.problems.iter().find(|problem| problem.blocks()) {
             return Stage::Blocked(words::problem(problem));
+        }
+        // The start would refuse such a folder; the Folders page says which and why.
+        if self
+            .extra_verdicts()
+            .is_some_and(|verdicts| verdicts.iter().any(Option::is_some))
+        {
+            return Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned());
         }
         if self.unsaved {
             return Stage::Advised(words::NOT_SAVED.to_owned());
@@ -1126,6 +1556,7 @@ impl Worker {
     }
 
     fn show(&mut self) {
+        self.judge_extra_folders();
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
         if self.shown.as_ref() != Some(&self.screen) {
@@ -1133,6 +1564,14 @@ impl Worker {
             (self.show)(self.screen.clone());
         }
     }
+}
+
+/// The last part of a path, as a build is named by its folder.
+fn folder_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Both name the same build, whatever a newer launcher kept beside it.

@@ -66,6 +66,24 @@ pub struct More {
     pub folders: FolderSettings,
     pub updates: UpdateSettings,
     pub advanced: AdvancedSettings,
+    /// The control whose last change could not be saved, which says so beside it.
+    pub unsaved: Option<Spot>,
+}
+
+/// A control of More settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    ProtonVersion,
+    Switch(ProtonSwitch),
+    Variables,
+    /// Adds and removes the extra folders.
+    ExtraFolders,
+    /// The writable switch of the folder at this index into [`FolderSettings::extra`].
+    Writable(usize),
+    DailyCheck,
+    Sandbox,
+    /// The section's "Back to recommended".
+    Recommended(Section),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -5,6 +5,7 @@ mod check;
 mod chooser;
 mod harness;
 mod kept;
+mod more;
 mod search;
 mod settings;
 

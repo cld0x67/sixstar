@@ -8,6 +8,12 @@ export enum PageView { main, settings, logs }
 
 export enum SectionView { proton, folders, updates, advanced }
 
+/// A control of More settings.
+export enum SpotView {
+    none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
+    daily, sandbox, recommended
+}
+
 /// A folder the game may reach beside its own.
 export struct FolderView {
     path: string,
@@ -67,6 +73,12 @@ export global SettingsView {
     in property <[ProfileSettingView]> profile-settings;
     in property <bool> advanced-changed;
 
+    /// Why the last change is not kept, beside the control it was made with.
+    in property <string> unsaved;
+    in property <SpotView> unsaved-at;
+    /// The extra folder whose writable switch `unsaved-at` names.
+    in property <int> unsaved-folder;
+
     in property <[RunView]> runs;
     in property <int> run;
     /// Why the chosen log cannot be shown.
@@ -98,6 +110,14 @@ export global SettingsView {
     callback pick-log(index: int);
     callback open-settings();
     callback open-logs();
+
+    /// What stands under the row of the control at `spot`, after the row's own `problem`.
+    public pure function under(problem: string, spot: SpotView) -> string {
+        if (spot == SpotView.none || spot != self.unsaved-at) {
+            return problem;
+        }
+        problem == "" ? self.unsaved : problem + "\n" + self.unsaved
+    }
 }
 
 /// The window is 600 high or lower: the words of the settings get smaller.
@@ -573,7 +593,7 @@ component ProtonSection inherits VerticalLayout {
 
     if SettingsView.builds.length > 0: Row {
         label: "Proton version";
-        problem: SettingsView.build-refused;
+        problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
         least-height: root.short ? 44px : 52px;
         controls-width: build.width + 16px;
 
@@ -596,12 +616,21 @@ component ProtonSection inherits VerticalLayout {
 
     for toggle[index] in [
         //the names of the two Wayland driver options.
-        { name: "Wayland driver: raw mouse input", on: SettingsView.raw-input },
-        { name: "Wayland driver: no window frame", on: SettingsView.no-frame },
-        { name: "HDR", on: SettingsView.hdr },
-        { name: "ntsync", on: SettingsView.ntsync },
+        {
+            name: "Wayland driver: raw mouse input",
+            on: SettingsView.raw-input,
+            spot: SpotView.raw-input
+        },
+        {
+            name: "Wayland driver: no window frame",
+            on: SettingsView.no-frame,
+            spot: SpotView.no-frame
+        },
+        { name: "HDR", on: SettingsView.hdr, spot: SpotView.hdr },
+        { name: "ntsync", on: SettingsView.ntsync, spot: SpotView.ntsync },
     ]: Row {
         label: toggle.name;
+        problem: SettingsView.under("", toggle.spot);
         least-height: root.row-height;
         controls-width: 56px;
 
@@ -661,6 +690,7 @@ component ProtonSection inherits VerticalLayout {
     Row {
         label: "Extra variables";
         line: SettingsView.variables.length == 0 ? "None set." : "";
+        problem: SettingsView.under("", SpotView.variables);
         least-height: root.short ? 47px : 60px;
         controls-width: add.width + 16px;
         last: SettingsView.variables.length == 0 && !SettingsView.adding-variable;
@@ -734,6 +764,7 @@ component FoldersSection inherits VerticalLayout {
         //the extra folders' row and its button.
         label: "Extra folders";
         line: SettingsView.extra.length == 0 ? "None set." : "";
+        problem: SettingsView.under("", SpotView.extra-folders);
         least-height: SettingsView.extra.length == 0 ? (root.short ? 47px : 60px) : root.row-height;
         controls-width: add.width + 16px;
         last: SettingsView.extra.length == 0;
@@ -754,7 +785,9 @@ component FoldersSection inherits VerticalLayout {
         label-wrap: char-wrap;
         //whether the game may write to the folder.
         line: folder.writable ? "Writable" : "Read-only";
-        problem: folder.problem;
+        problem: SettingsView.under(
+            folder.problem,
+            index == SettingsView.unsaved-folder ? SpotView.writable : SpotView.none);
         least-height: root.short ? 47px : 60px;
         controls-width: switch.width + remove.width + 32px;
         last: index == SettingsView.extra.length - 1;
@@ -853,6 +886,7 @@ component UpdatesSection inherits VerticalLayout {
     Row {
         //the daily check's switch.
         label: "Check every day";
+        problem: SettingsView.under("", SpotView.daily);
         least-height: root.row-height;
         controls-width: 56px;
         last: true;
@@ -880,6 +914,7 @@ component AdvancedSection inherits VerticalLayout {
         //the sandbox switch's line while it is on.
         line: SettingsView.sandbox-off
             ? "" : "The game sees only its own folders and the extra folders.";
+        problem: SettingsView.under("", SpotView.sandbox);
         least-height: root.short ? 47px : 60px;
         controls-width: 56px;
         last: SettingsView.profile-settings.length == 0;
@@ -1135,7 +1170,7 @@ export component SettingsPage inherits Rectangle {
         height: footer.y - 12px - self.y;
         active: SettingsView.page == PageView.settings;
         ring-room: 6px;
-        content-height: recommended.y + recommended.height;
+        content-height: unsaved.y + unsaved.height;
 
         section := VerticalLayout {
             x: 0;
@@ -1176,6 +1211,17 @@ export component SettingsPage inherits Rectangle {
             activated => {
                 SettingsView.recommended(SettingsView.section);
             }
+        }
+
+        // The section's own Back to recommended is the only one shown.
+        unsaved := Line {
+            x: 0;
+            // Clear of the button's hairline.
+            y: recommended.y + recommended.height + (self.text == "" ? 0px : 6px);
+            width: body.inner-width;
+            height: self.text == "" ? 0px : self.preferred-height;
+            text: SettingsView.under("", SpotView.recommended);
+            color: Theme.error;
         }
     }
 

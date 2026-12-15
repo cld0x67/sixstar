@@ -2,8 +2,11 @@
 
 use std::fs;
 use std::io;
+use std::iter;
+use std::ops::Range;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Component, Path, PathBuf};
+use std::slice;
 
 use super::{Error, Sandbox};
 
@@ -88,25 +91,79 @@ pub(super) fn resolve(sandbox: &Sandbox, wayland: Option<&Path>) -> Result<Vec<M
     }
 
     refuse_protected(sandbox, wayland, &mounts)?;
-    for (index, writable) in mounts
-        .iter()
-        .enumerate()
-        .filter(|(_, mount)| mount.writable)
-    {
-        let overlaps = |&(other_index, other): &(usize, &Mount)| {
-            other_index != index
-                && (other.leads_through(&writable.real)
-                    || fixed.contains(&other_index) && writable.real.starts_with(&other.real))
-        };
-        if let Some((_, other)) = mounts.iter().enumerate().find(overlaps) {
-            return Err(Error::Overlap {
-                folder: writable.given.clone(),
-                other: other.given.clone(),
-            });
-        }
+    if let Some(((_, folder), (_, other))) = overlaps(&mounts, &fixed).next() {
+        return Err(Error::Overlap {
+            folder: folder.given.clone(),
+            other: other.given.clone(),
+        });
     }
     mounts.sort_by_key(|mount| mount.real.components().count());
     Ok(mounts)
+}
+
+/// What [`Sandbox::start`] would answer for each of the extra folders of `sandbox`, in their order:
+/// `Ok` for one it takes. Starts nothing; the folders the launcher makes for the game may not be
+/// there yet, and are judged where they will lie.
+pub fn check_extra(sandbox: &Sandbox) -> Vec<Result<(), Error>> {
+    let wayland = sandbox.wayland.as_deref().map(without_links);
+    let mut mounts: Vec<Mount> = iter::once((&sandbox.game, true))
+        .chain(sandbox.read_only.iter().map(|path| (path, false)))
+        .map(|(path, writable)| Mount {
+            given: path.clone(),
+            real: without_links(path),
+            writable,
+        })
+        .collect();
+    let fixed = 1..mounts.len();
+    // Each folder's place among the mounts, once it passed the checks of its own.
+    let placed: Vec<Result<usize, Error>> = sandbox
+        .extra
+        .iter()
+        .map(|folder| {
+            let mount = Mount::new(&folder.path, folder.writable)?;
+            refuse_protected(sandbox, wayland.as_deref(), slice::from_ref(&mount))?;
+            mounts.push(mount);
+            Ok(mounts.len().saturating_sub(1))
+        })
+        .collect();
+    let overlapping: Vec<_> = overlaps(&mounts, &fixed).collect();
+    placed
+        .into_iter()
+        .map(|placed| {
+            let at = placed?;
+            match overlapping
+                .iter()
+                .find(|((folder, _), (other, _))| *folder == at || *other == at)
+            {
+                Some(((_, folder), (_, other))) => Err(Error::Overlap {
+                    folder: folder.given.clone(),
+                    other: other.given.clone(),
+                }),
+                None => Ok(()),
+            }
+        })
+        .collect()
+}
+
+/// Each writable mount, in their order, with the first other one that overlaps it, both with their
+/// place in `mounts`; `fixed` are the places of the read-only folders of the launcher's own.
+fn overlaps<'a>(
+    mounts: &'a [Mount],
+    fixed: &'a Range<usize>,
+) -> impl Iterator<Item = ((usize, &'a Mount), (usize, &'a Mount))> + 'a {
+    mounts
+        .iter()
+        .enumerate()
+        .filter(|(_, mount)| mount.writable)
+        .filter_map(move |(index, writable)| {
+            let overlaps = |&(other_index, other): &(usize, &Mount)| {
+                other_index != index
+                    && (other.leads_through(&writable.real)
+                        || fixed.contains(&other_index) && writable.real.starts_with(&other.real))
+            };
+            let other = mounts.iter().enumerate().find(overlaps)?;
+            Some(((index, writable), other))
+        })
 }
 
 fn refuse_protected(
@@ -180,5 +237,163 @@ mod tests {
         ]
         .map(|(path, closed)| lies_in(Path::new(path), Path::new(closed)));
         assert_eq!(verdicts, [true, true, true, false, true, false]);
+    }
+
+    /// A home with the launcher's folders in it, a disk with the original game folder, and the
+    /// description of a start there.
+    fn layout(root: &Path, with_the_game_folders: bool) -> Sandbox {
+        let home = root.join("home");
+        let data = home.join(".local/share/launcher");
+        // The launcher makes the data folder at its start, and what is in it at the game's first.
+        for folder in [
+            data.clone(),
+            home.join(".config/launcher/themes"),
+            home.join("Documents"),
+            root.join("disk/original"),
+            root.join("disk/recordings"),
+            root.join("disk/mods"),
+            root.join("run"),
+        ] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        if with_the_game_folders {
+            fs::create_dir_all(data.join("game/home")).unwrap();
+            fs::create_dir_all(data.join("tools/own")).unwrap();
+        }
+        Sandbox {
+            person_home: home.clone(),
+            config: home.join(".config/launcher"),
+            game: data.join("game"),
+            read_only: vec![data.join("tools"), root.join("disk/original")],
+            extra: Vec::new(),
+            wayland: None,
+            environment: Vec::new(),
+            program: PathBuf::from("/usr/bin/true"),
+            arguments: Vec::new(),
+        }
+    }
+
+    fn folder(path: impl Into<PathBuf>, writable: bool) -> super::super::ExtraFolder {
+        super::super::ExtraFolder {
+            path: path.into(),
+            writable,
+        }
+    }
+
+    #[test]
+    fn check_before_the_start_answers_as_the_start_does() {
+        let made = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(made.path()).unwrap();
+        let sandbox = layout(&root, true);
+        let home = &sandbox.person_home;
+        std::os::unix::fs::symlink(home, root.join("disk/shortcut")).unwrap();
+        std::os::unix::fs::symlink(home.join("Documents"), root.join("disk/recordings/planted"))
+            .unwrap();
+        let data = home.join(".local/share/launcher");
+        let corpus = [
+            vec![folder(root.join("gone"), false)],
+            vec![folder("disk/mods", false)],
+            vec![folder(root.join("disk/../disk/mods"), false)],
+            vec![folder("/", false)],
+            vec![folder(home.clone(), false)],
+            vec![folder(root.clone(), false)],
+            vec![folder(root.join("disk/shortcut"), false)],
+            vec![folder(sandbox.config.clone(), false)],
+            vec![folder(home.join(".config"), true)],
+            vec![folder(sandbox.config.join("themes"), false)],
+            vec![folder("/usr", true)],
+            vec![folder("/usr/share", false)],
+            vec![folder("/etc/ssl", false)],
+            vec![folder("/dev/shm", true)],
+            vec![folder("/proc/self", false)],
+            vec![folder("/run", false)],
+            vec![folder(root.join("disk/original"), true)],
+            vec![folder(root.join("disk"), true)],
+            vec![folder(data.clone(), true)],
+            vec![folder(data.join("game/home"), false)],
+            vec![folder(data.join("game/home"), true)],
+            vec![folder(data.join("tools/own"), true)],
+            vec![folder(data.join("tools/own"), false)],
+            vec![folder(root.join("disk/mods"), true)],
+            vec![folder(root.join("disk/mods"), false)],
+            vec![
+                folder(root.join("disk/recordings"), true),
+                folder(root.join("disk/recordings/planted"), false),
+            ],
+        ];
+        for extra in corpus {
+            let sandbox = Sandbox {
+                extra: extra.clone(),
+                ..sandbox.clone()
+            };
+            let at_the_start = resolve(&sandbox, None).map(drop).map_err(|e| e.to_string());
+            let before = check_extra(&sandbox);
+            let first = before.iter().find_map(|verdict| verdict.as_ref().err());
+            assert_eq!(
+                first.map(ToString::to_string),
+                at_the_start.err(),
+                "{extra:?}"
+            );
+        }
+
+        // The folder of the session's window socket.
+        let session = root.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let socket = session.join("wayland-0");
+        let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let sandbox = Sandbox {
+            extra: vec![folder(session.clone(), false)],
+            wayland: Some(socket.clone()),
+            ..sandbox
+        };
+        let at_the_start = resolve(&sandbox, Some(&wayland_socket(&socket).unwrap()))
+            .map(drop)
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            at_the_start,
+            Err(format!(
+                "{} would show the game {}, which it must never see",
+                session.display(),
+                session.display()
+            ))
+        );
+        let before: Vec<_> = check_extra(&sandbox)
+            .into_iter()
+            .map(|verdict| verdict.map_err(|e| e.to_string()))
+            .collect();
+        assert_eq!(before, [at_the_start]);
+    }
+
+    #[test]
+    fn check_before_the_first_start_judges_the_game_folders_where_they_will_lie() {
+        let made = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(made.path()).unwrap();
+        let data = root.join("home/.local/share/launcher");
+        let mut sandbox = layout(&root, false);
+        sandbox.extra = vec![
+            folder(data.clone(), true),
+            folder(root.join("disk/mods"), true),
+        ];
+        let before: Vec<_> = check_extra(&sandbox)
+            .into_iter()
+            .map(|verdict| verdict.map_err(|e| e.to_string()))
+            .collect();
+        assert_eq!(
+            before,
+            [
+                Err(format!(
+                    "{} and {} overlap, and the game may write one of them",
+                    data.display(),
+                    data.join("game").display()
+                )),
+                Ok(())
+            ]
+        );
+        layout(&root, true);
+        let after: Vec<_> = check_extra(&sandbox)
+            .into_iter()
+            .map(|verdict| verdict.map_err(|e| e.to_string()))
+            .collect();
+        assert_eq!(after, before);
     }
 }

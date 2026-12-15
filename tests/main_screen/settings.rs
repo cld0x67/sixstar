@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Variable};
+use sixstar::ui::{
+    Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Spot, Variable,
+};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
@@ -1406,6 +1408,132 @@ fn page_change_ends_in_the_same_picture_with_less_motion() {
         opened.headless.picture(width, height).difference(&ended),
         None
     );
+}
+
+const D11: &str = "Sixstar couldn't save this change, so it lasts only until you close Sixstar. \
+                   Check that the drive isn't full.";
+
+#[test]
+fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    // Each control, its section and the words that stand right before the sentence.
+    for (spot, section, before) in [
+        (Spot::ProtonVersion, Section::Proton, "Proton version"),
+        (
+            Spot::Switch(ProtonSwitch::RawInput),
+            Section::Proton,
+            "Wayland driver: raw mouse input",
+        ),
+        (
+            Spot::Switch(ProtonSwitch::Ntsync),
+            Section::Proton,
+            "ntsync",
+        ),
+        (Spot::Variables, Section::Proton, "None set."),
+        (Spot::ExtraFolders, Section::Folders, "Extra folders"),
+        (Spot::Writable(1), Section::Folders, "Read-only"),
+        (Spot::DailyCheck, Section::Updates, "Check every day"),
+        (
+            Spot::Sandbox,
+            Section::Advanced,
+            "The game sees only its own folders and the extra folders.",
+        ),
+        (
+            Spot::Recommended(Section::Updates),
+            Section::Updates,
+            "BACK TO RECOMMENDED",
+        ),
+    ] {
+        let mut screen = screens::settings(section);
+        screen.more.unsaved = Some(spot);
+        opened.display(&screen);
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            opened.settle();
+            let words = opened.words();
+            let at: Vec<usize> = (0..words.len()).filter(|&at| words[at] == D11).collect();
+            assert_eq!(
+                at.iter()
+                    .map(|&at| words[at - 1].as_str())
+                    .collect::<Vec<_>>(),
+                [before],
+                "{spot:?} at {width}x{height}: {words:?}"
+            );
+            opened.assert_tidy_in_view(&format!("{spot:?} at {width}x{height}"));
+            let picture = opened.headless.picture(width, height);
+            let name = format!("{spot:?}").replace(['(', ')'], "-");
+            picture.write(&pictures().join(format!("unsaved-{name}-{width}x{height}.ppm")));
+            let line = opened.text(D11);
+            let contrast = lowest_contrast(&picture, &line);
+            assert!(
+                contrast >= 4.5,
+                "{spot:?} at {width}x{height}: {contrast:.2}"
+            );
+        }
+    }
+    // Another section's control says nothing here.
+    let mut screen = screens::settings(Section::Proton);
+    screen.more.unsaved = Some(Spot::Recommended(Section::Updates));
+    opened.display(&screen);
+    assert!(!opened.words().iter().any(|word| word == D11));
+}
+
+#[test]
+fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build() {
+    const B4: &str = "The extra folder /mnt/films can't be found. Plug in its drive, or remove it from the list.";
+    const P1: &str =
+        "GE-Proton 10-4 needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 or newer.";
+    let dir = pictures();
+    let mut folders = screens::settings(Section::Folders);
+    folders.more.folders.extra.push(sixstar::ui::ExtraFolder {
+        path: "/mnt/films".into(),
+        writable: false,
+        problem: Some(B4.into()),
+    });
+    let build = |name: &str, refused: Option<&str>| ProtonBuild {
+        name: name.into(),
+        refused: refused.map(String::from),
+    };
+    let mut installed = screens::settings(Section::Proton);
+    installed.more.proton.builds = vec![
+        build("GE-Proton11-17", None),
+        build("GE-Proton11-20", None),
+        build("GE-Proton10-4", Some(P1)),
+    ];
+    installed.more.proton.chosen = 1;
+    let mut older = installed.clone();
+    older.more.proton.chosen = 2;
+    let opened = Opened::new(&folders, SIZES[0]);
+    for (name, screen, value, sentence) in [
+        ("folders-refused", &folders, "/mnt/films", Some(B4)),
+        ("proton-installed", &installed, "GE-Proton11-20", None),
+        ("proton-older", &older, "GE-Proton10-4", Some(P1)),
+    ] {
+        opened.display(screen);
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            picture.write(&dir.join(format!("{name}-{width}x{height}.ppm")));
+            let what = format!("{name} at {width}x{height}");
+            let words = opened.words();
+            let at = words
+                .iter()
+                .position(|word| word == value)
+                .unwrap_or_else(|| panic!("{what}: no {value} in {words:?}"));
+            // The sentence stands in the row of the value it is about.
+            if let Some(sentence) = sentence {
+                let row = &words[at.saturating_sub(2)..words.len().min(at + 3)];
+                assert!(row.iter().any(|word| word == sentence), "{what}: {words:?}");
+            }
+            for text in opened.texts() {
+                let contrast = lowest_contrast(&picture, &text);
+                assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
+            }
+            opened.assert_tidy_in_view(&what);
+        }
+    }
 }
 
 #[test]

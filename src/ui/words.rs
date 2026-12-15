@@ -7,6 +7,10 @@ use std::time::SystemTime;
 use crate::engine::find::{Character, Stop};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
+#[cfg(target_os = "linux")]
+use crate::engine::sandbox;
+#[cfg(target_os = "linux")]
+use crate::engine::setup::SetupError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
 use crate::ui::screen::{Ending, Source, Which};
 
@@ -15,6 +19,11 @@ pub(crate) const FAULT: &str = "Sixstar ran into a fault of its own, so the game
                                 Open Logs, and send the report from there.";
 pub(crate) const NOT_SAVED: &str = "Sixstar couldn't save this change, so it lasts only until you \
                                     close Sixstar. Check that the drive isn't full.";
+/// Beside the data folder when the folder the person chose could not be written to the settings,
+/// which leave the data folder as it was.
+#[cfg(target_os = "linux")]
+pub(crate) const DATA_FOLDER_NOT_SAVED: &str =
+    "Sixstar couldn't save the data folder you chose. Check that the drive isn't full.";
 
 pub(crate) const NO_GAME_FOLDER: &str = "Neither this folder nor the folders in it hold the \
                                          game's files. Choose the folder that does.";
@@ -171,7 +180,7 @@ pub(crate) fn problem(problem: &Problem) -> String {
             );
             match package {
                 Some(package) => format!("{first} Update the {package} package."),
-                // PLACEHOLDER(copy): the table has no form without a package for this sentence.
+                // The form for a computer whose package name is unknown.
                 None => first,
             }
         }
@@ -223,7 +232,7 @@ pub(crate) fn problem(problem: &Problem) -> String {
         } => {
             let fix = match package {
                 Some(package) => format!("Install the {package} package to use it."),
-                // PLACEHOLDER(copy): the table has no form without a package for this sentence.
+                // The form for a computer whose package name is unknown.
                 None => format!("Install {}'s driver to use it.", maker_name(*maker)),
             };
             format!(
@@ -290,7 +299,7 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
     format!(
         "Choosing folders in a window needs the {} package. Until it's installed, type the path \
          instead.",
-        // PLACEHOLDER(copy): the table has no form without a package for this sentence.
+        // The form for a computer whose package name is unknown.
         package.unwrap_or("xdg-desktop-portal")
     )
 }
@@ -507,6 +516,88 @@ fn shown_path(path: &Path, home: Option<&Path>) -> String {
         None => path.to_string_lossy().into_owned(),
     };
     shown.replace(char::is_control, "\u{fffd}")
+}
+
+/// Beside Play while an extra folder says why the sandbox would refuse it.
+#[cfg(target_os = "linux")]
+pub(crate) const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in More settings.";
+
+/// Why the sandbox would refuse an extra folder, beside it on the Folders page. `home` and
+/// `config` are the folders the sandbox was told to keep from the game.
+#[cfg(target_os = "linux")]
+pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -> String {
+    use sandbox::Error;
+    let shown = |path: &Path| path.to_string_lossy().into_owned();
+    match error {
+        Error::NotAFullPath(path) => format!(
+            "Extra folders need a full path, starting with /. Choose {} again.",
+            shown(path)
+        ),
+        Error::Missing(path) => format!(
+            "The extra folder {} can't be found. Plug in its drive, or remove it from the list.",
+            shown(path)
+        ),
+        Error::Unreadable { path, .. } => format!(
+            "Sixstar can't open the extra folder {}. Check that you may read it, or remove it \
+             from the list.",
+            shown(path)
+        ),
+        Error::Protected { folder, protected } => {
+            let what = if protected == home {
+                "your whole home folder"
+            } else if protected == config {
+                "Sixstar's settings"
+            } else {
+                "system files"
+            };
+            format!(
+                "The extra folder {} would show the game {what}, which the sandbox keeps from it. \
+                 Choose a folder further down.",
+                shown(folder)
+            )
+        }
+        Error::Overlap { folder, other } => format!(
+            "The writable folder {} overlaps {}. Make it read-only, or choose folders that don't \
+             lie in each other.",
+            shown(folder),
+            shown(other)
+        ),
+        // The check of the extra folders gives none of these.
+        Error::BubblewrapMissing
+        | Error::NamespacesForbidden { .. }
+        | Error::Variable(_)
+        | Error::NoWaylandSocket(_)
+        | Error::OutputIsATerminal
+        | Error::Setup { .. }
+        | Error::Start(_) => FAULT.to_owned(),
+    }
+}
+
+/// Why an installed Proton cannot be picked, beside it on the Proton page; `name` is its folder's.
+/// `None` where no sentence says it.
+#[cfg(target_os = "linux")]
+pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
+    match error {
+        SetupError::OtherRuntime { .. } => Some(format!(
+            "GE-Proton {} needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 or \
+             newer.",
+            name.strip_prefix("GE-Proton").unwrap_or(name)
+        )),
+        SetupError::ProtonGone { .. } => Some(format!(
+            "The Proton you picked, {name}, can't be found any more. Pick another in More \
+             settings."
+        )),
+        SetupError::Cancelled
+        | SetupError::NoPython { .. }
+        | SetupError::Offline { .. }
+        | SetupError::Fetch { .. }
+        | SetupError::ProtonFailed { .. }
+        | SetupError::Incomplete { .. }
+        | SetupError::Sandbox(_)
+        | SetupError::NotUnicode { .. }
+        | SetupError::DiskFull { .. }
+        | SetupError::File { .. } => None,
+    }
 }
 
 /// A variable the table of settings does not take, beside the field it was typed into.

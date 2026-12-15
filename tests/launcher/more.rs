@@ -1,0 +1,749 @@
+//! More settings do what they say: the data folder and the extra folders come from the desktop's
+//! window to choose in and are judged as the start judges them, the Proton picker lists the
+//! GE-Protons installed for Steam, and a change that cannot be saved says so beside its control.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sixstar::engine::state::{ExtraFolder, Proton, Settings, State};
+use sixstar::ui::{Event, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
+
+use crate::chooser::{Answer, Asked, Bus, portal};
+use crate::{FakeCheck, Home, Run, Setup};
+
+const D1: &str =
+    "The data folder needs a full path, starting with /. Choose it again in More settings.";
+const D2: &str =
+    "The data folder is a file, not a folder. Choose another data folder in More settings.";
+const D3: &str = "Sixstar keeps its files apart from the game's, so the data folder can't be in \
+                  or around the game folder. Choose another data folder in More settings.";
+const D4: &str = "The data folder can't hold Sixstar's settings or lie inside them. Choose \
+                  another data folder in More settings.";
+const D5: &str =
+    "Sixstar isn't allowed to write to the data folder. Choose another one in More settings.";
+const D6: &str = "Sixstar can't open its data folder. Check that its drive is plugged in, or \
+                  choose another one in More settings.";
+const D11: &str = "Sixstar couldn't save this change, so it lasts only until you close Sixstar. \
+                   Check that the drive isn't full.";
+const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in More settings.";
+const DATA_FOLDER_NOT_SAVED: &str =
+    "Sixstar couldn't save the data folder you chose. Check that the drive isn't full.";
+
+fn checked(run: &mut Run) -> Screen {
+    run.until("the check answered", |screen| {
+        screen.stage != Stage::Checking
+    })
+}
+
+/// A launcher whose desktop portal answers each choice with the next of `chosen`.
+fn with_portal(home: &Home, chosen: &[&Path]) -> (Run, Bus, std::sync::mpsc::Receiver<Asked>) {
+    let bus = Bus::start(&home.root);
+    let asked = portal(
+        &bus,
+        Answer::InTurn(
+            chosen
+                .iter()
+                .map(|path| format!("file://{}", path.display()))
+                .collect(),
+        ),
+    );
+    let run = Run::start_with(
+        home,
+        &FakeCheck::default(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..Setup::default()
+        },
+    );
+    (run, bus, asked)
+}
+
+fn keep(home: &Home, settings: &Settings) {
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+}
+
+/// A folder only its owner may enter and read, as `mode` lets them.
+fn folder_with_mode(path: &Path, mode: u32) -> PathBuf {
+    fs::create_dir_all(path).expect("create the folder");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set its mode");
+    path.to_owned()
+}
+
+#[test]
+fn change_judges_the_new_data_folder_and_the_next_start_uses_it() {
+    let home = Home::new("change-data-folder");
+    let chosen = home.root.join("bigger-disk/sixstar");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let (mut run, _bus, asked) = with_portal(&home, &[&chosen]);
+    let before = checked(&mut run);
+    assert_eq!(before.more.folders.data_folder, Some(home.folders().data));
+
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("the new data folder", |screen| {
+        screen.more.folders.data_folder.as_deref() == Some(chosen.as_path())
+    });
+    assert_eq!(
+        asked.recv().expect("the portal was asked"),
+        Asked {
+            title: "Data folder".to_owned(),
+            directory: true,
+            current_folder: Some([home.root.as_os_str().as_encoded_bytes(), b"\0"].concat()),
+        }
+    );
+    assert_eq!(shown.more.folders.data_folder_problem, None);
+    assert_eq!(shown.stage, Stage::Ready);
+    assert!(shown.more.folders.changed);
+    assert_eq!(home.settings().data_folder, Some(chosen.clone()));
+
+    drop(run);
+    let mut next = Run::start(&home, &FakeCheck::default());
+    let shown = checked(&mut next);
+    assert_eq!(shown.more.folders.data_folder, Some(chosen));
+    assert_eq!(shown.stage, Stage::Ready);
+}
+
+#[test]
+fn a_refused_data_folder_says_why_beside_it_and_the_one_in_use_stays() {
+    let home = Home::new("refused-data-folder");
+    let game = home.game_folder("my-game");
+    let mut kept = Settings::default();
+    kept.game_folder = Some(game.clone());
+    keep(&home, &kept);
+    let file = home.file("a-file", b"text");
+    let locked = folder_with_mode(&home.root.join("locked"), 0o000);
+    let read_only = folder_with_mode(&home.root.join("read-only"), 0o500);
+    let refused = [
+        (file, D2),
+        (game.join("inside"), D3),
+        (home.folders().config, D4),
+        (read_only.clone(), D5),
+        (locked.join("inner"), D6),
+    ];
+    let picks: Vec<&Path> = refused.iter().map(|(path, _)| path.as_path()).collect();
+    let (mut run, _bus, _asked) = with_portal(&home, &picks);
+    checked(&mut run);
+    for (path, sentence) in &refused {
+        run.handle(Event::ChooseDataFolder);
+        let shown = run.until(sentence, |screen| {
+            screen.more.folders.data_folder_problem.as_deref() == Some(*sentence)
+        });
+        assert_eq!(
+            shown.more.folders.data_folder,
+            Some(home.folders().data),
+            "{path:?}"
+        );
+        // The folder in use works: nothing blocks Play.
+        assert_eq!(shown.stage, Stage::Ready, "{path:?}");
+        assert_eq!(home.settings().data_folder, None, "{path:?}");
+    }
+    for folder in [&locked, &read_only] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).expect("open it again");
+    }
+}
+
+#[test]
+fn a_data_folder_refused_at_the_start_says_why_on_its_page_and_can_be_changed_there() {
+    let home = Home::new("refused-at-start");
+    let mut kept = Settings::default();
+    kept.data_folder = Some("relative/data".into());
+    keep(&home, &kept);
+    let chosen = home.root.join("good");
+    let (mut run, _bus, asked) = with_portal(&home, &[&chosen]);
+    let shown = run.until("refused", |screen| {
+        matches!(screen.stage, Stage::Blocked(_))
+    });
+    assert_eq!(shown.stage, Stage::Blocked(D1.to_owned()));
+    assert_eq!(shown.more.folders.data_folder_problem.as_deref(), Some(D1));
+    assert_eq!(
+        shown.more.folders.data_folder.as_deref(),
+        Some(Path::new("relative/data"))
+    );
+
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("the new data folder", |screen| {
+        screen.more.folders.data_folder.as_deref() == Some(chosen.as_path())
+    });
+    // A path that is not a full one gives the desktop no folder to start in.
+    assert_eq!(
+        asked.recv().expect("the portal was asked"),
+        folder_asked("Data folder", None)
+    );
+    assert_eq!(shown.stage, Stage::Ready);
+    assert_eq!(shown.more.folders.data_folder_problem, None);
+    assert_eq!(home.settings().data_folder, Some(chosen));
+}
+
+#[test]
+fn back_to_recommended_judges_the_default_data_folder_and_uses_it() {
+    let home = Home::new("recommended-data-folder");
+    let chosen = home.root.join("chosen");
+    let mut kept = Settings::default();
+    kept.data_folder = Some(chosen.clone());
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = checked(&mut run);
+    assert_eq!(shown.more.folders.data_folder, Some(chosen));
+
+    run.handle(Event::Recommended(Section::Folders));
+    let shown = run.until("the default data folder", |screen| {
+        !screen.more.folders.changed
+    });
+    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    assert_eq!(home.settings().data_folder, None);
+    assert_eq!(shown.stage, Stage::Ready);
+}
+
+/// Asks for the desktop's window with `event` until it opens: one opens at a time, so a choice
+/// asked for while the last one is still being taken in opens nothing.
+fn choose_until_asked(run: &Run, event: &Event, asked: &std::sync::mpsc::Receiver<Asked>) -> Asked {
+    for _ in 0..10 {
+        run.handle(event.clone());
+        if let Ok(asked) = asked.recv_timeout(Duration::from_secs(2)) {
+            return asked;
+        }
+    }
+    panic!("the portal was never asked");
+}
+
+/// Chooses the data folder twice: the second window opens only once the first choice was taken in.
+fn choose_data_folder_and_wait(run: &Run, asked: &std::sync::mpsc::Receiver<Asked>) {
+    for _ in 0..2 {
+        choose_until_asked(run, &Event::ChooseDataFolder, asked);
+    }
+}
+
+/// The portal's question for a folder, starting in `start_in`.
+fn folder_asked(title: &str, start_in: Option<&Path>) -> Asked {
+    Asked {
+        title: title.to_owned(),
+        directory: true,
+        current_folder: start_in
+            .map(|folder| [folder.as_os_str().as_encoded_bytes(), b"\0"].concat()),
+    }
+}
+
+#[test]
+fn change_writes_no_settings_another_launcher_holds() {
+    let home = Home::new("held-settings");
+    let other = State::open(home.folders()).expect("another launcher's claim");
+    let chosen = home.root.join("chosen");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let (mut run, _bus, asked) = with_portal(&home, &[&chosen]);
+    let held = run.until("held", |screen| matches!(screen.stage, Stage::Blocked(_)));
+    choose_data_folder_and_wait(&run, &asked);
+    let shown = run.until("the same", |screen| screen.stage == held.stage);
+    assert_eq!(shown.more.folders.data_folder_problem, None);
+    assert!(
+        !home.folders().config.join("settings.json").exists(),
+        "a settings file was written beside another launcher"
+    );
+    drop(other);
+}
+
+#[test]
+fn change_over_a_settings_file_that_cannot_be_read_keeps_that_file_aside() {
+    let home = Home::new("unreadable-settings");
+    let config = home.folders().config;
+    fs::create_dir_all(&config).expect("create the settings folder");
+    fs::write(config.join("settings.json"), "not settings").expect("write the settings");
+    // The recommended data folder is a file.
+    fs::write(home.folders().data, "a file").expect("put a file in its place");
+    let chosen = home.root.join("chosen");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
+    run.until("refused", |screen| {
+        screen.stage == Stage::Blocked(D2.to_owned())
+    });
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("the new data folder", |screen| {
+        screen.more.folders.data_folder.as_deref() == Some(chosen.as_path())
+    });
+    assert_eq!(shown.stage, Stage::Ready);
+    assert_eq!(shown.more.folders.data_folder_problem, None);
+    assert_eq!(home.settings().data_folder, Some(chosen));
+    assert_eq!(
+        fs::read(config.join("settings.json.unreadable")).expect("the file kept aside"),
+        b"not settings"
+    );
+}
+
+#[test]
+fn a_choice_that_cannot_be_saved_says_so_beside_the_data_folder_and_keeps_the_one_in_use() {
+    let home = Home::new("choice-not-saved");
+    let chosen = home.root.join("chosen");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
+    let before = checked(&mut run);
+    // In the way of the settings file's new copy, as a full disk would be.
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("not saved", |screen| {
+        screen.more.folders.data_folder_problem.as_deref() == Some(DATA_FOLDER_NOT_SAVED)
+    });
+    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    assert_eq!(shown.stage, before.stage);
+    assert!(
+        run.log
+            .lock()
+            .expect("the log")
+            .iter()
+            .any(|line| line.starts_with("saving the settings: ")),
+        "the save's error goes to the log"
+    );
+    fs::remove_dir_all(&blocker).expect("free the way");
+    // The next change that is saved keeps the data folder in use.
+    run.handle(Event::ProtonSwitch(ProtonSwitch::Hdr, true));
+    run.until("saved", |screen| {
+        screen.more.proton.on.contains(&ProtonSwitch::Hdr)
+    });
+    let settings = home.settings();
+    assert_eq!((settings.data_folder, settings.hdr), (None, true));
+}
+
+#[test]
+fn a_choice_after_a_refused_start_that_cannot_be_saved_says_so_beside_the_data_folder() {
+    let home = Home::new("refused-choice-not-saved");
+    // The recommended data folder is a file.
+    fs::write(home.folders().data, "a file").expect("put a file in its place");
+    let chosen = home.root.join("chosen");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
+    run.until("refused", |screen| {
+        screen.stage == Stage::Blocked(D2.to_owned())
+    });
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
+    run.handle(Event::ChooseDataFolder);
+    let shown = run.until("not saved", |screen| {
+        screen.more.folders.data_folder_problem.as_deref() == Some(DATA_FOLDER_NOT_SAVED)
+    });
+    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    assert_eq!(shown.stage, Stage::Blocked(D2.to_owned()));
+    fs::remove_dir_all(&blocker).expect("free the way");
+    assert!(!home.folders().config.join("settings.json").exists());
+}
+
+#[test]
+fn a_data_folder_another_launcher_uses_is_refused_beside_the_row() {
+    let home = Home::new("data-folder-in-use");
+    let chosen = home.root.join("theirs");
+    let other = State::open(sixstar::engine::state::Folders {
+        config: home.root.join("their-config"),
+        data: chosen.clone(),
+    })
+    .expect("another launcher on its own settings");
+    let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
+    checked(&mut run);
+    run.handle(Event::ChooseDataFolder);
+    let in_use = "Sixstar is already open. Switch to that window, or close it and open Sixstar \
+                  again.";
+    let shown = run.until("refused", |screen| {
+        screen.more.folders.data_folder_problem.as_deref() == Some(in_use)
+    });
+    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    assert_eq!(shown.stage, Stage::Ready);
+    assert_eq!(home.settings().data_folder, None);
+    drop(other);
+}
+
+#[test]
+fn choosing_the_recommended_data_folder_keeps_it_the_recommended_one() {
+    let home = Home::new("recommended-chosen");
+    let (mut run, _bus, asked) = with_portal(&home, &[&home.folders().data]);
+    checked(&mut run);
+    choose_data_folder_and_wait(&run, &asked);
+    let shown = run.until("unchanged", |screen| !screen.more.folders.changed);
+    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    assert_eq!(home.settings().data_folder, None);
+}
+
+#[test]
+fn add_folder_adds_a_read_only_folder_once() {
+    let home = Home::new("add-folder");
+    let shots = home.root.join("shots");
+    let music = home.root.join("music");
+    for folder in [&shots, &music] {
+        fs::create_dir_all(folder).expect("create the folder");
+    }
+    let (mut run, _bus, asked) = with_portal(&home, &[&shots, &shots, &music]);
+    checked(&mut run);
+    let first = choose_until_asked(&run, &Event::AddExtraFolder, &asked);
+    assert_eq!(first, folder_asked("Extra folders", None));
+    // The next one starts where the last one added lies.
+    for _ in 0..2 {
+        let next = choose_until_asked(&run, &Event::AddExtraFolder, &asked);
+        assert_eq!(next, folder_asked("Extra folders", Some(&home.root)));
+    }
+    let shown = run.until("both added", |screen| screen.more.folders.extra.len() == 2);
+    let folders: Vec<(PathBuf, bool, Option<String>)> = shown
+        .more
+        .folders
+        .extra
+        .into_iter()
+        .map(|folder| (folder.path, folder.writable, folder.problem))
+        .collect();
+    assert_eq!(
+        folders,
+        [(shots.clone(), false, None), (music.clone(), false, None)]
+    );
+    assert_eq!(
+        home.settings().extra_folders,
+        [
+            ExtraFolder::new(shots, false),
+            ExtraFolder::new(music, false)
+        ]
+    );
+}
+
+#[test]
+fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
+    let home = Home::new("refused-extra");
+    let game = home.game_folder("my-game");
+    let exe = home.exe("my-game/game.exe");
+    let locked = folder_with_mode(&home.root.join("locked"), 0o000);
+    let music = home.root.join("music");
+    fs::create_dir_all(&music).expect("create a folder");
+    let around = home.root.join("around");
+    let mut kept = Settings::default();
+    kept.game_folder = Some(game.clone());
+    kept.game_exe = Some(exe);
+    kept.extra_folders = vec![
+        ExtraFolder::new("shots".into(), false),
+        ExtraFolder::new(home.root.join("unplugged"), false),
+        ExtraFolder::new(locked.join("inner"), false),
+        ExtraFolder::new(home.root.clone(), false),
+        ExtraFolder::new(home.folders().config, false),
+        ExtraFolder::new("/etc".into(), false),
+        ExtraFolder::new(around.clone(), true),
+        ExtraFolder::new(music, false),
+    ];
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("the extra folders judged", |screen| {
+        screen
+            .more
+            .folders
+            .extra
+            .iter()
+            .any(|folder| folder.problem.is_some())
+    });
+    let root = home.root.display();
+    let problems: Vec<Option<String>> = shown
+        .more
+        .folders
+        .extra
+        .iter()
+        .map(|folder| folder.problem.clone())
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            Some("Extra folders need a full path, starting with /. Choose shots again.".to_owned()),
+            Some(format!(
+                "The extra folder {root}/unplugged can't be found. Plug in its drive, or remove it \
+                 from the list."
+            )),
+            Some(format!(
+                "Sixstar can't open the extra folder {root}/locked/inner. Check that you may read \
+                 it, or remove it from the list."
+            )),
+            Some(format!(
+                "The extra folder {root} would show the game your whole home folder, which the \
+                 sandbox keeps from it. Choose a folder further down."
+            )),
+            Some(format!(
+                "The extra folder {root}/config would show the game Sixstar's settings, which the \
+                 sandbox keeps from it. Choose a folder further down."
+            )),
+            Some(
+                "The extra folder /etc would show the game system files, which the sandbox keeps \
+                 from it. Choose a folder further down."
+                    .to_owned()
+            ),
+            Some(format!(
+                "The writable folder {} overlaps {}. Make it read-only, or choose folders that \
+                 don't lie in each other.",
+                around.display(),
+                game.display()
+            )),
+            None,
+        ]
+    );
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+
+    // Without the sandbox the game sees every folder anyway.
+    run.handle(Event::SandboxOff(true));
+    let shown = run.until("sandbox off", |screen| screen.more.advanced.sandbox_off);
+    assert!(
+        shown
+            .more
+            .folders
+            .extra
+            .iter()
+            .all(|folder| folder.problem.is_none())
+    );
+    assert_eq!(shown.stage, Stage::Ready);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("open it again");
+}
+
+#[test]
+fn an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front() {
+    let home = Home::new("unplugged");
+    let drive = home.root.join("drive/films");
+    let mut kept = Settings::default();
+    kept.extra_folders = vec![ExtraFolder::new(drive.clone(), false)];
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("refused", |screen| {
+        screen.more.folders.extra[0].problem.is_some()
+    });
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+
+    fs::create_dir_all(&drive).expect("plug the drive in");
+    run.launcher.came_to_front();
+    let shown = run.until("taken", |screen| {
+        screen.more.folders.extra[0].problem.is_none()
+    });
+    assert_eq!(shown.stage, Stage::Ready);
+}
+
+#[test]
+fn the_folder_of_the_run_logs_may_be_shown_but_not_written() {
+    let home = Home::new("logs-folder");
+    // The data folder's logs, where the start puts the run log it lets the game write.
+    let log = sixstar::engine::state::RunLog::create(&home.folders().data).expect("a run log");
+    let logs = log.path().parent().expect("the log's folder").to_owned();
+    drop(log);
+    let mut kept = Settings::default();
+    kept.extra_folders = vec![ExtraFolder::new(logs.clone(), true)];
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("refused", |screen| {
+        screen.more.folders.extra[0].problem.is_some()
+    });
+    let logs_shown = logs.display();
+    assert_eq!(
+        shown.more.folders.extra[0].problem,
+        Some(format!(
+            "The writable folder {logs_shown} overlaps {logs_shown}. Make it read-only, or choose \
+             folders that don't lie in each other."
+        ))
+    );
+    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
+
+    run.handle(Event::ExtraWritable(0, false));
+    let shown = run.until("taken", |screen| {
+        !screen.more.folders.extra[0].writable && screen.more.folders.extra[0].problem.is_none()
+    });
+    assert_eq!(shown.stage, Stage::Ready);
+}
+
+#[test]
+fn the_folder_of_the_wayland_session_is_refused_before_the_start() {
+    // Short names: a socket's path holds about a hundred bytes.
+    let home = Home::new("wl");
+    let session = home.root.join("s");
+    fs::create_dir_all(&session).expect("create the session's folder");
+    let socket = session.join("wayland-0");
+    let _listening = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    let mut kept = Settings::default();
+    kept.extra_folders = vec![ExtraFolder::new(session.clone(), false)];
+    keep(&home, &kept);
+    let check = FakeCheck {
+        wayland: Some(socket),
+        ..FakeCheck::default()
+    };
+    let mut run = Run::start(&home, &check);
+    let shown = run.until("refused", |screen| {
+        screen.more.folders.extra[0].problem.is_some()
+    });
+    assert_eq!(
+        shown.more.folders.extra[0].problem,
+        Some(format!(
+            "The extra folder {} would show the game system files, which the sandbox keeps from \
+             it. Choose a folder further down.",
+            session.display()
+        ))
+    );
+}
+
+/// A Proton's folder as GE-Proton's releases lay it out; `runtime` is the runtime its manifest
+/// asks for, none for a folder without one.
+pub(crate) fn proton(folder: &Path, runtime: Option<&str>) {
+    fs::create_dir_all(folder).expect("create a Proton's folder");
+    fs::write(folder.join("proton"), "#!/usr/bin/env python3\n").expect("write its script");
+    if let Some(runtime) = runtime {
+        fs::write(
+            folder.join("toolmanifest.vdf"),
+            format!(
+                "\"manifest\"\n{{\n  \"version\" \"2\"\n  \"commandline\" \"/proton %verb%\"\n  \
+                 \"require_tool_appid\" \"{runtime}\"\n  \"use_sessions\" \"1\"\n}}\n"
+            ),
+        )
+        .expect("write its manifest");
+    }
+}
+
+/// The runtime GE-Proton 11 asks for, which Sixstar brings, and the one older releases ask for.
+pub(crate) const STEAM_RUNTIME_4: &str = "4183110";
+const STEAM_RUNTIME_3: &str = "1628350";
+
+#[test]
+fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
+    let home = Home::new("installed-protons");
+    let steam = home.root.join(".local/share/Steam/compatibilitytools.d");
+    let link = home.root.join(".steam/root/compatibilitytools.d");
+    proton(&steam.join("GE-Proton11-17"), Some(STEAM_RUNTIME_4));
+    proton(&steam.join("GE-Proton10-4"), Some(STEAM_RUNTIME_3));
+    // Before 10-4 by its numbers, after it by its letters.
+    proton(&steam.join("GE-Proton9-27"), Some(STEAM_RUNTIME_3));
+    // A folder left half unpacked, and a tool that is no GE-Proton.
+    proton(&steam.join("GE-Proton11-1"), None);
+    proton(&steam.join("Luxtorpeda"), Some(STEAM_RUNTIME_4));
+    proton(&link.join("GE-Proton11-20"), Some(STEAM_RUNTIME_4));
+    // The same build, through a link in the other folder.
+    symlink(steam.join("GE-Proton11-17"), link.join("GE-Proton11-17")).expect("link a build");
+    // The one in use was removed since.
+    let gone = home.root.join("GE-Proton11-9");
+    let mut kept = Settings::default();
+    kept.proton = Proton::installed(gone);
+    keep(&home, &kept);
+
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("the builds listed", |screen| {
+        screen.more.proton.builds.len() > 2
+    });
+    let builds: Vec<(&str, Option<&str>)> = shown.more.proton.builds[1..]
+        .iter()
+        .map(|build| (build.name.as_str(), build.refused.as_deref()))
+        .collect();
+    assert_eq!(
+        builds,
+        [
+            ("GE-Proton11-20", None),
+            ("GE-Proton11-17", None),
+            (
+                "GE-Proton10-4",
+                Some(
+                    "GE-Proton 10-4 needs an older runtime Sixstar doesn't set up. Pick \
+                     GE-Proton 11 or newer."
+                )
+            ),
+            (
+                "GE-Proton9-27",
+                Some(
+                    "GE-Proton 9-27 needs an older runtime Sixstar doesn't set up. Pick \
+                     GE-Proton 11 or newer."
+                )
+            ),
+            (
+                "GE-Proton11-9",
+                Some(
+                    "The Proton you picked, GE-Proton11-9, can't be found any more. Pick another \
+                     in More settings."
+                )
+            ),
+        ]
+    );
+    assert_eq!(shown.more.proton.builds[0].refused, None);
+    assert_eq!(shown.more.proton.chosen, 5);
+
+    run.handle(Event::PickProton(2));
+    let shown = run.until("picked", |screen| screen.more.proton.chosen == 2);
+    assert_eq!(
+        home.settings().proton,
+        Proton::installed(steam.join("GE-Proton11-17"))
+    );
+    assert_eq!(shown.more.updates.proton.as_deref(), Some("GE-Proton11-17"));
+
+    // The older one is shown with why, and the one picked before stays in use.
+    run.handle(Event::PickProton(3));
+    let shown = run.until("shown", |screen| screen.more.proton.chosen == 3);
+    assert_eq!(
+        home.settings().proton,
+        Proton::installed(steam.join("GE-Proton11-17"))
+    );
+    assert_eq!(shown.more.updates.proton.as_deref(), Some("GE-Proton11-17"));
+    run.handle(Event::PickProton(5));
+    run.until("shown", |screen| screen.more.proton.chosen == 5);
+    assert_eq!(
+        home.settings().proton,
+        Proton::installed(steam.join("GE-Proton11-17"))
+    );
+    // Back on the page later, the picker shows the build in use again.
+    for leave in [
+        Event::Back,
+        Event::ShowSection(Section::Folders),
+        Event::OpenLogs,
+    ] {
+        run.handle(Event::OpenSettings);
+        run.handle(Event::ShowSection(Section::Proton));
+        run.handle(Event::PickProton(3));
+        run.until("shown", |screen| screen.more.proton.chosen == 3);
+        run.handle(leave.clone());
+        let shown = run.until("left", |screen| screen.more.proton.chosen == 2);
+        assert_eq!(
+            shown.more.proton.builds[shown.more.proton.chosen].name, "GE-Proton11-17",
+            "{leave:?}"
+        );
+    }
+
+    run.handle(Event::PickProton(0));
+    run.until("tested", |screen| screen.more.proton.chosen == 0);
+    assert_eq!(home.settings().proton, Proton::tested());
+}
+
+#[test]
+fn a_build_steam_lists_through_a_link_of_another_name_is_listed() {
+    let home = Home::new("proton-link-name");
+    let unpacked = home.root.join("protons/unpacked-here");
+    proton(&unpacked, Some(STEAM_RUNTIME_4));
+    let steam = home.root.join(".local/share/Steam/compatibilitytools.d");
+    fs::create_dir_all(&steam).expect("create Steam's folder");
+    symlink(&unpacked, steam.join("GE-Proton11-20")).expect("link the build");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = run.until("listed", |screen| screen.more.proton.builds.len() == 2);
+    assert_eq!(shown.more.proton.builds[1].name, "unpacked-here");
+    assert_eq!(shown.more.proton.builds[1].refused, None);
+    run.handle(Event::PickProton(1));
+    run.until("picked", |screen| screen.more.proton.chosen == 1);
+    assert_eq!(home.settings().proton, Proton::installed(unpacked));
+}
+
+#[test]
+fn a_change_that_cannot_be_saved_says_so_beside_its_control() {
+    let home = Home::new("unsaved");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    checked(&mut run);
+    // In the way of the settings file's new copy, as a full disk would be.
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
+
+    run.handle(Event::ProtonSwitch(ProtonSwitch::Ntsync, true));
+    let shown = run.until("not saved", |screen| screen.more.unsaved.is_some());
+    assert_eq!(shown.more.unsaved, Some(Spot::Switch(ProtonSwitch::Ntsync)));
+    // The change holds until the launcher closes.
+    assert!(shown.more.proton.on.contains(&ProtonSwitch::Ntsync));
+    assert_eq!(shown.stage, Stage::Advised(D11.to_owned()));
+
+    run.handle(Event::DailyCheck(false));
+    let shown = run.until("not saved", |screen| {
+        screen.more.unsaved == Some(Spot::DailyCheck)
+    });
+    assert!(!shown.more.updates.daily);
+
+    fs::remove_dir_all(&blocker).expect("free the way");
+    run.handle(Event::ProtonSwitch(ProtonSwitch::Hdr, true));
+    let shown = run.until("saved", |screen| screen.more.unsaved.is_none());
+    assert_eq!(shown.stage, Stage::Ready);
+    let settings = home.settings();
+    assert_eq!(
+        (settings.ntsync, settings.hdr, settings.daily_update_check),
+        (true, true, false)
+    );
+}

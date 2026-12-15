@@ -10,9 +10,10 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
     AppWindow, FolderView, PageView, ProfileSettingView, RunView, SectionView, SettingsView,
+    SpotView,
 };
 use crate::ui::screen::{
-    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Variable,
+    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -29,7 +30,32 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         Page::Logs => view.set_page(PageView::Logs),
     }
     show_more(&view, &screen.more);
+    show_unsaved(&view, screen);
     show_logs(&view, &screen.logs, SystemTime::now());
+}
+
+/// Puts the sentence of a change that could not be saved beside its control.
+fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
+    let (spot, folder) = match screen.more.unsaved {
+        Some(Spot::ProtonVersion) => (SpotView::ProtonVersion, 0),
+        Some(Spot::Switch(ProtonSwitch::RawInput)) => (SpotView::RawInput, 0),
+        Some(Spot::Switch(ProtonSwitch::NoFrame)) => (SpotView::NoFrame, 0),
+        Some(Spot::Switch(ProtonSwitch::Hdr)) => (SpotView::Hdr, 0),
+        Some(Spot::Switch(ProtonSwitch::Ntsync)) => (SpotView::Ntsync, 0),
+        Some(Spot::Variables) => (SpotView::Variables, 0),
+        Some(Spot::ExtraFolders) => (SpotView::ExtraFolders, 0),
+        Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
+        Some(Spot::DailyCheck) => (SpotView::Daily, 0),
+        Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
+        // Every section has one: the one of the section in front.
+        Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
+            (SpotView::Recommended, 0)
+        }
+        None | Some(Spot::Recommended(_)) => (SpotView::None, 0),
+    };
+    view.set_unsaved(words::NOT_SAVED.into());
+    view.set_unsaved_at(spot);
+    view.set_unsaved_folder(folder);
 }
 
 fn show_more(view: &SettingsView<'_>, more: &More) {

@@ -195,6 +195,9 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             variables.set(name, "1");
         }
     }
+    if !settings.ntsync {
+        variables.set("PROTON_NO_NTSYNC", "1");
+    }
     for (name, value) in settings
         .wayland_driver_options
         .iter()

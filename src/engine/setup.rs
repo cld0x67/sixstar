@@ -18,7 +18,7 @@ mod prefix;
 mod python;
 mod runtime;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -44,6 +44,13 @@ const LOGS: &str = "logs";
 const LOG: &str = "sixstar-setup.log";
 /// umu's name for a game it knows nothing about; larp's own scripts start it so.
 const GAME_ID: &str = "umu-default";
+/// Where Steam keeps the tools a person installs, below their home; one may lead to the other.
+const STEAM_TOOLS: [&str; 2] = [
+    ".steam/root/compatibilitytools.d",
+    ".local/share/Steam/compatibilitytools.d",
+];
+/// How the folder of each GE-Proton release is named.
+const GE_PROTON: &str = "GE-Proton";
 
 /// What the start needs, in [`fetch`]'s terms.
 #[derive(Debug, Clone)]
@@ -181,6 +188,105 @@ impl Ready {
             arguments,
         }
     }
+}
+
+/// The folders of the data folder that a start shows the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The one folder the game may write.
+    pub game: PathBuf,
+    /// The folders the sandbox shows the game read-only.
+    pub read_only: Vec<PathBuf>,
+    /// The folder of the logs, where the start shows the game its own run log, writable.
+    pub logs: PathBuf,
+}
+
+/// What a start in `data_folder` shows the game, also before [`prepare`] made it; `installed` is
+/// the Proton the person installed, where they picked one.
+pub fn shown_folders(data_folder: &Path, installed: Option<&Path>) -> Shown {
+    Shown {
+        game: data_folder.join(GAME),
+        read_only: std::iter::once(data_folder.join(TOOLS))
+            .chain(installed.map(Path::to_path_buf))
+            .collect(),
+        logs: data_folder.join(LOGS),
+    }
+}
+
+/// A GE-Proton that the person installed for Steam.
+#[derive(Debug)]
+pub struct Installed {
+    /// Its folder, without links.
+    pub path: PathBuf,
+    /// Why a start cannot use it: [`SetupError::OtherRuntime`], as [`prepare`] would refuse it.
+    pub refused: Option<SetupError>,
+}
+
+/// The GE-Protons installed where Steam keeps a person's tools below `home`, each once, the newest
+/// first. A folder that holds no Proton is left out.
+pub fn installed_protons(home: &Path) -> Vec<Installed> {
+    let mut found: Vec<Installed> = Vec::new();
+    for folder in STEAM_TOOLS {
+        // A folder Steam never made, or one that cannot be read, holds none Steam would list.
+        let Ok(entries) = fs::read_dir(home.join(folder)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(path) = fs::canonicalize(entry.path()) else {
+                continue;
+            };
+            // Steam lists a build by the name in its folder, which can lead to another name.
+            let ge_proton =
+                |name: &OsStr| name.as_encoded_bytes().starts_with(GE_PROTON.as_bytes());
+            let named = ge_proton(&entry.file_name()) || path.file_name().is_some_and(ge_proton);
+            if !named
+                || !path.join("proton").is_file()
+                || found.iter().any(|known| known.path == path)
+            {
+                continue;
+            }
+            match runtime::required(&path) {
+                Ok(_) => found.push(Installed {
+                    path,
+                    refused: None,
+                }),
+                Err(refused @ SetupError::OtherRuntime { .. }) => found.push(Installed {
+                    path,
+                    refused: Some(refused),
+                }),
+                // No manifest, or one that cannot be read: a folder unpacked halfway.
+                Err(_) => {}
+            }
+        }
+    }
+    found.sort_by_cached_key(|installed| {
+        (
+            std::cmp::Reverse(version_numbers(&installed.path)),
+            installed.path.clone(),
+        )
+    });
+    found
+}
+
+/// The numbers in a folder's name, in their order: `GE-Proton11-17` gives 11 and 17.
+fn version_numbers(path: &Path) -> Vec<u64> {
+    path.file_name()
+        .map_or_default(|name| name.to_string_lossy())
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|number| !number.is_empty())
+        .map(|number| number.parse().unwrap_or(u64::MAX))
+        .collect()
+}
+
+/// Whether a start can use the Proton the person installed in `path`, as [`prepare`] judges it
+/// first.
+///
+/// # Errors
+///
+/// [`SetupError::ProtonGone`] where it holds no Proton, [`SetupError::OtherRuntime`] where it
+/// needs a runtime Sixstar does not bring.
+pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
+    runtime::required(path).map(|_| ())
 }
 
 /// What a reset of the prefix kept, each with its folder.
@@ -378,7 +484,15 @@ pub(crate) fn prepare_with(
         part: Part::ShaderCompiler,
     });
 
-    let game_path = data_folder.join(GAME);
+    let installed = match &files.proton {
+        Proton::Installed(path) => Some(path.as_path()),
+        Proton::Download(_) => None,
+    };
+    let Shown {
+        game: game_path,
+        read_only,
+        ..
+    } = shown_folders(data_folder, installed);
     make_folder(&game_path)?;
     let game = Folder::open(&game_path).map_err(|source| on_disk(&game_path, source))?;
     let known = runtime::required(&proton)?;
@@ -388,10 +502,6 @@ pub(crate) fn prepare_with(
         part: Part::ProtonRuntime,
     });
 
-    let mut read_only = vec![data_folder.join(TOOLS)];
-    if let Proton::Installed(path) = &files.proton {
-        read_only.push(path.clone());
-    }
     let ready = Ready {
         larp_exe,
         proton,

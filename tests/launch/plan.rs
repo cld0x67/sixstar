@@ -81,6 +81,8 @@ fn common(fixture: &Fixture) -> BTreeMap<String, String> {
             format!("{}:{}", path("data/tools"), path("disk/Game Folder")),
         ),
         ("PROTON_ENABLE_WAYLAND", "1".to_owned()),
+        // ntsync is off by default.
+        ("PROTON_NO_NTSYNC", "1".to_owned()),
         (
             "SIXSTAR_LARP",
             windows("data/tools/.setup/larp/1/bin/larp.exe"),
@@ -429,6 +431,32 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
             other => panic!("{name}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn ntsync_switch_reaches_proton_and_a_variable_of_the_person_comes_after_it() {
+    let fixture = Fixture::new();
+    let ntsync = |settings: &Settings| {
+        let start = fixture.plan(settings, None, &[]).expect("a start");
+        variables(&start).remove("PROTON_NO_NTSYNC")
+    };
+    // Off, as recommended: Proton leaves ntsync alone even where the computer has it.
+    assert_eq!(ntsync(&sound_off()).as_deref(), Some("1"));
+    // On: Proton takes it wherever the sandbox shows `/dev/ntsync`.
+    let mut on = sound_off();
+    on.ntsync = true;
+    assert_eq!(ntsync(&on), None);
+    // A variable of the Proton page names the value itself, as it does for HDR.
+    let mut off_by_hand = on;
+    off_by_hand
+        .extra_variables
+        .insert("PROTON_NO_NTSYNC".to_owned(), "1".to_owned());
+    assert_eq!(ntsync(&off_by_hand).as_deref(), Some("1"));
+    let mut on_by_hand = sound_off();
+    on_by_hand
+        .extra_variables
+        .insert("PROTON_NO_NTSYNC".to_owned(), "0".to_owned());
+    assert_eq!(ntsync(&on_by_hand).as_deref(), Some("0"));
 }
 
 #[test]

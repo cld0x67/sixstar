@@ -12,7 +12,7 @@ use std::thread;
 
 use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::hardware::Problem;
-use sixstar::ui::{Event, Origin, Portal, PortalError, Slot, Stage, Which};
+use sixstar::ui::{Choice, Event, Origin, Portal, PortalError, Slot, Stage, Which};
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
@@ -21,15 +21,15 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use crate::{FakeCheck, Home, Run, Setup};
 
 /// A D-Bus daemon of the test's own, with no service it could start by itself.
-struct Bus {
+pub(crate) struct Bus {
     daemon: Child,
-    address: String,
+    pub(crate) address: String,
     /// A socket's path has room for about a hundred bytes: the build's folder is too deep.
     _sockets: tempfile::TempDir,
 }
 
 impl Bus {
-    fn start(folder: &Path) -> Self {
+    pub(crate) fn start(folder: &Path) -> Self {
         let sockets = tempfile::Builder::new()
             .prefix("sixstar-bus")
             .tempdir()
@@ -80,8 +80,10 @@ impl Drop for Bus {
 
 /// How the test's portal ends a choice.
 #[derive(Clone)]
-enum Answer {
+pub(crate) enum Answer {
     Chosen(String),
+    /// Each choice the next of these, and closes the window once they are used up.
+    InTurn(Vec<String>),
     Cancelled,
     Failed,
     /// Opens its window, then ends without an answer.
@@ -90,14 +92,14 @@ enum Answer {
 
 /// What the test's portal was asked.
 #[derive(Debug, PartialEq)]
-struct Asked {
-    title: String,
-    directory: bool,
-    current_folder: Option<Vec<u8>>,
+pub(crate) struct Asked {
+    pub(crate) title: String,
+    pub(crate) directory: bool,
+    pub(crate) current_folder: Option<Vec<u8>>,
 }
 
 /// Owns the portal's name on `bus` and answers every choice with `answer`.
-fn portal(bus: &Bus, answer: Answer) -> mpsc::Receiver<Asked> {
+pub(crate) fn portal(bus: &Bus, answer: Answer) -> mpsc::Receiver<Asked> {
     let connection = Builder::address(bus.address.as_str())
         .expect("the bus's address")
         .build()
@@ -119,6 +121,7 @@ fn serve(
     answer: &Answer,
     asked: &mpsc::Sender<Asked>,
 ) {
+    let mut turn = 0;
     for message in messages {
         let Ok(message) = message else { return };
         let header = message.header();
@@ -158,8 +161,14 @@ fn serve(
             directory,
             current_folder,
         }));
+        let chosen = |uri: &String| (0, HashMap::from([("uris", Value::from(vec![uri.clone()]))]));
         let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
-            Answer::Chosen(uri) => (0, HashMap::from([("uris", Value::from(vec![uri.clone()]))])),
+            Answer::Chosen(uri) => chosen(uri),
+            Answer::InTurn(uris) => {
+                let this = uris.get(turn);
+                turn += 1;
+                this.map_or_else(|| (1, HashMap::new()), chosen)
+            }
             Answer::Cancelled => (1, HashMap::new()),
             Answer::Failed => (2, HashMap::new()),
             // Its connection closes with the thread, which gives up the portal's name.
@@ -186,7 +195,7 @@ fn a_folder_is_chosen_in_the_portals_window() {
         Answer::Chosen("file:///mnt/my%20games/f%C3%BCr%FF".to_owned()),
     );
     let chosen = Portal::at(bus.address.clone())
-        .choose(Which::Folder, Some(Path::new("/mnt")))
+        .choose(Choice::Slot(Which::Folder), Some(Path::new("/mnt")))
         .expect("a choice");
     assert_eq!(
         chosen,
@@ -212,7 +221,7 @@ fn an_exe_is_chosen_as_a_file_and_a_closed_window_chooses_nothing() {
     let bus = Bus::start(&home.root);
     let asked = portal(&bus, Answer::Cancelled);
     let chosen = Portal::at(bus.address.clone())
-        .choose(Which::Exe, None)
+        .choose(Choice::Slot(Which::Exe), None)
         .expect("an answer");
     assert_eq!(chosen, None);
     assert_eq!(
@@ -229,13 +238,13 @@ fn an_exe_is_chosen_as_a_file_and_a_closed_window_chooses_nothing() {
 fn a_portal_that_fails_or_is_not_there_is_an_error() {
     let home = Home::new("portal-errors");
     let bus = Bus::start(&home.root);
-    let nobody = Portal::at(bus.address.clone()).choose(Which::Folder, None);
+    let nobody = Portal::at(bus.address.clone()).choose(Choice::Slot(Which::Folder), None);
     assert!(
         matches!(nobody, Err(PortalError::Bus(_))),
         "no portal on the bus: {nobody:?}"
     );
     let _asked = portal(&bus, Answer::Failed);
-    let failed = Portal::at(bus.address.clone()).choose(Which::Folder, None);
+    let failed = Portal::at(bus.address.clone()).choose(Choice::Slot(Which::Folder), None);
     assert!(
         matches!(failed, Err(PortalError::Ended(2))),
         "the portal failed: {failed:?}"
@@ -249,7 +258,9 @@ fn a_portal_that_ends_with_its_window_open_lets_the_path_be_typed() {
     let asked = portal(&bus, Answer::Vanishes);
     let (sender, answer) = mpsc::channel();
     let portal_at = Portal::at(bus.address.clone());
-    thread::spawn(move || drop(sender.send(portal_at.choose(Which::Folder, None))));
+    thread::spawn(move || {
+        drop(sender.send(portal_at.choose(Choice::Slot(Which::Folder), None)));
+    });
     asked.recv().expect("the portal was asked");
     let answer = answer
         .recv_timeout(std::time::Duration::from_secs(10))

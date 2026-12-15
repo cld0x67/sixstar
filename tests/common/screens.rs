@@ -158,6 +158,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                 ],
                 changed: true,
             },
+            unsaved: None,
         },
         ..found()
     }

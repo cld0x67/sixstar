@@ -102,6 +102,8 @@ pub(crate) struct FakeCheck {
     pub(crate) problems: Arc<Mutex<Vec<Problem>>>,
     pub(crate) asked: Arc<Mutex<Vec<Needs>>>,
     pub(crate) trials: Arc<AtomicUsize>,
+    /// The socket of the Wayland session it reports.
+    pub(crate) wayland: Option<PathBuf>,
 }
 
 impl FakeCheck {
@@ -171,7 +173,7 @@ impl Run {
                     Report {
                         cards: Vec::new(),
                         card: None,
-                        wayland: None,
+                        wayland: check.wayland.clone(),
                         problems: check.problems.lock().expect("the problems").clone(),
                     }
                 })

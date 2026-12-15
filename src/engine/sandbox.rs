@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 
 pub use connection::{NotRestricted, WindowConnection};
 pub use error::Error;
+pub use folders::check_extra;
 pub use running::Running;
 
 /// Where distributions install bubblewrap. `PATH` is not searched: the person may have made one of
