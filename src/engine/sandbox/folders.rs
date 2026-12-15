@@ -266,6 +266,7 @@ mod tests {
             game: data.join("game"),
             read_only: vec![data.join("tools"), root.join("disk/original")],
             extra: Vec::new(),
+            controllers: Vec::new(),
             wayland: None,
             environment: Vec::new(),
             program: PathBuf::from("/usr/bin/true"),

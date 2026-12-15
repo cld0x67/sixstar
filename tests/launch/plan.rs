@@ -239,6 +239,7 @@ fn start_runs_umu_with_the_batch_file_and_the_sandbox_as_set() {
         Isolation::Sandbox(Fence {
             sound: true,
             microphone: false,
+            controllers: true,
             wayland: fixture.path("run/wayland-0"),
             game: fixture.path("data/game"),
             read_only: vec![fixture.path("data/tools"), fixture.path("disk/Game Folder")],
@@ -278,8 +279,9 @@ fn start_runs_umu_with_the_batch_file_and_the_sandbox_as_set() {
             path("disk/mods")
         ))
     );
-    // Controllers are on by default, and this launcher cannot give them to the game yet.
-    assert_eq!(start.withheld, [Switch::Controllers]);
+    // Controllers are on by default and reach the sandbox; nothing is withheld.
+    assert_eq!(start.withheld, []);
+    assert!(!format!("{start}").contains("not given yet"));
 }
 
 #[test]
@@ -289,8 +291,12 @@ fn switches_the_sandbox_cannot_give_yet_are_named_and_never_given() {
     settings.network = true;
     settings.microphone = true;
     let start = fixture.plan(&settings, None, &[]).expect("a start");
-    assert_eq!(start.withheld, [Switch::Controllers, Switch::Network]);
+    assert_eq!(start.withheld, [Switch::Network]);
     assert_eq!(microphone(&start), Some(true));
+    assert_eq!(controllers(&start), Some(true));
+    let shown = format!("{start}");
+    assert!(!shown.contains("not given yet: controllers"), "{shown}");
+    assert!(shown.contains("not given yet: network"), "{shown}");
 
     settings.controllers = false;
     settings.network = false;
@@ -298,12 +304,21 @@ fn switches_the_sandbox_cannot_give_yet_are_named_and_never_given() {
     let start = fixture.plan(&settings, None, &[]).expect("a start");
     assert_eq!(start.withheld, []);
     assert_eq!(microphone(&start), Some(false));
+    assert_eq!(controllers(&start), Some(false));
 }
 
 /// Whether the sandbox lets the game hear the desktop's microphone.
 fn microphone(start: &Start) -> Option<bool> {
     match &start.isolation {
         Isolation::Sandbox(fence) => Some(fence.microphone),
+        Isolation::None => None,
+    }
+}
+
+/// Whether the sandbox shows the game the input nodes udev marks as a gamepad.
+fn controllers(start: &Start) -> Option<bool> {
+    match &start.isolation {
+        Isolation::Sandbox(fence) => Some(fence.controllers),
         Isolation::None => None,
     }
 }

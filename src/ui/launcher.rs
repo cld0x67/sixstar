@@ -214,6 +214,7 @@ impl FolderInputs {
                 })
                 .chain([logs])
                 .collect(),
+            controllers: Vec::new(),
             wayland: self.wayland.clone(),
             // The folders are judged alone: nothing runs.
             environment: Vec::new(),

@@ -7,6 +7,7 @@
 
 mod arguments;
 mod connection;
+mod controllers;
 mod environment;
 mod error;
 mod folders;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use connection::{NotRestricted, WindowConnection};
+pub use controllers::{InputNode, VirtualPad, select as select_controllers};
 pub use error::Error;
 pub use folders::check_extra;
 pub use running::Running;
@@ -54,6 +56,8 @@ pub struct Sandbox {
     pub read_only: Vec<PathBuf>,
     /// The folders the person added.
     pub extra: Vec<ExtraFolder>,
+    /// The gamepad input nodes the Controllers switch gives the game.
+    pub controllers: Vec<InputNode>,
     /// The socket of the person's Wayland session. A program that opens no window, such as one
     /// that prepares the game's Windows folder, gets none.
     pub wayland: Option<PathBuf>,

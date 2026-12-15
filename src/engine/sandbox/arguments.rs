@@ -12,7 +12,7 @@ use std::process::Command;
 use command_fds::{CommandFdExt, FdMapping};
 
 use super::folders::Mount;
-use super::{Sandbox, names};
+use super::{InputNode, Sandbox, VirtualPad, names};
 
 /// The host name and the user name inside.
 const HOST: &str = "sandbox";
@@ -103,7 +103,7 @@ pub(super) fn add(
     // Nothing may be mounted over a part of `/proc`: the kernel then refuses Proton's container
     // a `/proc` of its own (measured 2026-12-10 on Linux 7.3.8).
     layout.command.args(["--proc", "/proc"]);
-    layout.devices()?;
+    layout.devices(&sandbox.controllers)?;
     for folder in ["/dev/shm", "/run", "/tmp", "/var/tmp"] {
         layout.command.args(["--tmpfs", folder]);
     }
@@ -232,11 +232,33 @@ impl Layout<'_> {
         Ok(())
     }
 
-    fn devices(&mut self) -> io::Result<()> {
+    fn devices(&mut self, controllers: &[InputNode]) -> io::Result<()> {
         let dev = Path::new("/dev");
         self.command.arg("--dev").arg(dev);
         for node in graphics_nodes(dev)? {
             self.bind("--dev-bind", &node, &node);
+        }
+        let input = dev.join("input");
+        if controllers
+            .iter()
+            .any(|node| node.inside.starts_with(&input))
+        {
+            self.command.arg("--dir").arg(&input);
+        }
+        for node in controllers {
+            self.bind("--dev-bind-try", &node.host, &node.inside);
+        }
+        let virtual_pads: Vec<&VirtualPad> = controllers
+            .iter()
+            .filter_map(|node| node.sysfs.as_ref())
+            .filter(|pad| pad.host.is_dir())
+            .collect();
+        if !virtual_pads.is_empty() {
+            self.command.args(["--dir", "/sys/class/input"]);
+        }
+        for pad in virtual_pads {
+            self.bind("--ro-bind-try", &pad.host, &pad.inside);
+            self.bind("--symlink", &pad.target, &pad.link);
         }
         Ok(())
     }

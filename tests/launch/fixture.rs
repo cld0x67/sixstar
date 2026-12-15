@@ -82,6 +82,7 @@ impl Fixture {
         for (file, content) in [
             ("home/Documents/letter", "private"),
             ("data/tools/.setup/larp/1/bin/larp.exe", "MZ"),
+            ("data/tools/.setup/larp/1/bin/SDL3.dll", "SDL3 controllers"),
             (
                 "data/tools/.setup/larp/1/bin/fsr/amd_fidelityfx_loader_dx12.dll",
                 "MZ",

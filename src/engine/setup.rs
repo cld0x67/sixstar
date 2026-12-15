@@ -184,6 +184,7 @@ impl Ready {
             game: self.game.clone(),
             read_only: self.read_only.clone(),
             extra: Vec::new(),
+            controllers: Vec::new(),
             wayland: None,
             environment: self.environment(),
             program: self.umu_run.clone(),

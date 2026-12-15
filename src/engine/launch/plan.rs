@@ -112,6 +112,8 @@ pub struct Fence {
     pub sound: bool,
     /// Whether the game hears the desktop's default input. It has a sound input either way.
     pub microphone: bool,
+    /// Whether the game sees the input nodes udev marks as a gamepad.
+    pub controllers: bool,
     pub wayland: PathBuf,
     /// The one folder the game always may write.
     pub game: PathBuf,
@@ -123,14 +125,12 @@ pub struct Fence {
 /// A switch of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switch {
-    Controllers,
     Network,
 }
 
 impl fmt::Display for Switch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Controllers => "controllers",
             Self::Network => "network",
         })
     }
@@ -253,6 +253,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         Isolation::Sandbox(Fence {
             sound: settings.sound,
             microphone: settings.microphone,
+            controllers: settings.controllers,
             wayland: inputs
                 .wayland
                 .ok_or(PlanError::NoWaylandSession)?
@@ -265,13 +266,10 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     let withheld = if settings.sandbox_off {
         Vec::new()
     } else {
-        [
-            (settings.controllers, Switch::Controllers),
-            (settings.network, Switch::Network),
-        ]
-        .into_iter()
-        .filter_map(|(on, switch)| on.then_some(switch))
-        .collect()
+        [(settings.network, Switch::Network)]
+            .into_iter()
+            .filter_map(|(on, switch)| on.then_some(switch))
+            .collect()
     };
 
     let larp_arguments: Vec<String> = larp_arguments

@@ -66,6 +66,7 @@ fn answer(question: &str) -> io::Result<String> {
             OpenOptions::new().read(true).write(true).open(path)?;
             "ok".to_owned()
         }
+        "link" => fs::read_link(path)?.display().to_string(),
         "unix" => talk(UnixStream::connect(path)?)?,
         "offers" => offers(path)?.join(" "),
         "abstract" => {

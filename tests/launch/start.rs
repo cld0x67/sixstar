@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -459,6 +459,46 @@ fn killed_launcher_leaves_its_game_without_sandbox_the_only_one() {
     assert!(!left.is_empty(), "the game outlives its killed launcher");
     assert!(!second_started, "a second game started beside the first");
     lock_frees(&fixture);
+}
+
+#[test]
+fn the_game_reads_sdl3_beside_larp_and_never_writes_it() {
+    let fixture = Fixture::new();
+    let dll = fixture.path("data/tools/.setup/larp/1/bin/SDL3.dll");
+    fixture.umu(&format!(
+        "cat '{}'; echo; echo changed >> '{}' 2>&1; echo '[larp exited with code 0]'",
+        dll.display(),
+        dll.display()
+    ));
+    let start = fixture.silent();
+    let Isolation::Sandbox(fence) = &start.isolation else {
+        panic!("a sandbox");
+    };
+    assert!(
+        fence.read_only.contains(&fixture.path("data/tools")),
+        "{:?}",
+        fence.read_only
+    );
+    let ro = start
+        .variables
+        .get(OsStr::new("PRESSURE_VESSEL_FILESYSTEMS_RO"))
+        .and_then(|value| value.to_str())
+        .expect("the read-only folders");
+    assert!(
+        ro.split(':')
+            .any(|folder| Path::new(folder) == fixture.path("data/tools")),
+        "{ro}"
+    );
+
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let log = fixture.log_text();
+    assert!(log.starts_with("SDL3 controllers\n"), "{log}");
+    assert!(log.contains("Read-only file system"), "{log}");
+    assert_eq!(
+        fs::read_to_string(&dll).expect("read SDL3.dll"),
+        "SDL3 controllers"
+    );
 }
 
 /// The desktop's variables and the start's own, and nothing else of the launcher's: the switches

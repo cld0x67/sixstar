@@ -111,6 +111,7 @@ impl Fixture {
                 probe.clone(),
             ],
             extra: Vec::new(),
+            controllers: Vec::new(),
             wayland: Some(self.path("run/wayland-7")),
             environment: vec![(QUESTIONS.into(), questions.join("\n").into())],
             program: probe,

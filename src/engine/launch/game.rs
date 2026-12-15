@@ -20,11 +20,11 @@ use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open, p
 
 use super::awake::{Awake, KeptAwake};
 use super::lock::GameLock;
-use super::plan::{Isolation, Start};
+use super::plan::{Fence, Isolation, Start};
 use super::processes;
 use crate::engine::audio::{self, Audio, Reach};
 use crate::engine::host_environment;
-use crate::engine::sandbox::{self, ExtraFolder, Running, Sandbox, WindowConnection};
+use crate::engine::sandbox::{self, ExtraFolder, InputNode, Running, Sandbox, WindowConnection};
 use crate::engine::setup::Host;
 use crate::engine::update::Updates;
 use crate::engine::watch::{Ended, Ending, Status, Watch};
@@ -161,29 +161,19 @@ pub fn start(
                 start.arguments.iter().cloned(),
                 told,
             )?;
-            let sandbox = Sandbox {
-                person_home: desktop.host.person_home.clone(),
-                config: desktop.host.config.clone(),
-                game: fence.game.clone(),
-                read_only: fence.read_only.clone(),
-                extra: fence
-                    .extra
-                    .iter()
-                    .map(|folder| ExtraFolder {
-                        path: folder.path.clone(),
-                        writable: folder.writable,
-                    })
-                    .collect(),
-                wayland: Some(fence.wayland.clone()),
-                environment: start
-                    .variables
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-                program: inside.program,
-                arguments: inside.arguments,
-            };
-            let running = sandbox.start_with(log, inside.descriptors)?;
+            let audio::Inside {
+                program,
+                arguments,
+                descriptors,
+            } = inside;
+            let sandbox = sandbox(fence, desktop, start, program, arguments, || {
+                sandbox::select_controllers(
+                    Path::new("/dev"),
+                    Path::new("/run/udev/data"),
+                    Path::new("/sys"),
+                )
+            });
+            let running = sandbox.start_with(log, descriptors)?;
             if let Err(error) = audio.wait() {
                 drop(running.stop());
                 drop(running.wait());
@@ -487,5 +477,121 @@ fn clear(path: &Path) -> io::Result<()> {
     match removed {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         removed => removed,
+    }
+}
+
+/// The sandbox of a sandboxed start, with the gamepad nodes selected once when Controllers is on.
+fn sandbox(
+    fence: &Fence,
+    desktop: &Desktop,
+    start: &Start,
+    program: PathBuf,
+    arguments: Vec<OsString>,
+    select: impl FnOnce() -> Vec<InputNode>,
+) -> Sandbox {
+    let controllers = if fence.controllers {
+        select()
+    } else {
+        Vec::new()
+    };
+    Sandbox {
+        person_home: desktop.host.person_home.clone(),
+        config: desktop.host.config.clone(),
+        game: fence.game.clone(),
+        read_only: fence.read_only.clone(),
+        extra: fence
+            .extra
+            .iter()
+            .map(|folder| ExtraFolder {
+                path: folder.path.clone(),
+                writable: folder.writable,
+            })
+            .collect(),
+        controllers,
+        wayland: Some(fence.wayland.clone()),
+        environment: start
+            .variables
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
+        program,
+        arguments,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sandbox_gets_the_selected_nodes_only_when_controllers_are_on() {
+        let node = InputNode {
+            host: PathBuf::from("/dev/input/event7"),
+            inside: PathBuf::from("/dev/input/event7"),
+            sysfs: None,
+        };
+        let desktop = Desktop {
+            host: Host {
+                person_home: PathBuf::from("/home/person"),
+                config: PathBuf::from("/home/person/.config/sixstar"),
+            },
+            environment: BTreeMap::new(),
+            session_bus: None,
+        };
+        let start = Start {
+            program: PathBuf::from("/data/tools/umu/umu-run"),
+            arguments: vec![OsString::from("cmd")],
+            variables: BTreeMap::new(),
+            batch: PathBuf::from("/data/game/sixstar-start.cmd"),
+            batch_text: String::new(),
+            route: None,
+            larp_arguments: Vec::new(),
+            log: PathBuf::from("/data/logs/run.log"),
+            data_folder: PathBuf::from("/data"),
+            isolation: Isolation::None,
+            withheld: Vec::new(),
+        };
+        let mut fence = Fence {
+            sound: false,
+            microphone: false,
+            controllers: true,
+            wayland: PathBuf::from("/run/user/1000/wayland-0"),
+            game: PathBuf::from("/data/game"),
+            read_only: vec![PathBuf::from("/data/tools")],
+            extra: vec![ExtraFolder {
+                path: PathBuf::from("/data/logs"),
+                writable: true,
+            }],
+        };
+
+        let mut selections = 0;
+        let program = PathBuf::from("/data/tools/umu/umu-run");
+        let arguments = vec![OsString::from("cmd")];
+        let on = sandbox(
+            &fence,
+            &desktop,
+            &start,
+            program.clone(),
+            arguments.clone(),
+            || {
+                selections += 1;
+                vec![node.clone()]
+            },
+        );
+        assert_eq!(on.controllers, [node]);
+        assert_eq!(selections, 1);
+        assert_eq!(on.program, PathBuf::from("/data/tools/umu/umu-run"));
+        assert_eq!(on.extra, fence.extra);
+
+        fence.controllers = false;
+        let off = sandbox(
+            &fence,
+            &desktop,
+            &start,
+            program,
+            arguments,
+            || -> Vec<InputNode> { panic!("selection ran with Controllers off") },
+        );
+        assert_eq!(off.controllers, Vec::new());
     }
 }

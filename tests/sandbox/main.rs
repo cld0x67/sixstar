@@ -8,6 +8,7 @@
 
 mod compositor;
 mod connection;
+mod controllers;
 mod fixture;
 mod probe;
 
@@ -321,16 +322,51 @@ fn only_the_graphics_devices_of_the_host_are_there() {
         .filter(|name| *name == "dri" || *name == "ntsync" || name.starts_with("nvidia"))
         .cloned()
         .collect();
-    // What bubblewrap makes for every sandbox; `core` is a link into `/proc`.
-    let private = "core fd full null ptmx pts random shm stderr stdin stdout tty urandom zero";
-    let mut expected: Vec<_> = private.split(' ').map(ToOwned::to_owned).collect();
-    expected.extend(graphics.iter().cloned());
-    expected.sort_unstable();
+    let chosen = sandbox::select_controllers(
+        Path::new("/dev"),
+        Path::new("/run/udev/data"),
+        Path::new("/sys"),
+    );
+    let keyboard_or_mouse = controllers::host_keyboard_or_mouse();
+    for event in &keyboard_or_mouse {
+        let inside = PathBuf::from(format!("/dev/input/{event}"));
+        assert!(
+            !chosen.iter().any(|node| node.inside == inside),
+            "{event} is marked as a keyboard or a mouse and was chosen"
+        );
+    }
+    let control_input = fixture.outside(&["list /dev/input".to_owned()]);
+    let listed: Vec<&str> = match control_input.split_once(" = ") {
+        Some((_, names)) => names.split(' ').collect(),
+        None => Vec::new(),
+    };
+    for event in &keyboard_or_mouse {
+        assert!(
+            listed.contains(&event.as_str()),
+            "{event} is not listed outside: {control_input}"
+        );
+    }
 
-    let mut asked = vec!["list /dev".to_owned(), "list /dev/pts".to_owned()];
+    let mut events: Vec<String> = chosen
+        .iter()
+        .filter_map(|node| node.inside.strip_prefix("/dev/input").ok())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    events.sort_unstable();
+    let input = if events.is_empty() {
+        "No such file or directory".to_owned()
+    } else {
+        events.join(" ")
+    };
+    let mut asked = vec![
+        "list /dev".to_owned(),
+        "list /dev/pts".to_owned(),
+        "list /dev/input".to_owned(),
+    ];
     let mut answers = vec![
-        format!("list /dev = {}", expected.join(" ")),
+        format!("list /dev = {}", controllers::expected_dev(&chosen)),
         "list /dev/pts = ptmx".to_owned(),
+        format!("list /dev/input = {input}"),
     ];
     let cards = render_nodes()
         .into_iter()
@@ -343,7 +379,12 @@ fn only_the_graphics_devices_of_the_host_are_there() {
         answers.push(format!("open {node} = ok"));
         asked.push(format!("open {node}"));
     }
-    assert_eq!(fixture.inside(&asked), answers.join("\n"));
+    let mut sandbox = fixture.sandbox(&asked);
+    sandbox.controllers = chosen;
+    assert_eq!(
+        probe::answers(&fixture::text(fixture.run(&sandbox))),
+        answers.join("\n")
+    );
 
     let control = fixture.outside(&asked);
     let seen = control.lines().next().unwrap();
