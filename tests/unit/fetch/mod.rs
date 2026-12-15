@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::record::Hasher;
 use super::*;
@@ -117,18 +118,36 @@ fn install(data: &Path, version: &str, file: &[u8]) -> PathBuf {
 }
 
 /// Everything below a folder with its content, its mode where that counts, and where links lead.
+/// On Windows the executable mark lives in the record beside the folder, not on the files.
 fn tree(root: &Path) -> BTreeMap<String, String> {
-    fn walk(root: &Path, folder: &Path, found: &mut BTreeMap<String, String>) {
+    fn walk(
+        root: &Path,
+        folder: &Path,
+        found: &mut BTreeMap<String, String>,
+        #[cfg(windows)] executables: &BTreeMap<PathBuf, bool>,
+    ) {
         for entry in fs::read_dir(folder).expect("list a folder") {
             let path = entry.expect("a folder entry").path();
             let metadata = fs::symlink_metadata(&path).expect("look at an entry");
             let name = path.strip_prefix(root).expect("a path below the root");
+            #[cfg(unix)]
             let mode = metadata.permissions().mode() & 0o7777;
+            #[cfg(windows)]
+            let mode = if metadata.is_dir()
+                || executables.get(&name.to_owned()).copied().unwrap_or(false)
+            {
+                0o755
+            } else {
+                0o644
+            };
             let what = if metadata.is_symlink() {
                 let target = fs::read_link(&path).expect("read a link");
                 format!("link {}", target.display())
             } else if metadata.is_dir() {
+                #[cfg(unix)]
                 walk(root, &path, found);
+                #[cfg(windows)]
+                walk(root, &path, found, executables);
                 "folder".to_owned()
             } else {
                 let content = fs::read(&path).expect("read a file");
@@ -137,9 +156,35 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
             found.insert(name.display().to_string(), what);
         }
     }
+    #[cfg(windows)]
+    let executables = executable_names(root);
     let mut found = BTreeMap::new();
+    #[cfg(unix)]
     walk(root, root, &mut found);
+    #[cfg(windows)]
+    walk(root, root, &mut found, &executables);
     found
+}
+
+/// The record's files that carry the executable mark, by their place below the files folder.
+#[cfg(windows)]
+fn executable_names(root: &Path) -> BTreeMap<PathBuf, bool> {
+    let Some(record) = fs::read_to_string(root.join("record.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<super::record::Record>(&text).ok())
+    else {
+        return BTreeMap::new();
+    };
+    record
+        .entries
+        .into_iter()
+        .filter_map(|(name, entry)| match entry {
+            super::record::Entry::File { executable, .. } => {
+                Some((PathBuf::from(name), executable))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn expected_tree(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -166,6 +211,45 @@ fn child(test: &str) -> Command {
     let mut command = Command::new(env::current_exe().expect("this test program"));
     command.args([test, "--exact", "--ignored", "--nocapture"]);
     command
+}
+
+/// Runs `command` to the end like [`Command::output`], killing the child when it runs longer than
+/// `longest`, so a regression that hangs a step fails the test instead of holding the suite.
+fn output_within(command: &mut Command, longest: Duration) -> process::Output {
+    let mut other = command
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .expect("run the other process");
+    let deadline = Instant::now() + longest;
+    loop {
+        if let Some(status) = other.try_wait().expect("watch the other process") {
+            let mut output = process::Output {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            if let Some(mut stdout) = other.stdout.take() {
+                use std::io::Read as _;
+                stdout
+                    .read_to_end(&mut output.stdout)
+                    .expect("read the output");
+            }
+            if let Some(mut stderr) = other.stderr.take() {
+                use std::io::Read as _;
+                stderr
+                    .read_to_end(&mut output.stderr)
+                    .expect("read the error output");
+            }
+            return output;
+        }
+        if Instant::now() >= deadline {
+            drop(other.kill());
+            drop(other.wait());
+            panic!("the child ran longer than {} seconds", longest.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -323,6 +407,9 @@ fn a_complete_version_is_not_loaded_again() {
     assert_eq!(server.requests().len(), 1);
 }
 
+// Its archive holds a symlink, which Windows cannot make without a privilege it gives no normal
+// program; the check's other cases run in `an_archive_of_files_folders_and_hard_links...`.
+#[cfg(unix)]
 #[test]
 fn a_check_notices_what_was_changed_or_deleted_and_fetches_anew() {
     type Damage = fn(&Path);

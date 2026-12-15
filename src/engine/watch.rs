@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub use larp::Known;
-pub use report::{About, Person};
+pub use report::{About, Card, Person};
 
 /// How often the caller asks: what larp writes is known this long after at the latest.
 pub const INTERVAL: Duration = Duration::from_millis(250);

@@ -29,7 +29,9 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -493,23 +495,40 @@ pub fn folder_from_exe(picked: &Path, cancel: &Cancel) -> Result<ExeAnswer, Stop
 }
 
 /// Refuses a picked path larp's start cannot pass on.
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the Unix body refuses paths, and the callers keep this one shape"
+    )
+)]
 pub(crate) fn characters(path: &Path) -> Result<(), Refused> {
-    let character = path
-        .as_os_str()
-        .as_bytes()
-        .iter()
-        .find_map(|&byte| match byte {
-            b'"' => Some(Character::Quote),
-            b'%' => Some(Character::Percent),
-            b'\n' | b'\r' => Some(Character::LineBreak),
-            _ => None,
-        });
-    match character {
-        Some(character) => Err(Refused {
-            path: path.to_path_buf(),
-            character,
-        }),
-        None => Ok(()),
+    #[cfg(unix)]
+    {
+        let character = path
+            .as_os_str()
+            .as_bytes()
+            .iter()
+            .find_map(|&byte| match byte {
+                b'"' => Some(Character::Quote),
+                b'%' => Some(Character::Percent),
+                b'\n' | b'\r' => Some(Character::LineBreak),
+                _ => None,
+            });
+        match character {
+            Some(character) => Err(Refused {
+                path: path.to_path_buf(),
+                character,
+            }),
+            None => Ok(()),
+        }
+    }
+    // The Windows start hands larp the path as wide argv, never through `cmd`, so no letter is
+    // special; a double quote and a line break cannot be part of a Windows file name.
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Ok(())
     }
 }
 
@@ -681,15 +700,25 @@ impl<'a> Search<'a> {
         let mut kept = Vec::with_capacity(items.len());
         for item in items {
             self.cancel.check()?;
-            let is_new = fs::symlink_metadata(path(&item)).map_or(true, |metadata| {
-                seen.insert((metadata.dev(), metadata.ino()))
-            });
+            let is_new = identity(path(&item)).map_or(true, |identity| seen.insert(identity));
             if is_new {
                 kept.push(item);
             }
         }
         Ok(kept)
     }
+}
+
+/// What the file is, so that two names of one file count once: on Unix the device and inode of
+/// the link itself, on Windows the volume serial number and the file index.
+#[cfg(unix)]
+fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    fs::symlink_metadata(path).map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn identity(path: &Path) -> io::Result<same_file::Handle> {
+    same_file::Handle::from_path(path)
 }
 
 /// Looks for the game folder one level below a picked folder without a config.

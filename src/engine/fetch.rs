@@ -6,6 +6,10 @@
 
 mod download;
 mod record;
+#[cfg(unix)]
+mod system;
+#[cfg(windows)]
+#[path = "fetch/system/windows.rs"]
 mod system;
 mod unpack;
 

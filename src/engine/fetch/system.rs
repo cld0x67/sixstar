@@ -57,8 +57,19 @@ pub(super) fn replace(new: &Path, current: &Path, old: &Path) -> io::Result<()> 
 }
 
 /// Returns once the folder's own list of names is on the disk, a rename in it included.
+#[cfg(target_os = "linux")]
 pub(super) fn flush_names(folder: &Path) -> io::Result<()> {
     File::open(folder)?.sync_all()
+}
+
+/// macOS cannot flush a directory, so the names reach the disk in the system's own time.
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Linux body returns a real result, and the callers keep this one shape"
+)]
+pub(super) fn flush_names(_folder: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Returns once everything written below the folder is on the disk.
@@ -69,6 +80,10 @@ pub(super) fn flush(folder: &Path) -> io::Result<()> {
 
 /// Returns once everything written below the folder is on its way to the disk.
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Linux body returns a real result, and the callers keep this one shape"
+)]
 pub(super) fn flush(_folder: &Path) -> io::Result<()> {
     rustix::fs::sync();
     Ok(())

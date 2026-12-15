@@ -2,7 +2,10 @@
 
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::path::Path;
 use std::path::PathBuf;
 
 /// What one read takes at a time.
@@ -14,11 +17,18 @@ const CUT: &str = "...";
 const ESCAPE: u8 = 0x1b;
 const BELL: u8 = 0x07;
 
+/// What the file is, so that another file in its place is noticed: on Unix the device and inode,
+/// on Windows the volume serial number and the file index.
+#[cfg(unix)]
+type Identity = (u64, u64);
+#[cfg(windows)]
+type Identity = same_file::Handle;
+
 #[derive(Debug)]
 pub(crate) struct Lines {
     path: PathBuf,
-    /// The file read so far, as device and inode, and the bytes of it read.
-    file: Option<(u64, u64)>,
+    /// The file read so far, by its identity, and the bytes of it read.
+    file: Option<Identity>,
     offset: u64,
     /// The unfinished last line, up to [`LONGEST`] bytes.
     pending: Vec<u8>,
@@ -63,8 +73,11 @@ impl Lines {
     fn read_new(&mut self, each: &mut impl FnMut(String)) -> io::Result<bool> {
         let mut file = File::open(&self.path)?;
         let metadata = file.metadata()?;
-        let id = (metadata.dev(), metadata.ino());
-        if self.file != Some(id) || metadata.len() < self.offset {
+        #[cfg(unix)]
+        let id = identity(&metadata);
+        #[cfg(windows)]
+        let id = identity(&self.path)?;
+        if self.file.as_ref() != Some(&id) || metadata.len() < self.offset {
             self.file = Some(id);
             self.offset = 0;
             self.pending.clear();
@@ -120,6 +133,18 @@ impl Lines {
     pub(super) fn unreadable(&self) -> Option<ErrorKind> {
         self.unreadable
     }
+}
+
+#[cfg(unix)]
+fn identity(metadata: &std::fs::Metadata) -> Identity {
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(windows)]
+fn identity(path: &Path) -> io::Result<Identity> {
+    // The open above already proved the file is there, and its share mode lets a writer hold it
+    // meanwhile; the handle the system's answer is read from is opened by path.
+    same_file::Handle::from_path(path)
 }
 
 /// The text of a line without terminal colours, other control codes and the line end, and with

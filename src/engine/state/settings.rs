@@ -8,10 +8,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+#[cfg(target_os = "linux")]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -186,10 +192,11 @@ impl Settings {
     }
 
     fn write(&self, config_folder: &Path) -> io::Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(config_folder)?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(config_folder)?;
         close_to_others(config_folder)?;
         let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         bytes.push(b'\n');
@@ -199,11 +206,12 @@ impl Settings {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
             Ok(()) | Err(_) => {}
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&temporary)?;
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -213,7 +221,11 @@ impl Settings {
             move_aside(config_folder)?;
         }
         fs::rename(&temporary, config_folder.join(FILE))?;
-        File::open(config_folder)?.sync_all()
+        #[cfg(target_os = "linux")]
+        File::open(config_folder)?.sync_all()?;
+        // No way to flush a folder's own list of names exists on macOS or Windows; the file's
+        // bytes are on the disk by now.
+        Ok(())
     }
 }
 
@@ -412,11 +424,14 @@ pub enum SaveError {
 }
 
 /// Opens the config folder to its user alone, whoever made it; a missing one stays missing. The
-/// caller must have claimed the folder.
+/// caller must have claimed the folder. Windows needs no change of permissions: a folder under
+/// the person's profile is already theirs alone.
 pub(super) fn close_to_others(config_folder: &Path) -> io::Result<()> {
     match fs::metadata(config_folder) {
         Ok(metadata) if metadata.is_dir() => {
-            fs::set_permissions(config_folder, fs::Permissions::from_mode(0o700))
+            #[cfg(unix)]
+            fs::set_permissions(config_folder, fs::Permissions::from_mode(0o700))?;
+            Ok(())
         }
         Ok(_) => Err(ErrorKind::NotADirectory.into()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -445,6 +460,7 @@ fn move_aside(config_folder: &Path) -> io::Result<PathBuf> {
             fs::rename(config_folder.join(FILE), &candidate)?;
             // A link keeps its target's mode: that file is the person's own. A file another user
             // owns refuses this; the closed config folder still hides it.
+            #[cfg(unix)]
             drop(fs::symlink_metadata(&candidate).and_then(|metadata| {
                 if metadata.is_symlink() {
                     return Ok(());
@@ -458,26 +474,75 @@ fn move_aside(config_folder: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// The bytes a path's field holds: on Unix the path's own bytes, on Windows its UTF-16 code
+/// units, little endian, so no path is lost and a file of one system stays unreadable on the
+/// other.
 mod path_bytes {
-    use super::{
-        Deserialize, Deserializer, OsStrExt, OsString, OsStringExt, Path, PathBuf, Serializer,
-    };
+    use super::{Deserialize, Deserializer, Path, PathBuf, Serializer};
 
     pub(super) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(path.as_os_str().as_bytes())
+        serializer.serialize_bytes(&encode(path))
     }
 
+    #[cfg(unix)]
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<PathBuf, D::Error> {
-        Vec::<u8>::deserialize(deserializer).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+        Vec::<u8>::deserialize(deserializer).map(|bytes| decode(&bytes))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PathBuf, D::Error> {
+        use serde::de::Error as _;
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        decode(&bytes).map_err(D::Error::custom)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn encode(path: &Path) -> Vec<u8> {
+        use super::OsStrExt as _;
+        path.as_os_str().as_bytes().to_vec()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn decode(bytes: &[u8]) -> PathBuf {
+        use super::OsStringExt as _;
+        PathBuf::from(super::OsString::from_vec(bytes.to_vec()))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn encode(path: &Path) -> Vec<u8> {
+        use super::OsStrExt as _;
+        utf16_le_bytes(path.as_os_str().encode_wide())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn decode(bytes: &[u8]) -> Result<PathBuf, &'static str> {
+        use super::OsStringExt as _;
+        if !bytes.len().is_multiple_of(2) {
+            return Err("a path field has half a UTF-16 code unit");
+        }
+        let wide: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        Ok(PathBuf::from(super::OsString::from_wide(&wide)))
+    }
+
+    /// The bytes of `wide`, little endian, and back: the pair compiles on every system, so the
+    /// tests pin it here too.
+    #[cfg(any(windows, test))]
+    pub(super) fn utf16_le_bytes(wide: impl Iterator<Item = u16>) -> Vec<u8> {
+        wide.flat_map(u16::to_le_bytes).collect()
     }
 }
 
 mod optional_path_bytes {
-    use super::{
-        Deserialize, Deserializer, OsStrExt, OsString, OsStringExt, PathBuf, Serialize, Serializer,
-    };
+    use super::{Deserialize, Deserializer, PathBuf, Serialize, Serializer};
 
     #[expect(
         clippy::ref_option,
@@ -488,23 +553,61 @@ mod optional_path_bytes {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         match path {
-            Some(path) => serializer.serialize_some(&Bytes(path.as_os_str().as_bytes())),
+            Some(path) => serializer.serialize_some(&Bytes(super::path_bytes::encode(path))),
             None => serializer.serialize_none(),
         }
     }
 
+    #[cfg(unix)]
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<PathBuf>, D::Error> {
         let bytes = Option::<Vec<u8>>::deserialize(deserializer)?;
-        Ok(bytes.map(|bytes| PathBuf::from(OsString::from_vec(bytes))))
+        Ok(bytes.map(|bytes| super::path_bytes::decode(&bytes)))
     }
 
-    struct Bytes<'a>(&'a [u8]);
+    #[cfg(windows)]
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PathBuf>, D::Error> {
+        use serde::de::Error as _;
+        let bytes = Option::<Vec<u8>>::deserialize(deserializer)?;
+        bytes
+            .map(|bytes| super::path_bytes::decode(&bytes).map_err(D::Error::custom))
+            .transpose()
+    }
 
-    impl Serialize for Bytes<'_> {
+    struct Bytes(Vec<u8>);
+
+    impl Serialize for Bytes {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.serialize_bytes(self.0)
+            serializer.serialize_bytes(&self.0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_bytes::utf16_le_bytes;
+
+    /// Every UTF-16 code unit round-trips through the bytes, a surrogate half and an astral pair
+    /// included, and the bytes are little endian.
+    #[test]
+    fn utf16_code_units_round_trip_as_little_endian_bytes() {
+        let wide = [0x0041, 0x00e9, 0xd83d, 0xde00, 0xffff, 0x0000];
+        let bytes = utf16_le_bytes(wide.iter().copied());
+        assert_eq!(
+            bytes,
+            [
+                0x41, 0x00, 0xe9, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0xff, 0xff, 0x00, 0x00
+            ]
+        );
+        let back: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        assert_eq!(back, wide);
     }
 }

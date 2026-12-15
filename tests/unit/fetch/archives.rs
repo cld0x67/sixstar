@@ -39,11 +39,12 @@ pub(super) fn folder() -> Packed {
     (EntryType::Directory, 0o755, b"", "")
 }
 
+#[cfg(unix)]
 pub(super) fn link(target: &'static str) -> Packed {
     (EntryType::Symlink, 0o777, b"", target)
 }
 
-fn second_name(of: &'static str) -> Packed {
+pub(super) fn second_name(of: &'static str) -> Packed {
     (EntryType::Link, 0o644, b"", of)
 }
 
@@ -106,6 +107,10 @@ fn fetch_archive(data: &Path, kind: Kind, archive: &[u8]) -> Result<PathBuf, Fet
     fetch_quick(data, &package, server.door)
 }
 
+// Its archives hold symlinks, which Windows cannot make without a privilege it gives no normal
+// program; `an_archive_of_files_folders_and_hard_links_comes_out_as_it_was_packed` covers the
+// Windows side of the unpacking.
+#[cfg(unix)]
 #[test]
 fn an_archive_comes_out_as_it_was_packed() {
     // Larger than any buffer on the way, and the same in every format.
@@ -189,6 +194,40 @@ fn an_archive_comes_out_as_it_was_packed() {
     }
 }
 
+/// What a Windows archive can hold, unpacked there: files, folders and a hard link. A symlink
+/// needs a privilege Windows gives no normal program, so the archives that hold one run on Unix.
+#[cfg(windows)]
+#[test]
+fn an_archive_of_files_folders_and_hard_links_comes_out_as_it_was_packed() {
+    let entries: &[(&str, Packed)] = &[
+        ("top/", folder()),
+        ("top/run", file(b"run me", 0o755)),
+        ("top/second", second_name("top/run")),
+        ("notes", file(b"notes", 0o644)),
+    ];
+    for (format, kind, archive) in [
+        ("tar", Kind::Tar, tar(entries)),
+        ("gzip", Kind::TarGz, tar_gz(entries)),
+    ] {
+        let data = Scratch::new("packed-windows");
+        let folder = fetch_archive(&data, kind, &archive)
+            .unwrap_or_else(|error| panic!("{format}: {error}"));
+        assert_eq!(
+            tree(&folder),
+            expected_tree(&[
+                ("notes", "644 notes"),
+                ("top", "folder"),
+                ("top/run", "755 run me"),
+                ("top/second", "755 run me"),
+            ]),
+            "{format}"
+        );
+    }
+}
+
+// Its archives hold symlinks, which Windows cannot make without a privilege it gives no normal
+// program.
+#[cfg(unix)]
 #[test]
 fn a_second_name_of_a_packed_file_comes_out_as_that_file() {
     let data = Scratch::new("hard-link");
@@ -222,6 +261,9 @@ fn a_second_name_of_a_packed_file_comes_out_as_that_file() {
     );
 }
 
+// Its archives hold symlinks, which Windows cannot make without a privilege it gives no normal
+// program.
+#[cfg(unix)]
 #[test]
 fn the_later_of_two_entries_with_one_name_counts() {
     let data = Scratch::new("twice");
@@ -263,6 +305,9 @@ fn assert_refused(result: &Result<PathBuf, FetchError>, entry: &str, what: &str)
     assert_eq!(found, Path::new(entry), "{what}");
 }
 
+// Several of its cases pack symlinks, which Windows cannot make without a privilege it gives no
+// normal program.
+#[cfg(unix)]
 #[test]
 fn an_entry_that_would_land_outside_ends_the_unpacking() {
     /// What it is, the entry that is named, all entries, and whether a zip file can hold them too.

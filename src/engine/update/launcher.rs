@@ -216,25 +216,32 @@ fn holds(path: &Path, package: &Package) -> bool {
     }
 }
 
-/// The person's download folder: `XDG_DOWNLOAD_DIR` in `user-dirs.dirs`, else `Downloads` in the
-/// home folder.
+/// The person's download folder: on Windows `Downloads` in the home folder, on Unix
+/// `XDG_DOWNLOAD_DIR` in `user-dirs.dirs`, else `Downloads` in the home folder.
 pub fn download_folder() -> Option<PathBuf> {
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     let home = Path::new(&home);
     if !home.is_absolute() {
         return None;
     }
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|config| config.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
-    let named = fs::read_to_string(config.join("user-dirs.dirs"))
-        .ok()
-        .and_then(|dirs| download_in(&dirs, home));
-    Some(named.unwrap_or_else(|| home.join("Downloads")))
+    #[cfg(windows)]
+    return Some(home.join("Downloads"));
+    #[cfg(not(windows))]
+    {
+        let config = env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|config| config.is_absolute())
+            .unwrap_or_else(|| home.join(".config"));
+        let named = fs::read_to_string(config.join("user-dirs.dirs"))
+            .ok()
+            .and_then(|dirs| download_in(&dirs, home));
+        Some(named.unwrap_or_else(|| home.join("Downloads")))
+    }
 }
 
-/// The folder a `user-dirs.dirs` file names: `"$HOME/..."` or an absolute path.
+/// The folder a `user-dirs.dirs` file names: `"$HOME/..."` or an absolute path. The tests drive it
+/// on every system, though only Unix reads such a file.
+#[cfg(any(not(windows), test))]
 pub(super) fn download_in(dirs: &str, home: &Path) -> Option<PathBuf> {
     let value = dirs
         .lines()

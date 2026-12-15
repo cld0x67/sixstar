@@ -121,7 +121,9 @@ pub(super) struct Record {
     /// The SHA-256 of the file that was downloaded, and what was made of it.
     sha256: Sha256,
     kind: Kind,
-    entries: Vec<(OsString, Entry)>,
+    /// Every entry by its name below the files folder; the tests of the fetch part read it where
+    /// the system's files carry no modes.
+    pub(super) entries: Vec<(OsString, Entry)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

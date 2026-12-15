@@ -1,5 +1,16 @@
 //! The window's sentences for what the engine reports. An engine error's own text never reaches the
 //! window: it goes to the terminal, and each value here has one sentence of its own.
+//!
+//! The sentences the Linux window shows are carried over to Windows and macOS by row P10, which
+//! uses this same set.
+
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "the sentences the Linux window shows; their Windows and macOS forms are row P10's"
+    )
+)]
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -458,6 +469,12 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
                                                               the data folder. Choose another one \
                                                               in More settings."
             .to_owned(),
+        StartError::DataFolder(Data::NoLinks { path }) => format!(
+            "PLACEHOLDER(copy) The data folder {} is on a drive that can't make links, such as a \
+             FAT or exFAT drive: downloads can't unpack there. Choose another data folder in More \
+             settings.",
+            shown_path(path, home)
+        ),
         StartError::DataFolder(Data::Io { .. }) => "Sixstar can't open its data folder. Check \
                                                     that its drive is plugged in, or choose \
                                                     another one in More settings."
@@ -478,6 +495,11 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
     match error {
         FolderError::NoHome { .. } => {
             "Sixstar can't find your home folder. Start it from your desktop's menu.".to_owned()
+        }
+        FolderError::WindowsVariable { .. } | FolderError::HomeVariable { .. } => {
+            "PLACEHOLDER(copy) Sixstar can't find its settings folder. Start it from your \
+             desktop's menu."
+                .to_owned()
         }
     }
 }

@@ -15,8 +15,12 @@ use crate::report;
 /// A public key any list is read under here: reading the list as the built-in one checks only
 /// its form, and the tool holds no secret key.
 const READ_KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
-/// A folder that cannot hold a kept `list.json`, so no folder on this computer is read.
+/// A place that cannot hold a kept `list.json`, so no folder on this computer is read.
+#[cfg(unix)]
 const NOWHERE: &str = "/dev/null";
+/// Windows reserves `nul` and everything below it, so the read fails as it does beside `/dev/null`.
+#[cfg(windows)]
+const NOWHERE: &str = "nul";
 const BUILT_IN: &str = include_str!("../../engine/list/built-in.json");
 /// The launcher's `MAX_LIST` in `src/engine/list.rs`: its signature check refuses a larger list
 /// before reading it.

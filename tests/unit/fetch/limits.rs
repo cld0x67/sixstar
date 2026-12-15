@@ -1,29 +1,38 @@
 //! Kills, a full disk, and memory. Each of these needs a process of its own, so the first half of
 //! this file are tests that start the ignored ones of the second half.
 
+#[cfg(target_os = "linux")]
 use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::thread;
 
-use super::archives::{file, folder, link, tar_gz};
-use super::server::{head, send_file};
+use super::archives::{file, folder, tar_gz};
+#[cfg(target_os = "linux")]
+use super::server::head;
+use super::server::send_file;
 use super::*;
 
 const DATA: &str = "SIXSTAR_TEST_DATA";
 const DOOR: &str = "SIXSTAR_TEST_DOOR";
 const EVENT: &str = "SIXSTAR_TEST_EVENT";
+#[cfg(unix)]
 const SIGABRT: i32 = 6;
 
 fn variable(name: &str) -> String {
     env::var(name).unwrap_or_else(|_| panic!("{name} is set by the test that starts this one"))
 }
 
-/// The same package in both processes: an archive of a few entries.
+/// The same package in both processes: an archive of a few entries. Windows cannot make the
+/// symlink of the Unix fixture without a privilege it gives no normal program, so there the second
+/// name of `run` is a hard link.
+#[cfg(unix)]
 fn new_version(door: SocketAddr) -> (Package, Vec<u8>) {
     let file = tar_gz(&[
         ("bin/run", file(b"run me", 0o755)),
-        ("bin/link", link("run")),
+        ("bin/link", super::archives::link("run")),
         ("empty", folder()),
         ("notes", file(b"notes", 0o644)),
     ]);
@@ -31,10 +40,34 @@ fn new_version(door: SocketAddr) -> (Package, Vec<u8>) {
     (package("2.0", Kind::TarGz, &file, &[address]), file)
 }
 
+#[cfg(windows)]
+fn new_version(door: SocketAddr) -> (Package, Vec<u8>) {
+    let file = tar_gz(&[
+        ("bin/run", file(b"run me", 0o755)),
+        ("bin/link", super::archives::second_name("bin/run")),
+        ("empty", folder()),
+        ("notes", file(b"notes", 0o644)),
+    ]);
+    let address = format!("http://{door}/new");
+    (package("2.0", Kind::TarGz, &file, &[address]), file)
+}
+
+#[cfg(unix)]
 fn new_tree() -> BTreeMap<String, String> {
     expected_tree(&[
         ("bin", "folder"),
         ("bin/link", "link run"),
+        ("bin/run", "755 run me"),
+        ("empty", "folder"),
+        ("notes", "644 notes"),
+    ])
+}
+
+#[cfg(windows)]
+fn new_tree() -> BTreeMap<String, String> {
+    expected_tree(&[
+        ("bin", "folder"),
+        ("bin/link", "755 run me"),
         ("bin/run", "755 run me"),
         ("empty", "folder"),
         ("notes", "644 notes"),
@@ -64,16 +97,19 @@ fn killed_at_any_step_the_version_in_use_is_whole_and_the_next_call_completes() 
     loop {
         let data = Scratch::new("killed");
         install(&data, "2.0", b"before");
-        let output = child("engine::fetch::tests::limits::dies_at_an_event")
-            .env(DATA, &*data)
-            .env(DOOR, server.door.to_string())
-            .env(EVENT, kills.to_string())
-            .output()
-            .expect("run the other process");
+        let mut other = child("engine::fetch::tests::limits::dies_at_an_event");
+        other.env(DATA, &*data);
+        other.env(DOOR, server.door.to_string());
+        other.env(EVENT, kills.to_string());
+        let output = output_within(&mut other, Duration::from_secs(60));
         if output.status.success() {
             break;
         }
+        #[cfg(unix)]
         assert_eq!(output.status.signal(), Some(SIGABRT), "{output:?}");
+        // The CRT of Windows ends `abort` with the exit code 3.
+        #[cfg(windows)]
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
         assert_survived(&data, &package, server.door, &format!("event {kills}"));
         kills += 1;
     }
@@ -100,7 +136,8 @@ fn killed_at_any_moment_the_version_in_use_is_whole_and_the_next_call_completes(
             .stdout(process::Stdio::null())
             .spawn()
             .expect("run the other process");
-        asks.recv().expect("the first request");
+        asks.recv_timeout(Duration::from_secs(60))
+            .expect("the first request came within 60 seconds");
         thread::sleep(Duration::from_micros(delay * 400));
         other.kill().expect("kill the other process");
         other.wait().expect("reap the other process");
@@ -131,6 +168,8 @@ fn dies_at_an_event() {
     .expect("fetch to the end");
 }
 
+// The memory count reads `/proc`, which Linux alone has.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_gigabyte_takes_little_memory() {
     const SIZE: usize = 1 << 30;
@@ -143,14 +182,14 @@ fn a_gigabyte_takes_little_memory() {
         }
         Ok(())
     });
-    let output = child("engine::fetch::tests::limits::loads_a_gigabyte")
-        .env(DATA, &*data)
-        .env(DOOR, server.door.to_string())
-        .output()
-        .expect("run the other process");
+    let mut other = child("engine::fetch::tests::limits::loads_a_gigabyte");
+    other.env(DATA, &*data);
+    other.env(DOOR, server.door.to_string());
+    let output = output_within(&mut other, Duration::from_secs(60));
     assert!(output.status.success(), "{output:?}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "started with its variables by the test above"]
 fn loads_a_gigabyte() {
@@ -175,8 +214,11 @@ fn loads_a_gigabyte() {
     assert!(most < 100_000, "{most} kB");
 }
 
+// The small disk is a mount of its own, made with `unshare` and `mount`, which Linux alone has.
+#[cfg(target_os = "linux")]
 const SMALL_DISK: u64 = 8 << 20;
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_disk_and_too_little_space_have_reasons_of_their_own() {
     let data = Scratch::new("full");
@@ -201,6 +243,7 @@ fn a_full_disk_and_too_little_space_have_reasons_of_their_own() {
 }
 
 /// What `df` says is free.
+#[cfg(target_os = "linux")]
 fn free(folder: &Path) -> u64 {
     let output = Command::new("df")
         .args(["--output=avail", "--block-size=1"])
@@ -212,6 +255,7 @@ fn free(folder: &Path) -> u64 {
     bytes.parse().expect("a number")
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "started on a disk of its own by the test above"]
 fn fills_a_small_disk() {
@@ -319,6 +363,33 @@ fn fills_a_small_disk() {
     assert!(data.join("tools/tool/.2.0.work/download").exists());
 }
 
+#[cfg(target_os = "linux")]
 fn package_of(archive: &[u8], server: &Server) -> Package {
     package("2.0", Kind::TarGz, archive, &[server.address("archive")])
+}
+
+/// The bound on the other-process waits: a child that never ends is killed and named, not waited
+/// for. The test drives the helper with a bound of one second, so the whole check is quick.
+#[test]
+fn a_child_that_never_ends_is_killed_and_named() {
+    let mut other = child("engine::fetch::tests::limits::sleeps_forever");
+    let started = Instant::now();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        output_within(&mut other, Duration::from_secs(1));
+    }));
+    match outcome {
+        Err(_) => {}
+        Ok(()) => panic!("a child that sleeps forever must be refused"),
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the refusal came after {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "started by the test above, which kills it"]
+fn sleeps_forever() {
+    std::thread::sleep(Duration::from_secs(3600));
 }

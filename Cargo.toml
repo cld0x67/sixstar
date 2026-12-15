@@ -19,13 +19,10 @@ lzma-rust2 = { version = "0.26", default-features = false, features = [
   "xz",
 ] }
 minisign-verify = "0.3.2"
-pulseaudio = "0.3.2"
 quick-xml = "0.42"
 reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls",
 ] }
-rubato = { version = "5.1", default-features = false }
-rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process", "system"] }
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value"] }
@@ -49,7 +46,6 @@ tokio = { version = "1.54", default-features = false, features = [
   "sync",
   "time",
 ] }
-vulkano = { version = "0.35.2", default-features = false }
 zip = { version = "9.9", default-features = false, features = [
   "deflate-flate2",
 ] }
@@ -58,7 +54,6 @@ zip = { version = "9.9", default-features = false, features = [
 tempfile = "3.27"
 i-slint-core = { version = "1.19.1", default-features = false } # reads the tree Slint hands to screen readers; `slint` pins it to its own version
 lzma-rust2 = { version = "0.26", features = ["encoder"] }
-command-fds = "0.3.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 close_fds = "0.3.2"
@@ -66,14 +61,27 @@ command-fds = "0.3.4"
 # Slint's own font finder. Linked, a system without fontconfig could not even start the program.
 fontique = { version = "0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
 keyutils = "0.4.0"
+pulseaudio = "0.3.2"
+rubato = { version = "5.1", default-features = false }
 rustix = { version = "1.1.6", features = ["event", "process"] }
 tempfile = "3.27"
+vulkano = { version = "0.35.2", default-features = false }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 # Asks the desktop to stay awake while the game runs; Slint's screen reader support brings it already.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process", "system"] }
+
+[target.'cfg(windows)'.dependencies]
+# The crate forbids unsafe code, and std leaves the Windows file identity (volume serial and file
+# index) unstable and has no free-space call: these two wrap them safely.
+fs4 = "0.13"
+same-file = "1.0"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+command-fds = "0.3.4"
 wayland-protocols = { version = "0.32.13", features = ["server"] }
 wayland-server = "0.31.14"
 

@@ -1,12 +1,12 @@
 //! The report a person copies after a game.
 
 use std::env;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
-use sixstar::engine::watch::{About, Ended, Person, Watch};
+use sixstar::engine::watch::{About, Card, Ended, Person, Watch};
 
 use crate::larp::{exited, info, presenting};
 use crate::{append, log};
@@ -22,18 +22,8 @@ fn zebra() -> Person {
 fn card() -> Card {
     Card {
         name: "AMD Radeon RX 7900 XTX".into(),
-        maker: Maker::Amd,
-        kind: Kind::Own,
-        video_memory: 24 << 30,
-        driver: Driver {
-            id: DriverId::Radv,
-            name: "radv".into(),
-            version: "Mesa 26.1.0".into(),
-            number: [26, 1, 0],
-        },
-        missing: Vec::new(),
-        full_ray_tracing: true,
-        uuid: None,
+        driver: "radv".into(),
+        version: "Mesa 26.1.0".into(),
     }
 }
 
@@ -172,16 +162,34 @@ fn names_the_system_does_not_give_take_nothing_out() {
 #[test]
 fn this_person_is_read_from_the_system() {
     let person = Person::this();
-    let user = env::var("USER")
-        .or_else(|_| env::var("LOGNAME"))
-        .unwrap_or_default();
-    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
-    assert_eq!(
-        person,
-        Person {
-            user,
-            host: host.trim_end().to_owned(),
-            home: env::var_os("HOME").map_or_default(PathBuf::from),
-        }
-    );
+    #[cfg(windows)]
+    let expected = Person {
+        user: env::var("USERNAME").unwrap_or_default(),
+        host: env::var("COMPUTERNAME").unwrap_or_default(),
+        home: env::var_os("USERPROFILE").map_or_default(PathBuf::from),
+    };
+    #[cfg(target_os = "linux")]
+    let expected = Person {
+        user: env::var("USER")
+            .or_else(|_| env::var("LOGNAME"))
+            .unwrap_or_default(),
+        host: fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap()
+            .trim_end()
+            .to_owned(),
+        home: env::var_os("HOME").map_or_default(PathBuf::from),
+    };
+    // macOS has no `/proc`; the system's own call is the next best witness of the host name.
+    #[cfg(target_os = "macos")]
+    let expected = Person {
+        user: env::var("USER")
+            .or_else(|_| env::var("LOGNAME"))
+            .unwrap_or_default(),
+        host: rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned(),
+        home: env::var_os("HOME").map_or_default(PathBuf::from),
+    };
+    assert_eq!(person, expected);
 }

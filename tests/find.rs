@@ -1,5 +1,10 @@
 //! The search's tests build their own small folders: no real game's files are
 //! touched, and every game's exe here is `game.exe`.
+//!
+//! The suite's helpers lean on Unix links, modes and names; its porting to Windows and macOS is
+//! row P2's (P2-h), where each case an OS cannot represent gains its own form.
+
+#![cfg(target_os = "linux")]
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;

@@ -2,9 +2,14 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,11 +85,53 @@ fn entries(folder: &Path) -> Vec<String> {
     names
 }
 
+/// The folders `Folders::from_environment` makes for a child started with these variables set, and
+/// the variables themselves.
+fn environment_of(root: &Path) -> (Folders, Vec<(&'static str, OsString)>) {
+    #[cfg(target_os = "linux")]
+    {
+        let variables = [
+            ("XDG_CONFIG_HOME", root.join("config-home").into_os_string()),
+            ("XDG_DATA_HOME", root.join("data-home").into_os_string()),
+        ];
+        let folders = Folders::resolve(
+            Some(root.join("config-home").as_os_str()),
+            Some(root.join("data-home").as_os_str()),
+            None,
+        )
+        .expect("resolve the folders");
+        (folders, variables.to_vec())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let variables = [
+            ("APPDATA", root.join("AppData/Roaming").into_os_string()),
+            ("LOCALAPPDATA", root.join("AppData/Local").into_os_string()),
+            ("USERPROFILE", root.join("Users/zebra").into_os_string()),
+        ];
+        let folders = Folders::windows(
+            Some(root.join("AppData/Roaming").as_os_str()),
+            Some(root.join("AppData/Local").as_os_str()),
+        )
+        .expect("resolve the folders");
+        (folders, variables.to_vec())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let variables = [("HOME", root.join("home").into_os_string())];
+        let folders =
+            Folders::macos(Some(root.join("home").as_os_str())).expect("resolve the folders");
+        (folders, variables.to_vec())
+    }
+}
+
+#[cfg(unix)]
 fn mode_of(path: &Path) -> u32 {
     let metadata = fs::metadata(path).expect("stat the path");
     metadata.permissions().mode() & 0o777
 }
 
+#[cfg(unix)]
 fn byte_path(base: &Path, suffix: &[u8]) -> PathBuf {
     let mut bytes = base.as_os_str().as_bytes().to_vec();
     bytes.push(b'/');
@@ -238,14 +285,12 @@ fn the_default_folders_follow_the_xdg_variables() {
 #[test]
 fn the_folders_follow_the_environment() {
     let root = scratch("environment");
-    let config_home = root.join("config-home");
-    let data_home = root.join("data-home");
+    let (expected, variables) = environment_of(&root);
     let child = Command::new(env::current_exe().expect("path of this test binary"))
         .args(["--exact", "--ignored", "child_reads_the_environment"])
-        .env("XDG_CONFIG_HOME", &config_home)
-        .env("XDG_DATA_HOME", &data_home)
-        .env("EXPECTED_CONFIG", config_home.join("sixstar"))
-        .env("EXPECTED_DATA", data_home.join("sixstar"))
+        .envs(variables)
+        .env("EXPECTED_CONFIG", &expected.config)
+        .env("EXPECTED_DATA", &expected.data)
         .output()
         .expect("start the child");
     assert!(
@@ -269,6 +314,54 @@ fn child_reads_the_environment() {
     );
 }
 
+/// Paths with the letters a person's folders really hold round-trip through a save on every
+/// system: spaces, non-ASCII letters and the letters the Windows start cannot treat specially.
+#[test]
+fn every_setting_comes_back_equal_including_paths_with_special_letters() {
+    let root = scratch("round-trip-letters");
+    let config = root.join("config");
+    let game = root.join("Zebra & co (1)% ünïcode's");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("gàme file!.exe"));
+    settings.data_folder = Some(root.join("dätä & (1)%"));
+    settings.extra_folders = vec![ExtraFolder::new(root.join("sâve folder & more"), true)];
+
+    settings.save(&config).expect("save the settings");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(loaded.settings, settings);
+}
+
+/// Windows paths are kept as UTF-16 code units, so a drive letter and every letter of a Windows
+/// name come back.
+#[cfg(windows)]
+#[test]
+fn every_setting_comes_back_equal_including_windows_paths() {
+    let root = scratch("round-trip-windows");
+    let config = root.join("config");
+    let game = root.join(r"C:\Games\Zebra & co (1)% ünïcode's");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("gàme file!.exe"));
+    settings.data_folder = Some(root.join(r"D:\Launcher Data (1)%"));
+    // An unpaired surrogate: only the UTF-16 bytes keep it, an encoding that goes through text
+    // would not.
+    settings.extra_folders = vec![ExtraFolder::new(
+        PathBuf::from(OsString::from_wide(&[
+            0x0073, 0x0061, 0x0076, 0x0065, 0xd800,
+        ])),
+        true,
+    )];
+
+    settings.save(&config).expect("save the settings");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(loaded.settings, settings);
+}
+
+// Windows cannot hold a name whose bytes are no UTF-8; on Unix the bytes come back as they were.
+#[cfg(unix)]
 #[test]
 fn every_setting_comes_back_equal_including_non_utf8_paths() {
     let root = scratch("round-trip");
@@ -362,9 +455,16 @@ fn a_kill_mid_save_leaves_the_old_or_the_new_settings() {
             Err(error) => panic!("round {round}: cannot kill the child: {error}"),
         }
         let output = child.wait_with_output().expect("wait for the child");
+        #[cfg(unix)]
         assert_eq!(
             output.status.signal(),
             Some(9),
+            "round {round}: the child ended by itself: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        #[cfg(windows)]
+        assert!(
+            !output.status.success(),
             "round {round}: the child ended by itself: {}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -700,9 +800,16 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
         data_before,
         "the second launcher wrote in the data folder"
     );
+    #[cfg(target_os = "linux")]
     assert!(
         !folders.config.exists(),
         "the second launcher wrote the config folder"
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        entries(&folders.config),
+        ["instance.lock"],
+        "the second launcher wrote in the config folder beyond its lock"
     );
 
     // Another config folder shares this data folder; the data claim still refuses it.
@@ -721,9 +828,16 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
         data_before,
         "the launcher with another config folder wrote in the data folder"
     );
+    #[cfg(target_os = "linux")]
     assert!(
         !elsewhere_config.exists(),
         "the refused launcher wrote its config folder"
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        entries(&elsewhere_config),
+        ["instance.lock"],
+        "the refused launcher wrote in its config folder beyond the claim's lock"
     );
 
     // The same config folder with another data folder is refused by the config claim.
@@ -743,10 +857,10 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
     drop(open_when_free(&folders));
 
     let marker = root.join("marker");
+    let (_, environment) = environment_of(&root);
     let mut child = Command::new(env::current_exe().expect("path of this test binary"))
         .args(["--exact", "--ignored", "child_holds_the_data_folder"])
-        .env("XDG_CONFIG_HOME", root.join("config-home"))
-        .env("XDG_DATA_HOME", root.join("data-home"))
+        .envs(environment)
         .env("STATE_MARKER", &marker)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -762,9 +876,16 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
     }
     child.kill().expect("kill the launcher child");
     let output = child.wait_with_output().expect("wait for the child");
+    #[cfg(unix)]
     assert_eq!(
         output.status.signal(),
         Some(9),
+        "the child ended by itself: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    #[cfg(windows)]
+    assert!(
+        !output.status.success(),
         "the child ended by itself: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -841,12 +962,11 @@ fn a_start_refused_by_the_data_claim_leaves_the_unreadable_settings_alone() {
 #[test]
 fn a_second_process_sharing_the_config_folder_is_refused() {
     let root = scratch("claim-process");
-    let config_home = root.join("config-home");
     let marker = root.join("marker");
+    let (child_folders, environment) = environment_of(&root);
     let mut child = Command::new(env::current_exe().expect("path of this test binary"))
         .args(["--exact", "--ignored", "child_holds_the_config_folder"])
-        .env("XDG_CONFIG_HOME", &config_home)
-        .env("XDG_DATA_HOME", root.join("child-data"))
+        .envs(environment)
         .env("STATE_MARKER", &marker)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -861,12 +981,10 @@ fn a_second_process_sharing_the_config_folder_is_refused() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    let folders = Folders::resolve(
-        Some(config_home.as_os_str()),
-        Some(root.join("parent-data").as_os_str()),
-        None,
-    )
-    .expect("resolve the parent folders");
+    let folders = Folders {
+        config: child_folders.config,
+        data: root.join("parent-data"),
+    };
     let error = State::open(folders.clone()).expect_err("the config folder is in use");
     assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
     assert!(
@@ -876,9 +994,16 @@ fn a_second_process_sharing_the_config_folder_is_refused() {
 
     child.kill().expect("kill the launcher child");
     let output = child.wait_with_output().expect("wait for the child");
+    #[cfg(unix)]
     assert_eq!(
         output.status.signal(),
         Some(9),
+        "the child ended by itself: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    #[cfg(windows)]
+    assert!(
+        !output.status.success(),
         "the child ended by itself: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -967,7 +1092,10 @@ fn a_data_folder_inside_a_game_folder_with_a_relative_name_is_refused() {
     fs::create_dir_all(&game).expect("create the game folder");
     let here = env::current_dir().expect("the current folder");
     let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
-    let relative = up.join(game.strip_prefix("/").expect("an absolute test folder"));
+    let relative = up.join(
+        game.strip_prefix(game.ancestors().last().expect("an absolute test folder"))
+            .expect("an absolute test folder"),
+    );
     let mut settings = Settings::default();
     settings.game_folder = Some(relative);
     settings.data_folder = Some(game.join("launcher-data"));
@@ -998,6 +1126,8 @@ fn a_data_folder_spelled_out_of_the_game_folder_writes_nothing_in_it() {
     );
 }
 
+// A link needs a privilege Windows gives no normal program, so the case cannot be built there.
+#[cfg(unix)]
 #[test]
 fn a_data_folder_linked_into_the_game_folder_is_refused() {
     let root = scratch("linked-game");
@@ -1064,6 +1194,8 @@ fn the_game_folder_as_the_data_folder_is_refused() {
     assert!(!game.join("instance.lock").exists());
 }
 
+// A read-only folder is made with Unix modes; Windows gives a folder no mode that stops writes.
+#[cfg(unix)]
 #[test]
 fn a_data_folder_that_cannot_be_written_is_refused() {
     let root = scratch("read-only-data");
@@ -1088,6 +1220,8 @@ fn a_data_folder_that_cannot_be_written_is_refused() {
     );
 }
 
+// A read-only folder is made with Unix modes; Windows gives a folder no mode that stops writes.
+#[cfg(unix)]
 #[test]
 fn a_data_folder_made_read_only_after_a_run_is_refused() {
     let root = scratch("read-only-after-a-run");
@@ -1108,6 +1242,8 @@ fn a_data_folder_made_read_only_after_a_run_is_refused() {
     assert_eq!(entries(&data), ["instance.lock"]);
 }
 
+// A read-only folder is made with Unix modes; Windows gives a folder no mode that stops writes.
+#[cfg(unix)]
 #[test]
 fn a_log_folder_that_takes_no_new_file_is_refused() {
     let root = scratch("read-only-logs");
@@ -1148,17 +1284,21 @@ fn something_else_in_the_place_of_the_log_folder_is_refused() {
 
     fs::write(&logs, "not a folder").expect("write a file where the log folder should be");
     let file = open_retrying(&folders);
-    fs::remove_file(&logs).expect("remove the file");
-    symlink(root.join("missing"), &logs).expect("link to a missing folder");
-    let dangling = open_retrying(&folders);
-
-    for result in [file, dangling] {
-        match result {
-            Err(StartError::DataFolder(DataFolderError::Io { path, .. })) => {
-                assert_eq!(path, logs);
-            }
-            other => panic!("a start without a log folder was not refused: {other:?}"),
+    let match_refused = |result: Result<State, StartError>| match result {
+        Err(StartError::DataFolder(DataFolderError::Io { path, .. })) => {
+            assert_eq!(path, logs);
         }
+        other => panic!("a start without a log folder was not refused: {other:?}"),
+    };
+    match_refused(file);
+
+    // A link needs a privilege Windows gives no normal program, so the dangling form is Unix's.
+    #[cfg(unix)]
+    {
+        fs::remove_file(&logs).expect("remove the file");
+        symlink(root.join("missing"), &logs).expect("link to a missing folder");
+        let dangling = open_retrying(&folders);
+        match_refused(dangling);
     }
 }
 
@@ -1170,11 +1310,17 @@ fn the_write_check_steps_around_names_that_are_taken() {
     fs::create_dir_all(&logs).expect("create the log folder");
     let precious = root.join("precious");
     fs::write(&precious, "a person's file").expect("write the person's file");
+    // The link that would be followed if the name were opened needs a privilege Windows gives no
+    // normal program; a folder takes the name there all the same.
+    #[cfg(unix)]
     symlink(&precious, logs.join(".write-check-0")).expect("link to the person's file");
+    #[cfg(windows)]
+    fs::create_dir_all(logs.join(".write-check-0")).expect("take the first name");
     fs::create_dir_all(logs.join(".write-check-1")).expect("create a folder with the next name");
     fs::write(folders.data.join(".write-check-0"), "kept").expect("write a file with the name");
 
     drop(State::open(folders.clone()).expect("open beside the taken names"));
+    #[cfg(unix)]
     assert_eq!(
         fs::read_to_string(&precious).expect("read the person's file"),
         "a person's file"
@@ -1194,7 +1340,9 @@ fn the_write_check_steps_around_names_that_are_taken() {
 fn a_data_folder_that_overlaps_the_config_folder_is_refused() {
     let root = scratch("overlaps-config");
     let config = root.join("config-home/sixstar");
+    #[cfg(unix)]
     let link = root.join("link");
+    #[cfg(unix)]
     symlink(root.join("config-home"), &link).expect("link the config home");
 
     for data in [
@@ -1203,13 +1351,20 @@ fn a_data_folder_that_overlaps_the_config_folder_is_refused() {
         config.join("missing/../data"),
         root.join("config-home"),
         root.clone(),
+        #[cfg(unix)]
         link.join("sixstar"),
     ] {
         let folders = Folders {
             config: config.clone(),
             data: data.clone(),
         };
-        for config_exists in [false, true] {
+        // On Windows and macOS the config claim is a lock file in the folder, so the folder comes
+        // into being with the claim and the absent case cannot be observed.
+        #[cfg(target_os = "linux")]
+        let exists_cases = [false, true];
+        #[cfg(not(target_os = "linux"))]
+        let exists_cases = [true];
+        for config_exists in exists_cases {
             if config_exists {
                 fs::create_dir_all(&config).expect("create the config folder");
             } else if config.exists() {
@@ -1225,10 +1380,15 @@ fn a_data_folder_that_overlaps_the_config_folder_is_refused() {
                     data.display()
                 ),
             }
-            assert_eq!(config.exists(), config_exists, "{}", data.display());
-            if config_exists {
-                assert_eq!(entries(&config), [""; 0], "{}", data.display());
+            #[cfg(target_os = "linux")]
+            {
+                assert_eq!(config.exists(), config_exists, "{}", data.display());
+                if config_exists {
+                    assert_eq!(entries(&config), [""; 0], "{}", data.display());
+                }
             }
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(entries(&config), ["instance.lock"], "{}", data.display());
             assert!(!data.join("instance.lock").exists(), "{}", data.display());
         }
     }
@@ -1240,6 +1400,8 @@ fn a_data_folder_that_overlaps_the_config_folder_is_refused() {
     drop(open_when_free(&beside));
 }
 
+// A link needs a privilege Windows gives no normal program, so the case cannot be built there.
+#[cfg(unix)]
 #[test]
 fn a_config_folder_that_links_into_the_data_folder_is_refused() {
     let root = scratch("linked-config");
@@ -1555,12 +1717,22 @@ fn a_log_steps_around_names_that_are_taken() {
     let logs = data.join("logs");
     fs::create_dir_all(logs.join("sixstar-run-000001.log"))
         .expect("create a folder named like a log");
-    let precious = root.join("precious");
-    fs::write(&precious, "a person's file").expect("write the person's file");
-    symlink(&precious, logs.join("sixstar-run-000002.log")).expect("link to the person's file");
-    symlink(root.join("missing"), logs.join("sixstar-run-000003.log")).expect("link to nothing");
+    // The links that would be followed if a name were opened need a privilege Windows gives no
+    // normal program; without them the numbers go on from the folder above.
+    #[cfg(unix)]
+    let expected = ["sixstar-run-000004.log", "sixstar-run-000005.log"];
+    #[cfg(windows)]
+    let expected = ["sixstar-run-000002.log", "sixstar-run-000003.log"];
+    #[cfg(unix)]
+    {
+        let precious = root.join("precious");
+        fs::write(&precious, "a person's file").expect("write the person's file");
+        symlink(&precious, logs.join("sixstar-run-000002.log")).expect("link to the person's file");
+        symlink(root.join("missing"), logs.join("sixstar-run-000003.log"))
+            .expect("link to nothing");
+    }
 
-    for expected in ["sixstar-run-000004.log", "sixstar-run-000005.log"] {
+    for expected in expected {
         let mut log = RunLog::create(&data).expect("start a log beside the taken names");
         writeln!(log, "the game says hi").expect("write into the log");
         assert_eq!(
@@ -1568,11 +1740,14 @@ fn a_log_steps_around_names_that_are_taken() {
             Some(expected)
         );
     }
-    assert_eq!(
-        fs::read_to_string(&precious).expect("read the person's file"),
-        "a person's file"
-    );
-    assert!(!root.join("missing").exists(), "a log followed a link");
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::read_to_string(root.join("precious")).expect("read the person's file"),
+            "a person's file"
+        );
+        assert!(!root.join("missing").exists(), "a log followed a link");
+    }
 }
 
 #[test]
@@ -1627,13 +1802,19 @@ fn the_config_folder_and_its_files_are_private() {
         .save(&config)
         .expect("save the settings");
 
-    let folder = fs::metadata(&config).expect("stat the config folder");
-    assert_eq!(folder.permissions().mode() & 0o777, 0o700);
-    let file = fs::metadata(config.join("settings.json")).expect("stat the settings file");
-    assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    // The modes exist on Unix alone; a Windows profile folder is already the person's alone.
+    #[cfg(unix)]
+    {
+        let folder = fs::metadata(&config).expect("stat the config folder");
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+        let file = fs::metadata(config.join("settings.json")).expect("stat the settings file");
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
+    }
     assert_eq!(entries(&config), ["settings.json"]);
 }
 
+// The subject is the folder's Unix mode; Windows gives a folder no such mode.
+#[cfg(unix)]
 #[test]
 fn a_start_closes_the_config_folder_to_others_and_still_reads_it() {
     let root = scratch("private-start");
@@ -1651,6 +1832,8 @@ fn a_start_closes_the_config_folder_to_others_and_still_reads_it() {
     }
 }
 
+// The subject is the folder's Unix mode; Windows gives a folder no such mode.
+#[cfg(unix)]
 #[test]
 fn a_save_closes_an_open_config_folder_to_others() {
     let root = scratch("private-save");
@@ -1664,6 +1847,8 @@ fn a_save_closes_an_open_config_folder_to_others() {
     assert_eq!(mode_of(&config), 0o700);
 }
 
+// The subject is the kept file's Unix mode; Windows gives a file no such mode.
+#[cfg(unix)]
 #[test]
 fn the_kept_copy_of_an_unreadable_settings_file_is_private() {
     let root = scratch("private-kept");
@@ -1705,21 +1890,38 @@ fn a_save_never_opens_what_has_the_temporary_name() {
     fs::write(&precious, "a person's file").expect("write the person's file");
     let temporary = config.join("settings.json.tmp");
 
-    for link in [symlink::<&Path, &Path>, fs::hard_link::<&Path, &Path>] {
-        link(&precious, &temporary).expect("link to the person's file");
-        Settings::default()
-            .save(&config)
-            .expect("save the settings");
-        assert_eq!(
-            fs::read_to_string(&precious).expect("read the person's file"),
-            "a person's file"
-        );
-        assert_eq!(entries(&config), ["settings.json"]);
-        let saved = fs::symlink_metadata(config.join("settings.json")).expect("stat the settings");
-        assert!(!saved.is_symlink(), "the settings became the link");
-    }
+    // A symlink needs a privilege Windows gives no normal program; the hard link is its part.
+    #[cfg(unix)]
+    save_beside(|from, to| symlink(from, to), &precious, &temporary, &config);
+    save_beside(
+        |from, to| fs::hard_link(from, to),
+        &precious,
+        &temporary,
+        &config,
+    );
 }
 
+/// Saves once beside `link` holding the temporary name: what it leads to is never opened.
+fn save_beside(
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    precious: &Path,
+    temporary: &Path,
+    config: &Path,
+) {
+    link(precious, temporary).expect("link to the person's file");
+    Settings::default().save(config).expect("save the settings");
+    assert_eq!(
+        fs::read_to_string(precious).expect("read the person's file"),
+        "a person's file"
+    );
+    assert_eq!(entries(config), ["settings.json"]);
+    let saved = fs::symlink_metadata(config.join("settings.json")).expect("stat the settings");
+    assert!(!saved.is_symlink(), "the settings became the link");
+}
+
+// A link needs a privilege Windows gives no normal program, and the subject is the target's Unix
+// mode.
+#[cfg(unix)]
 #[test]
 fn a_linked_unreadable_settings_file_keeps_its_targets_mode() {
     let root = scratch("linked-unreadable");
@@ -1776,7 +1978,13 @@ fn a_file_in_the_place_of_the_config_folder_is_refused() {
     match State::open(folders.clone()) {
         Err(StartError::ConfigFolder { path, source }) => {
             assert_eq!(path, folders.config);
+            // On Linux the claim is an abstract socket and the file is found when the folder is
+            // closed to others; on Windows and macOS the claim itself makes the folder and meets
+            // the file.
+            #[cfg(target_os = "linux")]
             assert_eq!(source.kind(), ErrorKind::NotADirectory);
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(source.kind(), ErrorKind::AlreadyExists);
         }
         other => panic!("a file as the config folder was not refused: {other:?}"),
     }

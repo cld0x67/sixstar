@@ -16,17 +16,31 @@ pub struct Folders {
 }
 
 impl Folders {
-    /// Resolves the folders from the process environment.
+    /// Resolves the folders from this system's own environment.
     pub fn from_environment() -> Result<Self, FolderError> {
-        Self::resolve(
-            env::var_os("XDG_CONFIG_HOME").as_deref(),
-            env::var_os("XDG_DATA_HOME").as_deref(),
-            env::var_os("HOME").as_deref(),
-        )
+        #[cfg(target_os = "windows")]
+        {
+            Self::windows(
+                env::var_os("APPDATA").as_deref(),
+                env::var_os("LOCALAPPDATA").as_deref(),
+            )
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::macos(env::var_os("HOME").as_deref())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Self::resolve(
+                env::var_os("XDG_CONFIG_HOME").as_deref(),
+                env::var_os("XDG_DATA_HOME").as_deref(),
+                env::var_os("HOME").as_deref(),
+            )
+        }
     }
 
-    /// Resolves the folders from given values, as the caller read them. An empty or relative
-    /// `*_home` counts as unset, as the XDG base directory specification asks.
+    /// Resolves the folders as the XDG base directory specification asks. An empty or relative
+    /// value counts as unset.
     pub fn resolve(
         config_home: Option<&OsStr>,
         data_home: Option<&OsStr>,
@@ -43,6 +57,41 @@ impl Folders {
         Ok(Self {
             config: config.join(APP_FOLDER),
             data: data.join(APP_FOLDER),
+        })
+    }
+
+    /// Resolves the folders from the variables of Windows, as the caller read them: the config
+    /// folder is `%APPDATA%\sixstar`, the data folder `%LOCALAPPDATA%\sixstar`. An empty or
+    /// relative value counts as unset.
+    pub fn windows(
+        appdata: Option<&OsStr>,
+        local_appdata: Option<&OsStr>,
+    ) -> Result<Self, FolderError> {
+        let config = taken(appdata).ok_or(FolderError::WindowsVariable {
+            folder: "config",
+            variable: "APPDATA",
+        })?;
+        let data = taken(local_appdata).ok_or(FolderError::WindowsVariable {
+            folder: "data",
+            variable: "LOCALAPPDATA",
+        })?;
+        Ok(Self {
+            config: config.join(APP_FOLDER),
+            data: data.join(APP_FOLDER),
+        })
+    }
+
+    /// Resolves the folders from the home folder of macOS: both lie under
+    /// `~/Library/Application Support/sixstar/`. An empty or relative home counts as unset.
+    pub fn macos(home: Option<&OsStr>) -> Result<Self, FolderError> {
+        let home = taken(home).ok_or(FolderError::HomeVariable {
+            folder: "config",
+            variable: "HOME",
+        })?;
+        let app_support = home.join("Library/Application Support").join(APP_FOLDER);
+        Ok(Self {
+            config: app_support.join("config"),
+            data: app_support.join("data"),
         })
     }
 }
@@ -62,6 +111,12 @@ fn base(variable: Option<&OsStr>, home: Option<&OsStr>, under_home: &str) -> Opt
     Some(Path::new(home).join(under_home))
 }
 
+/// The value as an absolute path; an empty or relative one is as good as unset.
+fn taken(value: Option<&OsStr>) -> Option<PathBuf> {
+    let path = Path::new(value?);
+    (!value.is_some_and(OsStr::is_empty) && path.is_absolute()).then(|| path.to_owned())
+}
+
 /// Why the folders cannot be resolved. The window shows the sentence.
 #[derive(Debug, thiserror::Error)]
 pub enum FolderError {
@@ -70,4 +125,72 @@ pub enum FolderError {
         folder: &'static str,
         variable: &'static str,
     },
+    #[error("cannot find the {folder} folder: set %{variable}%")]
+    WindowsVariable {
+        folder: &'static str,
+        variable: &'static str,
+    },
+    #[error("cannot find the {folder} folder: set ${variable}")]
+    HomeVariable {
+        folder: &'static str,
+        variable: &'static str,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_folders_come_from_its_variables() {
+        // The values are absolute for whichever system the test runs on; the Windows spellings
+        // reach the resolver from the real environment in `the_folders_follow_the_environment`.
+        let appdata = Path::new("/c/Users/zebra/AppData/Roaming");
+        let local = Path::new("/c/Users/zebra/AppData/Local");
+        assert_eq!(
+            Folders::windows(Some(appdata.as_os_str()), Some(local.as_os_str())).expect("resolve"),
+            Folders {
+                config: appdata.join("sixstar"),
+                data: local.join("sixstar"),
+            }
+        );
+
+        for value in ["", "relative/folder"] {
+            assert_eq!(
+                Folders::windows(Some(OsStr::new(value)), Some(local.as_os_str()))
+                    .expect_err("no config folder")
+                    .to_string(),
+                "cannot find the config folder: set %APPDATA%",
+                "{value:?} counts as unset"
+            );
+            assert_eq!(
+                Folders::windows(Some(appdata.as_os_str()), Some(OsStr::new(value)))
+                    .expect_err("no data folder")
+                    .to_string(),
+                "cannot find the data folder: set %LOCALAPPDATA%",
+                "{value:?} counts as unset"
+            );
+        }
+    }
+
+    #[test]
+    fn the_macos_folders_lie_under_the_application_support_folder() {
+        let home = Path::new("/Users/zebra");
+        assert_eq!(
+            Folders::macos(Some(home.as_os_str())).expect("resolve"),
+            Folders {
+                config: home.join("Library/Application Support/sixstar/config"),
+                data: home.join("Library/Application Support/sixstar/data"),
+            }
+        );
+        for value in ["", "relative"] {
+            assert_eq!(
+                Folders::macos(Some(OsStr::new(value)))
+                    .expect_err("no home folder")
+                    .to_string(),
+                "cannot find the config folder: set $HOME",
+                "{value:?} counts as unset"
+            );
+        }
+    }
 }

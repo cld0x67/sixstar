@@ -22,6 +22,9 @@ fn run(args: &[&str], environment: &[(&str, &str)]) -> (Option<i32>, String, Str
     )
 }
 
+// A desktop session is what Linux names through those variables; on Windows and macOS the window
+// opens without them.
+#[cfg(target_os = "linux")]
 #[test]
 fn missing_desktop_session_is_named_in_one_sentence() {
     let sentence = "error: no desktop session found: start sixstar from a Wayland or X11 desktop\n";
@@ -36,6 +39,9 @@ fn missing_desktop_session_is_named_in_one_sentence() {
     assert_eq!(run(&[], &empty), expected, "variables empty");
 }
 
+// Those variables name a Linux desktop session; on Windows and macOS the window opens without
+// them.
+#[cfg(target_os = "linux")]
 #[test]
 fn unreachable_desktop_session_is_not_called_missing() {
     for variable in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
@@ -112,7 +118,10 @@ fn bench_switches_reach_no_other_start() {
             "{args:?}"
         );
     }
-    let no_route = "\
+    // The bench exists where the start it drives exists; elsewhere the start is not built yet.
+    #[cfg(target_os = "linux")]
+    {
+        let no_route = "\
 error: the following required arguments were not provided:
   --route <FILE>
 
@@ -120,10 +129,49 @@ Usage: sixstar bench --route <FILE>
 
 For more information, try '--help'.
 ";
-    assert_eq!(
-        run(&["bench"], &[]),
-        (Some(2), String::new(), no_route.to_owned())
+        assert_eq!(
+            run(&["bench"], &[]),
+            (Some(2), String::new(), no_route.to_owned())
+        );
+    }
+}
+
+/// The hidden options exist on every system, however far that system's start is built: `check`
+/// prints and exits, and `print-start` answers as the start there would, never as an unknown
+/// command.
+#[test]
+fn check_and_print_start_exist_on_every_system() {
+    let (code, stdout, stderr) = run(&["check"], &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with(&format!("sixstar {}", env!("CARGO_PKG_VERSION"))),
+        "{stdout}"
     );
+
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{}", std::process::id()));
+    fs::create_dir_all(&root).expect("create the scratch folder");
+    let mut environment = Vec::new();
+    #[cfg(target_os = "linux")]
+    environment.extend([
+        ("XDG_CONFIG_HOME", root.join("config")),
+        ("XDG_DATA_HOME", root.join("data")),
+    ]);
+    #[cfg(target_os = "windows")]
+    environment.extend([
+        ("APPDATA", root.join("AppData/Roaming")),
+        ("LOCALAPPDATA", root.join("AppData/Local")),
+        ("USERPROFILE", root.join("Users/zebra")),
+    ]);
+    #[cfg(target_os = "macos")]
+    environment.extend([("HOME", root.join("home"))]);
+    let environment: Vec<(&str, &str)> = environment
+        .iter()
+        .map(|(name, value)| (*name, value.to_str().expect("a text path")))
+        .collect();
+
+    let (code, stdout, stderr) = run(&["print-start"], &environment);
+    assert!([Some(0), Some(2)].contains(&code), "{stdout}{stderr}");
+    assert!(!stderr.contains("unrecognized subcommand"), "{stderr}");
 }
 
 #[test]

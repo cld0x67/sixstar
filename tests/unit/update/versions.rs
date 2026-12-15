@@ -1,5 +1,6 @@
 //! What a newer list brings, and which larp and Proton the start uses.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -248,6 +249,8 @@ fn a_kept_version_whose_list_was_changed_is_not_used() {
     );
 }
 
+// A read-only folder is made with Unix modes; Windows gives a folder no mode that stops writes.
+#[cfg(unix)]
 #[test]
 fn a_yes_that_cannot_be_kept_changes_nothing() {
     let host = Host::new();

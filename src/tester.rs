@@ -1,5 +1,8 @@
 //! What `sixstar check` prints, for a tester to send along. It names no folder, so that no name of
-//! a person or computer gets into it.
+//! a person or computer gets into it. The systems whose start is not built yet print their
+//! untested mark in `main` instead.
+
+#![cfg(target_os = "linux")]
 
 use std::env;
 use std::fmt::Write;

@@ -1,4 +1,8 @@
 //! A whole long run's log, read in a process of its own so that its memory can be counted.
+//!
+//! The memory is counted from `/proc`, which Linux alone has.
+
+#![cfg(target_os = "linux")]
 
 use std::env;
 use std::fs::{self, File};

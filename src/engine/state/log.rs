@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -44,12 +44,11 @@ impl RunLog {
         let (path, file) = loop {
             number = number.wrapping_add(1);
             let path = folder.join(format!("{PREFIX}{number:06}{SUFFIX}"));
-            match OpenOptions::new()
-                .append(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-            {
+            let mut options = OpenOptions::new();
+            options.append(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            match options.open(&path) {
                 Ok(file) => break (path, file),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(LogError::File { path, source }),
@@ -165,7 +164,7 @@ fn previous_logs(folder: &Path) -> Result<Vec<(u64, PathBuf)>, LogError> {
 }
 
 fn number_in(name: &OsStr) -> Option<u64> {
-    let name = std::str::from_utf8(name.as_bytes()).ok()?;
+    let name = name.to_str()?;
     let digits = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;

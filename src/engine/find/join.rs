@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -165,11 +166,19 @@ pub fn join(originals: &Originals<'_>, folder: &Path) -> Result<Joined, JoinErro
 /// Everything here that knows how this system links a file or folder.
 mod link {
     use std::path::Path;
-    use std::{fs, io, os::unix};
+    use std::{fs, io};
 
     /// Makes a link, unless something lies in its place already.
+    #[cfg(unix)]
     pub(super) fn make(original: &Path, link: &Path) -> io::Result<()> {
-        unix::fs::symlink(original, link)
+        std::os::unix::fs::symlink(original, link)
+    }
+
+    /// A symlink needs a privilege Windows gives no normal program; the launcher tells the person
+    /// to give it or the joined folder cannot be made.
+    #[cfg(windows)]
+    pub(super) fn make(original: &Path, link: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_dir(original, link)
     }
 
     /// Removes a link and leaves what it leads to.
@@ -404,8 +413,11 @@ fn read_record(path: &Path) -> Result<Record, JoinError> {
     parse_record(&bytes).ok_or_else(|| JoinError::Record(path.to_path_buf()))
 }
 
-/// A record is each link's name and target in turn, with a zero byte after each:
-/// the one byte no path can hold.
+/// A record is each link's name and target in turn. A name is kept as this system's own bytes, so
+/// no name is lost: on Unix the path's own bytes, each field ended by the one byte no Unix path
+/// can hold; on Windows the UTF-16 code units, each field with its length in front, because those
+/// bytes hold zeros of their own.
+#[cfg(unix)]
 fn parse_record(bytes: &[u8]) -> Option<Record> {
     let mut record = Record::new();
     if bytes.is_empty() {
@@ -428,14 +440,78 @@ fn parse_record(bytes: &[u8]) -> Option<Record> {
     Some(record)
 }
 
+#[cfg(windows)]
+fn parse_record(bytes: &[u8]) -> Option<Record> {
+    let mut record = Record::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (name, target, left) = codec::next_pair(rest)?;
+        rest = left;
+        if !is_file_name(&name) {
+            return None;
+        }
+        record.entry(name).or_default().insert(target.into());
+    }
+    Some(record)
+}
+
+#[cfg(unix)]
+mod codec {
+    use super::OsStr;
+
+    pub(super) fn push_field(out: &mut Vec<u8>, name: &OsStr) {
+        use std::os::unix::ffi::OsStrExt as _;
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+    }
+}
+
+#[cfg(windows)]
+mod codec {
+    use super::OsStr;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+
+    pub(super) fn push_field(out: &mut Vec<u8>, name: &OsStr) {
+        let bytes: Vec<u8> = name.encode_wide().flat_map(u16::to_le_bytes).collect();
+        out.extend_from_slice(
+            &u32::try_from(bytes.len())
+                .expect("a name is far below 4 GiB")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&bytes);
+    }
+
+    /// The next name and target at the start of `bytes`, and what follows them.
+    pub(super) fn next_pair(bytes: &[u8]) -> Option<(OsString, OsString, &[u8])> {
+        let (name, left) = take_field(bytes)?;
+        let (target, left) = take_field(left)?;
+        Some((name, target, left))
+    }
+
+    fn take_field(bytes: &[u8]) -> Option<(OsString, &[u8])> {
+        let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        let field = bytes.get(4..4 + length)?;
+        if !field.len().is_multiple_of(2) {
+            return None;
+        }
+        let wide: Vec<u16> = field
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect();
+        Some((OsString::from_wide(&wide), &bytes[4 + length..]))
+    }
+}
+
 /// Replaces the record in one step, so that it is always a whole one.
 fn write_record(folder: &Path, path: &Path, record: &Record) -> Result<(), JoinError> {
     let mut bytes = Vec::new();
     for (name, targets) in record {
         for target in targets {
             for field in [name.as_os_str(), target.as_os_str()] {
-                bytes.extend_from_slice(field.as_bytes());
-                bytes.push(0);
+                codec::push_field(&mut bytes, field);
             }
         }
     }

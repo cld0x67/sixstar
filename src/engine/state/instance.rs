@@ -1,60 +1,109 @@
 //! The claims on the launcher's files: one launcher per config folder and one per data folder.
 //! Both are let go when the process ends, however it ends.
 //!
-//! The config folder is shared by every launcher of this user and holds the settings, so its
-//! claim is a name in the abstract socket namespace: a refused start writes nothing at all. The
-//! data folder's claim is a lock file inside it, because that folder is the person's to move.
+//! The config folder is shared by every launcher of this user and holds the settings. On Linux its
+//! claim is a name in the abstract socket namespace: a refused start writes nothing at all. Windows
+//! and macOS have no such namespace, so there the claim is a lock file inside the folder, held like
+//! the data folder's. The data folder's claim is a lock file inside it on every system, because
+//! that folder is the person's to move.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::iter;
+#[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(target_os = "linux")]
 use std::os::unix::net::{SocketAddr, UnixListener};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use super::{DataFolderError, StartError};
 
 const LOCK_FILE: &str = "instance.lock";
+#[cfg(target_os = "linux")]
 const CLAIM_PREFIX: &str = "sixstar/";
 
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(super) struct ConfigClaim {
     _listener: UnixListener,
 }
 
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub(super) struct ConfigClaim {
+    _file: File,
+}
+
 impl ConfigClaim {
     pub(super) fn acquire(config_folder: &Path) -> Result<Self, StartError> {
-        let name = format!(
-            "{CLAIM_PREFIX}{:016x}",
-            fingerprint(&named_path(config_folder))
-        );
-        let address = SocketAddr::from_abstract_name(name.as_bytes()).map_err(|source| {
-            StartError::ConfigFolder {
-                path: config_folder.to_owned(),
-                source,
-            }
-        })?;
-        match UnixListener::bind_addr(&address) {
-            Ok(listener) => Ok(Self {
-                _listener: listener,
-            }),
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-                Err(StartError::ConfigInUse {
+        #[cfg(target_os = "linux")]
+        {
+            let name = format!(
+                "{CLAIM_PREFIX}{:016x}",
+                fingerprint(&named_path(config_folder))
+            );
+            let address = SocketAddr::from_abstract_name(name.as_bytes()).map_err(|source| {
+                StartError::ConfigFolder {
                     path: config_folder.to_owned(),
-                })
+                    source,
+                }
+            })?;
+            match UnixListener::bind_addr(&address) {
+                Ok(listener) => Ok(Self {
+                    _listener: listener,
+                }),
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                    Err(StartError::ConfigInUse {
+                        path: config_folder.to_owned(),
+                    })
+                }
+                Err(source) => Err(StartError::ConfigFolder {
+                    path: config_folder.to_owned(),
+                    source,
+                }),
             }
-            Err(source) => Err(StartError::ConfigFolder {
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // The lock file needs the folder. A launcher that is refused opens the lock of the one
+            // before it and writes nothing; what the folder holds besides it is untouched.
+            fs::create_dir_all(config_folder).map_err(|source| StartError::ConfigFolder {
                 path: config_folder.to_owned(),
                 source,
-            }),
+            })?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(config_folder.join(LOCK_FILE))
+                .map_err(|source| StartError::ConfigFolder {
+                    path: config_folder.to_owned(),
+                    source,
+                })?;
+            match file.try_lock() {
+                Ok(()) => Ok(Self { _file: file }),
+                Err(TryLockError::WouldBlock) => Err(StartError::ConfigInUse {
+                    path: config_folder.to_owned(),
+                }),
+                Err(TryLockError::Error(source)) => Err(StartError::ConfigFolder {
+                    path: config_folder.to_owned(),
+                    source,
+                }),
+            }
         }
     }
 }
 
 /// The folder's canonical path, so that two spellings of it share one name; the folder itself may
 /// not exist yet, then its parent is resolved and the name kept.
+#[cfg(target_os = "linux")]
 fn named_path(config_folder: &Path) -> PathBuf {
     if let Ok(resolved) = fs::canonicalize(config_folder) {
         return resolved;
@@ -67,6 +116,7 @@ fn named_path(config_folder: &Path) -> PathBuf {
 }
 
 /// FNV-1a over the folder's bytes: the abstract name must not spell the person's path out.
+#[cfg(target_os = "linux")]
 fn fingerprint(path: &Path) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in path.as_os_str().as_bytes() {
@@ -96,12 +146,11 @@ impl DataClaim {
         if !claimed_before {
             check_takes_new_files(data_folder)?;
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = options
             .open(lock)
             .map_err(|source| data_folder_error(data_folder, source))?;
         match file.try_lock() {
@@ -118,6 +167,7 @@ impl DataClaim {
         if claimed_before {
             check_takes_new_files(data_folder)?;
         }
+        check_makes_links(data_folder)?;
         Ok(Self { _file: file })
     }
 }
@@ -150,6 +200,56 @@ fn make_and_remove_file(folder: &Path) -> io::Result<()> {
     }
 }
 
+/// Refuses a data folder where no hard link can be made, as FAT and exFAT allow none: an archive
+/// with a link could not be unpacked there. A probe file is made and linked under the folder; any
+/// failure but a name that is taken means the drive cannot link. The caller must hold the claim.
+fn check_makes_links(data_folder: &Path) -> Result<(), StartError> {
+    links_can_be_made_with(data_folder, |source, link| fs::hard_link(source, link)).map_err(|_| {
+        DataFolderError::NoLinks {
+            path: data_folder.to_owned(),
+        }
+        .into()
+    })
+}
+
+/// Whether a file just made in the folder can gain a second name through `link`. The probe's names
+/// are stepped around whatever lies there already, as nothing in a chosen data folder is opened.
+fn links_can_be_made_with(
+    folder: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut number = 0_u64;
+    loop {
+        let source = folder.join(format!(".link-check-{number}"));
+        let second = folder.join(format!(".link-check-{number}.link"));
+        let file = match File::create_new(&source) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number = number.wrapping_add(1);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match link(&source, &second) {
+            Ok(()) => {
+                drop(file);
+                fs::remove_file(&second)?;
+                return fs::remove_file(&source);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                drop(file);
+                fs::remove_file(&source)?;
+                number = number.wrapping_add(1);
+            }
+            Err(error) => {
+                drop(file);
+                fs::remove_file(&source)?;
+                return Err(error);
+            }
+        }
+    }
+}
+
 fn data_folder_error(folder: &Path, source: io::Error) -> StartError {
     let path = folder.to_owned();
     match source.kind() {
@@ -163,6 +263,15 @@ fn data_folder_error(folder: &Path, source: io::Error) -> StartError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// A folder of the tests' own: under the build's temporary folder when cargo names one, else
+    /// the system's, neither of which is a person's path.
+    fn test_folder(name: &str) -> PathBuf {
+        let root =
+            std::env::var_os("CARGO_TARGET_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        root.join(format!("{name}-{}", std::process::id()))
+    }
 
     #[test]
     fn a_folder_on_a_read_only_file_system_counts_as_not_writable() {
@@ -174,5 +283,67 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// A drive where a link cannot be made refuses the data folder, and the probe leaves nothing
+    /// behind.
+    #[test]
+    fn a_folder_that_cannot_make_links_is_refused() {
+        let folder = test_folder("sixstar-link-check");
+        fs::create_dir_all(&folder).expect("create the probe folder");
+        let refuse = |_: &Path, _: &Path| Err(io::ErrorKind::Unsupported.into());
+        let error = links_can_be_made_with(&folder, refuse).expect_err("no links");
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(
+            fs::read_dir(&folder)
+                .expect("list the folder")
+                .next()
+                .is_none(),
+            "the probe left a file behind"
+        );
+        let error = StartError::from(DataFolderError::NoLinks {
+            path: folder.clone(),
+        });
+        assert!(
+            error.to_string().contains(&folder.display().to_string()),
+            "{error}"
+        );
+        fs::remove_dir(&folder).expect("remove the probe folder");
+    }
+
+    /// A folder where links work is accepted, and one where every probe name is taken steps past
+    /// them without opening anything.
+    #[test]
+    fn a_folder_that_makes_links_is_accepted_and_taken_names_are_stepped_past() {
+        let folder = test_folder("sixstar-link-ok");
+        fs::create_dir_all(&folder).expect("create the probe folder");
+        links_can_be_made_with(&folder, |source, second| fs::hard_link(source, second))
+            .expect("links can be made");
+        assert!(
+            fs::read_dir(&folder)
+                .expect("list the folder")
+                .next()
+                .is_none(),
+            "the probe left a file behind"
+        );
+
+        // A folder and a file with the first names: the probe steps past them, untouched.
+        fs::create_dir_all(folder.join(".link-check-0.link")).expect("take the link name");
+        fs::write(folder.join(".link-check-1"), "a person's file").expect("take the source name");
+        links_can_be_made_with(&folder, |source, second| fs::hard_link(source, second))
+            .expect("links can be made beside the taken names");
+        let mut left: Vec<String> = fs::read_dir(&folder)
+            .expect("list the folder")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        left.sort();
+        assert_eq!(left, [".link-check-0.link", ".link-check-1"]);
+        fs::remove_dir_all(&folder).expect("remove the probe folder");
     }
 }

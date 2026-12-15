@@ -4,7 +4,6 @@ use std::env;
 use std::path::{Component, PathBuf};
 
 use super::{Crash, Ending, Verdict};
-use crate::engine::hardware::Card;
 
 const BEST_EFFORT: &str = "Sixstar's report of a game. The user name, the host name and the home \
                            folder are taken out where they were found; that is best effort, so read \
@@ -21,6 +20,26 @@ pub struct About<'a> {
     pub card: Option<&'a Card>,
 }
 
+/// The card the game ran on, as far as the report names it: the card's name, its driver's name
+/// and its version. A part that knows the system's cards fills one in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub name: String,
+    pub driver: String,
+    pub version: String,
+}
+
+#[cfg(target_os = "linux")]
+impl From<&crate::engine::hardware::Card> for Card {
+    fn from(card: &crate::engine::hardware::Card) -> Self {
+        Self {
+            name: card.name.clone(),
+            driver: card.driver.name.clone(),
+            version: card.driver.version.clone(),
+        }
+    }
+}
+
 /// Whose names a report leaves out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
@@ -33,18 +52,26 @@ impl Person {
     /// The person this launcher runs for, as far as the system says.
     #[must_use]
     pub fn this() -> Self {
-        let user = env::var("USER")
-            .or_else(|_| env::var("LOGNAME"))
-            .unwrap_or_default();
-        let host = rustix::system::uname()
-            .nodename()
-            .to_string_lossy()
-            .into_owned();
-        Self {
-            user,
-            host,
-            home: env::var_os("HOME").map_or_default(PathBuf::from),
-        }
+        #[cfg(unix)]
+        let (user, host, home) = {
+            let user = env::var("USER")
+                .or_else(|_| env::var("LOGNAME"))
+                .unwrap_or_default();
+            let host = rustix::system::uname()
+                .nodename()
+                .to_string_lossy()
+                .into_owned();
+            let home = env::var_os("HOME").map_or_default(PathBuf::from);
+            (user, host, home)
+        };
+        #[cfg(windows)]
+        let (user, host, home) = {
+            let user = env::var("USERNAME").unwrap_or_default();
+            let host = env::var("COMPUTERNAME").unwrap_or_default();
+            let home = env::var_os("USERPROFILE").map_or_default(PathBuf::from);
+            (user, host, home)
+        };
+        Self { user, host, home }
     }
 }
 
@@ -54,12 +81,7 @@ impl Ending {
     pub fn report(&self, about: &About<'_>, person: &Person) -> String {
         let card = about.card.map_or_else(
             || "unknown".to_owned(),
-            |card| {
-                format!(
-                    "{}, driver {} {}",
-                    card.name, card.driver.name, card.driver.version
-                )
-            },
+            |card| format!("{}, driver {} {}", card.name, card.driver, card.version),
         );
         let verdict = match &self.verdict {
             Verdict::Stopped => "stopped by the person".to_owned(),

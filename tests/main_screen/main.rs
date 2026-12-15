@@ -1,3 +1,8 @@
+//! The window on Windows and macOS is row P10's; until then these tests run where the window is
+//! connected to the engine.
+
+#![cfg(target_os = "linux")]
+
 #[path = "../common/mod.rs"]
 mod common;
 #[path = "../launcher/harness.rs"]

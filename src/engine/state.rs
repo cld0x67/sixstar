@@ -34,11 +34,12 @@ impl State {
     /// Reads the settings, refuses an unusable data folder and claims both folders for this
     /// launcher.
     ///
-    /// Opening creates the data folder and its lock file and nothing else: a missing settings file
-    /// stays missing until [`State::save`], and an unreadable one is moved aside only once both
-    /// claims are held, so a refused start writes no file. A config folder that is there is opened
-    /// to its user alone before the settings are read, because its mode can also keep this user
-    /// out of them.
+    /// Opening creates the data folder and its lock file and nothing else (on Windows and macOS
+    /// the config claim is a lock file in the config folder, so it makes that folder too): a
+    /// missing settings file stays missing until [`State::save`], and an unreadable one is moved
+    /// aside only once both claims are held, so a refused start writes no file. A config folder
+    /// that is there is opened to its user alone before the settings are read, because its mode
+    /// can also keep this user out of them.
     pub fn open(folders: Folders) -> Result<Self, StartError> {
         let Folders {
             config,
@@ -156,6 +157,12 @@ pub enum DataFolderError {
         path.display()
     )]
     NotWritable { path: PathBuf },
+    #[error(
+        "the data folder {} is on a drive that cannot make links, such as FAT or exFAT: downloads \
+         cannot unpack there; choose another data folder",
+        path.display()
+    )]
+    NoLinks { path: PathBuf },
     #[error("cannot use the data folder {}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
 }

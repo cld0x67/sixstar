@@ -1,14 +1,18 @@
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
 mod bench;
 mod play;
+#[cfg(target_os = "linux")]
 mod tester;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+#[cfg(target_os = "linux")]
 use sixstar::engine::hardware;
 use sixstar::ui;
 
@@ -31,9 +35,11 @@ enum Command {
     #[command(hide = true)]
     PrintStart,
     /// Start the game with larp following a route, and sum up its frames in the world
+    #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Bench(bench::Options),
     /// Ask the graphics drivers for this program
+    #[cfg(target_os = "linux")]
     #[command(name = hardware::ASK, hide = true)]
     Ask,
 }
@@ -42,20 +48,49 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         None if cli.play => play::play(),
-        None => match ui::run(ui::Parts::this_computer(Arc::new(|line: &str| {
-            eprintln!("{line}");
-        }))) {
+        None => match run_window() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("error: {error}");
                 ExitCode::FAILURE
             }
         },
-        Some(Command::Check) => print(&tester::report()),
+        Some(Command::Check) => print(&check()),
         Some(Command::PrintStart) => play::print_start(),
+        #[cfg(target_os = "linux")]
         Some(Command::Bench(options)) => bench::bench(options),
+        #[cfg(target_os = "linux")]
         Some(Command::Ask) => print(&hardware::answer()),
     }
+}
+
+/// The window, connected to the engine on Linux and alone on the systems whose connection comes
+/// later.
+#[cfg(target_os = "linux")]
+fn run_window() -> Result<(), ui::Error> {
+    ui::run(ui::Parts::this_computer(Arc::new(|line: &str| {
+        eprintln!("{line}");
+    })))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_window() -> Result<(), ui::Error> {
+    ui::run()
+}
+
+/// What `sixstar check` prints: on Linux the cards and what stops the game; elsewhere the
+/// untested mark, as the start of the game there is not built yet.
+#[cfg(target_os = "linux")]
+fn check() -> String {
+    tester::report()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check() -> String {
+    format!(
+        "sixstar {}\nuntested on this system\n",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 /// Fails quietly when nobody reads the output any more.
