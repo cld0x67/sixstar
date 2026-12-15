@@ -23,7 +23,7 @@ fn with_exe(path: impl Into<PathBuf>) -> Screen {
 }
 
 /// 400 characters that end in `/game.exe`.
-fn long_path() -> String {
+pub(crate) fn long_path() -> String {
     let path = format!(
         "/mnt/{}/game.exe",
         "0123456789/abcdefgh/".repeat(19) + "012345"

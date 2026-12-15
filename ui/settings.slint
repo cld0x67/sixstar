@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import {
-    ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Press, Question, SelectedBar,
-    TextButton
+    ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
+    SelectedBar, SwitchBox, TextButton
 } from "controls.slint";
 
 export enum PageView { main, settings, logs }
@@ -201,24 +201,10 @@ component Switch inherits Control {
     accessible-checkable: true;
     accessible-checked: root.on;
 
-    Rectangle {
-        border-width: 1px;
-        border-radius: 2px;
-        border-color: root.on || root.has-hover ? Theme.white : Theme.white.with-alpha(60%);
-        background: root.on ? Theme.white : Theme.white.with-alpha(0%);
-
-        Rectangle {
-            x: root.on ? 22px : 4px;
-            y: 4px;
-            width: 14px;
-            height: 14px;
-            border-radius: 1px;
-            background: root.on ? Theme.ink : Theme.body;
-
-            animate x { duration: 120ms; easing: ease-out; }
-        }
-
-        animate background { duration: 120ms; }
+    SwitchBox {
+        on: root.on;
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 }
 
@@ -256,6 +242,7 @@ component Picker inherits Rectangle {
         width: parent.width - 2 * self.x;
         text: root.value;
         color: root.value-dim ? Theme.body : Theme.white;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
         full-size: 15px;
         least-size: 12px;
         font-weight: 500;
@@ -285,27 +272,35 @@ component Field inherits Rectangle {
     height: 26px;
     border-width: 1px;
     border-radius: 2px;
-    border-color: input.has-focus ? Theme.white : Theme.white.with-alpha(30%);
+    border-color: input.has-focus ? Theme.white
+        : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
     background: Theme.ink.with-alpha(46%);
 
-    input := TextInput {
-        x: 8px;
-        width: parent.width - 2 * self.x;
-        height: parent.height;
-        color: Theme.white;
-        font-size: 14px;
-        vertical-alignment: center;
-        single-line: true;
-        accessible-label: root.name;
-        accepted => {
-            root.accepted();
-        }
-        edited => {
-            root.edited();
-        }
-        changed has-focus => {
-            if (self.has-focus) {
-                FocusSpot.reveal(self.absolute-position.y, self.height);
+    animate border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    // Around the box to type in, so that it sees the pointer over it too.
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+
+        input := TextInput {
+            x: 8px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            color: Theme.white;
+            font-size: 14px;
+            vertical-alignment: center;
+            single-line: true;
+            accessible-label: root.name;
+            accepted => {
+                root.accepted();
+            }
+            edited => {
+                root.edited();
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    FocusSpot.reveal(self.absolute-position.y, self.height);
+                }
             }
         }
     }
@@ -434,31 +429,34 @@ component VariableForm inherits FocusScope {
     }
 }
 
-/// One entry of a list a page picks from: white and loud while it is the chosen one.
+/// One entry of a list a page picks from: white and loud while it is the chosen one. Another one
+/// under the pointer shows the same white fade at a lower strength; the chosen one stays as it is.
 component MenuRow inherits Control {
     in property <string> text;
     in property <string> line;
     in property <bool> chosen;
     in property <bool> short;
     in property <bool> last;
+    private property <length> inset: self.short ? 20px : 24px;
+    /// How much of the chosen row's white it shows.
+    private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
+    /// Pressed, its words step toward the page they open.
+    private property <length> step: !self.chosen && self.pressed ? 3px : 0px;
 
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: root.chosen;
     accessible-description: root.line;
 
-    SelectedBar {
-        visible: root.chosen;
-    }
+    animate strength, step { duration: Motion.duration; easing: Motion.easing; }
 
-    Rectangle {
-        visible: !root.chosen && root.has-hover;
-        background: Theme.white.with-alpha(8%);
+    SelectedBar {
+        opacity: root.strength;
     }
 
     VerticalLayout {
-        x: root.short ? 20px : 24px;
-        width: parent.width - 2 * self.x;
+        x: root.inset + root.step;
+        width: parent.width - 2 * root.inset;
         alignment: center;
         spacing: 1px;
 
@@ -469,6 +467,8 @@ component MenuRow inherits Control {
             font-weight: 600;
             overflow: elide;
             accessible-role: none;
+
+            animate color { duration: Motion.duration; easing: Motion.easing; }
         }
 
         if root.line != "": Text {
@@ -477,13 +477,18 @@ component MenuRow inherits Control {
             font-size: 14px;
             overflow: elide;
             accessible-role: none;
+
+            animate color { duration: Motion.duration; easing: Motion.easing; }
         }
     }
 
     Hairline {
-        visible: !root.last && !root.chosen;
+        visible: !root.last;
         y: parent.height - self.height;
+        opacity: root.chosen ? 0 : 1;
         strength: 26%;
+
+        animate opacity { duration: Motion.duration; easing: Motion.easing; }
     }
 }
 
@@ -591,6 +596,13 @@ component ProtonSection inherits VerticalLayout {
     private property <length> row-height: self.short ? 40px : 47px;
     private property <length> arrow-size: self.short ? 26px : 28px;
 
+    /// Whether the switch at `index` of the list below is on.
+    pure function is-on(index: int) -> bool {
+        index == 0 ? SettingsView.raw-input
+            : index == 1 ? SettingsView.no-frame
+            : index == 2 ? SettingsView.hdr : SettingsView.ntsync
+    }
+
     if SettingsView.builds.length > 0: Row {
         label: "Proton version";
         problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
@@ -614,20 +626,14 @@ component ProtonSection inherits VerticalLayout {
         }
     }
 
+    // The list holds no value that changes: a value in it would make a new list at each change,
+    // whose rows are built anew with each switch standing at its end at once.
     for toggle[index] in [
         //the names of the two Wayland driver options.
-        {
-            name: "Wayland driver: raw mouse input",
-            on: SettingsView.raw-input,
-            spot: SpotView.raw-input
-        },
-        {
-            name: "Wayland driver: no window frame",
-            on: SettingsView.no-frame,
-            spot: SpotView.no-frame
-        },
-        { name: "HDR", on: SettingsView.hdr, spot: SpotView.hdr },
-        { name: "ntsync", on: SettingsView.ntsync, spot: SpotView.ntsync },
+        { name: "Wayland driver: raw mouse input", spot: SpotView.raw-input },
+        { name: "Wayland driver: no window frame", spot: SpotView.no-frame },
+        { name: "HDR", spot: SpotView.hdr },
+        { name: "ntsync", spot: SpotView.ntsync },
     ]: Row {
         label: toggle.name;
         problem: SettingsView.under("", toggle.spot);
@@ -638,9 +644,9 @@ component ProtonSection inherits VerticalLayout {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / 2px) * 1px;
             name: toggle.name;
-            on: toggle.on;
+            on: root.is-on(index);
             activated => {
-                SettingsView.proton-switch(index, !toggle.on);
+                SettingsView.proton-switch(index, !self.on);
             }
         }
     }

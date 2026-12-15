@@ -230,6 +230,7 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         path: path.map_or_else(PathView::default, |path| path_view(path)),
         note: slot_note(slot, which).into(),
         is_problem: matches!(slot, Slot::NotFound | Slot::Refused { .. }),
+        empty: matches!(slot, Slot::Empty),
         typing: matches!(slot, Slot::Typing { .. }),
         matches: model,
     }

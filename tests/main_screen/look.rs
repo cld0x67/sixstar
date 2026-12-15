@@ -87,6 +87,7 @@ fn button_under_the_pointer_turns_pink() {
     opened
         .headless
         .point_at(opened.control("Logs").edges.centre());
+    opened.settle();
     assert_eq!(opened.text("LOGS").color, [0xFE, 0xC4, 0xD7]);
 }
 

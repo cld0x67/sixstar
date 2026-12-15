@@ -5,6 +5,7 @@ mod harness;
 
 mod connected;
 mod controls;
+mod finished;
 mod float;
 mod layout;
 mod logs;

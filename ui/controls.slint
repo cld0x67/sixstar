@@ -1,5 +1,12 @@
 import { Theme } from "theme.slint";
 
+/// How the main screen's switches move between their looks, and with them every other control of
+/// the window.
+export global Motion {
+    out property <duration> duration: 120ms;
+    out property <easing> easing: ease-out;
+}
+
 export component Hairline inherits Rectangle {
     in property <percent> strength: 30%;
 
@@ -119,6 +126,8 @@ export component Control {
     in property <length> ring-width: self.width;
     in property <length> ring-height: self.height;
     out property <bool> has-hover: touch.has-hover;
+    /// A pointer's button is held down on it.
+    out property <bool> pressed: touch.pressed;
     /// The keyboard is on it, whether a Tab or a click put it there.
     out property <bool> has-focus: focus.has-focus;
     out property <bool> has-ring: self.enabled && focus.has-focus && !self.by-pointer;
@@ -207,31 +216,41 @@ export component Control {
 
 export component TextButton inherits Control {
     in property <string> text;
+    /// Pressed, the word sinks a pixel into the page and the line under it comes out whole.
+    private property <length> sink: self.pressed ? 1px : 0px;
+    private property <float> line: self.pressed ? 1 : 0.6;
 
     width: label.preferred-width;
     height: 24px;
     ring-gap: 4px;
 
+    animate sink, line { duration: Motion.duration; easing: Motion.easing; }
+
     label := Text {
         x: 0;
-        y: 0;
+        y: root.sink;
         height: 22px;
         text: root.text;
         // Disabled: a dimmer white that still reads, and no line under it.
-        color: !root.enabled ? Theme.body : root.has-hover ? Theme.error : Theme.white;
+        color: !root.enabled ? Theme.body
+            : root.has-hover || root.pressed ? Theme.error : Theme.white;
         font-family: Theme.display-font;
         font-size: 14px;
         font-weight: 500;
         letter-spacing: 0.09 * self.font-size;
         vertical-alignment: center;
         accessible-role: none;
+
+        animate color { duration: Motion.duration; easing: Motion.easing; }
     }
 
     Hairline {
-        visible: root.enabled;
         y: parent.height - self.height;
+        opacity: root.enabled ? 1 : 0;
         background: @linear-gradient(90deg,
-            label.color.with-alpha(60%) 0%, label.color.with-alpha(12%) 100%);
+            label.color.with-alpha(root.line) 0%, label.color.with-alpha(root.line / 5) 100%);
+
+        animate opacity { duration: Motion.duration; easing: Motion.easing; }
     }
 }
 
@@ -247,15 +266,22 @@ component Chevron inherits Path {
 
 export component ArrowButton inherits Control {
     in property <bool> left;
+    /// Pressed, the button darkens and its arrow steps the way it points.
+    private property <length> step: self.pressed ? 1px : 0px;
 
     ring-radius: self.ring-height / 2 + self.ring-gap + 2px;
 
+    animate step { duration: Motion.duration; easing: Motion.easing; }
+
     Rectangle {
         border-radius: self.height / 2;
-        background: root.has-hover ? Theme.arrow.mix(Theme.white, 0.85) : Theme.arrow;
+        background: root.pressed ? Theme.ink
+            : root.has-hover ? Theme.arrow.mix(Theme.white, 0.85) : Theme.arrow;
+
+        animate background { duration: Motion.duration; easing: Motion.easing; }
 
         Chevron {
-            x: (parent.width - self.width) / 2 + (root.left ? -1px : 1px);
+            x: (parent.width - self.width) / 2 + (root.left ? -1px - root.step : 1px + root.step);
             width: 8px;
             height: 14px;
             left: root.left;
@@ -291,7 +317,7 @@ export component PlayBar inherits Control {
     in property <bool> short;
     private property <length> nudge: self.has-hover ? 4px : 0px;
 
-    animate nudge { duration: 120ms; easing: ease-out; }
+    animate nudge { duration: Motion.duration; easing: Motion.easing; }
 
     Rectangle {
         visible: !root.enabled;
@@ -316,6 +342,36 @@ export component PlayBar inherits Control {
         x: parent.width - self.width - 7px + root.nudge;
         width: 9px;
         height: 16px;
+    }
+}
+
+/// The square switch of 40 by 22: white with a dark square while on, an outline with a light
+/// square while off.
+export component SwitchBox inherits Rectangle {
+    in property <bool> on;
+    /// Under the pointer the square widens toward the middle, and further while pressed.
+    in property <bool> hover;
+    in property <bool> pressed;
+
+    width: 40px;
+    height: 22px;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: root.on || root.hover ? Theme.white : Theme.white.with-alpha(60%);
+    background: root.on ? Theme.white
+        : root.hover ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
+
+    animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    Rectangle {
+        x: root.on ? parent.width - 4px - self.width : 4px;
+        y: 4px;
+        width: root.pressed ? 18px : root.hover ? 16px : 14px;
+        height: 14px;
+        border-radius: 1px;
+        background: root.on ? Theme.ink : root.hover ? Theme.white : Theme.body;
+
+        animate x, width, background { duration: Motion.duration; easing: Motion.easing; }
     }
 }
 
@@ -361,28 +417,12 @@ export component SwitchRow inherits Control {
         accessible-role: none;
     }
 
-    box := Rectangle {
+    box := SwitchBox {
         x: parent.width - self.width;
         y: 15px;
-        width: 40px;
-        height: 22px;
-        border-width: 1px;
-        border-radius: 2px;
-        border-color: root.on || root.has-hover ? Theme.white : Theme.white.with-alpha(60%);
-        background: root.on ? Theme.white : Theme.white.with-alpha(0%);
-
-        Rectangle {
-            x: root.on ? 22px : 4px;
-            y: 4px;
-            width: 14px;
-            height: 14px;
-            border-radius: 1px;
-            background: root.on ? Theme.ink : Theme.body;
-
-            animate x { duration: 120ms; easing: ease-out; }
-        }
-
-        animate background { duration: 120ms; }
+        on: root.on;
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 
     Hairline {
@@ -412,5 +452,7 @@ export component StepDot inherits Control {
         height: self.width;
         border-radius: self.width / 2;
         background: root.chosen || root.has-hover ? Theme.white : Theme.muted;
+
+        animate width, background { duration: Motion.duration; easing: Motion.easing; }
     }
 }

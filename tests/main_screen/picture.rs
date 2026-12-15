@@ -44,7 +44,7 @@ fn picture_part_is_left_out_without_a_profile() {
     assert!(
         !words
             .iter()
-            .any(|text| text == "PICTURE" || text == "Chosen by you."),
+            .any(|text| text == "GRAPHICS" || text == "Chosen by you."),
         "{words:?}"
     );
     opened.assert_tidy("no profile");

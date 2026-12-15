@@ -18,7 +18,7 @@ const SWITCHES: [&str; 9] = [
     "The game can't hear you.",
 ];
 const PROFILE: [&str; 3] = [
-    "PICTURE",
+    "GRAPHICS",
     "Balanced",
     "Picked for your Radeon RX 7900 XTX, 24\u{a0}GB.",
 ];
