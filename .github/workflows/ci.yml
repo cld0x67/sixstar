@@ -1,0 +1,305 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "dev-*"]
+  pull_request:
+
+# Least-privilege default: read-only token. A job that needs more opts back up
+# with its own `permissions:` block.
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same ref so rapid pushes don't stack.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Force HTTP/1.1 for registry downloads: curl's HTTP/2 multiplexing against the
+# crates.io CDN intermittently dies with "[16] Error in the HTTP2 framing layer"
+# on the hosted runners. Extra retries cover the remaining transient blips.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "10"
+  CARGO_HTTP_MULTIPLEXING: "false"
+  CARGO_INCREMENTAL: "0"  # incremental caching is dead weight in CI
+  # CI checks compile at release opt-level but WITHOUT the shipped binary's LTO:
+  # LTO + codegen-units=1 change nothing for clippy/test and roughly double the
+  # compile. These overrides only touch CI's throwaway build.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+# A tag push runs no CI: the branches filter already excludes tag refs, and the
+# per-job `if` keeps checks off tag refs even if that trigger is later broadened.
+jobs:
+  fmt:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The images' own rustup, not the dtolnay action: its env-hygiene guard
+      # bails on the runner images' exported BASH_FUNC_ vars (2026-09-22, all
+      # three legs, before any code ran).
+      - name: rust toolchain (stable + rustfmt)
+        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - name: fmt --check
+        run: cargo fmt --all -- --check
+
+  # clippy -> test -> release build as sequential steps in ONE job per OS so the
+  # dep compile happens once: clippy builds deps + lints, test (nextest) reuses
+  # target/, the release binary falls out of it, then uploads as a 1-day
+  # artifact. Matrixed across all 3 OSes: sixstar ships native Windows + macOS
+  # binaries and has platform code of its own, so ubuntu-only clippy would never
+  # see it. mold self-gates on linux. Trade: a clippy failure aborts before
+  # test/build on that OS.
+  check:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    name: check / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    # Until the engine builds on macOS and Windows, their legs may fail without
+    # failing the run; the builder's report lists each one's first error.
+    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    # Four tests need a host this runner is not:
+    # - desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing:
+    #   Ubuntu 26.04 ships KWin 6.6, whose security-context clients still see
+    #   ext_data_control_manager_v1 (restricted in KWin 6.8).
+    # - play_and_print_start_say_how_much_is_still_to_download_and_download_nothing
+    #   and bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use:
+    #   `sixstar --play` refuses first on a host without a non-software Vulkan card.
+    # - sandboxed_game_has_no_microphone_with_its_switch_off:
+    #   Ubuntu 26.04 ships PipeWire 1.6.2, whose pulse-server reports the sink's
+    #   monitor as default source when none is set (fixed in 1.6.12).
+    # One test runs alone rather than with the rest:
+    # extra_folders_the_sandbox_would_refuse_say_why_before_the_start races the
+    # launcher's check thread against its extra-folder judge, and parallel test
+    # load lets the judge's screen land first.
+    env:
+      SKIP_TESTS: >-
+        not (test(desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing) |
+        test(play_and_print_start_say_how_much_is_still_to_download_and_download_nothing) |
+        test(bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use) |
+        test(sandboxed_game_has_no_microphone_with_its_switch_off))
+      ALONE_TEST: extra_folders_the_sandbox_would_refuse_say_why_before_the_start
+    steps:
+      - uses: actions/checkout@v7
+      # Same env-hygiene story as the fmt job: the dtolnay action bails on the
+      # images' BASH_FUNC_ exports.
+      - name: rust toolchain (stable + clippy)
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      # mold is the fast linker on linux; self-gates so the mac/windows legs
+      # fall back to the platform default. Runs before rust-cache so RUSTFLAGS
+      # is part of the cache key.
+      - name: fast linker (mold on linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y mold
+          echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      # Programs the Linux suite starts itself: bubblewrap and unprivileged user
+      # namespaces for the sandbox tests, PipeWire with WirePlumber and
+      # pipewire-pulse for the sound tests, kwin_wayland for the window
+      # connection tests, dbus-daemon for the portal tests, libvulkan1 for the
+      # graphics card check, fonts-dejavu-core for fontconfig and
+      # fonts-noto-cjk for the wide-letter path test.
+      - name: linux test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bubblewrap \
+            dbus-daemon \
+            fonts-dejavu-core \
+            fonts-noto-cjk \
+            kwin-wayland \
+            libgl1-mesa-dri \
+            libpipewire-0.3-modules \
+            libvulkan1 \
+            pipewire \
+            pipewire-pulse \
+            procps \
+            pulseaudio-utils \
+            util-linux \
+            wireplumber
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
+          # Ubuntu 26.04 loads bwrap-userns-restrict, which lets bwrap make its
+          # first namespace but denies a nested bwrap; the sandbox check runs
+          # one inside the other, as Proton's container does. Unload it for
+          # this job.
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
+          fi
+          unshare --user --map-root-user true
+          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid \
+            bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true
+      # Ubuntu 26.04 ships minisign 0.12, which lacks the -E Ed25519 flag the
+      # signing tests pass. Take the 2.0.1 release binary, checked by its hash.
+      - name: minisign 2.0.1
+        if: runner.os == 'Linux'
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+            -o "$tmp/minisign.tar.gz" \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  $tmp/minisign.tar.gz" | sha256sum --check --status
+          tar --warning=no-unknown-keyword -xzf "$tmp/minisign.tar.gz" -C "$tmp" \
+            minisign-linux/x86_64/minisign
+          sudo install -Dm755 "$tmp/minisign-linux/x86_64/minisign" /usr/local/bin/minisign
+          rm -rf "$tmp"
+          version="$(minisign -v)"
+          [[ "$version" == *"minisign 2.0.1"* ]]
+      # Ubuntu 26.04 ships WirePlumber 0.5.13, whose default-source picker can
+      # choose an Audio/Sink node (fixed in 0.5.14). Build the 0.5.20 release
+      # into /usr over the distro package.
+      - name: wireplumber 0.5.20
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y \
+            gettext \
+            libglib2.0-dev \
+            liblua5.4-dev \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            meson \
+            ninja-build
+          src=$(mktemp -d)
+          trap 'rm -rf "$src"' EXIT
+          git clone --depth 1 --branch 0.5.20 https://github.com/pipewire/wireplumber.git "$src"
+          test "$(git -C "$src" rev-parse HEAD)" = 98b35b54a20b601b8861c1d780a9de008dadfbf0
+          meson setup "$src/build" "$src" \
+            --prefix=/usr --libdir=lib/x86_64-linux-gnu --sysconfdir=/etc \
+            -Dsystem-lua=true -Dsystem-lua-version=auto \
+            -Dsystemd=disabled -Delogind=disabled \
+            -Dintrospection=disabled -Ddoc=disabled \
+            -Dtests=false -Ddbus-tests=false
+          ninja -C "$src/build"
+          sudo ninja -C "$src/build" install
+          sudo ldconfig
+          rm -rf "$src"
+          version="$(wireplumber --version)"
+          [[ "$version" == *"0.5.20"* ]]
+      # The tests' shell fixtures expect bash as /bin/sh: dash's echo expands
+      # the backslashes of Windows paths, and its function-call redirections
+      # differ.
+      - name: /bin/sh is bash
+        if: runner.os == 'Linux'
+        run: |
+          sudo ln -sfn bash /usr/bin/sh
+          sh -c 'test -n "$BASH_VERSION"'
+      # Only main saves: a dev-* or PR run restores main's cache, and saving its
+      # own would store a second copy of every cold compile against the repo's
+      # cache quota.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # nextest's own installer, not the taiki-e action: the shared
+      # install-action hygiene guard bails on the mac/windows images' bash
+      # startup (the same 2026-09-22 regression as the toolchain action above).
+      # The mac image's package-managed rustup leaves no ~/.cargo/bin, so it
+      # exists only after a rust-cache hit (measured 2026-11-12); cargo searches
+      # its home's bin dir for subcommands even off PATH (rust-lang/cargo#11020),
+      # so creating it suffices.
+      - name: install nextest
+        shell: bash
+        run: |
+          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          mkdir -p "$bin"
+          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || matrix.os == 'macos-latest' && 'mac' || 'linux' }} | tar zxf - -C "$bin"
+      # `--locked` on every leg that resolves dependencies, so a `Cargo.lock` the
+      # committed manifest no longer matches reds here instead of being silently
+      # updated in the runner and thrown away with it.
+      - name: clippy (-D warnings)
+        run: cargo clippy --locked --all-targets --all-features --release -- -D warnings
+      # Free room before the tests by deleting the preinstalled SDKs this
+      # workflow never uses: the Android SDK, .NET, GHC (GHCup's GHC and cabal)
+      # and the CodeQL bundle in the tool cache. None calls dotnet, ghc, cabal,
+      # stack or codeql, and none builds Android. Log the disk before and after.
+      - name: free runner disk
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android/sdk
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/.ghcup
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          df -h /
+      # `--no-fail-fast` so a red run reports every failure instead of a prefix: nextest
+      # cancels at the first one, so you fix what you were shown, push, and are handed
+      # more - which reads like a regression your own fix caused, at a build per round.
+      - name: test
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
+          cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
+      # Every leg above is --release, where debug_assertions is off and
+      # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
+      # gated on it cannot run at all, so the local gate was catching regressions
+      # CI could not. clippy first so the debug artifacts it builds are reused by
+      # the test leg. Both self-gate on the cfg appearing in the crate, so a repo
+      # without one skips instead of paying a second full compile. A bare
+      # `debug_assert!` is deliberately not a trigger: it expands to a
+      # `cfg!`-guarded assert that release still type- and lint-checks.
+      - name: debug clippy + test
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          if grep -rqs --include='*.rs' --exclude-dir=target --exclude-dir=.git -e debug_assertions .; then
+            cargo clippy --locked --all-targets --all-features -- -D warnings
+            cargo nextest run --locked --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
+            cargo nextest run --locked --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
+          else
+            echo "no debug_assertions in crate; skipping debug legs"
+          fi
+      # nextest can't run doctests, so cover them with cargo test. Self-gates on
+      # a doctest target so a bin-only crate skips instead of erroring with "no
+      # library targets found". shell: bash so bash's [[ ]] works on all 3 OS
+      # legs (windows runners ship Git Bash).
+      - name: doctests
+        shell: bash
+        run: |
+          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
+          if [[ "$metadata" == *'"doctest":true'* ]]; then
+            cargo test --locked --release --doc --all-features
+          else
+            echo "no doctest targets; skipping"
+          fi
+      - name: build release binary
+        run: cargo build --locked --release
+      - name: upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: sixstar-${{ matrix.os }}
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            target/release/sixstar
+            target/release/sixstar.exe
+
+  deny:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
+
+  audit:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cargo-audit
+      - name: cargo audit
+        run: cargo audit
