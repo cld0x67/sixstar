@@ -127,7 +127,7 @@ fn all_changed(root: &Path) -> Settings {
         .wayland_driver_options
         .insert("option".to_owned(), "on".to_owned());
     settings.hdr = true;
-    settings.ntsync = true;
+    settings.ntsync = false;
     settings
         .extra_variables
         .insert("VARIABLE".to_owned(), "value".to_owned());
@@ -148,6 +148,38 @@ fn defaults_come_back_and_loading_writes_nothing() {
     let loaded = Settings::load(&config);
     assert_eq!(loaded.settings, Settings::default());
     assert!(entries(&config).is_empty(), "loading wrote a file");
+}
+
+#[test]
+fn ntsync_is_on_by_default_and_a_file_that_names_it_keeps_its_value() {
+    let root = scratch("ntsync-default");
+    let config = root.join("config");
+    assert!(
+        Settings::load(&config).settings.ntsync,
+        "a new settings file leaves ntsync off"
+    );
+
+    fs::create_dir_all(&config).expect("create the config folder");
+    for (written, kept) in [(None, true), (Some(false), false), (Some(true), true)] {
+        let mut file = serde_json::json!({"version": 1});
+        if let Some(value) = written {
+            file["ntsync"] = serde_json::json!(value);
+        }
+        fs::write(config.join("settings.json"), file.to_string()).expect("write the settings");
+        let loaded = Settings::load(&config);
+        assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+        assert_eq!(loaded.settings.ntsync, kept, "{written:?}");
+    }
+
+    Settings::default()
+        .save(&config)
+        .expect("save a new settings file");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved file"),
+    )
+    .expect("parse the saved file");
+    assert_eq!(saved["ntsync"], true);
+    assert!(Settings::load(&config).settings.ntsync);
 }
 
 #[test]
@@ -263,7 +295,7 @@ fn every_setting_comes_back_equal_including_non_utf8_paths() {
         .wayland_driver_options
         .insert("driver_option".to_owned(), "1".to_owned());
     settings.hdr = true;
-    settings.ntsync = true;
+    settings.ntsync = false;
     settings
         .extra_variables
         .insert("EXTRA_VARIABLE".to_owned(), "on".to_owned());
@@ -635,7 +667,7 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
                 expected.proton = Proton::tested();
                 expected.wayland_driver_options.clear();
                 expected.hdr = false;
-                expected.ntsync = false;
+                expected.ntsync = true;
                 expected.extra_variables.clear();
             }
             Section::Updates => expected.daily_update_check = true,

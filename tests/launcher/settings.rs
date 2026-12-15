@@ -61,7 +61,10 @@ fn values_come_from_the_settings_file_and_go_back_to_it() {
 
     let mut run = Run::start(&home, &FakeCheck::default());
     let shown = checked(&mut run).more;
-    assert_eq!(shown.proton.on, [ProtonSwitch::Hdr].into());
+    assert_eq!(
+        shown.proton.on,
+        [ProtonSwitch::Hdr, ProtonSwitch::Ntsync].into()
+    );
     assert_eq!(
         shown.proton.variables,
         [Variable {
@@ -82,7 +85,7 @@ fn values_come_from_the_settings_file_and_go_back_to_it() {
 
     for event in [
         Event::ProtonSwitch(ProtonSwitch::Hdr, false),
-        Event::ProtonSwitch(ProtonSwitch::Ntsync, true),
+        Event::ProtonSwitch(ProtonSwitch::Ntsync, false),
         Event::ProtonSwitch(ProtonSwitch::RawInput, true),
         Event::RemoveVariable(0),
         Event::AddVariable(Variable {
@@ -100,7 +103,7 @@ fn values_come_from_the_settings_file_and_go_back_to_it() {
     assert!(!shown.more.updates.changed);
     let settings = home.settings();
     assert!(!settings.hdr);
-    assert!(settings.ntsync);
+    assert!(!settings.ntsync);
     assert_eq!(
         settings.wayland_driver_options,
         BTreeMap::from([("WAYLANDDRV_RAWINPUT".to_owned(), "1".to_owned())])
@@ -124,10 +127,12 @@ fn values_come_from_the_settings_file_and_go_back_to_it() {
             || more.advanced.changed)
     });
     assert!(!shown.more.advanced.sandbox_off);
+    assert!(shown.more.proton.on.contains(&ProtonSwitch::Ntsync));
     let mut recommended = Settings::default();
     let settings = home.settings();
     recommended.game_folder.clone_from(&settings.game_folder);
     assert_eq!(settings.hdr, recommended.hdr);
+    assert_eq!(settings.ntsync, recommended.ntsync);
     assert_eq!(settings.extra_variables, recommended.extra_variables);
     assert_eq!(settings.extra_folders, recommended.extra_folders);
     assert_eq!(settings.sandbox_off, recommended.sandbox_off);
@@ -161,9 +166,9 @@ fn variable_the_table_does_not_take_is_not_kept() {
             value: value.into(),
         }));
     }
-    run.handle(Event::ProtonSwitch(ProtonSwitch::Ntsync, true));
+    run.handle(Event::ProtonSwitch(ProtonSwitch::Ntsync, false));
     let shown = run.until("ntsync", |screen| {
-        screen.more.proton.on.contains(&ProtonSwitch::Ntsync)
+        !screen.more.proton.on.contains(&ProtonSwitch::Ntsync)
     });
     assert_eq!(shown.more.proton.variables, []);
     assert_eq!(home.settings().extra_variables, BTreeMap::new());

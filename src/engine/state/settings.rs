@@ -101,7 +101,7 @@ impl Default for Settings {
             proton: Proton::tested(),
             wayland_driver_options: BTreeMap::new(),
             hdr: false,
-            ntsync: false,
+            ntsync: true,
             extra_variables: BTreeMap::new(),
             daily_update_check: true,
             used_data_folder: None,
@@ -177,7 +177,7 @@ impl Settings {
                 self.proton = Proton::tested();
                 self.wayland_driver_options.clear();
                 self.hdr = false;
-                self.ntsync = false;
+                self.ntsync = true;
                 self.extra_variables.clear();
             }
             Section::Updates => self.daily_update_check = true,

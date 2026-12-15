@@ -724,11 +724,11 @@ fn a_change_that_cannot_be_saved_says_so_beside_its_control() {
     let blocker = home.folders().config.join("settings.json.tmp");
     fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
 
-    run.handle(Event::ProtonSwitch(ProtonSwitch::Ntsync, true));
+    run.handle(Event::ProtonSwitch(ProtonSwitch::Ntsync, false));
     let shown = run.until("not saved", |screen| screen.more.unsaved.is_some());
     assert_eq!(shown.more.unsaved, Some(Spot::Switch(ProtonSwitch::Ntsync)));
     // The change holds until the launcher closes.
-    assert!(shown.more.proton.on.contains(&ProtonSwitch::Ntsync));
+    assert!(!shown.more.proton.on.contains(&ProtonSwitch::Ntsync));
     assert_eq!(shown.stage, Stage::Advised(D11.to_owned()));
 
     run.handle(Event::DailyCheck(false));
@@ -744,6 +744,6 @@ fn a_change_that_cannot_be_saved_says_so_beside_its_control() {
     let settings = home.settings();
     assert_eq!(
         (settings.ntsync, settings.hdr, settings.daily_update_check),
-        (true, true, false)
+        (false, true, false)
     );
 }
