@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 
 use sixstar::engine::fetch::{Cancel, Progress as Fetched, Step as FetchStep};
 use sixstar::engine::hardware::Problem;
-use sixstar::engine::setup::{Event as Setup, Files, Host, Part, Planned, Ready, SetupError};
+use sixstar::engine::setup::{
+    Event as Setup, Files, Host, Part, Planned, Proton as PreparedProton, Ready, SetupError,
+};
 use sixstar::engine::state::{DataFolder, Proton, Settings};
-use sixstar::ui::{Event, Page, Readiness, Screen, Section, Stage, WindowSettings};
+use sixstar::ui::{Event, Page, Progress, Readiness, Screen, Section, Stage, WindowSettings};
 
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
@@ -44,16 +46,10 @@ fn picked(home: &Home) {
         .expect("save the settings");
 }
 
-/// A setup that plans larp and the Windows folder, holds 820 000 bytes of larp, and waits there
-/// until it is cancelled.
-fn waits(
-    _: &DataFolder,
-    _: &Files,
-    _: &Host,
-    cancel: &Cancel,
-    report: &mut dyn FnMut(Setup),
-) -> Result<Ready, SetupError> {
-    report(Setup::Plan(vec![
+/// What the stand-in setups plan: larp, of which 2 000 000 bytes are to get, and the Windows
+/// folder.
+fn larp_and_the_windows_folder() -> Setup {
+    Setup::Plan(vec![
         Planned {
             part: Part::Larp,
             version: "v1.3.1".to_owned(),
@@ -64,7 +60,19 @@ fn waits(
             version: String::new(),
             download: 0,
         },
-    ]));
+    ])
+}
+
+/// A setup that plans larp and the Windows folder, holds 820 000 bytes of larp, and waits there
+/// until it is cancelled.
+fn waits(
+    _: &DataFolder,
+    _: &Files,
+    _: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    report(larp_and_the_windows_folder());
     while !cancel.is_cancelled() {
         report(Setup::Fetching {
             part: Part::Larp,
@@ -84,6 +92,70 @@ fn waiting() -> Parts {
         prepare: waits,
         ..Parts::default()
     }
+}
+
+/// A setup as [`waits`], whose larp download loses its connection and finds it again in turn, so
+/// that the list changes with each thing it tells. As the real setup does, it calls an installed
+/// Proton done.
+fn reconnects(
+    _: &DataFolder,
+    files: &Files,
+    _: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    report(larp_and_the_windows_folder());
+    let mut connected = true;
+    while !cancel.is_cancelled() {
+        report(Setup::Fetching {
+            part: Part::Larp,
+            progress: Fetched {
+                step: if connected {
+                    FetchStep::Downloading
+                } else {
+                    FetchStep::Waiting
+                },
+                done: LARP_SO_FAR,
+                total: 2_000_000,
+            },
+        });
+        if matches!(files.proton, PreparedProton::Installed(_)) {
+            report(Setup::Done { part: Part::Proton });
+        }
+        connected = !connected;
+        thread::sleep(Duration::from_millis(20));
+    }
+    Err(SetupError::Cancelled)
+}
+
+fn reconnecting() -> Parts {
+    Parts {
+        prepare: reconnects,
+        ..Parts::default()
+    }
+}
+
+/// Whether the list says that larp's download waits for its connection.
+fn larp_waits_for_its_connection(screen: &Screen) -> bool {
+    let Stage::Getting(getting) = &screen.stage else {
+        return false;
+    };
+    getting
+        .steps
+        .first()
+        .is_some_and(|step| matches!(step.progress, Progress::Reconnecting { .. }))
+}
+
+/// The screen after the job under way told two more things since `shown`: the list of a setup
+/// that [`reconnects`] changes with each.
+fn told_twice_more(run: &mut Run, shown: &Screen) -> Screen {
+    let waited = larp_waits_for_its_connection(shown);
+    run.until("the job told more", |screen| {
+        larp_waits_for_its_connection(screen) != waited
+    });
+    run.until("the job told more again", |screen| {
+        larp_waits_for_its_connection(screen) == waited
+    })
 }
 
 /// W13-a: each row of the rail opens its place, and nothing but the place in front changes.
@@ -271,6 +343,73 @@ fn switching_the_data_folder_drops_the_bytes_a_cancelled_download_held() {
     assert!(shown.ready.checked);
 }
 
+/// W5-d: a download that goes on in the data folder the person left fills no star of the one in
+/// use, neither while it runs nor once it has stopped.
+#[test]
+fn a_download_going_on_in_the_data_folder_left_behind_fills_no_star() {
+    let home = Home::new("data-folder-left");
+    picked(&home);
+    let chosen = home.root.join("first-data");
+    fs::create_dir_all(&chosen).expect("create the data folder");
+    let mut settings = home.settings();
+    settings.data_folder = Some(chosen);
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), reconnecting());
+    run.until("ready to play", |screen| screen.stage == Stage::Ready);
+    run.handle(Event::Play);
+    run.until("larp under way", |screen| screen.ready.have == LARP_SO_FAR);
+    // Nobody cancels: the download goes on in the folder it began in.
+    run.handle(Event::Recommended(Section::Folders));
+    let counted = run.until("the recommended folder counted", |screen| {
+        screen.ready.total == FIRST_PLAY && screen.ready.have == 0
+    });
+    let empty = Readiness {
+        checked: true,
+        have: 0,
+        total: FIRST_PLAY,
+    };
+    assert_eq!(told_twice_more(&mut run, &counted).ready, empty);
+    run.handle(Event::CancelGetting);
+    let stopped = run.until("stopped", |screen| matches!(screen.stage, Stage::Failed(_)));
+    assert_eq!(stopped.ready, empty);
+}
+
+/// W5-d: a job runs the Proton it began with. An installed one that it calls done leaves the
+/// tested one, picked since, still to get; its larp counts on, in the data folder both share.
+#[test]
+fn the_proton_a_job_began_with_fills_no_star_of_the_one_picked_since() {
+    let home = Home::new("proton-left");
+    picked(&home);
+    let installed = home.root.join("GE-Proton11-20");
+    crate::more::proton(&installed, Some(crate::more::STEAM_RUNTIME_4));
+    let mut settings = home.settings();
+    settings.proton = Proton::installed(installed);
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), reconnecting());
+    let ready = run.until("ready to play", |screen| screen.stage == Stage::Ready);
+    assert_eq!(ready.ready.total, INSTALLED_PROTON_TOTAL);
+    run.handle(Event::Play);
+    run.until("larp under way", |screen| screen.ready.have == LARP_SO_FAR);
+    run.handle(Event::PickProton(0));
+    let counted = run.until("the tested Proton counted", |screen| {
+        screen.ready.total == FIRST_PLAY
+    });
+    assert_eq!(
+        told_twice_more(&mut run, &counted).ready,
+        Readiness {
+            checked: true,
+            have: LARP_SO_FAR,
+            total: FIRST_PLAY,
+        }
+    );
+    run.handle(Event::CancelGetting);
+    run.until("stopped", |screen| matches!(screen.stage, Stage::Failed(_)));
+}
+
 /// W5-d: anything that stops the game keeps the check's star empty, a missing Wayland session
 /// too; advice alone does not.
 #[test]
@@ -316,9 +455,7 @@ fn start_once_free(home: &Home) -> (Run, Screen, Screen) {
             return (run, first, screen);
         }
         drop(run);
-        if Instant::now() >= end {
-            panic!("the folders stayed claimed");
-        }
+        assert!(Instant::now() < end, "the folders stayed claimed");
         thread::sleep(Duration::from_millis(50));
     }
 }

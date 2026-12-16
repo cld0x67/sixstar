@@ -4,11 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::winit_030::WinitWindowAccessor;
+use slint::{
+    CloseRequestResponse, ComponentHandle, LogicalSize, Model, ModelRc, PhysicalSize, SharedString,
+    VecModel,
+};
 
 use crate::markup::{
-    AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, Size, SlotView, StepState,
-    StepView, SwitchView,
+    AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SettingsView, Size,
+    SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
     Access, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Progress, Readiness,
@@ -167,12 +171,7 @@ impl AppWindow {
         // PLACEHOLDER(copy): what a screen reader calls the six stars, and how many are full.
         view.set_stars_name("Readiness".into());
         view.set_stars_value(stars_value(stars));
-        let interface = INTERFACE_SIZES
-            .get(screen.more.window.interface_size)
-            .copied()
-            .unwrap_or(100);
-        self.global::<Size<'_>>()
-            .set_interface(f32::from(interface) / 100.0);
+        self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
         if screen.maximize {
             self.window().set_maximized(true);
@@ -249,6 +248,128 @@ impl AppWindow {
             }
         });
     }
+
+    /// Draws the interface at the size of [`INTERFACE_SIZES`] the person keeps, or at the largest
+    /// one the window's display has room for, and offers the sizes that fit that display. The
+    /// window follows its interface: it grows or shrinks by as much, no further than the display
+    /// and no smaller than the size's smallest window.
+    fn show_interface_size(&self, kept: usize) {
+        let size = self.global::<Size<'_>>();
+        let kept = kept.min(INTERFACE_SIZES.len().saturating_sub(1));
+        size.set_kept(i32::try_from(kept).unwrap_or(0));
+        let smallest = LogicalSize::new(size.get_smallest_width(), size.get_smallest_height());
+        let display = self.display_size();
+        let offered = sizes_that_fit(smallest, display);
+        let drawn = kept.min(offered.saturating_sub(1));
+        let settings = self.global::<SettingsView<'_>>();
+        replace(
+            &settings.get_interface_sizes(),
+            INTERFACE_SIZES
+                .iter()
+                .take(offered)
+                .map(|percent| slint::format!("{percent}%"))
+                .collect(),
+            |model| settings.set_interface_sizes(model),
+        );
+        settings.set_interface_size(i32::try_from(drawn).unwrap_or(0));
+
+        let factor = INTERFACE_SIZES
+            .get(drawn)
+            .map_or(1.0, |&percent| f32::from(percent) / 100.0);
+        let grown = factor / size.get_interface();
+        size.set_interface(factor);
+
+        // A maximized or full-screen window keeps its size, and lays the page out anew in it.
+        let window = self.window();
+        if window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        let changed = (grown - 1.0).abs() > f32::EPSILON;
+        if !changed && !size.get_unbounded() {
+            return;
+        }
+        let now = window.size().to_logical(window.scale_factor());
+        // A window that is not on the desktop yet opens at the size its interface asks for.
+        if now.width <= 0.0 || now.height <= 0.0 {
+            size.set_unbounded(true);
+            return;
+        }
+        if changed || display.is_some() {
+            let wanted = if changed {
+                LogicalSize::new((now.width * grown).round(), (now.height * grown).round())
+            } else {
+                now
+            };
+            let least = LogicalSize::new(smallest.width * factor, smallest.height * factor);
+            let sized = bounded(wanted, display, least);
+            if sized != now {
+                window.set_size(sized);
+            }
+        }
+        // Held to its display once: from then on the person sizes the window as they like.
+        size.set_unbounded(display.is_none());
+    }
+
+    /// Shows the interface size again for the display the window stands on now: the sizes on
+    /// offer follow that display, and a window sized before anybody knew it is held to it.
+    #[cfg(target_os = "linux")]
+    pub(super) fn fit_display(&self) {
+        let kept = self.global::<Size<'_>>().get_kept();
+        self.show_interface_size(usize::try_from(kept).unwrap_or(0));
+    }
+
+    /// The display the window is on, in the window's own pixels: what the window system says
+    /// now, else what it said last, and `None` while it has said nothing.
+    fn display_size(&self) -> Option<LogicalSize> {
+        let window = self.window();
+        let scale = window.scale_factor();
+        let told = window
+            .with_winit_window(|shown| {
+                shown.current_monitor().map(|monitor| {
+                    let size = monitor.size();
+                    PhysicalSize::new(size.width, size.height).to_logical(scale)
+                })
+            })
+            .flatten();
+        if let Some(told) = told {
+            self.set_display_width(told.width.floor());
+            self.set_display_height(told.height.floor());
+        }
+        let (width, height) = (self.get_display_width(), self.get_display_height());
+        (width > 0.0 && height > 0.0).then_some(LogicalSize::new(width, height))
+    }
+}
+
+/// How many of [`INTERFACE_SIZES`], from the smallest up, draw their smallest window on a display
+/// of this size: all of them while nobody knows the display, and never none.
+fn sizes_that_fit(smallest: LogicalSize, display: Option<LogicalSize>) -> usize {
+    let Some(display) = display else {
+        return INTERFACE_SIZES.len();
+    };
+    INTERFACE_SIZES
+        .iter()
+        .take_while(|&&percent| {
+            let percent = f32::from(percent);
+            smallest.width * percent / 100.0 <= display.width
+                && smallest.height * percent / 100.0 <= display.height
+        })
+        .count()
+        .max(1)
+}
+
+/// `wanted`, no larger than the display where somebody knows it and no smaller than `least`,
+/// which wins where both cannot hold.
+fn bounded(wanted: LogicalSize, display: Option<LogicalSize>, least: LogicalSize) -> LogicalSize {
+    let within = display.map_or(wanted, |display| {
+        LogicalSize::new(
+            wanted.width.min(display.width),
+            wanted.height.min(display.height),
+        )
+    });
+    LogicalSize::new(
+        within.width.max(least.width),
+        within.height.max(least.height),
+    )
 }
 
 /// Puts `rows` into `model` where it has as many already, because a new model builds its controls

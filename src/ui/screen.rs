@@ -141,7 +141,8 @@ pub enum Spot {
 /// How the window itself is drawn and opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowSettings {
-    /// Index into [`INTERFACE_SIZES`].
+    /// Index into [`INTERFACE_SIZES`] of the size the person keeps. The window draws the largest
+    /// one its display has room for where that is smaller.
     pub interface_size: usize,
     pub start_maximized: bool,
     /// The interface size is another than the recommended one.

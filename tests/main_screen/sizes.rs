@@ -391,32 +391,73 @@ fn laid_out(opened: &Opened) -> Vec<(String, Edges)> {
     texts.chain(controls).collect()
 }
 
-/// W13-k: the interface size draws the whole interface larger or smaller: in a window as much
-/// larger or smaller, everything stands at the same place of it.
+/// The window's own size on the desktop.
+fn window_size(opened: &Opened) -> (u32, u32) {
+    let size = opened.window.window().size();
+    (size.width, size.height)
+}
+
+/// Tells the window the display it is on, as the window system does; 0 by 0 stands for one
+/// nobody knows.
+fn on_display(opened: &Opened, (width, height): (f32, f32)) {
+    opened.window.set_display_width(width);
+    opened.window.set_display_height(height);
+}
+
+/// The Interface size part of Settings, keeping the size at `index` of [`INTERFACE_SIZES`].
+fn keeping(index: usize) -> Screen {
+    let mut screen = screens::settings(Section::InterfaceSize);
+    screen.more.window.interface_size = index;
+    screen.more.window.size_changed = index != 2;
+    screen
+}
+
+/// W13-k: the interface size draws the whole interface larger or smaller, and the window follows
+/// by itself: as much larger or smaller, with everything at the same place of it.
 #[test]
 fn interface_size_draws_the_same_layout_larger_or_smaller() {
     let dir = pictures();
     assert_eq!(INTERFACE_SIZES, [75, 90, 100, 110, 125, 150]);
+    // The measured window of 1000 by 680 at each of these sizes.
+    let windows: [(u16, u16); 6] = [
+        (750, 510),
+        (900, 612),
+        (1000, 680),
+        (1100, 748),
+        (1250, 850),
+        (1500, 1020),
+    ];
     let opened = Opened::new(&screens::found(), (1000, 680));
     for (name, screen) in [
         ("play", screens::found()),
         ("settings", screens::settings(Section::Proton)),
     ] {
-        opened.headless.resize(1000, 680);
-        opened.display(&screen);
+        // As designed, in the measured window, whatever size was drawn before.
+        let measured = || {
+            opened.display(&screen);
+            opened.headless.resize(1000, 680);
+            opened.settle();
+        };
+        measured();
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
         let designed = laid_out(&opened);
-        for (index, percent) in INTERFACE_SIZES.into_iter().enumerate() {
+        for (index, (percent, (width, height))) in
+            INTERFACE_SIZES.into_iter().zip(windows).enumerate()
+        {
             let what = format!("{name} at {percent}%");
             let factor = f32::from(percent) / 100.0;
             let mut sized = screen.clone();
             sized.more.window.interface_size = index;
-            // The measured window of 1000 by 680, as much larger or smaller.
-            let (width, height) = (10 * percent, percent * 34 / 5);
-            opened.headless.resize(width, height);
+            measured();
+            // Nobody but the window itself gives it its new size.
             opened.display(&sized);
+            assert_eq!(
+                window_size(&opened),
+                (u32::from(width), u32::from(height)),
+                "{what}: the window"
+            );
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("interface-{name}-{percent}.ppm")));
             let shown = laid_out(&opened);
@@ -453,13 +494,7 @@ fn interface_size_draws_the_same_layout_larger_or_smaller() {
 /// recommended is off while they hold the recommended ones.
 #[test]
 fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
-    let at = |index: usize, changed: bool| {
-        let mut screen = screens::settings(Section::InterfaceSize);
-        screen.more.window.interface_size = index;
-        screen.more.window.size_changed = changed;
-        screen
-    };
-    let opened = Opened::new(&at(2, false), (1000, 680));
+    let opened = Opened::new(&keeping(2), (1000, 680));
     opened.text("INTERFACE SIZE");
     opened.text("100%");
     for (name, event) in [
@@ -499,13 +534,9 @@ fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
             Event::InterfaceSize(4),
         ),
     ] {
-        // Drawn as designed, so that the controls stand where the pointer looks for them.
-        let mut screen = at(index, true);
+        // The window follows its interface, so the controls stand where the pointer looks for them.
+        let mut screen = keeping(index);
         opened.display(&screen);
-        opened
-            .headless
-            .resize(10 * INTERFACE_SIZES[index], INTERFACE_SIZES[index] * 34 / 5);
-        opened.settle();
         opened.text(shown);
         let end = opened.control(off);
         assert!(!end.enabled, "{shown}: {off}");
@@ -534,9 +565,11 @@ fn interface_size_and_start_maximized_show_their_values_and_report_changes() {
         );
     }
 
-    opened.headless.resize(1000, 680);
+    // The measured window again, once its interface is back at 100%.
     let mut screen = screens::settings(Section::StartMaximized);
     opened.display(&screen);
+    opened.headless.resize(1000, 680);
+    opened.settle();
     opened.text("START MAXIMIZED");
     // The part's row in the list of Settings has the name its switch would have.
     let switch = opened.control("Start the window maximized");
@@ -577,4 +610,147 @@ fn the_first_screen_of_a_start_that_asks_for_it_maximizes_the_window() {
         ..kept
     });
     assert!(opened.window.window().is_maximized());
+}
+
+/// W13-k: the picker offers the sizes whose smallest window the display has room for, and a
+/// larger one kept from another display is drawn at the largest of them.
+#[test]
+fn interface_size_offers_only_the_sizes_the_display_has_room_for() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    // The display, the place of the size kept, the size drawn, and whether a larger one is on
+    // offer. The smallest window of 125% is 950 by 700, and that of 150% is 1140 by 840.
+    for ((width, height), kept, drawn, larger) in [
+        ((1366.0, 768.0), 4, "125%", false),
+        ((1366.0, 768.0), 5, "125%", false),
+        ((1366.0, 768.0), 3, "110%", true),
+        ((1140.0, 840.0), 5, "150%", false),
+        ((1139.0, 840.0), 5, "125%", false),
+        ((1140.0, 839.0), 5, "125%", false),
+        ((1920.0, 1080.0), 4, "125%", true),
+        // Nobody knows the display: every size is on offer.
+        ((0.0, 0.0), 4, "125%", true),
+        ((0.0, 0.0), 5, "150%", false),
+        // A place the window has no size for draws the largest one.
+        ((0.0, 0.0), 9, "150%", false),
+    ] {
+        let what = format!("place {kept} kept on {width}x{height}");
+        on_display(&opened, (width, height));
+        opened.display(&keeping(kept));
+        let sizes: Vec<String> = opened
+            .words()
+            .into_iter()
+            .filter(|word| word.ends_with('%'))
+            .collect();
+        assert_eq!(sizes, [drawn], "{what}");
+        assert_eq!(opened.control("Larger interface").enabled, larger, "{what}");
+        assert!(opened.control("Smaller interface").enabled, "{what}");
+    }
+    // The place past the list is drawn as the largest size is, as well as named so.
+    let past = opened.text("SETTINGS").size;
+    opened.display(&keeping(5));
+    let largest = opened.text("SETTINGS").size;
+    assert!(
+        is_near(past, largest),
+        "the title's letters are {past} past the list and {largest} at 150%"
+    );
+
+    // A display with room for no size still draws the smallest, the only one the picker holds.
+    on_display(&opened, (500.0, 400.0));
+    opened.display(&keeping(2));
+    opened.text("75%");
+    let arrows = opened
+        .controls()
+        .iter()
+        .filter(|control| control.name.ends_with(" interface"))
+        .count();
+    assert_eq!(arrows, 0, "arrows beside the only size");
+}
+
+/// W13-k: a larger interface grows the window no further than its display, a smaller one shrinks
+/// it by as much, and no further than the size's smallest window.
+#[test]
+fn interface_size_keeps_the_window_on_its_display() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    // A window that took no size from its interface stays as it is, also on a smaller display.
+    on_display(&opened, (800.0, 600.0));
+    opened.display(&keeping(2));
+    assert_eq!(window_size(&opened), (1000, 680));
+
+    // 1250 by 850 is as much larger as the interface; the display is 768 high.
+    on_display(&opened, (1366.0, 768.0));
+    opened.display(&keeping(4));
+    assert_eq!(window_size(&opened), (1250, 768));
+    // The size kept from a larger display is drawn at 125% too: nothing changes.
+    opened.display(&keeping(5));
+    assert_eq!(window_size(&opened), (1250, 768));
+    // A fifth smaller.
+    opened.display(&keeping(2));
+    assert_eq!(window_size(&opened), (1000, 614));
+    // On a display with room for no size, the smallest window of 75%: 570 by 420.
+    on_display(&opened, (500.0, 400.0));
+    opened.display(&keeping(2));
+    assert_eq!(window_size(&opened), (570, 420));
+}
+
+/// W13-k: a window that grew before anybody knew its display is held to it once somebody does,
+/// and only then: the person sizes the window as they like after.
+#[test]
+fn a_window_grown_before_its_display_is_known_is_held_to_it_once() {
+    let opened = Opened::new(&keeping(2), (1000, 680));
+    opened.display(&keeping(5));
+    assert_eq!(window_size(&opened), (1500, 1020));
+    // 1536 by 864 has room for the smallest window of 150%, 1140 by 840.
+    on_display(&opened, (1536.0, 864.0));
+    opened.display(&keeping(5));
+    assert_eq!(window_size(&opened), (1500, 864));
+    opened.headless.resize(1600, 900);
+    opened.display(&keeping(5));
+    assert_eq!(window_size(&opened), (1600, 900));
+}
+
+/// W13-k: a start that keeps a larger size opens its window as much larger, before anybody knows
+/// the display: the window is held to it once somebody does.
+#[test]
+fn a_window_opened_at_a_kept_size_is_held_to_its_display() {
+    let opened = Opened::new(&keeping(4), (1250, 850));
+    on_display(&opened, (1366.0, 768.0));
+    opened.display(&keeping(4));
+    assert_eq!(window_size(&opened), (1250, 768));
+}
+
+/// W13-k: a maximized or full-screen window keeps its size and lays the page out at the new
+/// interface size in it; a window about to be maximized takes its size first, to come back to.
+#[test]
+fn a_maximized_or_full_screen_window_keeps_its_size() {
+    let play_at = |index: usize| {
+        let mut screen = screens::found();
+        screen.more.window.interface_size = index;
+        screen
+    };
+    let opened = Opened::new(&play_at(2), (1000, 680));
+    let window = opened.window.window();
+    // The line beside Play is 15 high as designed.
+    for (maximized, index, letters) in [(true, 4, 18.75), (false, 5, 22.5)] {
+        window.set_maximized(maximized);
+        window.set_fullscreen(!maximized);
+        opened.display(&play_at(index));
+        assert_eq!(window_size(&opened), (1000, 680), "maximized: {maximized}");
+        let status = opened.text("Ready to play.").size;
+        assert!(
+            is_near(status, letters),
+            "maximized: {maximized}: the status line's letters are {status}"
+        );
+    }
+
+    // Free again: two thirds of it would be 667 by 453, less than the smallest window of 100%.
+    window.set_fullscreen(false);
+    opened.display(&play_at(2));
+    assert_eq!(window_size(&opened), (760, 560));
+
+    opened.display(&Screen {
+        maximize: true,
+        ..play_at(4)
+    });
+    assert_eq!(window_size(&opened), (950, 700));
+    assert!(window.is_maximized());
 }

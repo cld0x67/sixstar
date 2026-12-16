@@ -62,18 +62,27 @@ pub fn run(parts: Parts) -> Result<(), Error> {
         let launcher = Rc::clone(&launcher);
         move |event| launcher.handle(event)
     });
-    window.window().on_winit_window_event(move |shown, event| {
-        if matches!(event, WindowEvent::Focused(true)) {
-            // The display the window is on now, which the preset of the next start is picked for.
-            let display = shown
-                .with_winit_window(|window| window.current_monitor().map(|monitor| monitor.size()))
-                .flatten();
-            if let Some(size) = display {
-                launcher.shown_on(size.width, size.height);
+    window.window().on_winit_window_event({
+        let weak = window.as_weak();
+        move |shown, event| {
+            if matches!(event, WindowEvent::Focused(true)) {
+                // The display the window is on now, which the preset of the next start is picked
+                // for.
+                let display = shown
+                    .with_winit_window(|window| {
+                        window.current_monitor().map(|monitor| monitor.size())
+                    })
+                    .flatten();
+                if let Some(size) = display {
+                    launcher.shown_on(size.width, size.height);
+                }
+                launcher.came_to_front();
+                // That display also bounds the interface size. Fitted once this event is dealt
+                // with: a window that closed meanwhile has nothing to fit.
+                let _closed = weak.upgrade_in_event_loop(|window| window.fit_display());
             }
-            launcher.came_to_front();
+            EventResult::Propagate
         }
-        EventResult::Propagate
     });
     window.run().map_err(Error::Window)
 }

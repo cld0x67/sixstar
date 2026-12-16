@@ -45,6 +45,15 @@ export global Theme {
 export global Size {
     /// The person's interface size: 1 draws the design as measured.
     in property <float> interface: 1;
+    /// The smallest window the design is drawn in, before the interface size multiplies it.
+    out property <length> smallest-width: 760px;
+    out property <length> smallest-height: 560px;
+    /// The place of the size the person keeps among those the window can draw. On a display with
+    /// no room for it the window draws a smaller one, until it stands on another.
+    in-out property <int> kept: 2;
+    /// The interface size grew the window while nobody knew its display: the window is held to
+    /// that display once somebody does.
+    in-out property <bool> unbounded;
     /// The window's own size, which its root keeps up to date.
     in-out property <length> window-width: 1000px;
     in-out property <length> window-height: 680px;

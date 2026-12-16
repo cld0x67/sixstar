@@ -438,6 +438,10 @@ struct Judgement {
 struct Underway {
     number: u64,
     kind: Kind,
+    /// The data folder and the Proton the job began with: it goes on with both, whatever Settings
+    /// hold since.
+    data_folder: PathBuf,
+    proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
     /// The game's processes, once they run.
@@ -1115,6 +1119,24 @@ impl Worker {
         self.held.push((part, bytes));
     }
 
+    /// Whether what `job` tells about a part is about the part the stars count. The job fills the
+    /// data folder it began in and runs the Proton it began with: its parts are another folder's
+    /// once the person changed the data folder, and its Proton is another one's once they picked
+    /// another.
+    fn counts(&self, job: &Underway, event: &setup::Event) -> bool {
+        let about_proton = matches!(
+            event,
+            setup::Event::Fetching {
+                part: setup::Part::Proton,
+                ..
+            } | setup::Event::Done {
+                part: setup::Part::Proton
+            }
+        );
+        self.data_folder().as_deref() == Some(job.data_folder.as_path())
+            && (!about_proton || same_build(&job.proton, &self.more.proton))
+    }
+
     /// How far the computer is from the first game: the check's verdict, and of every part the
     /// first Play downloads the bytes that are on the computer.
     fn readiness(&self) -> Readiness {
@@ -1205,6 +1227,7 @@ impl Worker {
         }
         self.jobs = self.jobs.wrapping_add(1);
         let cancel = fetch::Cancel::default();
+        let (data_folder, proton) = (data.path().to_path_buf(), settings.proton.clone());
         let job = Job {
             number: self.jobs,
             kind,
@@ -1236,6 +1259,8 @@ impl Worker {
         self.job = Some(Underway {
             number: self.jobs,
             kind,
+            data_folder,
+            proton,
             cancel,
             getting: Gotten::default(),
             started: None,
@@ -1325,10 +1350,12 @@ impl Worker {
 
     /// What a job told, when it is the one under way.
     fn told(&mut self, number: u64, told: Told) {
-        if !self.job.as_ref().is_some_and(|job| job.number == number) {
+        let Some(job) = self.job.as_ref().filter(|job| job.number == number) else {
             return;
-        }
-        if let Told::Setup(event) = &told {
+        };
+        if let Told::Setup(event) = &told
+            && self.counts(job, event)
+        {
             self.count(event);
         }
         let Some(job) = self.job.as_mut() else {

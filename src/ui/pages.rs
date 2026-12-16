@@ -13,8 +13,7 @@ use crate::markup::{
     SpotView,
 };
 use crate::ui::screen::{
-    Event, INTERFACE_SIZES, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section,
-    Spot, Variable,
+    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -161,19 +160,9 @@ fn show_more(view: &SettingsView<'_>, more: &More) {
     );
     view.set_advanced_changed(advanced.changed);
 
+    // The window itself shows the interface sizes on offer and the one drawn: its display has a
+    // say in both.
     let window = &more.window;
-    replace(
-        &view.get_interface_sizes(),
-        INTERFACE_SIZES
-            .iter()
-            .map(|percent| slint::format!("{percent}%"))
-            .collect(),
-        |model| view.set_interface_sizes(model),
-    );
-    let size = window
-        .interface_size
-        .min(INTERFACE_SIZES.len().saturating_sub(1));
-    view.set_interface_size(i32::try_from(size).unwrap_or(0));
     view.set_interface_size_changed(window.size_changed);
     view.set_start_maximized(window.start_maximized);
     view.set_start_maximized_changed(window.maximized_changed);

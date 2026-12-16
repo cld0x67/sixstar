@@ -31,6 +31,11 @@ export component AppWindow inherits Window {
     private property <bool> in-settings:
         self.page == PageView.settings || self.page == PageView.logs;
     private property <bool> asking: Question.asking != Asking.nothing;
+    /// The display the window is on, in the window's own pixels, and nothing while nobody knows
+    /// it. A larger interface size grows the window no further, and the sizes on offer are those
+    /// whose smallest window it has room for.
+    in property <length> display-width;
+    in property <length> display-height;
 
     // How the window opens. The clock runs once, from 0 to 1 over `Opening.length`; a click or a
     // key ends it at once.
@@ -59,8 +64,8 @@ export component AppWindow inherits Window {
     icon: @image-url("../assets/icon.svg");
     preferred-width: 1000px * Size.interface;
     preferred-height: 680px * Size.interface;
-    min-width: 760px * Size.interface;
-    min-height: 560px * Size.interface;
+    min-width: Size.smallest-width * Size.interface;
+    min-height: Size.smallest-height * Size.interface;
     background: Theme.plum-page(self.width, self.height);
     default-font-family: Theme.text-font;
 
