@@ -313,3 +313,36 @@ fn debug_variables_refuse_a_path_and_path_named_variables_stay_out() {
         );
     }
 }
+
+/// A preset or known fix naming the ntsync or HDR switch's variables stays in the list whole,
+/// never skipped or marked unknown: the start decides those names.
+#[test]
+fn switch_decided_names_keep_a_preset_and_a_fix_in_the_list() {
+    for name in ["PROTON_NO_NTSYNC", "PROTON_ENABLE_HDR", "LARP_HDR"] {
+        for value in ["0", "1"] {
+            let mut full = list(11);
+            full["presets"][0]["settings"] = json!([
+                { "name": name, "value": value, "source": "larp" },
+                { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+            ]);
+            full["fixes"][0]["setting"] = json!({ "name": name, "value": value });
+            let read = Bench::read(&full);
+            assert_eq!(read.left_out, [], "{name}={value}");
+            let settings: Vec<_> = read.presets[0]
+                .settings
+                .iter()
+                .map(|choice| (choice.setting.name(), choice.setting.value()))
+                .collect();
+            assert_eq!(
+                settings,
+                [(name, value), ("LARP_FRAME_RATE", "30")],
+                "{name}={value}"
+            );
+            assert_eq!(
+                read.fixes[0].remedy,
+                Remedy::Setting(Setting::new(name, value).unwrap()),
+                "{name}={value}"
+            );
+        }
+    }
+}

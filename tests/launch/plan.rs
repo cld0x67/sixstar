@@ -47,6 +47,11 @@ fn sound_off() -> Settings {
     settings
 }
 
+/// The variables a start adds over [`common`], in name and value.
+type Added = &'static [(&'static str, &'static str)];
+/// The larp arguments of a start.
+type Arguments = &'static [&'static str];
+
 /// What every start holds, with the fixture's paths.
 fn common(fixture: &Fixture) -> BTreeMap<String, String> {
     let path = |path: &str| fixture.path(path).to_str().expect("Unicode").to_owned();
@@ -596,4 +601,590 @@ fn paths_larp_cannot_take_are_refused_with_their_reason() {
         matches!(&refused, Err(PlanError::Colon { path }) if *path == fixture.path("disk/a:b")),
         "{refused:?}"
     );
+}
+
+/// A preset or known fix's ntsync and HDR names never decide over the Proton page's switches,
+/// and the rest of the preset still reaches the start.
+#[test]
+fn preset_ntsync_and_hdr_names_follow_the_switches_and_the_rest_reaches_the_start() {
+    let fixture = Fixture::new();
+    let names = ["PROTON_NO_NTSYNC", "PROTON_ENABLE_HDR", "LARP_HDR"];
+    let rest = [
+        setting("LARP_FRAME_RATE", "30"),
+        setting("--console", "series-x"),
+    ];
+    for ntsync in [true, false] {
+        for hdr in [true, false] {
+            for value in ["0", "1"] {
+                let mut preset: Vec<Setting> =
+                    names.iter().map(|name| setting(name, value)).collect();
+                preset.extend(rest.iter().cloned());
+                let mut settings = sound_off();
+                settings.ntsync = ntsync;
+                settings.hdr = hdr;
+                let start = fixture.plan(&settings, None, &preset).expect("a start");
+                let mut expected = with(common(&fixture), &[("LARP_FRAME_RATE", "30")]);
+                if ntsync {
+                    expected.remove("PROTON_NO_NTSYNC");
+                } else {
+                    expected.insert("PROTON_NO_NTSYNC".to_owned(), "1".to_owned());
+                }
+                if hdr {
+                    for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
+                        expected.insert(name.to_owned(), "1".to_owned());
+                    }
+                }
+                assert_eq!(
+                    variables(&start),
+                    expected,
+                    "ntsync={ntsync} hdr={hdr} value={value}"
+                );
+                assert_eq!(
+                    start.larp_arguments,
+                    ["--console", "series-x"],
+                    "ntsync={ntsync} hdr={hdr} value={value}"
+                );
+            }
+        }
+    }
+}
+
+/// A person's own extra variable on the Proton page stays after the HDR switch, as today: the
+/// page shows what they typed.
+#[test]
+fn a_variable_of_the_person_comes_after_the_hdr_switch() {
+    let fixture = Fixture::new();
+    let cases: [(&str, &str, bool, Added); 4] = [
+        (
+            "LARP_HDR",
+            "0",
+            true,
+            &[
+                ("PROTON_ENABLE_HDR", "1"),
+                ("DXVK_HDR", "1"),
+                ("LARP_HDR", "0"),
+            ],
+        ),
+        (
+            "PROTON_ENABLE_HDR",
+            "0",
+            true,
+            &[
+                ("PROTON_ENABLE_HDR", "0"),
+                ("DXVK_HDR", "1"),
+                ("LARP_HDR", "1"),
+            ],
+        ),
+        ("LARP_HDR", "1", false, &[("LARP_HDR", "1")]),
+        (
+            "PROTON_ENABLE_HDR",
+            "1",
+            false,
+            &[("PROTON_ENABLE_HDR", "1")],
+        ),
+    ];
+    for (name, value, hdr, expected) in cases {
+        let mut settings = sound_off();
+        settings.hdr = hdr;
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        assert_eq!(
+            variables(&start),
+            with(common(&fixture), expected),
+            "{name}={value} hdr={hdr}"
+        );
+    }
+}
+
+/// The built-in list's presets and fixes start with the same variables as before the switches
+/// decided over their ntsync and HDR names: captured on `6cd8e70` before that change.
+#[test]
+fn built_in_presets_and_fixes_start_with_the_same_variables_as_before() {
+    use sixstar::engine::list::{CardMaker, Lists, Remedy, Size};
+    use sixstar::engine::preset::{Card as PresetCard, Computer, Launch};
+
+    const STARTS: &[(&str, &str, Added, Arguments)] = &[
+        (
+            "very-low",
+            "none",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1280x720"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "very-low",
+            "amd",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1280x720"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER", "fsr"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "very-low",
+            "rtx40",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "1280x720"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "very-low",
+            "rtx50",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "1280x720"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "very-low",
+            "intel",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1280x720"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "low",
+            "none",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "low",
+            "amd",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER", "fsr"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "low",
+            "rtx40",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "low",
+            "rtx50",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "low",
+            "intel",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "2 levels down"),
+                ("LARP_UPSCALER_SCALE", "performance"),
+            ],
+            &["--console", "series-s", "--stream-budget", "2400"],
+        ),
+        (
+            "balanced",
+            "none",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "1 level down"),
+                ("LARP_UPSCALER_SCALE", "balanced"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "balanced",
+            "amd",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "1 level down"),
+                ("LARP_UPSCALER", "fsr"),
+                ("LARP_UPSCALER_SCALE", "balanced"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "balanced",
+            "rtx40",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "1 level down"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "balanced"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "balanced",
+            "rtx50",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "1 level down"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "balanced"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "balanced",
+            "intel",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_RATE", "30"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "1 level down"),
+                ("LARP_UPSCALER_SCALE", "balanced"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "high",
+            "none",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "high",
+            "amd",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_GENERATOR", "fsr"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER", "fsr"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "high",
+            "rtx40",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "2x"),
+                ("LARP_FRAME_GENERATOR", "dlss"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "2560x1440"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "high",
+            "rtx50",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "2x"),
+                ("LARP_FRAME_GENERATOR", "dlss"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "2560x1440"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "high",
+            "intel",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_RESOLUTION", "2560x1440"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-s"],
+        ),
+        (
+            "very-high",
+            "none",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-x"],
+        ),
+        (
+            "very-high",
+            "amd",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_FRAME_GENERATOR", "fsr"),
+                ("LARP_RESOLUTION", "1920x1080"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER", "fsr"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-x"],
+        ),
+        (
+            "very-high",
+            "rtx40",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "2x"),
+                ("LARP_FRAME_GENERATOR", "dlss"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "2560x1440"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-x"],
+        ),
+        (
+            "very-high",
+            "rtx50",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "2x"),
+                ("LARP_FRAME_GENERATOR", "dlss"),
+                ("LARP_REFLEX", "boost"),
+                ("LARP_RESOLUTION", "3840x2160"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER", "dlss"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-x"],
+        ),
+        (
+            "very-high",
+            "intel",
+            &[
+                ("LARP_DISPLAY_MODE", "borderless"),
+                ("LARP_FRAME_GENERATION", "off"),
+                ("LARP_RESOLUTION", "2560x1440"),
+                ("LARP_TEXTURE_DETAIL", "full"),
+                ("LARP_UPSCALER_SCALE", "quality"),
+            ],
+            &["--console", "series-x"],
+        ),
+    ];
+    const FIXES: &[(&str, Added, Arguments)] = &[
+        (
+            "series-s-native",
+            &[("LARP_UPSCALER_SCALE", "quality")],
+            &[],
+        ),
+        (
+            "render-target-pool",
+            &[("LARP_UPSCALER_SCALE", "quality")],
+            &[],
+        ),
+        ("stream-budget", &[], &["--stream-budget", "2400"]),
+    ];
+
+    let fixture = Fixture::new();
+    let lists = Lists::open(&fixture.path("home/.config/sixstar"));
+    let list = lists.current();
+    let computer = |card: Option<PresetCard>, display| Computer {
+        card,
+        ram: Some(32 << 30),
+        threads: Some(16),
+        display,
+    };
+    let profiles: Vec<(&str, Computer)> = vec![
+        ("none", computer(None, None)),
+        (
+            "amd",
+            computer(
+                Some(PresetCard {
+                    name: "AMD Radeon RX 7900 XTX (RADV NAVI31)".into(),
+                    maker: Some(CardMaker::Amd),
+                    video_memory: Some(24 << 30),
+                }),
+                Some(Size {
+                    width: 1920,
+                    height: 1080,
+                }),
+            ),
+        ),
+        (
+            "rtx40",
+            computer(
+                Some(PresetCard {
+                    name: "NVIDIA GeForce RTX 4070".into(),
+                    maker: Some(CardMaker::Nvidia),
+                    video_memory: Some(12 << 30),
+                }),
+                Some(Size {
+                    width: 2560,
+                    height: 1440,
+                }),
+            ),
+        ),
+        (
+            "rtx50",
+            computer(
+                Some(PresetCard {
+                    name: "NVIDIA GeForce RTX 5090".into(),
+                    maker: Some(CardMaker::Nvidia),
+                    video_memory: Some(32 << 30),
+                }),
+                Some(Size {
+                    width: 3840,
+                    height: 2160,
+                }),
+            ),
+        ),
+        (
+            "intel",
+            computer(
+                Some(PresetCard {
+                    name: "Intel(R) Arc(TM) B580 Graphics".into(),
+                    maker: Some(CardMaker::Intel),
+                    video_memory: Some(12 << 30),
+                }),
+                Some(Size {
+                    width: 3840,
+                    height: 2160,
+                }),
+            ),
+        ),
+    ];
+    assert_eq!(STARTS.len(), list.presets.len() * profiles.len());
+    for (id, profile, vars, args) in STARTS {
+        let preset = list
+            .presets
+            .iter()
+            .find(|preset| preset.id == *id)
+            .unwrap_or_else(|| panic!("the built-in list has the preset {id}"));
+        let (_, computer) = profiles
+            .iter()
+            .find(|(name, _)| name == profile)
+            .unwrap_or_else(|| panic!("the profile {profile}"));
+        let launch = Launch::new(Some(preset), computer, &BTreeMap::new());
+        assert_eq!(launch.unusable, [], "{id} {profile}");
+        let settings: Vec<Setting> = launch.settings.into_iter().map(|a| a.setting).collect();
+        let start = fixture
+            .plan(&sound_off(), None, &settings)
+            .expect("a start");
+        assert_eq!(
+            variables(&start),
+            with(common(&fixture), vars),
+            "{id} {profile}"
+        );
+        assert_eq!(
+            start.larp_arguments,
+            args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>(),
+            "{id} {profile}"
+        );
+    }
+    let settings: Vec<_> = list
+        .fixes
+        .iter()
+        .filter_map(|fix| match &fix.remedy {
+            Remedy::Setting(setting) => Some((fix.id.as_str(), setting)),
+            Remedy::Step(_) => None,
+        })
+        .collect();
+    assert_eq!(FIXES.len(), settings.len());
+    for (id, fixing) in settings {
+        let (_, vars, args) = FIXES
+            .iter()
+            .find(|(known, ..)| *known == id)
+            .unwrap_or_else(|| panic!("the fix {id}"));
+        let start = fixture
+            .plan(&sound_off(), None, std::slice::from_ref(fixing))
+            .expect("a start");
+        assert_eq!(variables(&start), with(common(&fixture), vars), "{id}");
+        assert_eq!(
+            start.larp_arguments,
+            args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>(),
+            "{id}"
+        );
+    }
 }

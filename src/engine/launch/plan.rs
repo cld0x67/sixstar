@@ -190,12 +190,18 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             Place::Argument => larp_arguments.set(setting.name(), setting.value()),
         }
     }
-    if settings.hdr {
-        for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
+    // The page's ntsync and HDR switches alone decide these names, over whatever a preset or fix
+    // gave them: the page shows what runs.
+    for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
+        if settings.hdr {
             variables.set(name, "1");
+        } else {
+            variables.remove(name);
         }
     }
-    if !settings.ntsync {
+    if settings.ntsync {
+        variables.remove("PROTON_NO_NTSYNC");
+    } else {
         variables.set("PROTON_NO_NTSYNC", "1");
     }
     for (name, value) in settings
@@ -426,6 +432,10 @@ struct Variables(BTreeMap<OsString, OsString>);
 impl Variables {
     fn set(&mut self, name: impl Into<OsString>, value: impl Into<OsString>) {
         self.0.insert(name.into(), value.into());
+    }
+
+    fn remove(&mut self, name: &str) {
+        self.0.remove(OsStr::new(name));
     }
 
     fn get(&self, name: &str) -> Option<&OsStr> {
