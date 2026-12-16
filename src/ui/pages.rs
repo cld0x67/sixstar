@@ -93,6 +93,9 @@ fn show_more(view: &SettingsView<'_>, more: &More) {
         |model| view.set_variables(model),
     );
     view.set_proton_changed(proton.changed);
+    view.set_tools_unavailable(text(proton.unavailable.as_deref()));
+    view.set_reset_done(text(proton.reset_done.as_deref()));
+    view.set_tools_failure(text(proton.failure.as_deref()));
 
     let folders = &more.folders;
     view.set_data_folder(

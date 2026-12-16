@@ -4,19 +4,23 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::markup::{
-    Air, AppWindow, MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView,
+    Air, AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SlotView, StepState,
+    StepView, SwitchView,
 };
-use crate::ui::pages;
 use crate::ui::screen::{
-    Access, Event, Origin, Picture, Progress, Reason, Screen, Slot, Stage, Step, Which,
+    Access, Ending, Event, Getting, Origin, Phase, Picture, Progress, Reason, Running, Screen,
+    Slot, Stage, Step, Which,
 };
+use crate::ui::{pages, words};
 
 /// The lines and steps the panels have room for in the smallest window.
 const LOG_LINES: usize = 6;
 const STEPS: usize = 5;
+/// The steps there is room for under the line of a first start, which takes about two of them.
+const STEPS_UNDER_ABOUT: usize = 3;
 /// Letters of a file name that stay readable however little room there is.
 const NAME_END: usize = 14;
 
@@ -52,14 +56,19 @@ impl AppWindow {
 
         let missing = missing_file(screen);
         view.set_play_text(play_text(&screen.stage).into());
-        view.set_running(screen.stage == Stage::Running);
-        view.set_play_enabled(match screen.stage {
-            Stage::Running => true,
-            Stage::Ready | Stage::Advised(_) | Stage::Crashed(_) => missing.is_none(),
+        view.set_running(matches!(screen.stage, Stage::Running(_)));
+        view.set_play_enabled(match &screen.stage {
+            Stage::Running(running) => running.phase != Phase::Stopping,
+            Stage::Ready
+            | Stage::Advised(_)
+            | Stage::Failed(_)
+            | Stage::Stopped
+            | Stage::Closed
+            | Stage::Crashed(_) => missing.is_none(),
             Stage::Checking | Stage::Blocked(_) | Stage::Getting(_) => false,
         });
         view.set_status(status(&screen.stage, missing));
-        view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_)));
+        view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
         let switches = Access::ALL.map(|access| switch_view(access, &screen.allowed));
         replace(&view.get_switches(), switches.to_vec(), |model| {
@@ -87,7 +96,18 @@ impl AppWindow {
         });
 
         let (panel, steps, log) = match &screen.stage {
-            Stage::Getting(steps) => (Panel::Getting, shown_steps(steps), [].as_slice()),
+            Stage::Getting(getting) => {
+                let room = if getting.about.is_some() {
+                    STEPS_UNDER_ABOUT
+                } else {
+                    STEPS
+                };
+                (
+                    Panel::Getting,
+                    shown_steps(&getting.steps, room),
+                    [].as_slice(),
+                )
+            }
             Stage::Crashed(log) => (
                 Panel::Crash,
                 [].as_slice(),
@@ -97,14 +117,30 @@ impl AppWindow {
             | Stage::Advised(_)
             | Stage::Checking
             | Stage::Blocked(_)
-            | Stage::Running => (Panel::None, [].as_slice(), [].as_slice()),
+            | Stage::Running(_)
+            | Stage::Failed(_)
+            | Stage::Stopped
+            | Stage::Closed => (Panel::None, [].as_slice(), [].as_slice()),
         };
+        view.set_getting_about(match &screen.stage {
+            Stage::Getting(Getting {
+                about: Some(about), ..
+            }) => printable(about).into(),
+            _ => SharedString::new(),
+        });
         replace(
             &view.get_steps(),
             steps.iter().map(step_view).collect(),
             |model| view.set_steps(model),
         );
-        view.set_progress(active_step(steps).map_or(0.0, |(_, done, total)| share(done, total)));
+        view.set_progress(active_step(steps).map_or(0.0, |step| match step.progress {
+            Progress::Active { done, total } => share(done, total),
+            Progress::Checking | Progress::Unpacking => 1.0,
+            Progress::Waiting
+            | Progress::Reconnecting { .. }
+            | Progress::Preparing
+            | Progress::Done => 0.0,
+        }));
         replace(
             &view.get_log(),
             log.iter().map(|line| log_line(line).into()).collect(),
@@ -113,6 +149,11 @@ impl AppWindow {
         view.set_panel(panel);
         view.set_pool_float(pool_float(screen));
         pages::display(self, screen);
+        // The game the person closed the window over has ended: the window goes as asked. One the
+        // platform cannot hide stays open, and its close button then closes it at once.
+        if screen.close {
+            let _shown = self.hide();
+        }
     }
 
     /// Calls `report` on the window's thread for everything a person does. It must return at once:
@@ -148,6 +189,18 @@ impl AppWindow {
         });
         view.on_play(always(Event::Play));
         view.on_stop(always(Event::Stop));
+        view.on_stop_and_close(always(Event::StopAndClose));
+        // Closing while the game runs asks first; the game runs on until the person says stop.
+        self.window().on_close_requested({
+            let window = self.as_weak();
+            move || match window.upgrade() {
+                Some(window) if window.global::<MainView<'_>>().get_running() => {
+                    window.global::<Question<'_>>().set_asking(Asking::Close);
+                    CloseRequestResponse::KeepWindowShown
+                }
+                Some(_) | None => CloseRequestResponse::HideWindow,
+            }
+        });
         view.on_cancel(always(Event::CancelGetting));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
@@ -303,7 +356,7 @@ pub(super) fn log_line(line: &str) -> String {
 }
 
 /// The sentence that names the file to choose next.
-fn missing_file(screen: &Screen) -> Option<&'static str> {
+pub(super) fn missing_file(screen: &Screen) -> Option<&'static str> {
     let has_path = |slot: &Slot| slot.path().is_some();
     match (has_path(&screen.folder), has_path(&screen.exe)) {
         (true, true) => None,
@@ -333,8 +386,11 @@ fn play_text(stage: &Stage) -> &'static str {
         | Stage::Advised(_)
         | Stage::Checking
         | Stage::Blocked(_)
-        | Stage::Getting(_) => "Play",
-        Stage::Running => "Stop",
+        | Stage::Getting(_)
+        | Stage::Failed(_)
+        | Stage::Stopped
+        | Stage::Closed => "Play",
+        Stage::Running(_) => "Stop",
         Stage::Crashed(_) => "Play again",
     }
 }
@@ -343,21 +399,60 @@ fn play_text(stage: &Stage) -> &'static str {
 /// start. The slot lines name that file all the same.
 fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
     match (stage, missing) {
-        (Stage::Running, _) => "The game is running.".into(),
-        (Stage::Getting(steps), _) => match active_step(steps) {
-            Some((name, _, 0)) => slint::format!("Getting {}.", printable(name)),
-            Some((name, done, total)) => {
-                slint::format!("Getting {}: {}.", printable(name), percent(done, total))
-            }
-            None => "Getting ready.".into(),
-        },
-        (Stage::Blocked(sentence), _) | (Stage::Advised(sentence), None) => sentence.into(),
-        (Stage::Ready | Stage::Advised(_) | Stage::Checking | Stage::Crashed(_), Some(missing)) => {
-            missing.into()
-        }
+        (Stage::Running(running), _) => running_status(running).into(),
+        (Stage::Getting(getting), _) => getting_status(&getting.steps).into(),
+        (Stage::Blocked(sentence) | Stage::Failed(sentence), _)
+        | (Stage::Advised(sentence), None) => sentence.into(),
+        (
+            Stage::Ready
+            | Stage::Advised(_)
+            | Stage::Checking
+            | Stage::Stopped
+            | Stage::Closed
+            | Stage::Crashed(_),
+            Some(missing),
+        ) => missing.into(),
         (Stage::Ready, None) => "Ready to play.".into(),
         (Stage::Checking, None) => "Checking your computer.".into(),
-        (Stage::Crashed(_), None) => "The game stopped by itself.".into(),
+        // R8, R9, R10, as the Logs page says how each run ended.
+        (Stage::Stopped, None) => words::ending(Ending::Stopped).into(),
+        (Stage::Closed, None) => words::ending(Ending::Closed).into(),
+        (Stage::Crashed(_), None) => words::ending(Ending::Crashed).into(),
+    }
+}
+
+/// R1, R2, R4 and R7, with each sentence that holds while the game runs on a line of its own under
+/// it.
+fn running_status(running: &Running) -> String {
+    let status = match running.phase {
+        Phase::Starting => "Starting the game.".to_owned(),
+        Phase::Shaders(percent) => format!("Preparing shaders: {percent}%"),
+        Phase::Playing => "The game is running.".to_owned(),
+        Phase::Stopping => "Stopping the game.".to_owned(),
+    };
+    std::iter::once(status)
+        .chain(running.lines.iter().map(|line| printable(line)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// G1 to G5 and G21, for the step under way.
+fn getting_status(steps: &[Step]) -> String {
+    let Some(step) = active_step(steps) else {
+        return "Getting ready.".to_owned();
+    };
+    let name = printable(&step.name);
+    match step.progress {
+        Progress::Active { total: 0, .. } => format!("Getting {name}."),
+        Progress::Active { done, total } => format!("Getting {name}: {}.", percent(done, total)),
+        Progress::Reconnecting { done } => format!(
+            "The connection dropped. Sixstar tries again by itself and keeps the {} it has.",
+            words::amount(done)
+        ),
+        Progress::Checking => format!("Checking {name}."),
+        Progress::Unpacking => format!("Unpacking {name}."),
+        Progress::Preparing => "Setting up the game's Windows folder.".to_owned(),
+        Progress::Waiting | Progress::Done => "Getting ready.".to_owned(),
     }
 }
 
@@ -380,21 +475,26 @@ fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> 
     }
 }
 
-/// The steps the panel has room for, with the active one among them.
-fn shown_steps(steps: &[Step]) -> &[Step] {
+/// The `room` steps the panel has room for, with the active one among them.
+fn shown_steps(steps: &[Step], room: usize) -> &[Step] {
     let reached = steps
         .iter()
         .rposition(|step| step.progress != Progress::Waiting)
         .unwrap_or(0);
-    let end = (reached + 2).clamp(STEPS.min(steps.len()), steps.len());
-    &steps[end.saturating_sub(STEPS)..end]
+    let end = (reached + 2).clamp(room.min(steps.len()), steps.len());
+    &steps[end.saturating_sub(room)..end]
 }
 
 fn step_view(step: &Step) -> StepView {
     let (state, amount) = match step.progress {
         Progress::Waiting => (StepState::Waiting, SharedString::new()),
-        Progress::Active { total: 0, .. } => (StepState::Active, SharedString::new()),
+        Progress::Active { total: 0, .. } | Progress::Preparing => {
+            (StepState::Active, SharedString::new())
+        }
         Progress::Active { done, total } => (StepState::Active, percent(done, total)),
+        Progress::Reconnecting { .. } => (StepState::Active, "Waiting for the connection".into()),
+        Progress::Checking => (StepState::Active, "Checking".into()),
+        Progress::Unpacking => (StepState::Active, "Unpacking".into()),
         Progress::Done => (StepState::Done, "Done".into()),
     };
     StepView {
@@ -404,20 +504,21 @@ fn step_view(step: &Step) -> StepView {
     }
 }
 
-/// Name, bytes done and bytes in total of the step that is under way.
-fn active_step(steps: &[Step]) -> Option<(&str, u64, u64)> {
-    steps.iter().find_map(|step| match step.progress {
-        Progress::Active { done, total } => Some((step.name.as_str(), done, total)),
-        Progress::Waiting | Progress::Done => None,
+/// The step that is under way.
+fn active_step(steps: &[Step]) -> Option<&Step> {
+    steps.iter().find(|step| match step.progress {
+        Progress::Active { .. }
+        | Progress::Reconnecting { .. }
+        | Progress::Checking
+        | Progress::Unpacking
+        | Progress::Preparing => true,
+        Progress::Waiting | Progress::Done => false,
     })
 }
 
 /// "41%" of a known total. Rounded down, so 100% shows only once every byte is in.
 fn percent(done: u64, total: u64) -> SharedString {
-    let percent = (u128::from(done.min(total)) * 100)
-        .checked_div(total.into())
-        .unwrap_or(0);
-    slint::format!("{percent}%")
+    slint::format!("{}%", words::share_percent(done, total))
 }
 
 fn share(done: u64, total: u64) -> f32 {

@@ -4,9 +4,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::ui::{
-    AdvancedSettings, Ending, ExtraFolder, FolderSettings, LogLines, LogText, Logs, More, Origin,
-    Page, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason,
-    Run, Screen, Section, Slot, Source, Stage, Step, UpdateSettings,
+    AdvancedSettings, Ending, ExtraFolder, FolderSettings, Getting, LogLines, LogText, Logs, More,
+    Origin, Page, Phase, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings,
+    ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Source, Stage, Step, UpdateSettings,
 };
 
 pub(crate) const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
@@ -54,15 +54,23 @@ pub(crate) fn getting() -> Screen {
         total: 2_900_000_000,
     };
     Screen {
-        stage: Stage::Getting(vec![
-            step("Launcher 1.3.0", Progress::Done),
-            step("Proton 9.0", proton),
-            step("Proton runtime", Progress::Waiting),
-            step("Controller support", Progress::Waiting),
-            step("Shader compiler", Progress::Waiting),
-        ]),
+        stage: Stage::Getting(Getting {
+            about: None,
+            steps: vec![
+                step("Launcher 1.3.0", Progress::Done),
+                step("Proton 9.0", proton),
+                step("Proton runtime", Progress::Waiting),
+                step("Controller support", Progress::Waiting),
+                step("Shader compiler", Progress::Waiting),
+            ],
+        }),
         ..found()
     }
+}
+
+/// Getting ready with these steps and no line above them.
+pub(crate) fn getting_of(steps: Vec<Step>) -> Stage {
+    Stage::Getting(Getting { about: None, steps })
 }
 
 pub(crate) fn stuck() -> Screen {
@@ -89,7 +97,10 @@ pub(crate) fn crash() -> Screen {
 
 pub(crate) fn running() -> Screen {
     Screen {
-        stage: Stage::Running,
+        stage: Stage::Running(Running {
+            phase: Phase::Playing,
+            lines: Vec::new(),
+        }),
         ..found()
     }
 }
@@ -123,6 +134,9 @@ pub(crate) fn settings(section: Section) -> Screen {
                 on: [ProtonSwitch::RawInput, ProtonSwitch::Ntsync].into(),
                 variables: Vec::new(),
                 changed: true,
+                unavailable: None,
+                reset_done: None,
+                failure: None,
             },
             folders: FolderSettings {
                 data_folder: Some("/mnt/games/sixstar".into()),

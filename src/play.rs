@@ -6,7 +6,6 @@
 use std::env;
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 
@@ -19,7 +18,7 @@ use sixstar::engine::launch::{self, Desktop, Game, Inputs, Outcome, Signals, Sta
 use sixstar::engine::list::{CardMaker, List, Lists, Setting};
 use sixstar::engine::preset::{self, Launch};
 use sixstar::engine::setup::{self, Event, Files, Host, Ready};
-use sixstar::engine::state::{Folders, Profile, RunLog, Settings, State};
+use sixstar::engine::state::{DataFolder, Folders, Profile, RunLog, Settings, StartError, State};
 use sixstar::engine::update::Updates;
 use sixstar::engine::watch::{self, Status, Verdict};
 
@@ -123,12 +122,11 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     if play && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
         return Err("the game is already running: stop it first".to_owned());
     }
-    let state = State::open(folders.clone()).map_err(|error| error.to_string())?;
+    let mut state = State::open(folders.clone()).map_err(|error| error.to_string())?;
     let mut settings = state.settings().clone();
     if let Some(changes) = bench {
         changes.apply(&mut settings);
     }
-    let data = state.data_folder().to_owned();
 
     let report = hardware::check(
         &Computer::this(),
@@ -138,7 +136,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
             } else {
                 Sandbox::Untried
             },
-            data_folder: data.clone(),
+            data_folder: state.data_folder().to_owned(),
             to_download: 0,
             for_shaders: 0,
         },
@@ -173,6 +171,17 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     .map_err(|error| error.to_string())?;
     let files =
         Files::for_start(&updates, card, &settings.proton).map_err(|error| error.to_string())?;
+    let missing = setup::still_to_download(state.data_folder(), &files);
+    if missing > 0 {
+        return Err(not_set_up(missing));
+    }
+    // Everything below writes into the data folder only through this judgement of it.
+    let data = state.judge().map_err(|error| match error {
+        StartError::GameNotChosen => {
+            "choose the game's folder and exe in Sixstar's window first".to_owned()
+        }
+        error => error.to_string(),
+    })?;
     let ready = ready_without_downloads(&data, &files, &host)?;
     let joined = joined(&settings, &ready)?;
     let (preset_id, preset) = updates.with_lists(|lists| preset(lists.current(), &settings, card));
@@ -184,7 +193,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         preset: &preset,
         ready: &ready,
         game: &joined,
-        data_folder: &data,
+        data_folder: data.path(),
         log: log.path(),
         wayland: report.wayland.as_deref(),
         processors,
@@ -237,7 +246,7 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
 }
 
 /// Where a finished setup lies. A setup that still has to download says so and downloads nothing.
-fn ready_without_downloads(data: &Path, files: &Files, host: &Host) -> Result<Ready, String> {
+fn ready_without_downloads(data: &DataFolder, files: &Files, host: &Host) -> Result<Ready, String> {
     let cancel = Cancel::default();
     let mut missing = 0;
     let ready = setup::prepare(data, files, host, &cancel, &mut |event| {
@@ -249,13 +258,17 @@ fn ready_without_downloads(data: &Path, files: &Files, host: &Host) -> Result<Re
         }
     });
     match ready {
-        Err(_) if missing > 0 => Err(format!(
-            "the game is not set up: {} MB are still to download; press Play once in Sixstar's \
-             window",
-            missing.div_ceil(1_000_000)
-        )),
+        Err(_) if missing > 0 => Err(not_set_up(missing)),
         ready => ready.map_err(|error| error.to_string()),
     }
+}
+
+/// What `--play` says about `missing` bytes it does not download.
+fn not_set_up(missing: u64) -> String {
+    format!(
+        "the game is not set up: {} MB are still to download; press Play once in Sixstar's window",
+        missing.div_ceil(1_000_000)
+    )
 }
 
 /// The game's folder and exe as the person picked them, joined for larp.

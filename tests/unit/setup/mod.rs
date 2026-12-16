@@ -148,6 +148,14 @@ case "$(cat "$PROTONPATH/behaviour" 2>/dev/null)" in
     quiet) exit 0 ;;
     hang) exec sleep 600 ;;
 esac
+if [ "$1" = winecfg ]; then
+    {{
+        printf 'window %s\n' "$WAYLAND_DISPLAY"
+        if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then echo 'reaches the session'; fi
+        if [ -f "$WINEPREFIX/user.reg" ]; then echo 'finds the prefix'; fi
+    }} >> "$calls"
+    exit 0
+fi
 settings=$(printf '%s' "$3" | sed 's/^Z://; s/\\/\//g')
 [ "$1 $2" = 'reg import' ] && [ -f "$settings" ] || exit 7
 mkdir -p "$WINEPREFIX/drive_c/windows/system32" || exit 6
@@ -805,6 +813,55 @@ fn a_new_proton_and_larp_lie_beside_the_old_ones_the_saves_stay_and_going_back_w
         12,
         "Proton did not update the prefix"
     );
+}
+
+/// C3-k: winecfg runs through umu on the game's prefix, in a sandbox that shows its window on the
+/// session and keeps the person's home and the tools out of its reach.
+#[test]
+fn winecfg_opens_on_the_game_prefix_in_the_sandbox_with_the_session() {
+    let fixture = Fixture::new("winecfg");
+    let files = fixture.files();
+    fixture.prepare(&files, &mut Vec::new()).expect("the setup");
+    let before = fixture.calls().len();
+    // A socket's path has to be short: the build's folder for tests is too deep for one.
+    let session = tempfile::Builder::new()
+        .prefix("session-")
+        .tempdir()
+        .expect("make the session's folder");
+    let wayland = session.path().join("wayland-0");
+    let listener = std::os::unix::net::UnixListener::bind(&wayland).expect("listen");
+    std::thread::spawn(move || while listener.accept().is_ok() {});
+
+    winecfg_with(
+        &fixture.conduct(),
+        &fixture.data,
+        &files,
+        &fixture.host(),
+        &wayland,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("winecfg");
+    let calls = fixture.calls();
+    let winecfg = &calls[before..];
+    assert_eq!(winecfg.first().map(String::as_str), Some("call winecfg"));
+    for fact in [
+        "window wayland-0",
+        "reaches the session",
+        "finds the prefix",
+    ] {
+        assert!(
+            winecfg.iter().any(|call| call == fact),
+            "{fact}: {winecfg:?}"
+        );
+    }
+    for leak in ["sees the home", "wrote proton", "wrote tools"] {
+        assert!(
+            !winecfg.iter().any(|call| call == leak),
+            "{leak}: {winecfg:?}"
+        );
+    }
+    assert!(fixture.data.join("logs/sixstar-winecfg.log").exists());
 }
 
 #[test]

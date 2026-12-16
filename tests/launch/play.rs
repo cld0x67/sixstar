@@ -169,6 +169,92 @@ fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing()
     assert_eq!(fixture.log_text(), "");
 }
 
+/// Every entry below `root`, with its kind and size, so that any change in the tree shows.
+fn tree(root: &Path) -> Vec<(std::path::PathBuf, bool, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.expect("an entry");
+            let metadata = fs::symlink_metadata(entry.path()).expect("the entry's metadata");
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            }
+            let size = if metadata.is_dir() { 0 } else { metadata.len() };
+            found.push((entry.path(), metadata.is_dir(), size));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `--play`, `print-start` and `bench` with each choice of game paths and a data folder at, in or
+/// around each chosen path: none of them writes anything there, until both paths are chosen and the
+/// data folder is judged apart from both.
+#[test]
+fn no_command_writes_into_a_data_folder_before_it_is_judged_against_both_game_paths() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let game = fixture.path("disk/Game Folder");
+    let exe = game.join("game.exe");
+    let loose = fixture.path("disk/loose/game.exe");
+    fs::create_dir_all(fixture.path("disk/loose")).expect("make the loose exe's folder");
+    fs::write(&loose, b"MZ").expect("write the loose exe");
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode");
+    let commands: [&[&str]; 3] = [
+        &["--play"],
+        &["print-start"],
+        &["bench", "--route", route, "--sandbox-off", "--seconds", "1"],
+    ];
+    let places = [
+        ("at the game folder", game.clone(), Some(&exe)),
+        ("inside the game folder", game.join("data"), Some(&exe)),
+        ("around the game folder", fixture.path("disk"), Some(&exe)),
+        ("at the exe", loose.clone(), Some(&loose)),
+        ("inside the exe's place", loose.join("data"), Some(&loose)),
+        ("around the exe", fixture.path("disk/loose"), Some(&loose)),
+    ];
+    for arguments in commands {
+        for (place, data, place_exe) in &places {
+            for (slots, folder, chosen_exe) in [
+                ("none", None, None),
+                ("the folder alone", Some(&game), None),
+                ("the exe alone", None, *place_exe),
+                ("both", Some(&game), *place_exe),
+            ] {
+                let mut settings = sandbox_off_settings(&fixture);
+                settings.data_folder = Some(data.clone());
+                settings.game_folder = folder.cloned();
+                settings.game_exe = chosen_exe.cloned();
+                fixture.write_settings(&settings);
+                let before = tree(&fixture.path("disk"));
+                let (code, said) = run(&fixture, arguments);
+                let case = format!("{arguments:?} with {slots}, the data folder {place}");
+                assert_eq!(code, Some(2), "{case}: {said}");
+                assert!(
+                    said.contains("choose the game's folder and exe")
+                        || said.contains("the game is not set up")
+                        || said.contains("the data folder"),
+                    "{case}: {said}"
+                );
+                assert_eq!(tree(&fixture.path("disk")), before, "{case}: {said}");
+            }
+        }
+    }
+
+    // Both chosen and the data folder apart from both: it is judged and claimed.
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(printed.starts_with("program: "), "{printed}");
+    assert!(fixture.data().join("instance.lock").exists());
+}
+
 /// Every file of the person's config folder, with its bytes.
 fn config(fixture: &Fixture) -> Vec<(String, Vec<u8>)> {
     let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(fixture.path("home/.config/sixstar"))

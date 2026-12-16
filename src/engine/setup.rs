@@ -3,14 +3,16 @@
 //!
 //! Each step is done only when it is not done yet, so a finished setup is checked within a second
 //! and needs no network. Downloaded programs run only in the sandbox, the one that makes the prefix
-//! too. Below the data folder:
+//! too. Every call that writes takes the [`DataFolder`] that `engine/state` judged against the
+//! game's paths. Below the data folder:
 //!
 //! - `tools/<name>/<version>/` what [`fetch`] brought; `tools/.setup/` larp's folder of links per
 //!   larp and `SDL3.dll`, and the settings that the prefix gets.
 //! - `game/prefix/` the prefix, which holds nothing the game keeps; `game/data/` the game's saves
 //!   and settings; `game/cache/` its shader caches; `game/umu/` umu's folders, with a copy of
 //!   umu's runtime.
-//! - `logs/sixstar-setup.log` what Proton said while it made the prefix.
+//! - `logs/sixstar-setup.log` what Proton said while it made the prefix, and
+//!   `logs/sixstar-winecfg.log` what it said while Wine's settings window was open.
 
 mod files;
 mod inside;
@@ -33,6 +35,7 @@ use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
 use crate::engine::sandbox::{self, Sandbox};
+use crate::engine::state::DataFolder;
 
 const GAME: &str = "game";
 const TOOLS: &str = "tools";
@@ -44,6 +47,9 @@ const CACHES: &str = "cache";
 const UMU_FOLDERS: &str = "umu";
 const LOGS: &str = "logs";
 const LOG: &str = "sixstar-setup.log";
+/// Wine's settings window, which umu starts as it starts a game.
+const WINECFG: &str = "winecfg";
+const WINECFG_LOG: &str = "sixstar-winecfg.log";
 /// umu's name for a game it knows nothing about; larp's own scripts start it so.
 const GAME_ID: &str = "umu-default";
 /// Where Steam keeps the tools a person installs, below their home; one may lead to the other.
@@ -306,12 +312,13 @@ pub enum Kept {
     ShaderCaches,
 }
 
-/// Brings everything into place that is not there yet, and gives where it lies.
+/// Brings everything into place that is not there yet in the judged data folder, and gives where
+/// it lies.
 ///
 /// Blocks until then, so it belongs on a thread of its own; `report` is called on that thread. A
 /// cancel ends it within a second, and the next call goes on from where it ended.
 pub fn prepare(
-    data_folder: &Path,
+    data_folder: &DataFolder,
     files: &Files,
     host: &Host,
     cancel: &Cancel,
@@ -319,7 +326,7 @@ pub fn prepare(
 ) -> Result<Ready, SetupError> {
     prepare_with(
         &Conduct::released(),
-        data_folder,
+        data_folder.path(),
         files,
         host,
         cancel,
@@ -330,7 +337,7 @@ pub fn prepare(
 /// Makes the prefix anew and keeps the game's saves, settings and shader caches, which lie outside
 /// it. Brings first whatever else is missing, as [`prepare`] does.
 pub fn reset_windows_folder(
-    data_folder: &Path,
+    data_folder: &DataFolder,
     files: &Files,
     host: &Host,
     cancel: &Cancel,
@@ -338,9 +345,32 @@ pub fn reset_windows_folder(
 ) -> Result<Reset, SetupError> {
     reset_with(
         &Conduct::released(),
-        data_folder,
+        data_folder.path(),
         files,
         host,
+        cancel,
+        report,
+    )
+}
+
+/// Opens Wine's settings window on the game's Windows folder, in a sandbox as the game's own: it
+/// may write the game's folders alone, and shows its window on the Wayland session at `wayland`.
+/// Brings first whatever is missing, as [`prepare`] does, and returns once the window is closed or
+/// `cancel` ended it.
+pub fn winecfg(
+    data_folder: &DataFolder,
+    files: &Files,
+    host: &Host,
+    wayland: &Path,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Event),
+) -> Result<(), SetupError> {
+    winecfg_with(
+        &Conduct::released(),
+        data_folder.path(),
+        files,
+        host,
+        wayland,
         cancel,
         report,
     )
@@ -384,6 +414,25 @@ pub(crate) fn reset_with(
         (Kept::ShaderCaches, ready.caches.clone()),
     ];
     Ok(Reset { ready, kept })
+}
+
+pub(crate) fn winecfg_with(
+    conduct: &Conduct,
+    data_folder: &Path,
+    files: &Files,
+    host: &Host,
+    wayland: &Path,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Event),
+) -> Result<(), SetupError> {
+    let ready = prepare_with(conduct, data_folder, files, host, cancel, report)?;
+    let logs = data_folder.join(LOGS);
+    fs::create_dir_all(&logs).map_err(|source| on_disk(&logs, source))?;
+    let sandbox = Sandbox {
+        wayland: Some(wayland.to_owned()),
+        ..ready.sandbox(host, vec![WINECFG.into()])
+    };
+    prefix::run_until_closed(&sandbox, &logs.join(WINECFG_LOG), cancel)
 }
 
 pub(crate) fn prepare_with(
@@ -545,6 +594,29 @@ pub(crate) fn prepare_with(
         part: Part::WindowsFolder,
     });
     Ok(ready)
+}
+
+/// The space that the parts of `files` still missing in `data_folder` take there, downloaded and
+/// unpacked: what the system check asks for before a start. Reads, and changes nothing.
+pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
+    missing(data_folder, files)
+        .map(|package| package.size.saturating_add(package.unpacked_size))
+        .fold(0, u64::saturating_add)
+}
+
+/// The bytes still to download for `files` into `data_folder`, as [`prepare`]'s plan counts them.
+/// Reads, and changes nothing.
+pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
+    missing(data_folder, files)
+        .map(|package| package.size)
+        .fold(0, u64::saturating_add)
+}
+
+fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
+    downloads(files)
+        .into_iter()
+        .map(|(_, package)| package)
+        .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
 /// The packages to fetch, in the order of the work: the small ones first.

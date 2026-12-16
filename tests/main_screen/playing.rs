@@ -1,0 +1,355 @@
+//! The main screen while Play gets the game ready, while the game runs and stops, and the question
+//! that closing the window asks while it runs, each held to W1's checks.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::{MotionPreference, context};
+use sixstar::ui::{Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
+use slint::ComponentHandle;
+use slint::platform::Key;
+
+use crate::common::screens::{self, SIZES};
+use crate::look::lowest_contrast;
+use crate::opened::Opened;
+
+const G0: &str = "The first start downloads 2.8\u{a0}GB and then prepares the game's shaders for \
+                  10 to 30 minutes. About 12 minutes left.";
+const B12: &str = "Your desktop can't limit the game's window, so the game could read the \
+                   clipboard or record the screen.";
+const R21: &str = "This version of Sixstar can't give the game the network yet.";
+const R20: &str = "The game is still running. Closing Sixstar stops it.";
+
+fn pictures() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("playing");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    dir
+}
+
+/// Getting ready on a first start, larp at 41%.
+fn getting() -> Screen {
+    let step = |name: &str, progress| Step {
+        name: name.into(),
+        progress,
+    };
+    Screen {
+        stage: Stage::Getting(Getting {
+            about: Some(G0.to_owned()),
+            steps: vec![
+                step(
+                    "larp v1.3.1",
+                    // 41.0000006% of larp's archive.
+                    Progress::Active {
+                        done: 55_162_292,
+                        total: 134_542_175,
+                    },
+                ),
+                step("Proton GE-Proton11-17", Progress::Waiting),
+                step("umu 1.4.4", Progress::Waiting),
+                step("Controller support", Progress::Waiting),
+                step("Shader compiler", Progress::Waiting),
+                step("Proton runtime", Progress::Waiting),
+                step("Windows folder", Progress::Waiting),
+            ],
+        }),
+        ..screens::found()
+    }
+}
+
+fn running(phase: Phase, lines: &[&str]) -> Screen {
+    Screen {
+        stage: Stage::Running(Running {
+            phase,
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        }),
+        ..screens::found()
+    }
+}
+
+/// Each state of Play this row adds, and W1's nearest state beside it.
+fn states() -> [(&'static str, Screen, Screen); 4] {
+    [
+        ("getting-41", getting(), screens::getting()),
+        (
+            "shaders",
+            running(Phase::Shaders(41), &[]),
+            screens::running(),
+        ),
+        (
+            "running-lines",
+            running(Phase::Playing, &[B12, R21]),
+            screens::running(),
+        ),
+        (
+            "stopping",
+            running(Phase::Stopping, &[B12]),
+            screens::running(),
+        ),
+    ]
+}
+
+/// C3-i: pictures of each state at both sizes beside W1's nearest, and of the question over a
+/// game that runs.
+#[test]
+fn pictures_of_play_from_getting_ready_to_stop_at_both_sizes() {
+    let dir = pictures();
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (state, screen, nearest) in states() {
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            opened.headless.point_at((1.0, 1.0));
+            opened.display(&screen);
+            let picture = opened.headless.picture(width, height);
+            picture.write(&dir.join(format!("{state}-{width}x{height}.ppm")));
+            opened.assert_tidy(&format!("{state} at {width}x{height}"));
+            opened.display(&nearest);
+            let picture = opened.headless.picture(width, height);
+            picture.write(&dir.join(format!("{state}-w1-{width}x{height}.ppm")));
+        }
+    }
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.display(&running(Phase::Playing, &[B12, R21]));
+        opened.headless.close();
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&dir.join(format!("question-{width}x{height}.ppm")));
+        opened.headless.press(Key::Escape);
+        opened.settle();
+    }
+}
+
+/// W1-g for these states and the question: every text keeps 4.5 to 1 against what is behind it.
+#[test]
+fn every_text_of_play_stands_out_from_what_is_behind_it() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (state, screen, _) in states() {
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            opened.display(&screen);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            for text in opened.texts() {
+                let contrast = lowest_contrast(&picture, &text);
+                assert!(
+                    contrast >= 4.5,
+                    "{state} at {width}x{height}: {contrast:.2} for {text:?}"
+                );
+            }
+        }
+    }
+    opened.display(&running(Phase::Playing, &[]));
+    opened.headless.close();
+    opened.settle();
+    for (width, height) in SIZES {
+        let picture = opened.headless.picture(width, height);
+        for text in opened.texts() {
+            let contrast = lowest_contrast(&picture, &text);
+            assert!(
+                contrast >= 4.5,
+                "the question at {width}x{height}: {contrast:.2} for {text:?}"
+            );
+        }
+    }
+}
+
+/// The lines under Play say the status, then each sentence that holds, one under the other.
+#[test]
+fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (stage, expected) in [
+        (Phase::Starting, "Starting the game."),
+        (Phase::Shaders(41), "Preparing shaders: 41%"),
+        (Phase::Playing, "The game is running."),
+        (Phase::Stopping, "Stopping the game."),
+    ] {
+        opened.display(&running(stage, &[B12, R21]));
+        let words = opened.words();
+        assert!(
+            words.contains(&format!("{expected}\n{B12}\n{R21}")),
+            "{stage:?}: {words:?}"
+        );
+    }
+    for (stage, expected) in [
+        (Stage::Stopped, "The game was stopped."),
+        (Stage::Closed, "The game closed normally."),
+    ] {
+        opened.display(&Screen {
+            stage: stage.clone(),
+            ..screens::found()
+        });
+        assert!(opened.words().contains(&expected.to_owned()), "{stage:?}");
+    }
+    opened.display(&getting());
+    let words = opened.words();
+    assert!(words.contains(&G0.to_owned()), "{words:?}");
+    assert!(
+        words.contains(&"Getting larp v1.3.1: 41%.".to_owned()),
+        "{words:?}"
+    );
+}
+
+/// W1-c, W1-d and W1-f for these states: Stop and Cancel report their events by click and by key,
+/// a Stop that is under way reports nothing, and a screen reader finds each with its role.
+#[test]
+fn play_controls_answer_the_pointer_and_the_keyboard() {
+    let opened = Opened::new(&running(Phase::Shaders(41), &[]), SIZES[0]);
+    let stop = opened.control("Stop");
+    assert_eq!((stop.role, stop.enabled), (AccessibleRole::Button, true));
+    opened.headless.click(stop.edges.centre());
+    assert_eq!(opened.events(), [Event::Stop]);
+    opened.tab_to("Stop");
+    opened.headless.press(Key::Space);
+    assert_eq!(opened.events(), [Event::Stop]);
+
+    opened.display(&running(Phase::Stopping, &[B12]));
+    let stop = opened.control("Stop");
+    assert!(!stop.enabled);
+    opened.headless.click(stop.edges.centre());
+    opened.invoke("Stop");
+    assert_eq!(opened.events(), []);
+
+    opened.display(&getting());
+    let cancel = opened.control("Cancel");
+    opened.headless.click(cancel.edges.centre());
+    assert_eq!(opened.events(), [Event::CancelGetting]);
+}
+
+/// C3-f: closing while the game runs asks R20 with Keep playing focused; Keep playing, Escape and
+/// closing the question leave the game running and the window open; Stop and close reports it,
+/// and the window closes once the screen says so. Without a game it closes at once.
+#[test]
+fn closing_while_the_game_runs_asks_first() {
+    let opened = Opened::new(&running(Phase::Playing, &[]), SIZES[0]);
+    opened.headless.close();
+    opened.settle();
+    assert!(opened.words().contains(&R20.to_owned()));
+    assert_eq!(opened.focused().as_deref(), Some("Keep playing"));
+    let answers: Vec<(AccessibleRole, String)> = opened
+        .controls()
+        .into_iter()
+        .map(|node| (node.role, node.name))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (AccessibleRole::Button, "Keep playing".to_owned()),
+            (AccessibleRole::Button, "Stop and close".to_owned()),
+        ]
+    );
+
+    opened.headless.press(Key::Escape);
+    opened.settle();
+    assert!(!opened.words().contains(&R20.to_owned()));
+    assert!(opened.window.window().is_visible());
+
+    opened.headless.close();
+    opened.settle();
+    opened.headless.press(Key::Return);
+    opened.settle();
+    assert!(!opened.words().contains(&R20.to_owned()));
+
+    opened.headless.close();
+    opened.settle();
+    opened.headless.close();
+    opened.settle();
+    assert!(
+        opened.window.window().is_visible(),
+        "a second close asked again"
+    );
+    opened.invoke("Stop and close");
+    opened.settle();
+    assert_eq!(opened.events(), [Event::StopAndClose]);
+    assert!(
+        opened.window.window().is_visible(),
+        "closed before the game ended"
+    );
+    opened.display(&Screen {
+        stage: Stage::Stopped,
+        close: true,
+        ..screens::found()
+    });
+    assert!(!opened.window.window().is_visible());
+}
+
+#[test]
+fn closing_without_a_game_closes_at_once() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    opened.headless.close();
+    opened.settle();
+    assert!(!opened.window.window().is_visible());
+    assert_eq!(opened.events(), []);
+}
+
+/// C3-r, C3-k: on the Proton page OPEN WINECFG and RESET are off while their line says why, and
+/// RESET says what a reset kept, or why it failed.
+#[test]
+fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
+    let mut screen = screens::settings(sixstar::ui::Section::Proton);
+    screen.more.proton.unavailable = Some("Choose the game exe to play.".to_owned());
+    let opened = Opened::new(&screen, SIZES[0]);
+    for name in ["Open winecfg", "Reset Windows folder"] {
+        assert!(!opened.control(name).enabled, "{name}");
+    }
+    let words = opened.words();
+    let said = words
+        .iter()
+        .filter(|word| *word == "Choose the game exe to play.")
+        .count();
+    assert_eq!(said, 2, "{words:?}");
+
+    screen.more.proton.unavailable = None;
+    screen.more.proton.reset_done =
+        Some("The Windows folder is new. Kept: saves, game settings and shader caches.".to_owned());
+    opened.display(&screen);
+    for name in ["Open winecfg", "Reset Windows folder"] {
+        assert!(opened.control(name).enabled, "{name}");
+    }
+    assert!(opened.words().contains(
+        &"The Windows folder is new. Kept: saves, game settings and shader caches.".to_owned()
+    ));
+    opened.invoke("Open winecfg");
+    assert_eq!(opened.events(), [Event::OpenWinecfg]);
+
+    screen.more.proton.failure = Some(
+        "Proton doesn't start on this computer. Open Logs to see why, or pick another Proton in \
+         More settings."
+            .to_owned(),
+    );
+    opened.display(&screen);
+    let failure = opened.text(
+        "Proton doesn't start on this computer. Open Logs to see why, or pick another Proton in \
+         More settings.",
+    );
+    assert_ne!(failure.color, opened.text("Windows settings").color);
+}
+
+/// W1-h: with less motion, the question and each new line show at once as they end.
+#[test]
+fn less_motion_shows_play_and_the_question_at_once() {
+    let (width, height) = SIZES[0];
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let after = running(Phase::Playing, &[B12, R21]);
+    opened.display(&after);
+    let ended = opened.headless.picture(width, height);
+    opened.display(&screens::found());
+    opened.headless.picture(width, height);
+    context::with_existing_context(|context| {
+        context.set_motion_preference(MotionPreference::Reduced);
+    })
+    .expect("a window is open");
+    opened.window.display(&after);
+    assert_eq!(
+        opened.headless.picture(width, height).difference(&ended),
+        None
+    );
+    opened.headless.close();
+    let asked = opened.headless.picture(width, height);
+    opened.settle();
+    assert_eq!(
+        opened.headless.picture(width, height).difference(&asked),
+        None
+    );
+}

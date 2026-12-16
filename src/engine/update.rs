@@ -126,13 +126,14 @@ struct Shared {
     hosts: Vec<String>,
     pace: Pace,
     conduct: Conduct,
-    maker: Option<CardMaker>,
 }
 
 #[derive(Debug)]
 struct State {
     lists: Lists,
     versions: Versions,
+    /// The maker of the card the game runs on, as known now: a check reads it when it ends.
+    maker: Option<CardMaker>,
     daily: bool,
     /// Why no check may begin now.
     hold: Option<Hold>,
@@ -193,6 +194,7 @@ impl Updates {
             state: Mutex::new(State {
                 lists,
                 versions,
+                maker,
                 daily,
                 hold: None,
                 asked: false,
@@ -202,7 +204,6 @@ impl Updates {
             hosts,
             pace,
             conduct,
-            maker,
         });
         let (orders, received) = mpsc::channel();
         let worker = Arc::clone(&shared);
@@ -249,18 +250,23 @@ impl Updates {
         self.order(Order::Look);
     }
 
+    /// The maker of the card the game runs on, once the system check knows it: larp's release is
+    /// picked by it from now on, a check under way included.
+    pub fn set_maker(&self, maker: Option<CardMaker>) {
+        self.shared.lock().maker = maker;
+    }
+
     /// What the person can get now: a larp or Proton other than the one the start uses, and a
     /// newer launcher.
     pub fn offers(&self) -> Vec<Offer> {
         let state = self.shared.lock();
-        state
-            .versions
-            .offers(state.lists.current(), self.shared.maker)
+        state.versions.offers(state.lists.current(), state.maker)
     }
 
     /// What the next start uses.
     pub fn for_start(&self) -> Use {
-        self.with_start(self.shared.maker, |_, kept| kept)
+        let maker = self.shared.lock().maker;
+        self.with_start(maker, |_, kept| kept)
     }
 
     /// Runs `read` on the list in use and on what the next start uses on a card of `maker`, both as
@@ -395,8 +401,11 @@ impl Shared {
             state.asked |= asked;
             return (state.hold == Some(Hold::GameRuns)).then_some(Checked::AfterTheGame);
         };
-        state.versions.checked(now, &self.folder);
-        Some(Self::verdict(&state, &before, answers, now, self.maker))
+        let State {
+            lists, versions, ..
+        } = &mut *state;
+        versions.checked(now, &self.folder, lists);
+        Some(Self::verdict(&state, &before, answers, now, state.maker))
     }
 
     fn ask_hosts(&self, cancel: &Cancel) -> Result<Vec<(String, Answer)>, Cancelled> {

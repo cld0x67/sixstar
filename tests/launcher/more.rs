@@ -332,11 +332,18 @@ fn a_choice_after_a_refused_start_that_cannot_be_saved_says_so_beside_the_data_f
 fn a_data_folder_another_launcher_uses_is_refused_beside_the_row() {
     let home = Home::new("data-folder-in-use");
     let chosen = home.root.join("theirs");
-    let other = State::open(sixstar::engine::state::Folders {
+    let mut theirs = Settings::default();
+    theirs.game_folder = Some(home.game_folder("their-game"));
+    theirs.game_exe = Some(home.exe("their-game/game.exe"));
+    theirs
+        .save(&home.root.join("their-config"))
+        .expect("the other launcher's settings");
+    let mut other = State::open(sixstar::engine::state::Folders {
         config: home.root.join("their-config"),
         data: chosen.clone(),
     })
     .expect("another launcher on its own settings");
+    let other = other.judge().expect("the other launcher uses the folder");
     let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
     checked(&mut run);
     run.handle(Event::ChooseDataFolder);
@@ -506,8 +513,9 @@ fn an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front() {
 
     fs::create_dir_all(&drive).expect("plug the drive in");
     run.launcher.came_to_front();
+    // Until both checks have answered again, the stage says it checks.
     let shown = run.until("taken", |screen| {
-        screen.more.folders.extra[0].problem.is_none()
+        screen.more.folders.extra[0].problem.is_none() && screen.stage != Stage::Checking
     });
     assert_eq!(shown.stage, Stage::Ready);
 }
@@ -516,9 +524,8 @@ fn an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front() {
 fn the_folder_of_the_run_logs_may_be_shown_but_not_written() {
     let home = Home::new("logs-folder");
     // The data folder's logs, where the start puts the run log it lets the game write.
-    let log = sixstar::engine::state::RunLog::create(&home.folders().data).expect("a run log");
-    let logs = log.path().parent().expect("the log's folder").to_owned();
-    drop(log);
+    let logs = home.folders().data.join("logs");
+    fs::create_dir_all(&logs).expect("make the folder of the run logs");
     let mut kept = Settings::default();
     kept.extra_folders = vec![ExtraFolder::new(logs.clone(), true)];
     keep(&home, &kept);
@@ -537,8 +544,11 @@ fn the_folder_of_the_run_logs_may_be_shown_but_not_written() {
     assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
 
     run.handle(Event::ExtraWritable(0, false));
+    // Until the folders are judged again, the stage says it checks.
     let shown = run.until("taken", |screen| {
-        !screen.more.folders.extra[0].writable && screen.more.folders.extra[0].problem.is_none()
+        !screen.more.folders.extra[0].writable
+            && screen.more.folders.extra[0].problem.is_none()
+            && screen.stage != Stage::Checking
     });
     assert_eq!(shown.stage, Stage::Ready);
 }

@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::engine::state::DataFolder;
+
 pub use record::{ParseSha256Error, Sha256};
 
 const TOOLS_FOLDER: &str = "tools";
@@ -109,15 +111,15 @@ impl Cancel {
     }
 }
 
-/// Leaves the package complete under `tools/` in the data folder and gives the folder that holds
-/// its files.
+/// Leaves the package complete under `tools/` in the judged data folder and gives the folder that
+/// holds its files.
 ///
 /// The call blocks until then, so it belongs on a thread of its own, outside any async runtime;
 /// `progress` is called on that thread. A version that is complete already needs no network. After
 /// an error or a kill the version that was there before is still in place, and the next call goes
 /// on from the bytes that were loaded.
 pub fn fetch(
-    data_folder: &Path,
+    data_folder: &DataFolder,
     package: &Package,
     existing: Existing,
     cancel: &Cancel,
@@ -125,7 +127,7 @@ pub fn fetch(
 ) -> Result<PathBuf, FetchError> {
     fetch_with(
         &Conduct::RELEASED,
-        data_folder,
+        data_folder.path(),
         package,
         existing,
         cancel,

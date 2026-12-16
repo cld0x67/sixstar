@@ -86,6 +86,13 @@ pub(super) fn was_claimed(data_folder: &Path) -> bool {
     fs::symlink_metadata(data_folder.join(LOCK_FILE)).is_ok()
 }
 
+/// Whether another launcher holds the data folder now. Only reads: it is asked before the folder
+/// is judged, which may never let anything be written there.
+pub(super) fn held_by_another(data_folder: &Path) -> bool {
+    File::open(data_folder.join(LOCK_FILE))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 impl DataClaim {
     pub(super) fn acquire(data_folder: &Path) -> Result<Self, StartError> {
         fs::create_dir_all(data_folder).map_err(|source| data_folder_error(data_folder, source))?;

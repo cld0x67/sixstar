@@ -274,6 +274,46 @@ fn a_yes_that_cannot_be_kept_changes_nothing() {
     assert_eq!(bench.updates.offers(), offers_of_newer());
 }
 
+/// The window and `--play` keep their versions in one folder: a start one of them keeps stays kept
+/// after the other, which read the folder before, saves a check of its own, and the reverse.
+#[test]
+fn two_launchers_on_one_folder_keep_what_the_other_saved() {
+    let host = Host::new();
+    host.put_list("sixstar.json", &list(10), &Key::new());
+    let window = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &list(10), &window.key);
+    let record = || -> Value {
+        serde_json::from_slice(&fs::read(window.folder.path().join("updates.json")).unwrap())
+            .unwrap()
+    };
+
+    // `--play`, opened after the window, keeps its start.
+    let (play, _events) = open(&window.folder, &window.key, &[gone()], false, DAY);
+    play.started().unwrap();
+    let start = record()["larp"]["in_use"].clone();
+    assert!(!start.is_null());
+
+    // The window saves the end of a check from what it read before: the start stays.
+    window.updates.check_now();
+    assert!(matches!(window.checked(), Checked::UpToDate { .. }));
+    assert_eq!(
+        record()["larp"]["in_use"],
+        start,
+        "the check erased the start"
+    );
+    let checked_at = record()["checked_at"].clone();
+    assert!(!checked_at.is_null());
+
+    // `--play` keeps another start: the window's check stays.
+    play.started().unwrap();
+    assert_eq!(
+        record()["checked_at"],
+        checked_at,
+        "the start erased the check"
+    );
+    assert_eq!(record()["larp"]["in_use"], start);
+}
+
 #[test]
 fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
     let folder = Scratch::new("maker");

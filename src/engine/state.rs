@@ -3,6 +3,10 @@
 //! The launcher keeps two kinds of files apart. The config folder holds the settings, which are
 //! the launcher's trust state: the game's sandbox never mounts it. The data folder holds the
 //! downloaded tools, the run logs and `game/`, the one folder in it that the game may write.
+//!
+//! Nothing is written into a data folder before [`State::judge`] has judged it against the game
+//! folder and the game exe chosen at that moment, each on its own, and claimed it: that call alone
+//! makes the [`DataFolder`] that every writer into a data folder takes.
 
 mod folders;
 mod instance;
@@ -12,6 +16,7 @@ mod settings;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 pub use folders::{FolderError, Folders};
 pub use log::{LogError, PastRun, RunLog, past_runs};
@@ -27,18 +32,37 @@ pub struct State {
     config: PathBuf,
     data: PathBuf,
     _config_claim: instance::ConfigClaim,
-    _data_claim: instance::DataClaim,
+    /// Held from the first judgement the data folder passed on: the first write into it.
+    data_claim: Option<Arc<instance::DataClaim>>,
+}
+
+/// A data folder judged against the game folder and the game exe chosen at that moment, each on
+/// its own, and claimed for this launcher. Only [`State::judge`] makes one, and every function
+/// that creates or changes anything in a data folder takes one: a writer cannot reach the folder
+/// without the judgement. The claim lasts while any copy of it does.
+#[derive(Debug, Clone)]
+pub struct DataFolder {
+    path: PathBuf,
+    _claim: Arc<instance::DataClaim>,
+}
+
+impl DataFolder {
+    /// The judged data folder, resolved.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 impl State {
-    /// Reads the settings, refuses an unusable data folder and claims both folders for this
-    /// launcher.
+    /// Claims the config folder, reads the settings and refuses a data folder that cannot be used,
+    /// in or around a game path chosen so far, or held by another launcher. Nothing is written into
+    /// the data folder, not even the folder or its lock file: only [`State::judge`] claims it, which
+    /// a start with both game paths chosen calls at once.
     ///
-    /// Opening creates the data folder and its lock file and nothing else: a missing settings file
-    /// stays missing until [`State::save`], and an unreadable one is moved aside only once both
-    /// claims are held, so a refused start writes no file. A config folder that is there is opened
-    /// to its user alone before the settings are read, because its mode can also keep this user
-    /// out of them.
+    /// A missing settings file stays missing until [`State::save`], and an unreadable one is moved
+    /// aside only once the config folder is claimed, so a refused start writes no file. A config
+    /// folder that is there is opened to its user alone before the settings are read, because its
+    /// mode can also keep this user out of them.
     pub fn open(folders: Folders) -> Result<Self, StartError> {
         let Folders {
             config,
@@ -62,28 +86,19 @@ impl State {
             .into());
         }
         let data = resolve(chosen);
-        let game = loaded
-            .settings
-            .game_folder
-            .as_deref()
-            .or_else(|| loaded.settings.game_exe.as_deref().and_then(Path::parent));
-        check_data_folder(&data, &config, game)?;
-        // A chosen folder that was used and has lost its lock file lies on a drive that is not
-        // mounted: made anew, it would lie on the disk under the mount point, without the saves.
-        let gone = loaded.settings.data_folder.is_some()
-            && loaded.settings.used_data_folder.as_deref() == Some(data.as_path())
-            && !instance::was_claimed(&data);
-        if gone {
-            return Err(DataFolderError::Io {
-                path: data,
-                source: io::Error::new(
-                    ErrorKind::NotFound,
-                    "the data folder used before is empty or gone: its drive may not be there",
-                ),
-            }
-            .into());
+        check_config(&data, &config)?;
+        // Against what is chosen so far: a folder in or around one of the game's paths is refused
+        // before the other one is chosen, and before anything is written.
+        check_game(
+            &data,
+            loaded.settings.game_folder.as_deref(),
+            loaded.settings.game_exe.as_deref(),
+        )?;
+        check_folder(&data)?;
+        refuse_gone(&loaded.settings, &data)?;
+        if instance::held_by_another(&data) {
+            return Err(StartError::DataInUse { path: data });
         }
-        let data_claim = instance::DataClaim::acquire(&data)?;
         let recovered = loaded
             .unreadable
             .map(|reason| settings::recover(&config, reason));
@@ -93,7 +108,7 @@ impl State {
             config,
             data,
             _config_claim: config_claim,
-            _data_claim: data_claim,
+            data_claim: None,
         })
     }
 
@@ -105,12 +120,55 @@ impl State {
         &mut self.settings
     }
 
+    /// Judges the data folder against the game folder and the game exe the settings name now,
+    /// each on its own, and claims it the first time it passes. The claim and its record in the
+    /// settings file are the first things written for it.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError::GameNotChosen`] while either path is missing, a [`DataFolderError`] for a
+    /// folder in or around the game's files or one that cannot be used, [`StartError::DataInUse`]
+    /// when another launcher holds it, and [`StartError::Unrecorded`] when the settings file cannot
+    /// name it as used. Nothing is written into the data folder after any of these.
+    pub fn judge(&mut self) -> Result<DataFolder, StartError> {
+        let (Some(game_folder), Some(game_exe)) =
+            (&self.settings.game_folder, &self.settings.game_exe)
+        else {
+            return Err(StartError::GameNotChosen);
+        };
+        check_config(&self.data, &self.config)?;
+        check_game(&self.data, Some(game_folder), Some(game_exe))?;
+        check_folder(&self.data)?;
+        refuse_gone(&self.settings, &self.data)?;
+        let claim = match &self.data_claim {
+            Some(claim) => Arc::clone(claim),
+            None => {
+                // Written before the folder is: a start that finds it gone later must know that it
+                // held the person's files.
+                if self.settings.record_used(&self.data) {
+                    self.save().map_err(StartError::Unrecorded)?;
+                }
+                let claim = Arc::new(instance::DataClaim::acquire(&self.data)?);
+                self.data_claim = Some(Arc::clone(&claim));
+                claim
+            }
+        };
+        Ok(DataFolder {
+            path: self.data.clone(),
+            _claim: claim,
+        })
+    }
+
+    /// Whether the data folder is claimed, which only a judgement it passed does.
+    pub fn is_claimed(&self) -> bool {
+        self.data_claim.is_some()
+    }
+
     /// Writes the settings file; the launcher holds the only copy, so a crash never splits it. The
-    /// file also names the data folder in use, which a later start does not make anew once gone.
+    /// file names the data folders a launcher claimed as this one holds them, so that a later start
+    /// does not make one anew once it is gone.
     pub fn save(&self) -> Result<(), SaveError> {
-        let mut settings = self.settings.clone();
-        settings.used_data_folder = Some(self.data.clone());
-        settings.save(&self.config)
+        self.settings.save(&self.config)
     }
 
     /// The reason the old settings file was unreadable and where it was kept, when it happened.
@@ -118,13 +176,14 @@ impl State {
         self.recovered.as_ref()
     }
 
-    /// The data folder this run uses, after the person's choice and the defaults.
+    /// The data folder this run uses, after the person's choice and the defaults: to show and to
+    /// read. Writing into it takes a [`DataFolder`] from [`State::judge`].
     pub fn data_folder(&self) -> &Path {
         &self.data
     }
 }
 
-/// Why a data folder cannot be used. The window shows the sentence.
+/// Why a data folder cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum DataFolderError {
     #[error("the data folder {} is not an absolute path", path.display())]
@@ -145,6 +204,18 @@ pub enum DataFolderError {
         game.display()
     )]
     ContainsGameFolder { data: PathBuf, game: PathBuf },
+    #[error(
+        "the data folder {} is the game exe {} or lies in its place: choose another data folder",
+        data.display(),
+        exe.display()
+    )]
+    InsideGameExe { data: PathBuf, exe: PathBuf },
+    #[error(
+        "the data folder {} contains the game exe {}: choose another data folder or move the game",
+        data.display(),
+        exe.display()
+    )]
+    ContainsGameExe { data: PathBuf, exe: PathBuf },
     #[error(
         "the data folder {} and the settings folder {} overlap: choose another data folder",
         data.display(),
@@ -177,15 +248,16 @@ pub enum StartError {
         path.display()
     )]
     DataInUse { path: PathBuf },
+    /// The data folder is judged against both game paths, and one of them is not chosen yet.
+    #[error("the game folder and the game exe must be chosen before the data folder is used")]
+    GameNotChosen,
+    /// The settings file could not name the data folder as used, so it is not claimed.
+    #[error("the data folder is not used: {0}")]
+    Unrecorded(#[source] SaveError),
 }
 
-/// Refuses a resolved folder that would put the launcher's files among the game's or the settings
-/// within the game's reach, or that cannot be used.
-fn check_data_folder(
-    data: &Path,
-    config: &Path,
-    game: Option<&Path>,
-) -> Result<(), DataFolderError> {
+/// Refuses a resolved folder that would put the settings within the game's reach.
+fn check_config(data: &Path, config: &Path) -> Result<(), DataFolderError> {
     let config_resolved = resolve(config);
     if data.starts_with(&config_resolved) || config_resolved.starts_with(data) {
         return Err(DataFolderError::OverlapsConfigFolder {
@@ -193,28 +265,23 @@ fn check_data_folder(
             config: config.to_owned(),
         });
     }
-    if let Some(game) = game.and_then(|game| std::path::absolute(game).ok()) {
-        let game_resolved = resolve(&game);
-        if data == game_resolved {
-            return Err(DataFolderError::IsGameFolder {
-                path: data.to_owned(),
-            });
-        }
-        if data.starts_with(&game_resolved) {
-            return Err(DataFolderError::InsideGameFolder {
-                data: data.to_owned(),
-                game,
-            });
-        }
-        if game_resolved.starts_with(data) {
-            return Err(DataFolderError::ContainsGameFolder {
-                data: data.to_owned(),
-                game,
-            });
-        }
-    }
+    Ok(())
+}
+
+/// Refuses a resolved folder that cannot be used. Only reads: the claim's own check makes and
+/// removes a file once the folder may be written.
+fn check_folder(data: &Path) -> Result<(), DataFolderError> {
     match fs::metadata(data) {
-        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(metadata) if metadata.is_dir() => {
+            match rustix::fs::access(data, rustix::fs::Access::WRITE_OK) {
+                Err(rustix::io::Errno::ACCESS | rustix::io::Errno::ROFS) => {
+                    Err(DataFolderError::NotWritable {
+                        path: data.to_owned(),
+                    })
+                }
+                Ok(()) | Err(_) => Ok(()),
+            }
+        }
         Ok(_) => Err(DataFolderError::NotAFolder {
             path: data.to_owned(),
         }),
@@ -224,6 +291,90 @@ fn check_data_folder(
             source,
         }),
     }
+}
+
+/// Refuses a resolved data folder at, in or around the game folder, and one at, in or around the
+/// game exe, each judged on its own: an exe inside the data folder is refused wherever the game
+/// folder lies. Each path counts both as spelled, its last link not followed, and as resolved; a
+/// path not chosen yet refuses nothing.
+fn check_game(
+    data: &Path,
+    game_folder: Option<&Path>,
+    game_exe: Option<&Path>,
+) -> Result<(), DataFolderError> {
+    for (game, game_folder) in game_folder
+        .into_iter()
+        .flat_map(|folder| places(folder).into_iter().map(move |game| (game, folder)))
+    {
+        if data == game {
+            return Err(DataFolderError::IsGameFolder {
+                path: data.to_owned(),
+            });
+        }
+        if data.starts_with(&game) {
+            return Err(DataFolderError::InsideGameFolder {
+                data: data.to_owned(),
+                game: game_folder.to_owned(),
+            });
+        }
+        if game.starts_with(data) {
+            return Err(DataFolderError::ContainsGameFolder {
+                data: data.to_owned(),
+                game: game_folder.to_owned(),
+            });
+        }
+    }
+    for (exe, game_exe) in game_exe
+        .into_iter()
+        .flat_map(|exe| places(exe).into_iter().map(move |place| (place, exe)))
+    {
+        if data.starts_with(&exe) {
+            return Err(DataFolderError::InsideGameExe {
+                data: data.to_owned(),
+                exe: game_exe.to_owned(),
+            });
+        }
+        if exe.starts_with(data) {
+            return Err(DataFolderError::ContainsGameExe {
+                data: data.to_owned(),
+                exe: game_exe.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Where a game path lies: its own place, a link in that place left as it is, and where it leads.
+fn places(path: &Path) -> Vec<PathBuf> {
+    let Ok(path) = std::path::absolute(path) else {
+        return Vec::new();
+    };
+    let own = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolve(parent).join(name),
+        _ => resolve(&path),
+    };
+    let resolved = resolve(&path);
+    if own == resolved {
+        vec![own]
+    } else {
+        vec![own, resolved]
+    }
+}
+
+/// Refuses a chosen data folder that a launcher claimed before and that has lost its lock file: it
+/// lies on a drive that is not mounted, and made anew it would lie on the disk under the mount
+/// point, without the saves. The default folder is made anew.
+fn refuse_gone(settings: &Settings, data: &Path) -> Result<(), DataFolderError> {
+    if settings.data_folder.is_some() && settings.has_used(data) && !instance::was_claimed(data) {
+        return Err(DataFolderError::Io {
+            path: data.to_owned(),
+            source: io::Error::new(
+                ErrorKind::NotFound,
+                "the data folder used before is empty or gone: its drive may not be there",
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// The path with every existing part canonical and the missing tail tidied, so that a link or a

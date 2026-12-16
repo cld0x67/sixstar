@@ -176,6 +176,26 @@ fn wine_folder(prefix: &Folder) -> io::Result<Option<Folder>> {
 
 /// Starts Proton in the sandbox and waits until it is done, a cancel ending it at once.
 fn run(sandbox: &Sandbox, log: &Path, cancel: &Cancel) -> Result<(), SetupError> {
+    run_for(sandbox, log, cancel, Some(PATIENCE))
+}
+
+/// Starts a window of Proton's in the sandbox and waits until the person closes it, a cancel
+/// ending it at once.
+pub(super) fn run_until_closed(
+    sandbox: &Sandbox,
+    log: &Path,
+    cancel: &Cancel,
+) -> Result<(), SetupError> {
+    run_for(sandbox, log, cancel, None)
+}
+
+/// Runs the sandbox's program to its end; `patience` bounds a program that opens no window.
+fn run_for(
+    sandbox: &Sandbox,
+    log: &Path,
+    cancel: &Cancel,
+    patience: Option<Duration>,
+) -> Result<(), SetupError> {
     let output = OpenOptions::new()
         .read(true)
         .write(true)
@@ -190,7 +210,8 @@ fn run(sandbox: &Sandbox, log: &Path, cancel: &Cancel) -> Result<(), SetupError>
         if let Some(ended) = running.try_wait() {
             break ended.map_err(|source| on_disk(log, source))?;
         }
-        if cancel.is_cancelled() || started.elapsed() > PATIENCE {
+        let hung = patience.is_some_and(|patience| started.elapsed() > patience);
+        if cancel.is_cancelled() || hung {
             running.stop().map_err(|source| on_disk(log, source))?;
             drop(running.wait());
             if cancel.is_cancelled() {

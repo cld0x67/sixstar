@@ -8,6 +8,7 @@ use aws_lc_rs::digest;
 use super::*;
 use crate::engine::fetch::{Conduct, FetchError};
 use crate::engine::list::{File, Kind};
+use crate::engine::state::{Folders, Settings, State};
 use crate::engine::update::launcher::{download_in, get};
 
 const NAME: &str = "sixstar-0.2.0.AppImage";
@@ -127,12 +128,23 @@ fn a_list_without_a_launcher_for_this_system_names_none() {
     assert!(matches!(bench.checked(), Checked::New(_)));
 
     let folder = Scratch::new("none");
-    let got = bench.updates.get_launcher(
-        folder.path(),
-        folder.path(),
-        &Cancel::default(),
-        &mut |_| {},
-    );
+    let game = folder.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("game.exe"), b"MZ").unwrap();
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
+    let config = folder.path().join("config");
+    settings.save(&config).unwrap();
+    let mut state = State::open(Folders {
+        config,
+        data: folder.path().join("data"),
+    })
+    .unwrap();
+    let data = state.judge().unwrap();
+    let got = bench
+        .updates
+        .get_launcher(&data, folder.path(), &Cancel::default(), &mut |_| {});
     assert!(matches!(got, Err(LauncherError::NoFile)), "{got:?}");
 }
 

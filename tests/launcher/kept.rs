@@ -93,14 +93,19 @@ fn a_used_data_folder_that_is_gone_is_not_made_anew() {
     let home = Home::new("gone-data");
     let drive = home.root.join("drive");
     let chosen = drive.join("sixstar");
+    let game = home.game_folder("my-game");
+    let exe = home.exe("my-game/game.exe");
     {
         let mut state = State::open(home.folders()).expect("open the folders");
-        state.settings_mut().data_folder = Some(chosen);
+        let settings = state.settings_mut();
+        settings.data_folder = Some(chosen);
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe);
         state.save().expect("save the choice");
     }
     {
-        let state = State::open(home.folders()).expect("open the chosen data folder");
-        state.save().expect("save once with it");
+        let mut state = State::open(home.folders()).expect("open the chosen data folder");
+        drop(state.judge().expect("use it once"));
     }
     fs::remove_dir_all(&drive).expect("unplug the drive");
 
@@ -122,6 +127,8 @@ fn a_chosen_data_folder_counts_as_used_after_a_start_that_changed_nothing() {
     let drive = home.root.join("drive");
     let mut chosen = Settings::default();
     chosen.data_folder = Some(drive.join("sixstar"));
+    chosen.game_folder = Some(home.game_folder("my-game"));
+    chosen.game_exe = Some(home.exe("my-game/game.exe"));
     chosen
         .save(&home.folders().config)
         .expect("save the chosen data folder");

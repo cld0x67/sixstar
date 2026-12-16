@@ -4,14 +4,22 @@
 use std::path::Path;
 use std::time::SystemTime;
 
+#[cfg(target_os = "linux")]
+use crate::engine::fetch::FetchError;
+#[cfg(target_os = "linux")]
+use crate::engine::find::join::JoinError;
 use crate::engine::find::{Character, Stop};
 #[cfg(target_os = "linux")]
-use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
+use crate::engine::hardware::{
+    self, Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS,
+};
 #[cfg(target_os = "linux")]
-use crate::engine::sandbox;
+use crate::engine::setup::{self, SetupError};
 #[cfg(target_os = "linux")]
-use crate::engine::setup::SetupError;
+use crate::engine::state::LogError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
+#[cfg(target_os = "linux")]
+use crate::engine::{audio, launch, sandbox};
 use crate::ui::screen::{Ending, Source, Which};
 
 /// For whatever has no sentence of its own: the launcher's own fault.
@@ -60,7 +68,6 @@ const NO_BREAK_SPACE: char = '\u{a0}';
 const TURN_SANDBOX_OFF: &str = "or turn the sandbox off in More settings, Advanced.";
 
 /// Which way an amount that falls between two shown values goes.
-#[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 enum Round {
     /// What there is: never more than is there.
@@ -366,7 +373,20 @@ fn feature_name(feature: Feature) -> &'static str {
 }
 
 /// "7.8 GB" with one decimal, or "512 MB" under one; counted in powers of two, as memory is sold.
-#[cfg(target_os = "linux")]
+/// An amount there is, such as the bytes a download kept: never more than is there.
+pub(crate) fn amount(bytes: u64) -> String {
+    size(bytes, Round::Down)
+}
+
+/// The share of `total` that `done` is, in percent and rounded down, so that 100 stands only once
+/// all is done; 0 of an unknown total.
+pub(crate) fn share_percent(done: u64, total: u64) -> u8 {
+    let percent = (u128::from(done.min(total)) * 100)
+        .checked_div(total.into())
+        .unwrap_or(0);
+    u8::try_from(percent).unwrap_or(100)
+}
+
 fn size(bytes: u64, round: Round) -> String {
     let count = |part: u128, of: u128| match round {
         Round::Down => part / of,
@@ -443,14 +463,18 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
         StartError::DataFolder(Data::NotAFolder { .. }) => {
             format!("The data folder is a file, not a folder. {choose}")
         }
+        // D3, which also stands for a data folder in the place of the game exe.
         StartError::DataFolder(
             Data::IsGameFolder { .. }
             | Data::InsideGameFolder { .. }
-            | Data::ContainsGameFolder { .. },
+            | Data::ContainsGameFolder { .. }
+            | Data::InsideGameExe { .. },
         ) => format!(
             "Sixstar keeps its files apart from the game's, so the data folder can't be in or \
              around the game folder. {choose}"
         ),
+        // J5.
+        StartError::DataFolder(Data::ContainsGameExe { .. }) => GAME_IN_DATA_FOLDER.to_owned(),
         StartError::DataFolder(Data::OverlapsConfigFolder { .. }) => {
             format!("The data folder can't hold Sixstar's settings or lie inside them. {choose}")
         }
@@ -471,8 +495,22 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
                                                                           window, or close it and \
                                                                           open Sixstar again."
             .to_owned(),
+        // W1's line for the slots, which the window shows before it judges anything.
+        StartError::GameNotChosen => {
+            "Choose your game folder or the exe. The other one is found for you.".to_owned()
+        }
+        // D14.
+        StartError::Unrecorded(_) => {
+            "Sixstar couldn't save the data folder you chose. Check that the drive isn't full."
+                .to_owned()
+        }
     }
 }
+
+/// J5: the game's files lie inside the data folder.
+pub(crate) const GAME_IN_DATA_FOLDER: &str = "The game's files lie inside Sixstar's data folder. \
+                                              Move the game elsewhere, or choose another data \
+                                              folder in More settings.";
 
 pub(crate) fn folder_error(error: &FolderError) -> String {
     match error {
@@ -605,6 +643,460 @@ pub(crate) fn refused_variable(name: &str) -> String {
     format!("The game may not get the variable {name}. Remove it on the Proton page.")
 }
 
+/// R15: a start beside a game of the same data folder.
+pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it first.";
+/// D9: the window opened while a start from outside it runs the game.
+pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another program, such as \
+                                            Lutris or Steam. Close it there to use this window.";
+/// B12: the desktop gave the game's window the plain connection.
+pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't limit the game's window, so the game \
+                                       could read the clipboard or record the screen.";
+/// B16, while the Controllers switch is on in the sandbox.
+pub(crate) const PLUG_IN_FIRST: &str = "Plug in your controller before you press Play: the game \
+                                        won't see one plugged in later.";
+/// A5.
+pub(crate) const NO_SPEAKERS: &str = "The game's sound can't reach your speakers. Check that your \
+                                      desktop's sound works; the game plays on.";
+/// A6.
+pub(crate) const NO_MICROPHONE: &str = "The game can't hear you: Sixstar couldn't open your \
+                                        microphone. Check your desktop's sound settings.";
+/// G21: the reset of the Windows folder makes it anew.
+pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
+// PLACEHOLDER(copy): a start refused while Wine's settings window is open; no row of
+// `window-sentences.md` covers it.
+pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
+
+/// The window's name of a part of the setup with its version, as the Getting ready list names it.
+#[cfg(target_os = "linux")]
+pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
+    use setup::Part;
+    match part {
+        Part::Larp => format!("larp {version}"),
+        Part::Proton => format!("Proton {version}"),
+        Part::Umu => format!("umu {version}"),
+        Part::ControllerSupport
+        | Part::ShaderCompiler
+        | Part::ProtonRuntime
+        | Part::WindowsFolder => part_label(part).to_owned(),
+    }
+}
+
+/// The window's name of a part of the setup without its version.
+#[cfg(target_os = "linux")]
+fn part_label(part: setup::Part) -> &'static str {
+    use setup::Part;
+    match part {
+        Part::Larp => "larp",
+        Part::Proton => "Proton",
+        Part::Umu => "umu",
+        Part::ControllerSupport => "Controller support",
+        Part::ShaderCompiler => "Shader compiler",
+        Part::ProtonRuntime => "Proton runtime",
+        Part::WindowsFolder => "Windows folder",
+    }
+}
+
+/// G0, above the Getting ready list of a first start; `left` once a rate is known.
+pub(crate) fn first_start(total: u64, left: Option<std::time::Duration>) -> String {
+    let first = format!(
+        "The first start downloads {} and then prepares the game's shaders for 10 to 30 minutes.",
+        size(total, Round::Up)
+    );
+    match left.map(|left| left.as_secs().div_ceil(60).max(1)) {
+        Some(1) => format!("{first} About 1 minute left."),
+        Some(minutes) => format!("{first} About {minutes} minutes left."),
+        None => first,
+    }
+}
+
+/// R18: the Windows folder was made anew, and these were kept.
+#[cfg(target_os = "linux")]
+pub(crate) fn reset_done(kept: &[setup::Kept]) -> String {
+    use setup::Kept;
+    let mut names: Vec<&str> = Vec::new();
+    for kept in kept {
+        let name = match kept {
+            Kept::Saves => "saves",
+            Kept::GameSettings => "game settings",
+            Kept::ShaderCaches => "shader caches",
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let kept = match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        None => "nothing".to_owned(),
+    };
+    format!("The Windows folder is new. Kept: {kept}.")
+}
+
+/// R21, for each switch the start could not give the game.
+#[cfg(target_os = "linux")]
+pub(crate) fn withheld(switch: launch::Switch) -> String {
+    let what = match switch {
+        launch::Switch::Network => "the network",
+    };
+    format!("This version of Sixstar can't give the game {what} yet.")
+}
+
+/// What the window knows when it puts a failed start into words.
+#[cfg(target_os = "linux")]
+pub(crate) struct Known<'a> {
+    pub(crate) home: Option<&'a Path>,
+    pub(crate) data_folder: &'a Path,
+    /// The extra folders, whose refusal the Folders page explains.
+    pub(crate) extra: &'a [std::path::PathBuf],
+    /// The system check's last answer, which knows package names and the namespace rule.
+    pub(crate) report: Option<&'a hardware::Report>,
+}
+
+/// The sentence for a setup that did not finish: G7 to G20, P1, R19, B1 to B11, and X1 for the
+/// rare rest.
+#[cfg(target_os = "linux")]
+pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
+    match error {
+        SetupError::Cancelled => STOPPED.to_owned(),
+        SetupError::Offline { missing, .. } => format!(
+            "You're offline, and the first start needs to download {}. Connect to the internet, \
+             then press Play.",
+            size(*missing, Round::Up)
+        ),
+        SetupError::Fetch {
+            part,
+            version,
+            source,
+        } => fetch_error(*part, version, source),
+        SetupError::ProtonGone { path } | SetupError::OtherRuntime { proton: path, .. } => {
+            refused_proton(
+                error,
+                &path
+                    .file_name()
+                    .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()),
+            )
+            .unwrap_or_else(|| FAULT.to_owned())
+        }
+        SetupError::ProtonFailed { .. } => "Proton doesn't start on this computer. Open Logs to \
+                                            see why, or pick another Proton in More settings."
+            .to_owned(),
+        SetupError::Sandbox(error) => sandbox_error(error, known),
+        SetupError::NoPython { .. }
+        | SetupError::Incomplete { .. }
+        | SetupError::NotUnicode { .. }
+        | SetupError::DiskFull { .. }
+        | SetupError::File { .. } => FAULT.to_owned(),
+    }
+}
+
+/// G7: the person cancelled the downloads.
+#[cfg(target_os = "linux")]
+const STOPPED: &str = "Stopped. Press Play to go on where it left off.";
+
+/// G7 to G18 for one part's download.
+#[cfg(target_os = "linux")]
+fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
+    let label = part_label(part);
+    let named = part_name(part, version);
+    let host = |address: &str| {
+        let address = reqwest::Url::parse(address).ok()?;
+        address.host_str().map(str::to_owned)
+    };
+    match error {
+        FetchError::Cancelled => STOPPED.to_owned(),
+        FetchError::Busy { .. } => {
+            format!("Another Sixstar is getting {named}. Close it, or wait until it's done.")
+        }
+        FetchError::NoConnection { address, .. } => host(address).map_or_else(
+            || FAULT.to_owned(),
+            |host| format!("Sixstar can't reach {host}. Check that you're online, then press Play."),
+        ),
+        FetchError::Cut { received, size: all, .. } => format!(
+            "The download of {label} broke off at {} of {}. Press Play to go on from there.",
+            size(*received, Round::Down),
+            size(*all, Round::Up)
+        ),
+        FetchError::Status { address, status } => host(address).map_or_else(
+            || FAULT.to_owned(),
+            |host| match status {
+                429 | 500..=599 => {
+                    format!("{host} is busy and won't send {label} right now. Try again in a few minutes.")
+                }
+                _ => format!(
+                    "{host} no longer hands out {named}. Check for updates in More settings, then \
+                     press Play."
+                ),
+            },
+        ),
+        FetchError::WrongSize { address, .. } => host(address).map_or_else(
+            || FAULT.to_owned(),
+            |host| {
+                format!(
+                    "{host} sends a different {label} than the one Sixstar trusts, so it wasn't \
+                     used. Try again later."
+                )
+            },
+        ),
+        FetchError::WrongSha256 { .. } => {
+            format!("The download of {label} came out damaged. Press Play to fetch it again.")
+        }
+        FetchError::NoSpace { missing, .. } => format!(
+            "{label} needs {} more space. Free some space, or choose another data folder in More \
+             settings.",
+            size(*missing, Round::Up)
+        ),
+        FetchError::DiskFull { .. } => disk_full(label),
+        FetchError::File { source, .. }
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            ) =>
+        {
+            disk_full(label)
+        }
+        FetchError::Archive { .. } => format!(
+            "Sixstar can't unpack {named}. Check for updates in More settings, and send a report \
+             if it stays."
+        ),
+        FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+        FetchError::NotHttps { .. } | FetchError::BadName { .. } | FetchError::NoAddress { .. } => {
+            FAULT.to_owned()
+        }
+    }
+}
+
+/// G16.
+#[cfg(target_os = "linux")]
+fn disk_full(label: &str) -> String {
+    format!("The drive filled up while getting {label}. Free some space, then press Play to go on.")
+}
+
+/// G18 and J8.
+#[cfg(target_os = "linux")]
+const DATA_FOLDER_UNWRITABLE: &str = "Sixstar can't write its data folder. Check that its drive \
+                                      is plugged in, or choose another data folder in More \
+                                      settings.";
+
+/// J1 to J8: the game folder and the exe could not be joined for larp.
+#[cfg(target_os = "linux")]
+pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_>) -> String {
+    match error {
+        JoinError::Refused(refused) => data_folder_character(refused.character),
+        JoinError::Original(original) => {
+            let (which, game) = if stop_path(original).is_some_and(|path| path == game_folder) {
+                (Which::Folder, "game folder")
+            } else {
+                (Which::Exe, "game exe")
+            };
+            let thing = match which {
+                Which::Folder => "folder",
+                Which::Exe => "file",
+            };
+            stop(original, which).map_or_else(
+                || FAULT.to_owned(),
+                |sentence| {
+                    sentence
+                        .replace(&format!("This {thing}"), &format!("The {game}"))
+                        .replace(&format!("this {thing}"), &format!("the {game}"))
+                },
+            )
+        }
+        JoinError::NoConfig(_) => "The game folder looks empty, as when its drive isn't plugged \
+                                   in. Plug in the drive, or choose the folder again."
+            .to_owned(),
+        JoinError::ExeName(_) => {
+            "The game's files name an exe Sixstar can't use. Copy the game folder again.".to_owned()
+        }
+        JoinError::Overlap { .. } => GAME_IN_DATA_FOLDER.to_owned(),
+        JoinError::NotAFolder(path) | JoinError::Record(path) => {
+            in_the_way(path.parent().unwrap_or(path), known.home)
+        }
+        JoinError::InTheWay(paths) => {
+            let common = paths.iter().skip(1).fold(
+                paths
+                    .first()
+                    .map(|path| path.parent().unwrap_or(path).to_path_buf()),
+                |common, path| {
+                    let common = common?;
+                    common
+                        .ancestors()
+                        .find(|folder| path.starts_with(folder))
+                        .map(Path::to_path_buf)
+                },
+            );
+            in_the_way(common.as_deref().unwrap_or(known.data_folder), known.home)
+        }
+        JoinError::Unusable {
+            kind: std::io::ErrorKind::StorageFull,
+            ..
+        } => "The drive with Sixstar's data folder is full. Free some space, then press Play."
+            .to_owned(),
+        JoinError::Unusable { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+    }
+}
+
+/// J1: a character larp's start cannot pass lies in the data folder's path.
+#[cfg(target_os = "linux")]
+fn data_folder_character(found: Character) -> String {
+    format!(
+        "Sixstar's data folder has {} in its path, which larp can't take. Choose another data \
+         folder in More settings.",
+        character(found)
+    )
+}
+
+/// J6.
+#[cfg(target_os = "linux")]
+fn in_the_way(folder: &Path, home: Option<&Path>) -> String {
+    format!(
+        "Files Sixstar didn't make are in the way in {}. Move them out, then press Play.",
+        shown_path(folder, home)
+    )
+}
+
+/// The path a search's stop names, where it names one.
+#[cfg(target_os = "linux")]
+fn stop_path(stop: &Stop) -> Option<&Path> {
+    match stop {
+        Stop::Refused(refused) => Some(&refused.path),
+        Stop::Missing(path)
+        | Stop::NotAFolder(path)
+        | Stop::ExeIsFolder(path)
+        | Stop::ExeIsEmpty(path)
+        | Stop::NotAProgram(path)
+        | Stop::Unreadable { path, .. } => Some(path),
+        Stop::Cancelled => None,
+    }
+}
+
+/// D12: the run log could not be made.
+#[cfg(target_os = "linux")]
+pub(crate) fn log_error(error: &LogError) -> String {
+    match error {
+        LogError::Folder { .. } | LogError::File { .. } => {
+            "Sixstar can't write the game's log, so a crash couldn't be explained. Free some \
+             space, or choose another data folder in More settings."
+                .to_owned()
+        }
+        LogError::Remove { .. } => FAULT.to_owned(),
+    }
+}
+
+/// C12, S3 and J1 for a start that could not be made; X1 for the rest, which the window refuses
+/// before.
+#[cfg(target_os = "linux")]
+pub(crate) fn plan_error(error: &launch::PlanError, known: &Known<'_>) -> String {
+    match error {
+        launch::PlanError::NoWaylandSession => problem(&Problem::NoWaylandSession),
+        launch::PlanError::Refused(refused) if refused.path.starts_with(known.data_folder) => {
+            data_folder_character(refused.character)
+        }
+        launch::PlanError::Refused(refused) => {
+            stop(&Stop::Refused(refused.clone()), Which::Folder).unwrap_or_else(|| FAULT.to_owned())
+        }
+        launch::PlanError::NotUnicode { .. }
+        | launch::PlanError::Colon { .. }
+        | launch::PlanError::Setting(_) => FAULT.to_owned(),
+    }
+}
+
+/// R15, B1 to B11 and A1 to A4 for a game that did not start.
+#[cfg(target_os = "linux")]
+pub(crate) fn game_error(error: &launch::StartError, known: &Known<'_>) -> String {
+    match error {
+        launch::StartError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
+        launch::StartError::Sandbox(error) => sandbox_error(error, known),
+        launch::StartError::Sound(error) => sound_error(error),
+        launch::StartError::File { .. } | launch::StartError::Start(_) => FAULT.to_owned(),
+    }
+}
+
+/// B1 to B11.
+#[cfg(target_os = "linux")]
+fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
+    use sandbox::Error;
+    let problems = known
+        .report
+        .map_or(&[][..], |report| report.problems.as_slice());
+    let extra = |path: &Path| known.extra.iter().any(|folder| folder == path);
+    match error {
+        Error::BubblewrapMissing => {
+            let package = problems.iter().find_map(|problem| match problem {
+                Problem::MissingProgram {
+                    program: "bwrap",
+                    package,
+                } => *package,
+                _ => None,
+            });
+            missing_program("bwrap", package)
+        }
+        Error::NamespacesForbidden { .. } => {
+            let rule = problems
+                .iter()
+                .find_map(|problem| match problem {
+                    Problem::NamespacesForbidden { rule, .. } => Some(*rule),
+                    _ => None,
+                })
+                .unwrap_or(NamespaceRule::Kernel);
+            problem(&Problem::NamespacesForbidden {
+                message: String::new(),
+                rule,
+            })
+        }
+        Error::NotAFullPath(path) | Error::Missing(path) | Error::Unreadable { path, .. }
+            if extra(path) =>
+        {
+            EXTRA_FOLDER_TO_FIX.to_owned()
+        }
+        Error::Protected { .. } | Error::Overlap { .. } => EXTRA_FOLDER_TO_FIX.to_owned(),
+        Error::Variable(name) => refused_variable(&name.to_string_lossy()),
+        Error::NoWaylandSocket(_) => "Sixstar can't find your Wayland session's window \
+                                      connection. Log out and in again, then press Play."
+            .to_owned(),
+        Error::Setup { .. } => "The sandbox couldn't be set up, so the game wasn't started. Open \
+                                Logs to see why."
+            .to_owned(),
+        Error::Start(_) => "The sandbox couldn't start, so the game wasn't started. Open Logs to \
+                            see why."
+            .to_owned(),
+        Error::NotAFullPath(_)
+        | Error::Missing(_)
+        | Error::Unreadable { .. }
+        | Error::OutputIsATerminal => FAULT.to_owned(),
+    }
+}
+
+/// A1 to A4.
+#[cfg(target_os = "linux")]
+fn sound_error(error: &audio::Error) -> String {
+    match error {
+        audio::Error::Missing(program) => missing_program(program.name(), None),
+        audio::Error::Failed(_) | audio::Error::Setup(_) => "The game's sound didn't start, so \
+                                                             the game wasn't started. Press Play \
+                                                             to try again, and open Logs if it \
+                                                             fails again."
+            .to_owned(),
+        audio::Error::Ended => "The sandbox closed before the game's sound was ready, so the game \
+                                wasn't started. Press Play to try again."
+            .to_owned(),
+        audio::Error::NoAnswer => "The game's sound didn't answer in time, so Sixstar stopped the \
+                                   start. Press Play to try again."
+            .to_owned(),
+    }
+}
+
+/// U20 for a list without a larp for this card's maker; X1 for a list this launcher cannot use.
+#[cfg(target_os = "linux")]
+pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
+    match (error, maker) {
+        (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => format!(
+            "larp has no release for {} cards on this system yet.",
+            maker_name(maker)
+        ),
+        _ => FAULT.to_owned(),
+    }
+}
+
 /// How a start of the game ended.
 pub(crate) fn ending(ending: Ending) -> &'static str {
     match ending {
@@ -644,12 +1136,420 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use super::*;
+    use crate::engine::find::Refused;
     use crate::engine::hardware::OldDriver;
 
     const GIB: u64 = 1 << 30;
+
+    fn known(extra: &[PathBuf]) -> Known<'_> {
+        Known {
+            home: Some(Path::new("/home/person")),
+            data_folder: Path::new("/home/person/.local/share/sixstar"),
+            extra,
+            report: None,
+        }
+    }
+
+    fn fetched(source: FetchError) -> SetupError {
+        SetupError::Fetch {
+            part: setup::Part::Proton,
+            version: "GE-Proton11-17".to_owned(),
+            source,
+        }
+    }
+
+    fn address() -> String {
+        "https://github.com/maker/proton/releases/download/x.tar.gz".to_owned()
+    }
+
+    /// G7 to G20, P1, R19, B1 to B11 and X1, each as `window-sentences.md` gives it.
+    #[test]
+    fn every_setup_that_did_not_finish_has_its_sentence() {
+        let cases = [
+            (
+                SetupError::Cancelled,
+                "Stopped. Press Play to go on where it left off.",
+            ),
+            (
+                fetched(FetchError::Busy {
+                    name: "proton".to_owned(),
+                    version: "GE-Proton11-17".to_owned(),
+                }),
+                "Another Sixstar is getting Proton GE-Proton11-17. Close it, or wait until it's \
+                 done.",
+            ),
+            (
+                fetched(FetchError::NoConnection {
+                    address: address(),
+                    detail: String::new(),
+                }),
+                "Sixstar can't reach github.com. Check that you're online, then press Play.",
+            ),
+            (
+                fetched(FetchError::Cut {
+                    address: address(),
+                    received: 300 << 20,
+                    size: 571 << 20,
+                    detail: String::new(),
+                }),
+                "The download of Proton broke off at 300\u{a0}MB of 571\u{a0}MB. Press Play to go \
+                 on from there.",
+            ),
+            (
+                fetched(FetchError::Status {
+                    address: address(),
+                    status: 503,
+                }),
+                "github.com is busy and won't send Proton right now. Try again in a few minutes.",
+            ),
+            (
+                fetched(FetchError::Status {
+                    address: address(),
+                    status: 404,
+                }),
+                "github.com no longer hands out Proton GE-Proton11-17. Check for updates in More \
+                 settings, then press Play.",
+            ),
+            (
+                fetched(FetchError::WrongSize {
+                    address: address(),
+                    expected: 1,
+                    found: Some(2),
+                }),
+                "github.com sends a different Proton than the one Sixstar trusts, so it wasn't \
+                 used. Try again later.",
+            ),
+            (
+                fetched(FetchError::WrongSha256 {
+                    address: address(),
+                    expected: crate::engine::fetch::Sha256::from([0; 32]),
+                    found: crate::engine::fetch::Sha256::from([1; 32]),
+                }),
+                "The download of Proton came out damaged. Press Play to fetch it again.",
+            ),
+            (
+                fetched(FetchError::NoSpace {
+                    path: PathBuf::from("/data"),
+                    missing: 2 * GIB + GIB / 2,
+                }),
+                "Proton needs 2.5\u{a0}GB more space. Free some space, or choose another data \
+                 folder in More settings.",
+            ),
+            (
+                fetched(FetchError::DiskFull {
+                    path: PathBuf::from("/data"),
+                }),
+                "The drive filled up while getting Proton. Free some space, then press Play to \
+                 go on.",
+            ),
+            (
+                fetched(FetchError::Archive {
+                    name: "proton".to_owned(),
+                    version: "GE-Proton11-17".to_owned(),
+                    reason: crate::engine::fetch::ArchiveError::Empty,
+                }),
+                "Sixstar can't unpack Proton GE-Proton11-17. Check for updates in More settings, \
+                 and send a report if it stays.",
+            ),
+            (
+                fetched(FetchError::File {
+                    path: PathBuf::from("/data"),
+                    source: std::io::ErrorKind::PermissionDenied.into(),
+                }),
+                "Sixstar can't write its data folder. Check that its drive is plugged in, or \
+                 choose another data folder in More settings.",
+            ),
+            (
+                SetupError::Offline {
+                    missing: 919_731_090,
+                    source: FetchError::NoConnection {
+                        address: address(),
+                        detail: String::new(),
+                    },
+                },
+                "You're offline, and the first start needs to download 878\u{a0}MB. Connect to \
+                 the internet, then press Play.",
+            ),
+            (
+                SetupError::ProtonFailed {
+                    log: PathBuf::from("/data/logs/sixstar-setup.log"),
+                    status: Some(1),
+                    last_lines: Vec::new(),
+                },
+                "Proton doesn't start on this computer. Open Logs to see why, or pick another \
+                 Proton in More settings.",
+            ),
+            (
+                SetupError::OtherRuntime {
+                    proton: PathBuf::from(
+                        "/home/person/.steam/root/compatibilitytools.d/GE-Proton9-20",
+                    ),
+                    appid: None,
+                },
+                "GE-Proton 9-20 needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 \
+                 or newer.",
+            ),
+            (
+                SetupError::ProtonGone {
+                    path: PathBuf::from(
+                        "/home/person/.steam/root/compatibilitytools.d/GE-Proton11-3",
+                    ),
+                },
+                "The Proton you picked, GE-Proton11-3, can't be found any more. Pick another in \
+                 More settings.",
+            ),
+            (
+                SetupError::Sandbox(sandbox::Error::Setup {
+                    message: String::new(),
+                }),
+                "The sandbox couldn't be set up, so the game wasn't started. Open Logs to see \
+                 why.",
+            ),
+            (SetupError::NoPython { found: None }, FAULT),
+            (
+                SetupError::DiskFull {
+                    path: PathBuf::from("/data"),
+                },
+                FAULT,
+            ),
+        ];
+        for (error, sentence) in cases {
+            assert_eq!(setup_error(&error, &known(&[])), sentence, "{error:?}");
+        }
+    }
+
+    /// J1 to J8.
+    #[test]
+    fn every_join_that_did_not_finish_has_its_sentence() {
+        let game = Path::new("/mnt/games/game");
+        let joined = PathBuf::from("/home/person/.local/share/sixstar/game/joined");
+        let cases = [
+            (
+                JoinError::Refused(Refused {
+                    path: joined.clone(),
+                    character: Character::Percent,
+                }),
+                "Sixstar's data folder has a percent sign in its path, which larp can't take. \
+                 Choose another data folder in More settings."
+                    .to_owned(),
+            ),
+            (
+                JoinError::Original(Stop::Missing(game.to_owned())),
+                "The game folder can't be found any more. Plug in its drive, or choose it again."
+                    .to_owned(),
+            ),
+            (
+                JoinError::Original(Stop::ExeIsEmpty(game.join("game.exe"))),
+                "The game exe is empty, as if it wasn't copied to the end. Copy it again, or \
+                 choose another."
+                    .to_owned(),
+            ),
+            (
+                JoinError::NoConfig(game.to_owned()),
+                "The game folder looks empty, as when its drive isn't plugged in. Plug in the \
+                 drive, or choose the folder again."
+                    .to_owned(),
+            ),
+            (
+                JoinError::ExeName("a/b".to_owned()),
+                "The game's files name an exe Sixstar can't use. Copy the game folder again."
+                    .to_owned(),
+            ),
+            (
+                JoinError::Overlap {
+                    folder: joined.clone(),
+                    original: game.to_owned(),
+                },
+                GAME_IN_DATA_FOLDER.to_owned(),
+            ),
+            (
+                JoinError::NotAFolder(joined.clone()),
+                "Files Sixstar didn't make are in the way in ~/.local/share/sixstar/game. Move \
+                 them out, then press Play."
+                    .to_owned(),
+            ),
+            (
+                JoinError::InTheWay(vec![joined.join("a"), joined.join("b/c")]),
+                "Files Sixstar didn't make are in the way in ~/.local/share/sixstar/game/joined. \
+                 Move them out, then press Play."
+                    .to_owned(),
+            ),
+            (
+                JoinError::Unusable {
+                    path: joined.clone(),
+                    kind: std::io::ErrorKind::StorageFull,
+                },
+                "The drive with Sixstar's data folder is full. Free some space, then press Play."
+                    .to_owned(),
+            ),
+            (
+                JoinError::Unusable {
+                    path: joined,
+                    kind: std::io::ErrorKind::PermissionDenied,
+                },
+                DATA_FOLDER_UNWRITABLE.to_owned(),
+            ),
+        ];
+        for (error, sentence) in cases {
+            assert_eq!(join_error(&error, game, &known(&[])), sentence, "{error:?}");
+        }
+    }
+
+    /// R15, B1, B2, B3 to B7 through the Folders page's line, B8 to B11, A1 to A4, C12, J1, S3,
+    /// D12 and X1 for the rest of the start.
+    #[test]
+    fn every_start_that_did_not_happen_has_its_sentence() {
+        let extra = [PathBuf::from("/mnt/films")];
+        let known = known(&extra);
+        let sound = |error| launch::StartError::Sound(error);
+        let sandboxed = |error| launch::StartError::Sandbox(error);
+        let cases = [
+            (
+                launch::StartError::AlreadyRunning,
+                ALREADY_RUNNING.to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::BubblewrapMissing),
+                "The sandbox needs bubblewrap. Install bubblewrap for your system.".to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::NamespacesForbidden {
+                    message: String::new(),
+                }),
+                "Your system doesn't let Sixstar build its sandbox. Allow user namespaces for \
+                 bubblewrap: the README shows how and what it costs."
+                    .to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::Missing(extra[0].clone())),
+                EXTRA_FOLDER_TO_FIX.to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::Missing(PathBuf::from("/data/tools"))),
+                FAULT.to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::Variable("LD_PRELOAD".into())),
+                "The game may not get the variable LD_PRELOAD. Remove it on the Proton page."
+                    .to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::NoWaylandSocket(PathBuf::from(
+                    "/run/wayland-0",
+                ))),
+                "Sixstar can't find your Wayland session's window connection. Log out and in \
+                 again, then press Play."
+                    .to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::Start(std::io::ErrorKind::Other.into())),
+                "The sandbox couldn't start, so the game wasn't started. Open Logs to see why."
+                    .to_owned(),
+            ),
+            (
+                sound(audio::Error::Missing(audio::Program::PipeWire)),
+                "The game's sound needs pipewire. Install pipewire for your system.".to_owned(),
+            ),
+            (
+                sound(audio::Error::Ended),
+                "The sandbox closed before the game's sound was ready, so the game wasn't \
+                 started. Press Play to try again."
+                    .to_owned(),
+            ),
+            (
+                sound(audio::Error::NoAnswer),
+                "The game's sound didn't answer in time, so Sixstar stopped the start. Press Play \
+                 to try again."
+                    .to_owned(),
+            ),
+            (
+                sound(audio::Error::Setup(std::io::ErrorKind::Other.into())),
+                "The game's sound didn't start, so the game wasn't started. Press Play to try \
+                 again, and open Logs if it fails again."
+                    .to_owned(),
+            ),
+            (
+                launch::StartError::Start(std::io::ErrorKind::NotFound.into()),
+                FAULT.to_owned(),
+            ),
+        ];
+        for (error, sentence) in cases {
+            assert_eq!(game_error(&error, &known), sentence, "{error:?}");
+        }
+        assert_eq!(
+            plan_error(&launch::PlanError::NoWaylandSession, &known),
+            "The sandbox needs a Wayland session. Log out, choose a Wayland session on the login \
+             screen, and log in again. Or turn the sandbox off in More settings, Advanced."
+        );
+        assert_eq!(
+            plan_error(
+                &launch::PlanError::Refused(Refused {
+                    path: PathBuf::from("/mnt/games/100% game"),
+                    character: Character::Percent,
+                }),
+                &known
+            ),
+            "Sixstar can't pass a path with a percent sign to larp. Rename that folder, or move \
+             the game to one without it."
+        );
+        assert_eq!(
+            log_error(&LogError::File {
+                path: PathBuf::from("/data/logs/sixstar-run-000001.log"),
+                source: std::io::ErrorKind::StorageFull.into(),
+            }),
+            "Sixstar can't write the game's log, so a crash couldn't be explained. Free some \
+             space, or choose another data folder in More settings."
+        );
+        assert_eq!(
+            files_error(&setup::FilesError::NoLarpForCard, Some(Maker::Intel)),
+            "larp has no release for Intel cards on this system yet."
+        );
+        assert_eq!(
+            files_error(&setup::FilesError::NoRuntime, Some(Maker::Amd)),
+            FAULT
+        );
+    }
+
+    /// G0 with the minutes left once known, R18 and R21.
+    #[test]
+    fn the_first_start_a_reset_and_a_withheld_switch_say_their_sentences() {
+        assert_eq!(
+            first_start(919_731_090, None),
+            "The first start downloads 878\u{a0}MB and then prepares the game's shaders for 10 \
+             to 30 minutes."
+        );
+        assert_eq!(
+            first_start(3 * GIB, Some(Duration::from_secs(61))),
+            "The first start downloads 3.0\u{a0}GB and then prepares the game's shaders for 10 \
+             to 30 minutes. About 2 minutes left."
+        );
+        assert_eq!(
+            first_start(3 * GIB, Some(Duration::from_secs(30))),
+            "The first start downloads 3.0\u{a0}GB and then prepares the game's shaders for 10 \
+             to 30 minutes. About 1 minute left."
+        );
+        assert_eq!(
+            reset_done(&[setup::Kept::Saves]),
+            "The Windows folder is new. Kept: saves."
+        );
+        assert_eq!(
+            withheld(launch::Switch::Network),
+            "This version of Sixstar can't give the game the network yet."
+        );
+        assert_eq!(
+            [
+                share_percent(0, 0),
+                share_percent(41, 100),
+                share_percent(99, 100)
+            ],
+            [0, 41, 99]
+        );
+        assert_eq!(share_percent(100, 100), 100);
+    }
 
     #[test]
     fn a_start_is_told_by_how_long_ago_it_was() {

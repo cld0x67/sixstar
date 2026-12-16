@@ -47,7 +47,28 @@ fn prepare(data: &Path) -> Ready {
         Updates::start(lists, &host.config, None, false, |_| {}).expect("the update thread");
     let files =
         Files::for_start(&updates, None, &state::Proton::tested()).expect("the files of the list");
-    setup::prepare(data, &files, &host, &Cancel::default(), &mut |_| {}).expect("the setup")
+    let data = judged(data, &host);
+    setup::prepare(&data, &files, &host, &Cancel::default(), &mut |_| {}).expect("the setup")
+}
+
+/// The data folder as the launcher judges it before writing into it, against a stand-in game
+/// beside it.
+fn judged(data: &Path, host: &Host) -> state::DataFolder {
+    let game = data.with_extension("game");
+    fs::create_dir_all(&game).expect("make the stand-in game folder");
+    let exe = game.join("game.exe");
+    fs::write(&exe, b"MZ").expect("write the stand-in exe");
+    let mut settings = Settings::load(&host.config).settings;
+    settings.game_folder = Some(game);
+    settings.game_exe = Some(exe);
+    settings.save(&host.config).expect("keep the stand-in game");
+    state::State::open(state::Folders {
+        config: host.config.clone(),
+        data: data.to_owned(),
+    })
+    .expect("open the folders")
+    .judge()
+    .expect("judge the data folder")
 }
 
 /// Builds the probe as `bin/larp.exe` in `folder`.

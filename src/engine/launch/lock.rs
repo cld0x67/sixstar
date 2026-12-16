@@ -39,13 +39,15 @@ impl GameLock {
     }
 }
 
-/// Whether a game of this data folder runs now, started by this launcher or another.
+/// Whether a game of this data folder runs now, started by this launcher or another. Only reads:
+/// it is asked before the data folder is judged, so it writes nothing there, the lock included.
 ///
 /// # Errors
 ///
 /// When the lock in the data folder cannot be opened.
 pub fn is_running(data_folder: &Path) -> io::Result<bool> {
-    let file = match open(data_folder) {
+    // A game that runs holds the lock's file, so a folder without one runs none.
+    let file = match File::open(data_folder.join(FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         file => file?,
     };

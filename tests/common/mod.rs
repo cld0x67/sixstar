@@ -169,6 +169,12 @@ impl HeadlessWindow {
         platform::update_timers_and_animations();
     }
 
+    /// The desktop asks the window to close, as its close button does.
+    pub(crate) fn close(&self) {
+        self.window.dispatch_event(WindowEvent::CloseRequested);
+        platform::update_timers_and_animations();
+    }
+
     /// Draws with this many screen pixels to a logical one from now on.
     pub(crate) fn set_scale(&self, scale_factor: f32) {
         self.window

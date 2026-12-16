@@ -1,0 +1,984 @@
+//! Play gets the game ready, starts it and Stop ends it, all beside the window. A test hands in a
+//! setup of its own, which brings nothing over a network and lays out a finished data folder whose
+//! umu is a script of the test's: the stand-in for larp. What the setup and the stand-in do lies in
+//! the person's home of the test, `setup.txt` and `stand-in.sh`.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sixstar::engine::audio::{Reach, Way};
+use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as FetchStep};
+use sixstar::engine::launch::{self, Desktop, Game, Start};
+use sixstar::engine::list::Lists;
+use sixstar::engine::setup::{
+    Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
+};
+use sixstar::engine::state::{DataFolder, Settings};
+use sixstar::engine::update::{self, Checked, Updates};
+use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
+
+use crate::{FakeCheck, Home, Run, Setup as Parts};
+
+const R15: &str = "The game is already running. Stop it first.";
+const D9: &str = "The game is running from another program, such as Lutris or Steam. Close it \
+                  there to use this window.";
+const G7: &str = "Stopped. Press Play to go on where it left off.";
+const A5: &str = "The game's sound can't reach your speakers. Check that your desktop's sound \
+                  works; the game plays on.";
+const B12: &str = "Your desktop can't limit the game's window, so the game could read the \
+                   clipboard or record the screen.";
+const B16: &str = "Plug in your controller before you press Play: the game won't see one plugged \
+                   in later.";
+const R21: &str = "This version of Sixstar can't give the game the network yet.";
+const D3: &str = "Sixstar keeps its files apart from the game's, so the data folder can't be in \
+                  or around the game folder. Choose another data folder in More settings.";
+const J5: &str = "The game's files lie inside Sixstar's data folder. Move the game elsewhere, or \
+                  choose another data folder in More settings.";
+const D12: &str = "Sixstar can't write the game's log, so a crash couldn't be explained. Free \
+                   some space, or choose another data folder in More settings.";
+const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
+/// What an empty data folder needs for the built-in list's files, downloaded and unpacked:
+/// 919731090 B of downloads, five times each archive's (910235455 B) unpacked, and the shader
+/// compiler's 4753904 B taken out of its cabinet.
+const SPACE_FOR_THE_FIRST_START: u64 = 919_731_090 + 5 * 910_235_455 + 4_753_904;
+
+/// larp's lines as its log holds them, after `tests/watch/larp.rs`.
+const QUEUED_200: &str = "2026-12-13T09:00:00.000000Z  INFO larp_gpu::pipeline::make: pipelines: \
+                          those of the title's creations in earlier runs are queued listed=200 \
+                          queued=200";
+const MAKING_118: &str = "2026-12-13T09:00:01.000000Z  INFO larp_gpu::host: 59.8 fps, 16.7 \
+                          ms/frame, 3 draws/frame; dropped per frame: 0 without a host pipeline \
+                          (118 being made), 0 indirect executions";
+const ALL_MADE: &str = "2026-12-13T09:00:02.000000Z  INFO larp_gpu::pipeline::make: pipelines: \
+                        every queued one is made, the title gets its input made=200";
+const PRESENTING: &str = "2026-12-13T09:00:02.000000Z  INFO larp_gpu::host: swap chain: \
+                          presenting to a window width=1920 height=1080";
+
+/// A stand-in that prepares 200 shaders, 82 of them made when it says the next count, makes the
+/// rest and shows pictures once the test allows it in `go`, and runs until it is stopped.
+fn shaders_then_pictures(home: &Home) -> String {
+    let go = home.root.join("go");
+    format!(
+        "cat <<'LINE'\n{QUEUED_200}\nLINE\nsleep 0.3\ncat <<'LINE'\n{MAKING_118}\nLINE\nwhile [ ! \
+         -e '{}' ]; do sleep 0.05; done\ncat <<'LINE'\n{ALL_MADE}\n{PRESENTING}\nLINE\nexec sleep \
+         600",
+        go.display()
+    )
+}
+
+fn say(home: &Home, file: &str, text: &str) {
+    fs::write(home.root.join(file), text).expect("write what the stand-ins do");
+}
+
+fn heard(host_home: &Path, file: &str) -> String {
+    fs::read_to_string(host_home.join(file))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// The fake setup: a plan of two downloads and the Windows folder, larp at 41% first, then what
+/// `setup.txt` says, then a finished data folder as `tests/launch/fixture.rs` lays one out.
+fn prepared(
+    data: &DataFolder,
+    _files: &Files,
+    host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Ready, SetupError> {
+    fs::write(
+        host.person_home.join("prepared"),
+        data.path().as_os_str().as_encoded_bytes(),
+    )
+    .expect("note the setup");
+    report(Setup::Plan(vec![
+        Planned {
+            part: Part::Larp,
+            version: "v1.3.1".to_owned(),
+            download: 2_000_000,
+        },
+        Planned {
+            part: Part::Proton,
+            version: "GE-Proton11-17".to_owned(),
+            download: 1_000_000,
+        },
+        Planned {
+            part: Part::WindowsFolder,
+            version: String::new(),
+            download: 0,
+        },
+    ]));
+    let larp = |done| Setup::Fetching {
+        part: Part::Larp,
+        progress: Fetched {
+            step: FetchStep::Downloading,
+            done,
+            total: 2_000_000,
+        },
+    };
+    report(larp(820_000));
+    let offline = || FetchError::NoConnection {
+        address: "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/x".to_owned(),
+        detail: "no route".to_owned(),
+    };
+    match heard(&host.person_home, "setup.txt").as_str() {
+        "wait" => {
+            while !cancel.is_cancelled() {
+                report(larp(820_000));
+                thread::sleep(Duration::from_millis(20));
+            }
+            return Err(SetupError::Cancelled);
+        }
+        "offline" => {
+            return Err(SetupError::Offline {
+                missing: 3_000_000,
+                source: offline(),
+            });
+        }
+        "unreachable" => {
+            return Err(SetupError::Fetch {
+                part: Part::Proton,
+                version: "GE-Proton11-17".to_owned(),
+                source: offline(),
+            });
+        }
+        "proton-failed" => {
+            return Err(SetupError::ProtonFailed {
+                log: data.path().join("logs/sixstar-setup.log"),
+                status: Some(1),
+                last_lines: Vec::new(),
+            });
+        }
+        _ => {}
+    }
+    report(Setup::Done { part: Part::Larp });
+    report(Setup::Done { part: Part::Proton });
+    report(Setup::Preparing {
+        part: Part::WindowsFolder,
+    });
+    report(Setup::Done {
+        part: Part::WindowsFolder,
+    });
+    let ready = lay_out(data.path(), host);
+    if heard(&host.person_home, "setup.txt") == "no-logs" {
+        let logs = data.path().join("logs");
+        fs::remove_dir_all(&logs).expect("clear the logs folder");
+        fs::write(&logs, "in the way").expect("put a file where the logs go");
+    }
+    Ok(ready)
+}
+
+/// A finished data folder, with umu the stand-in of `stand-in.sh`.
+fn lay_out(data: &Path, host: &Host) -> Ready {
+    for folder in [
+        "game/prefix",
+        "game/data",
+        "game/cache",
+        "game/umu",
+        "logs",
+        "tools/.setup/larp/1/bin/shader-replace",
+        "tools/.setup/larp/1/bin/fsr",
+        "tools/proton/P/files/lib/wine/x86_64-windows",
+        "tools/umu/1",
+    ] {
+        fs::create_dir_all(data.join(folder)).expect("make a folder of the setup");
+    }
+    for (file, content) in [
+        ("tools/.setup/larp/1/bin/larp.exe", "MZ"),
+        ("tools/.setup/larp/1/bin/SDL3.dll", "SDL3"),
+        ("tools/proton/P/proton", "#!/bin/sh\n"),
+    ] {
+        fs::write(data.join(file), content).expect("write a file of the setup");
+    }
+    let body = match heard(&host.person_home, "stand-in.sh") {
+        body if body.is_empty() => "exit 0".to_owned(),
+        body => body,
+    };
+    let umu = data.join("tools/umu/1/umu-run");
+    fs::write(&umu, format!("#!/bin/sh\n{body}\n")).expect("write the stand-in");
+    fs::set_permissions(&umu, fs::Permissions::from_mode(0o755)).expect("make it a program");
+    Ready {
+        game: data.join("game"),
+        read_only: vec![data.join("tools")],
+        larp_exe: data.join("tools/.setup/larp/1/bin/larp.exe"),
+        proton: data.join("tools/proton/P"),
+        umu_run: umu,
+        umu_folders: data.join("game/umu"),
+        prefix: data.join("game/prefix"),
+        saves: data.join("game/data"),
+        caches: data.join("game/cache"),
+    }
+}
+
+/// The game's start as the window makes it, with a sound that `reach.txt` in the home says is
+/// lost until it says `back`.
+fn started(
+    start: &Start,
+    desktop: &Desktop,
+    mut told: Box<dyn FnMut(Reach) + Send>,
+) -> Result<Game, launch::StartError> {
+    let home = desktop.host.person_home.clone();
+    if heard(&home, "reach.txt") == "lost" {
+        thread::spawn(move || {
+            told(Reach {
+                way: Way::Speakers,
+                reached: false,
+            });
+            while heard(&home, "reach.txt") != "back" {
+                thread::sleep(Duration::from_millis(20));
+            }
+            told(Reach {
+                way: Way::Speakers,
+                reached: true,
+            });
+        });
+        return launch::start(start, desktop, |_| {});
+    }
+    launch::start(start, desktop, told)
+}
+
+/// A reset that lays the Windows folder out anew, or waits for `go` when `setup.txt` says `wait`.
+fn reset(
+    data: &DataFolder,
+    files: &Files,
+    host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<Reset, SetupError> {
+    fs::write(host.person_home.join("reset"), b"asked").expect("note the reset");
+    if heard(&host.person_home, "setup.txt") == "wait" {
+        while !host.person_home.join("go").exists() && !cancel.is_cancelled() {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let ready = prepared(data, files, host, cancel, report)?;
+    Ok(Reset {
+        kept: vec![
+            (Kept::Saves, ready.saves.clone()),
+            (Kept::GameSettings, ready.saves.clone()),
+            (Kept::ShaderCaches, ready.caches.clone()),
+        ],
+        ready,
+    })
+}
+
+/// winecfg's window, open until `go` lies in the home.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it stands in for `setup::winecfg`, whose signature it takes"
+)]
+fn winecfg(
+    data: &DataFolder,
+    _files: &Files,
+    host: &Host,
+    wayland: &Path,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Setup),
+) -> Result<(), SetupError> {
+    fs::write(
+        host.person_home.join("winecfg"),
+        wayland.as_os_str().as_encoded_bytes(),
+    )
+    .expect("note winecfg");
+    lay_out(data.path(), host);
+    report(Setup::Done {
+        part: Part::WindowsFolder,
+    });
+    while !host.person_home.join("go").exists() && !cancel.is_cancelled() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+fn parts() -> Parts {
+    Parts {
+        prepare: prepared,
+        reset,
+        winecfg,
+        start: started,
+        ..Parts::default()
+    }
+}
+
+/// A person who picked a game folder and its exe, with the sandbox off so that the stand-in runs
+/// without one, and nothing of the computer's sound used.
+fn picked(home: &Home) -> Settings {
+    let mut settings = Settings::default();
+    settings.game_folder = Some(home.game_folder("my-game"));
+    settings.game_exe = Some(home.exe("my-game/game.exe"));
+    settings.sandbox_off = true;
+    settings.sound = false;
+    settings.daily_update_check = false;
+    settings
+}
+
+fn keep(home: &Home, settings: &Settings) {
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+}
+
+fn ready(run: &mut Run) -> Screen {
+    run.until("ready to play", |screen| screen.stage == Stage::Ready)
+}
+
+fn running(run: &mut Run, phase: Phase) -> Screen {
+    run.until(
+        &format!("running, {phase:?}"),
+        |screen| matches!(&screen.stage, Stage::Running(running) if running.phase == phase),
+    )
+}
+
+fn run_log(home: &Home) -> String {
+    fs::read_to_string(home.folders().data.join("logs/sixstar-run-000001.log")).unwrap_or_default()
+}
+
+/// A compositor that hangs up on everyone, as `tests/launch/fixture.rs` has one.
+fn wayland(home: &Home) -> PathBuf {
+    fs::create_dir_all(home.root.join("run")).expect("make the session's folder");
+    let socket = home.root.join("run/wayland-0");
+    let listener = UnixListener::bind(&socket).expect("listen");
+    thread::spawn(move || while listener.accept().is_ok() {});
+    socket
+}
+
+/// C3-a: the list names each part with its version and its share, G0 says what the first start
+/// downloads, and the system check judged the space for the downloads still to come.
+#[test]
+fn play_gets_each_part_ready_with_its_version_and_share() {
+    let home = Home::new("play-getting");
+    keep(&home, &picked(&home));
+    say(&home, "setup.txt", "wait");
+    let check = FakeCheck::default();
+    let mut run = Run::start_with(&home, &check, parts());
+    ready(&mut run);
+    assert_eq!(
+        check.asked().last().map(|needs| needs.to_download),
+        Some(SPACE_FOR_THE_FIRST_START)
+    );
+
+    run.handle(Event::Play);
+    let shown = run.until("larp under way", |screen| {
+        matches!(&screen.stage, Stage::Getting(getting)
+            if getting.steps.first().is_some_and(|step| step.progress != Progress::Waiting))
+    });
+    let step = |name: &str, progress| Step {
+        name: name.to_owned(),
+        progress,
+    };
+    assert_eq!(
+        shown.stage,
+        Stage::Getting(Getting {
+            about: Some(
+                "The first start downloads 3\u{a0}MB and then prepares the game's shaders for 10 \
+                 to 30 minutes."
+                    .to_owned()
+            ),
+            steps: vec![
+                step(
+                    "larp v1.3.1",
+                    Progress::Active {
+                        done: 820_000,
+                        total: 2_000_000
+                    }
+                ),
+                step("Proton GE-Proton11-17", Progress::Waiting),
+                step("Windows folder", Progress::Waiting),
+            ],
+        })
+    );
+    run.handle(Event::CancelGetting);
+    run.until("stopped", |screen| {
+        screen.stage == Stage::Failed(G7.to_owned())
+    });
+}
+
+/// C3-b: Cancel ends the downloads within a second and Play goes on; each failure says its
+/// sentence.
+#[test]
+fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
+    let home = Home::new("play-cancel");
+    keep(&home, &picked(&home));
+    say(&home, "setup.txt", "wait");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("getting ready", |screen| {
+        matches!(screen.stage, Stage::Getting(_))
+    });
+    let asked = Instant::now();
+    run.handle(Event::CancelGetting);
+    run.until("stopped", |screen| {
+        screen.stage == Stage::Failed(G7.to_owned())
+    });
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+
+    // Play again goes on: the setup is asked again and the game starts.
+    say(&home, "setup.txt", "");
+    fs::remove_file(home.root.join("prepared")).expect("forget the first setup");
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| screen.stage == Stage::Closed);
+    assert!(home.root.join("prepared").exists());
+
+    for (setup, sentence) in [
+        (
+            "offline",
+            "You're offline, and the first start needs to download 3\u{a0}MB. Connect to the \
+             internet, then press Play.",
+        ),
+        (
+            "unreachable",
+            "Sixstar can't reach codeberg.org. Check that you're online, then press Play.",
+        ),
+        (
+            "proton-failed",
+            "Proton doesn't start on this computer. Open Logs to see why, or pick another Proton \
+             in More settings.",
+        ),
+        ("no-logs", D12),
+    ] {
+        say(&home, "setup.txt", setup);
+        run.handle(Event::Play);
+        let shown = run.until(sentence, |screen| {
+            screen.stage == Stage::Failed(sentence.to_owned())
+        });
+        assert_eq!(shown.stage, Stage::Failed(sentence.to_owned()), "{setup}");
+        if setup == "no-logs" {
+            let logs = home.folders().data.join("logs");
+            fs::remove_file(&logs).expect("take the file away");
+            fs::create_dir_all(&logs).expect("give the logs their folder back");
+        }
+    }
+}
+
+/// C3-c, C3-d, C3-e, C3-m: Play joins the game folder, starts the game with the preset the person
+/// chose for this display, says R1, then the shaders as a share of the most seen, then R4, A5 while
+/// the sound is lost; Stop says R7 until the game has ended, then R8. The start is recorded once
+/// the game has started.
+#[test]
+fn play_starts_the_game_and_stop_ends_it() {
+    let home = Home::new("play-stop");
+    let mut settings = picked(&home);
+    settings.profile = sixstar::engine::state::Profile::named("high".to_owned());
+    keep(&home, &settings);
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("env | sort\n{}", shaders_then_pictures(&home)),
+    );
+    say(&home, "reach.txt", "lost");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.launcher.shown_on(2560, 1440);
+    run.handle(Event::Play);
+    let shown = run.until("the game's processes run", |screen| {
+        matches!(screen.stage, Stage::Running(_))
+    });
+    assert!(
+        matches!(
+            &shown.stage,
+            Stage::Running(Running {
+                phase: Phase::Starting | Phase::Shaders(_),
+                ..
+            })
+        ),
+        "{:?}",
+        shown.stage
+    );
+    // 200 queued, then 118 left: 82 of 200 made.
+    let shown = running(&mut run, Phase::Shaders(41));
+    assert_eq!(
+        shown.stage,
+        Stage::Running(Running {
+            phase: Phase::Shaders(41),
+            lines: vec![A5.to_owned()],
+        })
+    );
+    // As `--play` does: the versions that started are the ones kept.
+    let record = home.folders().config.join("updates.json");
+    assert!(record.exists(), "the start was not recorded");
+
+    say(&home, "reach.txt", "back");
+    fs::write(home.root.join("go"), "").expect("let the pictures come");
+    let shown = run.until("pictures, and the sound back", |screen| {
+        screen.stage
+            == Stage::Running(Running {
+                phase: Phase::Playing,
+                lines: Vec::new(),
+            })
+    });
+    assert!(matches!(shown.stage, Stage::Running(_)));
+    let log = run_log(&home);
+    assert!(log.contains("LARP_RESOLUTION=2560x1440"), "{log}");
+
+    run.handle(Event::Stop);
+    running(&mut run, Phase::Stopping);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+}
+
+/// C3-e: a game that ends by itself says R9, one that crashes R10 with its last lines; a start
+/// beside a game of the same data folder says R15; a window opened while such a game runs says D9.
+#[test]
+fn how_the_game_ended_and_a_second_start_are_said() {
+    let home = Home::new("play-endings");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "echo '[larp exited with code 0]'");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("closed normally", |screen| screen.stage == Stage::Closed);
+
+    say(
+        &home,
+        "stand-in.sh",
+        "echo 'the last line'\necho '[larp exited with code 3]'\nexit 3",
+    );
+    run.handle(Event::Play);
+    let shown = run.until("crashed", |screen| {
+        matches!(screen.stage, Stage::Crashed(_))
+    });
+    let Stage::Crashed(lines) = &shown.stage else {
+        unreachable!()
+    };
+    assert_eq!(
+        lines.as_slice(),
+        ["the last line", "[larp exited with code 3]"],
+        "{lines:?}"
+    );
+
+    // Another start holds the game's lock of this data folder.
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.folders().data.join("game.lock"))
+        .expect("open the game's lock");
+    lock.lock().expect("hold the game's lock");
+    run.handle(Event::Play);
+    run.until("refused", |screen| {
+        screen.stage == Stage::Failed(R15.to_owned())
+    });
+    drop(run);
+
+    let mut window = Run::start_with(&home, &FakeCheck::default(), parts());
+    window.until("running elsewhere", |screen| {
+        screen.stage == Stage::Blocked(D9.to_owned())
+    });
+    drop(lock);
+}
+
+/// C3-f: closing while the game runs and choosing to stop stops it as Stop does, then closes.
+#[test]
+fn stop_and_close_stops_the_game_and_then_closes() {
+    let home = Home::new("play-close");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    running(&mut run, Phase::Starting);
+    run.handle(Event::StopAndClose);
+    let shown = run.until("stopping", |screen| {
+        matches!(&screen.stage, Stage::Running(running) if running.phase == Phase::Stopping)
+    });
+    assert!(!shown.close, "closed before the game ended");
+    let shown = run.until("closed", |screen| screen.close);
+    assert_eq!(shown.stage, Stage::Stopped);
+}
+
+/// C3-g: through getting ready, running and stopping, the window answers a click within 100 ms.
+#[test]
+fn the_window_answers_a_click_within_100_ms_from_play_to_stop() {
+    let home = Home::new("play-responsive");
+    keep(&home, &picked(&home));
+    say(&home, "setup.txt", "wait");
+    say(&home, "stand-in.sh", "trap '' TERM\nexec sleep 600");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    let mut on = false;
+    let mut click = |run: &mut Run, when: &str| {
+        on = !on;
+        let wanted = on;
+        let asked = Instant::now();
+        run.handle(Event::Allow(Access::Microphone, wanted));
+        run.until(when, |screen| {
+            screen.allowed.contains(&Access::Microphone) == wanted
+        });
+        let took = asked.elapsed();
+        assert!(took < Duration::from_millis(100), "{when}: {took:?}");
+    };
+    run.handle(Event::Play);
+    run.until("getting ready", |screen| {
+        matches!(screen.stage, Stage::Getting(_))
+    });
+    click(&mut run, "getting ready");
+    say(&home, "setup.txt", "");
+    run.handle(Event::CancelGetting);
+    run.until("stopped", |screen| {
+        screen.stage == Stage::Failed(G7.to_owned())
+    });
+    run.handle(Event::Play);
+    running(&mut run, Phase::Starting);
+    click(&mut run, "running");
+    run.handle(Event::Stop);
+    running(&mut run, Phase::Stopping);
+    click(&mut run, "stopping");
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    click(&mut run, "stopped");
+}
+
+/// C3-h: while the game runs no update is looked for; once it has ended, the check asked for meanwhile
+/// begins.
+#[test]
+fn the_update_check_waits_while_the_game_runs() {
+    let home = Home::new("play-updates");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let config = home.folders().config;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let updates = {
+        let told = Arc::clone(&told);
+        Updates::start(Lists::open(&config), &config, None, false, move |event| {
+            let checking = matches!(event, update::Event::Checking);
+            told.lock().expect("what was told").push(match event {
+                update::Event::Checking => "checking",
+                update::Event::Checked(Checked::AfterTheGame) => "after the game",
+                update::Event::Checked(_) => "checked",
+            });
+            // The check would ask the hosts next: this test asks none, and the thread waits here
+            // until the test binary ends.
+            if checking {
+                loop {
+                    thread::park();
+                }
+            }
+        })
+        .expect("the update thread")
+    };
+    let updates = Arc::new(updates);
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Parts {
+            updates: Some(Arc::clone(&updates)),
+            ..parts()
+        },
+    );
+    ready(&mut run);
+    run.handle(Event::Play);
+    running(&mut run, Phase::Starting);
+    updates.check_now();
+    let wait = Instant::now() + Duration::from_secs(20);
+    while told.lock().expect("what was told").is_empty() && Instant::now() < wait {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*told.lock().expect("what was told"), ["after the game"]);
+
+    run.handle(Event::Stop);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    while told.lock().expect("what was told").len() < 2 && Instant::now() < wait {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        *told.lock().expect("what was told"),
+        ["after the game", "checking"]
+    );
+}
+
+/// C3-k: RESET makes the Windows folder anew and says what it kept; neither it nor winecfg runs
+/// while the game runs, and the game does not start while either runs.
+#[test]
+fn reset_and_winecfg_run_beside_the_window_and_never_beside_the_game() {
+    let home = Home::new("play-tools");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let check = FakeCheck {
+        wayland: Some(wayland(&home)),
+        ..FakeCheck::default()
+    };
+    let mut run = Run::start_with(&home, &check, parts());
+    ready(&mut run);
+
+    run.handle(Event::ResetWindowsFolder);
+    let shown = run.until("reset", |screen| {
+        screen.more.proton.reset_done.is_some() && screen.stage == Stage::Ready
+    });
+    assert_eq!(
+        shown.more.proton.reset_done.as_deref(),
+        Some("The Windows folder is new. Kept: saves, game settings and shader caches.")
+    );
+
+    // winecfg's window is open: the game does not start.
+    run.handle(Event::OpenWinecfg);
+    run.until("winecfg open", |screen| {
+        screen.stage == Stage::Blocked(WINECFG_OPEN.to_owned())
+    });
+    assert_eq!(
+        fs::read(home.root.join("winecfg")).expect("winecfg was opened"),
+        home.root
+            .join("run/wayland-0")
+            .as_os_str()
+            .as_encoded_bytes()
+    );
+    fs::remove_file(home.root.join("prepared")).expect("forget the reset's setup");
+    run.handle(Event::Play);
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !home.root.join("prepared").exists(),
+        "the game started beside winecfg"
+    );
+    fs::write(home.root.join("go"), "").expect("close winecfg");
+    ready(&mut run);
+    fs::remove_file(home.root.join("go")).expect("forget the go");
+
+    // The game runs: neither starts.
+    run.handle(Event::Play);
+    let shown = running(&mut run, Phase::Starting);
+    assert_eq!(shown.more.proton.unavailable.as_deref(), Some(R15));
+    fs::remove_file(home.root.join("reset")).expect("forget the reset");
+    fs::remove_file(home.root.join("winecfg")).expect("forget winecfg");
+    run.handle(Event::ResetWindowsFolder);
+    run.handle(Event::OpenWinecfg);
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !home.root.join("reset").exists(),
+        "a reset ran beside the game"
+    );
+    assert!(
+        !home.root.join("winecfg").exists(),
+        "winecfg ran beside the game"
+    );
+    run.handle(Event::Stop);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+}
+
+/// C3-r: while a game path is missing the tools are off with the sentence that names it, and once
+/// both are there and the data folder is judged they can be used.
+#[test]
+fn the_tools_name_the_missing_path_until_the_data_folder_is_judged() {
+    let home = Home::new("play-tools-off");
+    let mut settings = picked(&home);
+    settings.game_exe = None;
+    keep(&home, &settings);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let shown = run.until("checked", |screen| screen.stage != Stage::Checking);
+    assert_eq!(
+        shown.more.proton.unavailable.as_deref(),
+        Some("Choose the game exe to play.")
+    );
+    run.handle(Event::Typed(
+        sixstar::ui::Which::Exe,
+        home.games.join("my-game/game.exe"),
+    ));
+    let shown = run.until("judged", |screen| screen.more.proton.unavailable.is_none());
+    assert_eq!(shown.stage, Stage::Ready);
+    assert!(home.folders().data.join("instance.lock").exists());
+}
+
+/// C3-l: a data folder chosen while the game folder was empty, which the game folder chosen later
+/// holds, is refused with D3 at that moment, and nothing of the launcher's is written among the
+/// game's files.
+#[test]
+fn a_data_folder_the_game_folder_chosen_later_holds_is_refused_untouched() {
+    let home = Home::new("play-later");
+    let game = home.game_folder("my-game");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(game.join("sixstar"));
+    settings.sandbox_off = true;
+    keep(&home, &settings);
+    let before = tree(&game);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    run.until("checked", |screen| screen.stage != Stage::Checking);
+    assert_eq!(tree(&game), before, "written before both paths were chosen");
+
+    // The game folder chosen now finds its exe: both paths are there and judged.
+    home.exe("my-game/game.exe");
+    let before = tree(&game);
+    run.handle(Event::Typed(sixstar::ui::Which::Folder, game.clone()));
+    let shown = run.until("refused", |screen| {
+        matches!(screen.stage, Stage::Blocked(_))
+    });
+    assert_eq!(shown.stage, Stage::Blocked(D3.to_owned()));
+    run.handle(Event::Play);
+    run.during(Duration::from_millis(200));
+    assert_eq!(
+        tree(&game),
+        before,
+        "the launcher wrote among the game's files"
+    );
+    assert!(!home.root.join("prepared").exists(), "the setup ran");
+    drop(run);
+
+    // An exe chosen inside the data folder, with the game folder elsewhere: J5, nothing written.
+    let data = home.root.join("data-with-exe");
+    let exe = data.join("game.exe");
+    fs::create_dir_all(&data).expect("make the data folder");
+    fs::write(&exe, crate::EXE).expect("write the exe");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    settings.game_folder = Some(game);
+    settings.game_exe = Some(exe);
+    settings.sandbox_off = true;
+    keep(&home, &settings);
+    let before = tree(&data);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let shown = run.until("checked", |screen| screen.stage != Stage::Checking);
+    assert_eq!(shown.stage, Stage::Blocked(J5.to_owned()));
+    run.handle(Event::Play);
+    run.during(Duration::from_millis(200));
+    assert_eq!(tree(&data), before);
+}
+
+/// C3-o, C3-p: for Play, RESET, OPEN WINECFG and every save of the settings, with each choice of
+/// game paths and a data folder at, in or around each, nothing is written into the data folder
+/// until both paths are chosen and it is judged apart from both.
+#[test]
+fn no_entry_point_of_the_window_writes_into_a_data_folder_before_its_judgement() {
+    let home = Home::new("play-gate");
+    let game = home.game_folder("my-game");
+    let exe = home.exe("my-game/game.exe");
+    let loose = home.exe("loose/game.exe");
+    let places = [
+        ("at the game folder", game.clone(), exe.clone()),
+        ("inside the game folder", game.join("sixstar"), exe.clone()),
+        ("around the game folder", home.games.clone(), exe),
+        ("at the exe", loose.clone(), loose.clone()),
+        (
+            "inside the exe's place",
+            loose.join("sixstar"),
+            loose.clone(),
+        ),
+        ("around the exe", home.games.join("loose"), loose.clone()),
+    ];
+    let events = [
+        Event::Play,
+        Event::ResetWindowsFolder,
+        Event::OpenWinecfg,
+        Event::Allow(Access::Network, true),
+    ];
+    for (place, data, place_exe) in &places {
+        for (slots, folder, chosen_exe) in [
+            ("none", None, None),
+            ("the folder alone", Some(&game), None),
+            ("the exe alone", None, Some(place_exe)),
+            ("both", Some(&game), Some(place_exe)),
+        ] {
+            let mut settings = Settings::default();
+            settings.data_folder = Some(data.clone());
+            settings.game_folder = folder.cloned();
+            settings.game_exe = chosen_exe.cloned();
+            settings.sandbox_off = true;
+            keep(&home, &settings);
+            let before = tree(&home.games);
+            let check = FakeCheck {
+                wayland: Some(home.root.join("no-session")),
+                ..FakeCheck::default()
+            };
+            let mut run = Run::start_with(&home, &check, parts());
+            run.until("checked", |screen| screen.stage != Stage::Checking);
+            for event in &events {
+                run.handle(event.clone());
+            }
+            run.during(Duration::from_millis(200));
+            drop(run);
+            let case = format!("{slots}, the data folder {place}");
+            assert_eq!(tree(&home.games), before, "{case}");
+            assert!(
+                !home.root.join("prepared").exists(),
+                "{case}: the setup ran"
+            );
+            assert!(!home.root.join("reset").exists(), "{case}: the reset ran");
+            assert!(!home.root.join("winecfg").exists(), "{case}: winecfg ran");
+        }
+    }
+}
+
+/// Every entry below `root`, with its kind and size.
+fn tree(root: &Path) -> Vec<(PathBuf, bool, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.expect("an entry");
+            let metadata = fs::symlink_metadata(entry.path()).expect("the entry's metadata");
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            }
+            let size = if metadata.is_dir() { 0 } else { metadata.len() };
+            found.push((entry.path(), metadata.is_dir(), size));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// C3-d with the sandbox: the desktop that cannot limit the game's window says B12, Controllers
+/// on says B16, and Network on, which this version cannot give, says R21.
+#[test]
+fn running_in_the_sandbox_says_what_holds_under_the_line() {
+    let home = Home::new("play-sandbox");
+    let mut settings = picked(&home);
+    settings.sandbox_off = false;
+    settings.network = true;
+    settings.controllers = true;
+    settings.microphone = false;
+    keep(&home, &settings);
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let check = FakeCheck {
+        wayland: Some(wayland(&home)),
+        ..FakeCheck::default()
+    };
+    let mut run = Run::start_with(&home, &check, parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = running(&mut run, Phase::Starting);
+    assert_eq!(
+        shown.stage,
+        Stage::Running(Running {
+            phase: Phase::Starting,
+            lines: vec![B12.to_owned(), B16.to_owned(), R21.to_owned()],
+        })
+    );
+    run.handle(Event::Stop);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+}
+
+/// C3-m: once the system check names the card, the update check picks larp for its maker.
+#[test]
+fn the_update_check_learns_the_cards_maker_from_the_system_check() {
+    let home = Home::new("play-maker");
+    keep(&home, &picked(&home));
+    let config = home.folders().config;
+    let updates = Arc::new(
+        Updates::start(Lists::open(&config), &config, None, false, |_| {})
+            .expect("the update thread"),
+    );
+    let check = FakeCheck::default();
+    *check.card.lock().expect("the card") = Some(crate::harness::card(
+        sixstar::engine::hardware::Maker::Nvidia,
+    ));
+    let mut run = Run::start_with(
+        &home,
+        &check,
+        Parts {
+            updates: Some(Arc::clone(&updates)),
+            ..parts()
+        },
+    );
+    ready(&mut run);
+    let larp = updates.for_start().larp.expect("a larp");
+    assert_eq!(larp.maker, sixstar::engine::list::CardMaker::Nvidia);
+}
