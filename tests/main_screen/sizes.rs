@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 use crate::common::screens;
 use crate::common::tree::{self, Edges};
 use crate::common::{Picture, Rgb};
-use crate::look::lowest_contrast;
+use crate::look::lowest_contrast_clear_of_others;
 use crate::opened::Opened;
 
 /// The sizes a window is checked at: the smallest one, the measured one, two between that and the
@@ -76,7 +76,9 @@ fn is_near(one: f32, other: f32) -> bool {
 #[test]
 fn the_page_fills_the_window_as_the_measures_say() {
     let opened = Opened::new(&screens::found(), (1000, 680));
-    for ((width, height), [rail, left, left_width, right, right_end]) in MEASURED {
+    for (index, ((width, height), [rail, left, left_width, right, right_end])) in
+        MEASURED.into_iter().enumerate()
+    {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
         opened.settle();
@@ -89,6 +91,12 @@ fn the_page_fills_the_window_as_the_measures_say() {
         assert!(
             is_near(sound.left, right) && is_near(sound.right, right_end),
             "{what}: the right column at {sound:?}"
+        );
+        let stars = opened.stars().edges;
+        let heights = [34.0, 50.0, 72.0];
+        assert!(
+            is_near(stars.bottom - stars.top, heights[index]) && is_near(stars.left, play.left),
+            "{what}: the stars at {stars:?}"
         );
         // The rail is the dark band up to its width, and the page starts right of it.
         let picture = opened.headless.picture(width, height);
@@ -257,8 +265,9 @@ fn pictures_of_every_place_at_three_sizes_with_every_text_readable() {
             opened.settle();
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{place}-{width}x{height}.ppm")));
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast_clear_of_others(&picture, &texts, index);
                 assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
             }
         }
@@ -286,8 +295,9 @@ fn play_ready_with_the_sandbox_off_is_readable_at_every_size() {
         let picture = opened.headless.picture(width, height);
         picture.write(&dir.join(format!("play-ready-sandbox-off-{what}.ppm")));
         opened.assert_tidy(&what);
-        for text in opened.texts() {
-            let contrast = lowest_contrast(&picture, &text);
+        let texts = opened.texts();
+        for (index, text) in texts.iter().enumerate() {
+            let contrast = lowest_contrast_clear_of_others(&picture, &texts, index);
             assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
         }
     }

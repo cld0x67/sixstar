@@ -535,7 +535,7 @@ fn back_to_recommended_is_off_while_the_section_holds_them() {
         opened.headless.click(button.edges.centre());
         opened.invoke("Back to recommended");
         assert_eq!(opened.events(), [], "{section:?}");
-        // Dimmer, but its letters still stand out from the blue page as the body text does.
+        // Dimmer, but its letters still stand out from the page as the body text does.
         let (width, height) = SIZES[0];
         opened.headless.point_at((1.0, 1.0));
         let picture = opened.headless.picture(width, height);
@@ -1282,6 +1282,14 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
     ]
     .concat();
     check("Logs", &logs);
+    // The switch of a place still to come stands off and says so.
+    let saves = Screen {
+        page: Page::Saves,
+        ..screens::found()
+    };
+    opened.display(&saves);
+    let switch = opened.control("Back up after each game");
+    assert_eq!((switch.role, switch.checked), (Switch, Some(false)));
 }
 
 #[test]

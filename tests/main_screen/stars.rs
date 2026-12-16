@@ -25,7 +25,7 @@ const GLIDE: Duration = Duration::from_millis(640);
 const NEAR: f32 = 0.06;
 
 fn pictures() -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stars");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     dir
 }

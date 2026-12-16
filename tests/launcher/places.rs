@@ -3,12 +3,12 @@
 
 use std::fs;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sixstar::engine::fetch::{Cancel, Progress as Fetched, Step as FetchStep};
 use sixstar::engine::hardware::Problem;
 use sixstar::engine::setup::{Event as Setup, Files, Host, Part, Planned, Ready, SetupError};
-use sixstar::engine::state::{DataFolder, Settings};
+use sixstar::engine::state::{DataFolder, Proton, Settings};
 use sixstar::ui::{Event, Page, Readiness, Screen, Section, Stage, WindowSettings};
 
 use crate::{FakeCheck, Home, Run, Setup as Parts};
@@ -18,6 +18,9 @@ const ALREADY_OPEN: &str =
 /// The bytes of every part the built-in list names for a first Play: larp, Proton, umu and its
 /// runtime, `SDL3.dll` and the shader compiler's cabinet.
 const FIRST_PLAY: u64 = 919_731_090;
+/// What the first Play brings when the Proton in use is already installed: [`FIRST_PLAY`] less
+/// the tested Proton's download.
+const INSTALLED_PROTON_TOTAL: u64 = 320_960_385;
 /// What the stand-in setup says larp holds while it waits.
 const LARP_SO_FAR: u64 = 820_000;
 
@@ -215,6 +218,59 @@ fn the_stars_count_the_check_and_the_bytes_of_the_first_plays_parts() {
     );
 }
 
+/// W5-d: the stars count the first Play's parts for the Proton choice in use, changed in Settings.
+#[test]
+fn another_proton_counts_its_parts_in_the_stars() {
+    let home = Home::new("proton-stars");
+    let installed = home.root.join("GE-Proton11-20");
+    crate::more::proton(&installed, Some(crate::more::STEAM_RUNTIME_4));
+    let mut settings = Settings::default();
+    settings.proton = Proton::installed(installed);
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let shown = checked(&mut run);
+    assert_eq!(shown.ready.total, INSTALLED_PROTON_TOTAL);
+    run.handle(Event::PickProton(0));
+    let shown = run.until("the tested Proton counted", |screen| {
+        screen.more.proton.chosen == 0 && screen.ready.total == FIRST_PLAY
+    });
+    assert_eq!(shown.ready.have, 0);
+    run.handle(Event::PickProton(1));
+    let shown = run.until("the installed Proton counted", |screen| {
+        screen.more.proton.chosen == 1 && screen.ready.total == INSTALLED_PROTON_TOTAL
+    });
+    assert_eq!(shown.ready.have, 0);
+}
+
+/// W5-d: a cancelled download's bytes belong to the data folder they were brought into.
+#[test]
+fn switching_the_data_folder_drops_the_bytes_a_cancelled_download_held() {
+    let home = Home::new("data-folder-stars");
+    picked(&home);
+    let chosen = home.root.join("first-data");
+    fs::create_dir_all(&chosen).expect("create the data folder");
+    let mut settings = home.settings();
+    settings.data_folder = Some(chosen);
+    settings
+        .save(&home.folders().config)
+        .expect("save the settings");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), waiting());
+    let ready = run.until("ready to play", |screen| screen.stage == Stage::Ready);
+    assert_eq!(ready.ready.have, 0);
+    run.handle(Event::Play);
+    run.until("larp under way", |screen| screen.ready.have == LARP_SO_FAR);
+    run.handle(Event::CancelGetting);
+    let stopped = run.until("stopped", |screen| matches!(screen.stage, Stage::Failed(_)));
+    assert_eq!(stopped.ready.have, LARP_SO_FAR);
+    run.handle(Event::Recommended(Section::Folders));
+    let shown = run.until("the recommended folder counted", |screen| {
+        screen.ready.total == FIRST_PLAY && screen.ready.have == 0
+    });
+    assert!(shown.ready.checked);
+}
+
 /// W5-d: anything that stops the game keeps the check's star empty, a missing Wayland session
 /// too; advice alone does not.
 #[test]
@@ -251,7 +307,8 @@ fn a_missing_thing_empties_the_checks_star_and_advice_does_not() {
 /// A launcher on folders that an earlier one in this test held, with its first screen and the
 /// first one after the check. The earlier one lets go of the folders on its own thread.
 fn start_once_free(home: &Home) -> (Run, Screen, Screen) {
-    for _ in 0..100 {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
         let mut run = Run::start(home, &FakeCheck::default());
         let first = run.next();
         let screen = checked(&mut run);
@@ -259,9 +316,11 @@ fn start_once_free(home: &Home) -> (Run, Screen, Screen) {
             return (run, first, screen);
         }
         drop(run);
+        if Instant::now() >= end {
+            panic!("the folders stayed claimed");
+        }
         thread::sleep(Duration::from_millis(50));
     }
-    panic!("the folders stayed claimed");
 }
 
 /// W13-k: the interface size and Start maximized are kept in the settings and come back at the

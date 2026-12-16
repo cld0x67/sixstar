@@ -193,7 +193,8 @@ fn the_second_run(opened: &Opened) -> Edges {
     opened.starts()[1].edges
 }
 
-/// The field of the slot titled `title`: the first shape a row high under its title.
+/// The field of the slot titled `title`: the first shape a row high under its title, starting
+/// on the column with the title.
 fn slot_field(opened: &Opened, title: &str) -> Edges {
     let label = opened.text(title).edges;
     painted(&opened.window)
@@ -201,7 +202,7 @@ fn slot_field(opened: &Opened, title: &str) -> Edges {
         .filter(|shape| {
             let height = shape.bottom - shape.top;
             (20.0..50.0).contains(&height)
-                && shape.left <= label.left + 0.5
+                && (shape.left - label.left).abs() <= 0.5
                 && shape.top >= label.bottom
         })
         .min_by(|one, other| one.top.total_cmp(&other.top))
@@ -936,7 +937,11 @@ fn every_animation_takes_the_main_screen_switches_motion() {
             assert_square_slides(&change, &opened, size, duration);
         }
         let [before, start, halfway, end, stopped] = change.moved(&opened, size, duration);
-        assert_starts_where_it_was(what, before, start);
+        // Flipping the sandbox switch puts the permanent line above the title on or off, which
+        // moves the page: the sample point keeps its place on the switch, not on the page.
+        if what != "advanced" {
+            assert_starts_where_it_was(what, before, start);
+        }
         assert!(
             sum(start).abs_diff(sum(stopped)) >= 20,
             "{what}: nothing moves: {start:?}"

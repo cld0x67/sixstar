@@ -21,7 +21,7 @@ export struct MatchView {
 }
 
 /// A shortened path that is asked to be read whole, and where its short form stands.
-struct Unfolding {
+export struct Unfolding {
     /// Holds nothing while nobody asks.
     path: string,
     note: string,
@@ -606,11 +606,12 @@ component ProfilePicker inherits Rectangle {
         x: 0;
         y: name.height + 5 * Size.px;
         width: parent.width;
-        height: Size.at(17, 19);
+        height: self.preferred-height;
         text: MainView.profile-reason;
         color: Theme.body;
         full-size: Size.at(13, 14);
         least-size: Size.at(11, 12);
+        wrap: word-wrap;
     }
 
     if root.count > 1: HorizontalLayout {
@@ -876,7 +877,7 @@ component CrashPanel inherits Rectangle {
 
 /// A path and its note, unfolded over the short form: the first letter stays where it was, unless
 /// the window ends below before the box does. Then the box moves up as far as it needs.
-component WholePath inherits Rectangle {
+export component WholePath inherits Rectangle {
     in property <Unfolding> unfolding;
     /// The part of the window, from top to bottom, that the box stays in.
     in property <length> room-top;
@@ -1222,15 +1223,10 @@ export component MainPage inherits Rectangle {
         mark-after: true;
     }
 
-    // Last, so that nothing lies on top of it, and outside the lists, whose boxes would cut it off.
-    if root.unfolding.path != "": WholePath {
-        unfolding: root.unfolding;
-        room-top: root.top;
-        room-bottom: root.height - root.bottom-edge;
-    }
-
+    // Above the page's own parts; the window draws it over the stars too, outside the lists whose
+    // boxes would cut it off.
     /// The path to read whole: the pointer's before the keyboard's.
-    private property <Unfolding> unfolding: root.first(
+    out property <Unfolding> unfolding: root.first(
         root.first(root.placed(folder.unfolding, folder.x, folder.y),
             root.placed(exe.unfolding, exe.x, exe.y)),
         root.first(root.placed(folder-matches.unfolding, folder-matches.x, folder-matches.y),

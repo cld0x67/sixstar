@@ -46,6 +46,35 @@ pub(crate) fn lowest_contrast(picture: &Picture, text: &DrawnText) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// [`lowest_contrast`] of `texts[index]`, leaving out the ring pixels another text's box stands
+/// on: a line packed tight under another has that one's descender on its ring, and what is
+/// behind this text is not that letter.
+pub(crate) fn lowest_contrast_clear_of_others(
+    picture: &Picture,
+    texts: &[DrawnText],
+    index: usize,
+) -> f64 {
+    let edges = texts[index].ink;
+    let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
+    let (top, bottom) = (edges.top.floor() as usize - 1, edges.bottom.ceil() as usize);
+    let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
+    let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
+    let inside = |&(x, y): &(usize, usize)| {
+        let (x, y) = (x as f32, y as f32);
+        texts.iter().enumerate().any(|(other, drawn)| {
+            other != index
+                && drawn.edges.left <= x
+                && x < drawn.edges.right
+                && drawn.edges.top <= y
+                && y < drawn.edges.bottom
+        })
+    };
+    rows.chain(columns)
+        .filter(|pixel| !inside(pixel))
+        .map(|(x, y)| contrast(texts[index].color, picture.pixel(x, y)))
+        .fold(f64::INFINITY, f64::min)
+}
+
 #[test]
 fn every_text_stands_out_from_what_is_behind_it() {
     let opened = Opened::new(&screens::empty(), SIZES[0]);

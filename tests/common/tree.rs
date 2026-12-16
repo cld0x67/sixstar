@@ -8,7 +8,7 @@ use i_slint_core::accessibility::{
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Flickable, FocusReason,
-    ImageItem, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
+    ImageItem, Opacity, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
 };
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use slint::{Brush, ComponentHandle, Image};
@@ -239,16 +239,34 @@ pub(crate) fn drawn_over(window: &impl ComponentHandle, text: &DrawnText) -> Vec
     items[at + 1..]
         .iter()
         .filter(|item| {
-            paints(item)
-                || item.downcast::<ImageItem>().is_some()
-                || drawn_text(item, &adapter).is_some_and(|drawn| !drawn.text.is_empty())
+            !faded_out(item)
+                && (paints(item)
+                    || item.downcast::<ImageItem>().is_some()
+                    || drawn_text(item, &adapter).is_some_and(|drawn| !drawn.text.is_empty()))
         })
         .map(Edges::of)
         .filter(|edges| edges.overlaps(text.edges))
         .collect()
 }
 
+/// A shape inside an `opacity: 0` layer paints nothing.
+fn faded_out(item: &ItemRc) -> bool {
+    let mut ancestor = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(parent) = ancestor {
+        if let Some(opacity) = parent.downcast::<Opacity>()
+            && opacity.as_pin_ref().opacity() <= 0.0
+        {
+            return true;
+        }
+        ancestor = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
 fn paints(item: &ItemRc) -> bool {
+    if faded_out(item) {
+        return false;
+    }
     let paints = |background: Brush, border: f32, border_color: Brush| {
         !background.is_transparent() || border > 0.0 && !border_color.is_transparent()
     };
@@ -314,7 +332,9 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     };
     let width = edges.right - edges.left;
     let wanted_width = wanted(Orientation::Horizontal, -1.0);
-    let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 0.5
+    // The layout reports a text's height rounded up to a whole pixel, so a box as high as the
+    // text's own line can read up to one pixel short of it.
+    let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 1.0
         || wrap == TextWrap::NoWrap && wanted_width > width + 0.5;
     let unused = (width - wanted_width).max(0.0);
     let unused_left = match alignment {

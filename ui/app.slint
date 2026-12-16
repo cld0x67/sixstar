@@ -1,6 +1,6 @@
 import { Size, Theme } from "theme.slint";
 import { Asking, PageTitle, Question, RailRow } from "controls.slint";
-import { MainPage, MainView } from "main-page.slint";
+import { MainPage, MainView, Unfolding, WholePath } from "main-page.slint";
 import { PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
 import { BuildsPage, ModsPage, SavesPage } from "coming.slint";
 import { Ground } from "art.slint";
@@ -277,7 +277,9 @@ export component AppWindow inherits Window {
 
             SettingsPage {
                 visible: root.in-settings && !root.asking;
-                shown: root.in-settings;
+                // The part's row in the list greets once the opening is over: during the
+                // opening the keyboard belongs to the scope that ends it.
+                shown: root.in-settings && root.opened;
                 top: root.top;
                 left-x: root.left-x;
                 right-end: root.right-end;
@@ -310,6 +312,14 @@ export component AppWindow inherits Window {
         rest-size: Stars.size;
         rest-x: play.stars-x;
         rest-y: play.stars-y;
+    }
+
+    // Above the stars too, so that a path read whole at the page's bottom stays readable; it
+    // waits for the opening, as the page it left does.
+    if root.opened && root.page == PageView.main && !root.asking && play.unfolding.path != "": WholePath {
+        unfolding: play.unfolding;
+        room-top: play.top;
+        room-bottom: root.height - root.bottom-edge;
     }
 
     // While the window opens, a click or a key only ends the opening.

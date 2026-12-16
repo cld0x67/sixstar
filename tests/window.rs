@@ -114,11 +114,12 @@ fn page_carries_the_measured_gradient_at_both_sizes() {
     // Measured on a 1920x1080 page, each at a place that Play leaves bare at both sizes: its
     // upper right corner, the gap between its columns, and its left column under the status. A
     // colour holds along every line that runs as the page's top-left to bottom-right diagonal
-    // does. The darkest one lies under the rail.
+    // does. The darkest one lies under the rail. The two stops at the bright end are 5 of 255
+    // darker than the measure, so the pink hover text keeps its 4.5 to 1 on the page there.
     const RAIL: Rgb = [0x15, 0x0B, 0x29];
     let stops: [((usize, usize), Rgb); 3] = [
-        ((1860, 40), [0x91, 0x51, 0x87]),
-        ((1285, 220), [0x83, 0x4B, 0x7E]),
+        ((1860, 40), [0x8C, 0x4C, 0x82]),
+        ((1285, 220), [0x7E, 0x46, 0x79]),
         ((461, 762), [0x4D, 0x31, 0x57]),
     ];
     for picture in draw_without_display("gradient", "found", None) {
@@ -146,7 +147,8 @@ fn page_carries_the_measured_gradient_at_both_sizes() {
     }
 }
 
-// The designed places are where a browser draws the same word mark in Oswald SemiBold.
+// The designed places are the render's: the word mark in the rail as the final design's picture
+// draws its ink, and the same mark one step smaller in the smallest window.
 
 #[test]
 fn window_is_the_same_without_installed_fonts() {
@@ -158,9 +160,9 @@ fn window_is_the_same_without_installed_fonts() {
     let installed = draw_without_display("installed-fonts", "crash", None);
     let bare = draw_without_display("no-fonts", "crash", Some(no_fonts.as_os_str()));
 
-    // In the rail: 24 high from 51 with its middle at 40, and 20 high from 38 with its middle at
-    // 31 in the smallest window.
-    assert_word_mark_at(&bare[0], [52, 130, 30, 50]);
+    // In the rail: 24 high from 51 with its middle at 40, its ink rows 32 to 50 in the render;
+    // and 20 high from 38 with its middle at 31 in the smallest window.
+    assert_word_mark_at(&bare[0], [52, 130, 32, 50]);
     assert_word_mark_at(&bare[1], [38, 104, 23, 38]);
     assert!(installed == bare, "the installed fonts change the picture");
 }

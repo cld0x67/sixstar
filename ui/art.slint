@@ -122,6 +122,15 @@ component Sunset inherits Rectangle {
         border-radius: self.height / 2;
         background: dash.warm ? #E8A94A9E : #F0508C8F;
     }
+
+    // A palm in the side scene, dark against the sea.
+    Palm {
+        x: root.width * 0.74;
+        y: root.height - self.height;
+        width: root.width * 0.2;
+        height: self.width * 340 / 240;
+        other: true;
+    }
 }
 
 /// What lies on the plum page behind everything: a skyline and palms along the bottom, and in a
@@ -178,7 +187,7 @@ export component Ground inherits Rectangle {
     Rectangle {
         y: root.height - root.street - 52 * root.unit;
         height: 2 * Size.px;
-        background: @linear-gradient(90deg, Theme.pink.with-alpha(0%) 42%, Theme.pink.with-alpha(80%) 72%);
+        background: @linear-gradient(90deg, Theme.pink.with-alpha(0%) 42%, Theme.pink.with-alpha(30%) 72%);
     }
 
     Palm {

@@ -397,6 +397,8 @@ struct Worker {
     log_read: u64,
     /// The sandbox switch the last check that started was asked with.
     checked_sandbox_off: Option<bool>,
+    /// The Proton choice the last check that started was asked with.
+    checked_proton: Option<Proton>,
     /// The installed Proton builds the person chose since the start, kept to choose again.
     installed_protons: Vec<PathBuf>,
     /// The installed GE-Protons found, newest first, then those chosen since the start.
@@ -609,6 +611,7 @@ impl Worker {
             runs: Vec::new(),
             log_read: 0,
             checked_sandbox_off: None,
+            checked_proton: None,
             installed_protons: Vec::new(),
             protons: Vec::new(),
             viewed_proton: None,
@@ -886,29 +889,37 @@ impl Worker {
         // The card of the last check picks larp's release, whose size the space is judged on.
         let card = self.report.as_ref().and_then(|report| report.card.clone());
         let (updates, proton) = (self.updates.clone(), self.more.proton.clone());
+        self.checked_proton = Some(proton.clone());
         self.spawn("check", move || {
-            let files =
-                updates.and_then(|updates| Files::for_start(&updates, card.as_ref(), &proton).ok());
+            let files = updates
+                .as_ref()
+                .and_then(|updates| Files::for_start(updates, card.as_ref(), &proton).ok());
             let to_download = files
                 .as_ref()
                 .map_or(0, |files| setup::space_needed(&data_folder, files));
-            let downloads = files.as_ref().map(|files| {
-                packages(files)
-                    .into_iter()
-                    .map(|(part, package)| Download {
-                        part,
-                        size: package.size,
-                        complete: fetch::is_complete(&data_folder, package),
-                    })
-                    .collect()
-            });
             let needs = Needs {
                 sandbox: if sandbox_off { Sandbox::Off } else { trial() },
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
             };
-            deliver(&sender, Message::Checked(ask(&needs), downloads));
+            let report = ask(&needs);
+            // The card this check found picks larp's release, so a larp that differs by card
+            // maker is counted from the first answer.
+            let downloads = updates
+                .as_ref()
+                .and_then(|updates| Files::for_start(updates, report.card.as_ref(), &proton).ok())
+                .map(|files| {
+                    packages(&files)
+                        .into_iter()
+                        .map(|(part, package)| Download {
+                            part,
+                            size: package.size,
+                            complete: fetch::is_complete(&needs.data_folder, package),
+                        })
+                        .collect()
+                });
+            deliver(&sender, Message::Checked(report, downloads));
         });
     }
 
@@ -1406,8 +1417,11 @@ impl Worker {
         self.touched = true;
         self.save();
         self.unsaved_spot = self.unsaved.then_some(spot);
-        // The sandbox's own conditions are asked again, or no longer.
-        if Some(self.sandbox_off()) != self.checked_sandbox_off {
+        // The sandbox's own conditions are asked again, or no longer; another Proton brings other
+        // parts for the first Play.
+        if Some(self.sandbox_off()) != self.checked_sandbox_off
+            || self.checked_proton.as_ref() != Some(&self.more.proton)
+        {
             self.start_check();
         }
     }
@@ -1554,6 +1568,9 @@ impl Worker {
                 self.state = Some(state);
                 self.state_problem = None;
                 self.data_folder_problem = None;
+                // Bytes a download held and what the last check counted belong to the old folder.
+                self.held.clear();
+                self.downloads = None;
                 self.more.data_folder = chosen;
                 // Also names the folder as used, so that a later start does not make it anew.
                 self.save();

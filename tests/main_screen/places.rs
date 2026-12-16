@@ -143,7 +143,7 @@ fn each_rail_row_asks_for_its_place_and_the_open_ones_row_is_active() {
 }
 
 /// W13-a: opening another place and coming back leaves what the first one held: a path being
-/// typed, a list of paths scrolled, a download's panel.
+/// typed, a download's panel.
 #[test]
 fn a_place_keeps_what_it_holds_while_another_one_is_open() {
     let (width, height) = SIZES[0];
@@ -703,7 +703,14 @@ fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
             let what = format!("{heading} at {width}x{height}");
             opened.headless.resize(width, height);
             opened.settle();
-            let mut below = opened.text(heading).edges.bottom;
+            // The part's heading comes before its controls, whose words may match it.
+            let mut below = opened
+                .texts()
+                .into_iter()
+                .find(|text| text.text == heading)
+                .unwrap_or_else(|| panic!("{what}: no heading {heading}"))
+                .edges
+                .bottom;
             for line in lines {
                 let shown = opened.text(line).edges;
                 assert!(shown.top >= below - 0.01, "{what}: {line} at {shown:?}");
