@@ -183,7 +183,7 @@ fn current_environment_leaves_the_appimage_out() {
         #[cfg(target_os = "macos")]
         let found = {
             let mut found = found;
-            let _ = found.remove(&OsString::from("__CF_USER_TEXT_ENCODING"));
+            drop(found.remove(&OsString::from("__CF_USER_TEXT_ENCODING")));
             found
         };
         assert_eq!(found, outside);
