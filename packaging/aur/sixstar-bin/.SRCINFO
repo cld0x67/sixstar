@@ -2,7 +2,7 @@ pkgbase = sixstar-bin
 	pkgdesc = Sets up larp and starts the game, in one window
 	pkgver = 0.1.0
 	pkgrel = 1
-	url = https://github.com/uwuclxdy/sixstar
+	url = https://github.com/cld0x67/sixstar
 	arch = x86_64
 	license = GPL-3.0-only
 	depends = bubblewrap
@@ -28,7 +28,7 @@ pkgbase = sixstar-bin
 	conflicts = sixstar
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/uwuclxdy/sixstar/releases/download/v0.1.0/sixstar-0.1.0-x86_64.tar.gz
+	source_x86_64 = https://github.com/cld0x67/sixstar/releases/download/v0.1.0/sixstar-0.1.0-x86_64.tar.gz
 	sha256sums_x86_64 = 869dfea55e0c52959059eba24f68c0162e0c38386e1d672e86f23d0eacccc571
 
 pkgname = sixstar-bin

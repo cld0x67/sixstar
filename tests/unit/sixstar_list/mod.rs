@@ -1,5 +1,6 @@
 //! Drives `sixstar-list` against files and servers the tests make themselves.
 
+mod addresses;
 mod git_steps;
 mod handover;
 mod making;
@@ -85,7 +86,7 @@ pub(crate) const CAB_SHA: &str = "e930b28c5aeda1e675def19d39f123c028113f8ca29149
 /// test puts a list there.
 pub(crate) const HOST_PATHS: [(&str, &str); 2] = [
     (
-        "https://raw.githubusercontent.com/uwuclxdy/sixstar/list/",
+        "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
         "/github/",
     ),
     (

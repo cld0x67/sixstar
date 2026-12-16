@@ -270,7 +270,7 @@ fn a_later_key_change_bases_steps_on_the_host_branch_and_keeps_earlier_handovers
     );
     assert!(
         report.contains(
-            "git fetch https://github.com/uwuclxdy/sixstar list || git fetch https://codeberg.org/uwuclxdy/sixstar list"
+            "git fetch https://github.com/cld0x67/sixstar list || git fetch https://codeberg.org/uwuclxdy/sixstar list"
         ),
         "{report}"
     );
@@ -288,7 +288,7 @@ fn a_later_key_change_bases_steps_on_the_host_branch_and_keeps_earlier_handovers
     );
     assert!(
         report.contains(
-            "git push https://github.com/uwuclxdy/sixstar list-5:list && git push https://codeberg.org/uwuclxdy/sixstar list-5:list"
+            "git push https://github.com/cld0x67/sixstar list-5:list && git push https://codeberg.org/uwuclxdy/sixstar list-5:list"
         ),
         "{report}"
     );

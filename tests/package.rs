@@ -148,8 +148,8 @@ fn public_name_of_the_program_passes_though_the_user_has_it_too() {
     write(
         &file,
         &format!(
-            "{APP_ID} /{} https://github.com/{account}/sixstar/releases \
-             https://api.github.com/repos/{account}/sixstar",
+            "{APP_ID} /{} https://codeberg.org/{account}/sixstar/raw/branch/list/ \
+             https://codeberg.org/api/v1/repos/{account}/sixstar",
             APP_ID.replace('.', "/")
         ),
     );
@@ -397,6 +397,38 @@ fn crate_from_elsewhere_than_crates_io_stops_the_notice() {
 }
 
 #[test]
+fn notice_names_the_repository_at_the_commit() {
+    let folder = empty_folder("source");
+    copy_packaging(&folder);
+    // Stands in for cargo's list of what the program compiles in: Slint alone.
+    write_program(
+        &folder.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' '0 sixstar v0.1.0 (/sixstar)' '1 slint v1.19.1'\n",
+    );
+    let cargo_about = folder.join("cargo-about");
+    write_program(
+        &cargo_about,
+        "#!/bin/sh\nwhile [ \"$1\" != --output-file ]; do shift; done\n\
+         echo '- slint 1.19.1, GPL-3.0-only' >\"$2\"\n",
+    );
+    assert_eq!(
+        write_notice(&folder, &folder, &cargo_about),
+        (true, String::new())
+    );
+    let notice = fs::read_to_string(folder.join("notice")).expect("read the notice");
+    let (_, source) = notice
+        .split_once("Where the source of this program lies:\n")
+        .expect("where the source lies");
+    let (source, _) = source.split_once("\n\n").expect("a blank line after it");
+    assert_eq!(
+        source,
+        "- Sixstar, at the commit it is built from:\n  \
+         https://github.com/cld0x67/sixstar/tree/0123456789abcdef0123456789abcdef01234567\n\
+         - each crate below, at the version named: https://crates.io/crates/<name>/<version>"
+    );
+}
+
+#[test]
 fn desktop_file_and_icon_carry_the_application_id() {
     let desktop_file = repository()
         .join("packaging")
@@ -547,12 +579,11 @@ fn appimage_is_the_program_with_its_desktop_file_after_it() {
         .output()
         .expect("start git");
     let commit = String::from_utf8(commit.stdout).expect("a hash");
-    let account = APP_ID.split('.').nth(2).expect("the account");
     let notice =
         fs::read_to_string(unpacked.join("share/licenses/sixstar/THIRD-PARTY-NOTICES.txt"))
             .expect("read the notice");
     for line in [
-        format!("  https://github.com/{account}/sixstar/tree/{commit}"),
+        format!("  https://github.com/cld0x67/sixstar/tree/{commit}"),
         "- each crate below, at the version named: https://crates.io/crates/<name>/<version>\n"
             .to_owned(),
     ] {

@@ -82,7 +82,7 @@ fn changes_of(report: &str) -> Vec<String> {
     panic!("the report has no Wrote: line");
 }
 
-fn host_bases() -> Vec<String> {
+pub(crate) fn host_bases() -> Vec<String> {
     let source =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/update.rs"))
             .expect("the launcher's update module");
@@ -684,7 +684,7 @@ fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
     assert!(report.contains(KEEP_HANDOVERS), "{report}");
     assert!(report.contains("sixstar.json.minisig"), "{report}");
     assert!(
-        report.contains("git fetch https://github.com/uwuclxdy/sixstar list || git fetch https://codeberg.org/uwuclxdy/sixstar list"),
+        report.contains("git fetch https://github.com/cld0x67/sixstar list || git fetch https://codeberg.org/uwuclxdy/sixstar list"),
         "{report}"
     );
     assert!(
@@ -700,7 +700,7 @@ fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
         "{report}"
     );
     assert!(
-        report.contains("git push https://github.com/uwuclxdy/sixstar list-1:list && git push https://codeberg.org/uwuclxdy/sixstar list-1:list"),
+        report.contains("git push https://github.com/cld0x67/sixstar list-1:list && git push https://codeberg.org/uwuclxdy/sixstar list-1:list"),
         "{report}"
     );
     assert!(!out.join("sixstar.json.minisig").exists());

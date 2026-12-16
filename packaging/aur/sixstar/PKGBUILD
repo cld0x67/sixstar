@@ -5,7 +5,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Sets up larp and starts the game, in one window'
 arch=('x86_64')
-url='https://github.com/uwuclxdy/sixstar'
+url='https://github.com/cld0x67/sixstar'
 license=('GPL-3.0-only')
 # namcap sees only the linked libraries: the program loads the others itself and runs the programs.
 depends=(

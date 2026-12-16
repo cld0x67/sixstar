@@ -18,9 +18,6 @@ commit=$3
     exit 2
 }
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-desktop_files=(packaging/*.desktop)
-app_id=$(basename -- "${desktop_files[0]}" .desktop)
-IFS=. read -r _ _ account program <<<"$app_id"
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -91,7 +88,7 @@ crates() {
 
 		Where the source of this program lies:
 		- Sixstar, at the commit it is built from:
-		  https://github.com/$account/$program/tree/$commit
+		  https://github.com/cld0x67/sixstar/tree/$commit
 		- each crate below, at the version named: https://crates.io/crates/<name>/<version>
 
 	TEXT

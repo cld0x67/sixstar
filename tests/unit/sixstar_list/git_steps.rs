@@ -8,7 +8,7 @@ use crate::run_with;
 
 use super::*;
 
-const GITHUB: &str = "https://github.com/uwuclxdy/sixstar";
+const GITHUB: &str = "https://github.com/cld0x67/sixstar";
 const CODEBERG: &str = "https://codeberg.org/uwuclxdy/sixstar";
 
 fn git_output(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
@@ -243,7 +243,7 @@ fn a_list_made_after_the_printed_steps_must_follow_the_list_the_hosts_serve() {
         .to_string();
     assert_eq!(
         failure,
-        "https://raw.githubusercontent.com/uwuclxdy/sixstar/list/sixstar.json serves serial 1 already, and a launcher that took it refuses serial 1: pass --before with that list and its .minisig beside it"
+        "https://raw.githubusercontent.com/cld0x67/sixstar/list/sixstar.json serves serial 1 already, and a launcher that took it refuses serial 1: pass --before with that list and its .minisig beside it"
     );
     assert!(!out.join("sixstar.json").exists());
 
@@ -283,7 +283,7 @@ fn a_host_that_answers_no_readable_list_refuses_the_list() {
         .to_string();
     assert!(
         failure.starts_with(
-            "cannot ask https://raw.githubusercontent.com/uwuclxdy/sixstar/list/sixstar.json for the list the launchers take: "
+            "cannot ask https://raw.githubusercontent.com/cld0x67/sixstar/list/sixstar.json for the list the launchers take: "
         ),
         "{failure}"
     );

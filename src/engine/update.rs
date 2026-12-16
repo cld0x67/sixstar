@@ -31,7 +31,7 @@ use versions::Versions;
 /// Where the list lies, asked in this order. Each holds `sixstar.json` with its signature, and
 /// every list that handed over to a new key under the name [`ask::handover_file`] gives it.
 const HOSTS: [&str; 2] = [
-    "https://raw.githubusercontent.com/uwuclxdy/sixstar/list/",
+    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
     "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
 ];
 /// More key changes than this between two checks are not followed.

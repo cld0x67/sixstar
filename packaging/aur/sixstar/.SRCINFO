@@ -2,7 +2,7 @@ pkgbase = sixstar
 	pkgdesc = Sets up larp and starts the game, in one window
 	pkgver = 0.1.0
 	pkgrel = 1
-	url = https://github.com/uwuclxdy/sixstar
+	url = https://github.com/cld0x67/sixstar
 	arch = x86_64
 	license = GPL-3.0-only
 	makedepends = cargo
@@ -27,7 +27,7 @@ pkgbase = sixstar
 	depends = libxkbcommon-x11
 	depends = libxrender
 	optdepends = xdg-desktop-portal-gtk: the window to pick the game with, where the desktop brings none
-	source = git+https://github.com/uwuclxdy/sixstar.git#tag=v0.1.0
+	source = git+https://github.com/cld0x67/sixstar.git#tag=v0.1.0
 	sha256sums = 001d09ae3b99564bfb508db894bbd4bfbabb31dd6edda4a5d76fe2df82c0d8e1
 
 pkgname = sixstar

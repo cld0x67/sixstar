@@ -12,13 +12,13 @@ use sixstar::engine::list::{
 
 /// The addresses `src/engine/update.rs` asks, in the same order. The test compares both.
 pub(crate) const SOURCE_HOSTS: [&str; 2] = [
-    "https://raw.githubusercontent.com/uwuclxdy/sixstar/list/",
+    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
     "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
 ];
 
 /// The repositories the two hosts serve the list branch from.
 const PUSH_HOSTS: [&str; 2] = [
-    "https://github.com/uwuclxdy/sixstar",
+    "https://github.com/cld0x67/sixstar",
     "https://codeberg.org/uwuclxdy/sixstar",
 ];
 
