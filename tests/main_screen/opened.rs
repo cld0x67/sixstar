@@ -30,7 +30,8 @@ impl Opened {
         opened
     }
 
-    /// The window as it starts: its stars are about to pop in, and nothing else is drawn yet.
+    /// The window as it starts: the film of its opening is about to play, and the launcher is
+    /// not drawn yet.
     pub(crate) fn opening(screen: &Screen, (width, height): (u16, u16)) -> Self {
         let headless = HeadlessWindow::install();
         let window = AppWindow::new().expect("create the window");
@@ -49,6 +50,17 @@ impl Opened {
         }
     }
 
+    /// The window as its film starts. The first frame is drawn, as a window on a desktop draws it
+    /// at once, and the two ticks after it have passed: in the first the film paints its glow,
+    /// in the second it starts its clock. From here on the time that passes is the film's.
+    pub(crate) fn filming(screen: &Screen, (width, height): (u16, u16)) -> Self {
+        let opened = Self::opening(screen, (width, height));
+        opened.headless.picture(width, height);
+        opened.headless.advance(Duration::ZERO);
+        opened.headless.advance(Duration::ZERO);
+        opened
+    }
+
     /// Shows `screen` and lets every animation end.
     pub(crate) fn display(&self, screen: &Screen) {
         self.window.display(screen);
@@ -57,6 +69,14 @@ impl Opened {
 
     pub(crate) fn settle(&self) {
         self.headless.advance(Duration::from_secs(1));
+    }
+
+    /// Lets `millis` pass a millisecond at a time: a timer that is due on the way fires when it
+    /// is due, as it does while the window runs, and not at the end of one long step.
+    pub(crate) fn run(&self, millis: u64) {
+        for _ in 0..millis {
+            self.headless.advance(Duration::from_millis(1));
+        }
     }
 
     /// What was reported since the last call.

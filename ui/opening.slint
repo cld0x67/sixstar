@@ -1,0 +1,638 @@
+import { Theme } from "theme.slint";
+
+/// How the window opens. Over a flat dark ground the mark stands as thin lines: one big star over
+/// a row of five small ones. A light runs along each line and leaves it glowing, the glow cools
+/// while the stars fill white, the mark holds still, and the big star grows into a window onto the
+/// launcher. The design counts in the frames of a film that runs 60 a second.
+export global Opening {
+    /// The glow of one line of the mark, as a square picture `side` screen pixels wide: lines 0
+    /// to 9 are the big star's edges, clockwise from its top point, and 10 to 14 the small stars
+    /// from the left. The program paints it: no shape of the markup fades with the distance from
+    /// a line.
+    pure callback glow(line: int, side: int) -> image;
+
+    /// The ground the mark stands on.
+    out property <color> ground: #20202C;
+    /// A line while its light is on it. At rest it is the theme's white.
+    out property <color> hot: #FFF7EB;
+
+    /// The mark builds in 127 frames, holds for 25, and the view dives into it in 38.
+    out property <float> build-frames: 127;
+    out property <float> dive-frames: 38;
+    out property <duration> build-length: 2117ms;
+    out property <duration> hold-length: 417ms;
+    out property <duration> dive-length: 633ms;
+
+    /// A star's dents lie this far from its middle, its points at 1.
+    out property <float> dent: 0.381966;
+    /// The middle of a star's line lies this far in from its outline, for the big star and for
+    /// a small one: the line is as wide on both, so a small star's takes more of it.
+    out property <float> big-middle: 0.95987;
+    out property <float> small-middle: 0.76752;
+
+    /// How fast the glow of each edge of the big star dies, clockwise from its top point: the
+    /// amber ones at the top left first, the violet ones at the right last. And of each small
+    /// star, left to right.
+    out property <[float]> edge-rates: [3.13, 1.9, 1.9, 1.9, 1.9, 2.02, 2.59, 3.2, 3.2, 3.2];
+    out property <[float]> star-rates: [3.0, 2.7, 2.4, 2.15, 1.9];
+    /// How far the growing big star's points reach, in the design's pixels, when its edge comes
+    /// to each small star and when it has passed over it.
+    out property <[float]> swallowed-from: [352.7, 483.6, 615.8, 483.6, 352.7];
+    out property <[float]> swallowed-by: [440.2, 619.7, 798.0, 619.7, 440.2];
+
+    /// The design is drawn for a window 1080 high: this much of the window is one of the
+    /// design's pixels. A window much higher than wide takes its width instead.
+    public pure function unit(width: length, height: length) -> length {
+        min(height / 1080, width / 1200)
+    }
+
+    /// How far down the window the big star's middle stands: the mark as a whole is centred.
+    public pure function big-y(width: length, height: length) -> length {
+        height / 2 - 48.276 * self.unit(width, height)
+    }
+
+    /// Corner `corner` of a star whose points reach 1 from its middle, counted clockwise from the
+    /// top point: the even corners are points, the odd ones dents. How far right of the star's
+    /// middle the corner lies, and how far below it.
+    public pure function across(corner: float) -> float {
+        (mod(corner, 2) == 0 ? 1 : self.dent) * sin(corner * 36deg)
+    }
+
+    public pure function down(corner: float) -> float {
+        (mod(corner, 2) == 0 ? -1 : -self.dent) * cos(corner * 36deg)
+    }
+
+    /// The edge a light is on that has run the share `way` of a star's outline.
+    pure function edge(way: float) -> float {
+        min(floor(way * 10), 9)
+    }
+
+    /// Where that light stands: right of the star's middle and below it, as `across` and `down`
+    /// count.
+    public pure function light-across(way: float) -> float {
+        self.across(self.edge(way))
+            + (self.across(self.edge(way) + 1) - self.across(self.edge(way)))
+                * (way * 10 - self.edge(way))
+    }
+
+    public pure function light-down(way: float) -> float {
+        self.down(self.edge(way))
+            + (self.down(self.edge(way) + 1) - self.down(self.edge(way)))
+                * (way * 10 - self.edge(way))
+    }
+
+    /// How far `frame` is through the `frames` that begin at `start`: 0 before them, 1 after.
+    public pure function span(frame: float, start: float, frames: float) -> float {
+        clamp((frame - start) / frames, 0, 1)
+    }
+
+    // Each curve takes the share of its time that has passed and gives the share of the way.
+    // None is a straight ramp, and none goes past its end.
+
+    /// Fast at first and ever slower, the strongest of the three.
+    public pure function quart-out(t: float) -> float {
+        1 - pow(1 - t, 4)
+    }
+
+    public pure function cubic-out(t: float) -> float {
+        1 - pow(1 - t, 3)
+    }
+
+    public pure function sine-out(t: float) -> float {
+        sin(t * 90deg)
+    }
+
+    /// Slow, fast, slow.
+    public pure function sine-in-out(t: float) -> float {
+        (1 - cos(t * 180deg)) / 2
+    }
+
+    /// From 1 down to 0 as a glow dies: most of it early, and the earlier the higher `rate`.
+    public pure function dying(t: float, rate: float) -> float {
+        (exp(-rate * t) - exp(-rate)) / (1 - exp(-rate))
+    }
+
+    pure function soft(t: float) -> float {
+        t * t * (3 - 2 * t)
+    }
+
+    /// 0 up to `from`, 1 from `to` on, and a soft step between the two.
+    public pure function smooth(from: float, to: float, value: float) -> float {
+        self.soft(clamp((value - from) / (to - from), 0, 1))
+    }
+
+    /// How much larger than at rest the launcher is drawn at the share `dive` of the dive: 1.12
+    /// at first, and to rest ever slower.
+    public pure function pushed(dive: float) -> float {
+        1 + 0.12 * pow(1 - dive, 2)
+    }
+}
+
+/// One star of the mark, filled. Its points reach from the middle of its square box to the middle
+/// of the box's top side.
+component MarkStar inherits Path {
+    viewbox-width: 200;
+    viewbox-height: 200;
+    commands: "M 100 0 L 122.451 69.098 L 195.106 69.098 L 136.327 111.803 L 158.779 180.902 L 100 138.197 L 41.221 180.902 L 63.673 111.803 L 4.894 69.098 L 77.549 69.098 Z";
+}
+
+// A star as a line: the star with a smaller one left out of its middle. The line is 5 of the
+// design's pixels wide, of the 201.6 the big star's points reach and of the 34.8 a small one's do.
+// The smaller star runs the other way round, so that it is left out under either fill rule.
+
+component BigLine inherits Path {
+    viewbox-width: 200;
+    viewbox-height: 200;
+    fill-rule: evenodd;
+    commands: "M 100 0 L 122.451 69.098 L 195.106 69.098 L 136.327 111.803 L 158.779 180.902 L 100 138.197 L 41.221 180.902 L 63.673 111.803 L 4.894 69.098 L 77.549 69.098 Z M 100 8.026 L 79.351 71.578 L 12.527 71.578 L 66.588 110.856 L 45.939 174.409 L 100 135.131 L 154.061 174.409 L 133.412 110.856 L 187.473 71.578 L 120.649 71.578 Z";
+}
+
+component SmallLine inherits Path {
+    viewbox-width: 200;
+    viewbox-height: 200;
+    fill-rule: evenodd;
+    commands: "M 100 0 L 122.451 69.098 L 195.106 69.098 L 136.327 111.803 L 158.779 180.902 L 100 138.197 L 41.221 180.902 L 63.673 111.803 L 4.894 69.098 L 77.549 69.098 Z M 100 46.495 L 87.987 83.466 L 49.114 83.466 L 80.563 106.315 L 68.551 143.286 L 100 120.437 L 131.449 143.286 L 119.437 106.315 L 150.886 83.466 L 112.013 83.466 Z";
+}
+
+/// The light that runs along a line: round, white-hot at its middle and gone at its rim, with no
+/// ray. The last stop stands inside the circle, so that the rim cuts nothing still lit.
+component Light inherits Rectangle {
+    border-radius: self.width / 2;
+    background: @radial-gradient(circle,
+        Opening.hot 0%,
+        Opening.hot.with-alpha(92%) 7.5%,
+        Opening.hot.with-alpha(55%) 17%,
+        Opening.hot.with-alpha(20%) 32%,
+        Opening.hot.with-alpha(5%) 50%,
+        Opening.hot.with-alpha(0%) 68%);
+}
+
+/// A sheet over its parent with a star-shaped window in it. The star's middle and how far its
+/// points reach are in the parent's own pixels, as the sheet's size is: the software renderer
+/// draws a shape no larger than its own box, so the box stays the parent's and the star grows
+/// inside it.
+component StarWindow inherits Path {
+    in property <float> sheet-width;
+    in property <float> sheet-height;
+    in property <float> middle-x;
+    in property <float> middle-y;
+    in property <float> reach;
+
+    fit: preserve;
+    fill-rule: evenodd;
+
+    MoveTo {
+        x: 0;
+        y: 0;
+    }
+
+    LineTo {
+        x: root.sheet-width;
+        y: 0;
+    }
+
+    LineTo {
+        x: root.sheet-width;
+        y: root.sheet-height;
+    }
+
+    LineTo {
+        x: 0;
+        y: root.sheet-height;
+    }
+
+    Close { }
+
+    MoveTo {
+        x: root.middle-x + root.reach * Opening.across(0);
+        y: root.middle-y + root.reach * Opening.down(0);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(9);
+        y: root.middle-y + root.reach * Opening.down(9);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(8);
+        y: root.middle-y + root.reach * Opening.down(8);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(7);
+        y: root.middle-y + root.reach * Opening.down(7);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(6);
+        y: root.middle-y + root.reach * Opening.down(6);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(5);
+        y: root.middle-y + root.reach * Opening.down(5);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(4);
+        y: root.middle-y + root.reach * Opening.down(4);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(3);
+        y: root.middle-y + root.reach * Opening.down(3);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(2);
+        y: root.middle-y + root.reach * Opening.down(2);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(1);
+        y: root.middle-y + root.reach * Opening.down(1);
+    }
+
+    Close { }
+}
+
+/// The rim of that window: a star with a smaller one, `hole`, left out of its middle.
+component StarRim inherits Path {
+    in property <float> middle-x;
+    in property <float> middle-y;
+    in property <float> reach;
+    in property <float> hole;
+
+    fit: preserve;
+    fill-rule: evenodd;
+
+    MoveTo {
+        x: root.middle-x + root.reach * Opening.across(0);
+        y: root.middle-y + root.reach * Opening.down(0);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(1);
+        y: root.middle-y + root.reach * Opening.down(1);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(2);
+        y: root.middle-y + root.reach * Opening.down(2);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(3);
+        y: root.middle-y + root.reach * Opening.down(3);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(4);
+        y: root.middle-y + root.reach * Opening.down(4);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(5);
+        y: root.middle-y + root.reach * Opening.down(5);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(6);
+        y: root.middle-y + root.reach * Opening.down(6);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(7);
+        y: root.middle-y + root.reach * Opening.down(7);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(8);
+        y: root.middle-y + root.reach * Opening.down(8);
+    }
+
+    LineTo {
+        x: root.middle-x + root.reach * Opening.across(9);
+        y: root.middle-y + root.reach * Opening.down(9);
+    }
+
+    Close { }
+
+    MoveTo {
+        x: root.middle-x + root.hole * Opening.across(0);
+        y: root.middle-y + root.hole * Opening.down(0);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(9);
+        y: root.middle-y + root.hole * Opening.down(9);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(8);
+        y: root.middle-y + root.hole * Opening.down(8);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(7);
+        y: root.middle-y + root.hole * Opening.down(7);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(6);
+        y: root.middle-y + root.hole * Opening.down(6);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(5);
+        y: root.middle-y + root.hole * Opening.down(5);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(4);
+        y: root.middle-y + root.hole * Opening.down(4);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(3);
+        y: root.middle-y + root.hole * Opening.down(3);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(2);
+        y: root.middle-y + root.hole * Opening.down(2);
+    }
+
+    LineTo {
+        x: root.middle-x + root.hole * Opening.across(1);
+        y: root.middle-y + root.hole * Opening.down(1);
+    }
+
+    Close { }
+}
+
+/// The film of the opening, over the whole window. Every value it draws comes from one of its
+/// two clocks through a curve, so each frame is the same whenever the film is at that frame.
+export component OpeningFilm inherits Rectangle {
+    /// The film's two clocks, each from 0 to 1: the mark's build, and the dive into it.
+    in property <float> build;
+    in property <float> dive;
+    /// The mark has stood its hold, and the view dives into it.
+    in property <bool> diving;
+    /// The film's clock runs, or has run.
+    in property <bool> started;
+    /// The film's first frame is drawn and its glow is painted: its clock may start.
+    callback ready();
+
+    private property <length> unit: Opening.unit(self.width, self.height);
+    /// How far the big star's points reach from its middle, and a small star's.
+    private property <length> big: 201.6 * self.unit;
+    private property <length> small: 34.8 * self.unit;
+    private property <length> middle: self.width / 2;
+    private property <length> big-y: Opening.big-y(self.width, self.height);
+    private property <length> row-y: self.height / 2 + 221.724 * self.unit;
+    /// From one small star's middle to the next one's.
+    private property <length> apart: 81.6 * self.unit;
+
+    private property <float> frame: self.build * Opening.build-frames;
+    private property <float> dive-frame: self.dive * Opening.dive-frames;
+
+    /// The lines come out of the dark.
+    private property <float> appear: Opening.quart-out(Opening.span(self.frame, 7, 18));
+    /// The light's way around the big star, and the glow's front, which follows the light and
+    /// runs on past the outline's end until the last edge glows whole.
+    private property <float> light: Opening.sine-out(Opening.span(self.frame, 33, 24));
+    private property <float> front: 1.12 * Opening.sine-out(Opening.span(self.frame, 34, 26.5));
+    /// The lines cool from white-hot to white while the glow dies.
+    private property <float> cooled: Opening.sine-in-out(Opening.span(self.frame, 91, 36));
+    private property <color> big-colour: Opening.hot.mix(Theme.white, self.light * (1 - self.cooled));
+
+    /// A glow's picture is a square: around an edge of the big star 1.74 of that star's reach
+    /// wide, around a small star 5.5 of its own.
+    private property <length> edge-glow: 1.74 * self.big;
+    private property <length> star-glow: 5.5 * self.small;
+    private property <int> edge-side: round(self.edge-glow / 1phx);
+    private property <int> star-side: round(self.star-glow / 1phx);
+    private property <[image]> glows: [
+        Opening.glow(0, self.edge-side),
+        Opening.glow(1, self.edge-side),
+        Opening.glow(2, self.edge-side),
+        Opening.glow(3, self.edge-side),
+        Opening.glow(4, self.edge-side),
+        Opening.glow(5, self.edge-side),
+        Opening.glow(6, self.edge-side),
+        Opening.glow(7, self.edge-side),
+        Opening.glow(8, self.edge-side),
+        Opening.glow(9, self.edge-side),
+        Opening.glow(10, self.star-side),
+        Opening.glow(11, self.star-side),
+        Opening.glow(12, self.star-side),
+        Opening.glow(13, self.star-side),
+        Opening.glow(14, self.star-side),
+    ];
+    private property <bool> painted;
+
+    /// The dive: how far the big star has grown on its way, how far its points reach by then (at
+    /// the end past every corner of the window, whatever its shape), its rim, and the window in
+    /// it, which opens from the star's middle.
+    private property <float> grown: pow(Opening.span(self.dive-frame, 0, 26.6), 2.2);
+    private property <length> far:
+        sqrt(pow(self.width / 2px, 2) + pow((self.height - self.big-y) / 1px, 2)) * 1px;
+    private property <length> reach:
+        self.big * pow(max(2948 * self.unit, 2.618 * self.far) / self.big, self.grown);
+    private property <length> rim: (5 + 4 * self.grown) * self.unit;
+    private property <length> hole: max(0px, self.reach - self.rim / 0.309017)
+        * Opening.sine-in-out(Opening.span(self.dive-frame, 0, 9));
+
+    // A window that changes its size takes new pictures of the glow.
+    changed edge-side => {
+        self.painted = false;
+    }
+    changed star-side => {
+        self.painted = false;
+    }
+
+    // The frame that first draws the film makes it. At the tick after that frame the glow is
+    // painted for the window as it is, ahead of the frame that first shows it, and at the tick
+    // after that the film's clock starts: neither the window's first frame nor the painting
+    // takes any of the film's time.
+    Timer {
+        interval: 0ms;
+        running: !root.painted;
+        triggered => {
+            root.painted = root.glows[0].width >= 0;
+        }
+    }
+
+    Timer {
+        interval: 0ms;
+        running: root.painted && !root.started;
+        triggered => {
+            root.ready();
+        }
+    }
+
+    Rectangle {
+        visible: !root.diving;
+        background: Opening.ground;
+    }
+
+    // The glow of the big star, edge by edge behind its light: an edge is lit whole once the
+    // glow's front is 1.2 edges past its start.
+    for edge in 10: Image {
+        property <float> lit: Opening.quart-out(clamp((root.front - edge / 10) * 10 / 1.2, 0, 1))
+            * Opening.dying(Opening.span(root.frame, 91, 36), Opening.edge-rates[edge]);
+
+        x: root.middle + root.big * (Opening.across(edge) + Opening.across(edge + 1)) / 2 - self.width / 2;
+        y: root.big-y + root.big * (Opening.down(edge) + Opening.down(edge + 1)) / 2 - self.height / 2;
+        width: root.edge-glow;
+        height: root.edge-glow;
+        visible: !root.diving && self.lit > 0;
+        opacity: self.lit;
+        source: root.glows[edge];
+    }
+
+    for star in 5: Image {
+        property <float> lit: Opening.quart-out(Opening.span(root.frame, 54 + 4 * star, 6))
+            * Opening.dying(Opening.span(root.frame, 91, 36), Opening.star-rates[star]);
+
+        x: root.middle + (star - 2) * root.apart - self.width / 2;
+        y: root.row-y - self.height / 2;
+        width: root.star-glow;
+        height: root.star-glow;
+        visible: !root.diving && self.lit > 0;
+        opacity: self.lit;
+        source: root.glows[10 + star];
+    }
+
+    // The big star: what fills it from its middle while the glow cools, and over that its line.
+    // The filling ends under the line, so the mark's outline is the line's alone.
+    MarkStar {
+        property <length> reach: Opening.big-middle * root.big
+            * Opening.quart-out(Opening.span(root.frame, 91, 30));
+
+        x: root.middle - self.reach;
+        y: root.big-y - self.reach;
+        width: 2 * self.reach;
+        height: 2 * self.reach;
+        visible: !root.diving && self.reach > 0px;
+        opacity: Opening.cubic-out(Opening.span(root.frame, 91, 7));
+        fill: root.big-colour;
+    }
+
+    BigLine {
+        x: root.middle - root.big;
+        y: root.big-y - root.big;
+        width: 2 * root.big;
+        height: 2 * root.big;
+        visible: !root.diving && root.appear > 0;
+        opacity: root.appear;
+        fill: root.big-colour;
+    }
+
+    for star in 5: Rectangle {
+        /// Its light's way around it, and its colour under that light.
+        property <float> way: Opening.cubic-out(Opening.span(root.frame, 54 + 4 * star, 10));
+        property <color> colour: Opening.hot.mix(Theme.white, self.way * (1 - root.cooled));
+        property <length> reach: Opening.small-middle * root.small
+            * Opening.quart-out(Opening.span(root.frame, 95 + 2 * star, 22));
+
+        x: root.middle + (star - 2) * root.apart - root.small;
+        y: root.row-y - root.small;
+        width: 2 * root.small;
+        height: 2 * root.small;
+        visible: !root.diving;
+
+        MarkStar {
+            x: root.small - parent.reach;
+            y: root.small - parent.reach;
+            width: 2 * parent.reach;
+            height: 2 * parent.reach;
+            visible: parent.reach > 0px;
+            opacity: Opening.cubic-out(Opening.span(root.frame, 95 + 2 * star, 7));
+            fill: parent.colour;
+        }
+
+        SmallLine {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            visible: root.appear > 0;
+            opacity: root.appear;
+            fill: parent.colour;
+        }
+    }
+
+    // The lights. Each runs on the middle of its line, comes on as it starts and goes out as it
+    // arrives back at the top.
+    Light {
+        property <float> shown: Opening.quart-out(Opening.span(root.frame, 33, 3))
+            * (1 - Opening.sine-in-out(Opening.span(root.frame, 54, 3)));
+
+        x: root.middle + Opening.big-middle * root.big * Opening.light-across(root.light) - self.width / 2;
+        y: root.big-y + Opening.big-middle * root.big * Opening.light-down(root.light) - self.height / 2;
+        width: 84 * root.unit;
+        height: self.width;
+        visible: !root.diving && self.shown > 0;
+        opacity: self.shown;
+    }
+
+    for star in 5: Light {
+        property <float> way: Opening.cubic-out(Opening.span(root.frame, 54 + 4 * star, 10));
+        property <float> shown: Opening.quart-out(Opening.span(root.frame, 54 + 4 * star, 3))
+            * (1 - Opening.sine-in-out(Opening.span(root.frame, 61 + 4 * star, 3)));
+
+        x: root.middle + (star - 2) * root.apart
+            + Opening.small-middle * root.small * Opening.light-across(self.way) - self.width / 2;
+        y: root.row-y + Opening.small-middle * root.small * Opening.light-down(self.way) - self.height / 2;
+        width: 50 * root.unit;
+        height: self.width;
+        visible: !root.diving && self.shown > 0;
+        opacity: self.shown;
+    }
+
+    // The dive. The ground keeps everything outside the growing star; the small stars stay on it
+    // until the star's edge has passed over them; the star's own white draws back from its
+    // middle to a rim.
+    StarWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        visible: root.diving;
+        fill: Opening.ground;
+        sheet-width: root.width / 1px;
+        sheet-height: root.height / 1px;
+        middle-x: root.middle / 1px;
+        middle-y: root.big-y / 1px;
+        reach: root.reach / 1px;
+    }
+
+    for star in 5: MarkStar {
+        /// How much of it the growing star's edge has left.
+        property <float> kept: 1 - Opening.smooth(Opening.swallowed-from[star],
+            Opening.swallowed-by[star], root.reach / root.unit);
+
+        x: root.middle + (star - 2) * root.apart - root.small;
+        y: root.row-y - root.small;
+        width: 2 * root.small;
+        height: 2 * root.small;
+        visible: root.diving && self.kept > 0;
+        opacity: self.kept;
+        fill: Theme.white;
+    }
+
+    StarRim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        visible: root.diving;
+        fill: Theme.white;
+        middle-x: root.middle / 1px;
+        middle-y: root.big-y / 1px;
+        reach: root.reach / 1px;
+        hole: root.hole / 1px;
+    }
+}

@@ -1,5 +1,6 @@
 //! The window. Its markup lives in `ui/*.slint`.
 
+mod glow;
 #[cfg(target_os = "linux")]
 mod launcher;
 mod pages;

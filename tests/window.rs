@@ -98,7 +98,7 @@ fn child_draws_the_window() {
     }
 }
 
-/// Ends the window's opening, during which only the stars are drawn: a click ends it at once and
+/// Ends the window's opening, during which only its film is drawn: a click ends it at once and
 /// does nothing else, and a second lets the stars fill. A picture before and after the click
 /// makes what stands over the page until then, and takes it away again.
 fn opened(headless: &HeadlessWindow) {

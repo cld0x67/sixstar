@@ -1,5 +1,6 @@
-//! The six stars at the bottom left of Play: how the window opens with them, what they show, and
-//! that they keep clear of the page.
+//! The six stars at the bottom left of Play: what they show, that they keep clear of the page, and
+//! that a click, a key or less motion ends the window's opening on them. The opening itself
+//! stands in `opening.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::{MotionPreference, context};
 use sixstar::ui::{AppWindow, Event, Readiness, Screen, Slot};
 use slint::ComponentHandle;
@@ -17,14 +19,11 @@ use crate::common::tree::{self, Edges};
 use crate::common::{HeadlessWindow, Picture, Rgb};
 use crate::opened::Opened;
 
-/// How long the stars pop in and rest in the middle, how long they glide, and both together.
-const UNTIL_THE_GLIDE: Duration = Duration::from_millis(5 * 50 + 360 + 260);
-const GLIDE: Duration = Duration::from_millis(640);
 /// A fill is this far from its picture's reading at most: a pixel of the smallest star, and the
 /// rounded tip of the star's own outline.
 const NEAR: f32 = 0.06;
 
-fn pictures() -> PathBuf {
+pub(crate) fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     dir
@@ -86,15 +85,8 @@ fn assert_fills(opened: &Opened, picture: &Picture, expected: [f32; 6], what: &s
     }
 }
 
-fn differs_inside(one: &Picture, other: &Picture, area: Edges) -> bool {
-    let columns = area.left.ceil() as usize..area.right.floor() as usize;
-    let rows = area.top.ceil() as usize..area.bottom.floor() as usize;
-    rows.flat_map(|y| columns.clone().map(move |x| (x, y)))
-        .any(|(x, y)| one.pixel(x, y) != other.pixel(x, y))
-}
-
 /// The window opened and settled in a thread of its own, drawn with the pointer out of the way.
-fn settled(screen: &Screen, (width, height): (u16, u16)) -> Picture {
+pub(crate) fn settled(screen: &Screen, (width, height): (u16, u16)) -> Picture {
     let screen = screen.clone();
     thread::spawn(move || {
         let opened = Opened::new(&screen, (width, height));
@@ -104,128 +96,52 @@ fn settled(screen: &Screen, (width, height): (u16, u16)) -> Picture {
     .expect("draw the settled window")
 }
 
-/// W5-a: the stars pop in over the bare page, rest in its middle, glide to their corner while the
-/// page comes up, and then everything takes clicks.
+/// W14-d, with what stays of W5-a: no star is in the window while it opens on its mark. Once the
+/// launcher rests they stand in their corner, empty, and fill from there; and everything takes
+/// clicks and keys.
 #[test]
-fn stars_pop_in_at_the_middle_of_the_bare_page_and_glide_to_their_corner() {
-    // Where the row rests: the left column's edge, the page's bottom edge, a star's height; and a
-    // star's height in the middle.
-    for ((width, height), (left, bottom, resting, middle)) in SIZES
+fn stars_wait_for_the_launcher_and_fill_in_their_corner() {
+    // Where the row rests: the left column's edge, the page's bottom edge, and a star's height.
+    for ((width, height), (left, bottom, resting)) in SIZES
         .into_iter()
-        .zip([(216.0, 652.0, 50.0, 72.0), (168.0, 548.0, 34.0, 49.0)])
+        .zip([(216.0, 652.0, 50.0), (168.0, 548.0, 34.0)])
     {
         thread::spawn(move || {
-            let dir = pictures();
             let what = format!("{width}x{height}");
-            let opened = Opened::opening(&screens::found(), (width, height));
-            let bare = opened.headless.picture(width, height);
-            assert_eq!(opened.words(), Vec::<String>::new(), "{what}: at first");
-            assert!(
-                opened.controls().is_empty() && opened.places().is_empty(),
-                "{what}: a control at first"
-            );
-            // The rail is not there yet: its place shows the page.
-            let [red, ..] = bare.pixel(60, usize::from(height) - 40);
-            assert!(red > 0x30, "{what}: the rail at first");
-
-            // The first star comes at once, each next one 50 ms later.
-            opened.headless.advance(Duration::from_millis(40));
-            let first = opened.headless.picture(width, height);
-            first.write(&dir.join(format!("opening-first-{what}.ppm")));
-            let row = opened.stars().edges;
-            assert!(
-                differs_inside(&bare, &first, star_box(row, 0)),
-                "{what}: no first star after 40 ms"
-            );
-            assert!(
-                !differs_inside(&bare, &first, star_box(row, 1)),
-                "{what}: the second star after 40 ms"
-            );
-
-            // All six stand in the middle, and nothing else is drawn.
-            opened.headless.advance(Duration::from_millis(660));
-            let standing = opened.headless.picture(width, height);
-            standing.write(&dir.join(format!("opening-middle-{what}.ppm")));
-            let row = opened.stars().edges;
-            let (across, down) = row.centre();
-            assert!(
-                (across - f32::from(width) / 2.0).abs() < 1.0
-                    && (down - f32::from(height) / 2.0).abs() < 1.0,
-                "{what}: in the middle: {row:?}"
-            );
-            assert!(
-                (row.bottom - row.top - middle).abs() < 0.01,
-                "{what}: {row:?} in the middle"
-            );
-            for index in 0..6 {
-                assert!(
-                    differs_inside(&bare, &standing, star_box(row, index)),
-                    "{what}: star {} is not drawn in the middle",
-                    index + 1
-                );
+            let opened = Opened::filming(&screens::found(), (width, height));
+            // The mark builds for 2117 ms and holds for 417 more.
+            for moment in 0..5 {
+                opened.headless.picture(width, height);
+                let rows: Vec<_> = opened
+                    .nodes()
+                    .into_iter()
+                    .filter(|node| node.role == AccessibleRole::ProgressIndicator)
+                    .collect();
+                assert_eq!(rows, [], "{what}: stars {} ms in", moment * 600);
+                opened.run(600);
             }
-            let drawn = bare.difference(&standing).expect("the stars");
-            let room = Edges {
-                left: row.left - 1.0,
-                top: row.top - 1.0,
-                right: row.right + 1.0,
-                bottom: row.bottom + 1.0,
-            };
-            assert!(
-                room.contains(drawn),
-                "{what}: drawn outside the stars: {drawn:?}"
-            );
-            assert_eq!(
-                opened.words(),
-                Vec::<String>::new(),
-                "{what}: in the middle"
-            );
-            assert!(
-                opened.controls().is_empty() && opened.places().is_empty(),
-                "{what}: a control while the stars stand in the middle"
-            );
-            assert_fills(
-                &opened,
-                &standing,
-                [0.0; 6],
-                &format!("{what}, in the middle"),
-            );
 
-            // Halfway through the glide: on their way down and left, smaller, and the page is
-            // coming up behind them. The clock stands at 700 ms: the 40 and the 660 above.
-            let to_the_middle = (UNTIL_THE_GLIDE + GLIDE / 2)
-                .checked_sub(Duration::from_millis(700))
-                .expect("the glide's middle comes after the 700 ms the clock stands at");
-            opened.headless.advance(to_the_middle);
-            let gliding = opened.headless.picture(width, height);
-            gliding.write(&dir.join(format!("opening-glide-{what}.ppm")));
-            let on_the_way = opened.stars().edges;
-            let size = on_the_way.bottom - on_the_way.top;
-            assert!(
-                left < on_the_way.left
-                    && on_the_way.left < row.left
-                    && row.top < on_the_way.top
-                    && on_the_way.bottom < bottom
-                    && resting < size
-                    && size < middle,
-                "{what}: {on_the_way:?} halfway from {row:?}"
-            );
-            assert!(
-                !opened.controls().is_empty() && !opened.places().is_empty(),
-                "{what}: no page behind the gliding stars"
-            );
-
-            // At rest: in the corner, and every control takes clicks.
-            opened.headless.advance(GLIDE);
-            opened.settle();
+            // 3000 ms in the view dives into the mark, and the launcher is drawn inside it, its
+            // stars empty. The dive ends 3167 ms in: the stars are in their corner, still empty.
+            opened.headless.picture(width, height);
+            opened.run(167);
             let rested = opened.headless.picture(width, height);
-            rested.write(&dir.join(format!("opening-rest-{what}.ppm")));
             let row = opened.stars().edges;
             assert!(
                 (row.left - left).abs() < 0.01
                     && (row.bottom - bottom).abs() < 0.01
                     && (row.bottom - row.top - resting).abs() < 0.01,
                 "{what}: at rest: {row:?}"
+            );
+            assert_fills(&opened, &rested, [0.0; 6], &format!("{what}, just opened"));
+
+            // Then each fills to where it stands, and every control takes clicks and keys.
+            opened.settle();
+            assert_fills(
+                &opened,
+                &opened.headless.picture(width, height),
+                [1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                &format!("{what}, settled"),
             );
             opened.headless.press(Key::Tab);
             assert!(opened.focus_is_in_rail(), "{what}: Tab after the opening");

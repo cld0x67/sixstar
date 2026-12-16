@@ -10,6 +10,7 @@ mod layout;
 mod logs;
 mod look;
 mod opened;
+mod opening;
 mod paths;
 mod picture;
 mod places;

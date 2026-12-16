@@ -853,15 +853,18 @@ fn a_field_lights_up_under_the_pointer_and_with_the_ring_on_its_button() {
 }
 
 /// The line of markup sets no duration or easing of its own: it takes the main screen's, or it is
-/// where the main screen's are set, or it moves the six stars, whose pop-in, glide, fill and glow
-/// take the times their own design gives them: their file, and the clock of the window's opening.
+/// where the main screen's are set, or it moves the six stars, whose fill and glow take the times
+/// their own design gives them, or it is one of the clocks of the window's opening, which run
+/// evenly: what the opening draws from them is eased in its own file.
 fn takes_the_shared_motion(file: &Path, line: &str) -> bool {
     let line = line.trim();
     let own = line.starts_with("out property <duration> duration:")
         || line.starts_with("out property <easing> easing:");
-    let stars = file.ends_with("stars.slint")
-        || file.ends_with("app.slint") && line.contains("animate clock");
+    let stars = file.ends_with("stars.slint");
+    let opening = file.ends_with("app.slint")
+        && (line.starts_with("animate build, motion {") || line.starts_with("animate dive {"));
     own || stars
+        || opening
         || [
             ("duration:", "Motion.duration"),
             ("easing:", "Motion.easing"),

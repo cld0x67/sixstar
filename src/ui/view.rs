@@ -11,14 +11,14 @@ use slint::{
 };
 
 use crate::markup::{
-    AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SettingsView, Size,
+    AppWindow, Asking, MainView, MatchView, Opening, Panel, PathView, Question, SettingsView, Size,
     SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
     Access, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Progress, Readiness,
     Reason, Running, Screen, Slot, Stage, Step, Which,
 };
-use crate::ui::{pages, words};
+use crate::ui::{glow, pages, words};
 
 /// The lines and steps the panels have room for in the smallest window.
 const LOG_LINES: usize = 3;
@@ -57,6 +57,10 @@ impl AppWindow {
     /// # Ok::<(), slint::PlatformError>(())
     /// ```
     pub fn display(&self, screen: &Screen) {
+        // The film the window opens with asks for its glow by size, at any time until it ends,
+        // and a window gets its first screen before it is shown.
+        self.global::<Opening<'_>>().on_glow(glow::paint);
+
         let view = self.global::<MainView<'_>>();
 
         view.set_folder(slot_view(

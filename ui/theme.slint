@@ -45,6 +45,10 @@ export global Theme {
 export global Size {
     /// The person's interface size: 1 draws the design as measured.
     in property <float> interface: 1;
+    /// How much larger than at rest every measure is drawn while the window opens: the view dives
+    /// into the launcher, which comes to rest from a little larger. The design is laid out for the
+    /// window's own size all the while, so each measure grows by exactly this.
+    in-out property <float> zoom: 1;
     /// The smallest window the design is drawn in, before the interface size multiplies it.
     out property <length> smallest-width: 760px;
     out property <length> smallest-height: 560px;
@@ -72,7 +76,7 @@ export global Size {
     /// The way from the measured window up to the largest one: 0 to 1.
     out property <float> large: max(self.both, 1) - 1;
     /// One pixel of the design. At 2560 by 1440 the design is drawn 1.28 times as large.
-    out property <length> px: 1px * self.interface * (1 + 0.28 * self.large);
+    out property <length> px: 1px * self.interface * self.zoom * (1 + 0.28 * self.large);
 
     pure function step(value: float, small: float, base: float, large: float) -> float {
         value <= base
@@ -91,7 +95,7 @@ export global Size {
     public pure function at3(small: float, base: float, large: float) -> length {
         (self.both <= 1
             ? small + (base - small) * self.both
-            : base + (large - base) * (self.both - 1)) * 1px * self.interface
+            : base + (large - base) * (self.both - 1)) * 1px * self.interface * self.zoom
     }
 
     /// A width that follows the window's width alone: `small` at 760, `base` at 1000 and `large`
@@ -99,6 +103,6 @@ export global Size {
     public pure function wide(small: float, base: float, large: float) -> length {
         (self.across <= 1
             ? small + (base - small) * self.across
-            : base + (large - base) * (self.across - 1)) * 1px * self.interface
+            : base + (large - base) * (self.across - 1)) * 1px * self.interface * self.zoom
     }
 }

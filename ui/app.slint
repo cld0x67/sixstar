@@ -4,8 +4,10 @@ import { MainPage, MainView, Unfolding, WholePath } from "main-page.slint";
 import { PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
 import { BuildsPage, ModsPage, SavesPage } from "coming.slint";
 import { Ground } from "art.slint";
-import { Opening, StarRow, StarShape, Stars } from "stars.slint";
+import { StarRow, StarShape, Stars } from "stars.slint";
+import { Opening, OpeningFilm } from "opening.slint";
 
+export { Opening } from "opening.slint";
 export {
     MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
 } from "main-page.slint";
@@ -37,17 +39,26 @@ export component AppWindow inherits Window {
     in property <length> display-width;
     in property <length> display-height;
 
-    // How the window opens. The clock runs once, from 0 to 1 over `Opening.length`; a click or a
-    // key ends it at once.
+    // How the window opens: the film of `opening.slint`. Its two clocks run once each, from 0 to
+    // 1 at an even pace, the mark's build and then the dive into it; between them the mark holds
+    // still, on a timer and with nothing moving. A click or a key ends it all at once.
     private property <bool> opening-started;
     private property <bool> opening-skipped;
-    private property <float> clock: self.opening-started ? 1 : 0;
-    private property <bool> opened: self.opening-skipped || self.clock >= 1;
-    /// How far the page has come up behind the gliding stars.
-    private property <float> coming-up: self.opened ? 1
-        : clamp((self.clock * Opening.length - Opening.glide-start) / Opening.glide, 0, 1);
+    /// The mark has stood its hold, and the view dives into it.
+    private property <bool> diving;
+    private property <float> build;
+    private property <float> dive;
+    private property <bool> opened: self.opening-skipped || self.dive >= 1;
+    /// How much larger than at rest the launcher is drawn while the view dives into it.
+    private property <float> zoom: self.diving && !self.opened ? Opening.pushed(self.dive) : 1;
+    /// Set once and read back at once, it tells whether the desktop lets anything move: where
+    /// less motion is asked for, it stands at its end the moment it is set.
+    private property <bool> motion-asked;
+    private property <float> motion;
 
-    animate clock { duration: Opening.length; easing: linear; }
+    // Time itself runs evenly: every value the film draws from a clock is eased.
+    animate build, motion { duration: Opening.build-length; easing: linear; }
+    animate dive { duration: Opening.dive-length; easing: linear; }
 
     init => {
         Size.window-width = self.width;
@@ -59,6 +70,9 @@ export component AppWindow inherits Window {
     changed height => {
         Size.window-height = self.height;
     }
+    changed zoom => {
+        Size.zoom = self.zoom;
+    }
 
     title: "Sixstar";
     icon: @image-url("../assets/icon.svg");
@@ -69,40 +83,56 @@ export component AppWindow inherits Window {
     background: Theme.plum-page(self.width, self.height);
     default-font-family: Theme.text-font;
 
-    // Starts the opening once the window runs. The clock is read before it starts: a value that
-    // nothing has read yet would stand at its end at once, with nothing to show on the way.
+    // Before the window's first frame: with less motion there is no film, and the window opens
+    // on the launcher at once.
     Timer {
         interval: 0ms;
-        running: !root.opening-started;
+        running: !root.motion-asked;
         triggered => {
-            if (root.clock >= 0) {
-                root.opening-started = true;
+            root.motion-asked = true;
+            root.motion = 1;
+            if (root.motion >= 1) {
+                root.opening-skipped = true;
             }
         }
     }
 
-    Ground {
-        x: root.rail-width;
-        width: root.width - self.x;
-        columns-end: root.right-end - root.rail-width;
-        visible: root.coming-up > 0;
-        opacity: root.coming-up;
+    // Ends the mark's hold, which starts with the film. Until it fires nothing moves, so nothing
+    // is drawn again.
+    Timer {
+        interval: Opening.build-length + Opening.hold-length;
+        running: root.opening-started && !root.diving && !root.opened;
+        triggered => {
+            root.diving = true;
+            root.dive = 1;
+        }
     }
 
-    // Escape leads back to Play. It reaches here from the control the keyboard is on.
-    FocusScope {
-        enabled: false;
-        visible: root.coming-up > 0;
-        key-pressed(event) => {
-            if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
-                SettingsView.back();
-                return accept;
-            }
-            reject
+    // The launcher. It is not drawn before the dive. While the view dives into the mark it is
+    // drawn larger around the big star's middle, and comes to rest as the dive ends.
+    launcher := Rectangle {
+        x: root.width / 2 * (1 - root.zoom);
+        y: Opening.big-y(root.width, root.height) * (1 - root.zoom);
+        width: root.width * root.zoom;
+        height: root.height * root.zoom;
+        visible: root.diving || root.opened;
+
+        Ground {
+            x: root.rail-width;
+            width: parent.width - self.x;
+            columns-end: root.right-end - root.rail-width;
         }
 
-        Rectangle {
-            opacity: root.coming-up;
+        // Escape leads back to Play. It reaches here from the control the keyboard is on.
+        FocusScope {
+            enabled: false;
+            key-pressed(event) => {
+                if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
+                    SettingsView.back();
+                    return accept;
+                }
+                reject
+            }
 
             rail := Rectangle {
                 x: 0;
@@ -295,28 +325,22 @@ export component AppWindow inherits Window {
                 x: root.left-x;
                 y: root.top;
                 width: root.right-end - root.left-x;
-                height: root.height - self.y - root.bottom-edge;
+                height: launcher.height - self.y - root.bottom-edge;
             }
         }
-    }
 
-    // Over the page, which keeps clear of where they rest.
-    StarRow {
-        property <length> in-the-middle: Size.at3(49, 72, 92);
-
-        visible: !root.opened || (root.page == PageView.main && !root.asking);
-        shares: MainView.stars;
-        ready: MainView.stars-ready;
-        name: MainView.stars-name;
-        value: MainView.stars-value;
-        clock: root.clock;
-        rests: root.opened;
-        middle-size: self.in-the-middle;
-        middle-x: (root.width - 7.1 * self.in-the-middle) / 2;
-        middle-y: (root.height - self.in-the-middle) / 2;
-        rest-size: Stars.size;
-        rest-x: play.stars-x;
-        rest-y: play.stars-y;
+        // Over the page, which keeps clear of where they rest.
+        StarRow {
+            x: play.stars-x;
+            y: play.stars-y;
+            visible: root.page == PageView.main && !root.asking;
+            shares: MainView.stars;
+            ready: MainView.stars-ready;
+            name: MainView.stars-name;
+            value: MainView.stars-value;
+            rests: root.opened;
+            star: Stars.size;
+        }
     }
 
     // Above the stars too, so that a path read whole at the page's bottom stays readable; it
@@ -325,6 +349,21 @@ export component AppWindow inherits Window {
         unfolding: play.unfolding;
         room-top: play.top;
         room-bottom: root.height - root.bottom-edge;
+    }
+
+    // The film plays over everything until the window has opened. Its clock starts when the film
+    // says so: after the window's first frame, so that a slow first frame takes none of its time.
+    if !root.opened: OpeningFilm {
+        build: root.build;
+        dive: root.dive;
+        diving: root.diving;
+        started: root.opening-started;
+        ready => {
+            if (!root.opening-started && !root.opened) {
+                root.opening-started = true;
+                root.build = 1;
+            }
+        }
     }
 
     // While the window opens, a click or a key only ends the opening.
