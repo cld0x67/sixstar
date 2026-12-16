@@ -242,7 +242,8 @@ fn fills_a_small_disk() {
         }
     };
     assert_eq!(missing_with(&package, free(&data)), 1 << 20);
-    assert_eq!(missing_with(&package, free(&data) - (1 << 20) + 1), 1);
+    let one_short = free(&data).checked_sub(1 << 20).expect("room for the file") + 1;
+    assert_eq!(missing_with(&package, one_short), 1);
     assert!(missing_with(&package, u64::MAX) > u64::MAX - SMALL_DISK - 1);
     assert!(server.requests().is_empty());
     untouched("too little space");
@@ -250,6 +251,7 @@ fn fills_a_small_disk() {
     // The disk fills up during the download.
     let filler = data.join("filler");
     let (fills, served) = (filler.clone(), content.clone());
+    let (closed, filler_closed) = std::sync::mpsc::channel();
     let server = Server::start(move |number, request, stream| {
         if number > 0 {
             return send_file(stream, request, &served, "\"v1\"", None);
@@ -260,8 +262,13 @@ fn fills_a_small_disk() {
             "Content-Length: 1048576\r\nETag: \"v1\"\r\n",
         )?;
         stream.write_all(&served[..1 << 19])?;
-        let mut filler = fs::File::create(&fills)?;
-        while filler.write_all(&[0; 4096]).is_ok() {}
+        {
+            let mut filler = fs::File::create(&fills)?;
+            while filler.write_all(&[0; 4096]).is_ok() {}
+        }
+        if closed.send(()).is_err() {
+            return Ok(());
+        }
         stream.write_all(&served[1 << 19..])
     });
     let package = plain("2.0", &content, &[server.address("file")]);
@@ -272,14 +279,20 @@ fn fills_a_small_disk() {
     );
     untouched("a disk that fills up during the download");
     fs::remove_file(&filler).expect("make space again");
+    // POSIX unlink(): a deleted file's space is freed only once no process has it open.
+    filler_closed.recv().expect("the filler file is closed");
     // What was loaded counts as space that is not needed any more.
     let loaded = fs::metadata(data.join("tools/tool/.2.0.work/download"))
         .expect("the part")
         .len();
     assert!(loaded > 0);
-    let rest = (1 << 20) - loaded;
+    let rest = (1_u64 << 20)
+        .checked_sub(loaded)
+        .expect("a part no longer than the file");
     let exactly = Package {
-        unpacked_size: free(&data) - rest,
+        unpacked_size: free(&data)
+            .checked_sub(rest)
+            .expect("room for the rest of the file"),
         ..package
     };
     fetch_quick(&data, &exactly, server.door).expect("go on with space");
