@@ -336,6 +336,10 @@ pub struct Preset {
     pub memory_from: u32,
     /// The video memory it is no longer for, in MiB; `None` has no upper end.
     pub memory_to: Option<u32>,
+    /// The least RAM it is for, in MiB.
+    pub ram_from: u32,
+    /// The least processor cores it is for.
+    pub cores_from: u32,
     /// Of several choices with one name, the first whose `when` fits the computer counts.
     pub settings: Vec<Choice>,
     pub measured: Vec<Measurement>,
@@ -382,6 +386,7 @@ pub struct Size {
 
 /// What a preset did on a computer of ours.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Measurement {
     /// Average frames a second, without generated ones.
     pub frames: f64,
@@ -394,6 +399,10 @@ pub struct Measurement {
     /// In percent of the whole processor.
     pub processor_load: f64,
     pub machine: String,
+    /// The card it ran on.
+    pub card: String,
+    /// The name of the run.
+    pub run: String,
 }
 
 /// A known crash and what ends it.
@@ -497,6 +506,10 @@ pub enum Fault {
     Value { name: &'static str, value: String },
     #[error("it is for no amount of video memory")]
     Memory,
+    #[error("it is for no amount of RAM")]
+    Ram,
+    #[error("it is for no number of processor cores")]
+    Cores,
     #[error("the measurement on \"{0}\" cannot be true")]
     Measurement(String),
     #[error("it names neither an exit code nor a piece of the log")]
@@ -586,6 +599,8 @@ struct RawPreset {
     line: String,
     memory_from: u32,
     memory_to: Option<u32>,
+    ram_from: u32,
+    cores_from: u32,
     settings: Vec<RawChoice>,
     #[serde(default)]
     measured: Vec<Measurement>,
@@ -765,12 +780,20 @@ fn preset(entry: &str) -> Result<Preset, Fault> {
     if raw.memory_to.is_some_and(|to| to <= raw.memory_from) {
         return Err(Fault::Memory);
     }
+    if raw.ram_from == 0 {
+        return Err(Fault::Ram);
+    }
+    if raw.cores_from == 0 {
+        return Err(Fault::Cores);
+    }
     Ok(Preset {
         id: word("id", raw.id)?,
         name: text("name", raw.name, MAX_NAME)?,
         line: text("line under the name", raw.line, MAX_SENTENCE)?,
         memory_from: raw.memory_from,
         memory_to: raw.memory_to,
+        ram_from: raw.ram_from,
+        cores_from: raw.cores_from,
         settings: raw
             .settings
             .into_iter()
@@ -794,15 +817,17 @@ fn choice(raw: RawChoice) -> Result<Choice, Fault> {
     })
 }
 
-fn measurement(mut run: Measurement) -> Result<Measurement, Fault> {
-    run.machine = text("machine", run.machine, MAX_NAME)?;
-    let possible = run.frames > 0.0
-        && (0.0..=run.frames).contains(&run.lowest)
-        && (0.0..=100.0).contains(&run.processor_load);
+fn measurement(mut reading: Measurement) -> Result<Measurement, Fault> {
+    reading.machine = text("machine", reading.machine, MAX_NAME)?;
+    reading.card = text("card", reading.card, MAX_NAME)?;
+    reading.run = text("run", reading.run, MAX_NAME)?;
+    let possible = reading.frames > 0.0
+        && (0.0..=reading.frames).contains(&reading.lowest)
+        && (0.0..=100.0).contains(&reading.processor_load);
     if !possible {
-        return Err(Fault::Measurement(run.machine));
+        return Err(Fault::Measurement(reading.machine));
     }
-    Ok(run)
+    Ok(reading)
 }
 
 fn fix(entry: &str) -> Result<Fix, Fault> {

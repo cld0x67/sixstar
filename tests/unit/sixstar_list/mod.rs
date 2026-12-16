@@ -207,6 +207,8 @@ pub(crate) fn draft() -> Value {
             "line": "1080p, textures a bit softer. Made for 8 GB cards.",
             "memory_from": 7000,
             "memory_to": 9000,
+            "ram_from": 16384,
+            "cores_from": 6,
             "settings": [{ "name": "--console", "value": "series-s", "source": "larp" }],
         }],
         "fixes": [{
@@ -313,6 +315,8 @@ pub(crate) fn before(serial: u64) -> Value {
             "line": "Old line.",
             "memory_from": 7000,
             "memory_to": 9000,
+            "ram_from": 16384,
+            "cores_from": 6,
             "settings": [{ "name": "--console", "value": "series-s", "source": "larp" }],
         }],
         "fixes": [{

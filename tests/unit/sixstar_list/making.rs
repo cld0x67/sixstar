@@ -650,3 +650,27 @@ fn the_tool_keeps_the_launchers_file_size_limit() {
         .expect("a whole number");
     assert_eq!(crate::remote::MAX_FILE, launcher_limit);
 }
+
+#[test]
+fn draft_needs_and_measured_runs_reach_the_list() {
+    let home = Scratch::new("needs");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let server = Server::new();
+    serve(&server);
+    let mut draft_value = draft();
+    let preset = &mut draft_value["presets"][0];
+    preset["ram_from"] = json!(24576);
+    preset["cores_from"] = json!(10);
+    preset["measured"] = json!([{
+        "frames": 47.5, "lowest": 31.25, "video_memory": 14600, "ram": 20100,
+        "processor_load": 38.5, "machine": "RX 7900 XTX, Ryzen 9 7900X",
+        "card": "AMD Radeon RX 7900 XTX", "run": "balanced-night-1",
+    }]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("a list with needs and runs");
+    let list = read_json(&out.join("sixstar.json"));
+    assert_eq!(list["presets"][0], draft_value["presets"][0]);
+}

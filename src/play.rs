@@ -497,6 +497,8 @@ mod tests {
             line: "A line".to_owned(),
             memory_from: 0,
             memory_to: Some(7000),
+            ram_from: 16_384,
+            cores_from: 4,
             settings: vec![
                 choice("LARP_UPSCALER", "dlss", maker(CardMaker::Nvidia)),
                 choice("LARP_UPSCALER", "off", When::default()),
@@ -519,6 +521,8 @@ mod tests {
             line: "A line".to_owned(),
             memory_from: 7000,
             memory_to: None,
+            ram_from: 16_384,
+            cores_from: 6,
             settings: vec![
                 choice("LARP_UPSCALER", "dlss", maker(CardMaker::Nvidia)),
                 choice("LARP_UPSCALER", "fsr", maker(CardMaker::Amd)),

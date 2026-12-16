@@ -49,6 +49,8 @@ fn five_presets_with_their_limits_and_lines() {
                 preset.line.as_str(),
                 preset.memory_from,
                 preset.memory_to,
+                preset.ram_from,
+                preset.cores_from,
                 preset.measured.len(),
             )
         })
@@ -62,6 +64,8 @@ fn five_presets_with_their_limits_and_lines() {
                 "720p, textures much softer. Made for cards under 6 GB.",
                 0,
                 Some(5500),
+                16_384,
+                4,
                 0
             ),
             (
@@ -70,6 +74,8 @@ fn five_presets_with_their_limits_and_lines() {
                 "1080p, textures much softer. Made for 6 GB cards.",
                 5500,
                 Some(7000),
+                16_384,
+                6,
                 0
             ),
             (
@@ -78,6 +84,8 @@ fn five_presets_with_their_limits_and_lines() {
                 "1080p, textures a bit softer. Made for 8 GB cards.",
                 7000,
                 Some(9000),
+                16_384,
+                6,
                 0
             ),
             (
@@ -86,6 +94,8 @@ fn five_presets_with_their_limits_and_lines() {
                 "1440p on a 16:9 screen of 1440p or more, full textures. Made for 10 to 12 GB cards.",
                 9000,
                 Some(13500),
+                16_384,
+                8,
                 0
             ),
             (
@@ -94,6 +104,8 @@ fn five_presets_with_their_limits_and_lines() {
                 "1440p on a 16:9 screen of 1440p or more, 4K on a 4K screen from 20 GB, full textures. Made for cards with 16 GB and more.",
                 13500,
                 None,
+                32_768,
+                8,
                 0
             ),
         ]

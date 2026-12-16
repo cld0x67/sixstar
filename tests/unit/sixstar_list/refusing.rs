@@ -43,6 +43,69 @@ fn a_list_the_launcher_would_not_accept_is_refused_before_any_download() {
             Whole::Yes,
         ),
         (
+            "preset needs no RAM",
+            |draft| draft["presets"][0]["ram_from"] = json!(0),
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it is for no amount of RAM",
+            Whole::Yes,
+        ),
+        (
+            "preset needs no cores",
+            |draft| draft["presets"][0]["cores_from"] = json!(0),
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it is for no number of processor cores",
+            Whole::Yes,
+        ),
+        (
+            "preset without needs",
+            |draft| {
+                draft["presets"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("ram_from");
+            },
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it does not have the form this launcher reads: missing field `ram_from`",
+            Whole::Prefix,
+        ),
+        (
+            "unknown field beside the needs",
+            |draft| draft["presets"][0]["zz_new"] = json!(1),
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it does not have the form this launcher reads: unknown field `zz_new`",
+            Whole::Prefix,
+        ),
+        (
+            "measurement cannot be true",
+            |draft| {
+                draft["presets"][0]["measured"] = json!([{
+                    "frames": 0, "lowest": 0, "video_memory": 1, "ram": 1,
+                    "processor_load": 50, "machine": "a PC", "card": "a card", "run": "a run",
+                }]);
+            },
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: the measurement on \"a PC\" cannot be true",
+            Whole::Yes,
+        ),
+        (
+            "measurement without a card",
+            |draft| {
+                draft["presets"][0]["measured"] = json!([{
+                    "frames": 30, "lowest": 20, "video_memory": 1, "ram": 1,
+                    "processor_load": 50, "machine": "a PC", "card": "", "run": "a run",
+                }]);
+            },
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: the card is empty",
+            Whole::Yes,
+        ),
+        (
+            "unknown field in a measurement",
+            |draft| {
+                draft["presets"][0]["measured"] = json!([{
+                    "frames": 30, "lowest": 20, "video_memory": 1, "ram": 1,
+                    "processor_load": 50, "machine": "a PC", "card": "a card", "run": "a run",
+                    "zz_new": 1,
+                }]);
+            },
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it does not have the form this launcher reads: unknown field `zz_new`",
+            Whole::Prefix,
+        ),
+        (
             "setting value outside the table",
             |draft| {
                 draft["fixes"][0]["setting"] = json!({ "name": "LARP_FRAME_RATE", "value": "0" });

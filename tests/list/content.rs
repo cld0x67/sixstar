@@ -18,6 +18,8 @@ fn every_field_comes_back_as_written() {
         "name": "High",
         "line": "1440p. Made for 12 GB cards.",
         "memory_from": 9000,
+        "ram_from": 16384,
+        "cores_from": 8,
         "settings": [
             {
                 "name": "LARP_RESOLUTION", "value": "2560x1440", "source": "measured",
@@ -31,6 +33,7 @@ fn every_field_comes_back_as_written() {
         "measured": [{
             "frames": 47.5, "lowest": 31, "video_memory": 14600, "ram": 20100,
             "processor_load": 38.5, "machine": "RX 7900 XTX, Ryzen 9 7900X",
+            "card": "AMD Radeon RX 7900 XTX", "run": "night-1",
         }],
     });
     full["fixes"] = json!([
@@ -129,6 +132,8 @@ fn every_field_comes_back_as_written() {
             line: "1440p. Made for 12 GB cards.".to_owned(),
             memory_from: 9000,
             memory_to: None,
+            ram_from: 16_384,
+            cores_from: 8,
             settings: vec![
                 Choice {
                     setting: resolution("2560x1440"),
@@ -156,6 +161,8 @@ fn every_field_comes_back_as_written() {
                 ram: 20_100,
                 processor_load: 38.5,
                 machine: "RX 7900 XTX, Ryzen 9 7900X".to_owned(),
+                card: "AMD Radeon RX 7900 XTX".to_owned(),
+                run: "night-1".to_owned(),
             }],
         }]
     );
@@ -319,11 +326,11 @@ fn add_unknown_fields(value: &mut Value) {
 }
 
 /// Into every field of `fields` but the conditions; the fields of a preset or a fix themselves are
-/// their conditions too and get none.
+/// their conditions too and get none, and so does a preset's measurement.
 fn add_unknown_fields_beside(fields: &mut Map<String, Value>) {
     for (name, field) in fields.iter_mut() {
         match (name.as_str(), field) {
-            ("crash" | "when", _) => {}
+            ("crash" | "when" | "measured", _) => {}
             ("presets" | "fixes", Value::Array(entries)) => {
                 for entry in entries {
                     add_unknown_fields_beside(entry.as_object_mut().unwrap());
@@ -355,7 +362,7 @@ fn condition_this_launcher_does_not_know_costs_its_entry_alone() {
             "zz_new",
         ),
         ("fixes", &fix, "/crash/zz_new", json!(1), "zz_new"),
-        ("presets", &preset, "/ram_from", json!(32_768), "ram_from"),
+        ("presets", &preset, "/zz_new", json!(1), "zz_new"),
         ("fixes", &fix, "/when", json!({ "maker": "nvidia" }), "when"),
     ] {
         let reason = left_out(sort, entry, path, value.clone()).unwrap_or_default();
@@ -543,7 +550,7 @@ fn entry_that_makes_no_sense_costs_itself_alone() {
     let measured = |field: &str, value: Value| {
         let mut run = json!({
             "frames": 60, "lowest": 40, "video_memory": 1, "ram": 1, "processor_load": 100,
-            "machine": "a PC",
+            "machine": "a PC", "card": "a card", "run": "a run",
         });
         run[field] = value;
         json!([run])
@@ -566,6 +573,20 @@ fn entry_that_makes_no_sense_costs_itself_alone() {
             "/memory_from",
             json!(9000),
             "it is for no amount of video memory".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/ram_from",
+            json!(0),
+            "it is for no amount of RAM".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/cores_from",
+            json!(0),
+            "it is for no number of processor cores".to_owned(),
         ),
         (
             "presets",
@@ -606,8 +627,50 @@ fn entry_that_makes_no_sense_costs_itself_alone() {
             "presets",
             &preset,
             "/measured",
+            measured("processor_load", json!(-0.5)),
+            impossible.to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/measured",
             measured("machine", json!("")),
             "the machine is empty".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/measured",
+            measured("machine", json!("  ")),
+            "the machine is empty".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/measured",
+            measured("card", json!("")),
+            "the card is empty".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/measured",
+            measured("card", json!("  ")),
+            "the card is empty".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/measured",
+            measured("run", json!("")),
+            "the run is empty".to_owned(),
+        ),
+        (
+            "presets",
+            &preset,
+            "/measured",
+            measured("run", json!("  ")),
+            "the run is empty".to_owned(),
         ),
         (
             "fixes",
@@ -656,6 +719,56 @@ fn entry_that_makes_no_sense_costs_itself_alone() {
         None,
         "the control"
     );
+    for (field, value) in [
+        ("lowest", json!(0)),
+        ("lowest", json!(60)),
+        ("processor_load", json!(0)),
+        ("processor_load", json!(100)),
+    ] {
+        assert_eq!(
+            left_out(
+                "presets",
+                &preset,
+                "/measured",
+                measured(field, value.clone())
+            ),
+            None,
+            "the control at the edge: {field} {value}"
+        );
+    }
+    for field in ["card", "machine", "run"] {
+        let longest = "x".repeat(64);
+        assert_eq!(
+            left_out(
+                "presets",
+                &preset,
+                "/measured",
+                measured(field, longest.clone().into())
+            ),
+            None,
+            "the longest {field}"
+        );
+        assert_eq!(
+            left_out(
+                "presets",
+                &preset,
+                "/measured",
+                measured(field, format!("{longest}x").into())
+            ),
+            Some(format!("the {field} has 65 characters, more than 64")),
+            "too long {field}"
+        );
+        assert_eq!(
+            left_out(
+                "presets",
+                &preset,
+                "/measured",
+                measured(field, "one\u{7}".into())
+            ),
+            Some(format!("the {field} has a character that cannot be shown")),
+            "hidden {field}"
+        );
+    }
 
     let mut only_step = fix.clone();
     only_step.as_object_mut().unwrap().remove("setting");
@@ -846,4 +959,127 @@ fn list_without_what_setup_needs_is_refused() {
         Bench::refuse(&empty),
         "the larp entry of the list cannot be used: none of its entries can be used"
     );
+}
+
+#[test]
+fn preset_needs_and_measured_runs_come_back_as_written() {
+    let mut full = list(11);
+    full["presets"][0] = json!({
+        "id": "high",
+        "name": "High",
+        "line": "1440p. Made for 12 GB cards.",
+        "memory_from": 9000,
+        "memory_to": 13500,
+        "ram_from": 16384,
+        "cores_from": 8,
+        "settings": [{ "name": "--console", "value": "series-s", "source": "larp" }],
+        "measured": [
+            {
+                "frames": 47.5, "lowest": 31.25, "video_memory": 14600, "ram": 20100,
+                "processor_load": 38.5, "machine": "RX 7900 XTX, Ryzen 9 7900X",
+                "card": "AMD Radeon RX 7900 XTX", "run": "very-high-night-1",
+            },
+            {
+                "frames": 60.0, "lowest": 60.0, "video_memory": 1, "ram": 2,
+                "processor_load": 0.0, "machine": "PC", "card": "Card", "run": "second",
+            },
+        ],
+    });
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    assert_eq!(read.presets.len(), 1);
+    let preset = &read.presets[0];
+    assert_eq!((preset.ram_from, preset.cores_from), (16_384, 8));
+    assert_eq!(
+        preset.measured,
+        [
+            Measurement {
+                frames: 47.5,
+                lowest: 31.25,
+                video_memory: 14_600,
+                ram: 20_100,
+                processor_load: 38.5,
+                machine: "RX 7900 XTX, Ryzen 9 7900X".to_owned(),
+                card: "AMD Radeon RX 7900 XTX".to_owned(),
+                run: "very-high-night-1".to_owned(),
+            },
+            Measurement {
+                frames: 60.0,
+                lowest: 60.0,
+                video_memory: 1,
+                ram: 2,
+                processor_load: 0.0,
+                machine: "PC".to_owned(),
+                card: "Card".to_owned(),
+                run: "second".to_owned(),
+            },
+        ]
+    );
+
+    let without_run = list(11);
+    let read = Bench::read(&without_run);
+    assert_eq!(read.left_out, []);
+    assert_eq!(read.presets.len(), 1);
+    assert_eq!(read.presets[0].measured.len(), 0);
+}
+
+#[test]
+fn impossible_need_or_measurement_leaves_its_preset_out_alone() {
+    let with_needs = |change: fn(&mut Value)| {
+        let mut bad = preset("other");
+        change(&mut bad);
+        let mut changed = list(11);
+        changed["presets"].as_array_mut().unwrap().insert(0, bad);
+        Bench::read(&changed)
+    };
+    for (change, reason) in [
+        (
+            (|bad: &mut Value| bad["ram_from"] = json!(0)) as fn(&mut Value),
+            "it is for no amount of RAM".to_owned(),
+        ),
+        (
+            |bad| bad["cores_from"] = json!(0),
+            "it is for no number of processor cores".to_owned(),
+        ),
+        (
+            |bad| {
+                bad.as_object_mut().unwrap().remove("ram_from");
+            },
+            "it does not have the form this launcher reads: missing field `ram_from`".to_owned(),
+        ),
+        (
+            |bad| {
+                bad.as_object_mut().unwrap().remove("cores_from");
+            },
+            "it does not have the form this launcher reads: missing field `cores_from`".to_owned(),
+        ),
+        (
+            |bad| bad["zz_new"] = json!(1),
+            "it does not have the form this launcher reads: unknown field `zz_new`".to_owned(),
+        ),
+        (
+            |bad| {
+                bad["measured"] = json!([{
+                    "frames": 60, "lowest": 40, "video_memory": 1, "ram": 1, "processor_load": 100,
+                    "machine": "a PC", "card": "a card", "run": "a run", "zz_new": 1,
+                }]);
+            },
+            "it does not have the form this launcher reads: unknown field `zz_new`".to_owned(),
+        ),
+    ] {
+        let read = with_needs(change);
+        assert_eq!(read.left_out.len(), 1, "{reason}");
+        let left = &read.left_out[0];
+        assert_eq!(
+            (left.part, left.place, left.id.as_deref()),
+            ("preset", Some(1), Some("other"))
+        );
+        let text = left.to_string();
+        assert!(
+            text.starts_with(&format!("preset 1 (other) is left out: {reason}")),
+            "{text}"
+        );
+        assert_eq!(read.presets.len(), 1);
+        assert_eq!(read.presets[0].id, "balanced");
+    }
 }

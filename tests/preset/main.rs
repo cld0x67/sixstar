@@ -49,6 +49,8 @@ fn preset(id: &str, from: u32, to: Option<u32>, settings: Value) -> Value {
         "line": format!("the line of {id}"),
         "memory_from": from,
         "memory_to": to,
+        "ram_from": 16384,
+        "cores_from": 6,
     });
     preset["settings"] = settings;
     preset

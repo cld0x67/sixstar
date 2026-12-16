@@ -144,7 +144,7 @@ fn the_report_says_what_changed_against_the_list_before() {
             "larp linux/amd test_build: true -> false",
             "proton version: \"GE-Proton11-16\" -> \"GE-Proton11-17\"",
             "preset balanced line: \"Old line.\" -> \"1080p, textures a bit softer. Made for 8 GB cards.\"",
-            "preset low: removed (name \"Low\", line \"1080p, textures much softer. Made for 6 GB cards.\", memory_from 5500, memory_to 7000, settings: --console=series-s (larp), measured: (none))",
+            "preset low: removed (name \"Low\", line \"1080p, textures much softer. Made for 6 GB cards.\", memory_from 5500, memory_to 7000, ram_from 16384, cores_from 6, settings: --console=series-s (larp), measured: (none))",
             "fix frame-generation: added (crash: exit_codes=[-2005270523], cause: \"The graphics driver gave up.\", remedy: setting LARP_FRAME_GENERATION=off)",
         ]
     );
@@ -248,7 +248,7 @@ fn added_and_removed_entries_print_their_fields() {
         ]
     );
 
-    let low_summary = "name \"Low\", line \"1080p, textures much softer. Made for 6 GB cards.\", memory_from 5500, memory_to 7000, settings: --console=series-s (larp), measured: (none)";
+    let low_summary = "name \"Low\", line \"1080p, textures much softer. Made for 6 GB cards.\", memory_from 5500, memory_to 7000, ram_from 16384, cores_from 6, settings: --console=series-s (larp), measured: (none)";
     let mut new_with_low = new.clone();
     new_with_low["presets"]
         .as_array_mut()
@@ -474,6 +474,8 @@ fn changed_fields_and_orders_are_reported() {
     old_preset["presets"][0]["name"] = json!("Old Balanced");
     old_preset["presets"][0]["memory_from"] = json!(6000);
     old_preset["presets"][0]["memory_to"] = json!(9500);
+    old_preset["presets"][0]["ram_from"] = json!(8192);
+    old_preset["presets"][0]["cores_from"] = json!(4);
     old_preset["presets"][0]["settings"][0]["value"] = json!("series-x");
     old_preset["presets"][0]["measured"] = json!([{
         "frames": 30.0,
@@ -482,6 +484,8 @@ fn changed_fields_and_orders_are_reported() {
         "ram": 16000,
         "processor_load": 80.0,
         "machine": "box",
+        "card": "Old card",
+        "run": "old-run",
     }]);
     assert_eq!(
         crate::report::changes(&parsed(&old_preset), "", &parsed(&new), ""),
@@ -490,8 +494,10 @@ fn changed_fields_and_orders_are_reported() {
             "preset balanced name: \"Old Balanced\" -> \"Balanced\"".to_owned(),
             "preset balanced memory_from: 6000 -> 7000".to_owned(),
             "preset balanced memory_to: 9500 -> 9000".to_owned(),
+            "preset balanced ram_from: 8192 -> 16384".to_owned(),
+            "preset balanced cores_from: 4 -> 6".to_owned(),
             "preset balanced settings: --console=series-x (larp) -> --console=series-s (larp)".to_owned(),
-            "preset balanced measured: frames=30 lowest=20 video_memory=8000 ram=16000 processor_load=80 machine=\"box\" -> (none)".to_owned(),
+            "preset balanced measured: frames=30 lowest=20 video_memory=8000 ram=16000 processor_load=80 machine=\"box\" card=\"Old card\" run=\"old-run\" -> (none)".to_owned(),
         ]
     );
 

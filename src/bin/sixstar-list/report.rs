@@ -234,13 +234,15 @@ fn measured_text(measured: &[Measurement]) -> String {
         .iter()
         .map(|run| {
             format!(
-                "frames={} lowest={} video_memory={} ram={} processor_load={} machine={}",
+                "frames={} lowest={} video_memory={} ram={} processor_load={} machine={} card={} run={}",
                 run.frames,
                 run.lowest,
                 run.video_memory,
                 run.ram,
                 run.processor_load,
-                quote(&run.machine)
+                quote(&run.machine),
+                quote(&run.card),
+                quote(&run.run)
             )
         })
         .collect::<Vec<_>>()
@@ -320,11 +322,13 @@ fn larp_summary(larp: &Larp) -> String {
 
 fn preset_summary(preset: &Preset) -> String {
     format!(
-        "name {}, line {}, memory_from {}, memory_to {}, settings: {}, measured: {}",
+        "name {}, line {}, memory_from {}, memory_to {}, ram_from {}, cores_from {}, settings: {}, measured: {}",
         quote(&preset.name),
         quote(&preset.line),
         preset.memory_from,
         memory_to_text(preset.memory_to),
+        preset.ram_from,
+        preset.cores_from,
         settings_text(&preset.settings),
         measured_text(&preset.measured)
     )
@@ -474,6 +478,18 @@ fn diff_presets(before: &[Preset], after: &[Preset], out: &mut Vec<String>) {
                     &format!("preset {id} memory_to"),
                     &memory_to_text(preset.memory_to),
                     &memory_to_text(next.memory_to),
+                );
+                push(
+                    out,
+                    &format!("preset {id} ram_from"),
+                    &preset.ram_from.to_string(),
+                    &next.ram_from.to_string(),
+                );
+                push(
+                    out,
+                    &format!("preset {id} cores_from"),
+                    &preset.cores_from.to_string(),
+                    &next.cores_from.to_string(),
                 );
                 push(
                     out,

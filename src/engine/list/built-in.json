@@ -146,6 +146,8 @@
       "line": "720p, textures much softer. Made for cards under 6 GB.",
       "memory_from": 0,
       "memory_to": 5500,
+      "ram_from": 16384,
+      "cores_from": 4,
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "--stream-budget", "value": "2400", "source": "larp" },
@@ -166,6 +168,8 @@
       "line": "1080p, textures much softer. Made for 6 GB cards.",
       "memory_from": 5500,
       "memory_to": 7000,
+      "ram_from": 16384,
+      "cores_from": 6,
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "--stream-budget", "value": "2400", "source": "larp" },
@@ -186,6 +190,8 @@
       "line": "1080p, textures a bit softer. Made for 8 GB cards.",
       "memory_from": 7000,
       "memory_to": 9000,
+      "ram_from": 16384,
+      "cores_from": 6,
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
@@ -205,6 +211,8 @@
       "line": "1440p on a 16:9 screen of 1440p or more, full textures. Made for 10 to 12 GB cards.",
       "memory_from": 9000,
       "memory_to": 13500,
+      "ram_from": 16384,
+      "cores_from": 8,
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "LARP_RESOLUTION", "value": "2560x1440", "source": "larp", "when": { "display_from": { "width": 2560, "height": 1440 } } },
@@ -227,6 +235,8 @@
       "name": "Very High",
       "line": "1440p on a 16:9 screen of 1440p or more, 4K on a 4K screen from 20 GB, full textures. Made for cards with 16 GB and more.",
       "memory_from": 13500,
+      "ram_from": 32768,
+      "cores_from": 8,
       "settings": [
         { "name": "--console", "value": "series-x", "source": "larp" },
         { "name": "LARP_RESOLUTION", "value": "3840x2160", "source": "measured", "when": { "memory_from": 20000, "display_from": { "width": 3840, "height": 2160 } } },
