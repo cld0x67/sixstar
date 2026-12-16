@@ -506,9 +506,9 @@ pub enum Fault {
     Value { name: &'static str, value: String },
     #[error("it is for no amount of video memory")]
     Memory,
-    #[error("it is for no amount of RAM")]
+    #[error("it needs no RAM")]
     Ram,
-    #[error("it is for no number of processor cores")]
+    #[error("it needs no processor cores")]
     Cores,
     #[error("the measurement on \"{0}\" cannot be true")]
     Measurement(String),

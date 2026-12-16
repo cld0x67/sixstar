@@ -45,13 +45,13 @@ fn a_list_the_launcher_would_not_accept_is_refused_before_any_download() {
         (
             "preset needs no RAM",
             |draft| draft["presets"][0]["ram_from"] = json!(0),
-            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it is for no amount of RAM",
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it needs no RAM",
             Whole::Yes,
         ),
         (
             "preset needs no cores",
             |draft| draft["presets"][0]["cores_from"] = json!(0),
-            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it is for no number of processor cores",
+            "the launcher of today would leave entries out:\npreset 1 (balanced) is left out: it needs no processor cores",
             Whole::Yes,
         ),
         (

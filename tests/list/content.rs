@@ -579,14 +579,14 @@ fn entry_that_makes_no_sense_costs_itself_alone() {
             &preset,
             "/ram_from",
             json!(0),
-            "it is for no amount of RAM".to_owned(),
+            "it needs no RAM".to_owned(),
         ),
         (
             "presets",
             &preset,
             "/cores_from",
             json!(0),
-            "it is for no number of processor cores".to_owned(),
+            "it needs no processor cores".to_owned(),
         ),
         (
             "presets",
@@ -1035,11 +1035,11 @@ fn impossible_need_or_measurement_leaves_its_preset_out_alone() {
     for (change, reason) in [
         (
             (|bad: &mut Value| bad["ram_from"] = json!(0)) as fn(&mut Value),
-            "it is for no amount of RAM".to_owned(),
+            "it needs no RAM".to_owned(),
         ),
         (
             |bad| bad["cores_from"] = json!(0),
-            "it is for no number of processor cores".to_owned(),
+            "it needs no processor cores".to_owned(),
         ),
         (
             |bad| {
