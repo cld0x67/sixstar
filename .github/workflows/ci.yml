@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     # Four tests need a host this runner is not:
     # - desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing:
     #   Ubuntu 26.04 ships KWin 6.6, whose security-context clients still see
@@ -212,13 +212,16 @@ jobs:
       # The mac image's package-managed rustup leaves no ~/.cargo/bin, so it
       # exists only after a rust-cache hit (measured 2026-11-12); cargo searches
       # its home's bin dir for subcommands even off PATH (rust-lang/cargo#11020),
-      # so creating it suffices.
+      # so creating it suffices. The windows image's curl checks certificate
+      # revocation through Schannel and fails the whole leg when the revocation
+      # server is offline (CRYPT_E_REVOCATION_OFFLINE, 2026-12-15); best effort
+      # still refuses a revoked certificate.
       - name: install nextest
         shell: bash
         run: |
           bin="${CARGO_HOME:-$HOME/.cargo}/bin"
           mkdir -p "$bin"
-          curl -LsSf https://get.nexte.st/latest/${{ matrix.os == 'macos-latest' && 'mac' || 'linux' }} | tar zxf - -C "$bin"
+          curl -LsSf ${{ matrix.os == 'windows-latest' && '--ssl-revoke-best-effort' || '' }} https://get.nexte.st/latest/${{ matrix.os == 'windows-latest' && 'windows-tar' || matrix.os == 'macos-latest' && 'mac' || 'linux' }} | tar zxf - -C "$bin"
       # `--locked` on every leg that resolves dependencies, so a `Cargo.lock` the
       # committed manifest no longer matches reds here instead of being silently
       # updated in the runner and thrown away with it.
