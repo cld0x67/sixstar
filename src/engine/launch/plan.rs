@@ -53,7 +53,7 @@ pub struct Inputs<'a> {
     /// The card the game runs on, when one is known.
     pub card: Option<&'a Card>,
     /// The preset's settings and the person's single changes, as plain values: of two with one
-    /// name, the later one counts.
+    /// name, the later one counts. A name the Proton page's switches decide is ignored.
     pub preset: &'a [Setting],
     pub ready: &'a Ready,
     pub game: &'a Joined,
@@ -185,13 +185,16 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     }
     let mut larp_arguments = Arguments::default();
     for setting in inputs.preset {
+        // The Proton page's switches alone decide their names over a preset, a fix or a single
+        // change: the page shows what runs.
+        if setting.switch_decided() {
+            continue;
+        }
         match setting.allowed().place {
             Place::Variable => variables.set(setting.name(), setting.value()),
             Place::Argument => larp_arguments.set(setting.name(), setting.value()),
         }
     }
-    // The page's ntsync and HDR switches alone decide these names, over whatever a preset or fix
-    // gave them: the page shows what runs.
     for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
         if settings.hdr {
             variables.set(name, "1");

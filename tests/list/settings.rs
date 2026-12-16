@@ -314,11 +314,18 @@ fn debug_variables_refuse_a_path_and_path_named_variables_stay_out() {
     }
 }
 
-/// A preset or known fix naming the ntsync or HDR switch's variables stays in the list whole,
-/// never skipped or marked unknown: the start decides those names.
+/// A preset or known fix naming a variable the Proton page's switches decide stays in the list
+/// whole, never skipped or marked unknown: the start decides those names.
 #[test]
 fn switch_decided_names_keep_a_preset_and_a_fix_in_the_list() {
-    for name in ["PROTON_NO_NTSYNC", "PROTON_ENABLE_HDR", "LARP_HDR"] {
+    for name in [
+        "PROTON_NO_NTSYNC",
+        "PROTON_ENABLE_HDR",
+        "LARP_HDR",
+        "PROTON_FORCE_HDR",
+        "WAYLANDDRV_RAWINPUT",
+        "PROTON_NO_WM_DECORATION",
+    ] {
         for value in ["0", "1"] {
             let mut full = list(11);
             full["presets"][0]["settings"] = json!([

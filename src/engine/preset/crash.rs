@@ -18,14 +18,18 @@ pub struct Run<'a> {
 }
 
 /// The first fix of the list whose crash the run's end matches. A game that the person stopped or
-/// that ended without an error gets none, and so does a fix whose setting already has its value.
+/// that ended without an error gets none, and so does a fix whose setting already has its value or
+/// whose name the Proton page's switches decide.
 pub fn fix<'a>(list: &'a List, run: &Run<'_>) -> Option<&'a Fix> {
     let Verdict::Crashed(crashed) = &run.ending.verdict else {
         return None;
     };
     list.fixes.iter().find(|fix| {
         let wanted = match &fix.remedy {
-            Remedy::Setting(setting) => run.launch.value(setting.name()) != Some(setting.value()),
+            Remedy::Setting(setting) => {
+                !setting.switch_decided()
+                    && run.launch.value(setting.name()) != Some(setting.value())
+            }
             Remedy::Step(_) => true,
         };
         wanted && matches(&fix.crash, crashed.code, run)

@@ -47,6 +47,11 @@ impl Setting {
     pub fn allowed(&self) -> &'static Allowed {
         self.allowed
     }
+
+    /// Whether the Proton page's switches decide this setting's name.
+    pub(crate) fn switch_decided(&self) -> bool {
+        SWITCH_DECIDED.contains(&self.name())
+    }
 }
 
 /// One row of the table.
@@ -111,6 +116,18 @@ const MEMORY: &str = "a number that caps memory the game uses";
 const SHADERS: &str = "changes when shaders are compiled or kept in memory, never where";
 const DRIVER: &str = "switches one way the graphics driver or larp copies and lays out memory";
 const WINDOW: &str = "changes how the game's own window takes the mouse or draws its frame";
+
+/// The names the Proton page's switches decide: the start takes their values from the switches
+/// alone, never from a preset, a fix or a single change.
+const SWITCH_DECIDED: [&str; 7] = [
+    "PROTON_NO_NTSYNC",
+    "PROTON_ENABLE_HDR",
+    "DXVK_HDR",
+    "LARP_HDR",
+    "PROTON_FORCE_HDR",
+    "PROTON_NO_WM_DECORATION",
+    "WAYLANDDRV_RAWINPUT",
+];
 
 pub static ALLOWED: &[Allowed] = &[
     argument(

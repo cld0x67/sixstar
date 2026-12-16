@@ -125,6 +125,58 @@ fn first_matching_fix_counts_and_one_whose_value_is_set_is_passed() {
     );
 }
 
+/// A fix whose only change is a name the Proton page's switches decide is never offered, because
+/// its button would change nothing.
+#[test]
+fn a_fix_naming_a_switch_decided_setting_is_never_offered() {
+    let names = [
+        "PROTON_NO_NTSYNC",
+        "PROTON_ENABLE_HDR",
+        "LARP_HDR",
+        "PROTON_FORCE_HDR",
+        "PROTON_NO_WM_DECORATION",
+        "WAYLANDDRV_RAWINPUT",
+    ];
+    let crash = json!({ "exit_codes": [3] });
+    let ending = crashed(Some(3), &[]);
+    for name in names {
+        for value in ["0", "1"] {
+            let only = with_fixes(json!([setting("switch", &crash, name, value)]));
+            assert_eq!(
+                fixed(&only, &ending, System::Linux, None, "v1", &[]),
+                None,
+                "{name}={value}"
+            );
+            let list = with_fixes(json!([
+                setting("switch", &crash, name, value),
+                setting("scale", &crash, "LARP_UPSCALER_SCALE", "quality"),
+            ]));
+            let other = if value == "1" { "0" } else { "1" };
+            let sets: [Vec<(&str, &str)>; 3] =
+                [Vec::new(), vec![(name, value)], vec![(name, other)]];
+            for set in &sets {
+                assert_eq!(
+                    fixed(&list, &ending, System::Linux, None, "v1", set).as_deref(),
+                    Some("scale"),
+                    "{name}={value} set={set:?}"
+                );
+            }
+            assert_eq!(
+                fixed(
+                    &list,
+                    &ending,
+                    System::Linux,
+                    None,
+                    "v1",
+                    &[("LARP_UPSCALER_SCALE", "quality")],
+                ),
+                None,
+                "{name}={value}"
+            );
+        }
+    }
+}
+
 #[test]
 fn every_condition_has_to_hold() {
     let list = with_fixes(json!([step(

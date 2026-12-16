@@ -698,6 +698,120 @@ fn a_variable_of_the_person_comes_after_the_hdr_switch() {
     }
 }
 
+/// A preset or known fix's HDR and Wayland driver names never decide over the Proton page's
+/// switches, and the rest of the preset still reaches the start.
+#[test]
+fn preset_hdr_and_wayland_driver_names_follow_the_switches_and_the_rest_reaches_the_start() {
+    let fixture = Fixture::new();
+    let names = [
+        "PROTON_FORCE_HDR",
+        "WAYLANDDRV_RAWINPUT",
+        "PROTON_NO_WM_DECORATION",
+    ];
+    let rest = [
+        setting("LARP_FRAME_RATE", "30"),
+        setting("--console", "series-x"),
+    ];
+    for hdr in [true, false] {
+        for raw_input in [true, false] {
+            for no_frame in [true, false] {
+                for value in ["0", "1"] {
+                    let mut preset: Vec<Setting> =
+                        names.iter().map(|name| setting(name, value)).collect();
+                    preset.extend(rest.iter().cloned());
+                    let mut settings = sound_off();
+                    settings.hdr = hdr;
+                    if raw_input {
+                        settings
+                            .wayland_driver_options
+                            .insert("WAYLANDDRV_RAWINPUT".to_owned(), "1".to_owned());
+                    }
+                    if no_frame {
+                        settings
+                            .wayland_driver_options
+                            .insert("PROTON_NO_WM_DECORATION".to_owned(), "1".to_owned());
+                    }
+                    let start = fixture.plan(&settings, None, &preset).expect("a start");
+                    let mut expected = with(common(&fixture), &[("LARP_FRAME_RATE", "30")]);
+                    if hdr {
+                        for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
+                            expected.insert(name.to_owned(), "1".to_owned());
+                        }
+                    }
+                    if raw_input {
+                        expected.insert("WAYLANDDRV_RAWINPUT".to_owned(), "1".to_owned());
+                    }
+                    if no_frame {
+                        expected.insert("PROTON_NO_WM_DECORATION".to_owned(), "1".to_owned());
+                    }
+                    assert_eq!(
+                        variables(&start),
+                        expected,
+                        "hdr={hdr} raw_input={raw_input} no_frame={no_frame} value={value}"
+                    );
+                    assert_eq!(
+                        start.larp_arguments,
+                        ["--console", "series-x"],
+                        "hdr={hdr} raw_input={raw_input} no_frame={no_frame} value={value}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A person's own extra variable on the Proton page comes after the HDR and Wayland driver
+/// switches: the page shows what they typed.
+#[test]
+fn a_variable_of_the_person_comes_after_the_hdr_and_wayland_driver_switches() {
+    let fixture = Fixture::new();
+    let cases: [(bool, &str, Added); 2] = [
+        (false, "1", &[("PROTON_FORCE_HDR", "1")]),
+        (
+            true,
+            "0",
+            &[
+                ("PROTON_ENABLE_HDR", "1"),
+                ("DXVK_HDR", "1"),
+                ("LARP_HDR", "1"),
+                ("PROTON_FORCE_HDR", "0"),
+            ],
+        ),
+    ];
+    for (hdr, value, expected) in cases {
+        let mut settings = sound_off();
+        settings.hdr = hdr;
+        settings
+            .extra_variables
+            .insert("PROTON_FORCE_HDR".to_owned(), value.to_owned());
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        assert_eq!(
+            variables(&start),
+            with(common(&fixture), expected),
+            "PROTON_FORCE_HDR={value} hdr={hdr}"
+        );
+    }
+    for name in ["WAYLANDDRV_RAWINPUT", "PROTON_NO_WM_DECORATION"] {
+        for on in [true, false] {
+            let mut settings = sound_off();
+            if on {
+                settings
+                    .wayland_driver_options
+                    .insert(name.to_owned(), "1".to_owned());
+            }
+            settings
+                .extra_variables
+                .insert(name.to_owned(), "0".to_owned());
+            let start = fixture.plan(&settings, None, &[]).expect("a start");
+            assert_eq!(
+                variables(&start),
+                with(common(&fixture), &[(name, "0")]),
+                "{name}=0 with its switch on={on}"
+            );
+        }
+    }
+}
+
 /// The built-in list's presets and fixes start with the same variables as before the switches
 /// decided over their ntsync and HDR names: captured on `6cd8e70` before that change.
 #[test]
