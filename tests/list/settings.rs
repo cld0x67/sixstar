@@ -1,7 +1,7 @@
 //! What a list can set, and what it cannot.
 
 use serde_json::json;
-use sixstar::engine::list::{ALLOWED, Place, Remedy, Setting, Values};
+use sixstar::engine::list::{ALLOWED, Fault, Place, Remedy, Setting, Values};
 
 use crate::bench::{Bench, fix, list, preset};
 
@@ -17,6 +17,11 @@ fn setting_outside_the_table_costs_its_entry_alone() {
         "LD_PRELOAD",
         "PROTON_ENABLE_WAYLAND",
         "VK_ADD_LAYER_PATH",
+        "VK_ICD_FILENAMES",
+        "DXVK_LOG_PATH",
+        "VKD3D_LOG_FILE",
+        "PROTON_LOG_DIR",
+        "DXVK_CONFIG_FILE",
         "PATH",
         "LARP_WINE_NO_SPARSE",
         "LARP_KEEP_GRAPHICS_PIPELINES",
@@ -163,6 +168,15 @@ fn table_is_the_one_that_was_checked_against_the_programs() {
             "PROTON_FORCE_HDR",
             "PROTON_NO_WM_DECORATION",
             "WAYLANDDRV_RAWINPUT",
+            "PROTON_LOG",
+            "PROTON_FSR4_INDICATOR",
+            "PROTON_DLSS_INDICATOR",
+            "DXVK_HUD",
+            "DXVK_LOG_LEVEL",
+            "DXVK_DEBUG",
+            "VKD3D_DEBUG",
+            "VKD3D_SHADER_DEBUG",
+            "WINEDEBUG",
         ]
     );
     for allowed in ALLOWED {
@@ -185,10 +199,117 @@ fn table_is_the_one_that_was_checked_against_the_programs() {
                 );
                 vec![least.to_string(), most.to_string()]
             }
+            Values::Pathless => {
+                Setting::new(name, "1").unwrap();
+                for bad in ["/tmp/x", "\\tmp\\x", ".."] {
+                    assert!(Setting::new(name, bad).is_err(), "{name}={bad}");
+                }
+                vec!["1".to_owned()]
+            }
         };
         for value in values {
             let setting = Setting::new(name, &value).unwrap();
             assert_eq!((setting.name(), setting.value()), (name, value.as_str()));
         }
+    }
+}
+
+#[test]
+fn debug_variables_take_their_documented_pathless_values() {
+    let cases: &[(&str, &[&str])] = &[
+        ("PROTON_LOG", &["1", "+timestamp,+seh,+tid"]),
+        ("PROTON_FSR4_INDICATOR", &["0", "1"]),
+        ("PROTON_DLSS_INDICATOR", &["0", "1"]),
+        (
+            "DXVK_HUD",
+            &[
+                "1",
+                "full",
+                "devinfo,fps,gpuload",
+                "fps,scale=1.5,opacity=0.5",
+            ],
+        ),
+        (
+            "DXVK_LOG_LEVEL",
+            &["none", "error", "warn", "info", "debug"],
+        ),
+        ("DXVK_DEBUG", &["capture", "hang", "markers", "validation"]),
+        (
+            "VKD3D_DEBUG",
+            &["none", "err", "info", "fixme", "warn", "trace"],
+        ),
+        (
+            "VKD3D_SHADER_DEBUG",
+            &["none", "err", "info", "fixme", "warn", "trace"],
+        ),
+        (
+            "WINEDEBUG",
+            &[
+                "-all",
+                "+relay",
+                "warn+all",
+                "fixme-all,warn+cursor,+relay",
+                "+timestamp,+pid,+tid,+seh",
+            ],
+        ),
+    ];
+    for &(name, values) in cases {
+        for &value in values {
+            let setting =
+                Setting::new(name, value).unwrap_or_else(|fault| panic!("{name}={value}: {fault}"));
+            assert_eq!((setting.name(), setting.value()), (name, value));
+            assert_eq!(setting.allowed().place, Place::Variable, "{name}");
+        }
+    }
+}
+
+#[test]
+fn debug_variables_refuse_a_path_and_path_named_variables_stay_out() {
+    let added: [&'static str; 9] = [
+        "PROTON_LOG",
+        "PROTON_FSR4_INDICATOR",
+        "PROTON_DLSS_INDICATOR",
+        "DXVK_HUD",
+        "DXVK_LOG_LEVEL",
+        "DXVK_DEBUG",
+        "VKD3D_DEBUG",
+        "VKD3D_SHADER_DEBUG",
+        "WINEDEBUG",
+    ];
+    for name in added {
+        for value in ["/tmp/x", "\\tmp\\x", "C:\\windows", "../x", "a..b", ""] {
+            assert_eq!(
+                Setting::new(name, value),
+                Err(Fault::Value {
+                    name,
+                    value: value.to_owned(),
+                }),
+                "{name}={value}"
+            );
+        }
+    }
+    // Every Wine program prints Wine's usage on this word and ends at once.
+    assert_eq!(
+        Setting::new("WINEDEBUG", "help"),
+        Err(Fault::Value {
+            name: "WINEDEBUG",
+            value: "help".to_owned(),
+        })
+    );
+    for name in [
+        "VK_ICD_FILENAMES",
+        "DXVK_LOG_PATH",
+        "VKD3D_LOG_FILE",
+        "PROTON_LOG_DIR",
+        "DXVK_CONFIG_FILE",
+        "DXVK_SHADER_CACHE_PATH",
+        "VKD3D_DESCRIPTOR_QA_LOG",
+        "PROTON_DEBUG_DIR",
+    ] {
+        assert_eq!(
+            Setting::new(name, "1"),
+            Err(Fault::UnknownSetting(name.to_owned())),
+            "{name}"
+        );
     }
 }

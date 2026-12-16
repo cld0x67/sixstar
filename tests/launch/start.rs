@@ -350,6 +350,7 @@ fn every_variable_of_the_table_of_settings_reaches_a_sandboxed_game() {
         let value = match allowed.values {
             sixstar::engine::list::Values::OneOf(values) => values[0].to_owned(),
             sixstar::engine::list::Values::Whole { least, .. } => least.to_string(),
+            sixstar::engine::list::Values::Pathless => "1".to_owned(),
         };
         settings
             .extra_variables
@@ -362,6 +363,49 @@ fn every_variable_of_the_table_of_settings_reaches_a_sandboxed_game() {
     let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
     assert_eq!(fixture.log_text(), expected);
+}
+
+#[test]
+fn debug_variables_of_the_proton_page_reach_the_game_with_and_without_the_sandbox() {
+    let debug = [
+        ("PROTON_LOG", "1"),
+        ("PROTON_FSR4_INDICATOR", "1"),
+        ("PROTON_DLSS_INDICATOR", "1"),
+        ("DXVK_HUD", "fps,gpuload"),
+        ("DXVK_LOG_LEVEL", "debug"),
+        ("DXVK_DEBUG", "markers"),
+        ("VKD3D_DEBUG", "warn"),
+        ("VKD3D_SHADER_DEBUG", "fixme"),
+        ("WINEDEBUG", "+seh,+tid"),
+    ];
+    for sandbox_off in [false, true] {
+        let fixture = Fixture::new();
+        fixture.umu("env | sort");
+        let mut settings = Settings::default();
+        settings.sound = false;
+        settings.sandbox_off = sandbox_off;
+        for (name, value) in debug {
+            settings
+                .extra_variables
+                .insert(name.to_owned(), value.to_owned());
+        }
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        let outcome =
+            run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+        assert_eq!(
+            outcome.ending.verdict,
+            Verdict::Ended,
+            "sandbox off: {sandbox_off}"
+        );
+        let game = environment(&fixture.log_text());
+        for (name, value) in debug {
+            assert_eq!(
+                game.get(name).map(String::as_str),
+                Some(value),
+                "{name}, sandbox off: {sandbox_off}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -390,6 +390,22 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
     settings
         .extra_variables
         .insert("LARP_PIPELINE_BLOBS".to_owned(), "0".to_owned());
+    let debug = [
+        ("PROTON_LOG", "1"),
+        ("PROTON_FSR4_INDICATOR", "1"),
+        ("PROTON_DLSS_INDICATOR", "1"),
+        ("DXVK_HUD", "fps,gpuload"),
+        ("DXVK_LOG_LEVEL", "debug"),
+        ("DXVK_DEBUG", "markers"),
+        ("VKD3D_DEBUG", "warn"),
+        ("VKD3D_SHADER_DEBUG", "fixme"),
+        ("WINEDEBUG", "+seh,+tid"),
+    ];
+    for (name, value) in debug {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
     let start = fixture.plan(&settings, None, &[]).expect("a start");
     let mut expected = with(
         common(&fixture),
@@ -401,6 +417,9 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
             ("LARP_PIPELINE_BLOBS", "0"),
         ],
     );
+    for (name, value) in debug {
+        expected.insert(name.to_owned(), value.to_owned());
+    }
     // With larp's own cache off, vkd3d-proton keeps its own.
     expected.remove("VKD3D_CONFIG");
     assert_eq!(variables(&start), expected);
@@ -432,6 +451,47 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
             Fault::Value {
                 name: "LARP_FRAME_RATE",
                 value: "0".to_owned(),
+            },
+        ),
+        (
+            "VK_ICD_FILENAMES",
+            "/usr/share/vulkan/icd.d/radeon_icd.json",
+            Fault::UnknownSetting("VK_ICD_FILENAMES".to_owned()),
+        ),
+        (
+            "DXVK_LOG_PATH",
+            "/tmp/dxvk",
+            Fault::UnknownSetting("DXVK_LOG_PATH".to_owned()),
+        ),
+        (
+            "VKD3D_LOG_FILE",
+            "/tmp/vkd3d.log",
+            Fault::UnknownSetting("VKD3D_LOG_FILE".to_owned()),
+        ),
+        (
+            "PROTON_LOG_DIR",
+            "/tmp/proton",
+            Fault::UnknownSetting("PROTON_LOG_DIR".to_owned()),
+        ),
+        (
+            "DXVK_CONFIG_FILE",
+            "/tmp/dxvk.conf",
+            Fault::UnknownSetting("DXVK_CONFIG_FILE".to_owned()),
+        ),
+        (
+            "DXVK_HUD",
+            "../hud",
+            Fault::Value {
+                name: "DXVK_HUD",
+                value: "../hud".to_owned(),
+            },
+        ),
+        (
+            "WINEDEBUG",
+            "+seh/../x",
+            Fault::Value {
+                name: "WINEDEBUG",
+                value: "+seh/../x".to_owned(),
             },
         ),
     ] {

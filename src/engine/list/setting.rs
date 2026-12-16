@@ -77,6 +77,10 @@ pub enum Values {
         least: u32,
         most: u32,
     },
+    /// One or more ASCII letters, digits or `._+-=,`, never holding `..` or a path separator, and
+    /// never `help`, on which every Wine program prints Wine's usage and ends at once (measured
+    /// 2026-12-16).
+    Pathless,
 }
 
 impl Values {
@@ -87,11 +91,20 @@ impl Values {
             Self::Whole { least, most } => value.parse().is_ok_and(|number: u32| {
                 (least..=most).contains(&number) && number.to_string() == value
             }),
+            Self::Pathless => {
+                !value.is_empty()
+                    && value != "help"
+                    && !value.contains("..")
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._+-=,".contains(&byte))
+            }
         }
     }
 }
 
 const SWITCH: Values = Values::OneOf(&["0", "1"]);
+const VKD3D_LEVELS: Values = Values::OneOf(&["none", "err", "info", "fixme", "warn", "trace"]);
 const PICTURE: &str = "changes how the picture is drawn and nothing else";
 const FRAMES: &str = "changes how frames are timed or generated and nothing else";
 const MEMORY: &str = "a number that caps memory the game uses";
@@ -271,6 +284,54 @@ pub static ALLOWED: &[Allowed] = &[
     variable("PROTON_FORCE_HDR", SWITCH, PICTURE),
     variable("PROTON_NO_WM_DECORATION", SWITCH, WINDOW),
     variable("WAYLANDDRV_RAWINPUT", SWITCH, WINDOW),
+    variable(
+        "PROTON_LOG",
+        Values::Pathless,
+        "writes Proton's debug log to $HOME, the game's own folder in the sandbox, and changes \
+         nothing else",
+    ),
+    variable(
+        "PROTON_FSR4_INDICATOR",
+        SWITCH,
+        "draws FSR's upscaling and frame-generation watermarks over the picture and changes \
+         nothing else",
+    ),
+    variable(
+        "PROTON_DLSS_INDICATOR",
+        SWITCH,
+        "draws the DLSS indicator over the picture through DXVK-NVAPI and changes nothing else",
+    ),
+    variable(
+        "DXVK_HUD",
+        Values::Pathless,
+        "draws DXVK's frame rate and stat counters over the picture and writes nothing",
+    ),
+    variable(
+        "DXVK_LOG_LEVEL",
+        Values::OneOf(&["none", "error", "warn", "info", "debug"]),
+        "sets how much DXVK writes to the run log and changes nothing else",
+    ),
+    variable(
+        "DXVK_DEBUG",
+        Values::OneOf(&["capture", "hang", "markers", "validation"]),
+        "turns on DXVK's capture, hang, marker or validation debugging and changes nothing else",
+    ),
+    variable(
+        "VKD3D_DEBUG",
+        VKD3D_LEVELS,
+        "sets how much vkd3d-proton writes to the run log and changes nothing else",
+    ),
+    variable(
+        "VKD3D_SHADER_DEBUG",
+        VKD3D_LEVELS,
+        "sets how much vkd3d-proton's shader compilers write to the run log and changes nothing \
+         else",
+    ),
+    variable(
+        "WINEDEBUG",
+        Values::Pathless,
+        "sets which Wine debug channels write to the run log and changes nothing else",
+    ),
 ];
 
 /// What larp's own parser takes, in MiB.
