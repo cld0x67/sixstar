@@ -50,6 +50,10 @@ const PATIENCE: Duration = Duration::from_secs(1);
 
 /// How often the launcher looks whether a game started outside the window still runs.
 const EXTERNAL_POLL: Duration = Duration::from_millis(200);
+/// How long the folders are looked at again after a game outside the window ended while its start
+/// still held them, as it does until it has said how the game ended: a launcher that holds them
+/// longer is another window.
+const LETTING_GO: Duration = Duration::from_secs(5);
 
 /// Asks the system check; blocks for as long as the drivers take.
 pub type Check = dyn Fn(&Needs) -> Report + Send + Sync;
@@ -400,8 +404,11 @@ struct Worker {
     /// What the extra folders were last judged on, and the answer once it came.
     extra_judged: Option<(FolderInputs, Option<Vec<Option<String>>>)>,
     updates: Option<Arc<Updates>>,
-    /// The data folder whose game started outside the window, while the updates are held for it.
+    /// The data folder whose game started outside the window, while the updates are held for it
+    /// or the start of that game still holds the folders.
     external_game: Option<PathBuf>,
+    /// When a game outside the window was first seen ended while its start still held the folders.
+    letting_go: Option<Instant>,
     /// The job under way: the game from Play to its end, a reset of the Windows folder or winecfg.
     job: Option<Underway>,
     /// Counts the jobs; only the one under way is listened to.
@@ -577,6 +584,7 @@ impl Worker {
         Self {
             updates: parts.updates.clone(),
             external_game: None,
+            letting_go: None,
             job: None,
             jobs: 0,
             after: None,
@@ -763,6 +771,7 @@ impl Worker {
                 updates.game_started();
             }
             self.external_game = Some(chosen);
+            self.letting_go = None;
             self.state_problem = Some(Unopened::Other(words::RUNNING_ELSEWHERE.to_owned()));
             if !self.touched {
                 self.load(&Settings::load(&folders.config).settings);
@@ -771,14 +780,16 @@ impl Worker {
         }
         let game_job = self.job.as_ref().is_some_and(|job| job.kind == Kind::Game);
         let released = self.external_game.take().is_some();
-        if !game_job
-            && let Some(updates) = &self.updates
-            && (released || updates.is_held())
-        {
+        // A game outside the window ended: the one it watched, or the one its update check was held
+        // for from the start.
+        let held = self.updates.as_deref().is_some_and(Updates::is_held);
+        let ended_outside = !game_job && (released || held);
+        if ended_outside && let Some(updates) = &self.updates {
             updates.game_ended();
         }
         match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
             Ok(state) => {
+                self.letting_go = None;
                 self.state_problem = None;
                 self.data_folder_problem = None;
                 self.recovered = state
@@ -794,6 +805,20 @@ impl Worker {
             }
             Err(error) => {
                 self.log("the settings", &error);
+                if ended_outside
+                    && matches!(
+                        error,
+                        StartError::ConfigInUse { .. } | StartError::DataInUse { .. }
+                    )
+                {
+                    // The start of that game lets go of the folders once it has said how it ended.
+                    let since = *self.letting_go.get_or_insert_with(Instant::now);
+                    if since.elapsed() < LETTING_GO {
+                        self.external_game = Some(chosen);
+                    } else {
+                        self.letting_go = None;
+                    }
+                }
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.state_problem = Some(match error {
                     StartError::DataFolder(_) => {
@@ -826,6 +851,9 @@ impl Worker {
             return;
         }
         self.open_state();
+        if self.external_game.is_some() {
+            return;
+        }
         self.start_check();
         self.find_protons();
         self.extra_judged = None;
@@ -2874,5 +2902,81 @@ mod tests {
         assert!(!updates.is_held(), "the update check stayed held");
         assert!(matches!(worker.after, Some(Stage::Failed(_))));
         assert!(worker.job.is_none());
+    }
+
+    /// D8, as the window says it while another launcher holds the folders.
+    const ALREADY_OPEN: &str =
+        "Sixstar is already open. Switch to that window, or close it and open Sixstar again.";
+
+    /// The folders as `sixstar --play` holds them until it has said how its game ended.
+    fn held_as_a_start_does(folders: &Folders) -> State {
+        let mut state = State::open(folders.clone()).unwrap();
+        drop(state.judge().unwrap());
+        state
+    }
+
+    /// C3-e: a game outside the window that ends while its start still holds the folders leaves
+    /// the window ready once that start lets go of them, without a focus event.
+    #[test]
+    fn the_window_opens_once_the_start_of_an_outside_game_lets_go() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        settings.save(&folders.config).unwrap();
+        let lock = held_lock(root);
+        let outside = held_as_a_start_does(&folders);
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let (screens_tx, screens_rx) = mpsc::channel();
+        let launcher = Launcher::start(
+            parts_on(root, folders, Arc::clone(&updates)),
+            move |screen| {
+                drop(screens_tx.send(screen));
+            },
+        )
+        .unwrap();
+        next_screen(&screens_rx, "running elsewhere", |screen| {
+            screen.stage == Stage::Blocked(words::RUNNING_ELSEWHERE.to_owned())
+        });
+        drop(lock);
+        next_screen(&screens_rx, "already open", |screen| {
+            screen.stage == Stage::Blocked(ALREADY_OPEN.to_owned())
+        });
+        drop(outside);
+        next_screen(&screens_rx, "ready", |screen| screen.stage == Stage::Ready);
+        assert!(!updates.is_held(), "the update check stayed held");
+        drop(launcher);
+    }
+
+    /// C3-e, C3-h: a window whose update check started held for a game that ended before the
+    /// window opened, while the start of that game still holds the folders, opens them once that
+    /// start lets go.
+    #[test]
+    fn a_window_opened_as_an_outside_game_ends_waits_for_its_start_to_let_go() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        settings.save(&folders.config).unwrap();
+        let lock = held_lock(root);
+        let outside = held_as_a_start_does(&folders);
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        assert!(updates.is_held(), "the game lock was not seen at the start");
+        drop(lock);
+        let (screens_tx, screens_rx) = mpsc::channel();
+        let launcher = Launcher::start(
+            parts_on(root, folders, Arc::clone(&updates)),
+            move |screen| {
+                drop(screens_tx.send(screen));
+            },
+        )
+        .unwrap();
+        next_screen(&screens_rx, "already open", |screen| {
+            screen.stage == Stage::Blocked(ALREADY_OPEN.to_owned())
+        });
+        drop(outside);
+        next_screen(&screens_rx, "ready", |screen| screen.stage == Stage::Ready);
+        assert!(!updates.is_held(), "the update check stayed held");
+        drop(launcher);
     }
 }
