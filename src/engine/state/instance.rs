@@ -144,6 +144,13 @@ pub(super) fn was_claimed(data_folder: &Path) -> bool {
     fs::symlink_metadata(data_folder.join(LOCK_FILE)).is_ok()
 }
 
+/// Whether another launcher holds the data folder now. Only reads: it is asked before the folder
+/// is judged, which may never let anything be written there.
+pub(super) fn held_by_another(data_folder: &Path) -> bool {
+    File::open(data_folder.join(LOCK_FILE))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 impl DataClaim {
     pub(super) fn acquire_with(
         data_folder: &Path,
@@ -327,10 +334,10 @@ mod tests {
         fs::remove_dir(&folder).expect("remove the probe folder");
     }
 
-    /// A data folder on a drive without links is refused when the launcher opens it, before a
+    /// A data folder on a drive without links is refused when the launcher claims it, before a
     /// lock file is made, and the sentence names the folder.
     #[test]
-    fn a_folder_that_cannot_make_links_is_refused_when_the_launcher_opens_it() {
+    fn a_folder_that_cannot_make_links_is_refused_when_the_launcher_claims_it() {
         let root = test_folder("sixstar-open-no-links");
         fs::create_dir_all(&root).expect("create the test folder");
         let folders = crate::engine::state::Folders {
@@ -338,9 +345,12 @@ mod tests {
             data: root.join("data-home"),
         };
         let data = super::super::resolve(&folders.data);
-        let result = crate::engine::state::State::open_with_links(folders.clone(), |_, _| {
-            Err(io::ErrorKind::Unsupported.into())
-        });
+        let mut state =
+            crate::engine::state::State::open(folders.clone()).expect("open the folders");
+        state.settings_mut().game_folder = Some(root.join("game"));
+        state.settings_mut().game_exe = Some(root.join("game").join("game.exe"));
+        let result = state.judge_with_links(|_, _| Err(io::ErrorKind::Unsupported.into()));
+        drop(state);
         let error = result.expect_err("no links");
         let sentence = error.to_string();
         assert!(sentence.contains(&data.display().to_string()), "{sentence}");

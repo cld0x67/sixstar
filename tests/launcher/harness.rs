@@ -10,13 +10,21 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use sixstar::engine::find;
-use sixstar::engine::hardware::{Needs, Problem, Report, Sandbox};
+use sixstar::engine::hardware::{
+    Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report, Sandbox,
+};
+use sixstar::engine::launch;
+use sixstar::engine::list::Lists;
+use sixstar::engine::setup::SetupError;
 use sixstar::engine::state::{Folders, Settings};
-use sixstar::ui::{Event, Launcher, Parts, Portal, Screen};
+use sixstar::engine::update::Updates;
+use sixstar::ui::{
+    Event, Launcher, Parts, Portal, Prepare, ResetWindowsFolder, Screen, StartGame, Winecfg,
+};
 
 /// Long enough for a search over a few test folders under any load.
 const WAIT: Duration = Duration::from_secs(20);
@@ -97,13 +105,49 @@ impl Drop for Home {
 
 /// The system check a test hands in: it answers with the problems the test set, and keeps what it
 /// was asked.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct FakeCheck {
     pub(crate) problems: Arc<Mutex<Vec<Problem>>>,
     pub(crate) asked: Arc<Mutex<Vec<Needs>>>,
     pub(crate) trials: Arc<AtomicUsize>,
+    /// Told after each ask, so a test can wait for it without a sleep.
+    pub(crate) told: Arc<Condvar>,
     /// The socket of the Wayland session it reports.
     pub(crate) wayland: Option<PathBuf>,
+    /// The card the game runs on, which it reports.
+    pub(crate) card: Arc<Mutex<Option<Card>>>,
+}
+
+impl Default for FakeCheck {
+    fn default() -> Self {
+        Self {
+            problems: Arc::default(),
+            asked: Arc::default(),
+            trials: Arc::default(),
+            told: Arc::new(Condvar::new()),
+            wayland: None,
+            card: Arc::default(),
+        }
+    }
+}
+
+/// A card of `maker` that has everything the game asks for.
+pub(crate) fn card(maker: Maker) -> Card {
+    Card {
+        name: "A graphics card".to_owned(),
+        maker,
+        kind: Kind::Own,
+        video_memory: 16 << 30,
+        driver: Driver {
+            id: DriverId::Other,
+            name: "a driver".to_owned(),
+            version: "1".to_owned(),
+            number: [1, 0, 0],
+        },
+        missing: Vec::new(),
+        full_ray_tracing: true,
+        uuid: None,
+    }
 }
 
 impl FakeCheck {
@@ -120,6 +164,23 @@ impl FakeCheck {
     pub(crate) fn trials(&self) -> usize {
         self.trials.load(Ordering::SeqCst)
     }
+
+    /// Waits until the check was asked at least `count` times, and returns every ask.
+    pub(crate) fn wait_asked(&self, count: usize) -> Vec<Needs> {
+        let end = Instant::now() + WAIT;
+        let mut asked = self.asked.lock().expect("the asked list");
+        while asked.len() < count {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "the check was asked {} times, not {count}",
+                asked.len()
+            );
+            let (guard, _timeout) = self.told.wait_timeout(asked, left).expect("the asked list");
+            asked = guard;
+        }
+        asked.clone()
+    }
 }
 
 /// A launcher on a test's folders, and the screens it showed.
@@ -135,6 +196,12 @@ pub(crate) struct Setup {
     pub(crate) portal: Portal,
     pub(crate) exe_from_folder: fn(&Path, &find::Cancel) -> Result<find::FolderAnswer, find::Stop>,
     pub(crate) folder_from_exe: fn(&Path, &find::Cancel) -> Result<find::ExeAnswer, find::Stop>,
+    pub(crate) prepare: Prepare,
+    pub(crate) reset: ResetWindowsFolder,
+    pub(crate) winecfg: Winecfg,
+    pub(crate) start: StartGame,
+    /// The test's own, to watch what the launcher tells it; else one that never asks a host.
+    pub(crate) updates: Option<Arc<Updates>>,
 }
 
 impl Default for Setup {
@@ -144,6 +211,12 @@ impl Default for Setup {
             portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
+            // A test that plays hands in its own: these reach no host and start nothing.
+            prepare: |_, _, _, _, _| Err(SetupError::Cancelled),
+            reset: |_, _, _, _, _| Err(SetupError::Cancelled),
+            winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
+            start: |_, _, _| Err(launch::StartError::AlreadyRunning),
+            updates: None,
         }
     }
 }
@@ -156,6 +229,14 @@ impl Run {
     pub(crate) fn start_with(home: &Home, check: &FakeCheck, setup: Setup) -> Self {
         let (sender, screens) = mpsc::channel();
         let log = Arc::new(Mutex::new(Vec::new()));
+        let config = home.folders().config;
+        // The daily check off and nobody asking: no host is asked.
+        let updates = setup.updates.unwrap_or_else(|| {
+            Arc::new(
+                Updates::start(Lists::open(&config), &config, None, false, |_| {})
+                    .expect("the update thread"),
+            )
+        });
         let parts = Parts {
             folders: Ok(home.folders()),
             home: Some(home.root.clone()),
@@ -170,10 +251,12 @@ impl Run {
                         .lock()
                         .expect("the asked list")
                         .push(needs.clone());
+                    check.told.notify_all();
                     Report {
                         cards: Vec::new(),
-                        card: None,
+                        card: check.card.lock().expect("the card").clone(),
                         wayland: check.wayland.clone(),
+                        memory: None,
                         problems: check.problems.lock().expect("the problems").clone(),
                     }
                 })
@@ -189,6 +272,11 @@ impl Run {
                 let log = Arc::clone(&log);
                 Arc::new(move |line: &str| log.lock().expect("the log").push(line.to_owned()))
             },
+            prepare: setup.prepare,
+            reset: setup.reset,
+            winecfg: setup.winecfg,
+            start: setup.start,
+            updates: Some(updates),
         };
         let launcher = Launcher::start(parts, move |screen| {
             drop(sender.send(screen));

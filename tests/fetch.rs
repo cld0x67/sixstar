@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::fetch::{Cancel, Existing, FetchError, Kind, Package, fetch};
+use sixstar::engine::state::{DataFolder, Folders, Settings, State};
 
 const ADDRESS: &str = "SIXSTAR_TEST_ADDRESS";
 /// How long the other process may take on a loaded build machine before the test ends it.
@@ -27,8 +28,29 @@ fn scratch(name: &str) -> PathBuf {
     root
 }
 
+/// The data folder of `root`, judged as the launcher judges it before anything is written there,
+/// against a stand-in game beside it.
+fn judged(root: &Path) -> (State, DataFolder) {
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("make the stand-in game folder");
+    fs::write(game.join("game.exe"), b"MZ").expect("write the stand-in exe");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
+    let config = root.join("config");
+    settings.save(&config).expect("keep the stand-in game");
+    let mut state = State::open(Folders {
+        config,
+        data: root.join("data"),
+    })
+    .expect("open the folders");
+    let data = state.judge().expect("judge the data folder");
+    (state, data)
+}
+
 fn fetch_from(address: &str) -> FetchError {
-    let data = scratch("released");
+    let root = scratch("released");
+    let (state, data) = judged(&root);
     let package = Package {
         name: "tool".to_owned(),
         version: "1.0".to_owned(),
@@ -49,7 +71,8 @@ fn fetch_from(address: &str) -> FetchError {
         &Cancel::default(),
         &mut |_| {},
     );
-    fs::remove_dir_all(data).expect("remove the test folder");
+    drop((data, state));
+    fs::remove_dir_all(root).expect("remove the test folder");
     result.expect_err("an address without HTTPS")
 }
 

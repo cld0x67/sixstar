@@ -1,0 +1,357 @@
+//! The work that Play, RESET and OPEN WINECFG start: one job at a time, each on a thread of its own
+//! beside the launcher's, which it tells what happens. Every job writes into the data folder only
+//! through the [`DataFolder`] the launcher's thread judged before it began.
+
+use std::path::Path;
+use std::sync::{Arc, mpsc};
+use std::thread;
+
+use crate::engine::audio::Reach;
+use crate::engine::fetch::Cancel;
+use crate::engine::find::join::{self, Originals};
+use crate::engine::hardware::{Problem, Report};
+use crate::engine::host_environment;
+use crate::engine::launch::{self, Desktop, Inputs, Isolation, Outcome, Stopper, Switch};
+use crate::engine::list::{CardMaker, Setting, Size};
+use crate::engine::preset::{self, Launch};
+use crate::engine::sandbox::WindowConnection;
+use crate::engine::setup::{self, Files, Host, Kept};
+use crate::engine::state::{DataFolder, Profile, RunLog, Settings};
+use crate::engine::update::Updates;
+use crate::engine::watch::{self, Status};
+use crate::ui::words::{self, Known};
+
+use super::{Log, Message, Prepare, ResetWindowsFolder, StartGame, Winecfg, deliver};
+
+/// The joined folder below the game's folder of the data folder, as `--play` names it.
+const JOINED: &str = "joined";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// Gets everything ready, starts the game and watches it until it ends.
+    Game,
+    /// Makes the game's Windows folder anew.
+    Reset,
+    /// Opens Wine's settings window on the game's Windows folder.
+    Winecfg,
+}
+
+/// What a job tells the launcher's thread, which takes it by the job's number.
+pub(super) enum Told {
+    Setup(setup::Event),
+    /// The job ended without doing its work: the sentence that says why.
+    Failed(String),
+    /// The game's processes run.
+    Started(Started),
+    Reach(Reach),
+    Status(Status),
+    Ended(Outcome),
+    /// The Windows folder is new, and these were kept.
+    Reset(Vec<Kept>),
+    /// Wine's settings window was closed.
+    Closed,
+}
+
+pub(super) struct Started {
+    pub(super) stopper: Stopper,
+    /// The desktop gave the game's window the plain connection.
+    pub(super) plain_window: bool,
+    pub(super) withheld: Vec<Switch>,
+    /// The sandbox shows the game the controllers plugged in at the start, and no other.
+    pub(super) fenced_controllers: bool,
+}
+
+/// The engine's calls a job makes, as the launcher's [`super::Parts`] name them.
+#[derive(Clone, Copy)]
+pub(super) struct Calls {
+    pub(super) prepare: Prepare,
+    pub(super) reset: ResetWindowsFolder,
+    pub(super) winecfg: Winecfg,
+    pub(super) start: StartGame,
+}
+
+/// Everything a job needs, taken on the launcher's thread at the moment the person asked.
+pub(super) struct Job {
+    pub(super) number: u64,
+    pub(super) kind: Kind,
+    pub(super) data: DataFolder,
+    pub(super) files: Files,
+    pub(super) host: Host,
+    pub(super) cancel: Cancel,
+    pub(super) settings: Settings,
+    /// The extra folders, whose refusal the Folders page explains.
+    pub(super) extra: Vec<std::path::PathBuf>,
+    pub(super) report: Option<Report>,
+    pub(super) display: Option<Size>,
+    pub(super) updates: Arc<Updates>,
+    pub(super) calls: Calls,
+    pub(super) log: Arc<Log>,
+    pub(super) sender: mpsc::Sender<Message>,
+}
+
+impl Job {
+    pub(super) fn run(self) {
+        let told = match self.kind {
+            Kind::Game => self.play(),
+            Kind::Reset => self.reset(),
+            Kind::Winecfg => self.winecfg(),
+        };
+        // Let go of this job's copy of the data folder's claim before the launcher hears it ended;
+        // the launcher's own copy goes when it finishes the job.
+        drop(self.data);
+        deliver(
+            &self.sender,
+            Message::Job(self.number, told.unwrap_or_else(Told::Failed)),
+        );
+    }
+
+    fn tell(&self, told: Told) {
+        deliver(&self.sender, Message::Job(self.number, told));
+    }
+
+    /// Engine text goes to the terminal, the sentence to the window.
+    fn failed(&self, what: &str, error: &dyn std::fmt::Display, sentence: String) -> String {
+        (self.log)(&format!("{what}: {error}"));
+        sentence
+    }
+
+    fn known(&self) -> Known<'_> {
+        Known {
+            home: Some(&self.host.person_home),
+            data_folder: self.data.path(),
+            extra: &self.extra,
+            report: self.report.as_ref(),
+        }
+    }
+
+    fn prepare(&self) -> Result<setup::Ready, String> {
+        (self.calls.prepare)(
+            &self.data,
+            &self.files,
+            &self.host,
+            &self.cancel,
+            &mut |event| {
+                self.tell(Told::Setup(event));
+            },
+        )
+        .map_err(|error| {
+            self.failed(
+                "the setup",
+                &error,
+                words::setup_error(&error, &self.known()),
+            )
+        })
+    }
+
+    /// Gets the start ready, starts the game as `--play` does and watches it until it ends.
+    fn play(&self) -> Result<Told, String> {
+        let ready = self.prepare()?;
+        let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
+        else {
+            return Err(words::FAULT.to_owned());
+        };
+        let joined = join_game(game_folder, exe, &ready).map_err(|error| {
+            self.failed(
+                "joining the game's files",
+                &error,
+                words::join_error(&error, game_folder, &self.known()),
+            )
+        })?;
+        let preset = self.preset();
+        let log = RunLog::create(&self.data)
+            .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
+        if let Some(error) = log.cleanup_error() {
+            (self.log)(&format!("the run logs: {error}"));
+        }
+        let card = self.report.as_ref().and_then(|report| report.card.as_ref());
+        let start = launch::plan(&Inputs {
+            settings: &self.settings,
+            card,
+            preset: &preset,
+            ready: &ready,
+            game: &joined,
+            data_folder: self.data.path(),
+            log: log.path(),
+            wayland: self
+                .report
+                .as_ref()
+                .and_then(|report| report.wayland.as_deref()),
+            processors: thread::available_parallelism().map_or(4, usize::from),
+        })
+        .map_err(|error| {
+            self.failed(
+                "the start",
+                &error,
+                words::plan_error(&error, &self.known()),
+            )
+        })?;
+        if self.cancel.is_cancelled() {
+            return Err(words::setup_error(
+                &setup::SetupError::Cancelled,
+                &self.known(),
+            ));
+        }
+        let desktop = Desktop {
+            host: self.host.clone(),
+            environment: host_environment::current(),
+            session_bus: std::env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
+        };
+        let (sender, number) = (self.sender.clone(), self.number);
+        let told =
+            Box::new(move |reach| deliver(&sender, Message::Job(number, Told::Reach(reach))));
+        let mut game = (self.calls.start)(&start, &desktop, told).map_err(|error| {
+            self.failed(
+                "the start",
+                &error,
+                words::game_error(&error, &self.known()),
+            )
+        })?;
+        // As `--play` does: what started is what the person keeps. When the folder cannot keep it,
+        // the list in use names the next start, as when the time of a check cannot be saved.
+        if let Err(unsaved) = self.updates.started() {
+            (self.log)(&format!("keeping the versions that started: {unsaved}"));
+        }
+        self.tell(Told::Started(Started {
+            stopper: game.stopper(),
+            plain_window: matches!(game.window(), Some(WindowConnection::Plain(_))),
+            withheld: start.withheld.clone(),
+            fenced_controllers: matches!(start.isolation, Isolation::Sandbox(_))
+                && self.settings.controllers,
+        }));
+        let mut said = Status::default();
+        while !game.has_ended() {
+            let status = game.status();
+            if status != said {
+                self.tell(Told::Status(status.clone()));
+                said = status;
+            }
+            thread::sleep(watch::INTERVAL);
+        }
+        Ok(Told::Ended(game.wait()))
+    }
+
+    /// The settings of the preset the person chose, or else of the one for this computer, with the
+    /// person's own changes over them.
+    fn preset(&self) -> Vec<Setting> {
+        let computer = preset_computer(
+            self.report.as_ref(),
+            self.display,
+            thread::available_parallelism()
+                .ok()
+                .and_then(|threads| u32::try_from(threads.get()).ok()),
+        );
+        let chosen = match &self.settings.profile {
+            Profile::Named { name, .. } => Some(name.as_str()),
+            Profile::Automatic { .. } | Profile::Unknown { .. } => None,
+        };
+        self.updates.with_lists(|lists| {
+            let picked = preset::pick(lists.current(), &computer, chosen);
+            let launch = Launch::new(
+                picked.map(|picked| picked.preset),
+                &computer,
+                &self.settings.profile_switches,
+            );
+            for left_out in &launch.unusable {
+                (self.log)(&format!(
+                    "the change of {} is left out: {}",
+                    left_out.name, left_out.why
+                ));
+            }
+            launch
+                .settings
+                .into_iter()
+                .map(|applied| applied.setting)
+                .collect()
+        })
+    }
+
+    fn reset(&self) -> Result<Told, String> {
+        (self.calls.reset)(
+            &self.data,
+            &self.files,
+            &self.host,
+            &self.cancel,
+            &mut |event| {
+                self.tell(Told::Setup(event));
+            },
+        )
+        .map(|reset| Told::Reset(reset.kept.into_iter().map(|(kept, _)| kept).collect()))
+        .map_err(|error| {
+            self.failed(
+                "the reset of the Windows folder",
+                &error,
+                words::setup_error(&error, &self.known()),
+            )
+        })
+    }
+
+    fn winecfg(&self) -> Result<Told, String> {
+        // C12: with the sandbox on, the window needs the session the game's sandbox shows its
+        // window on; with the sandbox off it runs without one, as the game does.
+        let wayland = if self.settings.sandbox_off {
+            None
+        } else {
+            let Some(wayland) = self
+                .report
+                .as_ref()
+                .and_then(|report| report.wayland.clone())
+            else {
+                return Err(words::problem(&Problem::NoWaylandSession));
+            };
+            Some(wayland)
+        };
+        (self.calls.winecfg)(
+            &self.data,
+            &self.files,
+            &self.host,
+            wayland.as_deref(),
+            &self.cancel,
+            &mut |event| self.tell(Told::Setup(event)),
+        )
+        .map(|()| Told::Closed)
+        .map_err(|error| self.failed("winecfg", &error, words::setup_error(&error, &self.known())))
+    }
+}
+
+/// What the preset is picked for: the card and memory of the report, the display and the
+/// processor's threads.
+pub(super) fn preset_computer(
+    report: Option<&Report>,
+    display: Option<Size>,
+    threads: Option<u32>,
+) -> preset::Computer {
+    preset::Computer {
+        card: report
+            .and_then(|report| report.card.as_ref())
+            .map(|card| preset::Card {
+                name: card.name.clone(),
+                maker: CardMaker::of(card),
+                video_memory: Some(card.video_memory),
+            }),
+        ram: report.and_then(|report| report.memory),
+        threads,
+        display,
+    }
+}
+
+/// The game's folder and exe as the person picked them, joined for larp below the game's folder of
+/// the data folder.
+fn join_game(
+    game_folder: &Path,
+    exe: &Path,
+    ready: &setup::Ready,
+) -> Result<join::Joined, join::JoinError> {
+    // A name that is no text is no name larp's start can pass on.
+    let exe_name = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| join::JoinError::ExeName(exe.to_string_lossy().into_owned()))?;
+    join::join(
+        &Originals {
+            game_folder,
+            exe,
+            exe_name,
+        },
+        &ready.game.join(JOINED),
+    )
+}

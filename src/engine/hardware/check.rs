@@ -94,6 +94,8 @@ pub struct Report {
     pub card: Option<Card>,
     /// The socket of the person's Wayland session.
     pub wayland: Option<PathBuf>,
+    /// The computer's memory (RAM) in bytes, where the system says it.
+    pub memory: Option<u64>,
     /// What has to be fixed first comes first, and everything that blocks comes before advice.
     pub problems: Vec<Problem>,
 }
@@ -281,6 +283,7 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         cards,
         card,
         wayland: facts.wayland,
+        memory: facts.memory,
         problems,
     }
 }

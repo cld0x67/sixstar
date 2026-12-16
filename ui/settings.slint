@@ -3,6 +3,7 @@ import {
     ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
     SelectedBar, SwitchBox, TextButton
 } from "controls.slint";
+import { MainView } from "main-page.slint";
 
 export enum PageView { main, settings, logs }
 
@@ -52,6 +53,12 @@ export global SettingsView {
     /// Each as `NAME=value`.
     in property <[string]> variables;
     in property <bool> proton-changed;
+    /// Why OPEN WINECFG and RESET can't be used now; empty while they can.
+    in property <string> tools-unavailable;
+    /// What the last reset of the Windows folder kept.
+    in property <string> reset-done;
+    /// Why the last reset or winecfg failed.
+    in property <string> tools-failure;
     /// The form for a new variable is open.
     in-out property <bool> adding-variable;
     /// Why the table of settings refuses the name or the value typed into the form.
@@ -653,6 +660,7 @@ component ProtonSection inherits VerticalLayout {
 
     Row {
         label: "Windows settings";
+        line: SettingsView.tools-unavailable;
         least-height: root.row-height;
         controls-width: winecfg.width + 16px;
 
@@ -662,6 +670,7 @@ component ProtonSection inherits VerticalLayout {
             text: "OPEN WINECFG";
             //the name a screen reader says for OPEN WINECFG.
             name: "Open winecfg";
+            enabled: SettingsView.tools-unavailable == "";
             activated => {
                 SettingsView.open-winecfg();
             }
@@ -670,7 +679,9 @@ component ProtonSection inherits VerticalLayout {
 
     Row {
         label: "Reset Windows folder but keep saves";
-        line: "Your saves stay.";
+        line: SettingsView.tools-unavailable != "" ? SettingsView.tools-unavailable
+            : SettingsView.reset-done != "" ? SettingsView.reset-done : "Your saves stay.";
+        problem: SettingsView.tools-failure;
         least-height: root.short ? 47px : 60px;
         controls-width: reset.width + 16px;
 
@@ -680,6 +691,7 @@ component ProtonSection inherits VerticalLayout {
             text: "RESET";
             //the name a screen reader says for RESET.
             name: "Reset Windows folder";
+            enabled: SettingsView.tools-unavailable == "";
             property <bool> asking: Question.asking == Asking.reset;
             // The answer gives the keyboard back here.
             changed asking => {
@@ -1440,6 +1452,20 @@ export component Questions inherits Rectangle {
             Question.asking = Asking.nothing;
             if (risky) {
                 SettingsView.reset-windows-folder();
+            }
+        }
+    }
+
+    if Question.asking == Asking.close: QuestionBox {
+        text: "The game is still running. Closing Sixstar stops it.";
+        safe-text: "KEEP PLAYING";
+        safe-name: "Keep playing";
+        risky-text: "STOP AND CLOSE";
+        risky-name: "Stop and close";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                MainView.stop-and-close();
             }
         }
     }

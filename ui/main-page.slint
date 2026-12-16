@@ -88,6 +88,8 @@ export global MainView {
     in property <string> profile-reason;
 
     in property <Panel> panel;
+    /// Above the list of a first start: how much is downloaded and how long it takes.
+    in property <string> getting-about;
     in property <[StepView]> steps;
     in property <float> progress;
     in property <[string]> log;
@@ -101,6 +103,8 @@ export global MainView {
     callback pick-match(slot: int, index: int);
     callback play();
     callback stop();
+    /// The person asked to close the window while the game runs, and to stop it.
+    callback stop-and-close();
     callback cancel();
     callback switch-access(index: int, on: bool);
     callback pick-profile(index: int);
@@ -670,9 +674,22 @@ component GettingPanel inherits Rectangle {
         }
     }
 
-    list := VerticalLayout {
+    about := Text {
         x: 0;
         y: 26px;
+        width: parent.width;
+        height: MainView.getting-about == "" ? 0px : self.preferred-height + 6px;
+        text: MainView.getting-about;
+        color: Theme.body;
+        font-size: 14px;
+        line-height-factor: 19 / 16.8;
+        wrap: word-wrap;
+        vertical-alignment: top;
+    }
+
+    list := VerticalLayout {
+        x: 0;
+        y: about.y + about.height;
         height: self.preferred-height;
 
         for step in MainView.steps: StepLine {

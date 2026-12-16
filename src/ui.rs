@@ -19,14 +19,16 @@ use slint::{ComponentHandle, PlatformError};
 
 pub use crate::markup::AppWindow;
 #[cfg(target_os = "linux")]
-pub use launcher::{Check, Launcher, Log, Parts, Trial};
+pub use launcher::{
+    Check, Launcher, Log, Parts, Prepare, ResetWindowsFolder, StartGame, Trial, Winecfg,
+};
 #[cfg(target_os = "linux")]
 pub use portal::{Choice, Portal, PortalError};
 pub use screen::{
-    Access, AdvancedSettings, Ending, Event, ExtraFolder, FolderSettings, LogLines, LogText, Logs,
-    Match, More, Origin, Page, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings,
-    ProtonSwitch, Reason, Run, Screen, Section, Slot, Source, Spot, Stage, Step, UpdateSettings,
-    Variable, Which,
+    Access, AdvancedSettings, Ending, Event, ExtraFolder, FolderSettings, Getting, LogLines,
+    LogText, Logs, Match, More, Origin, Page, Phase, Picture, ProfileSetting, Progress,
+    ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Source,
+    Spot, Stage, Step, UpdateSettings, Variable, Which,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";
@@ -60,8 +62,15 @@ pub fn run(parts: Parts) -> Result<(), Error> {
         let launcher = Rc::clone(&launcher);
         move |event| launcher.handle(event)
     });
-    window.window().on_winit_window_event(move |_, event| {
+    window.window().on_winit_window_event(move |shown, event| {
         if matches!(event, WindowEvent::Focused(true)) {
+            // The display the window is on now, which the preset of the next start is picked for.
+            let display = shown
+                .with_winit_window(|window| window.current_monitor().map(|monitor| monitor.size()))
+                .flatten();
+            if let Some(size) = display {
+                launcher.shown_on(size.width, size.height);
+            }
             launcher.came_to_front();
         }
         EventResult::Propagate

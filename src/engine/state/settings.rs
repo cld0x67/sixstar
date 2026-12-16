@@ -80,10 +80,14 @@ pub struct Settings {
     pub extra_variables: BTreeMap<String, String>,
     /// Whether the launcher looks for updates once a day.
     pub daily_update_check: bool,
-    /// The data folder the launcher held when it last saved: one the person chose that is gone
-    /// later lay on a drive that is not there, and is not made anew in its place.
+    /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
+    /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
     pub(super) used_data_folder: Option<PathBuf>,
+    /// Every other data folder a launcher claimed, kept for the same reason: choosing one of them
+    /// again must not make it anew either.
+    #[serde(with = "path_list_bytes", skip_serializing_if = "Vec::is_empty")]
+    pub(super) earlier_data_folders: Vec<PathBuf>,
     /// Settings a newer launcher wrote; this one keeps them as they are.
     #[serde(flatten)]
     unknown: Map<String, Value>,
@@ -111,6 +115,7 @@ impl Default for Settings {
             extra_variables: BTreeMap::new(),
             daily_update_check: true,
             used_data_folder: None,
+            earlier_data_folders: Vec::new(),
             unknown: Map::new(),
         }
     }
@@ -162,6 +167,28 @@ impl Settings {
         let path = config_folder.join(FILE);
         self.write(config_folder)
             .map_err(|source| SaveError::Io { path, source })
+    }
+
+    /// Whether a launcher has claimed this resolved data folder, so that it holds the person's
+    /// files once it is there.
+    pub(super) fn has_used(&self, data_folder: &Path) -> bool {
+        self.used_data_folder.as_deref() == Some(data_folder)
+            || self
+                .earlier_data_folders
+                .iter()
+                .any(|used| used == data_folder)
+    }
+
+    /// Records the resolved data folder as claimed. Whether the record changed.
+    pub(super) fn record_used(&mut self, data_folder: &Path) -> bool {
+        if self.used_data_folder.as_deref() == Some(data_folder) {
+            return false;
+        }
+        self.earlier_data_folders.retain(|used| used != data_folder);
+        if let Some(before) = self.used_data_folder.replace(data_folder.to_owned()) {
+            self.earlier_data_folders.push(before);
+        }
+        true
     }
 
     /// Sets one part of the window back to the values the launcher recommends.
@@ -538,6 +565,52 @@ mod path_bytes {
     #[cfg(any(windows, test))]
     pub(super) fn utf16_le_bytes(wide: impl Iterator<Item = u16>) -> Vec<u8> {
         wide.flat_map(u16::to_le_bytes).collect()
+    }
+}
+
+mod path_list_bytes {
+    use super::{Deserialize, Deserializer, PathBuf, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        paths: &[PathBuf],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            paths
+                .iter()
+                .map(|path| Bytes(super::path_bytes::encode(path))),
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<PathBuf>, D::Error> {
+        let paths = Vec::<Vec<u8>>::deserialize(deserializer)?;
+        Ok(paths
+            .iter()
+            .map(|bytes| super::path_bytes::decode(bytes))
+            .collect())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<PathBuf>, D::Error> {
+        use serde::de::Error as _;
+        let paths = Vec::<Vec<u8>>::deserialize(deserializer)?;
+        paths
+            .iter()
+            .map(|bytes| super::path_bytes::decode(bytes).map_err(D::Error::custom))
+            .collect()
+    }
+
+    struct Bytes(Vec<u8>);
+
+    impl Serialize for Bytes {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(&self.0)
+        }
     }
 }
 

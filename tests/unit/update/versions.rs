@@ -294,6 +294,46 @@ fn a_yes_that_cannot_be_kept_changes_nothing() {
     assert_eq!(bench.updates.offers(), offers_of_newer());
 }
 
+/// The window and `--play` keep their versions in one folder: a start one of them keeps stays kept
+/// after the other, which read the folder before, saves a check of its own, and the reverse.
+#[test]
+fn two_launchers_on_one_folder_keep_what_the_other_saved() {
+    let host = Host::new();
+    host.put_list("sixstar.json", &list(10), &Key::new());
+    let window = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &list(10), &window.key);
+    let record = || -> Value {
+        serde_json::from_slice(&fs::read(window.folder.path().join("updates.json")).unwrap())
+            .unwrap()
+    };
+
+    // `--play`, opened after the window, keeps its start.
+    let (play, _events) = open(&window.folder, &window.key, &[gone()], false, DAY);
+    play.started().unwrap();
+    let start = record()["larp"]["in_use"].clone();
+    assert!(!start.is_null());
+
+    // The window saves the end of a check from what it read before: the start stays.
+    window.updates.check_now();
+    assert!(matches!(window.checked(), Checked::UpToDate { .. }));
+    assert_eq!(
+        record()["larp"]["in_use"],
+        start,
+        "the check erased the start"
+    );
+    let checked_at = record()["checked_at"].clone();
+    assert!(!checked_at.is_null());
+
+    // `--play` keeps another start: the window's check stays.
+    play.started().unwrap();
+    assert_eq!(
+        record()["checked_at"],
+        checked_at,
+        "the start erased the check"
+    );
+    assert_eq!(record()["larp"]["in_use"], start);
+}
+
 #[test]
 fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
     let folder = Scratch::new("maker");
@@ -307,7 +347,8 @@ fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
         let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
         let settings = (vec![gone()], pace(DAY), Conduct::RELEASED);
         let updates =
-            Updates::start_with(lists, folder.path(), maker, false, settings, |_| {}).unwrap();
+            Updates::start_with(lists, folder.path(), maker, false, false, settings, |_| {})
+                .unwrap();
         let larp = updates.for_start().larp;
         larp.map(|larp| (larp.maker, larp.file.addresses))
     };
@@ -343,4 +384,66 @@ fn a_time_of_the_last_check_out_of_range_counts_as_none() {
         matches!(bench.checked(), Checked::New(_)),
         "the check is due"
     );
+}
+
+/// C3-m: a check under way that ends after the system check names the card offers the larp for
+/// that card, not the one an unknown maker would get.
+#[test]
+fn a_check_under_way_uses_the_maker_the_system_check_learns() {
+    let arrived = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let released = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let (host_arrived, host_released) = (Arc::clone(&arrived), Arc::clone(&released));
+    let host = Host::answering(move |_, _| {
+        {
+            let (lock, cvar) = &*host_arrived;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let (lock, cvar) = &*host_released;
+        let mut open = lock.lock().unwrap();
+        while !*open {
+            open = cvar.wait(open).unwrap();
+        }
+        None
+    });
+    let bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    let mut by_maker = list(11);
+    let mut nvidia = larp("v1.4.0", "full", 1000);
+    nvidia["maker"] = "nvidia".into();
+    by_maker["larp"] = json!([larp("v1.3.9", "partial", 1000), nvidia]);
+    host.put_list("sixstar.json", &by_maker, &bench.key);
+
+    bench.updates.check_now();
+    {
+        let (lock, cvar) = &*arrived;
+        let mut came = lock.lock().unwrap();
+        let deadline = Instant::now() + PATIENCE;
+        while !*came {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the host was never asked");
+            let (guard, _) = cvar.wait_timeout(came, left).unwrap();
+            came = guard;
+        }
+    }
+    bench.updates.set_maker(Some(CardMaker::Nvidia));
+    {
+        let (lock, cvar) = &*released;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    let Checked::New(news) = bench.checked() else {
+        panic!("the newer list is news");
+    };
+    assert_eq!(
+        news.offers,
+        vec![Offer::Larp {
+            from: "v1.3.1".to_owned(),
+            to: "v1.4.0".to_owned(),
+            shaders_compile_again: Recompile::Full,
+            test_build: false,
+            size: 1000,
+        }]
+    );
+    assert_eq!(bench.serial(), 11);
 }

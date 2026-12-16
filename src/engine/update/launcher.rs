@@ -18,6 +18,7 @@ use crate::engine::fetch::{
     self, Cancel, Conduct, Existing, FetchError, Kind, Package, Progress, Sha256,
 };
 use crate::engine::list;
+use crate::engine::state::DataFolder;
 
 const NAME: &str = "sixstar";
 /// More files of the same name in the download folder than this are not looked past.
@@ -50,11 +51,11 @@ pub enum LauncherError {
 
 impl Updates {
     /// Downloads the launcher the list in use names for this system through [`fetch`] into the
-    /// data folder, and puts a copy into `download_folder`, under a name no other file there has.
-    /// Blocks until then, like [`fetch::fetch`].
+    /// judged data folder, and puts a copy into `download_folder`, under a name no other file there
+    /// has. Blocks until then, like [`fetch::fetch`].
     pub fn get_launcher(
         &self,
-        data_folder: &Path,
+        data_folder: &DataFolder,
         download_folder: &Path,
         cancel: &Cancel,
         progress: &mut dyn FnMut(Progress),
@@ -74,7 +75,7 @@ impl Updates {
             conduct,
             version,
             file,
-            data_folder,
+            data_folder.path(),
             download_folder,
             cancel,
             progress,

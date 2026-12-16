@@ -89,7 +89,7 @@ pub struct NotSaved {
     pub source: io::Error,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Versions {
     checked_at: Option<SystemTime>,
     larp: Held,
@@ -135,11 +135,26 @@ impl Versions {
     /// What the folder keeps. A version whose list does not pass the checks again is forgotten, and
     /// so is everything when the file cannot be read: the list in use counts in its place.
     pub(super) fn open(folder: &Path, lists: &Lists) -> Self {
-        let record = list::read_whole(&folder.join(FILE), MAX_FILE)
+        Self::on_disk(folder, lists).unwrap_or_default()
+    }
+
+    /// What the folder keeps now, where it keeps a record that can be read. Another launcher of the
+    /// person's, such as `--play` beside the window, may have saved since this one read it.
+    fn on_disk(folder: &Path, lists: &Lists) -> Option<Self> {
+        let bytes = list::read_whole(&folder.join(FILE), MAX_FILE)
             .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-            .unwrap_or_default();
+            .flatten()?;
+        let record = serde_json::from_slice::<Record>(&bytes).ok()?;
+        Some(Self::of(record, lists))
+    }
+
+    /// This launcher's versions with what the folder keeps now laid over them, so that a save keeps
+    /// what another launcher saved meanwhile.
+    fn fresh(&self, folder: &Path, lists: &Lists) -> Self {
+        Self::on_disk(folder, lists).unwrap_or_else(|| self.clone())
+    }
+
+    fn of(record: Record, lists: &Lists) -> Self {
         let pin = |signed: Option<Signed>| {
             let signed = signed?;
             let list = lists.read_earlier(&signed.list, &signed.signature).ok()?;
@@ -162,11 +177,15 @@ impl Versions {
         self.checked_at
     }
 
-    /// Notes the end of a check. When the folder cannot keep it, the time still counts until the
-    /// launcher ends, and the next start asks again.
-    pub(super) fn checked(&mut self, at: SystemTime, folder: &Path) {
-        self.checked_at = Some(at);
-        if let Err(_unsaved) = self.save(folder) {}
+    /// Notes the end of a check over what the folder keeps now. When the folder cannot keep it, the
+    /// time still counts until the launcher ends, and the next start asks again.
+    pub(super) fn checked(&mut self, at: SystemTime, folder: &Path, lists: &Lists) {
+        let mut fresh = self.fresh(folder, lists);
+        fresh.checked_at = Some(fresh.checked_at.map_or(at, |before| before.max(at)));
+        match fresh.save(folder) {
+            Ok(()) => *self = fresh,
+            Err(_unsaved) => self.checked_at = Some(at),
+        }
     }
 
     pub(super) fn for_start(&self, current: &List, maker: Option<CardMaker>) -> Use {
@@ -230,30 +249,35 @@ impl Versions {
         offers
     }
 
+    /// Keeps the person's yes over what the folder keeps now; one that cannot be kept changes
+    /// nothing.
     pub(super) fn say_yes(
         &mut self,
         part: Part,
         lists: &Lists,
         folder: &Path,
     ) -> Result<(), NotSaved> {
-        let before = self.held(part).trying.replace(current_pin(lists));
-        self.save(folder)
-            .inspect_err(|_unsaved| self.held(part).trying = before)
+        let mut fresh = self.fresh(folder, lists);
+        fresh.held(part).trying = Some(current_pin(lists));
+        fresh.save(folder)?;
+        *self = fresh;
+        Ok(())
     }
 
+    /// Keeps a start over what the folder keeps now; one that cannot be kept changes nothing.
     pub(super) fn started(&mut self, lists: &Lists, folder: &Path) -> Result<(), NotSaved> {
-        let (larp, proton) = (self.larp.clone(), self.proton.clone());
+        let mut fresh = self.fresh(folder, lists);
         for part in [Part::Larp, Part::Proton] {
-            let held = self.held(part);
+            let held = fresh.held(part);
             if let Some(trying) = held.trying.take() {
                 held.in_use = Some(trying);
             } else if held.in_use.is_none() {
                 held.in_use = Some(current_pin(lists));
             }
         }
-        self.save(folder).inspect_err(|_unsaved| {
-            (self.larp, self.proton) = (larp, proton);
-        })
+        fresh.save(folder)?;
+        *self = fresh;
+        Ok(())
     }
 
     fn held(&mut self, part: Part) -> &mut Held {

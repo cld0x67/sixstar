@@ -113,7 +113,7 @@ fn long_step_name_leaves_the_panel_where_it_can_be_used() {
     for name in ["D".repeat(300), "Proton runtime ".repeat(20)] {
         let status = format!("Getting {name}: 3%.");
         opened.display(&Screen {
-            stage: Stage::Getting(vec![Step {
+            stage: screens::getting_of(vec![Step {
                 name,
                 progress: Progress::Active {
                     done: 100_000,

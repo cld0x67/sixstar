@@ -1,6 +1,8 @@
 //! Connects the window to the engine: the two searches, the settings with the folders and Protons
-//! of More settings, and the system check. All of it runs beside the window, so a drive that
-//! sleeps or a driver that hangs never freezes it.
+//! of More settings, the system check, and Play with what it gets ready, starts and stops. All of
+//! it runs beside the window, so a drive that sleeps or a driver that hangs never freezes it.
+
+mod play;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -9,25 +11,33 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::engine::audio::{Reach, Way};
+use crate::engine::fetch;
 use crate::engine::find::{
     self, Cancel, ExeAnswer, ExePlace, FolderAnswer, FolderOutcome, FolderPlace, GameFolderHow,
     ProblemKind, Stop,
 };
-use crate::engine::hardware::{self, Computer, Maker, Needs, Problem, Report, Sandbox};
-use crate::engine::list::{CardMaker, Larp, Lists, Setting, System};
+use crate::engine::hardware::{self, Card, Computer, Maker, Needs, Problem, Report, Sandbox};
+use crate::engine::launch::{self, Desktop, Game, Start};
+use crate::engine::list::{CardMaker, Larp, Lists, Setting, Size, System};
 use crate::engine::sandbox;
-use crate::engine::setup;
+use crate::engine::setup::{self, Files, Host, Ready, SetupError};
 use crate::engine::state::{
-    self, ExtraFolder, FolderError, Folders, Proton, Section as Part, Settings, StartError, State,
+    self, DataFolder, ExtraFolder, FolderError, Folders, Proton, Section as Part, Settings,
+    StartError, State,
 };
+use crate::engine::update::Updates;
+use crate::engine::watch::{Status, Verdict};
 use crate::ui::portal::{Choice, Portal, PortalError};
 use crate::ui::screen::{
-    self as shown, Access, Event, LogLines, LogText, Match, More, Origin, Page, ProtonBuild,
-    ProtonSwitch, Run, Screen, Section, Slot, Spot, Stage, Variable, Which,
+    self as shown, Access, Event, Getting, LogLines, LogText, Match, More, Origin, Page, Phase,
+    Progress, ProtonBuild, ProtonSwitch, Run, Running, Screen, Section, Slot, Spot, Stage, Step,
+    Variable, Which,
 };
 use crate::ui::words;
+use play::{Calls, Job, Kind, Started, Told};
 
 /// The Wayland driver options the Proton section switches, by the variable each sets to 1.
 const RAW_INPUT: &str = "WAYLANDDRV_RAWINPUT";
@@ -38,12 +48,43 @@ const LOG_SHOWN: u64 = 64 << 20;
 /// A search that has not answered by then says so in its slot.
 const PATIENCE: Duration = Duration::from_secs(1);
 
+/// How often the launcher looks whether a game started outside the window still runs.
+const EXTERNAL_POLL: Duration = Duration::from_millis(200);
+
 /// Asks the system check; blocks for as long as the drivers take.
 pub type Check = dyn Fn(&Needs) -> Report + Send + Sync;
 /// Tries the sandbox, for the check.
 pub type Trial = dyn Fn() -> Sandbox + Send + Sync;
 /// Takes one line of engine text for the terminal.
 pub type Log = dyn Fn(&str) + Send + Sync;
+/// Brings what the start needs into the judged data folder: [`setup::prepare`].
+pub type Prepare = fn(
+    &DataFolder,
+    &Files,
+    &Host,
+    &fetch::Cancel,
+    &mut dyn FnMut(setup::Event),
+) -> Result<Ready, SetupError>;
+/// Makes the game's Windows folder anew: [`setup::reset_windows_folder`].
+pub type ResetWindowsFolder = fn(
+    &DataFolder,
+    &Files,
+    &Host,
+    &fetch::Cancel,
+    &mut dyn FnMut(setup::Event),
+) -> Result<setup::Reset, SetupError>;
+/// Opens Wine's settings window on the game's Windows folder: [`setup::winecfg`].
+pub type Winecfg = fn(
+    &DataFolder,
+    &Files,
+    &Host,
+    Option<&Path>,
+    &fetch::Cancel,
+    &mut dyn FnMut(setup::Event),
+) -> Result<(), SetupError>;
+/// Starts the game as planned: [`launch::start`].
+pub type StartGame =
+    fn(&Start, &Desktop, Box<dyn FnMut(Reach) + Send>) -> Result<Game, launch::StartError>;
 
 /// What the launcher works with, so that a test can hand in its own.
 pub struct Parts {
@@ -57,6 +98,12 @@ pub struct Parts {
     pub check: Arc<Check>,
     pub trial: Arc<Trial>,
     pub log: Arc<Log>,
+    pub prepare: Prepare,
+    pub reset: ResetWindowsFolder,
+    pub winecfg: Winecfg,
+    pub start: StartGame,
+    /// The signed list and the versions the person kept; `None` without a config folder.
+    pub updates: Option<Arc<Updates>>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -74,8 +121,17 @@ impl Parts {
     #[must_use]
     pub fn this_computer(log: Arc<Log>) -> Self {
         let computer = Computer::this();
+        let folders = Folders::from_environment();
+        // The daily check follows the setting the window opens with and is held from the start
+        // while a game of the chosen data folder runs.
+        let updates = folders.as_ref().ok().and_then(|folders| {
+            let loaded = Settings::load(&folders.config);
+            open_updates(folders, &loaded.settings, |_| {})
+                .inspect_err(|error| log(&format!("the update thread: {error}")))
+                .ok()
+        });
         Self {
-            folders: Folders::from_environment(),
+            folders,
             home: std::env::home_dir(),
             portal: Portal::session(),
             exe_from_folder: find::exe_from_folder,
@@ -91,14 +147,42 @@ impl Parts {
                 Err(_) => Sandbox::Untried,
             }),
             log,
+            prepare: setup::prepare,
+            reset: setup::reset_windows_folder,
+            winecfg: setup::winecfg,
+            start: |start, desktop, told| launch::start(start, desktop, told),
+            updates,
         }
     }
+}
+
+/// Starts the update check for `settings`, held from the start while a game of the chosen data
+/// folder runs.
+fn open_updates(
+    folders: &Folders,
+    settings: &Settings,
+    told: impl FnMut(crate::engine::update::Event) + Send + 'static,
+) -> io::Result<Arc<Updates>> {
+    let daily = settings.daily_update_check;
+    let chosen = settings
+        .data_folder
+        .clone()
+        .unwrap_or_else(|| folders.data.clone());
+    let held = chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false);
+    let lists = Lists::open(&folders.config);
+    let started = if held {
+        Updates::start_held(lists, &folders.config, None, daily, told)
+    } else {
+        Updates::start(lists, &folders.config, None, daily, told)
+    };
+    started.map(Arc::new)
 }
 
 /// The running connection. Dropping it ends its thread once the work under way is done.
 #[derive(Debug)]
 pub struct Launcher {
     sender: mpsc::Sender<Message>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Launcher {
@@ -111,10 +195,13 @@ impl Launcher {
     pub fn start(parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         let worker = Worker::new(parts, Box::new(show), sender.clone());
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("launcher".into())
             .spawn(move || worker.run(&receiver))?;
-        Ok(Self { sender })
+        Ok(Self {
+            sender,
+            worker: Some(worker),
+        })
     }
 
     /// Hands over what the person did; returns at once.
@@ -127,15 +214,23 @@ impl Launcher {
         self.send(Message::Front);
     }
 
+    /// The window is shown on a display of this size in pixels, which the preset is picked for.
+    pub fn shown_on(&self, width: u32, height: u32) {
+        self.send(Message::Display(Size { width, height }));
+    }
+
     fn send(&self, message: Message) {
         deliver(&self.sender, message);
     }
 }
 
 impl Drop for Launcher {
-    /// Searches and checks still under way keep a way to answer, so the thread is told to end.
+    /// Ends the thread and waits for it, so the folders it claims are let go before this returns.
     fn drop(&mut self) {
         self.send(Message::Quit);
+        if let Some(worker) = self.worker.take() {
+            drop(worker.join());
+        }
     }
 }
 
@@ -160,6 +255,9 @@ enum Message {
     Protons(Vec<Build>),
     /// By the number of the judgement, a sentence for each extra folder the sandbox would refuse.
     FoldersJudged(u64, Vec<Option<String>>),
+    /// What the job of this number tells.
+    Job(u64, Told),
+    Display(Size),
 }
 
 /// An installed Proton the picker lists.
@@ -285,6 +383,12 @@ struct Worker {
     log_read: u64,
     /// The sandbox switch the last check that started was asked with.
     checked_sandbox_off: Option<bool>,
+    /// The Proton build the last check that started was asked with.
+    checked_proton: Option<Proton>,
+    /// The card maker the last check that started was asked with.
+    checked_maker: Option<CardMaker>,
+    /// The card the system check last named: a later check that names none keeps it.
+    known_card: Option<Card>,
     /// The installed Proton builds the person chose since the start, kept to choose again.
     installed_protons: Vec<PathBuf>,
     /// The installed GE-Protons found, newest first, then those chosen since the start.
@@ -295,6 +399,169 @@ struct Worker {
     folders_judged: u64,
     /// What the extra folders were last judged on, and the answer once it came.
     extra_judged: Option<(FolderInputs, Option<Vec<Option<String>>>)>,
+    updates: Option<Arc<Updates>>,
+    /// The data folder whose game started outside the window, while the updates are held for it.
+    external_game: Option<PathBuf>,
+    /// The job under way: the game from Play to its end, a reset of the Windows folder or winecfg.
+    job: Option<Underway>,
+    /// Counts the jobs; only the one under way is listened to.
+    jobs: u64,
+    /// How the last game ended or why the last Play failed, said until the next Play.
+    after: Option<Stage>,
+    /// The display the window is shown on.
+    display: Option<Size>,
+    /// What the last reset of the Windows folder kept.
+    reset_done: Option<String>,
+    /// Why the last reset or winecfg failed.
+    tool_failure: Option<String>,
+    /// The data folder's last judgement against the two game paths, with what it was judged on.
+    judged: Option<(Judgement, Result<(), String>)>,
+}
+
+/// What the data folder was judged on: the paths as they were at that moment.
+#[derive(Clone, PartialEq, Eq)]
+struct Judgement {
+    data_folder: PathBuf,
+    game_folder: PathBuf,
+    game_exe: PathBuf,
+}
+
+/// A job under way, as far as the window shows it.
+struct Underway {
+    number: u64,
+    kind: Kind,
+    /// The data folder the job was judged on and uses: the launcher's own claim while it runs.
+    data: DataFolder,
+    cancel: fetch::Cancel,
+    getting: Gotten,
+    /// The game's processes, once they run.
+    started: Option<Started>,
+    stopping: bool,
+    status: Status,
+    /// The largest count of shaders left seen since the start: it counts as 100% while larp names
+    /// no total.
+    most_shaders: u64,
+    /// The game's sound does not reach the desktop, or the desktop's microphone the game.
+    lost: BTreeSet<Lost>,
+    /// Wine's settings window is open.
+    open: bool,
+    /// The person closed the window while the game ran: it closes once the game has ended.
+    close_after: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Lost {
+    Speakers,
+    Microphone,
+}
+
+/// What the setup brings, step by step, and how fast it downloads.
+#[derive(Default)]
+struct Gotten {
+    steps: Vec<(setup::Part, Step)>,
+    /// The bytes of the plan still to download, and of them how many each part has.
+    total: u64,
+    planned: Vec<(setup::Part, u64)>,
+    received: Vec<(setup::Part, u64)>,
+    /// When the first byte came in.
+    since: Option<Instant>,
+}
+
+/// A rate measured over less than this says nothing about the minutes left.
+const RATE_AFTER: Duration = Duration::from_secs(2);
+
+impl Gotten {
+    fn take(&mut self, event: setup::Event) {
+        use setup::Event;
+        match event {
+            Event::Plan(plan) => {
+                self.total = plan.iter().map(|planned| planned.download).sum();
+                self.planned = plan
+                    .iter()
+                    .map(|planned| (planned.part, planned.download))
+                    .collect();
+                self.steps = plan
+                    .into_iter()
+                    .map(|planned| {
+                        let step = Step {
+                            name: words::part_name(planned.part, &planned.version),
+                            progress: Progress::Waiting,
+                        };
+                        (planned.part, step)
+                    })
+                    .collect();
+            }
+            Event::Fetching { part, progress } => {
+                let shown = match progress.step {
+                    fetch::Step::Downloading => Progress::Active {
+                        done: progress.done,
+                        total: progress.total,
+                    },
+                    fetch::Step::Waiting => Progress::Reconnecting {
+                        done: progress.done,
+                    },
+                    fetch::Step::Checking => Progress::Checking,
+                    fetch::Step::Unpacking => Progress::Unpacking,
+                };
+                let received = match progress.step {
+                    fetch::Step::Downloading | fetch::Step::Waiting => progress.done,
+                    fetch::Step::Checking | fetch::Step::Unpacking => self.planned_of(part),
+                };
+                if received > 0 && self.since.is_none() {
+                    self.since = Some(Instant::now());
+                }
+                self.received.retain(|(other, _)| *other != part);
+                self.received
+                    .push((part, received.min(self.planned_of(part))));
+                self.set(part, shown);
+            }
+            Event::Preparing { part } => self.set(part, Progress::Preparing),
+            Event::Done { part } => {
+                self.received.retain(|(other, _)| *other != part);
+                self.received.push((part, self.planned_of(part)));
+                self.set(part, Progress::Done);
+            }
+        }
+    }
+
+    fn planned_of(&self, part: setup::Part) -> u64 {
+        self.planned
+            .iter()
+            .find_map(|(planned, bytes)| (*planned == part).then_some(*bytes))
+            .unwrap_or(0)
+    }
+
+    fn set(&mut self, part: setup::Part, progress: Progress) {
+        if let Some((_, step)) = self.steps.iter_mut().find(|(planned, _)| *planned == part) {
+            step.progress = progress;
+        }
+    }
+
+    /// G0 above the list while anything is to be downloaded, with the minutes left once the rate
+    /// says them.
+    fn shown(&self) -> Getting {
+        let received: u64 = self.received.iter().map(|(_, bytes)| bytes).sum();
+        let left = self
+            .since
+            .and_then(|since| time_left(self.total, received, since.elapsed()));
+        Getting {
+            about: (self.total > 0).then(|| words::first_start(self.total, left)),
+            steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
+        }
+    }
+}
+
+/// The time left at the rate `received` of `total` bytes took over `elapsed`, once there is
+/// enough of both to say.
+fn time_left(total: u64, received: u64, elapsed: Duration) -> Option<Duration> {
+    if elapsed < RATE_AFTER || received == 0 {
+        return None;
+    }
+    let left = total.saturating_sub(received);
+    let seconds = u128::from(left) * elapsed.as_millis() / u128::from(received) / 1000;
+    Some(Duration::from_secs(
+        u64::try_from(seconds).unwrap_or(u64::MAX),
+    ))
 }
 
 /// One check runs at a time; a reason to check again while it runs starts the next one after it.
@@ -308,6 +575,15 @@ enum CheckRun {
 impl Worker {
     fn new(parts: Parts, show: Box<dyn Fn(Screen) + Send>, sender: mpsc::Sender<Message>) -> Self {
         Self {
+            updates: parts.updates.clone(),
+            external_game: None,
+            job: None,
+            jobs: 0,
+            after: None,
+            display: None,
+            reset_done: None,
+            tool_failure: None,
+            judged: None,
             parts,
             show,
             sender,
@@ -333,6 +609,9 @@ impl Worker {
             runs: Vec::new(),
             log_read: 0,
             checked_sandbox_off: None,
+            checked_proton: None,
+            checked_maker: None,
+            known_card: None,
             installed_protons: Vec::new(),
             protons: Vec::new(),
             viewed_proton: None,
@@ -342,19 +621,45 @@ impl Worker {
     }
 
     fn run(mut self, receiver: &mpsc::Receiver<Message>) {
-        if let Ok(folders) = &self.parts.folders {
-            let lists = Lists::open(&folders.config);
-            self.tested_proton
-                .clone_from(&lists.current().proton.version);
-            self.larps.clone_from(&lists.current().larp);
+        let current = |lists: &Lists| {
+            let list = lists.current();
+            (list.proton.version.clone(), list.larp.clone())
+        };
+        let listed = match (&self.updates, &self.parts.folders) {
+            (Some(updates), _) => Some(updates.with_lists(current)),
+            (None, Ok(folders)) => Some(current(&Lists::open(&folders.config))),
+            (None, Err(_)) => None,
+        };
+        if let Some((proton, larps)) = listed {
+            self.tested_proton = proton;
+            self.larps = larps;
         }
         self.open_state();
         self.start_check();
         self.find_protons();
         self.show();
-        while let Ok(message) = receiver.recv() {
+        loop {
+            let message = if self.external_game.is_some() {
+                match receiver.recv_timeout(EXTERNAL_POLL) {
+                    Ok(message) => message,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        self.watch_external_game();
+                        self.show();
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match receiver.recv() {
+                    Ok(message) => message,
+                    Err(_disconnected) => return,
+                }
+            };
             match message {
-                Message::Quit => return,
+                Message::Quit => {
+                    self.quit();
+                    return;
+                }
                 Message::Event(event) => self.event(event),
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => {
@@ -364,7 +669,10 @@ impl Worker {
                     self.start_check();
                     self.find_protons();
                     self.extra_judged = None;
+                    self.judged = None;
                 }
+                Message::Job(number, told) => self.told(number, told),
+                Message::Display(size) => self.display = Some(size),
                 Message::Chosen(choice, answer) => self.chosen(choice, answer),
                 Message::Found(search, found) => {
                     if search == self.search {
@@ -383,8 +691,18 @@ impl Worker {
                     }
                 }
                 Message::Checked(report) => {
+                    if let Some(card) = report.card.clone() {
+                        self.known_card = Some(card);
+                    }
+                    // The maker of the card the game runs on, as last known: a check that names
+                    // no card keeps the maker an earlier one named.
+                    let maker = self.known_card.as_ref().and_then(CardMaker::of);
+                    if let Some(updates) = &self.updates {
+                        updates.set_maker(maker);
+                    }
                     self.report = Some(report);
-                    let again = self.check == CheckRun::RunningThenAgain;
+                    let again = self.check == CheckRun::RunningThenAgain
+                        || (self.checked_sandbox_off.is_some() && self.checked_maker != maker);
                     self.check = CheckRun::Idle;
                     if again {
                         self.start_check();
@@ -430,7 +748,36 @@ impl Worker {
                 return;
             }
         };
-        match State::open(folders.clone()) {
+        // A start from outside the window holds the folders while its game runs: the window says so
+        // instead of that another window is open. The window's own game holds that lock too.
+        let chosen = Settings::load(&folders.config)
+            .settings
+            .data_folder
+            .unwrap_or_else(|| folders.data.clone());
+        let own_game = self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.kind == Kind::Game && job.data.is_at(&chosen));
+        if !own_game && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
+            if let Some(updates) = &self.updates {
+                updates.game_started();
+            }
+            self.external_game = Some(chosen);
+            self.state_problem = Some(Unopened::Other(words::RUNNING_ELSEWHERE.to_owned()));
+            if !self.touched {
+                self.load(&Settings::load(&folders.config).settings);
+            }
+            return;
+        }
+        let game_job = self.job.as_ref().is_some_and(|job| job.kind == Kind::Game);
+        let released = self.external_game.take().is_some();
+        if !game_job
+            && let Some(updates) = &self.updates
+            && (released || updates.is_held())
+        {
+            updates.game_ended();
+        }
+        match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
             Ok(state) => {
                 self.state_problem = None;
                 self.data_folder_problem = None;
@@ -442,13 +789,6 @@ impl Worker {
                     self.save();
                 } else {
                     self.load(state.settings());
-                    // A chosen data folder counts as used from its first start on: a later start
-                    // that finds it gone does not make it anew, even when nothing was changed.
-                    if state.settings().data_folder.is_some()
-                        && let Err(error) = state.save()
-                    {
-                        self.log("saving the settings", &error);
-                    }
                     self.state = Some(state);
                 }
             }
@@ -462,7 +802,9 @@ impl Worker {
                     }
                     StartError::ConfigFolder { .. }
                     | StartError::ConfigInUse { .. }
-                    | StartError::DataInUse { .. } => {
+                    | StartError::DataInUse { .. }
+                    | StartError::GameNotChosen
+                    | StartError::Unrecorded(_) => {
                         self.data_folder_problem = None;
                         Unopened::Other(sentence)
                     }
@@ -472,6 +814,22 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Lets go once the game started outside the window has ended, without waiting for the window
+    /// to come back to the front.
+    fn watch_external_game(&mut self) {
+        let Some(chosen) = self.external_game.as_ref() else {
+            return;
+        };
+        if launch::is_running(chosen).unwrap_or(false) {
+            return;
+        }
+        self.open_state();
+        self.start_check();
+        self.find_protons();
+        self.extra_judged = None;
+        self.judged = None;
     }
 
     /// Shows what the settings keep.
@@ -568,6 +926,8 @@ impl Worker {
         self.check = CheckRun::Running;
         let sandbox_off = self.sandbox_off();
         self.checked_sandbox_off = Some(sandbox_off);
+        self.checked_proton = Some(self.more.proton.clone());
+        self.checked_maker = self.known_card.as_ref().and_then(CardMaker::of);
         let data_folder = match (&self.state, &self.parts.folders) {
             (Some(state), _) => state.data_folder().to_path_buf(),
             (None, Ok(folders)) => folders.data.clone(),
@@ -575,12 +935,17 @@ impl Worker {
         };
         let (ask, trial) = (Arc::clone(&self.parts.check), Arc::clone(&self.parts.trial));
         let sender = self.sender.clone();
+        // The card of the last check picks larp's release, whose size the space is judged on.
+        let card = self.known_card.clone();
+        let (updates, proton) = (self.updates.clone(), self.more.proton.clone());
         self.spawn("check", move || {
+            let to_download = updates
+                .and_then(|updates| Files::for_start(&updates, card.as_ref(), &proton).ok())
+                .map_or(0, |files| setup::space_needed(&data_folder, &files));
             let needs = Needs {
                 sandbox: if sandbox_off { Sandbox::Off } else { trial() },
                 data_folder,
-                // What is still to be downloaded is known once the downloads are connected.
-                to_download: 0,
+                to_download,
                 for_shaders: hardware::SHADER_SPACE,
             };
             deliver(&sender, Message::Checked(ask(&needs)));
@@ -705,17 +1070,298 @@ impl Worker {
                 self.more.sandbox_off = off;
                 self.changed(Spot::Sandbox);
             }
+            Event::Play => self.begin(Kind::Game),
+            Event::ResetWindowsFolder => self.begin(Kind::Reset),
+            Event::OpenWinecfg => self.begin(Kind::Winecfg),
+            Event::Stop => self.stop(),
+            Event::StopAndClose => match &mut self.job {
+                Some(job) if job.started.is_some() => {
+                    job.close_after = true;
+                    self.stop();
+                }
+                // The game ended meanwhile, or never started.
+                Some(_) | None => self.screen.close = true,
+            },
+            Event::CancelGetting => {
+                if let Some(job) = &self.job {
+                    job.cancel.cancel();
+                }
+            }
             // Later rows connect these.
-            Event::Play
-            | Event::Stop
-            | Event::CancelGetting
-            | Event::PickProfile(_)
+            Event::PickProfile(_)
             | Event::CopyReport
             | Event::OpenFullLog
-            | Event::OpenWinecfg
-            | Event::ResetWindowsFolder
             | Event::CheckUpdates
             | Event::PickProfileSetting(..) => {}
+        }
+    }
+
+    /// Starts the game, a reset of its Windows folder or winecfg beside the window, once the data
+    /// folder passes its judgement against the two game paths as they are now. One job runs at a
+    /// time: none starts while another runs, and a game refuses to start while a reset or winecfg
+    /// runs.
+    fn begin(&mut self, kind: Kind) {
+        if self.job.is_some() || self.ready_to_begin(kind).is_some() {
+            return;
+        }
+        let Some(updates) = self.updates.clone() else {
+            return;
+        };
+        let home = self.parts.home.clone();
+        let Some((config, person_home)) = self
+            .parts
+            .folders
+            .as_ref()
+            .ok()
+            .map(|folders| folders.config.clone())
+            .zip(home)
+        else {
+            return;
+        };
+        // The paths on the screen are the ones judged, and the ones the game is started with.
+        self.save();
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let data = match state.judge() {
+            Ok(data) => data,
+            Err(error) => {
+                (self.parts.log)(&format!("the data folder: {error}"));
+                let sentence = words::start_error(&error, self.parts.home.as_deref());
+                self.judged = None;
+                self.refused(kind, sentence);
+                return;
+            }
+        };
+        let settings = state.settings().clone();
+        let card = self.known_card.as_ref();
+        if kind == Kind::Game {
+            // No list is taken and no host asked from here until the game has ended, so the files
+            // chosen below are the ones the start records.
+            updates.game_started();
+        }
+        let files = match Files::for_start(&updates, card, &settings.proton) {
+            Ok(files) => files,
+            Err(error) => {
+                (self.parts.log)(&format!("the files of the start: {error}"));
+                let maker = card.map(|card| card.maker);
+                if kind == Kind::Game {
+                    updates.game_ended();
+                }
+                self.refused(kind, words::files_error(&error, maker));
+                return;
+            }
+        };
+        if kind == Kind::Game {
+            self.after = None;
+        } else {
+            self.reset_done = None;
+            self.tool_failure = None;
+        }
+        self.jobs = self.jobs.wrapping_add(1);
+        let cancel = fetch::Cancel::default();
+        let job = Job {
+            number: self.jobs,
+            kind,
+            data: data.clone(),
+            files,
+            host: Host {
+                person_home,
+                config,
+            },
+            cancel: cancel.clone(),
+            extra: settings
+                .extra_folders
+                .iter()
+                .map(|folder| folder.path.clone())
+                .collect(),
+            settings,
+            report: self.report.clone().map(|mut report| {
+                report.card.clone_from(&self.known_card);
+                report
+            }),
+            display: self.display,
+            updates,
+            calls: Calls {
+                prepare: self.parts.prepare,
+                reset: self.parts.reset,
+                winecfg: self.parts.winecfg,
+                start: self.parts.start,
+            },
+            log: Arc::clone(&self.parts.log),
+            sender: self.sender.clone(),
+        };
+        self.job = Some(Underway {
+            number: self.jobs,
+            kind,
+            data,
+            cancel,
+            getting: Gotten::default(),
+            started: None,
+            stopping: false,
+            status: Status::default(),
+            most_shaders: 0,
+            lost: BTreeSet::new(),
+            open: false,
+            close_after: false,
+        });
+        let name = match kind {
+            Kind::Game => "game",
+            Kind::Reset => "reset",
+            Kind::Winecfg => "winecfg",
+        };
+        if let Err(error) = thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || job.run())
+        {
+            self.log(&format!("the {name} thread"), &error);
+            self.job = None;
+            if kind == Kind::Game
+                && let Some(updates) = &self.updates
+            {
+                updates.game_ended();
+            }
+            self.refused(kind, words::FAULT.to_owned());
+        }
+    }
+
+    /// Says why a job did not begin: beside Play for the game, beside RESET for the others.
+    fn refused(&mut self, kind: Kind, sentence: String) {
+        match kind {
+            Kind::Game => self.after = Some(Stage::Failed(sentence)),
+            Kind::Reset | Kind::Winecfg => self.tool_failure = Some(sentence),
+        }
+    }
+
+    /// Why a job of this kind cannot begin now, in the sentence the window shows for it; `None`
+    /// once both game paths are there and nothing stands in the way.
+    fn ready_to_begin(&self, kind: Kind) -> Option<String> {
+        if let Some(missing) = crate::ui::view::missing_file(&self.screen) {
+            return Some(missing.to_owned());
+        }
+        if let Some(job) = &self.job {
+            return Some(match (job.kind, job.started.is_some(), job.open) {
+                (Kind::Game, true, _) => words::ALREADY_RUNNING.to_owned(),
+                (Kind::Winecfg, _, true) => words::WINECFG_OPEN.to_owned(),
+                (Kind::Reset, ..) => words::WINDOWS_FOLDER.to_owned(),
+                (Kind::Game | Kind::Winecfg, ..) => "Getting ready.".to_owned(),
+            });
+        }
+        match self.stage_before_play() {
+            Some(Stage::Blocked(sentence)) => return Some(sentence),
+            Some(Stage::Checking) => return Some("Checking your computer.".to_owned()),
+            _ => {}
+        }
+        if kind == Kind::Game {
+            return None;
+        }
+        // The tools write into the data folder only once it was judged against both paths.
+        match &self.judged {
+            Some((_, Ok(()))) => None,
+            Some((_, Err(sentence))) => Some(sentence.clone()),
+            None => Some("Checking your computer.".to_owned()),
+        }
+    }
+
+    /// Stops the game beside the window; the screen says R7 until its processes have ended.
+    fn stop(&mut self) {
+        let Some(job) = &mut self.job else {
+            return;
+        };
+        let Some(started) = &job.started else {
+            // Before the game runs, Stop cancels what gets it ready.
+            job.cancel.cancel();
+            return;
+        };
+        job.stopping = true;
+        let (stopper, log) = (started.stopper.clone(), Arc::clone(&self.parts.log));
+        self.spawn("stop", move || {
+            if let Err(error) = stopper.stop() {
+                log(&format!("stopping the game: {error}"));
+            }
+        });
+    }
+
+    /// What a job told, when it is the one under way.
+    fn told(&mut self, number: u64, told: Told) {
+        let Some(job) = self.job.as_mut().filter(|job| job.number == number) else {
+            return;
+        };
+        match told {
+            Told::Setup(event) => {
+                if job.kind == Kind::Winecfg
+                    && event
+                        == (setup::Event::Done {
+                            part: setup::Part::WindowsFolder,
+                        })
+                {
+                    job.open = true;
+                }
+                job.getting.take(event);
+            }
+            Told::Started(started) => job.started = Some(started),
+            Told::Reach(Reach { way, reached }) => {
+                let lost = match way {
+                    Way::Speakers => Lost::Speakers,
+                    Way::Microphone => Lost::Microphone,
+                };
+                if reached {
+                    job.lost.remove(&lost);
+                } else {
+                    job.lost.insert(lost);
+                }
+            }
+            Told::Status(status) => {
+                if let Some(shaders) = status.shaders {
+                    job.most_shaders = job.most_shaders.max(shaders.left);
+                }
+                job.status = status;
+            }
+            Told::Ended(outcome) => {
+                self.after = Some(match outcome.ending.verdict {
+                    Verdict::Stopped => Stage::Stopped,
+                    Verdict::Ended => Stage::Closed,
+                    Verdict::Crashed(_) => Stage::Crashed(outcome.ending.last_lines),
+                });
+                self.finish();
+            }
+            Told::Failed(sentence) => {
+                let kind = job.kind;
+                self.finish();
+                self.refused(kind, sentence);
+            }
+            Told::Reset(kept) => {
+                self.reset_done = Some(words::reset_done(&kept));
+                self.finish();
+            }
+            Told::Closed => self.finish(),
+        }
+    }
+
+    /// The job under way has ended.
+    fn finish(&mut self) {
+        let Some(job) = self.job.take() else {
+            return;
+        };
+        if job.kind == Kind::Game
+            && let Some(updates) = &self.updates
+        {
+            updates.game_ended();
+        }
+        if job.close_after {
+            self.screen.close = true;
+        }
+    }
+
+    /// The window is gone: the game it started ends with it, and so does anything getting ready.
+    fn quit(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.cancel();
+            if let Some(started) = &job.started
+                && let Err(error) = started.stopper.stop()
+            {
+                self.log("stopping the game", &error);
+            }
         }
     }
 
@@ -724,8 +1370,14 @@ impl Worker {
         self.touched = true;
         self.save();
         self.unsaved_spot = self.unsaved.then_some(spot);
-        // The sandbox's own conditions are asked again, or no longer.
-        if Some(self.sandbox_off()) != self.checked_sandbox_off {
+        // The sandbox's own conditions, the Proton build's size and what is still to download are
+        // asked again when what the check judges changed.
+        if Some(self.sandbox_off()) != self.checked_sandbox_off
+            || self
+                .checked_proton
+                .as_ref()
+                .is_some_and(|checked| checked != &self.more.proton)
+        {
             self.start_check();
         }
     }
@@ -867,13 +1519,14 @@ impl Worker {
         let Some(mut settings) = written else {
             return;
         };
-        match State::open(folders.clone()) {
+        match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
             Ok(state) => {
                 self.state = Some(state);
                 self.state_problem = None;
                 self.data_folder_problem = None;
                 self.more.data_folder = chosen;
-                // Also names the folder as used, so that a later start does not make it anew.
+                // Saves the choice; State::judge records the folder as used and claims it once both
+                // game paths are set.
                 self.save();
             }
             Err(error) => {
@@ -1031,10 +1684,16 @@ impl Worker {
                     })
                     .collect(),
                 changed: !recommended(Part::Proton),
+                unavailable: self.ready_to_begin(Kind::Reset),
+                reset_done: self.reset_done.clone(),
+                failure: self.tool_failure.clone(),
             },
             folders: shown::FolderSettings {
                 data_folder: self.shown_data_folder(),
-                data_folder_problem: self.data_folder_problem.clone(),
+                data_folder_problem: self.data_folder_problem.clone().or_else(|| {
+                    let (_, verdict) = self.judged.as_ref()?;
+                    verdict.clone().err()
+                }),
                 extra: settings
                     .extra_folders
                     .iter()
@@ -1524,25 +2183,17 @@ impl Worker {
         }
     }
 
-    /// What stands beside Play: the first thing that stops the game, else advice.
+    /// What stands beside Play: the job under way, else the first thing that stops the game, else
+    /// how the last game ended, else advice.
     fn stage(&self) -> Stage {
-        if let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
-            &self.state_problem
-        {
-            return Stage::Blocked(sentence.clone());
+        if let Some(job) = &self.job {
+            return job_stage(job);
         }
-        let Some(report) = &self.report else {
-            return Stage::Checking;
-        };
-        if let Some(problem) = report.problems.iter().find(|problem| problem.blocks()) {
-            return Stage::Blocked(words::problem(problem));
+        if let Some(stage) = self.stage_before_play() {
+            return stage;
         }
-        // The start would refuse such a folder; the Folders page says which and why.
-        if self
-            .extra_verdicts()
-            .is_some_and(|verdicts| verdicts.iter().any(Option::is_some))
-        {
-            return Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned());
+        if let Some(after) = &self.after {
+            return after.clone();
         }
         if self.unsaved {
             return Stage::Advised(words::NOT_SAVED.to_owned());
@@ -1550,14 +2201,89 @@ impl Worker {
         if let Some(recovered) = &self.recovered {
             return Stage::Advised(recovered.clone());
         }
-        match report.problems.first() {
+        match self
+            .report
+            .as_ref()
+            .and_then(|report| report.problems.first())
+        {
             Some(problem) => Stage::Advised(words::problem(problem)),
             None => Stage::Ready,
         }
     }
 
+    /// What keeps Play from starting anything: the settings, the system check, the data folder's
+    /// judgement and the extra folders, the check of which still running counts as not ready.
+    fn stage_before_play(&self) -> Option<Stage> {
+        if let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
+            &self.state_problem
+        {
+            return Some(Stage::Blocked(sentence.clone()));
+        }
+        let Some(report) = &self.report else {
+            return Some(Stage::Checking);
+        };
+        if let Some(problem) = report.problems.iter().find(|problem| problem.blocks()) {
+            return Some(Stage::Blocked(words::problem(problem)));
+        }
+        if let Some((_, Err(sentence))) = &self.judged {
+            return Some(Stage::Blocked(sentence.clone()));
+        }
+        if self.folder_inputs().is_some() && self.extra_verdicts().is_none() {
+            return Some(Stage::Checking);
+        }
+        // The start would refuse such a folder; the Folders page says which and why.
+        if self
+            .extra_verdicts()
+            .is_some_and(|verdicts| verdicts.iter().any(Option::is_some))
+        {
+            return Some(Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned()));
+        }
+        None
+    }
+
+    /// Judges the data folder against both game paths once the screen holds both and they differ
+    /// from what it was judged on, and claims it the first time it passes. A start whose settings
+    /// name both paths claims it at once.
+    fn judge_data_folder(&mut self) {
+        let (Some(game_folder), Some(game_exe), Some(state)) = (
+            self.screen.folder.path(),
+            self.screen.exe.path(),
+            self.state.as_ref(),
+        ) else {
+            self.judged = None;
+            return;
+        };
+        let judgement = Judgement {
+            data_folder: state.data_folder().to_owned(),
+            game_folder: game_folder.to_owned(),
+            game_exe: game_exe.to_owned(),
+        };
+        if self
+            .judged
+            .as_ref()
+            .is_some_and(|(judged, _)| *judged == judgement)
+        {
+            return;
+        }
+        let settings = state.settings();
+        if settings.game_folder.as_ref() != Some(&judgement.game_folder)
+            || settings.game_exe.as_ref() != Some(&judgement.game_exe)
+        {
+            self.save();
+        }
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let verdict = state.judge().map(drop).map_err(|error| {
+            (self.parts.log)(&format!("the data folder: {error}"));
+            words::start_error(&error, self.parts.home.as_deref())
+        });
+        self.judged = Some((judgement, verdict));
+    }
+
     fn show(&mut self) {
         self.judge_extra_folders();
+        self.judge_data_folder();
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
         if self.shown.as_ref() != Some(&self.screen) {
@@ -1565,6 +2291,52 @@ impl Worker {
             (self.show)(self.screen.clone());
         }
     }
+}
+
+/// What a job under way shows beside Play.
+fn job_stage(job: &Underway) -> Stage {
+    match (job.kind, &job.started) {
+        (Kind::Game, Some(started)) => {
+            let phase = if job.stopping {
+                Phase::Stopping
+            } else if let Some(shaders) = job.status.shaders {
+                Phase::Shaders(shader_phase(shaders.left, shaders.all, job.most_shaders))
+            } else if job.status.pictures {
+                Phase::Playing
+            } else {
+                Phase::Starting
+            };
+            let mut lines = Vec::new();
+            if job.lost.contains(&Lost::Speakers) {
+                lines.push(words::NO_SPEAKERS.to_owned());
+            }
+            if job.lost.contains(&Lost::Microphone) {
+                lines.push(words::NO_MICROPHONE.to_owned());
+            }
+            if started.plain_window {
+                lines.push(words::PLAIN_WINDOW.to_owned());
+            }
+            if started.fenced_controllers {
+                lines.push(words::PLUG_IN_FIRST.to_owned());
+            }
+            lines.extend(
+                started
+                    .withheld
+                    .iter()
+                    .map(|switch| words::withheld(*switch)),
+            );
+            Stage::Running(Running { phase, lines })
+        }
+        (Kind::Winecfg, _) if job.open => Stage::Blocked(words::WINECFG_OPEN.to_owned()),
+        (Kind::Game | Kind::Reset | Kind::Winecfg, _) => Stage::Getting(job.getting.shown()),
+    }
+}
+
+/// How far a shader batch is: against the total larp named, or else the largest count seen since
+/// this start counting as all.
+fn shader_phase(left: u64, all: Option<u64>, most: u64) -> u8 {
+    let all = all.unwrap_or(most);
+    words::share_percent(all.saturating_sub(left), all)
 }
 
 /// The last part of a path, as a build is named by its folder.
@@ -1659,6 +2431,70 @@ fn folder_origin(place: FolderPlace) -> Origin {
 mod tests {
     use super::*;
 
+    /// C3-l: while the judgement of the extra folders has not answered, Play starts nothing.
+    #[test]
+    fn play_waits_for_the_judgement_of_the_extra_folders() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("game.exe"), b"MZ").unwrap();
+        fs::create_dir_all(root.join("films")).unwrap();
+        let folders = Folders {
+            config: root.join("config"),
+            data: root.join("data"),
+        };
+        let mut settings = Settings::default();
+        settings.game_folder = Some(game.clone());
+        settings.game_exe = Some(game.join("game.exe"));
+        settings.extra_folders = vec![ExtraFolder::new(root.join("films"), false)];
+        settings.save(&folders.config).unwrap();
+        let parts = Parts {
+            folders: Ok(folders),
+            home: Some(root.to_owned()),
+            portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
+            exe_from_folder: find::exe_from_folder,
+            folder_from_exe: find::folder_from_exe,
+            check: Arc::new(|_: &Needs| unreachable!("no check in this test")),
+            trial: Arc::new(|| Sandbox::Works),
+            log: Arc::new(|_: &str| {}),
+            prepare: |_, _, host, _, _| {
+                fs::write(host.person_home.join("prepared"), b"").unwrap();
+                Err(SetupError::Cancelled)
+            },
+            reset: |_, _, _, _, _| Err(SetupError::Cancelled),
+            winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
+            start: |_, _, _| Err(launch::StartError::AlreadyRunning),
+            updates: Some(Arc::new(
+                Updates::start(
+                    Lists::open(&root.join("config")),
+                    &root.join("config"),
+                    None,
+                    false,
+                    |_| {},
+                )
+                .unwrap(),
+            )),
+        };
+        let (sender, _receiver) = mpsc::channel();
+        let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+        worker.open_state();
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        });
+        // The judgement runs on its own thread, whose answer this test never hands back.
+        worker.judge_extra_folders();
+        worker.judge_data_folder();
+        assert_eq!(worker.stage_before_play(), Some(Stage::Checking));
+        worker.event(Event::Play);
+        assert!(worker.job.is_none());
+        assert!(!root.join("prepared").exists());
+    }
+
     #[test]
     fn log_longer_than_what_is_shown_keeps_its_end() {
         let folder = tempfile::tempdir().unwrap();
@@ -1702,5 +2538,341 @@ mod tests {
             "{} bytes kept of {shown}",
             end.len()
         );
+    }
+
+    /// C3-a, G0: the minutes left follow the rate seen once enough of it is there.
+    #[test]
+    fn the_minutes_left_follow_the_rate_seen() {
+        assert_eq!(time_left(1_000_000, 0, Duration::from_secs(5)), None);
+        assert_eq!(
+            time_left(1_000_000, 500_000, Duration::from_millis(1999)),
+            None
+        );
+        assert_eq!(
+            time_left(1_000_000, 500_000, Duration::from_secs(2)),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            time_left(1_000_000, 1_000_000, Duration::from_secs(2)),
+            Some(Duration::from_secs(0))
+        );
+        assert_eq!(
+            time_left(60_000_000, 1_000_000, Duration::from_secs(10)),
+            Some(Duration::from_secs(590))
+        );
+
+        let mut gotten = Gotten::default();
+        assert_eq!(gotten.shown().about, None);
+        gotten.take(setup::Event::Plan(vec![setup::Planned {
+            part: setup::Part::Larp,
+            version: "v1.3.1".to_owned(),
+            download: 1_000_000,
+        }]));
+        assert_eq!(
+            gotten.shown().about.as_deref(),
+            Some(
+                "The first start downloads 1\u{a0}MB and then prepares the game's shaders for 10 \
+                 to 30 minutes."
+            )
+        );
+    }
+
+    /// C3-d: a shader batch's share is against the total larp named, else the most seen.
+    #[test]
+    fn the_shader_share_follows_the_total_or_the_most_seen() {
+        assert_eq!(shader_phase(118, Some(200), 300), 41);
+        assert_eq!(shader_phase(100, Some(200), 400), 50);
+        assert_eq!(shader_phase(100, None, 200), 50);
+        assert_eq!(shader_phase(200, None, 200), 0);
+    }
+
+    /// C3-c: the preset's facts come from the report's card and memory, the display and threads.
+    #[test]
+    fn the_preset_is_picked_for_the_report_and_the_display() {
+        let report = Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: Some(8 << 30),
+            problems: Vec::new(),
+        };
+        let display = Size {
+            width: 1000,
+            height: 680,
+        };
+        let computer = super::play::preset_computer(Some(&report), Some(display), Some(12));
+        assert_eq!(computer.ram, Some(8 << 30));
+        assert_eq!(computer.threads, Some(12));
+        assert_eq!(computer.display, Some(display));
+        assert!(computer.card.is_none());
+        assert_eq!(
+            super::play::preset_computer(None, None, None),
+            crate::engine::preset::Computer::default()
+        );
+        let card = Card {
+            name: "A card".to_owned(),
+            maker: Maker::Nvidia,
+            kind: hardware::Kind::Own,
+            video_memory: 16 << 30,
+            driver: hardware::Driver {
+                id: hardware::DriverId::Other,
+                name: "a driver".to_owned(),
+                version: "1".to_owned(),
+                number: [1, 0, 0],
+            },
+            missing: Vec::new(),
+            full_ray_tracing: true,
+            uuid: None,
+        };
+        let with_card = Report {
+            cards: vec![card.clone()],
+            card: Some(card),
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        };
+        assert_eq!(
+            super::play::preset_computer(Some(&with_card), None, None).card,
+            Some(crate::engine::preset::Card {
+                name: "A card".to_owned(),
+                maker: Some(CardMaker::Nvidia),
+                video_memory: Some(16 << 30),
+            })
+        );
+    }
+
+    fn home_folders(root: &Path) -> (Folders, Settings) {
+        let folders = Folders {
+            config: root.join("config"),
+            data: root.join("data"),
+        };
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("game.exe"), b"MZ").unwrap();
+        let mut settings = Settings::default();
+        settings.game_folder = Some(game.clone());
+        settings.game_exe = Some(game.join("game.exe"));
+        settings.sandbox_off = true;
+        settings.save(&folders.config).unwrap();
+        (folders, settings)
+    }
+
+    fn held_lock(root: &Path) -> fs::File {
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data.join("game.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    fn update_told() -> (
+        mpsc::Receiver<&'static str>,
+        impl FnMut(crate::engine::update::Event) + Send + 'static,
+    ) {
+        let (sender, receiver) = mpsc::channel();
+        let told = move |event: crate::engine::update::Event| {
+            let line = match event {
+                crate::engine::update::Event::Checking => "checking",
+                crate::engine::update::Event::Checked(
+                    crate::engine::update::Checked::AfterTheGame,
+                ) => "after the game",
+                crate::engine::update::Event::Checked(_) => "checked",
+            };
+            if sender.send(line).is_err() {
+                return;
+            }
+            if line == "checking" {
+                loop {
+                    thread::park();
+                }
+            }
+        };
+        (receiver, told)
+    }
+
+    fn parts_on(root: &Path, folders: Folders, updates: Arc<Updates>) -> Parts {
+        Parts {
+            folders: Ok(folders),
+            home: Some(root.to_owned()),
+            portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
+            exe_from_folder: find::exe_from_folder,
+            folder_from_exe: find::folder_from_exe,
+            check: Arc::new(|_: &Needs| Report {
+                cards: Vec::new(),
+                card: None,
+                wayland: None,
+                memory: None,
+                problems: Vec::new(),
+            }),
+            trial: Arc::new(|| Sandbox::Works),
+            log: Arc::new(|_: &str| {}),
+            prepare: |_, _, _, _, _| Err(SetupError::Cancelled),
+            reset: |_, _, _, _, _| Err(SetupError::Cancelled),
+            winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
+            start: |_, _, _| Err(launch::StartError::AlreadyRunning),
+            updates: Some(updates),
+        }
+    }
+
+    fn next_screen(
+        screens: &mpsc::Receiver<Screen>,
+        what: &str,
+        wanted: impl Fn(&Screen) -> bool,
+    ) -> Screen {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut last = None;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match screens.recv_timeout(left) {
+                Ok(screen) => {
+                    if wanted(&screen) {
+                        return screen;
+                    }
+                    last = Some(screen);
+                }
+                Err(error) => panic!("{what}: {error}; last: {last:?}"),
+            }
+        }
+    }
+
+    /// C3-e, C3-h: a window opened while a game started outside runs holds the update check and,
+    /// once that game ends with the window still in front, leaves D9 and lets the check run.
+    #[test]
+    fn a_held_update_check_is_let_go_when_the_outside_game_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, settings) = home_folders(root);
+        let lock = held_lock(root);
+        let (told, told_cb) = update_told();
+        let updates = open_updates(&folders, &settings, told_cb).unwrap();
+        assert!(updates.is_held(), "the game lock was not seen at the start");
+        let (screens_tx, screens_rx) = mpsc::channel();
+        let launcher = Launcher::start(
+            parts_on(root, folders, Arc::clone(&updates)),
+            move |screen| {
+                drop(screens_tx.send(screen));
+            },
+        )
+        .unwrap();
+        next_screen(&screens_rx, "running elsewhere", |screen| {
+            screen.stage == Stage::Blocked(words::RUNNING_ELSEWHERE.to_owned())
+        });
+        updates.check_now();
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "after the game"
+        );
+        drop(lock);
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "checking"
+        );
+        next_screen(&screens_rx, "ready", |screen| screen.stage == Stage::Ready);
+        drop(launcher);
+    }
+
+    /// C3-e, C3-h: a window whose update check started held for a game that ended before it opened
+    /// lets the check go once it finds no game running.
+    #[test]
+    fn an_update_check_held_for_a_game_already_gone_is_let_go() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, settings) = home_folders(root);
+        let lock = held_lock(root);
+        let (told, told_cb) = update_told();
+        let updates = open_updates(&folders, &settings, told_cb).unwrap();
+        assert!(updates.is_held(), "the game lock was not seen at the start");
+        drop(lock);
+        let (screens_tx, screens_rx) = mpsc::channel();
+        let launcher = Launcher::start(
+            parts_on(root, folders, Arc::clone(&updates)),
+            move |screen| {
+                drop(screens_tx.send(screen));
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "checking"
+        );
+        next_screen(&screens_rx, "ready", |screen| screen.stage == Stage::Ready);
+        drop(launcher);
+    }
+
+    /// C3-e, C3-h: a game that starts after the window opened still holds the update check and D9.
+    #[test]
+    fn an_outside_game_started_after_the_window_holds_the_update_check() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        settings.save(&folders.config).unwrap();
+        let (told, told_cb) = update_told();
+        let updates = open_updates(&folders, &settings, told_cb).unwrap();
+        assert!(!updates.is_held());
+        let lock = held_lock(root);
+        let (screens_tx, screens_rx) = mpsc::channel();
+        let launcher = Launcher::start(
+            parts_on(root, folders, Arc::clone(&updates)),
+            move |screen| {
+                drop(screens_tx.send(screen));
+            },
+        )
+        .unwrap();
+        next_screen(&screens_rx, "running elsewhere", |screen| {
+            screen.stage == Stage::Blocked(words::RUNNING_ELSEWHERE.to_owned())
+        });
+        updates.check_now();
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "after the game"
+        );
+        drop(lock);
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "checking"
+        );
+        next_screen(&screens_rx, "ready", |screen| screen.stage == Stage::Ready);
+        drop(launcher);
+    }
+
+    /// C3-m: a start whose files cannot be read lets go of the update check it took before them.
+    #[test]
+    fn a_start_that_cannot_read_its_files_lets_go_of_the_update_check() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        settings.proton = Proton::Unknown {
+            kind: "newer".to_owned(),
+            unknown: serde_json::Map::new(),
+        };
+        settings.save(&folders.config).unwrap();
+        let (_told, told_cb) = update_told();
+        let updates = open_updates(&folders, &settings, told_cb).unwrap();
+        let (sender, _receiver) = mpsc::channel();
+        let mut worker = Worker::new(
+            parts_on(root, folders, Arc::clone(&updates)),
+            Box::new(|_| {}),
+            sender,
+        );
+        worker.open_state();
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        });
+        worker.event(Event::Play);
+        assert!(!updates.is_held(), "the update check stayed held");
+        assert!(matches!(worker.after, Some(Stage::Failed(_))));
+        assert!(worker.job.is_none());
     }
 }

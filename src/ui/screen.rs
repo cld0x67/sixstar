@@ -18,6 +18,8 @@ pub struct Screen {
     pub page: Page,
     pub more: More,
     pub logs: Logs,
+    /// The window closes: the person asked for it while the game ran, and the game has ended.
+    pub close: bool,
 }
 
 impl Default for Screen {
@@ -32,6 +34,7 @@ impl Default for Screen {
             page: Page::default(),
             more: More::default(),
             logs: Logs::default(),
+            close: false,
         }
     }
 }
@@ -97,6 +100,12 @@ pub struct ProtonSettings {
     /// Extra environment variables for the game, in the order they are shown.
     pub variables: Vec<Variable>,
     pub changed: bool,
+    /// Why OPEN WINECFG and RESET can't be used now, beside them; `None` while they can.
+    pub unavailable: Option<String>,
+    /// What the last reset of the Windows folder kept, beside RESET.
+    pub reset_done: Option<String>,
+    /// Why the last reset or winecfg failed, beside RESET in the error colour.
+    pub failure: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,15 +399,33 @@ pub enum Stage {
     Checking,
     /// Something besides the two files is missing: one sentence naming it and how to fix it.
     Blocked(String),
-    Getting(Vec<Step>),
-    Running,
+    /// Everything the start needs is being brought into the data folder; Cancel stops it.
+    Getting(Getting),
+    /// The game's processes run, and Play stops them.
+    Running(Running),
+    /// The last Play did not start the game: one sentence saying why and what to do, in the error
+    /// colour. Play tries again from what is there.
+    Failed(String),
+    /// The person stopped the game.
+    Stopped,
+    /// The game ended by itself without an error.
+    Closed,
     /// The game ended by itself. Holds the log's lines, of which the last ones are shown.
     Crashed(Vec<String>),
+}
+
+/// What is brought before the start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Getting {
+    /// On a first start, how much is downloaded and how long it takes, above the list.
+    pub about: Option<String>,
+    pub steps: Vec<Step>,
 }
 
 /// One thing that is fetched or built before the first start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
+    /// Its name and version as the window says them.
     pub name: String,
     pub progress: Progress,
 }
@@ -411,7 +438,35 @@ pub enum Progress {
         done: u64,
         total: u64,
     },
+    /// The connection dropped, and the download goes on by itself with the bytes it has.
+    Reconnecting {
+        done: u64,
+    },
+    Checking,
+    Unpacking,
+    /// A step without a byte count, such as the Windows folder.
+    Preparing,
     Done,
+}
+
+/// A game that runs, and what holds while it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub phase: Phase,
+    /// One sentence each, under the line beside Play, for as long as it holds.
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The process started, and larp has said nothing yet.
+    Starting,
+    /// larp prepares shaders: the share done in percent, rounded down.
+    Shaders(u8),
+    /// The game shows pictures.
+    Playing,
+    /// Stop was pressed, and the game's processes are ending.
+    Stopping,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -463,6 +518,8 @@ pub enum Event {
     PickMatch(Which, usize),
     Play,
     Stop,
+    /// The person closed the window while the game ran and chose to stop it.
+    StopAndClose,
     CancelGetting,
     Allow(Access, bool),
     /// Index into [`Picture::profiles`].

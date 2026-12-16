@@ -328,6 +328,7 @@ fn open(
         folder.path(),
         Some(CardMaker::Amd),
         daily,
+        false,
         (hosts.to_vec(), pace(day), Conduct::RELEASED),
         told,
     )

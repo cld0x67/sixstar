@@ -8,6 +8,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use super::DataFolder;
+
 pub(super) const FOLDER: &str = "logs";
 // A chosen data folder can hold a `logs` folder of the person, and only names of this launcher may
 // be deleted there.
@@ -24,13 +26,14 @@ pub struct RunLog {
 }
 
 impl RunLog {
-    /// Starts a new log in the data folder and deletes the oldest logs beyond the newest twenty.
+    /// Starts a new log in the judged data folder and deletes the oldest logs beyond the newest
+    /// twenty.
     ///
     /// Anything can lie in the log folder of a chosen data folder, so whatever has the next name
     /// already is stepped around, and after the highest number there is the numbers start again at
     /// zero.
-    pub fn create(data_folder: &Path) -> Result<Self, LogError> {
-        let folder = data_folder.join(FOLDER);
+    pub fn create(data_folder: &DataFolder) -> Result<Self, LogError> {
+        let folder = data_folder.path().join(FOLDER);
         fs::create_dir_all(&folder).map_err(|source| LogError::Folder {
             path: folder.clone(),
             source,

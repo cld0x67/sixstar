@@ -17,8 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::state::{
-    DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, Section, Settings, StartError,
-    State, Unreadable, past_runs,
+    DataFolder, DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, Section, Settings,
+    StartError, State, Unreadable, past_runs,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -68,6 +68,51 @@ fn open_when_free(folders: &Folders) -> State {
         Ok(state) => state,
         Err(error) => panic!("cannot open the freed folders: {error}"),
     }
+}
+
+/// Judges the data folder, retrying while a claim lags as [`open_retrying`] does.
+fn judge_retrying(state: &mut State) -> Result<DataFolder, StartError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match state.judge() {
+            Err(StartError::DataInUse { .. }) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Names a stand-in game in `settings`, lying apart from every folder of the launcher, as a person
+/// picks one before the data folder is used.
+fn with_game(root: &Path, mut settings: Settings) -> Settings {
+    let game = root.join("disk/game");
+    fs::create_dir_all(&game).expect("make the stand-in game folder");
+    fs::write(game.join("game.exe"), b"MZ").expect("write the stand-in exe");
+    settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
+    settings
+}
+
+/// Opens the folders a start with both game paths chosen opens, and claims the data folder as it
+/// does.
+fn open_judged(folders: &Folders) -> Result<(State, DataFolder), StartError> {
+    let mut state = open_retrying(folders)?;
+    let data = judge_retrying(&mut state)?;
+    Ok((state, data))
+}
+
+/// The folders of `root` with `settings` and a stand-in game in them.
+fn folders_with_game(root: &Path, settings: Settings) -> Folders {
+    folders_holding(root, &with_game(root, settings))
+}
+
+/// The data folder `root/data`, judged and claimed against a stand-in game.
+fn judged_data(root: &Path) -> (State, DataFolder) {
+    let mut settings = with_game(root, Settings::default());
+    settings.data_folder = Some(root.join("data"));
+    let folders = folders_holding(root, &settings);
+    open_judged(&folders).expect("judge the data folder")
 }
 
 fn entries(folder: &Path) -> Vec<String> {
@@ -795,9 +840,10 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
 #[test]
 fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
     let root = scratch("instance");
-    let folders = folders(&root);
-    let first = State::open(folders.clone()).expect("the first launcher opens");
+    let folders = folders_with_game(&root, Settings::default());
+    let first = open_judged(&folders).expect("the first launcher opens");
     let data_before = entries(&folders.data);
+    let settings_before = fs::read(folders.config.join("settings.json")).expect("the settings");
 
     let error = State::open(folders.clone()).expect_err("the second launcher is refused");
     let StartError::ConfigInUse { path } = &error else {
@@ -815,15 +861,15 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
         data_before,
         "the second launcher wrote in the data folder"
     );
-    #[cfg(target_os = "linux")]
-    assert!(
-        !folders.config.exists(),
+    assert_eq!(
+        fs::read(folders.config.join("settings.json")).expect("the settings"),
+        settings_before,
         "the second launcher wrote the config folder"
     );
     #[cfg(not(target_os = "linux"))]
     assert_eq!(
         entries(&folders.config),
-        ["instance.lock"],
+        ["instance.lock", "settings.json"],
         "the second launcher wrote in the config folder beyond its lock"
     );
 
@@ -869,10 +915,16 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
     );
 
     drop(first);
-    drop(open_when_free(&folders));
+    drop(open_judged(&folders).expect("the data folder is free again"));
 
     let marker = root.join("marker");
-    let (_, environment) = environment_of(&root);
+    let (child_folders, environment) = environment_of(&root);
+    // The child judges its data folder against the stand-in game: on Windows and macOS its folders
+    // are not these, so its settings are a copy.
+    Settings::load(&folders.config)
+        .settings
+        .save(&child_folders.config)
+        .expect("write the child's settings");
     let mut child = Command::new(env::current_exe().expect("path of this test binary"))
         .args(["--exact", "--ignored", "child_holds_the_data_folder"])
         .envs(environment)
@@ -905,7 +957,7 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    drop(open_when_free(&folders));
+    drop(open_judged(&folders).expect("the killed launcher let go"));
 }
 
 #[test]
@@ -947,9 +999,9 @@ fn a_second_launcher_leaves_an_unreadable_settings_file_alone() {
 #[test]
 fn a_start_refused_by_the_data_claim_leaves_the_unreadable_settings_alone() {
     let root = scratch("data-claim-unreadable");
-    let folders = folders(&root);
+    let folders = folders_with_game(&root, Settings::default());
     let data = folders.data.clone();
-    let first = State::open(folders).expect("the first launcher opens");
+    let first = open_judged(&folders).expect("the first launcher opens");
 
     let other_config = root.join("other-config");
     fs::create_dir_all(&other_config).expect("create the other config folder");
@@ -1028,7 +1080,7 @@ fn a_second_process_sharing_the_config_folder_is_refused() {
 #[ignore = "started by another test, which kills it"]
 fn child_holds_the_data_folder() {
     let folders = Folders::from_environment().expect("the test set the folders");
-    let state = State::open(folders).expect("open the data folder");
+    let state = open_judged(&folders).expect("open the data folder");
     let marker = PathBuf::from(env::var_os("STATE_MARKER").expect("started by another test"));
     fs::write(&marker, "held").expect("write the marker");
     thread::sleep(Duration::from_secs(60));
@@ -1054,10 +1106,11 @@ fn a_data_folder_inside_the_game_folder_is_refused() {
     let inside = game.join("launcher-data");
     let mut settings = Settings::default();
     settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
     settings.data_folder = Some(inside.clone());
     let folders = folders_holding(&root, &settings);
 
-    match open_retrying(&folders) {
+    match open_judged(&folders) {
         Err(StartError::DataFolder(DataFolderError::InsideGameFolder { data, game: named })) => {
             assert_eq!(data, inside);
             assert_eq!(named, game);
@@ -1069,19 +1122,21 @@ fn a_data_folder_inside_the_game_folder_is_refused() {
     let spelled = game.join("missing/../launcher-data");
     let mut settings = Settings::default();
     settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
     settings.data_folder = Some(spelled);
     settings
         .save(&folders.config)
         .expect("save the spelled settings");
-    match open_retrying(&folders) {
+    match open_judged(&folders) {
         Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
         other => panic!("a `..` into the game folder was not refused: {other:?}"),
     }
     assert!(!game.join("launcher-data").exists());
 }
 
+/// While the game folder is not chosen, nothing is judged, so nothing is claimed or made.
 #[test]
-fn a_data_folder_beside_the_exe_without_a_game_folder_is_refused() {
+fn a_data_folder_beside_the_exe_without_a_game_folder_is_never_made() {
     let root = scratch("exe-only");
     let game = root.join("game");
     fs::create_dir_all(&game).expect("create the game folder");
@@ -1093,11 +1148,11 @@ fn a_data_folder_beside_the_exe_without_a_game_folder_is_refused() {
     settings.data_folder = Some(inside.clone());
     let folders = folders_holding(&root, &settings);
 
-    match open_retrying(&folders) {
-        Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
-        other => panic!("a data folder beside the exe was not refused: {other:?}"),
+    match open_judged(&folders) {
+        Err(StartError::GameNotChosen) => {}
+        other => panic!("a data folder was judged without a game folder: {other:?}"),
     }
-    assert!(!inside.exists(), "the refused data folder was created");
+    assert!(!inside.exists(), "the data folder was created");
 }
 
 #[test]
@@ -1112,11 +1167,12 @@ fn a_data_folder_inside_a_game_folder_with_a_relative_name_is_refused() {
             .expect("an absolute test folder"),
     );
     let mut settings = Settings::default();
+    settings.game_exe = Some(relative.join("game.exe"));
     settings.game_folder = Some(relative);
     settings.data_folder = Some(game.join("launcher-data"));
     let folders = folders_holding(&root, &settings);
 
-    match State::open(folders) {
+    match open_judged(&folders) {
         Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
         other => panic!("not refused as inside the game folder: {other:?}"),
     }
@@ -1130,10 +1186,12 @@ fn a_data_folder_spelled_out_of_the_game_folder_writes_nothing_in_it() {
     fs::create_dir_all(&game).expect("create the game folder");
     let mut settings = Settings::default();
     settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
     settings.data_folder = Some(game.join("missing/../../data-out"));
     let folders = folders_holding(&root, &settings);
 
-    let state = State::open(folders).expect("the data folder resolves outside the game folder");
+    let (state, _data) =
+        open_judged(&folders).expect("the data folder resolves outside the game folder");
     assert_eq!(state.data_folder(), root.join("data-out"));
     assert!(
         !game.join("missing").exists(),
@@ -1153,10 +1211,11 @@ fn a_data_folder_linked_into_the_game_folder_is_refused() {
     let linked = link.join("launcher-data");
     let mut settings = Settings::default();
     settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
     settings.data_folder = Some(linked);
     let folders = folders_holding(&root, &settings);
 
-    match State::open(folders) {
+    match open_judged(&folders) {
         Err(StartError::DataFolder(DataFolderError::InsideGameFolder { .. })) => {}
         other => panic!("a link into the game folder was not refused: {other:?}"),
     }
@@ -1171,10 +1230,11 @@ fn a_data_folder_that_contains_the_game_folder_is_refused() {
     fs::create_dir_all(&game).expect("create the game folder");
     let mut settings = Settings::default();
     settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
     settings.data_folder = Some(data.clone());
     let folders = folders_holding(&root, &settings);
 
-    match State::open(folders) {
+    match open_judged(&folders) {
         Err(StartError::DataFolder(DataFolderError::ContainsGameFolder {
             data: named,
             game: named_game,
@@ -1197,10 +1257,11 @@ fn the_game_folder_as_the_data_folder_is_refused() {
     fs::create_dir_all(&game).expect("create the game folder");
     let mut settings = Settings::default();
     settings.game_folder = Some(game.clone());
+    settings.game_exe = Some(game.join("game.exe"));
     settings.data_folder = Some(game.clone());
     let folders = folders_holding(&root, &settings);
 
-    match State::open(folders) {
+    match open_judged(&folders) {
         Err(StartError::DataFolder(DataFolderError::IsGameFolder { path })) => {
             assert_eq!(path, game);
         }
@@ -1219,9 +1280,9 @@ fn a_data_folder_that_cannot_be_written_is_refused() {
     fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).expect("take the write bit");
     let mut settings = Settings::default();
     settings.data_folder = Some(data.clone());
-    let folders = folders_holding(&root, &settings);
+    let folders = folders_with_game(&root, settings);
 
-    let result = State::open(folders);
+    let result = open_judged(&folders);
     fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).expect("give the write bit back");
     match result {
         Err(StartError::DataFolder(DataFolderError::NotWritable { path })) => {
@@ -1240,12 +1301,12 @@ fn a_data_folder_that_cannot_be_written_is_refused() {
 #[test]
 fn a_data_folder_made_read_only_after_a_run_is_refused() {
     let root = scratch("read-only-after-a-run");
-    let folders = folders(&root);
-    drop(State::open(folders.clone()).expect("the first run opens"));
+    let folders = folders_with_game(&root, Settings::default());
+    drop(open_judged(&folders).expect("the first run opens"));
     let data = folders.data.clone();
     fs::set_permissions(&data, fs::Permissions::from_mode(0o555)).expect("take the write bit");
 
-    let result = open_retrying(&folders);
+    let result = open_judged(&folders);
     fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).expect("give the write bit back");
     match result {
         Err(StartError::DataFolder(DataFolderError::NotWritable { path })) => {
@@ -1253,7 +1314,7 @@ fn a_data_folder_made_read_only_after_a_run_is_refused() {
         }
         other => panic!("a claimed data folder without its write bit was not refused: {other:?}"),
     }
-    drop(open_when_free(&folders));
+    drop(open_judged(&folders).expect("the data folder takes files again"));
     assert_eq!(entries(&data), ["instance.lock"]);
 }
 
@@ -1262,15 +1323,15 @@ fn a_data_folder_made_read_only_after_a_run_is_refused() {
 #[test]
 fn a_log_folder_that_takes_no_new_file_is_refused() {
     let root = scratch("read-only-logs");
-    let folders = folders(&root);
+    let folders = folders_with_game(&root, Settings::default());
     let logs = folders.data.join("logs");
     fs::create_dir_all(&logs).expect("create the log folder");
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o555)).expect("take the write bit");
 
-    let unclaimed = open_retrying(&folders);
+    let unclaimed = open_judged(&folders).map(drop);
     let left_behind = entries(&folders.data);
     fs::write(folders.data.join("instance.lock"), "").expect("leave an earlier run's lock file");
-    let claimed = open_retrying(&folders);
+    let claimed = open_judged(&folders).map(drop);
     fs::set_permissions(&logs, fs::Permissions::from_mode(0o755)).expect("give the write bit back");
 
     for result in [unclaimed, claimed] {
@@ -1286,20 +1347,20 @@ fn a_log_folder_that_takes_no_new_file_is_refused() {
         ["logs"],
         "the refused data folder was written in"
     );
-    drop(open_when_free(&folders));
+    drop(open_judged(&folders).expect("the log folder takes files again"));
     assert_eq!(entries(&logs), [""; 0], "the check left a file behind");
 }
 
 #[test]
 fn something_else_in_the_place_of_the_log_folder_is_refused() {
     let root = scratch("no-log-folder");
-    let folders = folders(&root);
+    let folders = folders_with_game(&root, Settings::default());
     fs::create_dir_all(&folders.data).expect("create the data folder");
     let logs = folders.data.join("logs");
 
     fs::write(&logs, "not a folder").expect("write a file where the log folder should be");
-    let file = open_retrying(&folders);
-    let match_refused = |result: Result<State, StartError>| match result {
+    let file = open_judged(&folders).map(drop);
+    let match_refused = |result: Result<(), StartError>| match result {
         Err(StartError::DataFolder(DataFolderError::Io { path, .. })) => {
             assert_eq!(path, logs);
         }
@@ -1312,15 +1373,41 @@ fn something_else_in_the_place_of_the_log_folder_is_refused() {
     {
         fs::remove_file(&logs).expect("remove the file");
         symlink(root.join("missing"), &logs).expect("link to a missing folder");
-        let dangling = open_retrying(&folders);
+        let dangling = open_judged(&folders).map(drop);
         match_refused(dangling);
     }
+}
+
+/// C3-q: a data folder whose claim failed was never used: its record is put back, so once what
+/// stood in its way is gone, the same folder is judged and claimed anew.
+#[test]
+fn a_data_folder_whose_claim_failed_is_not_recorded_as_used() {
+    let root = scratch("failed-claim");
+    let chosen = root.join("chosen");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    fs::create_dir_all(&chosen).expect("create the chosen data folder");
+    let logs = chosen.join("logs");
+    fs::write(&logs, "not a folder").expect("write a file where the log folder goes");
+
+    match open_judged(&folders).map(drop) {
+        Err(StartError::DataFolder(DataFolderError::Io { path, .. })) => assert_eq!(path, logs),
+        other => panic!("the claim should have failed at the log folder: {other:?}"),
+    }
+    fs::remove_file(&logs).expect("take the file away");
+    let (state, data) = open_judged(&folders).expect("judge the folder again");
+    assert_eq!(data.path(), chosen);
+    assert_eq!(state.data_folder(), chosen);
+    drop(data);
+    drop(state);
+    assert_eq!(entries(&chosen), ["instance.lock"]);
 }
 
 #[test]
 fn the_write_check_steps_around_names_that_are_taken() {
     let root = scratch("write-check");
-    let folders = folders(&root);
+    let folders = folders_with_game(&root, Settings::default());
     let logs = folders.data.join("logs");
     fs::create_dir_all(&logs).expect("create the log folder");
     let precious = root.join("precious");
@@ -1334,7 +1421,7 @@ fn the_write_check_steps_around_names_that_are_taken() {
     fs::create_dir_all(logs.join(".write-check-1")).expect("create a folder with the next name");
     fs::write(folders.data.join(".write-check-0"), "kept").expect("write a file with the name");
 
-    drop(State::open(folders.clone()).expect("open beside the taken names"));
+    drop(open_judged(&folders).expect("open beside the taken names"));
     #[cfg(unix)]
     assert_eq!(
         fs::read_to_string(&precious).expect("read the person's file"),
@@ -1541,9 +1628,9 @@ fn a_usable_data_folder_is_created_and_claimed() {
     let data = root.join("data");
     let mut settings = Settings::default();
     settings.data_folder = Some(data.clone());
-    let folders = folders_holding(&root, &settings);
+    let folders = folders_with_game(&root, settings);
 
-    let state = State::open(folders).expect("open a usable data folder");
+    let (state, _data) = open_judged(&folders).expect("open a usable data folder");
     assert_eq!(state.data_folder(), data);
     assert_eq!(entries(&data), ["instance.lock"]);
 }
@@ -1551,13 +1638,12 @@ fn a_usable_data_folder_is_created_and_claimed() {
 #[test]
 fn a_chosen_data_folder_is_used_at_the_next_start() {
     let root = scratch("chosen-data");
-    let folders = folders(&root);
     let chosen = root.join("chosen");
     let mut settings = Settings::default();
     settings.data_folder = Some(chosen.clone());
-    settings.save(&folders.config).expect("save the choice");
+    let folders = folders_with_game(&root, settings);
 
-    let state = State::open(folders.clone()).expect("open the chosen data folder");
+    let (state, _data) = open_judged(&folders).expect("open the chosen data folder");
     assert_eq!(state.data_folder(), chosen);
     assert!(chosen.join("instance.lock").exists());
     assert!(
@@ -1566,13 +1652,268 @@ fn a_chosen_data_folder_is_used_at_the_next_start() {
     );
 }
 
-/// Chooses `chosen` as the data folder and saves once from a start that used it.
-fn used_once(folders: &Folders, chosen: &Path) {
+/// Every entry below `root`, with its kind and size, so that any change in the tree shows.
+fn tree(root: &Path) -> Vec<(PathBuf, &'static str, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.expect("an entry");
+            let metadata = fs::symlink_metadata(entry.path()).expect("the entry's metadata");
+            let kind = if metadata.is_dir() {
+                folders.push(entry.path());
+                "folder"
+            } else if metadata.is_symlink() {
+                "link"
+            } else {
+                "file"
+            };
+            let size = if metadata.is_dir() { 0 } else { metadata.len() };
+            found.push((entry.path(), kind, size));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Where a data folder can lie against the two game paths, `game/` with `game/game.exe` in it and
+/// `loose.exe` beside it, each with the error its judgement gives.
+fn places_around_the_game(root: &Path) -> Vec<(&'static str, PathBuf, PathBuf, PathBuf)> {
+    let game = root.join("disk/game");
+    let exe = game.join("game.exe");
+    let loose = root.join("disk/loose/loose.exe");
+    fs::create_dir_all(&game).expect("make the game folder");
+    fs::create_dir_all(loose.parent().expect("its folder")).expect("make the loose exe's folder");
+    fs::write(&exe, b"MZ").expect("write the exe");
+    fs::write(&loose, b"MZ").expect("write the loose exe");
+    vec![
+        (
+            "at the game folder",
+            game.clone(),
+            game.clone(),
+            exe.clone(),
+        ),
+        (
+            "inside the game folder",
+            game.join("data"),
+            game.clone(),
+            exe,
+        ),
+        (
+            "around the game folder",
+            root.join("disk"),
+            game.clone(),
+            loose.clone(),
+        ),
+        ("at the exe", loose.clone(), game.clone(), loose.clone()),
+        (
+            "inside the exe's place",
+            loose.join("data"),
+            game.clone(),
+            loose.clone(),
+        ),
+        (
+            "around the exe alone",
+            root.join("disk/loose"),
+            game.clone(),
+            loose.clone(),
+        ),
+    ]
+}
+
+/// Before both game paths are chosen, a data folder at, in or around the one that is chosen gets
+/// nothing written, and one that lies apart is not even made: only the judgement of both claims.
+#[test]
+fn no_data_folder_is_written_before_both_game_paths_are_chosen() {
+    let root = scratch("gate-slots");
+    for (place, data, game, exe) in places_around_the_game(&root) {
+        for (slots, folder, chosen_exe) in [
+            ("none", None, None),
+            ("the folder alone", Some(game), None),
+            ("the exe alone", None, Some(exe)),
+        ] {
+            let config = root.join("config");
+            let mut settings = Settings::default();
+            settings.data_folder = Some(data.clone());
+            settings.game_folder = folder;
+            settings.game_exe = chosen_exe;
+            settings.save(&config).expect("keep the settings");
+            let before = tree(&root.join("disk"));
+            let folders = Folders {
+                config,
+                data: root.join("default"),
+            };
+            let result = State::open(folders).and_then(|mut state| state.judge().map(drop));
+            assert!(result.is_err(), "{place} with {slots}: judged {result:?}");
+            assert_eq!(tree(&root.join("disk")), before, "{place} with {slots}");
+        }
+    }
+    // Apart from both paths, with one of them missing, the folder is not made either.
+    let apart = root.join("apart");
+    let mut settings = with_game(&root, Settings::default());
+    settings.game_exe = None;
+    settings.data_folder = Some(apart.clone());
+    let folders = folders_holding(&root, &settings);
+    let mut state = State::open(folders).expect("open with the folder alone");
+    assert!(matches!(state.judge(), Err(StartError::GameNotChosen)));
+    state.save().expect("save before the claim");
+    assert!(
+        !apart.exists(),
+        "the data folder was made before the judgement"
+    );
+}
+
+/// With both paths chosen, a data folder at, in or around either one, each judged on its own, is
+/// refused and left as it was; an exe inside the data folder is refused while the game folder lies
+/// elsewhere.
+#[test]
+fn a_data_folder_at_in_or_around_either_game_path_is_refused_untouched() {
+    let root = scratch("gate-places");
+    let refused = |error: &StartError| match error {
+        StartError::DataFolder(error) => Some(match error {
+            DataFolderError::IsGameFolder { .. } => "is the game folder",
+            DataFolderError::InsideGameFolder { .. } => "inside the game folder",
+            DataFolderError::ContainsGameFolder { .. } => "contains the game folder",
+            DataFolderError::InsideGameExe { .. } => "in the exe's place",
+            DataFolderError::ContainsGameExe { .. } => "contains the exe",
+            DataFolderError::NotAFolder { .. } => "a file",
+            _ => return None,
+        }),
+        _ => None,
+    };
+    let expected = [
+        "is the game folder",
+        "inside the game folder",
+        "contains the game folder",
+        "in the exe's place",
+        "in the exe's place",
+        "contains the exe",
+    ];
+    for ((place, data, game, exe), expected) in
+        places_around_the_game(&root).into_iter().zip(expected)
+    {
+        let config = root.join("config");
+        let mut settings = Settings::default();
+        settings.data_folder = Some(data);
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe);
+        settings.save(&config).expect("keep the settings");
+        let before = tree(&root.join("disk"));
+        let folders = Folders {
+            config,
+            data: root.join("default"),
+        };
+        let error = State::open(folders)
+            .and_then(|mut state| state.judge().map(drop))
+            .expect_err(place);
+        assert_eq!(refused(&error), Some(expected), "{place}: {error:?}");
+        assert_eq!(tree(&root.join("disk")), before, "{place}");
+    }
+
+    // The same exe in a data folder that lies apart from the game folder.
+    let data = root.join("disk/loose");
     let mut settings = Settings::default();
+    settings.data_folder = Some(data.clone());
+    settings.game_folder = Some(root.join("disk/game"));
+    settings.game_exe = Some(data.join("loose.exe"));
+    let config = root.join("config");
+    settings.save(&config).expect("keep the settings");
+    let before = tree(&data);
+    let error = State::open(Folders {
+        config,
+        data: root.join("default"),
+    })
+    .and_then(|mut state| state.judge().map(drop))
+    .expect_err("the exe lies in the data folder");
+    assert_eq!(refused(&error), Some("contains the exe"), "{error:?}");
+    assert_eq!(tree(&data), before);
+}
+
+/// The positive control of the two tests above: apart from both paths, the judgement claims.
+#[test]
+fn a_data_folder_apart_from_both_game_paths_is_claimed_once_judged() {
+    let root = scratch("gate-apart");
+    let (state, data) = judged_data(&root);
+    assert_eq!(data.path(), root.join("data"));
+    assert_eq!(entries(&root.join("data")), ["instance.lock"]);
+    assert!(state.is_claimed());
+}
+
+/// What the settings file holds on disk is what the launcher holds, and every data folder a
+/// launcher claimed stays recorded through a change and a return: none that is gone is made anew.
+#[test]
+fn the_record_of_used_data_folders_stays_right_through_claim_change_and_return() {
+    let root = scratch("used-record");
+    let first = root.join("drive/first");
+    let second = root.join("second");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(first.clone());
+    let folders = folders_holding(&root, &settings);
+
+    let (mut state, data) = open_judged(&folders).expect("claim the first");
+    assert_eq!(*state.settings(), Settings::load(&folders.config).settings);
+    drop(data);
+    state.settings_mut().data_folder = Some(second.clone());
+    state.save().expect("save the change");
+    assert_eq!(*state.settings(), Settings::load(&folders.config).settings);
+    drop(state);
+
+    let (state, _data) = open_judged(&folders).expect("claim the second");
+    assert_eq!(*state.settings(), Settings::load(&folders.config).settings);
+    drop(state);
+
+    // Back to the first, whose drive is gone now: it is refused, not made anew.
+    let mut back = Settings::load(&folders.config).settings;
+    back.data_folder = Some(first.clone());
+    back.save(&folders.config).expect("choose the first again");
+    fs::remove_dir_all(root.join("drive")).expect("unplug the drive");
+    refused_as_gone(State::open(folders.clone()), &first);
+    assert!(
+        !root.join("drive").exists(),
+        "the first data folder was made anew"
+    );
+
+    // The second is still known as used too.
+    let mut again = Settings::load(&folders.config).settings;
+    again.data_folder = Some(second.clone());
+    again
+        .save(&folders.config)
+        .expect("choose the second again");
+    fs::remove_dir_all(&second).expect("remove the second");
+    refused_as_gone(State::open(folders), &second);
+    assert!(!second.exists(), "the second data folder was made anew");
+}
+
+/// A save before the claim records no data folder as used: one never claimed may be made later.
+#[test]
+fn a_save_before_the_claim_records_no_data_folder() {
+    let root = scratch("unused-record");
+    let chosen = root.join("chosen");
+    let mut settings = Settings::default();
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    let mut state = State::open(folders.clone()).expect("open without game paths");
+    state.settings_mut().sound = false;
+    state.save().expect("save before the claim");
+    assert_eq!(*state.settings(), Settings::load(&folders.config).settings);
+    drop(state);
+    assert!(!chosen.exists());
+
+    let with = with_game(&root, Settings::load(&folders.config).settings);
+    with.save(&folders.config).expect("choose the game");
+    let (_state, data) = open_judged(&folders).expect("a folder never used is made");
+    assert_eq!(data.path(), chosen);
+}
+
+/// Chooses `chosen` as the data folder, with a game to judge it against, and uses it once.
+fn used_once(root: &Path, folders: &Folders, chosen: &Path) {
+    let mut settings = with_game(root, Settings::default());
     settings.data_folder = Some(chosen.to_owned());
     settings.save(&folders.config).expect("save the choice");
-    let state = State::open(folders.clone()).expect("open the chosen data folder");
-    state.save().expect("save once with it");
+    drop(open_judged(folders).expect("use the chosen data folder"));
 }
 
 fn refused_as_gone(result: Result<State, StartError>, chosen: &Path) {
@@ -1591,7 +1932,7 @@ fn a_used_data_folder_on_a_drive_that_is_gone_is_not_made_anew() {
     let folders = folders(&root);
     let drive = root.join("drive");
     let chosen = drive.join("sixstar");
-    used_once(&folders, &chosen);
+    used_once(&root, &folders, &chosen);
     fs::remove_dir_all(&drive).expect("unplug the drive");
 
     refused_as_gone(State::open(folders), &chosen);
@@ -1603,7 +1944,7 @@ fn a_used_data_folder_that_is_an_empty_mount_point_now_is_left_empty() {
     let root = scratch("empty-mount-point");
     let folders = folders(&root);
     let chosen = root.join("mount-point");
-    used_once(&folders, &chosen);
+    used_once(&root, &folders, &chosen);
     fs::remove_dir_all(&chosen).expect("unplug the drive");
     fs::create_dir_all(&chosen).expect("leave the empty mount point");
 
@@ -1614,14 +1955,12 @@ fn a_used_data_folder_that_is_an_empty_mount_point_now_is_left_empty() {
 #[test]
 fn the_default_data_folder_is_made_anew_when_it_is_gone() {
     let root = scratch("default-gone");
-    let folders = folders(&root);
-    {
-        let state = State::open(folders.clone()).expect("open the default data folder");
-        state.save().expect("save once with it");
-    }
+    let folders = folders_with_game(&root, Settings::default());
+    drop(open_judged(&folders).expect("use the default data folder"));
     fs::remove_dir_all(&folders.data).expect("remove the data folder");
-    let state = State::open(folders.clone()).expect("make the default data folder again");
+    let (state, _data) = open_judged(&folders).expect("make the default data folder again");
     assert_eq!(state.data_folder(), folders.data);
+    assert!(folders.data.join("instance.lock").exists());
 }
 
 #[test]
@@ -1661,10 +2000,10 @@ fn two_threads_can_save_one_state_at_once() {
 #[test]
 fn every_game_start_gets_a_log_and_the_newest_twenty_stay() {
     let root = scratch("logs");
-    let data = root.join("data");
-    let logs = data.join("logs");
+    let logs = root.join("data/logs");
     fs::create_dir_all(&logs).expect("create the log folder");
     fs::write(logs.join("notes.txt"), "not a log").expect("write a stray file");
+    let (_state, data) = judged_data(&root);
 
     let mut last = None;
     for _ in 0..25 {
@@ -1699,8 +2038,7 @@ fn every_game_start_gets_a_log_and_the_newest_twenty_stay() {
 #[test]
 fn a_log_of_another_program_is_never_deleted() {
     let root = scratch("logs-foreign");
-    let data = root.join("data");
-    let logs = data.join("logs");
+    let logs = root.join("data/logs");
     fs::create_dir_all(&logs).expect("create the log folder");
     let foreign: Vec<String> = (1..=25)
         .map(|day| format!("run-202511{day:02}.log"))
@@ -1708,6 +2046,7 @@ fn a_log_of_another_program_is_never_deleted() {
     for name in &foreign {
         fs::write(logs.join(name), "a person's file").expect("write another program's log");
     }
+    let (_state, data) = judged_data(&root);
 
     for _ in 0..21 {
         RunLog::create(&data).expect("start a log");
@@ -1720,12 +2059,12 @@ fn a_log_of_another_program_is_never_deleted() {
 #[test]
 fn fewer_than_twenty_logs_all_stay() {
     let root = scratch("logs-few");
-    let data = root.join("data");
+    let (_state, data) = judged_data(&root);
     for _ in 0..3 {
         RunLog::create(&data).expect("start a log");
     }
     assert_eq!(
-        entries(&data.join("logs")),
+        entries(&data.path().join("logs")),
         [
             "sixstar-run-000001.log",
             "sixstar-run-000002.log",
@@ -1737,11 +2076,11 @@ fn fewer_than_twenty_logs_all_stay() {
 #[test]
 fn past_runs_are_listed_newest_first() {
     let root = scratch("past-runs");
-    let data = root.join("data");
+    let (_state, data) = judged_data(&root);
     for _ in 0..3 {
         RunLog::create(&data).expect("start a log");
     }
-    let runs = past_runs(&data).expect("list the runs");
+    let runs = past_runs(data.path()).expect("list the runs");
     let names: Vec<String> = runs
         .iter()
         .map(|run| {
@@ -1765,8 +2104,7 @@ fn past_runs_are_listed_newest_first() {
 #[test]
 fn a_log_steps_around_names_that_are_taken() {
     let root = scratch("logs-taken");
-    let data = root.join("data");
-    let logs = data.join("logs");
+    let logs = root.join("data/logs");
     fs::create_dir_all(logs.join("sixstar-run-000001.log"))
         .expect("create a folder named like a log");
     // The links that would be followed if a name were opened need a privilege Windows gives no
@@ -1783,6 +2121,7 @@ fn a_log_steps_around_names_that_are_taken() {
         symlink(root.join("missing"), logs.join("sixstar-run-000003.log"))
             .expect("link to nothing");
     }
+    let (_state, data) = judged_data(&root);
 
     for expected in expected {
         let mut log = RunLog::create(&data).expect("start a log beside the taken names");
@@ -1805,8 +2144,7 @@ fn a_log_steps_around_names_that_are_taken() {
 #[test]
 fn the_highest_log_number_starts_the_numbers_again_and_keeps_the_newest_twenty() {
     let root = scratch("logs-highest");
-    let data = root.join("data");
-    let logs = data.join("logs");
+    let logs = root.join("data/logs");
     fs::create_dir_all(&logs).expect("create the log folder");
     let highest = "sixstar-run-18446744073709551615.log";
     for number in 1..=20 {
@@ -1814,6 +2152,7 @@ fn the_highest_log_number_starts_the_numbers_again_and_keeps_the_newest_twenty()
             .expect("write an older log");
     }
     fs::write(logs.join(highest), "").expect("write the log with the highest number");
+    let (_state, data) = judged_data(&root);
 
     let log = RunLog::create(&data).expect("start the log after the highest number");
     assert_eq!(log.path(), logs.join("sixstar-run-000000.log"));
@@ -1834,7 +2173,7 @@ fn the_highest_log_number_starts_the_numbers_again_and_keeps_the_newest_twenty()
 #[test]
 fn every_log_starts_while_something_else_changes_the_log_folder() {
     let root = scratch("logs-race");
-    let data = root.join("data");
+    let (_state, data) = judged_data(&root);
     thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {

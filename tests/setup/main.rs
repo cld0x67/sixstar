@@ -30,6 +30,26 @@ fn files(host: &Host) -> Files {
     Files::for_start(&updates, None, &state::Proton::tested()).expect("the files of the list")
 }
 
+/// The data folder as the launcher judges it before writing into it, against a stand-in game
+/// beside it.
+fn judged(data: &Path, host: &Host) -> state::DataFolder {
+    let game = data.with_extension("game");
+    fs::create_dir_all(&game).expect("make the stand-in game folder");
+    let exe = game.join("game.exe");
+    fs::write(&exe, b"MZ").expect("write the stand-in exe");
+    let mut settings = state::Settings::load(&host.config).settings;
+    settings.game_folder = Some(game);
+    settings.game_exe = Some(exe);
+    settings.save(&host.config).expect("keep the stand-in game");
+    state::State::open(state::Folders {
+        config: host.config.clone(),
+        data: data.to_owned(),
+    })
+    .expect("open the folders")
+    .judge()
+    .expect("judge the data folder")
+}
+
 fn host(data: &Path) -> Host {
     let home = data.with_extension("home");
     fs::create_dir_all(home.join(".config/sixstar")).expect("make the stand-in home");
@@ -46,8 +66,9 @@ fn host(data: &Path) -> Host {
 fn prepare(data: &Path) -> Ready {
     let started = Instant::now();
     let host = host(data);
+    let judged = judged(data, &host);
     let ready = setup::prepare(
-        data,
+        &judged,
         &files(&host),
         &host,
         &Cancel::default(),

@@ -258,7 +258,7 @@ fn download_between_two_steps_says_getting_ready() {
             name: "Proton".into(),
             progress,
         };
-        Stage::Getting(progress.iter().map(step).collect())
+        screens::getting_of(progress.iter().map(step).collect())
     };
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for stage in [
@@ -293,7 +293,7 @@ fn text_from_outside_stays_on_one_line() {
         card: "Radeon\nRX".into(),
         memory_gb: 8,
     };
-    screen.stage = Stage::Getting(vec![Step {
+    screen.stage = screens::getting_of(vec![Step {
         name: "Pro\nton".into(),
         progress: Progress::Active { done: 0, total: 0 },
     }]);
@@ -400,11 +400,11 @@ fn steps_and_log_lines_past_the_room_make_place_for_the_newest() {
             std::cmp::Ordering::Greater => Progress::Waiting,
         };
         let steps = (1..=count).map(|number| step(number, progress(number)));
-        Stage::Getting(steps.collect())
+        screens::getting_of(steps.collect())
     };
     let log = |count: usize| Stage::Crashed((1..=count).map(|n| format!("Line {n}")).collect());
     let cases: [(&str, Stage, &[&str]); 9] = [
-        ("no step", Stage::Getting(vec![]), &[]),
+        ("no step", screens::getting_of(vec![]), &[]),
         ("one step", reached(1, 1), &["Step 1"]),
         (
             "the first of seven",
@@ -488,7 +488,7 @@ fn download_progress_counts_in_percent_and_never_looks_finished_early() {
             progress: Progress::Active { done, total },
         };
         opened.display(&Screen {
-            stage: Stage::Getting(vec![step]),
+            stage: screens::getting_of(vec![step]),
             ..screens::found()
         });
         let words = opened.words();

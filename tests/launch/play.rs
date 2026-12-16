@@ -9,7 +9,10 @@ use std::process::Command;
 
 use serde_json::Value;
 use sixstar::engine::launch;
-use sixstar::engine::state::Settings;
+use sixstar::engine::list::Lists;
+use sixstar::engine::setup::{self, Files};
+use sixstar::engine::state::{Proton, Settings};
+use sixstar::engine::update::Updates;
 
 use crate::fixture::{BUILT_IN, Fixture, environment, win};
 
@@ -167,6 +170,217 @@ fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing()
     }
     assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
     assert_eq!(fixture.log_text(), "");
+}
+
+/// Every entry below `root`, with its kind and size, so that any change in the tree shows.
+fn tree(root: &Path) -> Vec<(std::path::PathBuf, bool, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.expect("an entry");
+            let metadata = fs::symlink_metadata(entry.path()).expect("the entry's metadata");
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            }
+            let size = if metadata.is_dir() { 0 } else { metadata.len() };
+            found.push((entry.path(), metadata.is_dir(), size));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Copies every entry of `from` into `to`, keeping file modes.
+fn copy_into(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("make the copy's folder");
+    for entry in fs::read_dir(from).expect("read the source folder") {
+        let entry = entry.expect("an entry");
+        let kind = entry.file_type().expect("the entry's kind");
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_into(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy a file");
+            let mode = fs::metadata(entry.path())
+                .expect("the source's mode")
+                .permissions();
+            fs::set_permissions(&target, mode).expect("keep the mode");
+        }
+    }
+}
+
+/// The files of the built-in list as `--play` reads them.
+fn start_files(fixture: &Fixture) -> Files {
+    let config = fixture.path("home/.config/sixstar");
+    let updates = Updates::start(Lists::open(&config), &config, None, false, |_| {})
+        .expect("the update thread");
+    Files::for_start(&updates, None, &Proton::tested()).expect("the files of the list")
+}
+
+/// `--play`, `print-start` and `bench` with each choice of game paths and a data folder at, in or
+/// around each chosen path: none of them writes anything there, until both paths are chosen and the
+/// data folder is judged apart from both.
+#[test]
+fn no_command_writes_into_a_data_folder_before_it_is_judged_against_both_game_paths() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let game = fixture.path("disk/Game Folder");
+    let exe = game.join("game.exe");
+    let loose = fixture.path("disk/loose/game.exe");
+    fs::create_dir_all(fixture.path("disk/loose")).expect("make the loose exe's folder");
+    fs::write(&loose, b"MZ").expect("write the loose exe");
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode");
+    let commands: [&[&str]; 3] = [
+        &["--play"],
+        &["print-start"],
+        &["bench", "--route", route, "--sandbox-off", "--seconds", "1"],
+    ];
+    let places = [
+        ("at the game folder", game.clone(), Some(&exe)),
+        ("inside the game folder", game.join("data"), Some(&exe)),
+        ("around the game folder", fixture.path("disk"), Some(&exe)),
+        ("at the exe", loose.clone(), Some(&loose)),
+        ("inside the exe's place", loose.join("data"), Some(&loose)),
+        ("around the exe", fixture.path("disk/loose"), Some(&loose)),
+    ];
+    for arguments in commands {
+        for (place, data, place_exe) in &places {
+            for (slots, folder, chosen_exe) in [
+                ("none", None, None),
+                ("the folder alone", Some(&game), None),
+                ("the exe alone", None, *place_exe),
+                ("both", Some(&game), *place_exe),
+            ] {
+                let mut settings = sandbox_off_settings(&fixture);
+                settings.data_folder = Some(data.clone());
+                settings.game_folder = folder.cloned();
+                settings.game_exe = chosen_exe.cloned();
+                fixture.write_settings(&settings);
+                let before = tree(&fixture.path("disk"));
+                let (code, said) = run(&fixture, arguments);
+                let case = format!("{arguments:?} with {slots}, the data folder {place}");
+                assert_eq!(code, Some(2), "{case}: {said}");
+                assert!(
+                    said.contains("choose the game's folder and exe")
+                        || said.contains("the game is not set up")
+                        || said.contains("the data folder"),
+                    "{case}: {said}"
+                );
+                assert_eq!(tree(&fixture.path("disk")), before, "{case}: {said}");
+            }
+        }
+    }
+
+    // Both chosen and the data folder apart from both: it is judged and claimed.
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(printed.starts_with("program: "), "{printed}");
+    assert!(fixture.data().join("instance.lock").exists());
+}
+
+/// C3-p: with a set-up data folder at, in or around a game path, no command writes into it and
+/// each reaches the judgement of the data folder, not just the space check, before starting.
+#[test]
+fn no_command_writes_into_a_set_up_data_folder_before_it_is_judged() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let game = fixture.path("disk/Game Folder");
+    let exe = game.join("game.exe");
+    let loose = fixture.path("disk/loose/game.exe");
+    fs::create_dir_all(fixture.path("disk/loose")).expect("make the loose exe's folder");
+    fs::write(&loose, b"MZ").expect("write the loose exe");
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode");
+    let commands: [&[&str]; 3] = [
+        &["--play"],
+        &["print-start"],
+        &["bench", "--route", route, "--sandbox-off", "--seconds", "1"],
+    ];
+    let places = [
+        ("at the game folder", game.clone(), Some(&exe)),
+        ("inside the game folder", game.join("data"), Some(&exe)),
+        ("around the game folder", fixture.path("disk"), Some(&exe)),
+        ("at the exe", loose.clone(), Some(&loose)),
+        ("inside the exe's place", loose.join("data"), Some(&loose)),
+        ("around the exe", fixture.path("disk/loose"), Some(&loose)),
+    ];
+    for arguments in commands {
+        for (place, data, place_exe) in &places {
+            for (slots, folder, chosen_exe) in [
+                ("none", None, None),
+                ("the folder alone", Some(&game), None),
+                ("the exe alone", None, *place_exe),
+                ("both", Some(&game), *place_exe),
+            ] {
+                let copied = data != &loose && !data.starts_with(&loose);
+                let made = copied && !data.exists();
+                if copied {
+                    copy_into(&fixture.data(), data);
+                }
+                let mut settings = sandbox_off_settings(&fixture);
+                settings.data_folder = Some(data.clone());
+                settings.game_folder = folder.cloned();
+                settings.game_exe = chosen_exe.cloned();
+                fixture.write_settings(&settings);
+                let before = tree(&fixture.path("disk"));
+                let (code, said) = run(&fixture, arguments);
+                let case = format!("{arguments:?} with {slots}, the data folder {place}");
+                assert_eq!(code, Some(2), "{case}: {said}");
+                assert!(
+                    said.contains("the data folder")
+                        || said.contains("choose the game's folder and exe"),
+                    "{case}: {said}"
+                );
+                assert!(!said.contains("not set up"), "{case}: {said}");
+                assert_eq!(tree(&fixture.path("disk")), before, "{case}: {said}");
+                if copied {
+                    for name in ["game", "logs", "tools"] {
+                        let copied = data.join(name);
+                        if copied.exists() {
+                            fs::remove_dir_all(&copied).expect("take the copied folder away");
+                        }
+                    }
+                    if made {
+                        let _removed = fs::remove_dir(data);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// C3-a, C24: a partly complete data folder counts only the packages still missing.
+#[test]
+fn a_partly_complete_data_folder_counts_only_what_is_missing() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let files = start_files(&fixture);
+    assert_eq!(setup::space_needed(&fixture.data(), &files), 0);
+    assert_eq!(setup::still_to_download(&fixture.data(), &files), 0);
+    let partial = fixture.path("partial");
+    let sdl3 = partial.join("tools/sdl3/3.4.22");
+    fs::create_dir_all(&sdl3).expect("make the version's folder");
+    fs::copy(
+        fixture.data().join("tools/sdl3/3.4.22/record.json"),
+        sdl3.join("record.json"),
+    )
+    .expect("copy the record");
+    assert_eq!(
+        setup::space_needed(&partial, &files),
+        5_475_662_269 - 6 * 1_168_379
+    );
+    assert_eq!(
+        setup::still_to_download(&partial, &files),
+        919_731_090 - 1_168_379
+    );
 }
 
 /// Every file of the person's config folder, with its bytes.

@@ -5,20 +5,25 @@
 //! prefix that was never finished is made again from nothing, and the mark that it was finished is
 //! the last thing written.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest;
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use super::inside::Folder;
 use super::{Ready, SetupError, on_disk};
 use crate::engine::fetch::{Cancel, Sha256};
-use crate::engine::sandbox::Sandbox;
+use crate::engine::host_environment;
+use crate::engine::sandbox::{self, Sandbox};
 
 pub(super) const FOLDER: &str = "prefix";
 /// Lies in the prefix and names the Proton that last made or updated it.
@@ -176,6 +181,81 @@ fn wine_folder(prefix: &Folder) -> io::Result<Option<Folder>> {
 
 /// Starts Proton in the sandbox and waits until it is done, a cancel ending it at once.
 fn run(sandbox: &Sandbox, log: &Path, cancel: &Cancel) -> Result<(), SetupError> {
+    run_for(sandbox, log, cancel, Some(PATIENCE))
+}
+
+/// Starts a window of Proton's in the sandbox and waits until the person closes it, a cancel
+/// ending it at once.
+pub(super) fn run_until_closed(
+    sandbox: &Sandbox,
+    log: &Path,
+    cancel: &Cancel,
+) -> Result<(), SetupError> {
+    run_for(sandbox, log, cancel, None)
+}
+
+/// Starts a window of Proton's without the sandbox, as a game started without it runs: only the
+/// desktop's environment and the setup's own variables reach it. Waits until the person closes it,
+/// a cancel ending it at once.
+pub(super) fn run_until_closed_plain(
+    program: &Path,
+    arguments: &[OsString],
+    folder: &Path,
+    environment: &[(OsString, OsString)],
+    log: &Path,
+    cancel: &Cancel,
+) -> Result<(), SetupError> {
+    let given: BTreeMap<OsString, OsString> = environment.iter().cloned().collect();
+    let environment = host_environment::without_sandbox(&host_environment::current(), &given)
+        .map_err(sandbox::Error::Variable)?;
+    let output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(log)
+        .map_err(|source| on_disk(log, source))?;
+    let errors = output.try_clone().map_err(|source| on_disk(log, source))?;
+    let mut child = Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .envs(&environment)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(errors)
+        .process_group(0)
+        .spawn()
+        .map_err(|source| SetupError::File {
+            path: program.to_owned(),
+            source,
+        })?;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|source| on_disk(log, source))? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(proton_failed(log, status.code()))
+            };
+        }
+        if cancel.is_cancelled() {
+            let group = Pid::from_child(&child);
+            let _signalled = kill_process_group(group, Signal::KILL);
+            let _waited = child.wait();
+            return Err(SetupError::Cancelled);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Runs the sandbox's program to its end; `patience` bounds a program that opens no window.
+fn run_for(
+    sandbox: &Sandbox,
+    log: &Path,
+    cancel: &Cancel,
+    patience: Option<Duration>,
+) -> Result<(), SetupError> {
     let output = OpenOptions::new()
         .read(true)
         .write(true)
@@ -190,7 +270,8 @@ fn run(sandbox: &Sandbox, log: &Path, cancel: &Cancel) -> Result<(), SetupError>
         if let Some(ended) = running.try_wait() {
             break ended.map_err(|source| on_disk(log, source))?;
         }
-        if cancel.is_cancelled() || started.elapsed() > PATIENCE {
+        let hung = patience.is_some_and(|patience| started.elapsed() > patience);
+        if cancel.is_cancelled() || hung {
             running.stop().map_err(|source| on_disk(log, source))?;
             drop(running.wait());
             if cancel.is_cancelled() {

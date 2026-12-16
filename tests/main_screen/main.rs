@@ -18,5 +18,6 @@ mod look;
 mod opened;
 mod paths;
 mod picture;
+mod playing;
 mod settings;
 mod words;
