@@ -3,7 +3,6 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{Event, LogLines, LogText, Logs, Page, Screen};
 use slint::platform::Key;
 
@@ -31,17 +30,24 @@ fn logs_list_the_newest_first_with_time_and_ending_beside_the_chosen_text() {
     for (width, height) in SIZES {
         let picture = opened.headless.picture(width, height);
         picture.write(&dir.join(format!("Logs-{width}x{height}.ppm")));
+        // After the rail and the list of Settings, whose last group is named LOGS too: the
+        // part's own heading, the starts, then the chosen one's log to the page's end.
         let words = opened.words();
+        let heading = words
+            .iter()
+            .rposition(|word| word == "LOGS")
+            .unwrap_or_else(|| panic!("{width}x{height}: no heading in {words:?}"));
+        assert_eq!(words[heading - 1], "Logs", "{width}x{height}");
+        assert_eq!(words[heading + 1..heading + 7], RUNS, "{width}x{height}");
         assert_eq!(
-            words[..7],
-            [&["LOGS"][..], &RUNS].concat(),
+            words[heading + 7],
+            "00:14:01 game   line 1",
             "{width}x{height}"
         );
-        assert_eq!(words[7], "00:14:01 game   line 1", "{width}x{height}");
-        assert_eq!(
-            words[words.len() - 2..],
-            ["MORE SETTINGS", "BACK"],
-            "{width}x{height}"
+        let last = words.last().expect("a last word");
+        assert!(
+            last.starts_with("00:14:") && last.contains(" game   line "),
+            "{width}x{height}: {last} after the log"
         );
         for text in opened.texts() {
             let contrast = lowest_contrast(&picture, &text);
@@ -53,9 +59,8 @@ fn logs_list_the_newest_first_with_time_and_ending_beside_the_chosen_text() {
         opened.assert_tidy_in_view(&format!("{width}x{height}"));
     }
     let runs: Vec<(String, Option<bool>)> = opened
-        .controls()
+        .starts()
         .into_iter()
-        .filter(|node| node.role == AccessibleRole::RadioButton)
         .map(|node| (node.name, node.checked))
         .collect();
     assert_eq!(
@@ -71,18 +76,20 @@ fn logs_list_the_newest_first_with_time_and_ending_beside_the_chosen_text() {
 #[test]
 fn each_control_reports_its_event() {
     let opened = Opened::new(&screens::logs(SystemTime::now()), SIZES[0]);
+    // The ways to the other places stand in the rail and in the list of Settings.
     let controls = [
         ("2 minutes ago", Event::PickLog(0)),
         ("3 hours ago", Event::PickLog(1)),
         ("2 days ago", Event::PickLog(2)),
-        ("More settings", Event::OpenSettings),
-        ("Back", Event::Back),
     ];
     for (name, event) in &controls {
         opened.headless.click(opened.control(name).edges.centre());
         assert_eq!(opened.events(), std::slice::from_ref(event), "click {name}");
     }
     opened.clear_focus();
+    // The starts follow the list of Settings, one Tab after the other.
+    opened.tab_to("Logs");
+    assert_eq!(opened.events(), []);
     for (name, event) in &controls {
         opened.headless.press(Key::Tab);
         assert_eq!(opened.focused().as_deref(), Some(*name));
@@ -141,8 +148,9 @@ fn log_of_50_megabytes_opens_within_a_second() {
         opened.headless.picture(width, height);
         started.elapsed()
     };
+    // A point inside the log's box, which stands under the starts.
     let short = timed(&|| {
-        opened.headless.scroll((800.0, 300.0), -100.0);
+        opened.headless.scroll((800.0, 400.0), -100.0);
         opened.window.display(&small);
     });
 

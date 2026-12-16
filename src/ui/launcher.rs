@@ -1,6 +1,7 @@
 //! Connects the window to the engine: the two searches, the settings with the folders and Protons
-//! of More settings, the system check, and Play with what it gets ready, starts and stops. All of
-//! it runs beside the window, so a drive that sleeps or a driver that hangs never freezes it.
+//! of Settings, the place in front, the system check with what the stars count, and Play with what
+//! it gets ready, starts and stops. All of it runs beside the window, so a drive that sleeps or a
+//! driver that hangs never freezes it.
 
 mod play;
 
@@ -33,8 +34,8 @@ use crate::engine::watch::{Status, Verdict};
 use crate::ui::portal::{Choice, Portal, PortalError};
 use crate::ui::screen::{
     self as shown, Access, Event, Getting, LogLines, LogText, Match, More, Origin, Page, Phase,
-    Progress, ProtonBuild, ProtonSwitch, Run, Running, Screen, Section, Slot, Spot, Stage, Step,
-    Variable, Which,
+    Progress, ProtonBuild, ProtonSwitch, Readiness, Run, Running, Screen, Section, Slot, Spot,
+    Stage, Step, Variable, Which,
 };
 use crate::ui::words;
 use play::{Calls, Job, Kind, Started, Told};
@@ -222,7 +223,9 @@ enum Message {
     Chosen(Choice, Result<Option<PathBuf>, PortalError>),
     Found(u64, Found),
     Slow(u64),
-    Checked(Report),
+    /// The system check's answer, and the parts of the first Play where the signed list names
+    /// them.
+    Checked(Report, Option<Vec<Download>>),
     /// The text of a log, by the number of the read; `None` where it could not be read.
     LogRead(u64, Option<LogLines>),
     /// The installed Protons the picker lists after the tested one.
@@ -232,6 +235,38 @@ enum Message {
     /// What the job of this number tells.
     Job(u64, Told),
     Display(Size),
+}
+
+/// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
+#[derive(Clone, Copy)]
+struct Download {
+    part: setup::Part,
+    size: u64,
+    complete: bool,
+}
+
+/// Every package the first Play downloads for `files`, by the part of the setup it is. An
+/// installed Proton is not among them: it is used where it lies.
+fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
+    let Files {
+        larp,
+        proton,
+        umu,
+        sdl3,
+        shader_compiler,
+        runtime,
+    } = files;
+    let mut packages = vec![
+        (setup::Part::Larp, larp),
+        (setup::Part::Umu, umu),
+        (setup::Part::ControllerSupport, sdl3),
+        (setup::Part::ShaderCompiler, shader_compiler),
+        (setup::Part::ProtonRuntime, runtime),
+    ];
+    if let setup::Proton::Download(package) = proton {
+        packages.push((setup::Part::Proton, package));
+    }
+    packages
 }
 
 /// An installed Proton the picker lists.
@@ -330,7 +365,7 @@ struct Worker {
     recovered: Option<String>,
     /// The last change could not be saved.
     unsaved: bool,
-    /// The control of More settings that last change was made with.
+    /// The control of Settings that last change was made with.
     unsaved_spot: Option<Spot>,
     /// The person changed something since the start.
     touched: bool,
@@ -343,10 +378,15 @@ struct Worker {
     choosing: bool,
     check: CheckRun,
     report: Option<Report>,
-    /// What More settings changes, as the person has it. The settings file gets it at each save.
+    /// What Settings changes, as the person has it. The settings file gets it at each save.
     more: Settings,
-    /// The section More settings opens on.
-    section: Section,
+    /// The part Settings opens on: the one it showed last, a section or Logs.
+    settings_part: Page,
+    /// The parts of the first Play as the last check counted them; `None` while the signed list
+    /// names none.
+    downloads: Option<Vec<Download>>,
+    /// The bytes a part holds that a download brought in since the start without finishing it.
+    held: Vec<(setup::Part, u64)>,
     /// The version of the Proton build the launcher was tested with.
     tested_proton: String,
     /// The larp releases the signed list names.
@@ -561,7 +601,9 @@ impl Worker {
             check: CheckRun::Idle,
             report: None,
             more: Settings::default(),
-            section: Section::Proton,
+            settings_part: Page::Settings(Section::Proton),
+            downloads: None,
+            held: Vec::new(),
             tested_proton: String::new(),
             larps: Vec::new(),
             runs: Vec::new(),
@@ -629,12 +671,13 @@ impl Worker {
                         }
                     }
                 }
-                Message::Checked(report) => {
+                Message::Checked(report, downloads) => {
                     // A check of the updates that runs or comes later picks larp for this card.
                     if let Some(updates) = &self.updates {
                         updates.set_maker(report.card.as_ref().and_then(CardMaker::of));
                     }
                     self.report = Some(report);
+                    self.downloads = downloads;
                     let again = self.check == CheckRun::RunningThenAgain;
                     self.check = CheckRun::Idle;
                     if again {
@@ -755,6 +798,10 @@ impl Worker {
         .filter_map(|(access, on)| on.then_some(access))
         .collect::<BTreeSet<_>>();
         self.more = settings.clone();
+        // Only the first screen of a start maximizes: the person may make the window smaller after.
+        if self.shown.is_none() {
+            self.screen.maximize = settings.start_maximized;
+        }
         if let Proton::Installed { path, .. } = &settings.proton
             && !self.installed_protons.contains(path)
         {
@@ -801,7 +848,9 @@ impl Worker {
         settings.ntsync = more.ntsync;
         settings.extra_variables.clone_from(&more.extra_variables);
         settings.daily_update_check = more.daily_update_check;
-        // A change of More settings names its control after this.
+        settings.interface_size = more.interface_size;
+        settings.start_maximized = more.start_maximized;
+        // A change of Settings names its control after this.
         self.unsaved_spot = None;
         match state.save() {
             Ok(()) => {
@@ -838,16 +887,28 @@ impl Worker {
         let card = self.report.as_ref().and_then(|report| report.card.clone());
         let (updates, proton) = (self.updates.clone(), self.more.proton.clone());
         self.spawn("check", move || {
-            let to_download = updates
-                .and_then(|updates| Files::for_start(&updates, card.as_ref(), &proton).ok())
-                .map_or(0, |files| setup::space_needed(&data_folder, &files));
+            let files =
+                updates.and_then(|updates| Files::for_start(&updates, card.as_ref(), &proton).ok());
+            let to_download = files
+                .as_ref()
+                .map_or(0, |files| setup::space_needed(&data_folder, files));
+            let downloads = files.as_ref().map(|files| {
+                packages(files)
+                    .into_iter()
+                    .map(|(part, package)| Download {
+                        part,
+                        size: package.size,
+                        complete: fetch::is_complete(&data_folder, package),
+                    })
+                    .collect()
+            });
             let needs = Needs {
                 sandbox: if sandbox_off { Sandbox::Off } else { trial() },
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
             };
-            deliver(&sender, Message::Checked(ask(&needs)));
+            deliver(&sender, Message::Checked(ask(&needs), downloads));
         });
     }
 
@@ -875,29 +936,42 @@ impl Worker {
                 }
                 self.save();
             }
-            // A build that cannot be picked is shown only while the person looks at it.
-            Event::OpenSettings => {
-                self.viewed_proton = None;
-                self.screen.page = Page::Settings(self.section);
-            }
-            Event::ShowSection(section) => {
-                self.viewed_proton = None;
-                self.section = section;
-                self.screen.page = Page::Settings(section);
-            }
-            Event::Back => {
-                self.viewed_proton = None;
-                self.screen.page = Page::Main;
-            }
-            Event::OpenLogs => {
-                self.viewed_proton = None;
-                self.screen.page = Page::Logs;
-                self.list_logs();
-            }
+            Event::OpenSettings => self.open(self.settings_part),
+            Event::ShowSection(section) => self.open(Page::Settings(section)),
+            Event::Back => self.open(Page::Main),
+            Event::OpenBuilds => self.open(Page::Builds),
+            Event::OpenMods => self.open(Page::Mods),
+            Event::OpenSaves => self.open(Page::Saves),
+            Event::OpenLogs => self.open(Page::Logs),
             Event::PickLog(index) => self.read_log(index),
+            Event::InterfaceSize(index) => {
+                if let Some(percent) = shown::INTERFACE_SIZES.get(index) {
+                    self.more.interface_size = *percent;
+                    self.changed(Spot::InterfaceSize);
+                }
+            }
+            Event::StartMaximized(on) => {
+                self.more.start_maximized = on;
+                self.changed(Spot::StartMaximized);
+            }
             Event::Recommended(section) => {
                 let spot = Spot::Recommended(section);
                 match section {
+                    Section::InterfaceSize => {
+                        self.more.reset(Part::InterfaceSize);
+                        self.changed(spot);
+                    }
+                    Section::StartMaximized => {
+                        self.more.reset(Part::StartMaximized);
+                        self.changed(spot);
+                    }
+                    // Later rows bring these parts, and with them what they recommend.
+                    Section::Graphics
+                    | Section::Sources
+                    | Section::Storage
+                    | Section::KeyBindings
+                    | Section::ReleaseNotes
+                    | Section::AddToSteam => {}
                     Section::Proton => {
                         self.more.reset(Part::Proton);
                         self.viewed_proton = None;
@@ -992,6 +1066,73 @@ impl Worker {
             | Event::OpenFullLog
             | Event::CheckUpdates
             | Event::PickProfileSetting(..) => {}
+        }
+    }
+
+    /// Brings `page` to the front. Settings remembers the part it shows, Logs lists the starts
+    /// anew, and a build that cannot be picked is shown only while the person looks at it.
+    fn open(&mut self, page: Page) {
+        self.viewed_proton = None;
+        if matches!(page, Page::Settings(_) | Page::Logs) {
+            self.settings_part = page;
+        }
+        self.screen.page = page;
+        if page == Page::Logs {
+            self.list_logs();
+        }
+    }
+
+    /// What a setup tells about a part of the first Play: the bytes it holds so far, and that it
+    /// is there once it is done.
+    fn count(&mut self, event: &setup::Event) {
+        let (part, bytes) = match event {
+            setup::Event::Fetching { part, progress } => match progress.step {
+                fetch::Step::Downloading | fetch::Step::Waiting => (*part, progress.done),
+                // Every byte is in: only the check and the unpacking are left.
+                fetch::Step::Checking | fetch::Step::Unpacking => (*part, u64::MAX),
+            },
+            setup::Event::Done { part } => {
+                let done = self.downloads.iter_mut().flatten();
+                for download in done.filter(|download| download.part == *part) {
+                    download.complete = true;
+                }
+                return;
+            }
+            setup::Event::Plan(_) | setup::Event::Preparing { .. } => return,
+        };
+        self.held.retain(|(other, _)| *other != part);
+        self.held.push((part, bytes));
+    }
+
+    /// How far the computer is from the first game: the check's verdict, and of every part the
+    /// first Play downloads the bytes that are on the computer.
+    fn readiness(&self) -> Readiness {
+        let checked = self
+            .report
+            .as_ref()
+            .is_some_and(|report| !report.problems.iter().any(Problem::blocks));
+        let held = |part: setup::Part| {
+            self.held
+                .iter()
+                .find_map(|(other, bytes)| (*other == part).then_some(*bytes))
+                .unwrap_or(0)
+        };
+        let downloads = self.downloads.iter().flatten();
+        let (have, total) = downloads.fold((0_u64, 0_u64), |(have, total), download| {
+            let there = if download.complete {
+                download.size
+            } else {
+                held(download.part).min(download.size)
+            };
+            (
+                have.saturating_add(there),
+                total.saturating_add(download.size),
+            )
+        });
+        Readiness {
+            checked,
+            have,
+            total,
         }
     }
 
@@ -1173,7 +1314,13 @@ impl Worker {
 
     /// What a job told, when it is the one under way.
     fn told(&mut self, number: u64, told: Told) {
-        let Some(job) = self.job.as_mut().filter(|job| job.number == number) else {
+        if !self.job.as_ref().is_some_and(|job| job.number == number) {
+            return;
+        }
+        if let Told::Setup(event) = &told {
+            self.count(event);
+        }
+        let Some(job) = self.job.as_mut() else {
             return;
         };
         match told {
@@ -1254,7 +1401,7 @@ impl Worker {
         }
     }
 
-    /// A change in More settings, made with the control at `spot`: kept like the others.
+    /// A change in Settings, made with the control at `spot`: kept like the others.
     fn changed(&mut self, spot: Spot) {
         self.touched = true;
         self.save();
@@ -1484,7 +1631,7 @@ impl Worker {
         }
     }
 
-    /// More settings as `more` holds them.
+    /// Settings as `more` holds them.
     fn more_shown(&self) -> More {
         let settings = &self.more;
         let recommended = |part: Part| {
@@ -1603,6 +1750,12 @@ impl Worker {
                 // The picture profile's settings come with the presets.
                 profile: Vec::new(),
                 changed: !recommended(Part::Advanced),
+            },
+            window: shown::WindowSettings {
+                interface_size: shown::interface_size_near(settings.interface_size),
+                start_maximized: settings.start_maximized,
+                size_changed: !recommended(Part::InterfaceSize),
+                maximized_changed: !recommended(Part::StartMaximized),
             },
             unsaved: self.unsaved_spot,
         }
@@ -2168,10 +2321,12 @@ impl Worker {
         self.judge_data_folder();
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
+        self.screen.ready = self.readiness();
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
             (self.show)(self.screen.clone());
         }
+        self.screen.maximize = false;
     }
 }
 

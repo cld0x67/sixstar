@@ -1,0 +1,331 @@
+// The places and the parts of Settings whose part of the program is still to come. Each stands in
+// its final layout with nothing in it yet, and each of its controls carries the mark of
+// `UnbuiltMark` and does nothing.
+
+import { Size, Theme } from "theme.slint";
+import { Hairline, Heading, SwitchBox, TextButton, Control, UnbuiltMark } from "controls.slint";
+
+component Words inherits Text {
+    color: Theme.body;
+    font-size: Size.at(13, 14);
+    line-height-factor: 19 / 16.8;
+    wrap: word-wrap;
+}
+
+/// The card that stands where a list will: the mark, and what the list will hold.
+component Nothing inherits Rectangle {
+    in property <string> text;
+
+    height: Size.at(64, 78);
+    background: Theme.card.with-alpha(62%);
+    border-width: 1 * Size.px;
+    border-color: Theme.white.with-alpha(14%);
+    border-radius: 2 * Size.px;
+
+    UnbuiltMark {
+        x: 16 * Size.px;
+    }
+
+    Words {
+        x: 16 * Size.px + 72 * Size.px;
+        width: parent.width - self.x - 16 * Size.px;
+        text: root.text;
+    }
+}
+
+/// A switch of a part still to come: in its place with its name, and without a use.
+component ComingSwitch inherits Control {
+    in property <string> text;
+
+    width: label.x + label.preferred-width;
+    height: 24 * Size.px;
+    not-built: true;
+    accessible-role: switch;
+
+    box := SwitchBox {
+        x: 0;
+        y: 1 * Size.px;
+    }
+
+    mark := UnbuiltMark {
+        x: box.width + 10 * Size.px;
+        y: 2 * Size.px;
+    }
+
+    label := Text {
+        x: mark.x + mark.width + 10 * Size.px;
+        text: root.text;
+        color: Theme.white;
+        font-size: Size.at(14, 15);
+        font-weight: 600;
+        accessible-role: none;
+    }
+}
+
+/// A place whose whole engine is still to come: one line on what it is for with its one button
+/// beside it, the card where its list will stand, and a line under that.
+component ComingPlace inherits Rectangle {
+    in property <length> top;
+    in property <length> left-x;
+    in property <length> right-end;
+    in property <string> about;
+    in property <string> action;
+    in property <string> action-name;
+    in property <string> nothing;
+    in property <string> note;
+    /// What the place's own rows take above the card.
+    in property <length> extra;
+    /// Where the place's own rows go on, under the line on what it is for.
+    out property <length> rows-top: words.y + max(words.height, 24 * Size.px) + Size.at(8, 12);
+    out property <length> rows-width: self.right-end - self.left-x;
+
+    words := Words {
+        x: root.left-x;
+        y: root.top + Size.at(8, 16);
+        width: root.rows-width - action.width - 20 * Size.px;
+        height: self.preferred-height;
+        text: root.about;
+    }
+
+    action := TextButton {
+        visible: root.action != "";
+        x: root.right-end - self.width;
+        y: words.y - 3 * Size.px;
+        text: root.action;
+        name: root.action-name;
+        not-built: true;
+    }
+
+    @children
+
+    card := Nothing {
+        x: root.left-x;
+        y: root.rows-top + root.extra;
+        width: root.rows-width;
+        text: root.nothing;
+    }
+
+    Words {
+        x: root.left-x;
+        y: card.y + card.height + Size.at(8, 12);
+        width: root.rows-width;
+        height: self.preferred-height;
+        text: root.note;
+    }
+}
+
+export component BuildsPage inherits ComingPlace {
+    // PLACEHOLDER(copy): the Builds place: what it is for, its button, its empty list, its note.
+    about: "Choose what Play starts.";
+    action: "CHECK FOR UPDATES";
+    action-name: "Check for updates of the builds";
+    nothing: "No builds to show yet.";
+    note: "Removing a build keeps your saves.";
+}
+
+export component ModsPage inherits ComingPlace {
+    // PLACEHOLDER(copy): the Mods place: what it is for, its empty list, its note.
+    about: "Mods for the game, from a curated list.";
+    nothing: "No mods to show yet.";
+    note: "Nothing installs without your click.";
+}
+
+export component SavesPage inherits ComingPlace {
+    // PLACEHOLDER(copy): the Saves place: what it is for, its button, its switch, its empty list,
+    // its note.
+    about: "Backups of your game's saves.";
+    action: "BACK UP NOW";
+    action-name: "Back up now";
+    nothing: "No backups yet.";
+    note: "Restoring a backup keeps a copy of your current saves first.";
+    extra: 24 * Size.px + Size.at(8, 12);
+
+    ComingSwitch {
+        x: root.left-x;
+        y: root.rows-top;
+        text: "Back up after each game";
+        name: "Back up after each game";
+    }
+}
+
+/// A part of Settings still to come that holds one line, one button or none, and its empty card.
+component ComingPart inherits VerticalLayout {
+    in property <string> about;
+    in property <string> action;
+    in property <string> action-name;
+    in property <string> nothing;
+    /// A line that names a path breaks anywhere.
+    in property <TextWrap> about-wrap: word-wrap;
+
+    spacing: Size.at(8, 12);
+    padding-top: Size.at(8, 12);
+
+    if root.about != "": Words {
+        text: root.about;
+        wrap: root.about-wrap;
+    }
+
+    @children
+
+    if root.action != "": Rectangle {
+        height: 24 * Size.px;
+
+        TextButton {
+            x: 0;
+            text: root.action;
+            name: root.action-name;
+            not-built: true;
+            mark-after: true;
+        }
+    }
+
+    if root.nothing != "": Nothing {
+        text: root.nothing;
+    }
+}
+
+/// Graphics: the preset on its card with what can be done with it, and under it larp's settings.
+export component GraphicsSection inherits ComingPart {
+    /// The preset in use and why, as Play names them; empty without one.
+    in property <string> preset;
+    in property <string> reason;
+
+    // PLACEHOLDER(copy): the Graphics part: the card's small heading, its four buttons and the
+    // empty list of larp's settings.
+    nothing: "larp's settings show up here.";
+
+    card := Rectangle {
+        height: buttons.y + buttons.height + 12 * Size.px;
+        background: Theme.card.with-alpha(86%);
+        border-width: 1 * Size.px;
+        border-color: Theme.white.with-alpha(14%);
+        border-radius: 2 * Size.px;
+
+        small := Text {
+            x: 14 * Size.px;
+            y: 10 * Size.px;
+            text: "PRESET";
+            color: Theme.white;
+            font-family: Theme.display-font;
+            font-size: Size.at(11, 12);
+            font-weight: 500;
+            letter-spacing: 0.12 * self.font-size;
+        }
+
+        name := Text {
+            x: 14 * Size.px;
+            y: small.y + small.height + 2 * Size.px;
+            width: parent.width - 2 * self.x;
+            text: root.preset;
+            color: Theme.white;
+            font-size: Size.at(18, 20);
+            font-weight: 500;
+            overflow: elide;
+        }
+
+        why := Words {
+            x: 14 * Size.px;
+            y: name.y + name.height + 2 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+            text: root.reason;
+        }
+
+        // The four buttons one after the other; one that would leave the card starts a new row.
+        buttons := Rectangle {
+            x: 14 * Size.px;
+            y: why.y + why.height + 10 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: to-file.y + 24 * Size.px;
+            property <length> between: 18 * Size.px;
+            property <length> down: 28 * Size.px;
+
+            save := TextButton {
+                x: 0;
+                y: 0;
+                text: "SAVE AS PRESET";
+                name: "Save as preset";
+                not-built: true;
+                mark-after: true;
+            }
+
+            recommended := TextButton {
+                property <bool> wraps: save.width + parent.between + self.width > parent.width;
+                x: self.wraps ? 0 : save.width + parent.between;
+                y: self.wraps ? parent.down : 0;
+                text: "BACK TO RECOMMENDED";
+                name: "Graphics back to recommended";
+                not-built: true;
+                mark-after: true;
+            }
+
+            from-file := TextButton {
+                property <length> after: recommended.x + recommended.width + parent.between;
+                property <bool> wraps: self.after + self.width > parent.width;
+                x: self.wraps ? 0 : self.after;
+                y: recommended.y + (self.wraps ? parent.down : 0);
+                text: "IMPORT";
+                name: "Import";
+                not-built: true;
+                mark-after: true;
+            }
+
+            to-file := TextButton {
+                property <length> after: from-file.x + from-file.width + parent.between;
+                property <bool> wraps: self.after + self.width > parent.width;
+                x: self.wraps ? 0 : self.after;
+                y: from-file.y + (self.wraps ? parent.down : 0);
+                text: "EXPORT";
+                name: "Export";
+                not-built: true;
+                mark-after: true;
+            }
+        }
+    }
+}
+
+export component SourcesSection inherits ComingPart {
+    // PLACEHOLDER(copy): the Sources part: where larp comes from, its button, its empty list.
+    about: "larp comes from its official releases.";
+    action: "ADD SOURCE";
+    action-name: "Add source";
+    nothing: "No other sources yet.";
+}
+
+export component StorageSection inherits ComingPart {
+    in property <string> data-folder;
+
+    // PLACEHOLDER(copy): the Storage part: the line that names the data folder, the heading over
+    // the list of what takes the space, its empty list, its button.
+    about: root.data-folder == "" ? "" : "Data folder: " + root.data-folder;
+    about-wrap: char-wrap;
+    action: "CLEAR CACHES";
+    action-name: "Clear caches";
+    nothing: "Sizes show up here.";
+
+    Heading {
+        height: 22 * Size.px;
+        text: "WHAT TAKES THE SPACE";
+        font-size: Size.at(12, 13);
+    }
+}
+
+export component KeyBindingsSection inherits ComingPart {
+    // PLACEHOLDER(copy): the Key bindings part: what it is for, its empty list.
+    about: "Keys and controller buttons that drive Sixstar.";
+    nothing: "No bindings to show yet.";
+}
+
+export component ReleaseNotesSection inherits ComingPart {
+    // PLACEHOLDER(copy): the Release notes part: what it is for, its empty list.
+    about: "What changed in each version of Sixstar.";
+    nothing: "No notes to show yet.";
+}
+
+export component AddToSteamSection inherits ComingPart {
+    // PLACEHOLDER(copy): the Add to Steam part: what its button does, and the button.
+    about: "Puts Sixstar into your Steam library as a non-Steam game.";
+    action: "ADD TO STEAM";
+    // The part's row in the list of Settings is called Add to Steam.
+    action-name: "Add Sixstar to Steam";
+}

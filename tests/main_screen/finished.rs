@@ -190,13 +190,7 @@ fn row_fill(edges: Edges) -> (f32, f32) {
 }
 
 fn the_second_run(opened: &Opened) -> Edges {
-    let runs: Vec<Edges> = opened
-        .controls()
-        .into_iter()
-        .filter(|node| node.role == AccessibleRole::RadioButton)
-        .map(|node| node.edges)
-        .collect();
-    runs[1]
+    opened.starts()[1].edges
 }
 
 /// The field of the slot titled `title`: the first shape a row high under its title.
@@ -549,11 +543,19 @@ fn changes() -> Vec<Change> {
             |opened: &Opened| opened.headless.point_at(the_second_run(opened).centre()),
             |opened: &Opened, picture: &Picture| pixel(picture, row_fill(the_second_run(opened))),
         ),
+        // Logs holds no text button since the rail took over the way to the other places: a row
+        // of the rail under the pointer stands for it.
         Change::new(
-            "logs: text button under the pointer",
+            "logs: the rail's row under the pointer",
             logs,
-            point_at("More settings"),
-            text_colour("MORE SETTINGS"),
+            |opened: &Opened| {
+                opened
+                    .headless
+                    .point_at(opened.place("Play").edges.centre());
+            },
+            |opened: &Opened, picture: &Picture| {
+                pixel(picture, row_fill(opened.place("Play").edges))
+            },
         ),
         Change::new(
             "main: field under the pointer",
@@ -850,14 +852,15 @@ fn a_field_lights_up_under_the_pointer_and_with_the_ring_on_its_button() {
 }
 
 /// The line of markup sets no duration or easing of its own: it takes the main screen's, or it is
-/// where the main screen's are set, or the change of pages, which takes the 300 ms the design
-/// gives it.
+/// where the main screen's are set, or it moves the six stars, whose pop-in, glide, fill and glow
+/// take the times their own design gives them: their file, and the clock of the window's opening.
 fn takes_the_shared_motion(file: &Path, line: &str) -> bool {
     let line = line.trim();
     let own = line.starts_with("out property <duration> duration:")
         || line.starts_with("out property <easing> easing:");
-    let page = file.ends_with("app.slint") && line.contains("animate opacity");
-    own || page
+    let stars = file.ends_with("stars.slint")
+        || file.ends_with("app.slint") && line.contains("animate clock");
+    own || stars
         || [
             ("duration:", "Motion.duration"),
             ("easing:", "Motion.easing"),
@@ -911,13 +914,13 @@ fn every_animation_takes_the_main_screen_switches_motion() {
 
     let size = SIZES[0];
     let opened = Opened::new(&screens::found(), size);
-    let mut network = screens::found();
-    network.allowed.insert(Access::Network);
+    let mut microphone = screens::found();
+    microphone.allowed.insert(Access::Microphone);
     let main = Change::flip(
         "the main screen's switch",
         screens::found(),
-        network,
-        "Network",
+        microphone,
+        "Microphone",
     );
     let filled = main.moved(&opened, size, duration);
     assert_starts_where_it_was(main.what, filled[0], filled[1]);
@@ -1014,7 +1017,8 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
             screens::settings(Section::Advanced),
             ["Sandbox", "Next LARP_UPSCALER", "Back to recommended"].as_slice(),
         ),
-        (logs.clone(), ["More settings"].as_slice()),
+        // Logs is a part of Settings now: its row in their list, and its starts below.
+        (logs.clone(), ["Storage"].as_slice()),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
@@ -1025,9 +1029,8 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
             .collect();
         opened.display(&logs);
         let run = opened
-            .controls()
+            .starts()
             .into_iter()
-            .filter(|node| node.role == AccessibleRole::RadioButton)
             .nth(1)
             .expect("a second start of the game");
         controls.push((&logs, run.name));

@@ -1,18 +1,27 @@
-import { Theme } from "theme.slint";
+import { Size, Theme } from "theme.slint";
 import {
     ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
     SelectedBar, SwitchBox, TextButton
 } from "controls.slint";
 import { MainView } from "main-page.slint";
+import {
+    AddToSteamSection, GraphicsSection, KeyBindingsSection, ReleaseNotesSection, SourcesSection,
+    StorageSection
+} from "coming.slint";
 
-export enum PageView { main, settings, logs }
+/// The place of the window that is in front. Logs is a part of Settings.
+export enum PageView { main, builds, mods, saves, settings, logs }
 
-export enum SectionView { proton, folders, updates, advanced }
+/// A part of Settings, in the order its list names them.
+export enum SectionView {
+    graphics, proton, folders, updates, sources, advanced, storage, key-bindings, release-notes,
+    add-to-steam, interface-size, start-maximized
+}
 
-/// A control of More settings.
+/// A control of Settings.
 export enum SpotView {
     none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
-    daily, sandbox, recommended
+    daily, sandbox, interface-size, start-maximized, recommended
 }
 
 /// A folder the game may reach beside its own.
@@ -80,6 +89,13 @@ export global SettingsView {
     in property <[ProfileSettingView]> profile-settings;
     in property <bool> advanced-changed;
 
+    /// The sizes the interface can be drawn at, each as the person reads it, and the one in use.
+    in property <[string]> interface-sizes;
+    in property <int> interface-size;
+    in property <bool> interface-size-changed;
+    in property <bool> start-maximized;
+    in property <bool> start-maximized-changed;
+
     /// Why the last change is not kept, beside the control it was made with.
     in property <string> unsaved;
     in property <SpotView> unsaved-at;
@@ -95,7 +111,13 @@ export global SettingsView {
     /// Counts the logs shown, so that each new one starts at its top.
     in property <int> log-generation;
 
+    /// To Play.
     callback back();
+    callback open-builds();
+    callback open-mods();
+    callback open-saves();
+    callback open-settings();
+    callback open-logs();
     callback show-section(section: SectionView);
     callback recommended(section: SectionView);
     callback pick-build(index: int);
@@ -114,9 +136,9 @@ export global SettingsView {
     callback daily-check(on: bool);
     callback pick-profile-setting(index: int, choice: int);
     callback sandbox-off-asked(off: bool);
+    callback pick-interface-size(index: int);
+    callback start-maximized-switched(on: bool);
     callback pick-log(index: int);
-    callback open-settings();
-    callback open-logs();
 
     /// What stands under the row of the control at `spot`, after the row's own `problem`.
     public pure function under(problem: string, spot: SpotView) -> string {
@@ -127,14 +149,9 @@ export global SettingsView {
     }
 }
 
-/// The window is 600 high or lower: the words of the settings get smaller.
-export global Density {
-    in-out property <bool> short;
-}
-
 component Label inherits Text {
     color: Theme.white;
-    font-size: Density.short ? 14px : 15px;
+    font-size: Size.at(14, 15);
     line-height-factor: 19 / 18;
     wrap: word-wrap;
     vertical-alignment: center;
@@ -142,7 +159,7 @@ component Label inherits Text {
 
 component Line inherits Text {
     color: Theme.body;
-    font-size: Density.short ? 12px : 13px;
+    font-size: Size.at(12, 13);
     line-height-factor: 17 / 15.6;
     wrap: word-wrap;
 }
@@ -153,7 +170,7 @@ component Row inherits Rectangle {
     in property <string> line;
     /// Why the row's value cannot be used, under its line.
     in property <string> problem;
-    in property <length> least-height: 47px;
+    in property <length> least-height: 47 * Size.px;
     /// What the controls on the right take, with the gap before them.
     in property <length> controls-width;
     in property <bool> last;
@@ -162,7 +179,8 @@ component Row inherits Rectangle {
     private property <length> words-width: self.width - self.controls-width;
 
     /// What its words need, and at least `least-height`.
-    out property <length> needed-height: max(self.least-height, words.preferred-height + 14px);
+    out property <length> needed-height:
+        max(self.least-height, words.preferred-height + 14 * Size.px);
 
     height: self.needed-height;
 
@@ -171,7 +189,7 @@ component Row inherits Rectangle {
         y: round((parent.height - self.height) / 2px) * 1px;
         width: root.words-width;
         height: self.preferred-height;
-        spacing: 2px;
+        spacing: 2 * Size.px;
 
         Label {
             text: root.label;
@@ -202,8 +220,8 @@ component Row inherits Rectangle {
 component Switch inherits Control {
     in property <bool> on;
 
-    width: 40px;
-    height: 22px;
+    width: 40 * Size.px;
+    height: 22 * Size.px;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.on;
@@ -224,13 +242,16 @@ component Picker inherits Rectangle {
     in property <string> previous-name;
     in property <string> next-name;
     in property <length> arrow-size;
+    /// The values have a first and a last one: an arrow at an end leads nowhere.
+    in property <bool> ends;
 
     callback pick(index: int);
 
     // As wide as the sketch's, and wider for a longer value, up to where the words beside it
     // still have room.
     // On whole pixels, so that the arrows and their rings stay sharp.
-    width: clamp(ceil((value.full-width + 2 * self.arrow-size + 16px) / 1px) * 1px, 144px, 224px);
+    width: clamp(ceil((value.full-width + 2 * self.arrow-size + 16 * Size.px) / 1px) * 1px,
+        144 * Size.px, 224 * Size.px);
     height: self.arrow-size;
 
     if root.count > 1: ArrowButton {
@@ -239,19 +260,21 @@ component Picker inherits Rectangle {
         height: root.arrow-size;
         left: true;
         name: root.previous-name;
+        enabled: !root.ends || root.chosen > 0;
+        opacity: self.enabled ? 1 : 0.4;
         activated => {
             root.pick(mod(root.chosen + root.count - 1, root.count));
         }
     }
 
     value := FittedText {
-        x: root.arrow-size + 4px;
+        x: root.arrow-size + 4 * Size.px;
         width: parent.width - 2 * self.x;
         text: root.value;
         color: root.value-dim ? Theme.body : Theme.white;
         animate color { duration: Motion.duration; easing: Motion.easing; }
-        full-size: 15px;
-        least-size: 12px;
+        full-size: 15 * Size.px;
+        least-size: 12 * Size.px;
         font-weight: 500;
         horizontal-alignment: center;
     }
@@ -261,6 +284,8 @@ component Picker inherits Rectangle {
         width: root.arrow-size;
         height: root.arrow-size;
         name: root.next-name;
+        enabled: !root.ends || root.chosen < root.count - 1;
+        opacity: self.enabled ? 1 : 0.4;
         activated => {
             root.pick(mod(root.chosen + 1, root.count));
         }
@@ -276,12 +301,12 @@ component Field inherits Rectangle {
     /// The person changed its text.
     callback edited();
 
-    height: 26px;
-    border-width: 1px;
-    border-radius: 2px;
+    height: 26 * Size.px;
+    border-width: 1 * Size.px;
+    border-radius: 2 * Size.px;
     border-color: input.has-focus ? Theme.white
         : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
-    background: Theme.ink.with-alpha(46%);
+    background: Theme.field;
 
     animate border-color { duration: Motion.duration; easing: Motion.easing; }
 
@@ -290,11 +315,11 @@ component Field inherits Rectangle {
         mouse-cursor: MouseCursor.text;
 
         input := TextInput {
-            x: 8px;
+            x: 8 * Size.px;
             width: parent.width - 2 * self.x;
             height: parent.height;
             color: Theme.white;
-            font-size: 14px;
+            font-size: 14 * Size.px;
             vertical-alignment: center;
             single-line: true;
             accessible-label: root.name;
@@ -356,7 +381,8 @@ component VariableForm inherits FocusScope {
     }
 
     height: fields.y + fields.height
-        + (problems.preferred-height > 0 ? 4px + problems.preferred-height : 0px) + 10px;
+        + (problems.preferred-height > 0 ? 4 * Size.px + problems.preferred-height : 0px)
+        + 10 * Size.px;
 
     // A refusal can stand below what the box shows.
     changed refusal => {
@@ -367,10 +393,10 @@ component VariableForm inherits FocusScope {
 
     fields := HorizontalLayout {
         x: 0;
-        y: 10px;
+        y: 10 * Size.px;
         width: parent.width;
-        height: 26px;
-        spacing: 10px;
+        height: 26 * Size.px;
+        spacing: 10 * Size.px;
 
         //the names a screen reader says for the two fields and the button.
         name := Field {
@@ -416,7 +442,7 @@ component VariableForm inherits FocusScope {
 
     problems := VerticalLayout {
         x: 0;
-        y: fields.y + fields.height + 4px;
+        y: fields.y + fields.height + 4 * Size.px;
         width: parent.width;
         height: self.preferred-height;
 
@@ -442,13 +468,14 @@ component MenuRow inherits Control {
     in property <string> text;
     in property <string> line;
     in property <bool> chosen;
-    in property <bool> short;
     in property <bool> last;
-    private property <length> inset: self.short ? 20px : 24px;
+    /// The size of its name, and how far its words stand from its left edge.
+    in property <length> text-size: Size.at(15, 16);
+    in property <length> inset: Size.at(12, 14);
     /// How much of the chosen row's white it shows.
     private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
     /// Pressed, its words step toward the page they open.
-    private property <length> step: !self.chosen && self.pressed ? 3px : 0px;
+    private property <length> step: !self.chosen && self.pressed ? 3 * Size.px : 0px;
 
     accessible-role: radio-button;
     accessible-checkable: true;
@@ -465,12 +492,12 @@ component MenuRow inherits Control {
         x: root.inset + root.step;
         width: parent.width - 2 * root.inset;
         alignment: center;
-        spacing: 1px;
+        spacing: 1 * Size.px;
 
         Text {
             text: root.text;
             color: root.chosen ? Theme.ink : Theme.white;
-            font-size: root.short ? 16px : 18px;
+            font-size: root.text-size;
             font-weight: 600;
             overflow: elide;
             accessible-role: none;
@@ -481,7 +508,7 @@ component MenuRow inherits Control {
         if root.line != "": Text {
             text: root.line;
             color: root.chosen ? Theme.ink : Theme.body;
-            font-size: 14px;
+            font-size: Size.at(12, 13);
             overflow: elide;
             accessible-role: none;
 
@@ -497,6 +524,52 @@ component MenuRow inherits Control {
 
         animate opacity { duration: Motion.duration; easing: Motion.easing; }
     }
+}
+
+/// One part of Settings in its list. The chosen one takes the keyboard when Settings opens, so
+/// that Escape has a way in.
+component NavRow inherits MenuRow {
+    /// Settings is in front, a question over it or not.
+    in property <bool> shown;
+    /// Counts the asks that the chosen part's row take the keyboard.
+    in property <int> asked;
+    private property <bool> greets: self.shown && self.chosen;
+
+    height: Size.at(23, 29);
+    text: self.name;
+    text-size: Size.at(13, 15);
+    inset: Size.at(10, 12);
+    last: true;
+
+    // A row the keyboard chose keeps it as the key left it.
+    changed greets => {
+        if (self.greets && !self.has-focus) {
+            self.take-focus();
+        }
+    }
+    init => {
+        if (self.greets) {
+            self.take-focus();
+        }
+    }
+    changed asked => {
+        if (self.chosen) {
+            self.take-focus();
+        }
+    }
+}
+
+/// The name of a group of parts in the list of Settings.
+component GroupName inherits Text {
+    in property <bool> first;
+
+    height: Size.at(20, 24) + (self.first ? 0px : Size.at(6, 12));
+    color: Theme.white;
+    font-family: Theme.display-font;
+    font-size: Size.at(11, 12);
+    font-weight: 500;
+    letter-spacing: 0.12 * self.font-size;
+    vertical-alignment: bottom;
 }
 
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
@@ -516,7 +589,7 @@ component Scroller inherits Rectangle {
     private property <length> hidden-height: max(0px, self.content-height - self.height);
     /// The share of the box that the part in view is, but never too short to see or to take.
     private property <length> bar-height:
-        min(self.height, max(24px, self.height * self.height / self.content-height));
+        min(self.height, max(24 * Size.px, self.height * self.height / self.content-height));
     private property <int> spot: FocusSpot.serial;
 
     changed spot => {
@@ -530,10 +603,10 @@ component Scroller inherits Rectangle {
     /// all in view.
     function reveal(top: length, height: length) {
         if (top < root.absolute-position.y) {
-            root.scroll-to(-flick.content-y - (root.absolute-position.y - top) - 4px);
+            root.scroll-to(-flick.content-y - (root.absolute-position.y - top) - 4 * Size.px);
         } else if (top + height > root.absolute-position.y + root.height) {
             root.scroll-to(-flick.content-y
-                + (top + height - root.absolute-position.y - root.height) + 4px);
+                + (top + height - root.absolute-position.y - root.height) + 4 * Size.px);
         }
     }
 
@@ -566,17 +639,17 @@ component Scroller inherits Rectangle {
     }
 
     if root.overflows: Rectangle {
-        x: root.width + 8px;
+        x: root.width + 8 * Size.px;
         y: (root.height - root.bar-height) * (-flick.content-y) / root.hidden-height;
-        width: 4px;
+        width: 4 * Size.px;
         height: root.bar-height;
-        border-radius: 2px;
+        border-radius: 2 * Size.px;
         background: Theme.white.with-alpha(46%);
     }
 
     if root.overflows: TouchArea {
         x: root.width;
-        width: 18px;
+        width: 16 * Size.px;
         property <length> hidden-at-press;
 
         pointer-event(event) => {
@@ -599,9 +672,8 @@ component Scroller inherits Rectangle {
 
 /// The controls of the Proton section, top to bottom.
 component ProtonSection inherits VerticalLayout {
-    in property <bool> short;
-    private property <length> row-height: self.short ? 40px : 47px;
-    private property <length> arrow-size: self.short ? 26px : 28px;
+    private property <length> row-height: Size.at(40, 47);
+    private property <length> arrow-size: Size.at(26, 28);
 
     /// Whether the switch at `index` of the list below is on.
     pure function is-on(index: int) -> bool {
@@ -613,8 +685,8 @@ component ProtonSection inherits VerticalLayout {
     if SettingsView.builds.length > 0: Row {
         label: "Proton version";
         problem: SettingsView.under(SettingsView.build-refused, SpotView.proton-version);
-        least-height: root.short ? 44px : 52px;
-        controls-width: build.width + 16px;
+        least-height: Size.at(44, 52);
+        controls-width: build.width + 16 * Size.px;
 
         build := Picker {
             x: parent.width - self.width;
@@ -645,7 +717,7 @@ component ProtonSection inherits VerticalLayout {
         label: toggle.name;
         problem: SettingsView.under("", toggle.spot);
         least-height: root.row-height;
-        controls-width: 56px;
+        controls-width: 56 * Size.px;
 
         Switch {
             x: parent.width - self.width;
@@ -662,7 +734,7 @@ component ProtonSection inherits VerticalLayout {
         label: "Windows settings";
         line: SettingsView.tools-unavailable;
         least-height: root.row-height;
-        controls-width: winecfg.width + 16px;
+        controls-width: winecfg.width + 16 * Size.px;
 
         winecfg := TextButton {
             x: parent.width - self.width;
@@ -682,8 +754,8 @@ component ProtonSection inherits VerticalLayout {
         line: SettingsView.tools-unavailable != "" ? SettingsView.tools-unavailable
             : SettingsView.reset-done != "" ? SettingsView.reset-done : "Your saves stay.";
         problem: SettingsView.tools-failure;
-        least-height: root.short ? 47px : 60px;
-        controls-width: reset.width + 16px;
+        least-height: Size.at(47, 60);
+        controls-width: reset.width + 16 * Size.px;
 
         reset := TextButton {
             x: parent.width - self.width;
@@ -709,8 +781,8 @@ component ProtonSection inherits VerticalLayout {
         label: "Extra variables";
         line: SettingsView.variables.length == 0 ? "None set." : "";
         problem: SettingsView.under("", SpotView.variables);
-        least-height: root.short ? 47px : 60px;
-        controls-width: add.width + 16px;
+        least-height: Size.at(47, 60);
+        controls-width: add.width + 16 * Size.px;
         last: SettingsView.variables.length == 0 && !SettingsView.adding-variable;
 
         add := TextButton {
@@ -735,7 +807,7 @@ component ProtonSection inherits VerticalLayout {
         label: variable;
         label-wrap: char-wrap;
         least-height: root.row-height;
-        controls-width: remove.width + 16px;
+        controls-width: remove.width + 16 * Size.px;
         last: index == SettingsView.variables.length - 1;
 
         remove := TextButton {
@@ -754,8 +826,7 @@ component ProtonSection inherits VerticalLayout {
 }
 
 component FoldersSection inherits VerticalLayout {
-    in property <bool> short;
-    private property <length> row-height: self.short ? 40px : 47px;
+    private property <length> row-height: Size.at(40, 47);
 
     Row {
         //the data folder's row.
@@ -763,8 +834,8 @@ component FoldersSection inherits VerticalLayout {
         line: SettingsView.data-folder;
         line-wrap: char-wrap;
         problem: SettingsView.data-folder-problem;
-        least-height: root.short ? 47px : 60px;
-        controls-width: change.width + 16px;
+        least-height: Size.at(47, 60);
+        controls-width: change.width + 16 * Size.px;
 
         change := TextButton {
             x: parent.width - self.width;
@@ -783,8 +854,8 @@ component FoldersSection inherits VerticalLayout {
         label: "Extra folders";
         line: SettingsView.extra.length == 0 ? "None set." : "";
         problem: SettingsView.under("", SpotView.extra-folders);
-        least-height: SettingsView.extra.length == 0 ? (root.short ? 47px : 60px) : root.row-height;
-        controls-width: add.width + 16px;
+        least-height: SettingsView.extra.length == 0 ? Size.at(47, 60) : root.row-height;
+        controls-width: add.width + 16 * Size.px;
         last: SettingsView.extra.length == 0;
 
         add := TextButton {
@@ -806,12 +877,12 @@ component FoldersSection inherits VerticalLayout {
         problem: SettingsView.under(
             folder.problem,
             index == SettingsView.unsaved-folder ? SpotView.writable : SpotView.none);
-        least-height: root.short ? 47px : 60px;
-        controls-width: switch.width + remove.width + 32px;
+        least-height: Size.at(47, 60);
+        controls-width: switch.width + remove.width + 32 * Size.px;
         last: index == SettingsView.extra.length - 1;
 
         switch := Switch {
-            x: remove.x - self.width - 16px;
+            x: remove.x - self.width - 16 * Size.px;
             y: round((parent.height - self.height) / 2px) * 1px;
             //the name a screen reader says for the switch.
             name: "Writable: " + folder.path;
@@ -837,8 +908,7 @@ component FoldersSection inherits VerticalLayout {
 }
 
 component UpdatesSection inherits VerticalLayout {
-    in property <bool> short;
-    private property <length> row-height: self.short ? 40px : 47px;
+    private property <length> row-height: Size.at(40, 47);
 
     //the names beside the versions.
     for version in [
@@ -849,16 +919,16 @@ component UpdatesSection inherits VerticalLayout {
         visible: version.value != "";
         height: self.visible ? self.needed-height : 0px;
         label: version.name;
-        least-height: max(root.row-height, value.preferred-height + 14px);
-        controls-width: value.width + 16px;
+        least-height: max(root.row-height, value.preferred-height + 14 * Size.px);
+        controls-width: value.width + 16 * Size.px;
 
         value := Text {
             x: parent.width - self.width;
             // At most as wide as the Proton version's picker: a longer name of a build wraps.
-            width: min(self.preferred-width, 224px);
+            width: min(self.preferred-width, 224 * Size.px);
             text: version.value;
             color: Theme.white;
-            font-size: 15px;
+            font-size: 15 * Size.px;
             font-weight: 500;
             wrap: char-wrap;
             horizontal-alignment: right;
@@ -867,15 +937,15 @@ component UpdatesSection inherits VerticalLayout {
     }
 
     if SettingsView.update-news != "": Rectangle {
-        height: news.preferred-height + 16px;
+        height: news.preferred-height + 16 * Size.px;
 
         news := Line {
             x: 0;
-            y: 8px;
+            y: 8 * Size.px;
             width: parent.width;
             height: self.preferred-height;
             text: SettingsView.update-news;
-            font-size: Density.short ? 13px : 14px;
+            font-size: Size.at(13, 14);
         }
 
         Hairline {
@@ -888,7 +958,7 @@ component UpdatesSection inherits VerticalLayout {
         //the row of Check now.
         label: "Check for updates";
         least-height: root.row-height;
-        controls-width: check.width + 16px;
+        controls-width: check.width + 16 * Size.px;
 
         check := TextButton {
             x: parent.width - self.width;
@@ -906,7 +976,7 @@ component UpdatesSection inherits VerticalLayout {
         label: "Check every day";
         problem: SettingsView.under("", SpotView.daily);
         least-height: root.row-height;
-        controls-width: 56px;
+        controls-width: 56 * Size.px;
         last: true;
 
         Switch {
@@ -922,8 +992,7 @@ component UpdatesSection inherits VerticalLayout {
 }
 
 component AdvancedSection inherits VerticalLayout {
-    in property <bool> short;
-    private property <length> arrow-size: self.short ? 26px : 28px;
+    private property <length> arrow-size: Size.at(26, 28);
 
     Row {
         //the sandbox switch's name.
@@ -933,8 +1002,8 @@ component AdvancedSection inherits VerticalLayout {
         line: SettingsView.sandbox-off
             ? "" : "The game sees only its own folders and the extra folders.";
         problem: SettingsView.under("", SpotView.sandbox);
-        least-height: root.short ? 47px : 60px;
-        controls-width: 56px;
+        least-height: Size.at(47, 60);
+        controls-width: 56 * Size.px;
         last: SettingsView.profile-settings.length == 0;
 
         Switch {
@@ -960,17 +1029,17 @@ component AdvancedSection inherits VerticalLayout {
     }
 
     if SettingsView.profile-settings.length > 0: Rectangle {
-        height: heading.height + 16px;
+        height: heading.height + 16 * Size.px;
 
         heading := Text {
             x: 0;
-            y: 10px;
+            y: 10 * Size.px;
             height: self.preferred-height;
             //the heading over the picture profile's settings.
             text: "PICTURE SETTINGS";
             color: Theme.white;
             font-family: Theme.display-font;
-            font-size: 14px;
+            font-size: 14 * Size.px;
             font-weight: 500;
             letter-spacing: 0.09 * self.font-size;
             vertical-alignment: center;
@@ -981,8 +1050,8 @@ component AdvancedSection inherits VerticalLayout {
         label: setting.name;
         label-wrap: char-wrap;
         line: setting.source;
-        least-height: root.short ? 47px : 60px;
-        controls-width: picker.width + 16px;
+        least-height: Size.at(47, 60);
+        controls-width: picker.width + 16 * Size.px;
         last: index == SettingsView.profile-settings.length - 1;
 
         picker := Picker {
@@ -997,6 +1066,55 @@ component AdvancedSection inherits VerticalLayout {
             next-name: "Next " + setting.name;
             pick(choice) => {
                 SettingsView.pick-profile-setting(index, choice);
+            }
+        }
+    }
+}
+
+component InterfaceSizeSection inherits VerticalLayout {
+    Row {
+        // PLACEHOLDER(copy): the row of the interface size, and what its arrows are called.
+        label: "Interface size";
+        problem: SettingsView.under("", SpotView.interface-size);
+        least-height: Size.at(44, 52);
+        controls-width: size.width + 16 * Size.px;
+        last: true;
+
+        size := Picker {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            arrow-size: Size.at(26, 28);
+            value: SettingsView.interface-sizes[SettingsView.interface-size];
+            chosen: SettingsView.interface-size;
+            count: SettingsView.interface-sizes.length;
+            ends: true;
+            previous-name: "Smaller interface";
+            next-name: "Larger interface";
+            pick(index) => {
+                SettingsView.pick-interface-size(index);
+            }
+        }
+    }
+}
+
+component StartMaximizedSection inherits VerticalLayout {
+    Row {
+        // PLACEHOLDER(copy): the switch that opens the window maximized at each start.
+        label: "Start maximized";
+        problem: SettingsView.under("", SpotView.start-maximized);
+        least-height: Size.at(40, 47);
+        controls-width: 56 * Size.px;
+        last: true;
+
+        Switch {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / 2px) * 1px;
+            // PLACEHOLDER(copy): what a screen reader calls the switch; the part's row in the
+            // list has the row's own name.
+            name: "Start the window maximized";
+            on: SettingsView.start-maximized;
+            activated => {
+                SettingsView.start-maximized-switched(!SettingsView.start-maximized);
             }
         }
     }
@@ -1027,31 +1145,31 @@ component QuestionBox inherits Rectangle {
         box := Rectangle {
             x: round((parent.width - self.width) / 2px) * 1px;
             y: round((parent.height - self.height) / 2px) * 1px;
-            width: min(460px, parent.width - 56px);
-            height: words.preferred-height + 30px + 24px + 22px;
+            width: min(460 * Size.px, parent.width - 56 * Size.px);
+            height: words.preferred-height + 30 * Size.px + 24 * Size.px + 22 * Size.px;
             background: Theme.arrow;
-            border-width: 1px;
+            border-width: 1 * Size.px;
             border-color: Theme.white.with-alpha(30%);
-            border-radius: 2px;
+            border-radius: 2 * Size.px;
 
             words := Text {
-                x: 22px;
-                y: 20px;
+                x: 22 * Size.px;
+                y: 20 * Size.px;
                 width: parent.width - 2 * self.x;
                 height: self.preferred-height;
                 text: root.text;
                 color: Theme.white;
-                font-size: 15px;
+                font-size: 15 * Size.px;
                 line-height-factor: 22 / 18;
                 wrap: word-wrap;
             }
 
             HorizontalLayout {
-                x: parent.width - self.width - 22px;
-                y: words.y + words.height + 20px;
+                x: parent.width - self.width - 22 * Size.px;
+                y: words.y + words.height + 20 * Size.px;
                 width: self.preferred-width;
-                height: 24px;
-                spacing: 28px;
+                height: 24 * Size.px;
+                spacing: 28 * Size.px;
 
                 safe := TextButton {
                     text: root.safe-text;
@@ -1077,233 +1195,34 @@ component QuestionBox inherits Rectangle {
     }
 }
 
-/// More settings: the sections on the left, the chosen one's controls on the right.
-export component SettingsPage inherits Rectangle {
-    /// The page is open, a question over it or not: the chosen section takes the keyboard when it
-    /// opens, so that Escape has a way in.
+/// Logs: the game's last starts on top, the chosen one's log under them.
+component LogsSection inherits Rectangle {
+    /// Logs is in front.
     in property <bool> shown;
-    in property <bool> short;
-    in property <length> top;
-    in property <length> left-edge;
-    in property <length> right-edge;
-    in property <length> bottom-edge;
-    in property <length> left-width;
-    in property <length> gap;
-    private property <length> right-x: self.left-edge + self.left-width + self.gap;
-    private property <length> right-width: self.width - self.right-edge - self.right-x;
-    private property <length> menu-top: self.top + (self.short ? 18px : 30px);
-    private property <length> menu-row: self.short ? 50px : 64px;
-    private property <SectionView> shown-section: SettingsView.section;
-    /// Counts the asks that the chosen section's row take the keyboard.
-    private property <int> keyboard-to-section;
-
-    // Another section, or the page opened again, starts at its top without the form for a new
-    // variable.
-    changed shown-section => {
-        root.start-over();
-    }
-    changed shown => {
-        root.start-over();
-    }
-
-    function start-over() {
-        body.to-top();
-        SettingsView.adding-variable = false;
-        SettingsView.name-refused = "";
-        SettingsView.value-refused = "";
-    }
-
-    VerticalLayout {
-        x: root.left-edge;
-        y: root.menu-top;
-        width: root.left-width;
-        height: self.preferred-height;
-        accessible-role: radio-group;
-        //the name a screen reader says for the list of sections.
-        accessible-label: "Sections";
-
-        for entry[index] in [
-            { name: "Proton", value: SectionView.proton },
-            { name: "Folders", value: SectionView.folders },
-            { name: "Updates", value: SectionView.updates },
-            { name: "Advanced", value: SectionView.advanced },
-        ]: MenuRow {
-            height: root.menu-row;
-            name: entry.name;
-            text: entry.name;
-            short: root.short;
-            chosen: SettingsView.section == entry.value;
-            property <bool> greets: root.shown && self.chosen;
-            // A row the keyboard chose keeps it as the key left it.
-            changed greets => {
-                if (self.greets && !self.has-focus) {
-                    self.take-focus();
-                }
-            }
-            init => {
-                if (self.greets) {
-                    self.take-focus();
-                }
-            }
-            property <int> asked: root.keyboard-to-section;
-            changed asked => {
-                if (self.chosen) {
-                    self.take-focus();
-                }
-            }
-            last: index == 3;
-            activated => {
-                SettingsView.show-section(entry.value);
-            }
-        }
-    }
-
-    heading := Text {
-        x: root.right-x;
-        y: root.menu-top + (root.short ? 12px : 13px) + round((24px - self.height) / 2px) * 1px;
-        height: self.preferred-height;
-        //the headings FOLDERS, UPDATES and ADVANCED.
-        text: SettingsView.section == SectionView.proton ? "PROTON"
-            : SettingsView.section == SectionView.folders ? "FOLDERS"
-            : SettingsView.section == SectionView.updates ? "UPDATES" : "ADVANCED";
-        color: Theme.white;
-        font-family: Theme.display-font;
-        font-size: root.short ? 18px : 20px;
-        font-weight: 600;
-        letter-spacing: 0.09 * self.font-size;
-        vertical-alignment: center;
-    }
-
-    heading-line := Hairline {
-        x: root.right-x;
-        y: heading.y + heading.height + (root.short ? 11px : 14px);
-        width: root.right-width;
-        strength: 26%;
-    }
-
-    body := Scroller {
-        x: root.right-x;
-        y: heading-line.y + heading-line.height;
-        width: root.right-width;
-        height: footer.y - 12px - self.y;
-        active: SettingsView.page == PageView.settings;
-        ring-room: 6px;
-        content-height: unsaved.y + unsaved.height;
-
-        section := VerticalLayout {
-            x: 0;
-            y: 0;
-            width: body.inner-width;
-            height: self.preferred-height;
-
-            if SettingsView.section == SectionView.proton: ProtonSection {
-                short: root.short;
-            }
-            if SettingsView.section == SectionView.folders: FoldersSection {
-                short: root.short;
-            }
-            if SettingsView.section == SectionView.updates: UpdatesSection {
-                short: root.short;
-            }
-            if SettingsView.section == SectionView.advanced: AdvancedSection {
-                short: root.short;
-            }
-        }
-
-        recommended := TextButton {
-            x: 0;
-            y: section.height + (root.short ? 14px : 24px) - 8px;
-            text: "BACK TO RECOMMENDED";
-            name: "Back to recommended";
-            enabled: SettingsView.section == SectionView.proton ? SettingsView.proton-changed
-                : SettingsView.section == SectionView.folders ? SettingsView.folders-changed
-                : SettingsView.section == SectionView.updates ? SettingsView.updates-changed
-                : SettingsView.advanced-changed;
-            // It goes off under the keyboard once the section holds the recommended values: the
-            // section's row takes the keyboard, as when the page opens.
-            changed enabled => {
-                if (!self.enabled && self.has-focus) {
-                    root.keyboard-to-section += 1;
-                }
-            }
-            activated => {
-                SettingsView.recommended(SettingsView.section);
-            }
-        }
-
-        // The section's own Back to recommended is the only one shown.
-        unsaved := Line {
-            x: 0;
-            // Clear of the button's hairline.
-            y: recommended.y + recommended.height + (self.text == "" ? 0px : 6px);
-            width: body.inner-width;
-            height: self.text == "" ? 0px : self.preferred-height;
-            text: SettingsView.under("", SpotView.recommended);
-            color: Theme.error;
-        }
-    }
-
-    footer := HorizontalLayout {
-        x: parent.width - root.right-edge - self.width;
-        y: parent.height - root.bottom-edge - self.height;
-        width: self.preferred-width;
-        height: self.preferred-height;
-        spacing: 31px;
-
-        TextButton {
-            text: "LOGS";
-            name: "Logs";
-            activated => {
-                SettingsView.open-logs();
-            }
-        }
-
-        TextButton {
-            text: "BACK";
-            name: "Back";
-            activated => {
-                SettingsView.back();
-            }
-        }
-    }
-}
-
-/// Logs: the game's last starts on the left, the chosen one's log on the right.
-export component LogsPage inherits Rectangle {
-    /// The page is in front: the chosen start, or Back without one, takes the keyboard.
-    in property <bool> shown;
-    in property <bool> short;
-    in property <length> top;
-    in property <length> left-edge;
-    in property <length> right-edge;
-    in property <length> bottom-edge;
-    in property <length> left-width;
-    in property <length> gap;
-    private property <length> list-top: self.top + (self.short ? 18px : 30px);
-    private property <length> right-x: self.left-edge + self.left-width + self.gap;
-    private property <length> right-width: self.width - self.right-edge - self.right-x;
-    private property <length> run-row: self.short ? 50px : 60px;
-    private property <length> line-height: 17px;
+    private property <length> run-row: Size.at(44, 52);
+    private property <length> line-height: 17 * Size.px;
+    /// The starts the list shows without scrolling.
+    private property <int> rows: min(3, SettingsView.runs.length);
 
     if SettingsView.runs.length == 0: Text {
-        x: root.left-edge;
-        y: root.list-top;
-        width: root.left-width;
+        x: 0;
+        y: 10 * Size.px;
+        width: parent.width;
         //Logs before the first start of the game.
         text: "No game was started yet.";
         color: Theme.body;
-        font-size: 15px;
+        font-size: 15 * Size.px;
         wrap: word-wrap;
     }
 
     // Its top as far above the first start as the ring of that start reaches.
     starts := Scroller {
-        x: root.left-edge;
-        y: root.list-top - self.ring-room;
-        width: root.left-width;
-        height: footer.y - 12px - self.y;
-        active: SettingsView.page == PageView.logs;
-        ring-room: 6px;
+        x: 0;
+        y: 6 * Size.px - self.ring-room;
+        width: parent.width;
+        height: self.ring-room + root.rows * root.run-row;
+        active: root.shown;
+        ring-room: 6 * Size.px;
         content-height: self.ring-room + SettingsView.runs.length * root.run-row;
 
         VerticalLayout {
@@ -1320,20 +1239,7 @@ export component LogsPage inherits Rectangle {
                 name: run.when;
                 text: run.when;
                 line: run.ending;
-                short: root.short;
                 chosen: index == SettingsView.run;
-                property <bool> greets: root.shown && self.chosen;
-                // A row the keyboard chose keeps it as the key left it.
-                changed greets => {
-                    if (self.greets && !self.has-focus) {
-                        self.take-focus();
-                    }
-                }
-                init => {
-                    if (self.greets) {
-                        self.take-focus();
-                    }
-                }
                 last: index == SettingsView.runs.length - 1;
                 activated => {
                     SettingsView.pick-log(index);
@@ -1343,22 +1249,22 @@ export component LogsPage inherits Rectangle {
     }
 
     if SettingsView.runs.length > 0: Rectangle {
-        x: root.right-x;
-        y: root.list-top;
-        width: root.right-width;
-        height: footer.y - 12px - self.y;
-        background: Theme.ink.with-alpha(46%);
-        border-width: 1px;
+        x: 0;
+        y: starts.y + starts.height + 12 * Size.px;
+        width: parent.width;
+        height: parent.height - self.y;
+        background: Theme.field.with-alpha(86%);
+        border-width: 1 * Size.px;
         border-color: Theme.white.with-alpha(14%);
 
         if SettingsView.log-problem != "": Text {
-            x: 12px;
-            y: 10px;
+            x: 12 * Size.px;
+            y: 10 * Size.px;
             width: parent.width - 2 * self.x;
             height: self.preferred-height;
             text: SettingsView.log-problem;
             color: Theme.error;
-            font-size: 14px;
+            font-size: 14 * Size.px;
             wrap: word-wrap;
         }
 
@@ -1366,9 +1272,9 @@ export component LogsPage inherits Rectangle {
         lines := Scroller {
             x: 1px;
             y: 1px;
-            width: parent.width - 2px - 16px;
+            width: parent.width - 2px - 16 * Size.px;
             height: parent.height - 2px;
-            content-height: SettingsView.log.length * root.line-height + 18px;
+            content-height: SettingsView.log.length * root.line-height + 18 * Size.px;
             // Only the lines in view are drawn: a log can hold millions.
             property <int> shown: ceil(self.height / root.line-height) + 1;
             property <int> first: max(0, floor(-self.content-y / root.line-height));
@@ -1380,49 +1286,267 @@ export component LogsPage inherits Rectangle {
 
             for row in lines.shown: Text {
                 property <int> index: lines.first + row;
-                x: 11px;
-                y: 9px + self.index * root.line-height;
+                x: 11 * Size.px;
+                y: 9 * Size.px + self.index * root.line-height;
                 width: lines.inner-width - 2 * self.x;
                 height: root.line-height;
                 visible: self.index < SettingsView.log.length;
                 text: self.visible ? SettingsView.log[self.index] : "";
                 color: Theme.body;
                 font-family: Theme.log-font;
-                font-size: 13px;
+                font-size: 13 * Size.px;
                 overflow: elide;
                 vertical-alignment: center;
             }
         }
     }
+}
 
-    footer := HorizontalLayout {
-        x: parent.width - root.right-edge - self.width;
-        y: parent.height - root.bottom-edge - self.height;
-        width: self.preferred-width;
+/// Settings: its parts in a list on the left, the chosen one's controls beside it.
+export component SettingsPage inherits Rectangle {
+    /// Settings is in front, a question over it or not: the chosen part's row takes the keyboard
+    /// when it opens, so that Escape has a way in.
+    in property <bool> shown;
+    in property <length> top;
+    in property <length> left-x;
+    /// Where the columns end.
+    in property <length> right-end;
+    in property <length> bottom-edge;
+    private property <length> nav-width: Size.at(150, 184);
+    private property <length> part-x: self.left-x + self.nav-width + Size.at(24, 38);
+    /// Up to 760 of the design's pixels: wider, a row's control stands too far from its words.
+    private property <length> part-width:
+        min(self.right-end - self.part-x - 4 * Size.px, 760 * Size.px);
+    private property <bool> logs: SettingsView.page == PageView.logs;
+    private property <SectionView> shown-section: SettingsView.section;
+    /// Counts the asks that the chosen part's row take the keyboard.
+    private property <int> keyboard-to-section;
+
+    // Another part, or Settings opened again, starts at its top without the form for a new
+    // variable.
+    changed shown-section => {
+        root.start-over();
+    }
+    changed shown => {
+        root.start-over();
+    }
+
+    function start-over() {
+        body.to-top();
+        SettingsView.adding-variable = false;
+        SettingsView.name-refused = "";
+        SettingsView.value-refused = "";
+    }
+
+    /// The part's name over its controls.
+    pure function part-name(section: SectionView) -> string {
+        // PLACEHOLDER(copy): the headings GRAPHICS, SOURCES, STORAGE, KEY BINDINGS, RELEASE NOTES,
+        // ADD TO STEAM, INTERFACE SIZE and START MAXIMIZED.
+        section == SectionView.graphics ? "GRAPHICS"
+            : section == SectionView.proton ? "PROTON"
+            : section == SectionView.folders ? "FOLDERS"
+            : section == SectionView.updates ? "UPDATES"
+            : section == SectionView.sources ? "SOURCES"
+            : section == SectionView.advanced ? "ADVANCED"
+            : section == SectionView.storage ? "STORAGE"
+            : section == SectionView.key-bindings ? "KEY BINDINGS"
+            : section == SectionView.release-notes ? "RELEASE NOTES"
+            : section == SectionView.add-to-steam ? "ADD TO STEAM"
+            : section == SectionView.interface-size ? "INTERFACE SIZE" : "START MAXIMIZED"
+    }
+
+    /// The part holds other values than the recommended ones.
+    pure function changed-from-recommended(section: SectionView) -> bool {
+        section == SectionView.proton ? SettingsView.proton-changed
+            : section == SectionView.folders ? SettingsView.folders-changed
+            : section == SectionView.updates ? SettingsView.updates-changed
+            : section == SectionView.advanced ? SettingsView.advanced-changed
+            : section == SectionView.interface-size ? SettingsView.interface-size-changed
+            : section == SectionView.start-maximized ? SettingsView.start-maximized-changed : false
+    }
+
+    /// The part's own engine is there, and with it its "Back to recommended".
+    pure function is-built(section: SectionView) -> bool {
+        section == SectionView.proton || section == SectionView.folders
+            || section == SectionView.updates || section == SectionView.advanced
+            || section == SectionView.interface-size || section == SectionView.start-maximized
+    }
+
+    VerticalLayout {
+        x: root.left-x;
+        y: root.top + Size.at(2, 8);
+        width: root.nav-width;
         height: self.preferred-height;
-        spacing: 31px;
+        accessible-role: radio-group;
+        //the name a screen reader says for the list of sections.
+        accessible-label: "Sections";
 
-        TextButton {
-            text: "MORE SETTINGS";
-            name: "More settings";
+        GroupName {
+            first: true;
+            // PLACEHOLDER(copy): the names of the three groups in the list of Settings.
+            text: "GAME";
+        }
+
+        // PLACEHOLDER(copy): the names Graphics, Sources and Storage in the list.
+        for entry in [
+            { name: "Graphics", value: SectionView.graphics },
+            { name: "Proton", value: SectionView.proton },
+            { name: "Folders", value: SectionView.folders },
+            { name: "Updates", value: SectionView.updates },
+            { name: "Sources", value: SectionView.sources },
+            { name: "Advanced", value: SectionView.advanced },
+            { name: "Storage", value: SectionView.storage },
+        ]: NavRow {
+            name: entry.name;
+            chosen: !root.logs && SettingsView.section == entry.value;
+            shown: root.shown;
+            asked: root.keyboard-to-section;
             activated => {
-                SettingsView.open-settings();
+                SettingsView.show-section(entry.value);
             }
         }
 
-        TextButton {
-            text: "BACK";
-            name: "Back";
-            property <bool> greets: root.shown && SettingsView.runs.length == 0;
-            changed greets => {
-                if (self.greets) {
-                    self.take-focus();
+        GroupName {
+            text: "WINDOW";
+        }
+
+        // PLACEHOLDER(copy): the names of the five parts of the group WINDOW in the list.
+        for entry in [
+            { name: "Key bindings", value: SectionView.key-bindings },
+            { name: "Release notes", value: SectionView.release-notes },
+            { name: "Add to Steam", value: SectionView.add-to-steam },
+            { name: "Interface size", value: SectionView.interface-size },
+            { name: "Start maximized", value: SectionView.start-maximized },
+        ]: NavRow {
+            name: entry.name;
+            chosen: !root.logs && SettingsView.section == entry.value;
+            shown: root.shown;
+            asked: root.keyboard-to-section;
+            activated => {
+                SettingsView.show-section(entry.value);
+            }
+        }
+
+        GroupName {
+            text: "LOGS";
+        }
+
+        NavRow {
+            name: "Logs";
+            chosen: root.logs;
+            shown: root.shown;
+            asked: root.keyboard-to-section;
+            activated => {
+                SettingsView.open-logs();
+            }
+        }
+    }
+
+    // Behind the chosen part: the page is lightest toward its upper right, where a sentence in
+    // the error colour or a dim line would lose its contrast without a darker ground of its own.
+    Rectangle {
+        x: root.part-x - self.pad;
+        y: root.top + Size.at(0, 4);
+        width: root.part-width + 2 * self.pad;
+        height: root.height - root.bottom-edge - self.y + Size.at(6, 10);
+        border-radius: 2 * Size.px;
+        background: Theme.rail.with-alpha(36%);
+        property <length> pad: Size.at(10, 14);
+    }
+
+    heading := Text {
+        x: root.part-x;
+        y: root.top + Size.at(4, 12) + round((24 * Size.px - self.height) / 2px) * 1px;
+        height: self.preferred-height;
+        text: root.logs ? "LOGS" : root.part-name(SettingsView.section);
+        color: Theme.white;
+        font-family: Theme.display-font;
+        font-size: Size.at(18, 20);
+        font-weight: 600;
+        letter-spacing: 0.09 * self.font-size;
+        vertical-alignment: center;
+    }
+
+    heading-line := Hairline {
+        x: root.part-x;
+        y: heading.y + heading.height + Size.at(8, 12);
+        width: root.part-width;
+        strength: 26%;
+    }
+
+    body := Scroller {
+        visible: !root.logs;
+        x: root.part-x;
+        y: heading-line.y + heading-line.height;
+        width: root.part-width;
+        height: root.height - root.bottom-edge - self.y;
+        active: SettingsView.page == PageView.settings;
+        ring-room: 6 * Size.px;
+        content-height: unsaved.y + unsaved.height;
+
+        section := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: body.inner-width;
+            height: self.preferred-height;
+
+            if SettingsView.section == SectionView.graphics: GraphicsSection {
+                preset: MainView.profiles.length > 0 ? MainView.profiles[MainView.profile] : "";
+                reason: MainView.profile-reason;
+            }
+            if SettingsView.section == SectionView.proton: ProtonSection { }
+            if SettingsView.section == SectionView.folders: FoldersSection { }
+            if SettingsView.section == SectionView.updates: UpdatesSection { }
+            if SettingsView.section == SectionView.sources: SourcesSection { }
+            if SettingsView.section == SectionView.advanced: AdvancedSection { }
+            if SettingsView.section == SectionView.storage: StorageSection {
+                data-folder: SettingsView.data-folder;
+            }
+            if SettingsView.section == SectionView.key-bindings: KeyBindingsSection { }
+            if SettingsView.section == SectionView.release-notes: ReleaseNotesSection { }
+            if SettingsView.section == SectionView.add-to-steam: AddToSteamSection { }
+            if SettingsView.section == SectionView.interface-size: InterfaceSizeSection { }
+            if SettingsView.section == SectionView.start-maximized: StartMaximizedSection { }
+        }
+
+        recommended := TextButton {
+            visible: root.is-built(SettingsView.section);
+            x: 0;
+            y: section.height + Size.at(14, 24) - 8 * Size.px;
+            height: self.visible ? 24 * Size.px : 0px;
+            text: "BACK TO RECOMMENDED";
+            name: "Back to recommended";
+            enabled: root.changed-from-recommended(SettingsView.section);
+            // It goes off under the keyboard once the section holds the recommended values: the
+            // section's row takes the keyboard, as when the page opens.
+            changed enabled => {
+                if (!self.enabled && self.has-focus) {
+                    root.keyboard-to-section += 1;
                 }
             }
             activated => {
-                SettingsView.back();
+                SettingsView.recommended(SettingsView.section);
             }
         }
+
+        // The section's own Back to recommended is the only one shown.
+        unsaved := Line {
+            x: 0;
+            // Clear of the button's hairline.
+            y: recommended.y + recommended.height + (self.text == "" ? 0px : 6 * Size.px);
+            width: body.inner-width;
+            height: self.text == "" ? 0px : self.preferred-height;
+            text: SettingsView.under("", SpotView.recommended);
+            color: Theme.error;
+        }
+    }
+
+    if root.logs: LogsSection {
+        x: root.part-x;
+        y: heading-line.y + heading-line.height + 6 * Size.px;
+        width: root.part-width;
+        height: root.height - root.bottom-edge - self.y;
+        shown: root.shown;
     }
 }
 

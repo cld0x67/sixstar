@@ -80,6 +80,8 @@ pub(crate) struct Node {
     pub(crate) description: String,
     pub(crate) value: String,
     pub(crate) checked: Option<bool>,
+    /// Whether it is the open one of its list, for a place of the rail.
+    pub(crate) selected: Option<bool>,
     pub(crate) enabled: bool,
     pub(crate) edges: Edges,
 }
@@ -96,6 +98,7 @@ impl Node {
             description: property(AccessibleStringProperty::Description).unwrap_or_default(),
             value: property(AccessibleStringProperty::Value).unwrap_or_default(),
             checked: property(AccessibleStringProperty::Checked).map(|value| value == "true"),
+            selected: property(AccessibleStringProperty::ItemSelected).map(|value| value == "true"),
             enabled: property(AccessibleStringProperty::Enabled)
                 .is_none_or(|value| value == "true"),
             edges: Edges::of(item),
@@ -108,6 +111,11 @@ impl Node {
             AccessibleRole::Button | AccessibleRole::Switch | AccessibleRole::RadioButton
         )
     }
+
+    /// A row of the rail, which opens a place of the window.
+    pub(crate) fn is_place(&self) -> bool {
+        self.role == AccessibleRole::Tab
+    }
 }
 
 /// One text on the screen.
@@ -115,6 +123,8 @@ impl Node {
 pub(crate) struct DrawnText {
     pub(crate) text: String,
     pub(crate) color: Rgb,
+    /// The size of its letters in logical pixels; 0 where the text takes the window's own.
+    pub(crate) size: f32,
     pub(crate) edges: Edges,
     /// The part of `edges` that the letters reach.
     pub(crate) ink: Edges,
@@ -153,11 +163,20 @@ pub(crate) fn clear_focus(window: &impl ComponentHandle) {
 
 /// Presses the control of this name the way a screen reader does.
 pub(crate) fn invoke(window: &impl ComponentHandle, name: &str) {
+    invoke_one(window, name, Node::is_control);
+}
+
+/// Presses the rail's row of this place the way a screen reader does.
+pub(crate) fn invoke_place(window: &impl ComponentHandle, name: &str) {
+    invoke_one(window, name, Node::is_place);
+}
+
+fn invoke_one(window: &impl ComponentHandle, name: &str, wanted: fn(&Node) -> bool) {
     let items = visible_items(window);
     let mut named = items.iter().filter(|item| {
         item.is_accessible() && {
             let node = Node::of(item);
-            node.is_control() && node.name == name
+            wanted(&node) && node.name == name
         }
     });
     named
@@ -268,15 +287,17 @@ fn room_of(item: &ItemRc) -> Option<Edges> {
 }
 
 fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnText> {
-    let (text, brush, wrap, alignment) = if let Some(text) = item.downcast::<ComplexText>() {
+    let (text, brush, wrap, alignment, size) = if let Some(text) = item.downcast::<ComplexText>() {
         let text = text.as_pin_ref();
         let alignment = text.horizontal_alignment();
-        (text.text(), text.color(), text.wrap(), alignment)
+        let size = text.font_size().get();
+        (text.text(), text.color(), text.wrap(), alignment, size)
     } else {
         let text = item.downcast::<SimpleText>()?;
         let text = text.as_pin_ref();
         let alignment = text.horizontal_alignment();
-        (text.text(), text.color(), TextWrap::NoWrap, alignment)
+        let size = text.font_size().get();
+        (text.text(), text.color(), TextWrap::NoWrap, alignment, size)
     };
     let Brush::SolidColor(color) = brush else {
         panic!("{text}: not in one colour");
@@ -305,6 +326,7 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     Some(DrawnText {
         text: text.to_string(),
         color: [color.red(), color.green(), color.blue()],
+        size,
         edges,
         ink: Edges {
             left: edges.left + unused_left,

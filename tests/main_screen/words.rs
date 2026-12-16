@@ -6,25 +6,35 @@ use sixstar::ui::{Access, Origin, Progress, Reason, Screen, Slot, Stage, Step};
 use crate::common::screens::{self, SIZES, filled};
 use crate::opened::Opened;
 
-const SWITCHES: [&str; 9] = [
+/// The rail's words and the page's title, before anything of Play's own. The launcher's version
+/// stands between the word mark and the places.
+const RAIL: [&str; 6] = ["SIXSTAR", "Play", "Builds", "Mods", "Saves", "Settings"];
+const TITLE: &str = "PLAY";
+/// The build Play starts, at the top of the right column. Its button waits for the other builds.
+const BUILD: [&str; 5] = [
+    "PLAY STARTS",
+    "NOT BUILT",
+    "CHANGE",
+    "larp (official)",
+    "PLAY STARTS",
+];
+const SWITCHES: [&str; 7] = [
     "THE GAME MAY USE",
     "Sound",
     "The game can play sound.",
     "Controller",
     "The game can use a controller.",
-    "Network",
-    "The game can't go online.",
     "Microphone",
     "The game can't hear you.",
 ];
-const PROFILE: [&str; 3] = [
+const PROFILE: [&str; 5] = [
     "GRAPHICS",
     "Balanced",
     "Picked for your Radeon RX 7900 XTX, 24\u{a0}GB.",
+    "NOT BUILT",
+    "OPEN GRAPHICS",
 ];
-const FOOTER: [&str; 2] = ["LOGS", "MORE SETTINGS"];
-const FOUND_SLOTS: [&str; 9] = [
-    "SIXSTAR",
+const FOUND_SLOTS: [&str; 8] = [
     "Game folder",
     "/mnt/games/my-game",
     "Chosen by you.",
@@ -34,8 +44,7 @@ const FOUND_SLOTS: [&str; 9] = [
     "Found beside your game folder.",
     "CHANGE",
 ];
-const STUCK_SLOTS: [&str; 8] = [
-    "SIXSTAR",
+const STUCK_SLOTS: [&str; 7] = [
     "Game folder",
     "/mnt/games/my-game",
     "Chosen by you.",
@@ -44,8 +53,7 @@ const STUCK_SLOTS: [&str; 8] = [
     "No exe found in or beside this folder.\nChoose the exe yourself.",
     "CHOOSE EXE",
 ];
-const EMPTY_SLOTS: [&str; 7] = [
-    "SIXSTAR",
+const EMPTY_SLOTS: [&str; 6] = [
     "Game folder",
     "The folder with the game's files.",
     "CHOOSE FOLDER",
@@ -64,17 +72,32 @@ const GETTING: [&str; 9] = [
     "Controller support",
     "Shader compiler",
 ];
-const CRASH: [&str; 8] = [
-    "00:14:02 boot   game.exe ready",
-    "00:14:03 bind   sound, controller",
-    "00:14:05 view   1280x720",
+/// The panel after a crash: the log's last three lines, and the two buttons whose part of the
+/// program is still to come.
+const CRASH: [&str; 9] = [
+    "THE GAME STOPPED",
+    "OPEN FULL LOG",
     "00:14:26 game   scene loaded",
     "00:14:41 game   stopped, exit 1",
     "00:14:41 save   log kept",
+    "APPLY FIX AND START",
+    "NOT BUILT",
+    "NOT BUILT",
     "COPY REPORT",
-    "OPEN FULL LOG",
 ];
 const CHOOSE_ONE: &str = "Choose your game folder or the exe. The other one is found for you.";
+
+/// The words before Play's own: the rail with the launcher's version, and the title.
+fn head() -> Vec<String> {
+    let version = format!("Launcher {}", env!("CARGO_PKG_VERSION"));
+    let [mark, places @ ..] = RAIL;
+    [mark, version.as_str()]
+        .into_iter()
+        .chain(places)
+        .chain([TITLE])
+        .map(String::from)
+        .collect()
+}
 
 /// A state's name and its words: the slots, Play with its status, and the panel.
 type StateWords = (
@@ -123,12 +146,14 @@ fn every_state_says_its_words_in_reading_order() {
     {
         assert_eq!(state, expected_state);
         opened.display(&screen);
-        // The small window has room for the panel only under Play.
-        let expected = [
-            [slots, &play, &SWITCHES, &PROFILE, panel, &FOOTER].concat(),
-            [slots, &play, panel, &SWITCHES, &PROFILE, &FOOTER].concat(),
-        ];
-        for ((width, height), expected) in SIZES.into_iter().zip(expected) {
+        // The rail, then the left column with the panel under Play, then the right column, at
+        // every size.
+        let page = [slots, &play, panel, &BUILD, &SWITCHES, &PROFILE].concat();
+        let expected: Vec<String> = head()
+            .into_iter()
+            .chain(page.into_iter().map(String::from))
+            .collect();
+        for (width, height) in SIZES {
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{state}-{width}x{height}.ppm")));
             assert_eq!(opened.words(), expected, "{state} at {width}x{height}");
@@ -271,7 +296,8 @@ fn download_between_two_steps_says_getting_ready() {
             stage: stage.clone(),
             ..screens::found()
         });
-        let status = &opened.words()[FOUND_SLOTS.len() + 1];
+        // After the rail and the title, the slots and Play's own word.
+        let status = &opened.words()[head().len() + FOUND_SLOTS.len() + 1];
         assert_eq!(status, "Getting ready.", "{stage:?}");
     }
 }
@@ -361,6 +387,7 @@ fn slots_say_how_each_path_was_found() {
 
 #[test]
 fn switches_say_what_they_let_the_game_do() {
+    // The game gets no network in this version: the window has no switch for it.
     let opened = Opened::new(
         &Screen {
             allowed: [Access::Network, Access::Microphone].into(),
@@ -375,7 +402,6 @@ fn switches_say_what_they_let_the_game_do() {
     let expected = [
         ("Sound", false, "The game can't play sound."),
         ("Controller", false, "The game can't use a controller."),
-        ("Network", true, "The game can go online."),
         ("Microphone", true, "The game can hear you."),
     ];
     assert_eq!(
@@ -403,6 +429,7 @@ fn steps_and_log_lines_past_the_room_make_place_for_the_newest() {
         screens::getting_of(steps.collect())
     };
     let log = |count: usize| Stage::Crashed((1..=count).map(|n| format!("Line {n}")).collect());
+    // The panel under Play has room for five steps, and for three lines of a log.
     let cases: [(&str, Stage, &[&str]); 9] = [
         ("no step", screens::getting_of(vec![]), &[]),
         ("one step", reached(1, 1), &["Step 1"]),
@@ -423,16 +450,8 @@ fn steps_and_log_lines_past_the_room_make_place_for_the_newest() {
         ),
         ("no line", log(0), &[]),
         ("one line", log(1), &["Line 1"]),
-        (
-            "six lines",
-            log(6),
-            &["Line 1", "Line 2", "Line 3", "Line 4", "Line 5", "Line 6"],
-        ),
-        (
-            "seven lines",
-            log(7),
-            &["Line 2", "Line 3", "Line 4", "Line 5", "Line 6", "Line 7"],
-        ),
+        ("three lines", log(3), &["Line 1", "Line 2", "Line 3"]),
+        ("four lines", log(4), &["Line 2", "Line 3", "Line 4"]),
     ];
     let opened = Opened::new(&screens::found(), (760, 560));
     for (what, stage, expected) in cases {
@@ -456,10 +475,12 @@ fn long_log_line_stays_on_its_row_in_the_box() {
         stage: Stage::Crashed(vec![long.clone(), short.into()]),
         ..screens::found()
     });
-    for ((width, height), box_right) in SIZES.into_iter().zip([956.0, 380.0]) {
+    // The box ends a pad short of the left column's right edge, at 654 and at 498; its lines
+    // end 10 short of it.
+    for ((width, height), box_right) in SIZES.into_iter().zip([644.0, 490.0]) {
         opened.headless.resize(width, height);
         let (long, short) = (opened.text(&long).edges, opened.text(short).edges);
-        assert_eq!((long.left, long.right), (short.left, box_right - 12.0));
+        assert_eq!((long.left, long.right), (short.left, box_right - 10.0));
         assert_eq!(long.bottom, short.top);
     }
 }
@@ -496,14 +517,17 @@ fn download_progress_counts_in_percent_and_never_looks_finished_early() {
             || "Getting Proton 9.0.".to_owned(),
             |percent| format!("Getting Proton 9.0: {percent}."),
         );
-        // A row without an amount is followed by the footer.
+        // A row without an amount is followed by the right column's first word.
         let row = words.iter().position(|text| text == "Proton 9.0");
         assert_eq!(
             (
-                words.get(FOUND_SLOTS.len() + 1),
+                words.get(head().len() + FOUND_SLOTS.len() + 1),
                 row.and_then(|row| words.get(row + 1))
             ),
-            (Some(&status), Some(&percent.unwrap_or("LOGS").to_owned())),
+            (
+                Some(&status),
+                Some(&percent.unwrap_or("PLAY STARTS").to_owned())
+            ),
             "{done} of {total}: {words:?}"
         );
     }

@@ -174,7 +174,7 @@ fn whole_path_shows_under_the_pointer_and_for_the_keyboard() {
         assert!(!is_shown(), "still shown after the pointer left");
 
         opened.clear_focus();
-        opened.headless.press(Key::Tab);
+        opened.tab_to("Change game folder");
         assert!(!is_shown(), "shown for the other row");
         opened.headless.press(Key::Tab);
         assert!(is_shown(), "not shown for the keyboard");

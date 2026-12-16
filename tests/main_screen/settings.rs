@@ -13,7 +13,41 @@ use crate::common::tree::{Edges, Node};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-const MENU: [&str; 5] = ["MORE SETTINGS", "Proton", "Folders", "Updates", "Advanced"];
+/// What stands before a part's own words: the rail with the launcher's version, the title, and
+/// the list of Settings with its three groups.
+const HEAD: [&str; 24] = [
+    "SIXSTAR",
+    "Launcher 0.1.0",
+    "Play",
+    "Builds",
+    "Mods",
+    "Saves",
+    "Settings",
+    "SETTINGS",
+    "GAME",
+    "Graphics",
+    "Proton",
+    "Folders",
+    "Updates",
+    "Sources",
+    "Advanced",
+    "Storage",
+    "WINDOW",
+    "Key bindings",
+    "Release notes",
+    "Add to Steam",
+    "Interface size",
+    "Start maximized",
+    "LOGS",
+    "Logs",
+];
+/// The parts whose values the engine holds today, with their Back to recommended.
+const BUILT: [Section; 4] = [
+    Section::Proton,
+    Section::Folders,
+    Section::Updates,
+    Section::Advanced,
+];
 const SANDBOX_OFF: &str = "The sandbox is off: the game can read and change all your files.";
 const ASK_SANDBOX_OFF: &str = "Turn the sandbox off? The game can then read and change all your \
                                files and reach the programs you run.";
@@ -26,11 +60,20 @@ const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't sta
 /// A control's name and what it reports.
 type Reports = Vec<(&'static str, Event)>;
 
-/// Each section's words after the menu, and the controls in it, in reading order.
+/// The rows of the list of Settings, top to bottom, with what each asks for: every part, then
+/// Logs.
+fn menu() -> Reports {
+    Section::ALL
+        .map(|section| (name(section), Event::ShowSection(section)))
+        .into_iter()
+        .chain([("Logs", Event::OpenLogs)])
+        .collect()
+}
+
+/// Each section's words after the list, and the controls in it, in reading order.
 fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
-    let footer = [("Logs", Event::OpenLogs), ("Back", Event::Back)];
-    let menu = Section::ALL.map(|section| (name(section), Event::ShowSection(section)));
-    let with = |own: &[(&'static str, Event)]| [&menu[..], own, &footer].concat();
+    let menu = menu();
+    let with = |own: &[(&'static str, Event)]| [&menu[..], own].concat();
     [
         (
             Section::Proton,
@@ -161,12 +204,33 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
     ]
 }
 
-fn name(section: Section) -> &'static str {
+/// The section's name in the list of Settings.
+pub(crate) fn name(section: Section) -> &'static str {
     match section {
+        Section::Graphics => "Graphics",
         Section::Proton => "Proton",
         Section::Folders => "Folders",
         Section::Updates => "Updates",
+        Section::Sources => "Sources",
         Section::Advanced => "Advanced",
+        Section::Storage => "Storage",
+        Section::KeyBindings => "Key bindings",
+        Section::ReleaseNotes => "Release notes",
+        Section::AddToSteam => "Add to Steam",
+        Section::InterfaceSize => "Interface size",
+        Section::StartMaximized => "Start maximized",
+    }
+}
+
+/// Whether the section holds other values than the recommended ones, for one of the parts whose
+/// values the engine holds today.
+fn changed_of(screen: &mut Screen, section: Section) -> &mut bool {
+    match section {
+        Section::Proton => &mut screen.more.proton.changed,
+        Section::Folders => &mut screen.more.folders.changed,
+        Section::Updates => &mut screen.more.updates.changed,
+        Section::Advanced => &mut screen.more.advanced.changed,
+        other => panic!("{other:?} is none of {BUILT:?}"),
     }
 }
 
@@ -187,24 +251,38 @@ fn pictures() -> PathBuf {
 }
 
 #[test]
-fn more_settings_shows_each_section_on_the_blue_page_at_both_sizes() {
+fn settings_shows_each_section_beside_its_list_on_plays_ground_at_both_sizes() {
     let dir = pictures();
     let opened = Opened::new(&screens::found(), SIZES[0]);
+    // The page's upper right corner, which neither Play nor Settings draws on.
+    let corner = |width: u16| (usize::from(width) - 32, 25);
+    let on_play = SIZES.map(|(width, height)| {
+        let (x, y) = corner(width);
+        opened.headless.picture(width, height).pixel(x, y)
+    });
     for (section, words, _) in sections() {
         opened.display(&screens::settings(section));
-        for (width, height) in SIZES {
+        for ((width, height), ground) in SIZES.into_iter().zip(on_play) {
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{}-{width}x{height}.ppm", name(section))));
             assert_eq!(
                 opened.words(),
-                [&MENU[..], &words, &["LOGS", "BACK"]].concat(),
+                [&HEAD[..], &words].concat(),
                 "{section:?} at {width}x{height}"
             );
-            // The blue page, measured from the game's own blue page, runs from left to right.
-            let [red, green, blue] = picture.pixel(2, usize::from(height) / 3);
+            // Settings stands on the ground Play stands on: the blue page is gone.
+            let (x, y) = corner(width);
+            assert_eq!(
+                picture.pixel(x, y),
+                ground,
+                "{section:?} at {width}x{height}: not Play's ground"
+            );
+            let [red, green, blue] = picture.pixel(x, y);
             assert!(
-                red.abs_diff(0x28) <= 3 && green.abs_diff(0x3B) <= 6 && blue.abs_diff(0x60) <= 3,
-                "{section:?} at {width}x{height}: {red:02X}{green:02X}{blue:02X}"
+                !(red.abs_diff(0x28) <= 12
+                    && green.abs_diff(0x3B) <= 40
+                    && blue.abs_diff(0x60) <= 30),
+                "{section:?} at {width}x{height}: blue: {red:02X}{green:02X}{blue:02X}"
             );
             opened.assert_tidy_in_view(&format!("{section:?} at {width}x{height}"));
         }
@@ -271,14 +349,17 @@ fn every_control_reports_its_event_by_click_and_by_keyboard() {
         }
         opened.display(&screens::settings(section));
         opened.clear_focus();
-        let all = [
-            &sections_menu_first(section)[..],
-            &controls_after_menu(section),
-        ]
-        .concat();
-        for name in all {
+        // After the rail, the list of Settings, then the section's own controls.
+        let all = [&sections_menu_first()[..], &controls_after_menu(section)].concat();
+        let (first, rest) = all.split_first().expect("the list's first row");
+        assert_eq!(
+            opened.tab_past_rail().as_deref(),
+            Some(*first),
+            "{section:?}"
+        );
+        for name in rest {
             opened.headless.press(Key::Tab);
-            assert_eq!(opened.focused().as_deref(), Some(name), "{section:?}");
+            assert_eq!(opened.focused().as_deref(), Some(*name), "{section:?}");
         }
         // Each key on its own: a Remove hands the keyboard on as its row goes.
         for (name, event) in &controls {
@@ -296,28 +377,21 @@ fn every_control_reports_its_event_by_click_and_by_keyboard() {
     }
 }
 
-fn sections_menu_first(_: Section) -> [&'static str; 4] {
-    Section::ALL.map(name)
+/// The names of the rows of the list of Settings, top to bottom.
+fn sections_menu_first() -> Vec<&'static str> {
+    menu().into_iter().map(|(name, _)| name).collect()
 }
 
-/// Every control after the menu, the ones that ask first too, in reading order.
+/// Every control after the list, the ones that ask first too, in reading order.
 fn controls_after_menu(section: Section) -> Vec<&'static str> {
-    let [
-        (_, _, proton),
-        (_, _, folders),
-        (_, _, updates),
-        (_, _, advanced),
-    ] = sections();
-    let controls = match section {
-        Section::Proton => proton,
-        Section::Folders => folders,
-        Section::Updates => updates,
-        Section::Advanced => advanced,
-    };
+    let (_, _, controls) = sections()
+        .into_iter()
+        .find(|(of, _, _)| *of == section)
+        .unwrap_or_else(|| panic!("{section:?} is none of {BUILT:?}"));
     controls
         .into_iter()
         .map(|(name, _)| name)
-        .skip(Section::ALL.len())
+        .skip(menu().len())
         .collect()
 }
 
@@ -326,21 +400,15 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
     const WHITE: [u8; 3] = [0xF9; 3];
 
     let opened = Opened::new(&screens::found(), SIZES[0]);
+    // On Logs the starts follow the list of Settings.
     let logs = [
-        "2 minutes ago",
-        "3 hours ago",
-        "2 days ago",
-        "More settings",
-        "Back",
+        &sections_menu_first()[..],
+        &["2 minutes ago", "3 hours ago", "2 days ago"],
     ]
-    .to_vec();
-    let pages = Section::ALL
+    .concat();
+    let pages = BUILT
         .map(|section| {
-            let names = [
-                &sections_menu_first(section)[..],
-                &controls_after_menu(section),
-            ]
-            .concat();
+            let names = [&sections_menu_first()[..], &controls_after_menu(section)].concat();
             (screens::settings(section), names, SIZES[0])
         })
         .into_iter()
@@ -354,6 +422,10 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
         opened.clear_focus();
         opened.settle();
         let without = opened.headless.picture(width, height);
+        // The rail comes first; its rows have their own test.
+        for _ in opened.places() {
+            opened.headless.press(Key::Tab);
+        }
         for name in names {
             let what = format!("{:?} at {width}x{height}: {name}", screen.page);
             opened.headless.press(Key::Tab);
@@ -415,11 +487,12 @@ fn back_and_escape_return_to_the_main_screen_as_it_was() {
             ..screens::crash()
         };
         opened.display(&shown);
-        opened.headless.click(opened.control("Back").edges.centre());
+        // The rail's row of Play stands where Back stood: it leads back from every place.
+        opened.go_to("Play");
         assert_eq!(opened.events(), [Event::Back], "{page:?}");
         opened.headless.press(Key::Escape);
         assert_eq!(opened.events(), [Event::Back], "{page:?}: Escape");
-        opened.tab_to("Back");
+        opened.tab_to("Logs");
         opened.headless.press(Key::Escape);
         assert_eq!(
             opened.events(),
@@ -429,6 +502,8 @@ fn back_and_escape_return_to_the_main_screen_as_it_was() {
 
         opened.display(&screens::crash());
         opened.headless.point_at((1.0, 1.0));
+        // The keyboard stood on a row of the list, which is gone with its ring.
+        opened.clear_focus();
         opened.settle();
         assert_eq!(
             opened.headless.picture(width, height).difference(&before),
@@ -444,7 +519,7 @@ fn back_and_escape_return_to_the_main_screen_as_it_was() {
 #[test]
 fn back_to_recommended_is_off_while_the_section_holds_them() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for section in Section::ALL {
+    for section in BUILT {
         let mut screen = screens::settings(section);
         for changed in [
             &mut screen.more.proton.changed,
@@ -472,12 +547,7 @@ fn back_to_recommended_is_off_while_the_section_holds_them() {
         assert!(brightest >= Some(0xC8), "{section:?}: {brightest:?}");
 
         let mut changed = screen;
-        match section {
-            Section::Proton => changed.more.proton.changed = true,
-            Section::Folders => changed.more.folders.changed = true,
-            Section::Updates => changed.more.updates.changed = true,
-            Section::Advanced => changed.more.advanced.changed = true,
-        }
+        *changed_of(&mut changed, section) = true;
         opened.display(&changed);
         opened.invoke("Back to recommended");
         assert_eq!(
@@ -492,7 +562,7 @@ fn back_to_recommended_is_off_while_the_section_holds_them() {
 fn back_to_recommended_hands_the_keyboard_to_its_section() {
     let (width, height) = SIZES[0];
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for section in Section::ALL {
+    for section in BUILT {
         let changed = screens::settings(section);
         let mut recommended = changed.clone();
         for changed in [
@@ -856,10 +926,12 @@ fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
     let mut older = screens::logs(SystemTime::now());
     older.logs.chosen = 1;
     // The control pressed, what it reports, the screen that follows and where the keyboard is.
+    // Settings opens from the rail, and Logs from the list of Settings, whose row keeps the
+    // keyboard: it stays on the page.
     for (from, pressed, event, then, focused) in [
         (
             screens::found(),
-            "More settings",
+            "Settings",
             Event::OpenSettings,
             screens::settings(Section::Proton),
             "Proton",
@@ -876,7 +948,7 @@ fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
             "Logs",
             Event::OpenLogs,
             screens::logs(SystemTime::now()),
-            "2 minutes ago",
+            "Logs",
         ),
         (
             screens::logs(SystemTime::now()),
@@ -891,13 +963,21 @@ fn keyboard_that_opens_a_page_or_picks_a_row_keeps_its_ring() {
             opened.display(&from);
             opened.headless.point_at((1.0, 1.0));
             opened.clear_focus();
+            let in_rail = from.page == Page::Main;
             if by_key {
-                opened.tab_to(pressed);
+                if in_rail {
+                    opened.tab_to_place(pressed);
+                } else {
+                    opened.tab_to(pressed);
+                }
                 opened.headless.press(Key::Space);
             } else {
-                opened
-                    .headless
-                    .click(opened.control(pressed).edges.centre());
+                let pressed = if in_rail {
+                    opened.place(pressed)
+                } else {
+                    opened.control(pressed)
+                };
+                opened.headless.click(pressed.edges.centre());
                 opened.headless.point_at((1.0, 1.0));
             }
             assert_eq!(opened.events(), std::slice::from_ref(&event), "{what}");
@@ -1121,14 +1201,11 @@ fn screen_reader_finds_role_name_and_state_of_every_settings_control() {
 
     let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
     let told = |node: Node| (node.role, node.name, node.checked, node.enabled);
-    let menu = Section::ALL.map(|section| {
-        (
-            RadioButton,
-            name(section),
-            Some(section == Section::Proton),
-            true,
-        )
-    });
+    // Every row of the list of Settings, Logs last, with the open part's one checked.
+    let menu: Vec<_> = sections_menu_first()
+        .into_iter()
+        .map(|name| (RadioButton, name, Some(name == "Proton"), true))
+        .collect();
     let own = [
         (Button, "Previous Proton version", None, true),
         (Button, "Next Proton version", None, true),
@@ -1140,8 +1217,6 @@ fn screen_reader_finds_role_name_and_state_of_every_settings_control() {
         (Button, "Reset Windows folder", None, true),
         (Button, "Add variable", None, true),
         (Button, "Back to recommended", None, true),
-        (Button, "Logs", None, true),
-        (Button, "Back", None, true),
     ];
     assert_eq!(
         opened.controls().into_iter().map(told).collect::<Vec<_>>(),
@@ -1175,13 +1250,9 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
             );
         }
     };
-    for section in Section::ALL {
+    for section in BUILT {
         opened.display(&screens::settings(section));
-        let names = [
-            &sections_menu_first(section)[..],
-            &controls_after_menu(section),
-        ]
-        .concat();
+        let names = [&sections_menu_first()[..], &controls_after_menu(section)].concat();
         check(&format!("{section:?}"), &names);
     }
     let advanced = screens::settings(Section::Advanced);
@@ -1205,16 +1276,12 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
     check("reset question", &["Cancel", "Reset"]);
     opened.headless.press(Key::Escape);
     opened.display(&screens::logs(std::time::SystemTime::now()));
-    check(
-        "Logs",
-        &[
-            "2 minutes ago",
-            "3 hours ago",
-            "2 days ago",
-            "More settings",
-            "Back",
-        ],
-    );
+    let logs = [
+        &sections_menu_first()[..],
+        &["2 minutes ago", "3 hours ago", "2 days ago"],
+    ]
+    .concat();
+    check("Logs", &logs);
 }
 
 #[test]
@@ -1229,7 +1296,7 @@ fn every_settings_text_stands_out_from_what_is_behind_it() {
         (Section::Proton, "Reset Windows folder"),
     ]
     .map(|(section, asking)| (screens::settings(section), Some(asking)));
-    let recommended = Section::ALL.map(|section| {
+    let recommended = BUILT.map(|section| {
         let mut screen = screens::settings(section);
         screen.more.proton.changed = false;
         screen.more.folders.changed = false;
@@ -1237,7 +1304,7 @@ fn every_settings_text_stands_out_from_what_is_behind_it() {
         screen.more.advanced.changed = false;
         (screen, None)
     });
-    let shown = Section::ALL
+    let shown = BUILT
         .map(|section| (screens::settings(section), None))
         .into_iter()
         .chain(recommended)

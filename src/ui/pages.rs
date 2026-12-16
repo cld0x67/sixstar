@@ -1,5 +1,5 @@
-//! Puts More settings and Logs into the markup, and turns what the markup reports there into
-//! [`Event`]s.
+//! Puts the place in front, Settings and Logs into the markup, and turns what the markup reports
+//! there and in the rail into [`Event`]s.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -13,16 +13,20 @@ use crate::markup::{
     SpotView,
 };
 use crate::ui::screen::{
-    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Spot, Variable,
+    Event, INTERFACE_SIZES, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section,
+    Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
 
-/// Shows the pages of `screen` other than the main one.
+/// Shows the place of `screen` that is in front, and what the places other than Play hold.
 pub(super) fn display(window: &AppWindow, screen: &Screen) {
     let view = window.global::<SettingsView<'_>>();
     match screen.page {
         Page::Main => view.set_page(PageView::Main),
+        Page::Builds => view.set_page(PageView::Builds),
+        Page::Mods => view.set_page(PageView::Mods),
+        Page::Saves => view.set_page(PageView::Saves),
         Page::Settings(section) => {
             view.set_page(PageView::Settings);
             view.set_section(section_view(section));
@@ -47,6 +51,8 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
         Some(Spot::DailyCheck) => (SpotView::Daily, 0),
         Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
+        Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
+        Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
         // Every section has one: the one of the section in front.
         Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
             (SpotView::Recommended, 0)
@@ -154,6 +160,23 @@ fn show_more(view: &SettingsView<'_>, more: &More) {
         |model| view.set_profile_settings(model),
     );
     view.set_advanced_changed(advanced.changed);
+
+    let window = &more.window;
+    replace(
+        &view.get_interface_sizes(),
+        INTERFACE_SIZES
+            .iter()
+            .map(|percent| slint::format!("{percent}%"))
+            .collect(),
+        |model| view.set_interface_sizes(model),
+    );
+    let size = window
+        .interface_size
+        .min(INTERFACE_SIZES.len().saturating_sub(1));
+    view.set_interface_size(i32::try_from(size).unwrap_or(0));
+    view.set_interface_size_changed(window.size_changed);
+    view.set_start_maximized(window.start_maximized);
+    view.set_start_maximized_changed(window.maximized_changed);
 }
 
 fn show_logs(view: &SettingsView<'_>, logs: &Logs, now: SystemTime) {
@@ -227,19 +250,35 @@ fn text(text: Option<&str>) -> SharedString {
 
 fn section_view(section: Section) -> SectionView {
     match section {
+        Section::Graphics => SectionView::Graphics,
         Section::Proton => SectionView::Proton,
         Section::Folders => SectionView::Folders,
         Section::Updates => SectionView::Updates,
+        Section::Sources => SectionView::Sources,
         Section::Advanced => SectionView::Advanced,
+        Section::Storage => SectionView::Storage,
+        Section::KeyBindings => SectionView::KeyBindings,
+        Section::ReleaseNotes => SectionView::ReleaseNotes,
+        Section::AddToSteam => SectionView::AddToSteam,
+        Section::InterfaceSize => SectionView::InterfaceSize,
+        Section::StartMaximized => SectionView::StartMaximized,
     }
 }
 
 fn section(view: SectionView) -> Section {
     match view {
+        SectionView::Graphics => Section::Graphics,
         SectionView::Proton => Section::Proton,
         SectionView::Folders => Section::Folders,
         SectionView::Updates => Section::Updates,
+        SectionView::Sources => Section::Sources,
         SectionView::Advanced => Section::Advanced,
+        SectionView::Storage => Section::Storage,
+        SectionView::KeyBindings => Section::KeyBindings,
+        SectionView::ReleaseNotes => Section::ReleaseNotes,
+        SectionView::AddToSteam => Section::AddToSteam,
+        SectionView::InterfaceSize => Section::InterfaceSize,
+        SectionView::StartMaximized => Section::StartMaximized,
     }
 }
 
@@ -260,6 +299,9 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     };
 
     view.on_back(with(|| Event::Back));
+    view.on_open_builds(with(|| Event::OpenBuilds));
+    view.on_open_mods(with(|| Event::OpenMods));
+    view.on_open_saves(with(|| Event::OpenSaves));
     view.on_open_settings(with(|| Event::OpenSettings));
     view.on_open_logs(with(|| Event::OpenLogs));
     view.on_open_winecfg(with(|| Event::OpenWinecfg));
@@ -271,6 +313,11 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_remove_variable(index(Event::RemoveVariable));
     view.on_remove_extra_folder(index(Event::RemoveExtraFolder));
     view.on_pick_log(index(Event::PickLog));
+    view.on_pick_interface_size(index(Event::InterfaceSize));
+    view.on_start_maximized_switched({
+        let report = Rc::clone(report);
+        move |on| report(Event::StartMaximized(on))
+    });
     view.on_show_section({
         let report = Rc::clone(report);
         move |shown| report(Event::ShowSection(section(shown)))

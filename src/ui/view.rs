@@ -7,17 +7,17 @@ use std::rc::Rc;
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::markup::{
-    Air, AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SlotView, StepState,
+    AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, Size, SlotView, StepState,
     StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, Ending, Event, Getting, Origin, Phase, Picture, Progress, Reason, Running, Screen,
-    Slot, Stage, Step, Which,
+    Access, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Progress, Readiness,
+    Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
 /// The lines and steps the panels have room for in the smallest window.
-const LOG_LINES: usize = 6;
+const LOG_LINES: usize = 3;
 const STEPS: usize = 5;
 /// The steps there is room for under the line of a first start, which takes about two of them.
 const STEPS_UNDER_ABOUT: usize = 3;
@@ -25,6 +25,14 @@ const STEPS_UNDER_ABOUT: usize = 3;
 const NAME_END: usize = 14;
 
 const NO_BREAK_SPACE: char = '\u{a0}';
+
+/// What the window offers a switch for. The game gets no network in this version, so that one has
+/// none.
+const SWITCHES: [Access; 3] = [Access::Sound, Access::Controller, Access::Microphone];
+/// A star that is full, in the thousandths the stars are counted in.
+const FULL_STAR: u16 = 1000;
+/// The last three stars, which the bytes of the first Play's parts fill as one span.
+const BYTES_SPAN: u16 = 3 * FULL_STAR;
 
 impl AppWindow {
     /// Shows `screen` in place of what the window showed before.
@@ -70,7 +78,7 @@ impl AppWindow {
         view.set_status(status(&screen.stage, missing));
         view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
-        let switches = Access::ALL.map(|access| switch_view(access, &screen.allowed));
+        let switches = SWITCHES.map(|access| switch_view(access, &screen.allowed));
         replace(&view.get_switches(), switches.to_vec(), |model| {
             view.set_switches(model)
         });
@@ -147,8 +155,28 @@ impl AppWindow {
             |model| view.set_log(model),
         );
         view.set_panel(panel);
-        view.set_pool_float(pool_float(screen));
+        let stars = stars(screen);
+        replace(
+            &view.get_stars(),
+            stars
+                .map(|star| f32::from(star) / f32::from(FULL_STAR))
+                .to_vec(),
+            |model| view.set_stars(model),
+        );
+        view.set_stars_ready(stars == [FULL_STAR; 6]);
+        // PLACEHOLDER(copy): what a screen reader calls the six stars, and how many are full.
+        view.set_stars_name("Readiness".into());
+        view.set_stars_value(stars_value(stars));
+        let interface = INTERFACE_SIZES
+            .get(screen.more.window.interface_size)
+            .copied()
+            .unwrap_or(100);
+        self.global::<Size<'_>>()
+            .set_interface(f32::from(interface) / 100.0);
         pages::display(self, screen);
+        if screen.maximize {
+            self.window().set_maximized(true);
+        }
         // The game the person closed the window over has ended: the window goes as asked. One the
         // platform cannot hide stays open, and its close button then closes it at once.
         if screen.close {
@@ -204,14 +232,12 @@ impl AppWindow {
         view.on_cancel(always(Event::CancelGetting));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
-        view.on_open_logs(always(Event::OpenLogs));
-        view.on_open_settings(always(Event::OpenSettings));
         view.on_switch_access({
             let report = Rc::clone(&report);
             move |index, on| {
                 let access = usize::try_from(index)
                     .ok()
-                    .and_then(|index| Access::ALL.get(index).copied());
+                    .and_then(|index| SWITCHES.get(index).copied());
                 if let Some(access) = access {
                     report(Event::Allow(access, on));
                 }
@@ -368,15 +394,41 @@ pub(super) fn missing_file(screen: &Screen) -> Option<&'static str> {
     }
 }
 
-/// Flat after the game died, half full until a file is chosen.
-fn pool_float(screen: &Screen) -> Air {
-    let has_path = |slot: &Slot| slot.path().is_some() || matches!(slot, Slot::Searching { .. });
-    if matches!(screen.stage, Stage::Crashed(_)) {
-        Air::Flat
-    } else if has_path(&screen.folder) || has_path(&screen.exe) {
-        Air::Full
+/// How full each of the six stars is, in thousandths: one for each slot that holds its path, one
+/// for the system check, and three that fill as one span with the share of the first Play's bytes
+/// that are on the computer.
+fn stars(screen: &Screen) -> [u16; 6] {
+    let full = |is: bool| if is { FULL_STAR } else { 0 };
+    let Readiness {
+        checked,
+        have,
+        total,
+    } = screen.ready;
+    let got = (u128::from(have.min(total)) * u128::from(BYTES_SPAN))
+        .checked_div(total.into())
+        .unwrap_or(0);
+    let got = u16::try_from(got).unwrap_or(BYTES_SPAN);
+    // The part of the span that lies in the star starting at `start`.
+    let within = |start: u16| got.saturating_sub(start).min(FULL_STAR);
+    [
+        full(screen.folder.path().is_some()),
+        full(screen.exe.path().is_some()),
+        full(checked),
+        within(0),
+        within(FULL_STAR),
+        within(2 * FULL_STAR),
+    ]
+}
+
+/// "4 of 6", or "4.5 of 6" with a star partly full: tenths, rounded down.
+fn stars_value(stars: [u16; 6]) -> SharedString {
+    let tenths: u16 = stars.iter().sum::<u16>() / (FULL_STAR / 10);
+    let (whole, tenth) = (tenths / 10, tenths % 10);
+    // PLACEHOLDER(copy): how many of the six stars are full, for a screen reader.
+    if tenth == 0 {
+        slint::format!("{whole} of 6")
     } else {
-        Air::Half
+        slint::format!("{whole}.{tenth} of 6")
     }
 }
 
