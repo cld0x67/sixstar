@@ -16,9 +16,11 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 //!
-//! A game started without the sandbox gets the desktop's own variables and the variables of its
-//! start from the launcher's environment, and no other; a sandboxed game gets the same list of
-//! variables of its start, beside the language and time zone.
+//! A game started without the sandbox gets the variables of its start and, from the launcher's
+//! environment, the desktop's own and the ones `INHERITED` lists, and no other; a sandboxed game
+//! gets the same list of variables of its start, beside the ones `INHERITED` lists. The two
+//! pad-hiding lists cross only while Steam's flag `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD`
+//! says Steam Input is on.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -106,11 +108,26 @@ fn keep_outside(list: &mut OsString, folder: &Path) -> bool {
     !list.is_empty()
 }
 
+/// Steam's flag that Steam Input is on. Its value says on by Proton's own rule: present,
+/// non-empty and not `0`.
+#[cfg(target_os = "linux")]
+pub(crate) const STEAM_INPUT_FLAG: &str = "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD";
+
+/// The two lists through which Steam Input hides the real pad. They cross from the launcher's
+/// environment only while [`STEAM_INPUT_FLAG`] says Steam Input is on: without Steam Input,
+/// Proton's Wayland driver drops its virtual pad, and a list that still reached the game would
+/// hide the real one too.
+#[cfg(target_os = "linux")]
+const STEAM_PAD_LISTS: [&str; 2] = [
+    "SDL_GAMECONTROLLER_IGNORE_DEVICES",
+    "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+];
+
 /// Crosses from the launcher's own environment into a game with or without the sandbox. Exact
 /// names only: a family such as `PROTON_` or `VK_` also matches the tokens of programs and
 /// services that share the prefix.
 #[cfg(target_os = "linux")]
-pub(crate) const INHERITED: [&str; 16] = [
+pub(crate) const INHERITED: [&str; 19] = [
     "LANG",
     "LANGUAGE",
     "LC_ADDRESS",
@@ -126,8 +143,25 @@ pub(crate) const INHERITED: [&str; 16] = [
     "LC_PAPER",
     "LC_TELEPHONE",
     "LC_TIME",
+    STEAM_INPUT_FLAG,
+    STEAM_PAD_LISTS[0],
+    STEAM_PAD_LISTS[1],
     "TZ",
 ];
+
+/// Whether Steam's flag in the launcher's environment says Steam Input is on: present, non-empty
+/// and not `0`, Proton's own rule.
+#[cfg(target_os = "linux")]
+fn steam_input_is_on(flag: Option<&OsStr>) -> bool {
+    flag.is_some_and(|value| !value.is_empty() && value != OsStr::new("0"))
+}
+
+/// Whether the launcher's variable `name` crosses into a game whose launcher holds `flag` for
+/// Steam's flag. The two pad-hiding lists cross only while the flag says Steam Input is on.
+#[cfg(target_os = "linux")]
+pub(crate) fn inherited_crosses(name: &str, flag: Option<&OsStr>) -> bool {
+    INHERITED.contains(&name) && (!STEAM_PAD_LISTS.contains(&name) || steam_input_is_on(flag))
+}
 
 /// What a game started without the sandbox takes from the launcher's environment besides
 /// [`INHERITED`]: the desktop's own, through which it opens its window, plays its sound and finds
@@ -218,11 +252,14 @@ pub(crate) fn without_sandbox(
     launcher: &BTreeMap<OsString, OsString>,
     start: &BTreeMap<OsString, OsString>,
 ) -> Result<BTreeMap<OsString, OsString>, OsString> {
+    let steam_flag = launcher
+        .get(OsStr::new(STEAM_INPUT_FLAG))
+        .map(OsString::as_os_str);
     let mut environment: BTreeMap<OsString, OsString> = launcher
         .iter()
         .filter(|(name, _)| {
             name.to_str()
-                .is_some_and(|text| DESKTOP.contains(&text) || INHERITED.contains(&text))
+                .is_some_and(|text| DESKTOP.contains(&text) || inherited_crosses(text, steam_flag))
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
@@ -352,5 +389,118 @@ mod tests {
         let environment = without_sandbox(&launcher, &BTreeMap::new()).expect("the environment");
         assert_eq!(environment, variables(&[("DISPLAY", ""), ("LANG", "C")]));
         assert!(!environment.contains_key(OsStr::new("WAYLAND_DISPLAY")));
+    }
+
+    #[test]
+    fn steams_pad_hiding_variables_cross_without_the_sandbox() {
+        let launcher = variables(&[
+            ("HOME", "/home/person"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+            ("SDL_VIDEODRIVER", "wayland"),
+            (
+                "SDL_GAMECONTROLLERCONFIG",
+                "03000000000000000000000000000000,pad,a:b0,",
+            ),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXTRA", "0x1234/0x5678"),
+        ]);
+        let crossed = variables(&[
+            ("HOME", "/home/person"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ]);
+        let environment = without_sandbox(&launcher, &BTreeMap::new()).expect("the environment");
+        assert_eq!(environment, crossed);
+        for (name, value) in [
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "0"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x1234/0x5678"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x9abc/0xdef0"),
+        ] {
+            let mut expected = crossed.clone();
+            expected.insert(name.into(), value.into());
+            let environment =
+                without_sandbox(&launcher, &variables(&[(name, value)])).expect("the environment");
+            assert_eq!(environment, expected, "{name}");
+        }
+        let one = variables(&[
+            ("HOME", "/home/person"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+        ]);
+        let environment = without_sandbox(&one, &BTreeMap::new()).expect("the environment");
+        assert_eq!(
+            environment,
+            variables(&[
+                ("HOME", "/home/person"),
+                ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+                ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ])
+        );
+        let flag_only = variables(&[
+            ("HOME", "/home/person"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+        ]);
+        let environment = without_sandbox(&flag_only, &BTreeMap::new()).expect("the environment");
+        assert_eq!(environment, flag_only);
+        let one_except = variables(&[
+            ("HOME", "/home/person"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ]);
+        let environment = without_sandbox(&one_except, &BTreeMap::new()).expect("the environment");
+        assert_eq!(environment, one_except);
+        let environment =
+            without_sandbox(&variables(&[("HOME", "/home/person")]), &BTreeMap::new())
+                .expect("the environment");
+        assert_eq!(environment, variables(&[("HOME", "/home/person")]));
+        let empty = variables(&[
+            ("HOME", "/home/person"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", ""),
+        ]);
+        let environment = without_sandbox(&empty, &BTreeMap::new()).expect("the environment");
+        assert_eq!(environment, empty);
+    }
+
+    #[test]
+    fn steams_pad_hiding_lists_stay_out_without_the_flag() {
+        let lists = [
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ];
+        let bare = variables(&[("HOME", "/home/person"), lists[0], lists[1]]);
+        let environment = without_sandbox(&bare, &BTreeMap::new()).expect("the environment");
+        assert_eq!(environment, variables(&[("HOME", "/home/person")]));
+        for flag in ["0", ""] {
+            let launcher = variables(&[
+                ("HOME", "/home/person"),
+                ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", flag),
+                lists[0],
+                lists[1],
+            ]);
+            let environment =
+                without_sandbox(&launcher, &BTreeMap::new()).expect("the environment");
+            assert_eq!(
+                environment,
+                variables(&[
+                    ("HOME", "/home/person"),
+                    ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", flag),
+                ]),
+                "{flag:?}"
+            );
+        }
+        for flag in ["1", "false"] {
+            let launcher = variables(&[
+                ("HOME", "/home/person"),
+                ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", flag),
+                lists[0],
+                lists[1],
+            ]);
+            let environment =
+                without_sandbox(&launcher, &BTreeMap::new()).expect("the environment");
+            assert_eq!(environment, launcher, "{flag:?}");
+        }
     }
 }

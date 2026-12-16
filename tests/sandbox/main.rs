@@ -28,7 +28,8 @@ use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::sandbox::{self, Running, Sandbox};
 
 use fixture::{
-    Fixture, KEY, LEAVE, Launcher, SOCKETS, answer_at, be_the_launcher, extra, outside, wait_until,
+    Fixture, GIVEN, KEY, LEAVE, Launcher, SOCKETS, answer_at, be_the_launcher, extra, outside,
+    wait_until,
 };
 use probe::{NESTED_QUESTIONS, SECRET};
 
@@ -511,6 +512,166 @@ fn nothing_that_the_launcher_holds_crosses() {
         &["environments".to_owned()],
     );
     assert_eq!(outside, "environments = a secret");
+}
+
+/// Steam Input's flag reaches the game; its two pad-hiding lists reach it only while the flag is
+/// set; every other `SDL_*` name of the launcher's environment stays out, a missing one stays out
+/// too, and a value the start sets itself wins.
+#[test]
+fn steam_pad_hiding_variables_cross_the_sandbox_and_other_sdl_names_stay_out() {
+    let fixture = Fixture::new();
+    fixture.open_session();
+    let asked = questions("environment");
+    let user = rustix::process::getuid().as_raw();
+    let game = fixture.game();
+    let expected = |variables: &[(&str, &str)]| {
+        let mut entries: Vec<(String, String)> = [
+            ("HOME".to_owned(), format!("{}/home", game.display())),
+            ("LANG".to_owned(), "C.UTF-8".to_owned()),
+            ("LOGNAME".to_owned(), "player".to_owned()),
+            ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
+            ("PROTON_ENABLE_WAYLAND".to_owned(), "1".to_owned()),
+            ("UMU_RUNTIME_UPDATE".to_owned(), "0".to_owned()),
+            ("USER".to_owned(), "player".to_owned()),
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("XDG_RUNTIME_DIR".to_owned(), format!("/run/user/{user}")),
+        ]
+        .into_iter()
+        .chain(
+            variables
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        )
+        .collect();
+        entries.sort();
+        let joined = entries
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("environment = {joined}")
+    };
+    let run_launcher = |environment: &[(&str, &str)]| {
+        let mut launcher = fixture.launcher(&[], &asked);
+        let status = launcher
+            .env_clear()
+            .envs(
+                fixture
+                    .launcher(&[], &asked)
+                    .get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            )
+            .envs(environment.iter().copied())
+            .status()
+            .expect("start the launcher");
+        assert!(status.success());
+        fixture.answers()
+    };
+
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+            ("SDL_VIDEODRIVER", "wayland"),
+            (
+                "SDL_GAMECONTROLLERCONFIG",
+                "03000000000000000000000000000000,pad,a:b0,",
+            ),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXTRA", "0x1234/0x5678"),
+        ]),
+        expected(&[
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ])
+    );
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ]),
+        expected(&[])
+    );
+    for flag in ["0", ""] {
+        assert_eq!(
+            run_launcher(&[
+                ("LANG", "C.UTF-8"),
+                ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", flag),
+                ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+                ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+            ]),
+            expected(&[("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", flag)]),
+            "{flag:?}"
+        );
+    }
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+        ]),
+        expected(&[
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+        ])
+    );
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ]),
+        expected(&[
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ])
+    );
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", ""),
+        ]),
+        expected(&[
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", ""),
+        ])
+    );
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+            (
+                GIVEN,
+                "SDL_GAMECONTROLLER_IGNORE_DEVICES=0x1234/0x5678\n\
+                 SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x9abc/0xdef0",
+            ),
+        ]),
+        expected(&[
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x1234/0x5678"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x9abc/0xdef0"),
+        ])
+    );
+    assert_eq!(
+        run_launcher(&[
+            ("LANG", "C.UTF-8"),
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+            (GIVEN, "SDL_GAMECONTROLLER_IGNORE_DEVICES=0x1234/0x5678"),
+        ]),
+        expected(&[
+            ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x1234/0x5678"),
+            ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ])
+    );
 }
 
 #[test]

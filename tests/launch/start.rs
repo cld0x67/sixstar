@@ -649,6 +649,147 @@ fn a_start_without_sandbox_gets_the_desktops_and_the_starts_variables_alone() {
     }
 }
 
+/// Steam Input's flag and pad-hiding lists reach a game without the sandbox too, other `SDL_*`
+/// names stay out, and a value the start itself sets wins over the launcher's.
+#[test]
+fn steam_pad_hiding_variables_reach_a_start_without_the_sandbox_and_a_start_value_wins() {
+    let fixture = Fixture::new();
+    fixture.umu("env | sort");
+    let mut settings = Settings::default();
+    settings.sandbox_off = true;
+    settings.sound = false;
+    let mut start = fixture.plan(&settings, None, &[]).expect("a start");
+    start.variables.insert(
+        OsString::from("SDL_GAMECONTROLLER_IGNORE_DEVICES"),
+        OsString::from("0x1234/0x5678"),
+    );
+    let home = fixture.path("home");
+    let mut desktop = fixture.desktop();
+    desktop.environment = [
+        ("HOME", home.to_str().expect("Unicode")),
+        ("PATH", "/usr/bin:/bin"),
+        ("LANG", "de_DE.UTF-8"),
+        ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1"),
+        ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+        ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+        ("SDL_VIDEODRIVER", "wayland"),
+        (
+            "SDL_GAMECONTROLLERCONFIG",
+            "03000000000000000000000000000000,pad,a:b0,",
+        ),
+        ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXTRA", "0x1111/0x2222"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .collect();
+    let outcome = run_to_end(launch::start(&start, &desktop, |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let mut expected: BTreeMap<String, String> = start
+        .variables
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_str().expect("a Unicode name").to_owned(),
+                value.to_str().expect("a Unicode value").to_owned(),
+            )
+        })
+        .collect();
+    for (name, value) in [
+        ("HOME", home.to_str().expect("Unicode").to_owned()),
+        ("PATH", "/usr/bin:/bin".to_owned()),
+        ("LANG", "de_DE.UTF-8".to_owned()),
+        (
+            "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD",
+            "1".to_owned(),
+        ),
+        (
+            "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+            "0x28de/0x11ff".to_owned(),
+        ),
+    ] {
+        expected.insert(name.to_owned(), value);
+    }
+    let mut game = environment(&fixture.log_text());
+    assert!(
+        game.remove("SIXSTAR_RUN")
+            .is_some_and(|value| !value.is_empty()),
+        "the launcher's mark"
+    );
+    assert_eq!(game, expected);
+}
+
+/// Steam Input's flag reaches a game without the sandbox whenever the launcher holds it, and its
+/// two pad-hiding lists reach it only while the flag is set; every other `SDL_*` name stays out.
+#[test]
+fn steam_pad_lists_reach_a_start_without_the_sandbox_only_while_the_flag_is_set() {
+    let lists = [
+        ("SDL_GAMECONTROLLER_IGNORE_DEVICES", "0x045e/0x02ea"),
+        ("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x28de/0x11ff"),
+    ];
+    for flag in [None, Some("0"), Some(""), Some("1")] {
+        let fixture = Fixture::new();
+        fixture.umu("env | sort");
+        let mut settings = Settings::default();
+        settings.sandbox_off = true;
+        settings.sound = false;
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        let home = fixture.path("home");
+        let mut desktop = fixture.desktop();
+        let mut launcher = vec![
+            ("HOME", home.to_str().expect("Unicode")),
+            ("PATH", "/usr/bin:/bin"),
+            ("LANG", "de_DE.UTF-8"),
+            ("SDL_VIDEODRIVER", "wayland"),
+            lists[0],
+            lists[1],
+        ];
+        if let Some(flag) = flag {
+            launcher.push(("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", flag));
+        }
+        desktop.environment = launcher
+            .into_iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect();
+        let outcome = run_to_end(launch::start(&start, &desktop, |_| {}).expect("the start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+        let mut expected: BTreeMap<String, String> = start
+            .variables
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_str().expect("a Unicode name").to_owned(),
+                    value.to_str().expect("a Unicode value").to_owned(),
+                )
+            })
+            .collect();
+        for (name, value) in [
+            ("HOME", home.to_str().expect("Unicode").to_owned()),
+            ("PATH", "/usr/bin:/bin".to_owned()),
+            ("LANG", "de_DE.UTF-8".to_owned()),
+        ] {
+            expected.insert(name.to_owned(), value);
+        }
+        if let Some(flag) = flag {
+            expected.insert(
+                "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD".to_owned(),
+                flag.to_owned(),
+            );
+            if !flag.is_empty() && flag != "0" {
+                for (name, value) in lists {
+                    expected.insert(name.to_owned(), value.to_owned());
+                }
+            }
+        }
+        let mut game = environment(&fixture.log_text());
+        assert!(
+            game.remove("SIXSTAR_RUN")
+                .is_some_and(|value| !value.is_empty()),
+            "the launcher's mark"
+        );
+        assert_eq!(game, expected, "{flag:?}");
+    }
+}
+
 /// On X11 a start without the sandbox keeps the display it needs, asks for no Wayland driver and
 /// needs no session bus.
 #[test]

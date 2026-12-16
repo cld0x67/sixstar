@@ -25,6 +25,8 @@ const ROOT: &str = "LARP_TEST_ROOT";
 /// Set when the launcher ends on its own once the sandbox stands.
 pub(crate) const LEAVE: &str = "LARP_TEST_LEAVE";
 pub(crate) const KEY: &str = "larp-test-key";
+/// Set to lines of `NAME=VALUE` that the start itself sets, beside the questions.
+pub(crate) const GIVEN: &str = "LARP_TEST_GIVEN";
 
 #[derive(Debug)]
 pub(crate) struct Fixture {
@@ -258,6 +260,12 @@ pub(crate) fn be_the_launcher() {
         sandbox
             .environment
             .push((NESTED_QUESTIONS.into(), nested.into()));
+    }
+    if let Ok(given) = env::var(GIVEN) {
+        for line in given.lines() {
+            let (name, value) = line.split_once('=').expect("NAME=VALUE");
+            sandbox.environment.push((name.into(), value.into()));
+        }
     }
     match fixture.start(&sandbox) {
         Ok(running) if env::var_os(LEAVE).is_some() => {
