@@ -403,19 +403,35 @@ fn a_silent_server_counts_as_cut_after_three_tries_with_growing_pauses() {
             ..quick(server.door)
         };
         let mut steps = Vec::new();
+        let mut starts = Vec::new();
+        let mut waits = Vec::new();
+        let mut last_step = None;
         let result = fetch_with(
             &conduct,
             &data,
             &package,
             Existing::Trust,
             &Cancel::default(),
-            &mut |progress| steps.push(progress.step),
+            &mut |progress| {
+                if last_step != Some(progress.step) {
+                    match progress.step {
+                        Step::Downloading => starts.push(Instant::now()),
+                        Step::Waiting => waits.push(Instant::now()),
+                        Step::Checking | Step::Unpacking => {}
+                    }
+                    last_step = Some(progress.step);
+                }
+                steps.push(progress.step);
+            },
         );
         assert!(matches!(result, Err(FetchError::Cut { .. })), "{result:?}");
         let requests = server.requests();
         assert_eq!(requests.len(), 3);
-        for (pair, pause) in requests.windows(2).zip(pauses) {
-            assert!(pair[1].at - pair[0].at >= conduct.silence + pause);
+        assert_eq!(starts.len(), pauses.len() + 1);
+        assert_eq!(waits.len(), pauses.len());
+        for (index, pause) in pauses.iter().enumerate() {
+            assert!(waits[index] - starts[index] >= conduct.silence);
+            assert!(starts[index + 1] - waits[index] >= *pause);
         }
         steps.dedup();
         assert_eq!(

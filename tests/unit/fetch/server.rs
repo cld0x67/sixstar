@@ -4,7 +4,6 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub(super) struct Request {
@@ -13,7 +12,6 @@ pub(super) struct Request {
     pub(super) from: Option<usize>,
     pub(super) if_range: Option<String>,
     pub(super) all: String,
-    pub(super) at: Instant,
 }
 
 pub(super) struct Server {
@@ -85,7 +83,6 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         from: None,
         if_range: None,
         all: first,
-        at: Instant::now(),
     };
     for line in lines {
         let line = line.ok()?;
