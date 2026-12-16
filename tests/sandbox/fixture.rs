@@ -197,11 +197,13 @@ impl Fixture {
     }
 }
 
-/// An ended process stays in the list, as `Z`, until its parent asks for its exit code.
+/// An ended process stays in the list while the kernel releases it: as `Z` while its parent has
+/// not asked for its exit code, and as `X` for the moment the parent reaps it (measured 2026-12-16
+/// on Linux 7.3.8).
 pub(crate) fn has_ended(process: &Path) -> bool {
     fs::read_to_string(process.join("stat")).map_or(true, |line| {
         line.rsplit_once(") ")
-            .is_none_or(|(_, rest)| rest.starts_with('Z'))
+            .is_none_or(|(_, rest)| rest.starts_with(['Z', 'X']))
     })
 }
 

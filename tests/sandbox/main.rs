@@ -816,6 +816,28 @@ fn program_that_ends_takes_its_children_along_and_gives_its_exit_code() {
 }
 
 #[test]
+fn an_ended_process_is_counted_as_ended_in_either_kernel_state() {
+    let folder = tempfile::tempdir().unwrap();
+    for (state, ended) in [
+        ('R', false),
+        ('S', false),
+        ('D', false),
+        ('Z', true),
+        ('X', true),
+    ] {
+        fs::write(
+            folder.path().join("stat"),
+            format!("42 (probe) {state} 1 2 3\n"),
+        )
+        .unwrap();
+        assert_eq!(fixture::has_ended(folder.path()), ended, "state {state}");
+    }
+    assert!(fixture::has_ended(&folder.path().join("gone")));
+    fs::write(folder.path().join("stat"), "not a stat line\n").unwrap();
+    assert!(fixture::has_ended(folder.path()));
+}
+
+#[test]
 fn every_end_of_the_launcher_ends_the_sandbox() {
     let end_by = |signal: Signal| {
         let fixture = Fixture::new();
