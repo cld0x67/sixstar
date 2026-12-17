@@ -308,6 +308,63 @@ pub(crate) fn problem(problem: &Problem) -> String {
             "The game runs faster with ntsync turned on. The README shows how.".to_owned()
         }
         Problem::NoDesktopPortal { package } => no_portal(*package),
+        Problem::NoVisualCppRuntime { missing } => format!(
+            "PLACEHOLDER(copy) Microsoft's Visual C++ runtime is missing ({}). Install the \
+             Microsoft Visual C++ 2015-2022 Redistributable (x64).",
+            missing.join(", ")
+        ),
+        Problem::IncompleteLarp { missing } => format!(
+            "PLACEHOLDER(copy) larp's folder is missing {missing}. Restore it in Windows Security \
+             > Protection history."
+        ),
+        Problem::CapabilitiesUnknown { card } => format!(
+            "PLACEHOLDER(copy) Windows couldn't say whether the {card} has everything the game \
+             needs. larp checks again when it starts."
+        ),
+        Problem::SmallShaderHeap {
+            found,
+            wanted,
+            larp: Some(_),
+        } => format!(
+            "PLACEHOLDER(copy) NVIDIA's driver gives larp a {found} MB shader heap, which can \
+             crash the game after loading. Raise it to {wanted} MB: Windows asks for \
+             administrator rights once."
+        ),
+        Problem::SmallShaderHeap {
+            found, larp: None, ..
+        } => format!(
+            "PLACEHOLDER(copy) NVIDIA's driver gives larp a {found} MB shader heap through \
+             another program's profile, which can crash the game after loading."
+        ),
+        Problem::NotHighPerformance { larp } => format!(
+            "PLACEHOLDER(copy) Windows may start the game on the graphics built into the \
+             processor. Set {} to High performance in Settings > System > Display > Graphics.",
+            larp.display()
+        ),
+        Problem::PageFileOff => "PLACEHOLDER(copy) Windows has no page file, so the game can run \
+                                 out of memory. Set the page file to System managed size."
+            .to_owned(),
+        Problem::SmallPageFile { maximum, wanted } => format!(
+            "PLACEHOLDER(copy) The page file can grow to {}, and the game may need {}. Set it to \
+             System managed size.",
+            size(*maximum, Down),
+            size(*wanted, Up)
+        ),
+        Problem::PageFileDriveFull { free, wanted } => format!(
+            "PLACEHOLDER(copy) The page file's drive has {} free, and the game may need {} there. \
+             Free {} more.",
+            size(*free, Down),
+            size(*wanted, Up),
+            size(wanted.saturating_sub(*free), Up)
+        ),
+        Problem::GpuSchedulingOff => "PLACEHOLDER(copy) DLSS frame generation needs \
+                                      Hardware-accelerated GPU scheduling. Turn it on in Settings \
+                                      > System > Display > Graphics."
+            .to_owned(),
+        Problem::OldDriverForDlss { found, wanted } => format!(
+            "PLACEHOLDER(copy) Your NVIDIA driver is {found}. Update to {wanted} or newer for \
+             DLSS 4 frame generation and fewer driver resets."
+        ),
     }
 }
 

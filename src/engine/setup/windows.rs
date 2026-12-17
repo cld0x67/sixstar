@@ -1,0 +1,559 @@
+//! Brings what the start needs on Windows into the data folder: larp's official Windows package for
+//! the card's maker and `SDL3.dll`. larp itself is the runtime there, without Proton, umu or a
+//! prefix.
+//!
+//! Each step is done only when it is not done yet, so a finished setup is checked within a second
+//! and needs no network. Every call that writes takes the [`DataFolder`] that `engine/state` judged
+//! against the game's paths. Below the data folder:
+//!
+//! - `tools/<name>/<version>/` what [`fetch`] brought.
+//! - `tools/.setup/larp/<larp version>+<SDL3 version>/` the larp folder the game starts in: the
+//!   whole package with `SDL3.dll` beside `larp.exe`, made of hard links to the release, or copies
+//!   where the drive makes none, never of symlinks, which need administrator rights. It stays
+//!   writable for what larp writes there; the release itself is never written.
+//! - `game/data/` the game's saves and settings, which every larp shares; `game/cache/larp/` the
+//!   shader caches of the official larp.
+//!
+//! Untested on Windows: the package's layout is the one larp's three Windows FULL archives of
+//! v1.3.1 hold.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress, Sha256, Step};
+use crate::engine::hardware::Card;
+use crate::engine::list::{self, CardMaker, Component, List, System};
+use crate::engine::state::DataFolder;
+use crate::engine::update::{Updates, Use};
+
+const GAME: &str = "game";
+const SETUP: &str = "tools/.setup";
+const LARP_FOLDERS: &str = "larp";
+const SAVES: &str = "data";
+const CACHES: &str = "cache";
+/// The official larp's folder below the shader caches: each build keeps its own.
+const BUILD: &str = "larp";
+const BIN: &str = "bin";
+const LARP_EXE: &str = "larp.exe";
+const SDL3: &str = "SDL3.dll";
+/// The space a version takes unpacked, per byte of its download: the list names only the
+/// download. The same bound as Linux's setup takes for every archive of the list.
+const UNPACKED_PER_DOWNLOADED: u64 = 5;
+/// What larp's complete Windows package holds below its root, with whether each is a folder. A
+/// source-code archive has no `bin\larp.exe`, an UPDATE archive none of the folders.
+const PACKAGE: [(&str, bool); 8] = [
+    ("bin\\larp.exe", false),
+    ("bin\\shader-replace", true),
+    ("bin\\D3D12\\D3D12Core.dll", false),
+    ("bin\\dlss", true),
+    ("bin\\fsr", true),
+    ("bin\\msvcp140.dll", false),
+    ("bin\\vcruntime140.dll", false),
+    ("bin\\vcruntime140_1.dll", false),
+];
+
+/// What the start needs, in [`fetch`]'s terms: [`Files::for_start`] reads it from the signed list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    pub larp: Package,
+    /// The card maker the list names the larp release for.
+    pub maker: CardMaker,
+    /// `SDL3.dll`, through which larp reads controllers other than Xbox ones.
+    pub sdl3: Package,
+}
+
+/// One row of the list the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Part {
+    Larp,
+    ControllerSupport,
+}
+
+/// The part's name in the log and the terminal; the window has its own words.
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Larp => "larp",
+            Self::ControllerSupport => "SDL3.dll",
+        })
+    }
+}
+
+/// What a call reports, in this order: the plan once, then for each part what happens to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Every part in the order of the work.
+    Plan(Vec<Planned>),
+    Fetching {
+        part: Part,
+        progress: Progress,
+    },
+    /// A step without a byte count: larp's folder.
+    Preparing {
+        part: Part,
+    },
+    Done {
+        part: Part,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub part: Part,
+    pub version: String,
+    /// The bytes still to download for it.
+    pub download: u64,
+}
+
+/// Where everything lies after a setup, for the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready {
+    /// The larp folder the game starts in, which holds `bin\larp.exe`.
+    pub larp: PathBuf,
+    pub larp_exe: PathBuf,
+    /// The card maker the larp release is for.
+    pub maker: CardMaker,
+    /// larp's `LARP_DATA_DIR`: the saves and the game's settings.
+    pub saves: PathBuf,
+    /// larp's `LARP_CACHE_DIR`: the shader caches.
+    pub caches: PathBuf,
+}
+
+/// Why the list in use cannot give the start what it needs.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FilesError {
+    #[error("the signed list names no larp for Windows")]
+    NoLarpForWindows,
+    /// The list's larps for Windows differ by card maker, and none is for this card's.
+    #[error("the signed list names no larp for this graphics card on Windows")]
+    NoLarpForCard,
+    #[error("the signed list names no file of version {version}")]
+    NoFile { version: String },
+    #[error(
+        "the signed list gives {name} {version} as a single file, where this launcher needs an \
+         archive"
+    )]
+    NotArchive { name: String, version: String },
+}
+
+/// Why the start is not ready.
+#[derive(Debug, thiserror::Error)]
+pub enum SetupError {
+    #[error("cancelled")]
+    Cancelled,
+    /// No connection to any host before the first byte of this call.
+    #[error("offline, with {missing} bytes still to download: {source}")]
+    Offline { missing: u64, source: FetchError },
+    #[error("cannot get {part} {version}: {source}")]
+    Fetch {
+        part: Part,
+        version: String,
+        source: FetchError,
+    },
+    #[error("the files of {part} have no {}", missing.display())]
+    Incomplete { part: Part, missing: PathBuf },
+    #[error("the disk is full at {}", path.display())]
+    DiskFull { path: PathBuf },
+    #[error("cannot use {}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+}
+
+impl Files {
+    /// What [`prepare`] brings for the next start: the Windows larp that `updates` keeps for
+    /// `card`, and `SDL3.dll` from the list in use.
+    ///
+    /// Reads no file and asks no host.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError`] when the list names nothing this launcher can take for a part.
+    pub fn for_start(updates: &Updates, card: Option<&Card>) -> Result<Self, FilesError> {
+        updates.with_start(card.and_then(CardMaker::of), |list, kept| {
+            Self::from_list(list, &kept)
+        })
+    }
+
+    /// The files of `list` with the larp of `kept`.
+    pub(crate) fn from_list(list: &List, kept: &Use) -> Result<Self, FilesError> {
+        let larp = kept.larp.as_ref().ok_or_else(|| {
+            if list.larp.iter().any(|larp| larp.system == System::Windows) {
+                FilesError::NoLarpForCard
+            } else {
+                FilesError::NoLarpForWindows
+            }
+        })?;
+        Ok(Self {
+            larp: package("larp", &larp.version, &larp.file)?,
+            maker: larp.maker,
+            sdl3: package("sdl3", &list.sdl3.version, first(&list.sdl3)?)?,
+        })
+    }
+}
+
+/// Brings everything into place that is not there yet in the judged data folder, and gives where
+/// it lies.
+///
+/// Blocks until then, so it belongs on a thread of its own; `report` is called on that thread. A
+/// cancel ends it within a second, and the next call goes on from where it ended.
+///
+/// # Errors
+///
+/// [`SetupError`]; what was there before stays usable.
+pub fn prepare(
+    data_folder: &DataFolder,
+    files: &Files,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Event),
+) -> Result<Ready, SetupError> {
+    prepare_with(
+        &fetch::Conduct::RELEASED,
+        data_folder.path(),
+        files,
+        cancel,
+        report,
+    )
+}
+
+/// The space that the parts of `files` still missing in `data_folder` take there, downloaded and
+/// unpacked: what the system check asks for before a start. Reads, and changes nothing.
+pub fn space_needed(data_folder: &Path, files: &Files) -> u64 {
+    missing(data_folder, files)
+        .map(|package| package.size.saturating_add(package.unpacked_size))
+        .fold(0, u64::saturating_add)
+}
+
+/// The bytes still to download for `files` into `data_folder`, as [`prepare`]'s plan counts them.
+/// Reads, and changes nothing.
+pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
+    missing(data_folder, files)
+        .map(|package| package.size)
+        .fold(0, u64::saturating_add)
+}
+
+pub(crate) fn prepare_with(
+    conduct: &fetch::Conduct,
+    data_folder: &Path,
+    files: &Files,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Event),
+) -> Result<Ready, SetupError> {
+    let plan: Vec<Planned> = downloads(files)
+        .into_iter()
+        .map(|(part, package)| Planned {
+            part,
+            version: package.version.clone(),
+            download: if fetch::is_complete(data_folder, package) {
+                0
+            } else {
+                package.size
+            },
+        })
+        .collect();
+    report(Event::Plan(plan.clone()));
+    let mut fetcher = Fetcher {
+        conduct,
+        data_folder,
+        cancel,
+        report,
+        received: false,
+        missing: plan.iter().map(|planned| planned.download).sum(),
+    };
+    let larp_files = fetcher.fetch(Part::Larp, &files.larp)?;
+    let sdl3_files = fetcher.fetch(Part::ControllerSupport, &files.sdl3)?;
+    let report = fetcher.report;
+
+    report(Event::Preparing { part: Part::Larp });
+    let release = release_root(&larp_files)?;
+    if let Some((missing, _)) = PACKAGE
+        .into_iter()
+        .find(|(path, folder)| !is_there(&release.join(path), *folder))
+    {
+        return Err(SetupError::Incomplete {
+            part: Part::Larp,
+            missing: PathBuf::from(missing),
+        });
+    }
+    let sdl3 = sdl3_files.join(SDL3);
+    if !sdl3.is_file() {
+        return Err(SetupError::Incomplete {
+            part: Part::ControllerSupport,
+            missing: PathBuf::from(SDL3),
+        });
+    }
+    let name = format!("{}+{}", files.larp.version, files.sdl3.version);
+    let larp = larp_folder(
+        &data_folder.join(SETUP).join(LARP_FOLDERS),
+        &name,
+        &release,
+        &sdl3,
+        cancel,
+    )?;
+    report(Event::Done { part: Part::Larp });
+    report(Event::Done {
+        part: Part::ControllerSupport,
+    });
+
+    let game = data_folder.join(GAME);
+    make_folder(&game)?;
+    let saves = game.join(SAVES);
+    make_folder(&saves)?;
+    let caches = game.join(CACHES);
+    make_folder(&caches)?;
+    let caches = caches.join(BUILD);
+    make_folder(&caches)?;
+    Ok(Ready {
+        larp_exe: larp.join(BIN).join(LARP_EXE),
+        larp,
+        maker: files.maker,
+        saves,
+        caches,
+    })
+}
+
+fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
+    downloads(files)
+        .into_iter()
+        .map(|(_, package)| package)
+        .filter(|package| !fetch::is_complete(data_folder, package))
+}
+
+/// The packages to fetch, in the order of the work.
+fn downloads(files: &Files) -> [(Part, &Package); 2] {
+    [
+        (Part::Larp, &files.larp),
+        (Part::ControllerSupport, &files.sdl3),
+    ]
+}
+
+fn first(component: &Component) -> Result<&list::File, FilesError> {
+    component.files.first().ok_or_else(|| FilesError::NoFile {
+        version: component.version.clone(),
+    })
+}
+
+/// An archive of the list as [`fetch`] takes it.
+fn package(name: &str, version: &str, file: &list::File) -> Result<Package, FilesError> {
+    let kind = match file.kind {
+        list::Kind::Zip => fetch::Kind::Zip,
+        list::Kind::Tar => fetch::Kind::Tar,
+        list::Kind::TarGz => fetch::Kind::TarGz,
+        list::Kind::TarXz => fetch::Kind::TarXz,
+        list::Kind::TarZst => fetch::Kind::TarZst,
+        list::Kind::Plain => {
+            return Err(FilesError::NotArchive {
+                name: name.to_owned(),
+                version: version.to_owned(),
+            });
+        }
+    };
+    Ok(Package {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        addresses: file.addresses.clone(),
+        size: file.size,
+        sha256: Sha256::from(file.sha256),
+        kind,
+        unpacked_size: file.size.saturating_mul(UNPACKED_PER_DOWNLOADED),
+    })
+}
+
+/// The folder of the release that holds `bin\larp.exe`: the files themselves, or the one folder
+/// in them.
+fn release_root(files: &Path) -> Result<PathBuf, SetupError> {
+    let inside = |folder: &Path| folder.join(BIN).join(LARP_EXE).is_file();
+    if inside(files) {
+        return Ok(files.to_owned());
+    }
+    let mut found = fs::read_dir(files)
+        .map_err(|source| on_disk(files, source))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| inside(path));
+    match (found.next(), found.next()) {
+        (Some(root), None) => Ok(root),
+        _ => Err(SetupError::Incomplete {
+            part: Part::Larp,
+            missing: Path::new(BIN).join(LARP_EXE),
+        }),
+    }
+}
+
+fn is_there(path: &Path, folder: bool) -> bool {
+    if folder {
+        path.is_dir()
+    } else {
+        path.is_file()
+    }
+}
+
+/// Makes the larp folder below `folders` for this larp and this `SDL3.dll`, when it is not whole
+/// there yet. A folder of this name is built beside it first and takes its place only once it is
+/// whole; another larp's folder is never touched.
+fn larp_folder(
+    folders: &Path,
+    name: &str,
+    release: &Path,
+    sdl3: &Path,
+    cancel: &Cancel,
+) -> Result<PathBuf, SetupError> {
+    let ready = folders.join(name);
+    let whole = PACKAGE
+        .into_iter()
+        .all(|(path, folder)| is_there(&ready.join(path), folder));
+    if whole && ready.join(BIN).join(SDL3).is_file() {
+        return Ok(ready);
+    }
+    fs::create_dir_all(folders).map_err(|source| on_disk(folders, source))?;
+    let work = folders.join(format!(".{name}.work"));
+    remove(&work)?;
+    place_all(release, &work, cancel)?;
+    let beside = work.join(BIN).join(SDL3);
+    remove_file(&beside)?;
+    place(sdl3, &beside)?;
+    if cancel.is_cancelled() {
+        return Err(SetupError::Cancelled);
+    }
+    let old = folders.join(format!(".{name}.old"));
+    remove(&old)?;
+    match fs::rename(&ready, &old) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            return Err(on_disk(&ready, source));
+        }
+        Ok(()) | Err(_) => {}
+    }
+    if let Err(source) = fs::rename(&work, &ready) {
+        // The folder that was there goes back; the next call builds the new one again.
+        if old.exists()
+            && let Err(_still_aside) = fs::rename(&old, &ready)
+        {}
+        return Err(on_disk(&ready, source));
+    }
+    // What is left of the old folder goes with the next call.
+    if let Err(_leftover) = fs::remove_dir_all(&old) {}
+    Ok(ready)
+}
+
+/// Puts every file of `from` into `into`, keeping the folders.
+fn place_all(from: &Path, into: &Path, cancel: &Cancel) -> Result<(), SetupError> {
+    fs::create_dir_all(into).map_err(|source| on_disk(into, source))?;
+    for entry in fs::read_dir(from).map_err(|source| on_disk(from, source))? {
+        if cancel.is_cancelled() {
+            return Err(SetupError::Cancelled);
+        }
+        let entry = entry.map_err(|source| on_disk(from, source))?;
+        let source = entry.path();
+        let target = into.join(entry.file_name());
+        let metadata = fs::metadata(&source).map_err(|error| on_disk(&source, error))?;
+        if metadata.is_dir() {
+            place_all(&source, &target, cancel)?;
+        } else {
+            place(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// A hard link to `source` at `target`, which needs no administrator rights, or a copy where the
+/// drive makes none.
+fn place(source: &Path, target: &Path) -> Result<(), SetupError> {
+    match fs::hard_link(source, target) {
+        Ok(()) => Ok(()),
+        Err(_) => fs::copy(source, target)
+            .map(|_| ())
+            .map_err(|error| on_disk(target, error)),
+    }
+}
+
+/// The parts that fetch brings, with what a call reports of them.
+struct Fetcher<'a> {
+    conduct: &'a fetch::Conduct,
+    data_folder: &'a Path,
+    cancel: &'a Cancel,
+    report: &'a mut dyn FnMut(Event),
+    /// Whether a byte came in during this call.
+    received: bool,
+    /// The bytes of the plan still to download.
+    missing: u64,
+}
+
+impl Fetcher<'_> {
+    fn fetch(&mut self, part: Part, package: &Package) -> Result<PathBuf, SetupError> {
+        let had = if fetch::is_complete(self.data_folder, package) {
+            0
+        } else {
+            package.size
+        };
+        let report = &mut *self.report;
+        let received = &mut self.received;
+        let result = fetch::fetch_with(
+            self.conduct,
+            self.data_folder,
+            package,
+            Existing::Trust,
+            self.cancel,
+            &mut |progress| {
+                if progress.step == Step::Downloading && progress.done > 0 {
+                    *received = true;
+                }
+                report(Event::Fetching { part, progress });
+            },
+        );
+        match result {
+            Ok(files) => {
+                self.missing = self.missing.saturating_sub(had);
+                Ok(files)
+            }
+            Err(FetchError::Cancelled) => Err(SetupError::Cancelled),
+            Err(source @ FetchError::NoConnection { .. }) if !self.received => {
+                Err(SetupError::Offline {
+                    missing: self.missing,
+                    source,
+                })
+            }
+            Err(source) => Err(SetupError::Fetch {
+                part,
+                version: package.version.clone(),
+                source,
+            }),
+        }
+    }
+}
+
+#[expect(
+    clippy::create_dir,
+    reason = "a missing parent is a data folder that is gone, and must stay missing"
+)]
+fn make_folder(path: &Path) -> Result<(), SetupError> {
+    match fs::create_dir(path) {
+        Err(source) if source.kind() != io::ErrorKind::AlreadyExists => Err(on_disk(path, source)),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+fn remove(folder: &Path) -> Result<(), SetupError> {
+    match fs::remove_dir_all(folder) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(on_disk(folder, source)),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+fn remove_file(path: &Path) -> Result<(), SetupError> {
+    match fs::remove_file(path) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => Err(on_disk(path, source)),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+fn on_disk(path: &Path, source: io::Error) -> SetupError {
+    let path = path.to_owned();
+    match source.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => SetupError::DiskFull { path },
+        _ => SetupError::File { path, source },
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/setup/windows.rs"]
+mod tests;

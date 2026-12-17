@@ -3,13 +3,16 @@
 //! print the engine's own words; neither downloads anything. The hidden bench starts the game
 //! through the same steps.
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(target_os = "linux")]
 use std::env;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::process::ExitCode;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::thread;
 
 #[cfg(target_os = "linux")]
@@ -18,23 +21,31 @@ use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::fetch::Cancel;
 #[cfg(target_os = "linux")]
 use sixstar::engine::find::join::{self, Originals};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::hardware::Card;
 #[cfg(target_os = "linux")]
-use sixstar::engine::hardware::{self, Card, Computer, Needs, Sandbox};
+use sixstar::engine::hardware::{self, Computer, Needs, Sandbox};
 #[cfg(target_os = "linux")]
 use sixstar::engine::host_environment;
 #[cfg(target_os = "linux")]
-use sixstar::engine::launch::{self, Desktop, Game, Inputs, Outcome, Signals, Start};
+use sixstar::engine::launch::{self, Desktop, Inputs, Signals, Start};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::launch::{Game, Outcome};
 #[cfg(target_os = "linux")]
-use sixstar::engine::list::{CardMaker, List, Lists, Setting};
-#[cfg(target_os = "linux")]
+use sixstar::engine::list::Lists;
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::list::{CardMaker, List, Setting};
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
 use sixstar::engine::setup::{self, Event, Files, Host, Ready};
 #[cfg(target_os = "linux")]
-use sixstar::engine::state::{DataFolder, Folders, Profile, RunLog, Settings, StartError, State};
+use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::state::{Profile, Settings};
 #[cfg(target_os = "linux")]
 use sixstar::engine::update::Updates;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::watch::{self, Status, Verdict};
 
 /// The joined folder of a start without the window, below the game's folder.
@@ -81,14 +92,18 @@ pub(crate) struct Planned {
 pub(crate) fn play() -> ExitCode {
     #[cfg(target_os = "linux")]
     return finish(run(true));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return finish(windows::run(true));
+    #[cfg(not(any(target_os = "linux", windows)))]
     finish(Err("the game cannot start on this system yet".to_owned()))
 }
 
 pub(crate) fn print_start() -> ExitCode {
     #[cfg(target_os = "linux")]
     return finish(run(false));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return finish(windows::run(false));
+    #[cfg(not(any(target_os = "linux", windows)))]
     finish(Err("the game cannot start on this system yet".to_owned()))
 }
 
@@ -293,7 +308,7 @@ fn ready_without_downloads(data: &DataFolder, files: &Files, host: &Host) -> Res
 }
 
 /// What `--play` says about `missing` bytes it does not download.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn not_set_up(missing: u64) -> String {
     format!(
         "the game is not set up: {} MB are still to download; press Play once in Sixstar's window",
@@ -325,7 +340,7 @@ fn joined(settings: &Settings, ready: &Ready) -> Result<join::Joined, String> {
 /// The id and the settings of the preset the person chose, or else the one picked for the card, as
 /// the window picks it, with the person's own changes over them. Without a window the display is
 /// unknown, so a choice for a display size keeps larp's own value.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn preset(list: &List, settings: &Settings, card: Option<&Card>) -> (Option<String>, Vec<Setting>) {
     let computer = preset::Computer {
         card: card.map(|card| preset::Card {
@@ -382,7 +397,7 @@ fn reached(reach: Reach) -> &'static str {
 }
 
 /// Asks how the game does as the window would, and says what changes.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn watch_to_end(mut game: Game) -> Outcome {
     let mut said = Status::default();
     while !game.has_ended() {
@@ -396,7 +411,7 @@ fn watch_to_end(mut game: Game) -> Outcome {
     game.wait()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn news(before: &Status, now: &Status) -> Option<String> {
     if now.pictures && !before.pictures {
         return Some("the game shows pictures".to_owned());
@@ -420,7 +435,7 @@ pub(crate) fn news(before: &Status, now: &Status) -> Option<String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn ending(outcome: &Outcome) -> String {
     let mut text = match &outcome.ending.verdict {
         Verdict::Stopped => "the game was stopped".to_owned(),
@@ -442,7 +457,7 @@ pub(crate) fn ending(outcome: &Outcome) -> String {
 
 /// 0 after a game that ended normally, 128 and the signal's number after a stop by a signal, 1
 /// otherwise.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn exit_code(verdict: &Verdict, signal: Option<i32>) -> u8 {
     match (verdict, signal) {
         (Verdict::Ended, _) => 0,
@@ -451,7 +466,7 @@ pub(crate) fn exit_code(verdict: &Verdict, signal: Option<i32>) -> u8 {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn say(line: &str) {
     // Lutris and Steam may close the terminal; the game goes on regardless.
     drop(writeln!(io::stderr(), "sixstar: {line}"));

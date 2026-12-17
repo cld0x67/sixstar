@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 mod bench;
 mod play;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod tester;
 
 use std::io::{self, Write};
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::hardware;
 use sixstar::ui;
 
@@ -39,7 +39,7 @@ enum Command {
     #[command(hide = true)]
     Bench(bench::Options),
     /// Ask the graphics drivers for this program
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[command(name = hardware::ASK, hide = true)]
     Ask,
 }
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         Some(Command::PrintStart) => play::print_start(),
         #[cfg(target_os = "linux")]
         Some(Command::Bench(options)) => bench::bench(options),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         Some(Command::Ask) => print(&hardware::answer()),
     }
 }
@@ -78,14 +78,14 @@ fn run_window() -> Result<(), ui::Error> {
     ui::run()
 }
 
-/// What `sixstar check` prints: on Linux the cards and what stops the game; elsewhere the
-/// untested mark, as the start of the game there is not built yet.
-#[cfg(target_os = "linux")]
+/// What `sixstar check` prints: on Linux and Windows the cards and what stops the game; on macOS
+/// the untested mark, as the start of the game there is not built yet.
+#[cfg(any(target_os = "linux", windows))]
 fn check() -> String {
     tester::report()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn check() -> String {
     format!(
         "sixstar {}\nuntested on this system\n",

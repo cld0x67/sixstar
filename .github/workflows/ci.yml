@@ -56,9 +56,9 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: check / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Until the engine builds on macOS and Windows, their legs may fail without
-    # failing the run; the builder's report lists each one's first error.
-    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+    # The macOS leg may fail without failing the run until its tests have run
+    # on a Mac; every other leg fails the run.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:

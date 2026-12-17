@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::cards::{Card, CardsError, DriverId, Feature, Kind, Maker, cards, pick};
+use super::cards::{Card, Feature, Maker};
+#[cfg(target_os = "linux")]
+use super::cards::{CardsError, DriverId, Kind, cards, pick};
+#[cfg(target_os = "linux")]
 use super::system::{self, Computer, Facts, Installed, Thing, Version};
 
 const GIB: u64 = 1 << 30;
@@ -42,15 +45,20 @@ const TIGHT_MEMORY: Amount = Amount {
 };
 
 /// What umu, which starts the game under Proton, is written for.
+#[cfg(target_os = "linux")]
 const OLDEST_PYTHON: ([u32; 3], &str) = ([3, 10, 0], "3.10");
 /// The sandbox's sound reaches the launcher through PipeWire's pipe tunnel, which came with it.
+#[cfg(target_os = "linux")]
 const OLDEST_PIPEWIRE: ([u32; 3], &str) = ([0, 3, 52], "0.3.52");
 
 /// What vkd3d-proton, which draws the game under Proton, asks of each driver.
+#[cfg(target_os = "linux")]
 const OLDEST_RADV: ([u32; 3], &str) = ([26, 1, 0], "Mesa 26.1");
+#[cfg(target_os = "linux")]
 const OLDEST_NVIDIA: ([u32; 3], &str) = ([595, 0, 0], "595");
 /// vkd3d-proton names no version for Intel. This is the first one with every feature larp needs on
 /// the cards that have them.
+#[cfg(target_os = "linux")]
 const FIRST_ABLE_ANV: ([u32; 3], &str) = ([25, 2, 0], "Mesa 25.2");
 
 /// An amount the way it is written on the box, and the least a computer of that size reports.
@@ -69,6 +77,11 @@ pub struct Needs {
     pub to_download: u64,
     /// Bytes the game's shaders will still take there: [`SHADER_SPACE`] before the first start.
     pub for_shaders: u64,
+    /// The prepared larp folder that Play starts, which holds `bin\larp.exe`, where it lies once a
+    /// release is unpacked: the check reads larp's package, the Visual C++ runtime beside it and
+    /// its shader heap only then.
+    #[cfg(windows)]
+    pub larp: Option<PathBuf>,
 }
 
 /// Whether the game runs in the sandbox, and what a trial of it said.
@@ -227,6 +240,55 @@ pub enum Problem {
     NoDesktopPortal {
         package: Option<&'static str>,
     },
+
+    /// Microsoft's Visual C++ 2015-2022 runtime files that `larp.exe` loads, missing both beside it
+    /// and in Windows' own folder.
+    NoVisualCppRuntime {
+        missing: Vec<&'static str>,
+    },
+    /// The larp folder that Play starts lacks this part of larp's package, as a path below it.
+    IncompleteLarp {
+        missing: &'static str,
+    },
+    /// Windows could not answer what larp asks of the card, so whether it lacks anything is not
+    /// known: larp asks again when it starts.
+    CapabilitiesUnknown {
+        card: String,
+    },
+    /// NVIDIA's driver gives larp a shader heap of `found` MiB. `larp` is the `larp.exe` whose
+    /// `nv-profile --mb <wanted>` raises it, with administrator rights; `None` where larp's
+    /// profile is not the one that holds it, which that command would not change.
+    SmallShaderHeap {
+        found: u32,
+        wanted: u32,
+        larp: Option<PathBuf>,
+    },
+    /// Windows' Graphics settings do not set this `larp.exe` to High performance, so Windows may
+    /// start it on the card built into the processor.
+    NotHighPerformance {
+        larp: PathBuf,
+    },
+    /// Windows keeps no page file.
+    PageFileOff,
+    /// The page files' sizes add up to at most `maximum` bytes.
+    SmallPageFile {
+        maximum: u64,
+        wanted: u64,
+    },
+    /// Windows sizes the page file, and its drive has `free` bytes left for it.
+    PageFileDriveFull {
+        free: u64,
+        wanted: u64,
+    },
+    /// Hardware-accelerated GPU scheduling is off, without which DLSS frame generation does not
+    /// run.
+    GpuSchedulingOff,
+    /// NVIDIA's driver is older than the one that brings DLSS 4 frame generation and fewer driver
+    /// resets.
+    OldDriverForDlss {
+        found: String,
+        wanted: &'static str,
+    },
 }
 
 impl Problem {
@@ -248,7 +310,9 @@ impl Problem {
             | Self::OldProgram { .. }
             | Self::PlainPulseAudio { .. }
             | Self::NamespacesForbidden { .. }
-            | Self::TooLittleSpace { .. } => true,
+            | Self::TooLittleSpace { .. }
+            | Self::NoVisualCppRuntime { .. }
+            | Self::IncompleteLarp { .. } => true,
             Self::CardsUnknown { .. }
             | Self::UnusedCard { .. }
             | Self::OldGraphicsDriver(_)
@@ -257,13 +321,22 @@ impl Problem {
             | Self::LowMemory { .. }
             | Self::LowSpaceForShaders { .. }
             | Self::NoNtsync { .. }
-            | Self::NoDesktopPortal { .. } => false,
+            | Self::NoDesktopPortal { .. }
+            | Self::CapabilitiesUnknown { .. }
+            | Self::SmallShaderHeap { .. }
+            | Self::NotHighPerformance { .. }
+            | Self::PageFileOff
+            | Self::SmallPageFile { .. }
+            | Self::PageFileDriveFull { .. }
+            | Self::GpuSchedulingOff
+            | Self::OldDriverForDlss { .. } => false,
         }
     }
 }
 
 /// Asks the graphics drivers and looks at the system. Blocks for as long as [`cards`] does, so it
 /// belongs on a thread other than the window's.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn check(computer: &Computer, needs: &Needs) -> Report {
     let facts = system::facts(computer, &needs.data_folder);
@@ -288,6 +361,7 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn asking_failed(error: CardsError, facts: &Facts) -> Problem {
     match error {
         CardsError::NoVulkanLoader if facts.card_makers.is_empty() => Problem::NoGraphicsCard,
@@ -303,6 +377,7 @@ fn asking_failed(error: CardsError, facts: &Facts) -> Problem {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn about_cards(picked: Option<&Card>, cards: &[Card], facts: &Facts) -> Vec<Problem> {
     let without_driver = facts
         .card_makers
@@ -341,12 +416,14 @@ fn about_cards(picked: Option<&Card>, cards: &[Card], facts: &Facts) -> Vec<Prob
 }
 
 /// What a card that no driver shows wants.
+#[cfg(target_os = "linux")]
 struct DriverHint {
     installed: bool,
     package: Option<&'static str>,
     headers: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 impl DriverHint {
     fn of(maker: Maker, facts: &Facts) -> Self {
         Self {
@@ -357,6 +434,7 @@ impl DriverHint {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn no_driver(maker: Maker, facts: &Facts) -> Problem {
     let DriverHint {
         installed,
@@ -373,6 +451,7 @@ fn no_driver(maker: Maker, facts: &Facts) -> Problem {
 
 /// Mesa's driver for NVIDIA cards has no ray tracing. A card that it shows without barycentrics is
 /// older than those that larp runs on, and no driver helps it.
+#[cfg(target_os = "linux")]
 fn wants_its_makers_driver(card: &Card) -> bool {
     card.maker == Maker::Nvidia
         && card.driver.id != DriverId::Nvidia
@@ -380,6 +459,7 @@ fn wants_its_makers_driver(card: &Card) -> bool {
         && !card.missing.contains(&Feature::Barycentrics)
 }
 
+#[cfg(target_os = "linux")]
 fn judge(card: &Card) -> Vec<Problem> {
     let mut problems = Vec::new();
     let mut old_driver = old_driver(card);
@@ -390,30 +470,73 @@ fn judge(card: &Card) -> Vec<Problem> {
             old_driver: old_driver.take(),
         });
     }
-    let found = card.video_memory;
-    if found < LEAST_VIDEO_MEMORY.counted {
-        problems.push(Problem::TooLittleVideoMemory {
-            card: card.name.clone(),
-            found,
-            needed: LEAST_VIDEO_MEMORY.nominal,
-        });
-    }
+    problems.extend(too_little_video_memory(card));
     problems.extend(old_driver.map(Problem::OldGraphicsDriver));
     if card.missing.is_empty() && !card.full_ray_tracing {
         problems.push(Problem::PartialRayTracing {
             card: card.name.clone(),
         });
     }
-    if (LEAST_VIDEO_MEMORY.counted..GOOD_VIDEO_MEMORY.counted).contains(&found) {
-        problems.push(Problem::LowVideoMemory {
-            card: card.name.clone(),
-            found,
-            recommended: GOOD_VIDEO_MEMORY.nominal,
-        });
-    }
+    problems.extend(low_video_memory(card));
     problems
 }
 
+pub(super) fn too_little_video_memory(card: &Card) -> Option<Problem> {
+    (card.video_memory < LEAST_VIDEO_MEMORY.counted).then(|| Problem::TooLittleVideoMemory {
+        card: card.name.clone(),
+        found: card.video_memory,
+        needed: LEAST_VIDEO_MEMORY.nominal,
+    })
+}
+
+pub(super) fn low_video_memory(card: &Card) -> Option<Problem> {
+    let range = LEAST_VIDEO_MEMORY.counted..GOOD_VIDEO_MEMORY.counted;
+    range
+        .contains(&card.video_memory)
+        .then(|| Problem::LowVideoMemory {
+            card: card.name.clone(),
+            found: card.video_memory,
+            recommended: GOOD_VIDEO_MEMORY.nominal,
+        })
+}
+
+/// Too little or little memory (RAM); a size nobody could read sends nobody away.
+pub(super) fn about_memory(found: Option<u64>) -> Option<Problem> {
+    let found = found?;
+    if found < LEAST_MEMORY.counted {
+        Some(Problem::TooLittleMemory {
+            found,
+            needed: LEAST_MEMORY.nominal,
+        })
+    } else if found < TIGHT_MEMORY.counted {
+        Some(Problem::LowMemory {
+            found,
+            tight: TIGHT_MEMORY.nominal,
+        })
+    } else {
+        None
+    }
+}
+
+/// Too little space for the download, or too little left after it for the shaders, where `found`
+/// bytes are free.
+pub(super) fn about_space(found: Option<u64>, needs: &Needs) -> Option<Problem> {
+    let found = found?;
+    match found.checked_sub(needs.to_download) {
+        None => Some(Problem::TooLittleSpace {
+            found,
+            needed: needs.to_download,
+            missing: needs.to_download.saturating_sub(found),
+        }),
+        Some(left) if left < needs.for_shaders => Some(Problem::LowSpaceForShaders {
+            left,
+            needed: needs.for_shaders,
+        }),
+        Some(_) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn old_driver(card: &Card) -> Option<OldDriver> {
     let (oldest, needed) = match card.driver.id {
         DriverId::Radv => OLDEST_RADV,
@@ -427,21 +550,9 @@ fn old_driver(card: &Card) -> Option<OldDriver> {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn about_system(needs: &Needs, facts: &Facts) -> Vec<Problem> {
-    let mut problems = Vec::new();
-    if let Some(found) = facts.memory {
-        if found < LEAST_MEMORY.counted {
-            problems.push(Problem::TooLittleMemory {
-                found,
-                needed: LEAST_MEMORY.nominal,
-            });
-        } else if found < TIGHT_MEMORY.counted {
-            problems.push(Problem::LowMemory {
-                found,
-                tight: TIGHT_MEMORY.nominal,
-            });
-        }
-    }
+    let mut problems: Vec<Problem> = about_memory(facts.memory).into_iter().collect();
     if needs.sandbox != Sandbox::Off {
         problems.extend(about_sandbox(&needs.sandbox, facts));
     }
@@ -452,21 +563,7 @@ fn about_system(needs: &Needs, facts: &Facts) -> Vec<Problem> {
         }),
         Installed::There(version) => too_old(PYTHON, version.as_ref(), OLDEST_PYTHON, facts),
     });
-    if let Some(found) = facts.space {
-        let left = found.checked_sub(needs.to_download);
-        match left {
-            None => problems.push(Problem::TooLittleSpace {
-                found,
-                needed: needs.to_download,
-                missing: needs.to_download - found,
-            }),
-            Some(left) if left < needs.for_shaders => problems.push(Problem::LowSpaceForShaders {
-                left,
-                needed: needs.for_shaders,
-            }),
-            Some(_) => {}
-        }
-    }
+    problems.extend(about_space(facts.space, needs));
     if !facts.ntsync {
         problems.push(Problem::NoNtsync {
             old_kernel: facts.old_kernel,
@@ -481,6 +578,7 @@ fn about_system(needs: &Needs, facts: &Facts) -> Vec<Problem> {
 }
 
 /// What only the sandbox needs.
+#[cfg(target_os = "linux")]
 fn about_sandbox(sandbox: &Sandbox, facts: &Facts) -> Vec<Problem> {
     let mut problems = Vec::new();
     if facts.wayland.is_none() {
@@ -519,6 +617,7 @@ fn about_sandbox(sandbox: &Sandbox, facts: &Facts) -> Vec<Problem> {
 }
 
 /// A version that cannot be read sends nobody away: the start names what fails.
+#[cfg(target_os = "linux")]
 fn too_old(
     program: &'static str,
     version: Option<&Version>,

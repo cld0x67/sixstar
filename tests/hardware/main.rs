@@ -1,10 +1,16 @@
-//! The cards on Windows and macOS are read by another engine than Linux's Vulkan one; their tests
-//! come with that engine.
+//! The cards and the system check: Linux's through the Vulkan engine and the system's files,
+//! Windows' through DXGI and Direct3D 12 and a stand-in asker of the tests' own. macOS's tests come
+//! with its engine.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(target_os = "linux")]
 mod asking;
+#[cfg(target_os = "linux")]
 mod desk;
+#[cfg(target_os = "linux")]
 mod picking;
+#[cfg(target_os = "linux")]
 mod problems;
+#[cfg(target_os = "linux")]
 mod program;
+#[cfg(windows)]
+mod windows;

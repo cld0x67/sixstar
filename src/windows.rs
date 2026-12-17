@@ -1,0 +1,1044 @@
+//! The Windows calls the engine needs and std does not make: the graphics cards' answers through
+//! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
+//! with administrator rights, and a few of Windows' own settings. Everything here sits behind safe
+//! functions; each `unsafe` block holds one call, with what keeps it sound beside it.
+
+#![expect(
+    unsafe_code,
+    reason = "the one module of the crate that calls Windows directly; each block says why it is sound"
+)]
+
+use std::ffi::{OsStr, OsString, c_void};
+use std::io;
+use std::iter;
+use std::marker::PhantomData;
+use std::mem::{size_of, size_of_val};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::time::Duration;
+
+use windows::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
+    ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WIN32_ERROR,
+};
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D_SHADER_MODEL_6_6, D3D12_FEATURE, D3D12_FEATURE_ARCHITECTURE, D3D12_FEATURE_D3D12_OPTIONS3,
+    D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_ARCHITECTURE,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS3, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_MODEL,
+    D3D12CreateDevice, ID3D12Device,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
+};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
+use windows::Win32::System::JobObjects::{
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD,
+    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW,
+};
+use windows::Win32::System::SystemInformation::{
+    GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
+};
+use windows::core::{HRESULT, Interface, PCWSTR, PWSTR};
+
+/// The messages a job posts to its completion port (`winnt.h`), of which the engine reads these.
+const NEW_PROCESS: u32 = 6;
+const ACTIVE_PROCESS_ZERO: u32 = 4;
+/// The exit code of every process a stop ends.
+const STOPPED: u32 = 1;
+/// `SW_HIDE` (`winuser.h`): the elevated program shows no window of its own.
+const HIDDEN: i32 = 0;
+/// `GetQueuedCompletionStatus` waits forever on this many milliseconds, so a long wait stops short
+/// of it.
+const LONGEST_WAIT: u32 = u32::MAX - 1;
+
+/// A job that ends every process in it when its last handle closes: when the launcher ends, even by
+/// a kill, so do they. Its port tells of each process that joins it and of the moment it is empty.
+#[derive(Debug)]
+pub(crate) struct Job {
+    job: OwnedHandle,
+    port: OwnedHandle,
+}
+
+/// What a job's port said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Message {
+    /// A process joined, with its id.
+    Started(u32),
+    /// The last process of the job ended.
+    Empty,
+    Other,
+}
+
+/// A program to start in a [`Job`]: it inherits these three handles and no other.
+#[derive(Debug)]
+pub(crate) struct Command<'a> {
+    pub(crate) program: &'a Path,
+    pub(crate) arguments: &'a [OsString],
+    /// The whole environment of the new process; `None` passes the launcher's own on.
+    pub(crate) environment: Option<&'a [(OsString, OsString)]>,
+    /// `None` keeps the launcher's working folder.
+    pub(crate) folder: Option<&'a Path>,
+    pub(crate) input: BorrowedHandle<'a>,
+    pub(crate) output: BorrowedHandle<'a>,
+    pub(crate) errors: BorrowedHandle<'a>,
+}
+
+/// A process, held open so that its id stays its own and its exit code stays readable.
+#[derive(Debug)]
+pub(crate) struct Process {
+    handle: OwnedHandle,
+    id: u32,
+}
+
+impl Job {
+    /// # Errors
+    ///
+    /// When Windows refuses the job or its port.
+    pub(crate) fn new() -> io::Result<Self> {
+        // SAFETY: no security attributes and no name: a new job of this process alone.
+        let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }?;
+        // SAFETY: `job` was just created and nothing else holds it.
+        let job = unsafe { own(job) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the structure this class reads, with its own size, alive for the call.
+        unsafe {
+            SetInformationJobObject(
+                handle(&job),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast::<c_void>(),
+                size_u32::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+            )
+        }?;
+        // SAFETY: a new port that belongs to no file, served by one thread.
+        let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, None, 0, 1) }?;
+        // SAFETY: `port` was just created and nothing else holds it.
+        let port = unsafe { own(port) };
+        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+            CompletionKey: job.as_raw_handle(),
+            CompletionPort: handle(&port),
+        };
+        // SAFETY: the structure this class reads, with its own size, alive for the call; the port
+        // lives as long as the job in `Self`.
+        unsafe {
+            SetInformationJobObject(
+                handle(&job),
+                JobObjectAssociateCompletionPortInformation,
+                (&raw const association).cast::<c_void>(),
+                size_u32::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>(),
+            )
+        }?;
+        Ok(Self { job, port })
+    }
+
+    /// Starts `command` inside this job from its first instruction on, without a console window:
+    /// there is no moment in which it or a process it starts is outside the job.
+    ///
+    /// # Errors
+    ///
+    /// When a string holds a NUL, or Windows cannot start the program.
+    pub(crate) fn start(&self, command: &Command<'_>) -> io::Result<Process> {
+        let program = wide(command.program.as_os_str())?;
+        let mut line = command_line(command.program.as_os_str(), command.arguments)?;
+        let environment = command.environment.map(environment_block).transpose()?;
+        let folder = command
+            .folder
+            .map(|folder| wide(folder.as_os_str()))
+            .transpose()?;
+        let input = inheritable(command.input)?;
+        let output = inheritable(command.output)?;
+        let errors = inheritable(command.errors)?;
+        let inherited = [handle(&input), handle(&output), handle(&errors)];
+        let jobs = [handle(&self.job)];
+        let mut attributes = Attributes::new(2)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        let info = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: size_u32::<STARTUPINFOEXW>(),
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: inherited[0],
+                hStdOutput: inherited[1],
+                hStdError: inherited[2],
+                ..STARTUPINFOW::default()
+            },
+            lpAttributeList: attributes.list(),
+        };
+        let mut created = PROCESS_INFORMATION::default();
+        // SAFETY: every string is NUL-terminated and lives for the call, the command line in a
+        // buffer Windows may write; the attribute list and the values it points at live until
+        // `attributes` drops after the call; `created` receives the new handles.
+        unsafe {
+            CreateProcessW(
+                PCWSTR(program.as_ptr()),
+                Some(PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                true,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                environment
+                    .as_ref()
+                    .map(|block| block.as_ptr().cast::<c_void>()),
+                folder
+                    .as_ref()
+                    .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr())),
+                &raw const info.StartupInfo,
+                &raw mut created,
+            )
+        }?;
+        // SAFETY: the thread handle is new and handed to the caller alone.
+        drop(unsafe { own(created.hThread) });
+        Ok(Process {
+            // SAFETY: the process handle is new and handed to the caller alone.
+            handle: unsafe { own(created.hProcess) },
+            id: created.dwProcessId,
+        })
+    }
+
+    /// The next message of the job, waiting `wait` at most for one; `None` when none came.
+    ///
+    /// # Errors
+    ///
+    /// When the port cannot be read.
+    pub(crate) fn next(&self, wait: Duration) -> io::Result<Option<Message>> {
+        let mut code = 0_u32;
+        let mut key = 0_usize;
+        let mut overlapped: *mut OVERLAPPED = ptr::null_mut();
+        let millis =
+            u32::try_from(wait.as_millis()).map_or(LONGEST_WAIT, |millis| millis.min(LONGEST_WAIT));
+        // SAFETY: the port is open for as long as `self`; the three out-values are locals.
+        let got = unsafe {
+            GetQueuedCompletionStatus(
+                handle(&self.port),
+                &raw mut code,
+                &raw mut key,
+                &raw mut overlapped,
+                millis,
+            )
+        };
+        match got {
+            Ok(()) => {}
+            Err(error) if error.code() == HRESULT::from_win32(WAIT_TIMEOUT.0) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        // A job's message carries the process's id in place of the pointer.
+        let id = u32::try_from(overlapped.addr()).unwrap_or(0);
+        Ok(Some(match code {
+            NEW_PROCESS => Message::Started(id),
+            ACTIVE_PROCESS_ZERO => Message::Empty,
+            _ => Message::Other,
+        }))
+    }
+
+    /// The processes in the job now.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not say.
+    pub(crate) fn active_processes(&self) -> io::Result<u32> {
+        Ok(self.accounting()?.ActiveProcesses)
+    }
+
+    /// The processor time of every process the job ever held.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not say.
+    pub(crate) fn processor_time(&self) -> io::Result<Duration> {
+        let accounting = self.accounting()?;
+        let ticks = accounting
+            .TotalUserTime
+            .saturating_add(accounting.TotalKernelTime);
+        // Counted in 100 ns.
+        Ok(Duration::from_nanos(
+            u64::try_from(ticks).unwrap_or(0).saturating_mul(100),
+        ))
+    }
+
+    /// Ends every process in the job.
+    ///
+    /// # Errors
+    ///
+    /// When Windows refuses.
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        // SAFETY: the job is open for as long as `self`.
+        unsafe { TerminateJobObject(handle(&self.job), STOPPED) }?;
+        Ok(())
+    }
+
+    fn accounting(&self) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the structure this class fills, with its own size, alive for the call.
+        unsafe {
+            QueryInformationJobObject(
+                Some(handle(&self.job)),
+                JobObjectBasicAccountingInformation,
+                (&raw mut accounting).cast::<c_void>(),
+                size_u32::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>(),
+                None,
+            )
+        }?;
+        Ok(accounting)
+    }
+}
+
+impl Process {
+    /// Opens the process with this id to read its end.
+    ///
+    /// # Errors
+    ///
+    /// When it has ended and is gone, or Windows refuses.
+    pub(crate) fn open(id: u32) -> io::Result<Self> {
+        // SAFETY: asks for a new handle of the rights to wait and to read the exit code.
+        let opened = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                id,
+            )
+        }?;
+        Ok(Self {
+            // SAFETY: the handle is new and ours alone.
+            handle: unsafe { own(opened) },
+            id,
+        })
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The file this process runs, as Windows names it.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not say.
+    pub(crate) fn image(&self) -> io::Result<PathBuf> {
+        // A Win32 image path holds at most `MAX_PATH` (260) characters.
+        let mut name = [0_u16; 1024];
+        let mut size = u32::try_from(name.len()).unwrap_or(u32::MAX);
+        // SAFETY: the handle is open for as long as `self`; `name` holds `size` UTF-16 units for
+        // Windows to write, and `size` is updated to the count it wrote.
+        unsafe {
+            QueryFullProcessImageNameW(
+                handle(&self.handle),
+                PROCESS_NAME_WIN32,
+                PWSTR(name.as_mut_ptr()),
+                &raw mut size,
+            )
+        }?;
+        let written = usize::try_from(size).unwrap_or(name.len()).min(name.len());
+        Ok(PathBuf::from(OsString::from_wide(&name[..written])))
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.wait(Duration::ZERO)
+    }
+
+    /// # Errors
+    ///
+    /// When Windows does not say.
+    pub(crate) fn exit_code(&self) -> io::Result<u32> {
+        let mut code = 0_u32;
+        // SAFETY: the handle is open for as long as `self`; `code` is a local.
+        unsafe { GetExitCodeProcess(handle(&self.handle), &raw mut code) }?;
+        Ok(code)
+    }
+
+    /// When the process ended, in Windows' ticks of 100 ns.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not say.
+    pub(crate) fn exit_time(&self) -> io::Result<u64> {
+        let mut times = [FILETIME::default(); 4];
+        let [created, ended, kernel, user] = &mut times;
+        // SAFETY: the handle is open for as long as `self`; the four times are locals.
+        unsafe {
+            GetProcessTimes(
+                handle(&self.handle),
+                &raw mut *created,
+                &raw mut *ended,
+                &raw mut *kernel,
+                &raw mut *user,
+            )
+        }?;
+        Ok((u64::from(ended.dwHighDateTime) << 32) | u64::from(ended.dwLowDateTime))
+    }
+
+    /// Whether it ended within `patience`.
+    fn wait(&self, patience: Duration) -> bool {
+        let millis = u32::try_from(patience.as_millis())
+            .map_or(LONGEST_WAIT, |millis| millis.min(LONGEST_WAIT));
+        // SAFETY: the handle is open for as long as `self`.
+        let waited = unsafe { WaitForSingleObject(handle(&self.handle), millis) };
+        waited == WAIT_OBJECT_0
+    }
+}
+
+/// What a graphics adapter says about itself, and what Direct3D 12 answers for it. `None` is an
+/// answer Windows did not give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Adapter {
+    pub(crate) name: String,
+    pub(crate) vendor: u32,
+    /// Bytes of its own.
+    pub(crate) video_memory: u64,
+    pub(crate) software: bool,
+    pub(crate) remote: bool,
+    /// The user-mode driver's version, its four parts.
+    pub(crate) driver: Option<[u16; 4]>,
+    /// Whether it shares the processor's memory, as a card built into the processor does.
+    pub(crate) unified_memory: Option<bool>,
+    pub(crate) barycentrics: Option<bool>,
+    /// `D3D12_MESH_SHADER_TIER`: 0 is none.
+    pub(crate) mesh_shader_tier: Option<i32>,
+    /// `D3D_SHADER_MODEL`, asked up to 6.6.
+    pub(crate) shader_model: Option<i32>,
+    /// `D3D12_RAYTRACING_TIER`: 0 is none, 10 is 1.0, 11 is 1.1.
+    pub(crate) ray_tracing_tier: Option<i32>,
+}
+
+/// Every adapter DXGI names, the one for high performance first where Windows can say.
+///
+/// # Errors
+///
+/// When DXGI cannot be asked at all.
+pub(crate) fn adapters() -> io::Result<Vec<Adapter>> {
+    // SAFETY: no argument; the factory comes back owned and is released on drop.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }?;
+    let by_preference = factory.cast::<IDXGIFactory6>().ok();
+    let mut adapters = Vec::new();
+    for index in 0_u32.. {
+        let found = match &by_preference {
+            // SAFETY: an index past the last adapter answers `DXGI_ERROR_NOT_FOUND`.
+            Some(factory) => unsafe {
+                factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                    index,
+                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                )
+            },
+            // SAFETY: as above.
+            None => unsafe { factory.EnumAdapters1(index) },
+        };
+        match found {
+            Ok(adapter) => adapters.push(describe(&adapter)?),
+            Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(adapters)
+}
+
+fn describe(adapter: &IDXGIAdapter1) -> io::Result<Adapter> {
+    // SAFETY: a plain read of the adapter's description into a returned value.
+    let description = unsafe { adapter.GetDesc1() }?;
+    let name = description
+        .Description
+        .split(|&unit| unit == 0)
+        .next()
+        .map_or_else(String::new, String::from_utf16_lossy);
+    let flag = |flag: i32| description.Flags & flag.cast_unsigned() != 0;
+    // SAFETY: asks the user-mode driver's version; an adapter without one answers an error.
+    let driver = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+        .ok()
+        .map(|version| {
+            let [a, b, c, d, e, f, g, h] = version.to_be_bytes();
+            [
+                u16::from_be_bytes([a, b]),
+                u16::from_be_bytes([c, d]),
+                u16::from_be_bytes([e, f]),
+                u16::from_be_bytes([g, h]),
+            ]
+        });
+    let mut found = Adapter {
+        name,
+        vendor: description.VendorId,
+        video_memory: u64::try_from(description.DedicatedVideoMemory).unwrap_or(u64::MAX),
+        software: flag(DXGI_ADAPTER_FLAG_SOFTWARE.0),
+        remote: flag(DXGI_ADAPTER_FLAG_REMOTE.0),
+        driver,
+        unified_memory: None,
+        barycentrics: None,
+        mesh_shader_tier: None,
+        shader_model: None,
+        ray_tracing_tier: None,
+    };
+    if found.software || found.remote {
+        return Ok(found);
+    }
+    let Some(device) = device(adapter) else {
+        return Ok(found);
+    };
+    // SAFETY: each structure is the one its feature fills.
+    found.unified_memory = unsafe {
+        feature(
+            &device,
+            D3D12_FEATURE_ARCHITECTURE,
+            D3D12_FEATURE_DATA_ARCHITECTURE::default(),
+        )
+    }
+    .map(|answer| answer.UMA.as_bool());
+    // SAFETY: as above.
+    found.barycentrics = unsafe {
+        feature(
+            &device,
+            D3D12_FEATURE_D3D12_OPTIONS3,
+            D3D12_FEATURE_DATA_D3D12_OPTIONS3::default(),
+        )
+    }
+    .map(|answer| answer.BarycentricsSupported.as_bool());
+    // SAFETY: as above.
+    found.mesh_shader_tier = unsafe {
+        feature(
+            &device,
+            D3D12_FEATURE_D3D12_OPTIONS7,
+            D3D12_FEATURE_DATA_D3D12_OPTIONS7::default(),
+        )
+    }
+    .map(|answer| answer.MeshShaderTier.0);
+    // SAFETY: as above; the runtime answers the highest model up to the one asked.
+    found.shader_model = unsafe {
+        feature(
+            &device,
+            D3D12_FEATURE_SHADER_MODEL,
+            D3D12_FEATURE_DATA_SHADER_MODEL {
+                HighestShaderModel: D3D_SHADER_MODEL_6_6,
+            },
+        )
+    }
+    .map(|answer| answer.HighestShaderModel.0);
+    // SAFETY: as above.
+    found.ray_tracing_tier = unsafe {
+        feature(
+            &device,
+            D3D12_FEATURE_D3D12_OPTIONS5,
+            D3D12_FEATURE_DATA_D3D12_OPTIONS5::default(),
+        )
+    }
+    .map(|answer| answer.RaytracingTier.0);
+    Ok(found)
+}
+
+/// A Direct3D 12 device on the adapter, for its answers alone; `None` where Windows makes none.
+fn device(adapter: &IDXGIAdapter1) -> Option<ID3D12Device> {
+    let mut device: Option<ID3D12Device> = None;
+    // SAFETY: the adapter stays alive for the call; `device` receives a new reference, released on
+    // drop.
+    unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &raw mut device) }.ok()?;
+    device
+}
+
+/// What `device` answers for `feature`, starting from `data`; `None` when it gives no answer.
+///
+/// # Safety
+///
+/// `T` is the structure Direct3D 12 fills for `feature`.
+unsafe fn feature<T>(device: &ID3D12Device, feature: D3D12_FEATURE, mut data: T) -> Option<T> {
+    let size = u32::try_from(size_of::<T>()).ok()?;
+    // SAFETY: the caller pairs `T` with `feature`; `data` lives for the call, and Direct3D refuses
+    // a size that is not the structure's own.
+    unsafe { device.CheckFeatureSupport(feature, (&raw mut data).cast::<c_void>(), size) }.ok()?;
+    Some(data)
+}
+
+/// Where a registry value lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hive {
+    CurrentUser,
+    LocalMachine,
+}
+
+/// A text value of the registry; `None` where the key or the value is not there.
+///
+/// # Errors
+///
+/// When it is there and cannot be read as text.
+pub(crate) fn registry_text(hive: Hive, key: &str, name: &OsStr) -> io::Result<Option<OsString>> {
+    let units = registry_value(hive, key, name, RRF_RT_REG_SZ)?;
+    Ok(units.map(|units| {
+        let text = units.split(|&unit| unit == 0).next().unwrap_or_default();
+        OsString::from_wide(text)
+    }))
+}
+
+/// A list of texts of the registry; `None` where the key or the value is not there.
+///
+/// # Errors
+///
+/// When it is there and cannot be read as a list of texts.
+pub(crate) fn registry_texts(
+    hive: Hive,
+    key: &str,
+    name: &OsStr,
+) -> io::Result<Option<Vec<OsString>>> {
+    let units = registry_value(hive, key, name, RRF_RT_REG_MULTI_SZ)?;
+    Ok(units.map(|units| {
+        units
+            .split(|&unit| unit == 0)
+            .filter(|text| !text.is_empty())
+            .map(OsString::from_wide)
+            .collect()
+    }))
+}
+
+/// A number of the registry; `None` where the key or the value is not there.
+///
+/// # Errors
+///
+/// When it is there and is no number.
+pub(crate) fn registry_number(hive: Hive, key: &str, name: &OsStr) -> io::Result<Option<u32>> {
+    let key = wide(OsStr::new(key))?;
+    let name = wide(name)?;
+    let mut number = 0_u32;
+    let mut size = size_u32::<u32>();
+    // SAFETY: both names are NUL-terminated and live for the call; `number` holds `size` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            root(hive),
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut number).cast::<c_void>()),
+            Some(&raw mut size),
+        )
+    };
+    match status {
+        ERROR_SUCCESS => Ok(Some(number)),
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        status => Err(win32_error(status)),
+    }
+}
+
+fn registry_value(
+    hive: Hive,
+    key: &str,
+    name: &OsStr,
+    kind: REG_ROUTINE_FLAGS,
+) -> io::Result<Option<Vec<u16>>> {
+    let key = wide(OsStr::new(key))?;
+    let name = wide(name)?;
+    let mut size = 0_u32;
+    // SAFETY: both names are NUL-terminated and live for the call; without a buffer Windows only
+    // writes the size the value needs.
+    let status = unsafe {
+        RegGetValueW(
+            root(hive),
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            kind,
+            None,
+            None,
+            Some(&raw mut size),
+        )
+    };
+    match status {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND => return Ok(None),
+        status => return Err(win32_error(status)),
+    }
+    // A value that grows between the two calls is asked again, with the size it then needs.
+    loop {
+        let mut units = vec![0_u16; usize::try_from(size).unwrap_or(0).div_ceil(2)];
+        let mut filled = u32::try_from(units.len().saturating_mul(2)).unwrap_or(u32::MAX);
+        // SAFETY: as above; `units` holds `filled` bytes.
+        let status = unsafe {
+            RegGetValueW(
+                root(hive),
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                kind,
+                None,
+                Some(units.as_mut_ptr().cast::<c_void>()),
+                Some(&raw mut filled),
+            )
+        };
+        match status {
+            ERROR_SUCCESS => {
+                units.truncate(usize::try_from(filled).unwrap_or(0) / 2);
+                return Ok(Some(units));
+            }
+            ERROR_MORE_DATA => size = filled,
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            status => return Err(win32_error(status)),
+        }
+    }
+}
+
+fn root(hive: Hive) -> HKEY {
+    match hive {
+        Hive::CurrentUser => HKEY_CURRENT_USER,
+        Hive::LocalMachine => HKEY_LOCAL_MACHINE,
+    }
+}
+
+/// How a program run with administrator rights ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Elevated {
+    /// It ran, and ended with this exit code.
+    Ended(u32),
+    /// The person said no to Windows' prompt.
+    Declined,
+}
+
+/// Runs `program` with `parameters` after Windows' prompt for administrator rights, and waits
+/// `patience` at most for it to end.
+///
+/// # Errors
+///
+/// When Windows cannot run it, or it is still running after `patience`.
+pub(crate) fn run_elevated(
+    program: &Path,
+    parameters: &OsStr,
+    patience: Duration,
+) -> io::Result<Elevated> {
+    let verb = wide(OsStr::new("runas"))?;
+    let file = wide(program.as_os_str())?;
+    let parameters = wide(parameters)?;
+    let folder = program
+        .parent()
+        .map(|folder| wide(folder.as_os_str()))
+        .transpose()?;
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_u32::<SHELLEXECUTEINFOW>(),
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        lpDirectory: folder
+            .as_ref()
+            .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr())),
+        nShow: HIDDEN,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // The shell may hand the verb to an extension, which needs COM on the calling thread.
+    let _com = Com::enter();
+    // SAFETY: `info` and every string it points at live for the call.
+    match unsafe { ShellExecuteExW(&raw mut info) } {
+        Ok(()) => {}
+        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => {
+            return Ok(Elevated::Declined);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    if info.hProcess.is_invalid() {
+        return Err(io::Error::other("Windows started no process to wait for"));
+    }
+    let process = Process {
+        // SAFETY: `SEE_MASK_NOCLOSEPROCESS` hands the new process's handle to the caller alone.
+        handle: unsafe { own(info.hProcess) },
+        id: 0,
+    };
+    if !process.wait(patience) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "the elevated program still runs after {} s",
+                patience.as_secs()
+            ),
+        ));
+    }
+    Ok(Elevated::Ended(process.exit_code()?))
+}
+
+/// The computer's memory (RAM) in bytes.
+pub(crate) fn memory() -> Option<u64> {
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_u32::<MEMORYSTATUSEX>(),
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: `status` is a local with its own size in `dwLength`.
+    unsafe { GlobalMemoryStatusEx(&raw mut status) }.ok()?;
+    Some(status.ullTotalPhys)
+}
+
+/// Windows' own folder of system files, `System32` of this process's kind.
+pub(crate) fn system_folder() -> Option<PathBuf> {
+    let mut units = vec![0_u16; 260];
+    loop {
+        // SAFETY: Windows writes at most the buffer's length, and answers the length it needs when
+        // the buffer is too short.
+        let length = unsafe { GetSystemDirectoryW(Some(&mut units)) };
+        let length = usize::try_from(length).ok()?;
+        match length {
+            0 => return None,
+            length if length < units.len() => {
+                units.truncate(length);
+                return Some(PathBuf::from(OsString::from_wide(&units)));
+            }
+            length => units.resize(length, 0),
+        }
+    }
+}
+
+/// COM on the calling thread for as long as it lives, where this call started it; a thread that
+/// has COM already keeps it as it was.
+struct Com {
+    started: bool,
+    /// COM is the thread's: `Com` stays on the thread that entered it.
+    _thread: PhantomData<*const ()>,
+}
+
+impl Com {
+    fn enter() -> Self {
+        // SAFETY: no reserved pointer; a success is paired with `CoUninitialize` on drop.
+        let started =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+                .is_ok();
+        Self {
+            started,
+            _thread: PhantomData,
+        }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.started {
+            // SAFETY: pairs the `CoInitializeEx` of `enter` on this same thread, as `Com` is not
+            // `Send`.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// The attributes of one start: they point at values that must outlive it, which `'a` keeps.
+struct Attributes<'a> {
+    /// Pointer-aligned room for the list.
+    memory: Vec<usize>,
+    values: PhantomData<&'a [HANDLE]>,
+}
+
+impl<'a> Attributes<'a> {
+    fn new(count: u32) -> io::Result<Self> {
+        let mut size = 0_usize;
+        // SAFETY: without a list Windows only writes the size a list of `count` attributes needs,
+        // and answers an error of a too short buffer by design.
+        let asked = unsafe { InitializeProcThreadAttributeList(None, count, None, &raw mut size) };
+        if size == 0 {
+            return Err(asked.err().map_or_else(
+                || io::Error::other("Windows named no size for the attribute list"),
+                io::Error::from,
+            ));
+        }
+        let mut memory = vec![0_usize; size.div_ceil(size_of::<usize>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(memory.as_mut_ptr().cast::<c_void>());
+        // SAFETY: `memory` holds `size` bytes, aligned for pointers; its buffer does not move when
+        // the vector moves into `Self`, which deletes the list once on drop.
+        unsafe { InitializeProcThreadAttributeList(Some(list), count, None, &raw mut size) }?;
+        Ok(Self {
+            memory,
+            values: PhantomData,
+        })
+    }
+
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.memory.as_mut_ptr().cast::<c_void>())
+    }
+
+    /// Sets one attribute to `values`, which the list keeps only by address.
+    fn set(&mut self, attribute: u32, values: &'a [HANDLE]) -> io::Result<()> {
+        let list = self.list();
+        // SAFETY: the list was made for two attributes, each set once; `values` outlives the list
+        // through `'a`.
+        unsafe {
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                attribute as usize,
+                Some(values.as_ptr().cast::<c_void>()),
+                size_of_val(values),
+                None,
+                None,
+            )
+        }?;
+        Ok(())
+    }
+}
+
+impl Drop for Attributes<'_> {
+    fn drop(&mut self) {
+        let list = self.list();
+        // SAFETY: the list was initialized in `new`, and is deleted once, here.
+        unsafe { DeleteProcThreadAttributeList(list) };
+    }
+}
+
+/// Takes ownership of a handle, which closes it on drop.
+///
+/// # Safety
+///
+/// `handle` is open and nothing else will close it.
+unsafe fn own(handle: HANDLE) -> OwnedHandle {
+    // SAFETY: the caller hands over the one reference that closes it.
+    unsafe { OwnedHandle::from_raw_handle(handle.0) }
+}
+
+fn handle(owned: &OwnedHandle) -> HANDLE {
+    HANDLE(owned.as_raw_handle())
+}
+
+/// A copy of `handle` that a started process may inherit, for one start: closed when dropped.
+fn inheritable(handle: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
+    // SAFETY: no argument; a pseudo handle of this process, which needs no closing.
+    let this = unsafe { GetCurrentProcess() };
+    let mut copy = HANDLE::default();
+    // SAFETY: `handle` is open for its borrow; `copy` receives a new handle of this process.
+    unsafe {
+        DuplicateHandle(
+            this,
+            HANDLE(handle.as_raw_handle()),
+            this,
+            &raw mut copy,
+            0,
+            true,
+            DUPLICATE_SAME_ACCESS,
+        )
+    }?;
+    // SAFETY: `copy` was just made and nothing else holds it.
+    Ok(unsafe { own(copy) })
+}
+
+fn size_u32<T>() -> u32 {
+    u32::try_from(size_of::<T>()).expect("a Windows structure is far below 4 GiB")
+}
+
+fn win32_error(status: WIN32_ERROR) -> io::Error {
+    io::Error::from_raw_os_error(i32::from_ne_bytes(status.0.to_ne_bytes()))
+}
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("{what} holds a NUL"))
+}
+
+/// The text with a NUL after it.
+fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
+    let mut units: Vec<u16> = text.encode_wide().collect();
+    if units.contains(&0) {
+        return Err(invalid("a name"));
+    }
+    units.push(0);
+    Ok(units)
+}
+
+const SPACE: u16 = b' ' as u16;
+const TAB: u16 = b'\t' as u16;
+const NEW_LINE: u16 = b'\n' as u16;
+const LINE_TAB: u16 = 0x0b;
+const QUOTE: u16 = b'"' as u16;
+const BACKSLASH: u16 = b'\\' as u16;
+const EQUALS: u16 = b'=' as u16;
+
+/// The command line that hands a program these arguments one by one, as Rust's and Microsoft's
+/// C runtime split it again: no character is special but quotes, the backslashes before them and
+/// white space.
+fn command_line(program: &OsStr, arguments: &[OsString]) -> io::Result<Vec<u16>> {
+    let mut line = vec![QUOTE];
+    line.extend(program.encode_wide());
+    line.push(QUOTE);
+    for argument in arguments {
+        line.push(SPACE);
+        quote(&mut line, argument);
+    }
+    if line.contains(&0) {
+        return Err(invalid("an argument"));
+    }
+    line.push(0);
+    Ok(line)
+}
+
+fn quote(line: &mut Vec<u16>, argument: &OsStr) {
+    let units: Vec<u16> = argument.encode_wide().collect();
+    let plain = !units.is_empty()
+        && !units
+            .iter()
+            .any(|unit| [SPACE, TAB, NEW_LINE, LINE_TAB, QUOTE].contains(unit));
+    if plain {
+        line.extend(units);
+        return;
+    }
+    line.push(QUOTE);
+    let mut backslashes = 0_usize;
+    for unit in units {
+        if unit == BACKSLASH {
+            backslashes = backslashes.saturating_add(1);
+        } else {
+            if unit == QUOTE {
+                line.extend(iter::repeat_n(BACKSLASH, backslashes.saturating_add(1)));
+            }
+            backslashes = 0;
+        }
+        line.push(unit);
+    }
+    // Before the closing quote every backslash is doubled, so that none of them escapes it.
+    line.extend(iter::repeat_n(BACKSLASH, backslashes));
+    line.push(QUOTE);
+}
+
+/// An environment block: `name=value` with a NUL after each, sorted by name without regard to case
+/// as Windows keeps it, and one more NUL at the end.
+fn environment_block(variables: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
+    let upper = |unit: u16| {
+        if (u16::from(b'a')..=u16::from(b'z')).contains(&unit) {
+            unit - 32
+        } else {
+            unit
+        }
+    };
+    let mut sorted: Vec<(Vec<u16>, Vec<u16>, Vec<u16>)> = variables
+        .iter()
+        .map(|(name, value)| {
+            let name: Vec<u16> = name.encode_wide().collect();
+            let key = name.iter().copied().map(upper).collect();
+            (key, name, value.encode_wide().collect())
+        })
+        .collect();
+    sorted.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+    let mut block = Vec::new();
+    for (_, name, value) in sorted {
+        // A name may begin with `=`, as Windows' own `=C:` does, and holds none after that.
+        let bad_name = name.is_empty() || name.iter().skip(1).any(|&unit| unit == EQUALS);
+        if bad_name || name.contains(&0) || value.contains(&0) {
+            return Err(invalid("a variable"));
+        }
+        block.extend(name);
+        block.push(EQUALS);
+        block.extend(value);
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    Ok(block)
+}

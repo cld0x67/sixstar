@@ -4741,6 +4741,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "windows",
  "zbus",
  "zip",
 ]

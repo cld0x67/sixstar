@@ -2,6 +2,9 @@
 pub mod engine;
 #[forbid(unsafe_code)]
 pub mod ui;
+/// The Windows calls `engine` needs: the one module that may hold `unsafe`, behind a safe interface.
+#[cfg(windows)]
+mod windows;
 
 /// What `build.rs` generates from `ui/*.slint`, and nothing else: the generated code allows
 /// `unsafe_code` for itself, which does not compile under a `forbid`.

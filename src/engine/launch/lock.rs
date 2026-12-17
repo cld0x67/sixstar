@@ -5,7 +5,9 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread;
@@ -20,9 +22,16 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(5);
 
 /// Held while a game of this data folder runs; the system lets it go when the last process that
 /// holds it ends: the launcher, and umu for a game without the sandbox, which outlives a launcher
-/// that is killed.
+/// that is killed. On Windows the launcher alone holds it, as its job ends the game with it.
 #[derive(Debug)]
 pub(super) struct GameLock {
+    #[cfg_attr(
+        windows,
+        expect(
+            dead_code,
+            reason = "held for its lock alone, which ends when it closes"
+        )
+    )]
     file: File,
 }
 
@@ -34,6 +43,7 @@ impl GameLock {
     }
 
     /// The lock for a process that is to hold it too.
+    #[cfg(unix)]
     pub(super) fn share(&self) -> io::Result<OwnedFd> {
         self.file.try_clone().map(OwnedFd::from)
     }
@@ -71,11 +81,9 @@ fn try_a_few_times(mut lock: impl FnMut() -> Result<(), TryLockError>) -> io::Re
 }
 
 fn open(data_folder: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(data_folder.join(FILE))
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(data_folder.join(FILE))
 }
