@@ -644,6 +644,32 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
     assert_eq!(builds::installed(&data, &fast()), Some(second));
 }
 
+/// What a kill in the middle of a removal leaves: the build's record is gone, and of its version
+/// the version's own record beside part of its files. The next install makes the version whole.
+#[test]
+fn a_version_half_removed_by_a_kill_is_made_whole_by_the_next_install() {
+    let data = Scratch::new("half-removed");
+    let first = install_version(&data, &fast(), "v1", V1_4_0);
+    fs::remove_file(data.join("tools/build-fast/.installed.json")).expect("the build's record");
+    fs::remove_file(first.root.join("notes.txt")).expect("a file of the version");
+    assert_eq!(builds::installed(&data, &fast()), None);
+
+    let again = install_version(&data, &fast(), "v1", V1_4_0);
+    assert_eq!(
+        tree(&data.join("tools/build-fast/v1/files")),
+        expected(&[
+            ("Fast v1", "folder"),
+            ("Fast v1/bin", "folder"),
+            ("Fast v1/bin/D3D12", "folder"),
+            ("Fast v1/bin/D3D12/core.dll", "core"),
+            ("Fast v1/bin/run.exe", "run v1"),
+            ("Fast v1/notes.txt", "notes"),
+        ])
+    );
+    assert_eq!(again, first);
+    assert_eq!(builds::installed(&data, &fast()), Some(again));
+}
+
 /// What a kill during the download or unpacking left: the version in use is whole, the old or the
 /// new one, and the next install completes and deletes the old one.
 fn assert_survived(data: &Path, door: &Server, what: &str) {

@@ -252,7 +252,8 @@ pub(crate) fn fetch_with(
 }
 
 /// Leaves a build's version complete under `tools/` as [`fetch`] leaves a package, and gives the
-/// folder that holds its files; a version that is complete already is taken as it is.
+/// folder that holds its files. A version that is there already is read against its record first,
+/// because a removal that a kill ends early can leave the record beside part of the files.
 pub(crate) fn fetch_unpinned(
     conduct: &Conduct,
     data_folder: &Path,
@@ -274,7 +275,7 @@ pub(crate) fn fetch_unpinned(
         conduct,
         data_folder,
         &job,
-        Existing::Trust,
+        Existing::Check,
         cancel,
         progress,
     )
