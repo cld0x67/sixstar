@@ -492,6 +492,12 @@ fn a_zip_with_backslashes_between_its_names_parts_unpacks_into_its_folders() {
         ("Wrapper4.2/mixed\\both.txt", file(b"both", 0o644)),
     ]);
     let files = fetch_archive(&data, Kind::Zip, &archive).expect("unpack the zip");
+    // Windows keeps no executable mode, and the zip crate marks its archives DOS there.
+    let run = if cfg!(unix) {
+        "755 run me"
+    } else {
+        "644 run me"
+    };
     assert_eq!(
         tree(&files),
         expected_tree(&[
@@ -499,7 +505,7 @@ fn a_zip_with_backslashes_between_its_names_parts_unpacks_into_its_folders() {
             ("Wrapper4.2/bin", "folder"),
             ("Wrapper4.2/bin/D3D12", "folder"),
             ("Wrapper4.2/bin/D3D12/core.dll", "644 core"),
-            ("Wrapper4.2/bin/run.exe", "755 run me"),
+            ("Wrapper4.2/bin/run.exe", run),
             ("Wrapper4.2/mixed", "folder"),
             ("Wrapper4.2/mixed/both.txt", "644 both"),
             ("Wrapper4.2/notes.txt", "644 notes"),
