@@ -221,7 +221,6 @@ fn all_changed(root: &Path) -> Settings {
     settings.microphone = true;
     settings.extra_folders = vec![ExtraFolder::new(root.join("extra"), true)];
     settings.sandbox_off = true;
-    settings.real_sound_server = true;
     settings.profile = Profile::named("low".to_owned());
     settings
         .profile_switches
@@ -836,10 +835,7 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
                 expected.extra_variables.clear();
             }
             Section::Updates => expected.daily_update_check = true,
-            Section::Advanced => {
-                expected.sandbox_off = false;
-                expected.real_sound_server = false;
-            }
+            Section::Advanced => expected.sandbox_off = false,
             Section::InterfaceSize => expected.interface_size = 100,
             Section::StartMaximized => expected.start_maximized = false,
         }

@@ -51,10 +51,6 @@ const BUILT: [Section; 4] = [
 const SANDBOX_OFF: &str = "The sandbox is off: the game can read and change all your files.";
 const ASK_SANDBOX_OFF: &str = "Turn the sandbox off? The game can then read and change all your \
                                files and reach the programs you run.";
-const REAL_SOUND_SERVER_LINE: &str =
-    "The game uses your desktop's sound server in place of the sandbox's own.";
-const ASK_REAL_SOUND_SERVER: &str = "Turn on the real sound server? The game can then record from \
-                                     your microphone and see your audio devices.";
 const ASK_RESET: &str =
     "Reset the game's Windows folder? Your saves, game settings and shader caches stay.";
 const REFUSED_NAME: &str = "The game may not get the variable HOME. Remove it on the Proton page.";
@@ -182,8 +178,6 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "ADVANCED",
                 "Sandbox",
                 "The game sees only its own folders and the extra folders.",
-                "Real sound server",
-                REAL_SOUND_SERVER_LINE,
                 "PICTURE SETTINGS",
                 "LARP_UPSCALER",
                 "larp's recommendation",
@@ -198,7 +192,6 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
             ],
             with(&[
                 ("Sandbox", Event::SandboxOff(true)),
-                ("Real sound server", Event::RealSoundServer(true)),
                 ("Previous LARP_UPSCALER", Event::PickProfileSetting(0, 1)),
                 ("Next LARP_UPSCALER", Event::PickProfileSetting(0, 0)),
                 ("Previous LARP_FRAME_RATE", Event::PickProfileSetting(1, 1)),
@@ -246,25 +239,13 @@ fn changed_of(screen: &mut Screen, section: Section) -> &mut bool {
 fn reporting(controls: Reports) -> Reports {
     controls
         .into_iter()
-        .filter(|(name, _)| {
-            !matches!(
-                *name,
-                "Reset Windows folder" | "Add variable" | "Sandbox" | "Real sound server"
-            )
-        })
+        .filter(|(name, _)| !matches!(*name, "Reset Windows folder" | "Add variable" | "Sandbox"))
         .collect()
 }
 
 /// Where the pictures of these pages go.
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("more-settings");
-    fs::create_dir_all(&dir).expect("create the picture directory");
-    dir
-}
-
-/// Where the pictures go that CI keeps for a person to judge.
-fn kept_pictures() -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     dir
 }
@@ -715,243 +696,6 @@ fn sandbox_off_puts_a_red_line_on_the_main_screen_that_cannot_be_closed() {
     assert!(!opened.words().iter().any(|text| text == SANDBOX_OFF));
 }
 
-/// The real sound server stands directly under the sandbox's switch, off at first. Turning it on
-/// asks first with Cancel on the keyboard; turning it off asks nothing; while it is on no page
-/// carries a line about it. Where the game runs without a sandbox it is not there.
-#[test]
-fn real_sound_server_asks_before_it_goes_on_and_shows_no_line_while_on() {
-    let advanced = screens::settings(Section::Advanced);
-    let opened = Opened::new(&advanced, SIZES[0]);
-    let (sandbox, real) = (
-        opened.control("Sandbox"),
-        opened.control("Real sound server"),
-    );
-    assert_eq!(real.checked, Some(false));
-    assert!(
-        real.edges.top > sandbox.edges.bottom,
-        "{real:?} under {sandbox:?}"
-    );
-    assert!(
-        (real.edges.left - sandbox.edges.left).abs() < 1.0,
-        "{real:?} beside {sandbox:?}"
-    );
-    let names: Vec<String> = opened
-        .controls()
-        .into_iter()
-        .map(|node| node.name)
-        .collect();
-    let after_sandbox = names
-        .iter()
-        .position(|name| name == "Sandbox")
-        .map(|at| at + 1);
-    assert_eq!(
-        after_sandbox
-            .and_then(|at| names.get(at))
-            .map(String::as_str),
-        Some("Real sound server")
-    );
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.headless.point_at((1.0, 1.0));
-        let picture = opened.headless.picture(width, height);
-        picture.write(&kept_pictures().join(format!("real-sound-server-off-{width}x{height}.ppm")));
-        opened.assert_tidy_in_view(&format!("off at {width}x{height}"));
-    }
-    opened.headless.resize(SIZES[0].0, SIZES[0].1);
-
-    for (how, answer) in [
-        ("cancel by Space", Key::Space),
-        ("cancel by Return", Key::Return),
-        ("cancel by Escape", Key::Escape),
-    ] {
-        opened
-            .headless
-            .click(opened.control("Real sound server").edges.centre());
-        assert_eq!(opened.events(), [], "{how}: no answer yet");
-        opened.text(ASK_REAL_SOUND_SERVER);
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"), "{how}");
-        // Nothing behind the question can be used meanwhile.
-        opened.headless.press(Key::Tab);
-        assert!(
-            matches!(opened.focused().as_deref(), Some("Cancel" | "Turn it on")),
-            "{how}: {:?}",
-            opened.focused()
-        );
-        opened.headless.press(Key::Backtab);
-        opened.headless.press(answer);
-        assert_eq!(opened.events(), [], "{how}");
-        assert!(
-            !opened
-                .words()
-                .iter()
-                .any(|text| text == ASK_REAL_SOUND_SERVER),
-            "{how}: the question stays"
-        );
-        assert_eq!(
-            opened.control("Real sound server").checked,
-            Some(false),
-            "{how}"
-        );
-    }
-    opened
-        .headless
-        .click(opened.control("Real sound server").edges.centre());
-    opened
-        .headless
-        .click(opened.control("Cancel").edges.centre());
-    assert_eq!(opened.events(), [], "cancel by the pointer");
-
-    opened
-        .headless
-        .click(opened.control("Real sound server").edges.centre());
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        let picture = opened.headless.picture(width, height);
-        picture.write(&kept_pictures().join(format!("ask-real-sound-server-{width}x{height}.ppm")));
-        opened.assert_tidy(&format!("question at {width}x{height}"));
-    }
-    opened.headless.resize(SIZES[0].0, SIZES[0].1);
-    opened
-        .headless
-        .click(opened.control("Turn it on").edges.centre());
-    assert_eq!(opened.events(), [Event::RealSoundServer(true)]);
-
-    // On: the switch says so, and the page reads as it did.
-    let words_off = opened.words();
-    let mut on = advanced.clone();
-    on.more.advanced.real_sound_server = Some(true);
-    opened.display(&on);
-    assert_eq!(opened.control("Real sound server").checked, Some(true));
-    assert_eq!(opened.words(), words_off);
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        opened.headless.point_at((1.0, 1.0));
-        let picture = opened.headless.picture(width, height);
-        picture.write(&kept_pictures().join(format!("real-sound-server-on-{width}x{height}.ppm")));
-        opened.assert_tidy_in_view(&format!("on at {width}x{height}"));
-    }
-    opened.headless.resize(SIZES[0].0, SIZES[0].1);
-
-    // The main screen with it on is drawn as with it off.
-    let (width, height) = SIZES[0];
-    let unfocused = |screen: &Screen| {
-        opened.display(screen);
-        opened.headless.point_at((1.0, 1.0));
-        opened.clear_focus();
-        opened.settle();
-        (opened.words(), opened.headless.picture(width, height))
-    };
-    let (main_words, main_picture) = unfocused(&screens::found());
-    let mut main_on = screens::found();
-    main_on.more.advanced.real_sound_server = Some(true);
-    let (words_on, picture_on) = unfocused(&main_on);
-    assert_eq!(words_on, main_words);
-    assert_eq!(picture_on.difference(&main_picture), None);
-
-    // Turning it off asks nothing.
-    opened.display(&on);
-    opened
-        .headless
-        .click(opened.control("Real sound server").edges.centre());
-    assert_eq!(opened.events(), [Event::RealSoundServer(false)]);
-    assert!(
-        !opened
-            .words()
-            .iter()
-            .any(|text| text == ASK_REAL_SOUND_SERVER)
-    );
-
-    // Without a sandbox there is no such option.
-    let mut elsewhere = advanced;
-    elsewhere.more.advanced.real_sound_server = None;
-    opened.display(&elsewhere);
-    assert!(
-        !opened
-            .controls()
-            .iter()
-            .any(|node| node.name == "Real sound server")
-    );
-    assert!(
-        !opened
-            .words()
-            .iter()
-            .any(|text| text == "Real sound server" || text == REAL_SOUND_SERVER_LINE)
-    );
-    assert_eq!(Screen::default().more.advanced.real_sound_server, None);
-}
-
-/// A click on the words of the real sound server's row works its switch, as the main screen's
-/// switch rows do, and the row shows the hover the switch shows.
-#[test]
-fn the_real_sound_server_row_works_from_a_click_on_its_words() {
-    let opened = Opened::new(&screens::settings(Section::Advanced), SIZES[0]);
-    let (width, height) = SIZES[0];
-    let switch = opened.control("Real sound server").edges;
-    opened.headless.point_at((1.0, 1.0));
-    opened.settle();
-    let resting = opened.headless.picture(width, height);
-    opened
-        .headless
-        .point_at(opened.text(REAL_SOUND_SERVER_LINE).edges.centre());
-    opened.settle();
-    let pointed = opened.headless.picture(width, height);
-    let changed = pointed
-        .difference(&resting)
-        .expect("a look under the pointer");
-    assert!(
-        switch.contains(changed),
-        "the row's hover shows on its switch: {changed:?} against {switch:?}"
-    );
-
-    for (what, area) in [
-        ("label", opened.text("Real sound server").edges),
-        ("line", opened.text(REAL_SOUND_SERVER_LINE).edges),
-    ] {
-        opened.headless.point_at((1.0, 1.0));
-        opened.headless.click(area.centre());
-        opened.text(ASK_REAL_SOUND_SERVER);
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"), "{what}");
-        opened
-            .headless
-            .click(opened.control("Cancel").edges.centre());
-        opened.settle();
-        assert_eq!(opened.events(), [], "{what}");
-        assert_eq!(
-            opened.control("Real sound server").checked,
-            Some(false),
-            "{what}"
-        );
-    }
-
-    // On, a click on the row turns it off and takes the keyboard without a ring, so the next Tab
-    // goes on from this switch.
-    let mut on = screens::settings(Section::Advanced);
-    on.more.advanced.real_sound_server = Some(true);
-    opened.display(&on);
-    opened.clear_focus();
-    opened.headless.point_at((1.0, 1.0));
-    opened.settle();
-    let quiet = opened.headless.picture(width, height);
-    opened.tab_to("Real sound server");
-    opened.headless.press(Key::Tab);
-    let next = opened.focused().expect("a control after the switch");
-    assert_ne!(next, "Real sound server");
-    opened
-        .headless
-        .click(opened.text(REAL_SOUND_SERVER_LINE).edges.centre());
-    opened.headless.point_at((1.0, 1.0));
-    opened.settle();
-    assert_eq!(opened.events(), [Event::RealSoundServer(false)]);
-    assert_eq!(opened.focused().as_deref(), Some("Real sound server"));
-    assert_eq!(
-        opened.headless.picture(width, height).difference(&quiet),
-        None,
-        "a ring nobody asked for"
-    );
-    opened.headless.press(Key::Tab);
-    assert_eq!(opened.focused().as_deref(), Some(next.as_str()));
-}
-
 #[test]
 fn reset_of_the_windows_folder_asks_first_and_names_what_stays() {
     let opened = Opened::new(&screens::settings(Section::Proton), SIZES[1]);
@@ -996,18 +740,6 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
             "Sandbox",
             &[Key::Tab, Key::Space],
             vec![Event::SandboxOff(true)],
-        ),
-        (
-            Section::Advanced,
-            "Real sound server",
-            &[Key::Escape],
-            vec![],
-        ),
-        (
-            Section::Advanced,
-            "Real sound server",
-            &[Key::Tab, Key::Space],
-            vec![Event::RealSoundServer(true)],
         ),
         (
             Section::Proton,
@@ -1537,15 +1269,6 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
         .click(opened.control("Sandbox").edges.centre());
     check("sandbox question", &["Keep it on", "Turn it off"]);
     opened.headless.press(Key::Escape);
-    assert_eq!(
-        opened.control("Real sound server").checked,
-        advanced.more.advanced.real_sound_server
-    );
-    opened
-        .headless
-        .click(opened.control("Real sound server").edges.centre());
-    check("real sound server question", &["Cancel", "Turn it on"]);
-    opened.headless.press(Key::Escape);
     opened.display(&screens::settings(Section::Proton));
     opened
         .headless
@@ -1578,7 +1301,6 @@ fn every_settings_text_stands_out_from_what_is_behind_it() {
     // questions.
     let questions = [
         (Section::Advanced, "Sandbox"),
-        (Section::Advanced, "Real sound server"),
         (Section::Proton, "Reset Windows folder"),
     ]
     .map(|(section, asking)| (screens::settings(section), Some(asking)));
@@ -1791,11 +1513,6 @@ fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
             Spot::Sandbox,
             Section::Advanced,
             "The game sees only its own folders and the extra folders.",
-        ),
-        (
-            Spot::RealSoundServer,
-            Section::Advanced,
-            REAL_SOUND_SERVER_LINE,
         ),
         (
             Spot::Recommended(Section::Updates),

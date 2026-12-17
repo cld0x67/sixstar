@@ -132,7 +132,6 @@ pub enum Spot {
     Writable(usize),
     DailyCheck,
     Sandbox,
-    RealSoundServer,
     InterfaceSize,
     StartMaximized,
     /// The section's "Back to recommended".
@@ -277,9 +276,6 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdvancedSettings {
     pub sandbox_off: bool,
-    /// Whether the sandboxed game reaches the desktop's own sound server; `None` where the game
-    /// runs without a sandbox, which has no such option.
-    pub real_sound_server: Option<bool>,
     /// The picture profile's settings, one by one.
     pub profile: Vec<ProfileSetting>,
     pub changed: bool,
@@ -652,8 +648,6 @@ pub enum Event {
     PickProfileSetting(usize, usize),
     /// `true` only after the person confirmed it.
     SandboxOff(bool),
-    /// `true` only after the person confirmed it.
-    RealSoundServer(bool),
     /// Index into [`INTERFACE_SIZES`].
     InterfaceSize(usize),
     StartMaximized(bool),

@@ -95,10 +95,6 @@ pub struct Needs {
     /// The Proton page's HDR switch.
     #[cfg(target_os = "linux")]
     pub hdr: bool,
-    /// The game starts beside the desktop's own sound server in place of the sandbox's sound
-    /// system, which then needs none of its programs.
-    #[cfg(target_os = "linux")]
-    pub real_sound_server: bool,
 }
 
 /// Whether the game runs in the sandbox, and what a trial of it said.
@@ -682,12 +678,7 @@ fn about_system(needs: &Needs, facts: &Facts, nvidia: Option<NvidiaDevices>) -> 
     let mut problems: Vec<Problem> = about_memory(facts.memory).into_iter().collect();
     // Inside Flatpak what the sandbox needs cannot help: its own problem stands for all of it.
     if needs.sandbox != Sandbox::Off && facts.flatpak.is_none() {
-        problems.extend(about_sandbox(
-            &needs.sandbox,
-            needs.real_sound_server,
-            facts,
-            nvidia,
-        ));
+        problems.extend(about_sandbox(&needs.sandbox, facts, nvidia));
     }
     problems.extend(match &facts.python {
         Installed::Absent => Some(Problem::MissingProgram {
@@ -710,15 +701,9 @@ fn about_system(needs: &Needs, facts: &Facts, nvidia: Option<NvidiaDevices>) -> 
     problems
 }
 
-/// What only the sandbox needs. `nvidia` is there when the game runs on NVIDIA's own driver;
-/// with `real_sound_server` the sandbox runs no sound system of its own.
+/// What only the sandbox needs. `nvidia` is there when the game runs on NVIDIA's own driver.
 #[cfg(target_os = "linux")]
-fn about_sandbox(
-    sandbox: &Sandbox,
-    real_sound_server: bool,
-    facts: &Facts,
-    nvidia: Option<NvidiaDevices>,
-) -> Vec<Problem> {
+fn about_sandbox(sandbox: &Sandbox, facts: &Facts, nvidia: Option<NvidiaDevices>) -> Vec<Problem> {
     let mut problems = Vec::new();
     if facts.wayland.is_none() {
         problems.push(Problem::NoWaylandSession);
@@ -750,10 +735,6 @@ fn about_sandbox(
                 .into_iter()
                 .map(|node| Problem::NvidiaDeviceLocked { node }),
         );
-    }
-    // With the real sound server the game gets the desktop's own, and none of these programs runs.
-    if real_sound_server {
-        return problems;
     }
     // Before PulseAudio: installing pipewire-pulse cannot help a PipeWire too old for the sandbox.
     if let Installed::There(version) = &facts.pipewire {

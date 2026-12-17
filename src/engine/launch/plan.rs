@@ -112,9 +112,6 @@ pub struct Fence {
     pub sound: bool,
     /// Whether the game hears the desktop's default input. It has a sound input either way.
     pub microphone: bool,
-    /// Whether the game reaches the desktop's own sound server in place of the sandbox's, which
-    /// then lets it record from every input. Only with `sound`.
-    pub real_sound_server: bool,
     /// The computer whose input nodes udev marks as a gamepad the game sees, or `None` when it sees
     /// none.
     pub controllers: Option<Devices>,
@@ -266,8 +263,6 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         Isolation::Sandbox(Fence {
             sound: settings.sound,
             microphone: settings.microphone,
-            // A silent game has no sound server to be given.
-            real_sound_server: settings.sound && settings.real_sound_server,
             controllers: settings.controllers.then(Devices::host),
             wayland: inputs
                 .wayland
@@ -500,14 +495,9 @@ impl fmt::Display for Start {
         match &self.isolation {
             Isolation::Sandbox(fence) => {
                 let switch = |on| if on { "on" } else { "off" };
-                let server = if fence.real_sound_server {
-                    ", real sound server"
-                } else {
-                    ""
-                };
                 writeln!(
                     f,
-                    "sandbox: on, sound {}, microphone {}{server}",
+                    "sandbox: on, sound {}, microphone {}",
                     switch(fence.sound),
                     switch(fence.microphone)
                 )?;

@@ -4,9 +4,6 @@
 //! samples out of that pipe and plays them on the desktop's default output. With the microphone on,
 //! it records the desktop's default input into another pipe, which is the sandbox's default input.
 //! Nothing but samples passes between the two sides.
-//!
-//! With the real sound server on, the sandbox shows the game the desktop's own sound server
-//! instead, whose sockets [`desktop_server`] finds, and none of this runs.
 
 mod bridge;
 mod desktop;
@@ -14,32 +11,25 @@ mod error;
 mod microphone;
 mod player;
 
-use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::fd::{OwnedFd, RawFd};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use std::{fmt, fs, mem};
+use std::{fmt, mem};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 
 pub use error::{Error, Program};
 
-use crate::engine::sandbox::SoundServer;
 use desktop::Address;
 use player::Player;
 
 const INSIDE: &str = include_str!("audio/inside.sh");
-/// The socket PipeWire's programs connect to unless `PIPEWIRE_REMOTE` names another.
-const PIPEWIRE_SOCKET: &str = "pipewire-0";
-/// Where PipeWire's programs look for a socket named without its folder, the first one set
-/// counting (`pipewire(1)`, "Socket directories").
-const PIPEWIRE_FOLDERS: [&str; 3] = ["PIPEWIRE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "USERPROFILE"];
 /// The numbers [`INSIDE`] knows its descriptors by. A POSIX shell takes one digit.
 const HEARD: RawFd = 7;
 const SAMPLES: RawFd = 8;
@@ -152,44 +142,6 @@ pub fn check() -> Result<(), Error> {
         Some(&missing) => Err(Error::Missing(missing)),
         None => Ok(()),
     }
-}
-
-/// The sockets through which the desktop's own programs reach its sound server, found where those
-/// programs look for them in the session whose variables `environment` holds: PipeWire's, and the
-/// PulseAudio one that PipeWire provides. One that is no socket is left out.
-///
-/// # Errors
-///
-/// [`Error::NoDesktopServer`] when neither is there.
-pub fn desktop_server(environment: &BTreeMap<OsString, OsString>) -> Result<SoundServer, Error> {
-    let variable = |name: &str| {
-        environment
-            .get(OsStr::new(name))
-            .filter(|value| !value.is_empty())
-            .cloned()
-    };
-    let remote = variable("PIPEWIRE_REMOTE").map_or_else(|| PIPEWIRE_SOCKET.into(), PathBuf::from);
-    let pipewire = if remote.is_absolute() {
-        Some(remote)
-    } else {
-        PIPEWIRE_FOLDERS
-            .into_iter()
-            .find_map(&variable)
-            .map(|folder| PathBuf::from(folder).join(remote))
-    };
-    let pulse = Address::find(variable).map(|address| address.0);
-    let server = SoundServer {
-        pipewire: pipewire.filter(|path| is_socket(path)),
-        pulse: pulse.filter(|path| is_socket(path)),
-    };
-    if server.pipewire.is_none() && server.pulse.is_none() {
-        return Err(Error::NoDesktopServer);
-    }
-    Ok(server)
-}
-
-fn is_socket(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|found| found.file_type().is_socket())
 }
 
 impl Audio {
@@ -312,94 +264,8 @@ fn is_program(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
 
     use super::*;
-
-    /// A session's folders, with sockets listening where the variables lead, and a file and a
-    /// folder that are no socket.
-    #[test]
-    fn the_desktops_sound_server_is_found_where_its_programs_look() {
-        let made = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(made.path()).unwrap();
-        let at = |path: &str| root.join(path);
-        for folder in ["runtime/pulse", "own", "other"] {
-            fs::create_dir_all(at(folder)).unwrap();
-        }
-        let _listening: Vec<UnixListener> = [
-            "runtime/pipewire-0",
-            "runtime/pulse/native",
-            "own/pipewire-own",
-            "other/pulse-socket",
-        ]
-        .into_iter()
-        .map(|socket| UnixListener::bind(at(socket)).unwrap())
-        .collect();
-        fs::write(at("own/not-a-socket"), "").unwrap();
-        let found = |variables: &[(&str, PathBuf)]| {
-            let environment = variables
-                .iter()
-                .map(|(name, value)| (OsString::from(name), value.clone().into_os_string()))
-                .collect();
-            desktop_server(&environment).map(|server| (server.pipewire, server.pulse))
-        };
-        let runtime = ("XDG_RUNTIME_DIR", at("runtime"));
-        let both = (
-            Some(at("runtime/pipewire-0")),
-            Some(at("runtime/pulse/native")),
-        );
-        let pulse_named = format!("unix:{}", at("other/pulse-socket").display());
-        for (variables, expected) in [
-            (vec![runtime.clone()], Some(both.clone())),
-            // PipeWire's own folder comes first, and a socket named alone lies in it.
-            (
-                vec![
-                    runtime.clone(),
-                    ("PIPEWIRE_RUNTIME_DIR", at("own")),
-                    ("PIPEWIRE_REMOTE", "pipewire-own".into()),
-                ],
-                Some((
-                    Some(at("own/pipewire-own")),
-                    Some(at("runtime/pulse/native")),
-                )),
-            ),
-            // A full path is taken as it is, and PulseAudio's variable names its own socket.
-            (
-                vec![
-                    runtime.clone(),
-                    ("PIPEWIRE_REMOTE", at("own/pipewire-own")),
-                    ("PULSE_SERVER", pulse_named.into()),
-                ],
-                Some((Some(at("own/pipewire-own")), Some(at("other/pulse-socket")))),
-            ),
-            // A file or a folder in a socket's place is left out.
-            (
-                vec![runtime.clone(), ("PIPEWIRE_REMOTE", at("own/not-a-socket"))],
-                Some((None, Some(at("runtime/pulse/native")))),
-            ),
-            (
-                vec![runtime.clone(), ("PULSE_SERVER", at("own"))],
-                Some((Some(at("runtime/pipewire-0")), None)),
-            ),
-            // An empty variable counts as unset.
-            (
-                vec![runtime.clone(), ("PIPEWIRE_RUNTIME_DIR", PathBuf::new())],
-                Some(both),
-            ),
-            // Nothing named, or a runtime folder without either socket.
-            (vec![], None),
-            (vec![("XDG_RUNTIME_DIR", at("other"))], None),
-        ] {
-            let found = found(&variables);
-            match expected {
-                Some(expected) => assert_eq!(found.unwrap(), expected, "{variables:?}"),
-                None => assert!(
-                    matches!(found, Err(Error::NoDesktopServer)),
-                    "{variables:?}: {found:?}"
-                ),
-            }
-        }
-    }
 
     /// One that hears the sandbox on `word`, with nothing else on.
     fn listening(word: PipeReader) -> Audio {

@@ -53,7 +53,7 @@ const COMMAND: u32 = u32::MAX;
 
 /// Where the desktop's sound server listens.
 #[derive(Debug, Clone)]
-pub(super) struct Address(pub(super) PathBuf);
+pub(super) struct Address(PathBuf);
 
 impl Address {
     /// Finds it the way PulseAudio's own programs do, or `None` in a session without a runtime
@@ -62,8 +62,7 @@ impl Address {
         Self::find(|name| env::var_os(name).filter(|value| !value.is_empty()))
     }
 
-    /// Finds it in the session whose variables `variable` gives, each `None` when unset or empty.
-    pub(super) fn find(variable: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+    fn find(variable: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
         // A list of servers, each with `{machine}` before it when it counts on one machine only.
         // One that is no file is a server on another machine.
         let named = variable("PULSE_SERVER").and_then(|servers| {

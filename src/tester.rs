@@ -31,8 +31,6 @@ pub(crate) fn report() -> String {
         // The person's switches are the window's and `--play`'s too.
         #[cfg(target_os = "linux")]
         hdr: false,
-        #[cfg(target_os = "linux")]
-        real_sound_server: false,
     };
     text(&hardware::check(&Computer::this(), &needs))
 }

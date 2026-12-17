@@ -21,7 +21,7 @@ export enum SectionView {
 /// A control of Settings.
 export enum SpotView {
     none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
-    daily, sandbox, real-sound-server, interface-size, start-maximized, recommended
+    daily, sandbox, interface-size, start-maximized, recommended
 }
 
 /// A folder the game may reach beside its own.
@@ -50,9 +50,6 @@ export global SettingsView {
     in property <PageView> page;
     in property <SectionView> section;
     in property <bool> sandbox-off;
-    /// The game runs in a sandbox here, whose real sound server option is shown.
-    in property <bool> real-sound-server-offered;
-    in property <bool> real-sound-server;
 
     in property <[string]> builds;
     in property <int> build;
@@ -139,7 +136,6 @@ export global SettingsView {
     callback daily-check(on: bool);
     callback pick-profile-setting(index: int, choice: int);
     callback sandbox-off-asked(off: bool);
-    callback real-sound-server-asked(on: bool);
     callback pick-interface-size(index: int);
     callback start-maximized-switched(on: bool);
     callback pick-log(index: int);
@@ -223,9 +219,6 @@ component Row inherits Rectangle {
 /// A square switch of 40 by 22.
 component Switch inherits Control {
     in property <bool> on;
-    /// The row around the switch is under the pointer or pressed, which the switch shows too.
-    in property <bool> row-hover;
-    in property <bool> row-pressed;
 
     width: 40 * Size.px;
     height: 22 * Size.px;
@@ -235,8 +228,8 @@ component Switch inherits Control {
 
     SwitchBox {
         on: root.on;
-        hover: root.has-hover || root.row-hover;
-        pressed: root.pressed || root.row-pressed;
+        hover: root.has-hover;
+        pressed: root.pressed;
     }
 }
 
@@ -1001,15 +994,6 @@ component UpdatesSection inherits VerticalLayout {
 component AdvancedSection inherits VerticalLayout {
     private property <length> arrow-size: Size.at(26, 28);
 
-    /// Turns the real sound server off at once, or asks before it goes on.
-    function toggle-real-sound-server() {
-        if (SettingsView.real-sound-server) {
-            SettingsView.real-sound-server-asked(false);
-        } else {
-            Question.asking = Asking.real-sound-server;
-        }
-    }
-
     Row {
         //the sandbox switch's name.
         label: "Sandbox";
@@ -1020,7 +1004,7 @@ component AdvancedSection inherits VerticalLayout {
         problem: SettingsView.under("", SpotView.sandbox);
         least-height: Size.at(47, 60);
         controls-width: 56 * Size.px;
-        last: !SettingsView.real-sound-server-offered && SettingsView.profile-settings.length == 0;
+        last: SettingsView.profile-settings.length == 0;
 
         Switch {
             x: parent.width - self.width;
@@ -1040,49 +1024,6 @@ component AdvancedSection inherits VerticalLayout {
                 } else {
                     Question.asking = Asking.sandbox-off;
                 }
-            }
-        }
-    }
-
-    // While it is on, no line says so: the question before it is the only warning.
-    if SettingsView.real-sound-server-offered: Row {
-        // PLACEHOLDER(copy): the real sound server's switch, its line, and what a screen reader
-        // calls the switch.
-        label: "Real sound server";
-        line: "The game uses your desktop's sound server in place of the sandbox's own.";
-        problem: SettingsView.under("", SpotView.real-sound-server);
-        least-height: Size.at(47, 60);
-        controls-width: 56 * Size.px;
-        last: SettingsView.profile-settings.length == 0;
-
-        // A click anywhere on the row works the switch; the switch's own touch stays above this.
-        row-tap := TouchArea {
-            width: parent.width;
-            height: parent.height;
-            mouse-cursor: pointer;
-            clicked => {
-                Press.by-pointer = true;
-                server.take-focus();
-                root.toggle-real-sound-server();
-            }
-        }
-
-        server := Switch {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            name: "Real sound server";
-            on: SettingsView.real-sound-server;
-            row-hover: row-tap.has-hover;
-            row-pressed: row-tap.pressed;
-            property <bool> asking: Question.asking == Asking.real-sound-server;
-            // The answer gives the keyboard back here.
-            changed asking => {
-                if (!self.asking) {
-                    self.take-focus();
-                }
-            }
-            activated => {
-                root.toggle-real-sound-server();
             }
         }
     }
@@ -1626,21 +1567,6 @@ export component Questions inherits Rectangle {
             Question.asking = Asking.nothing;
             if (risky) {
                 SettingsView.sandbox-off-asked(true);
-            }
-        }
-    }
-
-    if Question.asking == Asking.real-sound-server: QuestionBox {
-        // PLACEHOLDER(copy): the question before the real sound server goes on, and its answers.
-        text: "Turn on the real sound server? The game can then record from your microphone and see your audio devices.";
-        safe-text: "CANCEL";
-        safe-name: "Cancel";
-        risky-text: "TURN IT ON";
-        risky-name: "Turn it on";
-        answered(risky) => {
-            Question.asking = Asking.nothing;
-            if (risky) {
-                SettingsView.real-sound-server-asked(true);
             }
         }
     }
