@@ -3,6 +3,7 @@
 mod built_in;
 mod fixes;
 mod frame_generation;
+mod frames;
 mod launching;
 mod picking;
 #[cfg(windows)]
