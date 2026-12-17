@@ -381,6 +381,7 @@ fn read_list(text: &str) -> Result<List, Refused> {
     Lists::open_from(Path::new(NOWHERE), READ_KEY, text).map(|lists| lists.current().clone())
 }
 
+/// A build names no file: its maker's newest release decides them, so none is measured here.
 fn file_pointers(root: &Value) -> Vec<(String, Part)> {
     let mut found = Vec::new();
     let Some(object) = root.as_object() else {
@@ -417,7 +418,6 @@ fn file_pointers(root: &Value) -> Vec<(String, Part)> {
             }
         }
     }
-    // A build's files come from its maker's newest release and are never measured here.
     if let Some(mods) = object.get("mods").and_then(Value::as_array) {
         for (place, entry) in mods.iter().enumerate() {
             let Some(files) = entry.get("files").and_then(Value::as_array) else {

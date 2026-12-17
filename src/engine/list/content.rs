@@ -515,7 +515,7 @@ pub struct Mod {
 pub struct ModFile {
     pub file: File,
     /// The paths inside an archive, or the one name a plain file is installed under: at least
-    /// one, each relative, without `.` or `..`, and nothing Windows refuses in a file name.
+    /// one, each relative, without `.` or `..`, and no character Windows refuses in a file name.
     pub installed: Vec<String>,
 }
 
@@ -603,7 +603,7 @@ pub enum Fault {
     NothingInstalled,
     #[error("\"{0}\" is not a plain path inside its file")]
     Installed(String),
-    #[error("a plain file is installed under one name without a folder")]
+    #[error("a plain file is installed under more than one name or in a subfolder")]
     PlainInstalled,
     #[error("\"{0}\" is installed twice")]
     InstalledTwice(String),

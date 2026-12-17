@@ -1265,7 +1265,7 @@ fn broken_build_or_mod_costs_itself_alone() {
         format!("the repository \"{text}\" is not an https address like https://host/owner/name")
     };
     let inside = |shown: &str| format!("\"{shown}\" is not a plain path inside its file");
-    let one_name = "a plain file is installed under one name without a folder";
+    let one_name = "a plain file is installed under more than one name or in a subfolder";
     let mut second_zip = file("other.zip", "zip");
     second_zip["installed"] = json!(["Trainer/trainer.asi"]);
     let mut exact: Vec<(&str, &Value, &str, Value, String)> = vec![
