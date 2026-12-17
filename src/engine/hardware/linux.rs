@@ -17,6 +17,8 @@ use rustix::process::{Signal, set_parent_process_death_signal};
 
 use super::cards::{Maker, abandon};
 use super::check::{NamespaceRule, PIPEWIRE, PYTHON, SOUND_PROGRAMS};
+use super::display;
+use crate::engine::list::Size;
 
 /// The folders the sandbox finds programs in.
 const PROGRAM_FOLDERS: [&str; 3] = ["/usr/local/bin", "/usr/bin", "/bin"];
@@ -33,6 +35,8 @@ const PORTAL_PARTS: &str = "xdg-desktop-portal/portals";
 const FILE_CHOOSER: &str = "org.freedesktop.impl.portal.FileChooser";
 /// The first kernel with `/dev/ntsync`.
 const NTSYNC_KERNEL: (u32, u32) = (6, 14);
+/// Where the kernel says which of the processor's threads are online, as ranges such as `0-23`.
+const CPU_ONLINE: &str = "/sys/devices/system/cpu/online";
 /// The name of the running kernel, which its modules lie under.
 const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const MODULES: &str = "/usr/lib/modules";
@@ -138,6 +142,10 @@ pub(super) struct Facts {
     pub(super) wayland: Option<PathBuf>,
     /// Bytes.
     pub(super) memory: Option<u64>,
+    /// The processor's threads.
+    pub(super) threads: Option<u32>,
+    /// The session's largest output, in pixels.
+    pub(super) display: Option<Size>,
     /// Bytes the person can still write where the data folder lies.
     pub(super) space: Option<u64>,
     /// Those of [`SOUND_PROGRAMS`] that are there.
@@ -268,9 +276,13 @@ impl Facts {
 
 pub(super) fn facts(computer: &Computer, data_folder: &Path) -> Facts {
     let modules = running_modules(computer);
+    let wayland = wayland(computer);
+    let display = wayland.as_deref().and_then(display::size);
     Facts {
-        wayland: wayland(computer),
+        wayland,
         memory: memory(computer),
+        threads: threads(computer),
+        display,
         space: space(data_folder),
         programs: SOUND_PROGRAMS
             .into_iter()
@@ -439,6 +451,25 @@ fn memory(computer: &Computer) -> Option<u64> {
         .find_map(|line| line.strip_prefix("MemTotal:"))?;
     let kibibytes: u64 = total.trim().strip_suffix("kB")?.trim_end().parse().ok()?;
     kibibytes.checked_mul(1024)
+}
+
+/// The threads the kernel has online: the numbers in the ranges it names, such as `0-23` or
+/// `0-3,8-11`.
+fn threads(computer: &Computer) -> Option<u32> {
+    let text = fs::read_to_string(computer.at(CPU_ONLINE)).ok()?;
+    let online = |range: &str| -> Option<u32> {
+        let mut ends = range.trim().split('-');
+        let from: u32 = ends.next()?.parse().ok()?;
+        // A number alone is one thread.
+        let Some(to) = ends.next() else {
+            return Some(1);
+        };
+        if ends.next().is_some() {
+            return None;
+        }
+        to.parse::<u32>().ok()?.checked_sub(from)?.checked_add(1)
+    };
+    text.split(',').map(online).sum()
 }
 
 fn space(folder: &Path) -> Option<u64> {

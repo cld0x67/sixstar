@@ -1,5 +1,6 @@
 //! A run nobody plays, for the README's chart and preset sheet: larp follows a route, the game is
-//! stopped a set time after it reached the world, and what larp counted meanwhile is summed up.
+//! stopped a set time after it reached the world, and what larp counted meanwhile is summed up,
+//! beside what the game's processes used meanwhile: their memory and their share of the processor.
 //!
 //! The world begins with larp's first frame-rate line of 500 draws a frame or more: its title
 //! screen and loading draw a few dozen. Everything is read from larp's own lines after that one.
@@ -13,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::game::{Game, Outcome};
+use super::processes;
 use crate::engine::watch::{self, Status, lines::Lines};
 
 /// A frame-rate line of this many draws a frame or more is a frame of the world.
@@ -73,6 +75,33 @@ pub struct Benched {
     pub cut: Option<Cut>,
     /// What larp counted in the world, when it wrote a frame-rate line there.
     pub summary: Option<Summary>,
+    /// What the game's processes used in the world.
+    pub usage: Usage,
+}
+
+/// What the game's processes used while the bench measured, in numbers alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Usage {
+    /// The most its processes held resident at once, in MiB.
+    pub ram: Option<u64>,
+    /// Their processor time over the time that passed, as a share of the whole processor: 100 when
+    /// every thread of the computer was busy.
+    pub processor_load: Option<f64>,
+}
+
+impl fmt::Display for Usage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const NOT_MEASURED: &str = "not measured";
+        match self.ram {
+            Some(mib) => writeln!(f, "ram: {mib} MiB at most")?,
+            None => writeln!(f, "ram: {NOT_MEASURED}")?,
+        }
+        match self.processor_load {
+            Some(load) => writeln!(f, "processor load: {load:.1}% of the whole processor")?,
+            None => writeln!(f, "processor load: {NOT_MEASURED}")?,
+        }
+        Ok(())
+    }
 }
 
 /// What larp counted in the world, in numbers alone.
@@ -93,16 +122,25 @@ pub struct Summary {
     pub video_memory: Option<u64>,
 }
 
-/// Watches `game` until it ends, and stops it as `timing` says. Then sums up larp's lines.
+/// Watches `game` until it ends, and stops it as `timing` says. Then sums up larp's lines, and
+/// what the game's processes used from the world on: the most memory they held, and their processor
+/// time between the first and the last look in the world over that time, as a share of the
+/// `threads` of the computer.
 ///
 /// `told` learns the game's status at each look, and when the game reached the world.
 #[must_use]
-pub fn bench(mut game: Game, timing: Timing, mut told: impl FnMut(Told<'_>)) -> Benched {
+pub fn bench(
+    mut game: Game,
+    timing: Timing,
+    threads: Option<u32>,
+    mut told: impl FnMut(Told<'_>),
+) -> Benched {
     let started = Instant::now();
     let mut lines = Lines::new(game.log.clone());
     let mut measure = Measure::default();
     let mut world_at: Option<Instant> = None;
     let mut cut = None;
+    let mut used = Used::default();
     while !game.has_ended() {
         let status = game.status();
         told(Told::Status(&status));
@@ -111,6 +149,9 @@ pub fn bench(mut game: Game, timing: Timing, mut told: impl FnMut(Told<'_>)) -> 
         if world_at.is_none() && measure.in_the_world() {
             world_at = Some(now);
             told(Told::World(now.saturating_duration_since(started)));
+        }
+        if measure.in_the_world() {
+            used.look(now, game.usage());
         }
         let due = match world_at {
             Some(at) => timing
@@ -138,6 +179,46 @@ pub fn bench(mut game: Game, timing: Timing, mut told: impl FnMut(Told<'_>)) -> 
         world_after: world_at.map(|at| at.saturating_duration_since(started)),
         cut,
         summary: measure.summary(),
+        usage: used.usage(threads),
+    }
+}
+
+/// What the game's processes used, kept from look to look in the world.
+#[derive(Debug, Default)]
+struct Used {
+    /// The most memory the processes held at one look, in bytes.
+    resident: Option<u64>,
+    /// The first look in the world and the last one, with the processor time at each.
+    first: Option<(Instant, Duration)>,
+    last: Option<(Instant, Duration)>,
+}
+
+impl Used {
+    fn look(&mut self, now: Instant, usage: processes::Usage) {
+        if let Some(bytes) = usage.resident {
+            self.resident = Some(self.resident.map_or(bytes, |most| most.max(bytes)));
+        }
+        let look = Some((now, usage.processor_time));
+        if self.first.is_none() {
+            self.first = look;
+        }
+        self.last = look;
+    }
+
+    fn usage(&self, threads: Option<u32>) -> Usage {
+        let load = self
+            .first
+            .zip(self.last)
+            .and_then(|((start, then), (end, now))| {
+                let seconds = end.checked_duration_since(start)?.as_secs_f64();
+                let busy = now.checked_sub(then)?.as_secs_f64();
+                let threads = f64::from(threads.filter(|&threads| threads > 0)?);
+                (seconds > 0.0).then(|| 100.0 * busy / seconds / threads)
+            });
+        Usage {
+            ram: self.resident.map(|bytes| bytes >> 20),
+            processor_load: load,
+        }
     }
 }
 
@@ -353,4 +434,29 @@ fn days_since_1970(year: i32, month: i32, day: i32) -> i32 {
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
     era * 146_097 + of_era_days - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::super::processes;
+    use super::Used;
+
+    /// A look whose processes could not be read says nothing about memory, never 0, and one that
+    /// could keeps the most it saw.
+    #[test]
+    fn a_look_that_could_not_read_the_memory_leaves_it_absent() {
+        let now = Instant::now();
+        let look = |resident| processes::Usage {
+            processor_time: Duration::ZERO,
+            resident,
+        };
+        let mut used = Used::default();
+        used.look(now, look(None));
+        assert_eq!(used.usage(Some(4)).ram, None);
+        used.look(now, look(Some(64 << 20)));
+        used.look(now, look(None));
+        assert_eq!(used.usage(Some(4)).ram, Some(64));
+    }
 }

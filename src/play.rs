@@ -23,8 +23,6 @@ use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::fetch::Cancel;
 #[cfg(target_os = "linux")]
 use sixstar::engine::find::join::{self, Originals};
-#[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::hardware::Card;
 #[cfg(target_os = "linux")]
 use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
 #[cfg(target_os = "linux")]
@@ -34,9 +32,11 @@ use sixstar::engine::launch::{self, Desktop, Inputs, Signals, Start};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::launch::{Game, Outcome};
 #[cfg(target_os = "linux")]
+use sixstar::engine::list::CardMaker;
+#[cfg(target_os = "linux")]
 use sixstar::engine::list::Lists;
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::list::{CardMaker, List, Setting};
+use sixstar::engine::list::{List, Setting};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
@@ -64,8 +64,14 @@ const REFUSED: u8 = 2;
 pub(crate) struct Changes {
     /// The id of a preset of the signed list, in place of the one the settings name.
     pub(crate) preset: Option<String>,
+    /// larp's `--card-budget`, in MiB as written, in place of a smaller card for a weaker PC.
+    pub(crate) card_budget: Option<String>,
     pub(crate) sandbox_off: bool,
 }
+
+/// The setting larp's card budget goes through.
+#[cfg(target_os = "linux")]
+const CARD_BUDGET: &str = "--card-budget";
 
 #[cfg(target_os = "linux")]
 impl Changes {
@@ -73,8 +79,24 @@ impl Changes {
         if let Some(id) = &self.preset {
             settings.profile = Profile::named(id.clone());
         }
+        if let Some(budget) = &self.card_budget {
+            settings
+                .profile_switches
+                .insert(CARD_BUDGET.to_owned(), budget.clone());
+        }
         settings.sandbox_off |= self.sandbox_off;
     }
+}
+
+/// The bench's card budget, as the settings table takes it or not, before anything starts.
+#[cfg(target_os = "linux")]
+fn budget(changes: Option<&Changes>) -> Result<(), String> {
+    let Some(budget) = changes.and_then(|changes| changes.card_budget.as_deref()) else {
+        return Ok(());
+    };
+    Setting::new(CARD_BUDGET, budget)
+        .map(drop)
+        .map_err(|why| format!("the card budget cannot be used: {why}"))
 }
 
 /// A start made from the settings, with the claim on the folders that a launcher holds while its
@@ -84,6 +106,8 @@ pub(crate) struct Planned {
     pub(crate) start: Start,
     /// The id of the preset the start was made with.
     pub(crate) preset: Option<String>,
+    /// The computer the start was made on, as its check said.
+    pub(crate) computer: preset::Computer,
     updates: Updates,
     /// Whether a game that starts records the versions it started: `--play` alone, never
     /// `print-start` or `bench`.
@@ -164,6 +188,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         .settings
         .data_folder
         .unwrap_or_else(|| folders.data.clone());
+    budget(bench)?;
     // Before the claim on the folders, which a window that plays holds too.
     if play && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
         return Err("the game is already running: stop it first".to_owned());
@@ -180,6 +205,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         || Sandbox::tried(sandbox::check()),
         |needs| hardware::check(&Computer::this(), needs),
     )?;
+    let computer = preset::Computer::of(&report);
 
     let host = Host {
         person_home: env::home_dir().ok_or("there is no home folder")?,
@@ -202,8 +228,14 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     if missing > 0 {
         return Err(not_set_up(missing));
     }
-    // Everything below writes into the data folder only through this judgement of it.
-    let data = state.judge().map_err(|error| match error {
+    // Everything below writes into the data folder only through this judgement of it. A bench run
+    // leaves the settings file as it was.
+    let data = if bench.is_some() {
+        state.judge_keeping_settings()
+    } else {
+        state.judge()
+    }
+    .map_err(|error| match error {
         StartError::GameNotChosen => {
             "choose the game's folder and exe in Sixstar's window first".to_owned()
         }
@@ -211,7 +243,8 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     })?;
     let ready = ready_without_downloads(&data, &files, &host)?;
     let joined = joined(&settings, &ready)?;
-    let (preset_id, preset) = updates.with_lists(|lists| preset(lists.current(), &settings, card));
+    let (preset_id, preset) =
+        updates.with_lists(|lists| preset(lists.current(), &settings, &computer));
     let log = RunLog::create(&data).map_err(|error| error.to_string())?;
     let processors = thread::available_parallelism().map_or(4, usize::from);
     let start = launch::plan(&Inputs {
@@ -229,6 +262,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     Ok(Planned {
         start,
         preset: preset_id,
+        computer,
         updates,
         record: play && bench.is_none(),
         host,
@@ -361,26 +395,19 @@ fn joined(settings: &Settings, ready: &Ready) -> Result<join::Joined, String> {
     .map_err(|error| error.to_string())
 }
 
-/// The id and the settings of the preset the person chose, or else the one picked for the card, as
-/// the window picks it, with the person's own changes over them. Without a window the display is
-/// unknown, so a choice for a display size keeps larp's own value.
+/// The id and the settings of the preset the person chose, or else the one picked for the computer
+/// the check described, with the person's own changes over them.
 #[cfg(any(target_os = "linux", windows))]
-fn preset(list: &List, settings: &Settings, card: Option<&Card>) -> (Option<String>, Vec<Setting>) {
-    let computer = preset::Computer {
-        card: card.map(|card| preset::Card {
-            name: card.name.clone(),
-            maker: CardMaker::of(card),
-            video_memory: Some(card.video_memory),
-        }),
-        ram: None,
-        threads: None,
-        display: None,
-    };
+fn preset(
+    list: &List,
+    settings: &Settings,
+    computer: &preset::Computer,
+) -> (Option<String>, Vec<Setting>) {
     let chosen = match &settings.profile {
         Profile::Named { name, .. } => Some(name.as_str()),
         Profile::Automatic { .. } | Profile::Unknown { .. } => None,
     };
-    let picked = preset::pick(list, &computer, chosen);
+    let picked = preset::pick(list, computer, chosen);
     if let Some(picked) = &picked
         && let Some(gone) = &picked.gone
     {
@@ -390,7 +417,7 @@ fn preset(list: &List, settings: &Settings, card: Option<&Card>) -> (Option<Stri
         ));
     }
     let preset = picked.map(|picked| picked.preset);
-    let launch = Launch::new(preset, &computer, &settings.profile_switches);
+    let launch = Launch::new(preset, computer, &settings.profile_switches);
     for left_out in &launch.unusable {
         say(&format!(
             "the change of {} is left out: {}",
@@ -522,7 +549,7 @@ pub(crate) fn say(line: &str) {
 mod tests {
     use std::path::PathBuf;
 
-    use sixstar::engine::hardware::{Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
+    use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
     use sixstar::engine::launch::KeptAwake;
     use sixstar::engine::list::{Choice, Preset, Size, Source, When};
     use sixstar::engine::watch::{Crash, Ending};
@@ -576,6 +603,7 @@ mod tests {
             memory_to: Some(7000),
             ram_from: 16_384,
             cores_from: 4,
+            needs: Vec::new(),
             settings: vec![
                 choice("LARP_UPSCALER", "dlss", maker(CardMaker::Nvidia)),
                 choice("LARP_UPSCALER", "off", When::default()),
@@ -600,6 +628,7 @@ mod tests {
             memory_to: None,
             ram_from: 16_384,
             cores_from: 6,
+            needs: Vec::new(),
             settings: vec![
                 choice("LARP_UPSCALER", "dlss", maker(CardMaker::Nvidia)),
                 choice("LARP_UPSCALER", "fsr", maker(CardMaker::Amd)),
@@ -645,12 +674,91 @@ mod tests {
         settings
     }
 
+    fn computer(card: Option<&Card>) -> preset::Computer {
+        preset::Computer {
+            card: card.map(|card| preset::Card {
+                name: card.name.clone(),
+                maker: CardMaker::of(card),
+                video_memory: Some(card.video_memory),
+            }),
+            ..preset::Computer::default()
+        }
+    }
+
     fn chosen(settings: &Settings, card: Option<&Card>) -> Vec<String> {
-        preset(&with_presets(), settings, card)
+        preset(&with_presets(), settings, &computer(card))
             .1
             .iter()
             .map(|setting| format!("{}={}", setting.name(), setting.value()))
             .collect()
+    }
+
+    /// A card of 24 GB on a display of `size`, checked on a computer of 64 GiB and 24 threads.
+    fn found(size: Option<(u32, u32)>, with_card: bool) -> preset::Computer {
+        let card =
+            with_card.then(|| card("AMD Radeon RX 7900 XTX (RADV NAVI31)", Maker::Amd, 24_576));
+        preset::Computer::of(&Report {
+            cards: card.iter().cloned().collect(),
+            card,
+            wayland: None,
+            memory: Some(64 << 30),
+            threads: Some(24),
+            display: size.map(|(width, height)| Size { width, height }),
+            problems: Vec::new(),
+        })
+    }
+
+    /// The computer the check described picks as the window does: a 24 GB card gets Very High at
+    /// the display's size, 4K only on a 4K display; with no card the lightest preset counts.
+    #[test]
+    fn the_preset_follows_the_display_and_the_card_the_check_found() {
+        let settings = Settings::default();
+        let (id, chosen) = preset(&built_in(), &settings, &found(Some((3840, 2160)), true));
+        assert_eq!(id.as_deref(), Some("very-high"));
+        assert!(
+            chosen
+                .iter()
+                .any(|set| set.name() == "LARP_RESOLUTION" && set.value() == "3840x2160"),
+            "{chosen:?}"
+        );
+        let (id, chosen) = preset(&built_in(), &settings, &found(Some((1920, 1080)), true));
+        assert_eq!(id.as_deref(), Some("very-high"));
+        assert!(
+            chosen
+                .iter()
+                .any(|set| set.name() == "LARP_RESOLUTION" && set.value() == "1920x1080"),
+            "{chosen:?}"
+        );
+        let (id, chosen) = preset(&built_in(), &settings, &found(None, false));
+        assert_eq!(id.as_deref(), Some("very-low"));
+        assert!(
+            chosen
+                .iter()
+                .any(|set| set.name() == "LARP_RESOLUTION" && set.value() == "1280x720"),
+            "{chosen:?}"
+        );
+    }
+
+    /// The bench's card budget reaches the start as the person's own change would, and only for
+    /// that start; one the table does not take refuses before anything starts.
+    #[test]
+    fn a_card_budget_the_table_does_not_take_is_refused_before_anything_starts() {
+        assert_eq!(budget(None), Ok(()));
+        let with = |budget: &str| Changes {
+            card_budget: Some(budget.to_owned()),
+            ..Changes::default()
+        };
+        assert_eq!(budget(Some(&with("13500"))), Ok(()));
+        for refused in ["0", "05", "abc", "1_048_577", ""] {
+            assert_eq!(
+                budget(Some(&with(refused))),
+                Err(format!(
+                    "the card budget cannot be used: the setting --card-budget does not take the \
+                     value {refused:?}"
+                )),
+                "{refused:?}"
+            );
+        }
     }
 
     /// The maker, the memory and the family that the card's name gives fit; a display never does.
@@ -758,8 +866,9 @@ mod tests {
         );
     }
 
-    /// The bench names a preset and may turn the sandbox off; nothing else of the settings moves,
-    /// and a sandbox the person turned off stays off.
+    /// The bench names a preset, a card budget and may turn the sandbox off; nothing else of the
+    /// settings moves, a card budget of the person's gives way to the bench's, and a sandbox the
+    /// person turned off stays off.
     #[test]
     fn bench_changes_the_preset_and_the_sandbox_alone() {
         let mut person = Settings::default();
@@ -767,15 +876,22 @@ mod tests {
         person
             .profile_switches
             .insert("LARP_FRAME_RATE".to_owned(), "40".to_owned());
+        person
+            .profile_switches
+            .insert("--card-budget".to_owned(), "9000".to_owned());
         let mut changed = person.clone();
         Changes {
             preset: Some("high".to_owned()),
+            card_budget: Some("13500".to_owned()),
             sandbox_off: true,
         }
         .apply(&mut changed);
         let mut expected = person.clone();
         expected.profile = Profile::named("high".to_owned());
         expected.sandbox_off = true;
+        expected
+            .profile_switches
+            .insert("--card-budget".to_owned(), "13500".to_owned());
         assert_eq!(changed, expected);
 
         let mut unchanged = person.clone();
@@ -814,6 +930,8 @@ mod tests {
             card: None,
             wayland: None,
             memory: None,
+            threads: None,
+            display: None,
             problems,
         }
     }

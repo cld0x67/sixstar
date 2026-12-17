@@ -149,6 +149,7 @@ impl Desk {
                 launcher,
                 facts: Some(Facts {
                     memory: Some(32 * GIB),
+                    threads: Some(24),
                     space: Some(500 * GIB),
                     system_folder: Some(system),
                     gpu_preferences: BTreeMap::new(),
@@ -563,6 +564,14 @@ fn a_card_of_its_own_that_can_run_larp_and_has_more_memory_is_picked() {
             "{adapters:?}"
         );
     }
+}
+
+/// The report carries the threads the check found; the window knows its own display on Windows.
+#[test]
+fn the_report_carries_the_threads_the_check_found() {
+    let desk = Desk::new();
+    let report = desk.report();
+    assert_eq!((report.threads, report.display), (Some(24), None));
 }
 
 #[test]

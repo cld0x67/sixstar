@@ -122,6 +122,14 @@ fn bench_switches_reach_no_other_start() {
             ["print-start", "--route", "route.txt"].as_slice(),
             format!("{program} print-start"),
         ),
+        (
+            ["--play", "--card-budget", "13500"].as_slice(),
+            format!("{program} --play"),
+        ),
+        (
+            ["print-start", "--card-budget", "13500"].as_slice(),
+            format!("{program} print-start"),
+        ),
     ] {
         let flag = args[1];
         let refused = format!(

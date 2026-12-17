@@ -23,6 +23,7 @@ use crate::engine::find::{
 use crate::engine::hardware::{self, Card, Computer, Maker, Needs, Problem, Report, Sandbox};
 use crate::engine::launch::{self, Desktop, Game, Start};
 use crate::engine::list::{CardMaker, Larp, Lists, Setting, Size, System};
+use crate::engine::preset;
 use crate::engine::sandbox;
 use crate::engine::setup::{self, Files, Host, Ready, SetupError};
 use crate::engine::state::{
@@ -2410,7 +2411,7 @@ impl Worker {
     }
 
     /// What stands beside Play: the job under way, else the first thing that stops the game, else
-    /// how the last game ended, else advice.
+    /// how the last game ended, else a card short of the preset's video memory, else advice.
     fn stage(&self) -> Stage {
         if let Some(job) = &self.job {
             return job_stage(job);
@@ -2427,14 +2428,47 @@ impl Worker {
         if let Some(recovered) = &self.recovered {
             return Stage::Advised(recovered.clone());
         }
-        match self
-            .report
-            .as_ref()
-            .and_then(|report| report.problems.first())
-        {
+        if let Some(short) = self.short_memory() {
+            return Stage::Advised(short);
+        }
+        // The preset's need at the game's size decides whether the card has video memory enough:
+        // larp's one figure for every preset would warn the cards a preset is made for.
+        match self.report.as_ref().and_then(|report| {
+            report
+                .problems
+                .iter()
+                .find(|problem| !matches!(problem, Problem::LowVideoMemory { .. }))
+        }) {
             Some(problem) => Stage::Advised(words::problem(problem)),
             None => Stage::Ready,
         }
+    }
+
+    /// The line for a card with less video memory than the preset needs at the size the game is
+    /// started with: the preset the person chose, else the one picked as Play picks it. It advises
+    /// and stops nothing, and says nothing where the card's memory is unknown.
+    fn short_memory(&self) -> Option<String> {
+        let report = self.report.as_ref()?;
+        let threads = play::window_threads();
+        let computer = match (report.card.as_ref(), self.known_card.as_ref()) {
+            (None, Some(card)) => {
+                let mut report = report.clone();
+                report.card = Some(card.clone());
+                play::preset_computer(Some(&report), self.display, threads)
+            }
+            _ => play::preset_computer(Some(report), self.display, threads),
+        };
+        self.updates.as_ref()?.with_lists(|lists| {
+            let (picked, launch) = play::pick_and_launch(
+                lists.current(),
+                &computer,
+                &self.more.profile,
+                &self.more.profile_switches,
+            );
+            let picked = picked?;
+            let short = preset::short(&computer, picked.preset, &launch)?;
+            Some(words::short(&picked, &short))
+        })
     }
 
     /// What keeps Play from starting anything: the settings, the system check, the data folder's
@@ -2660,6 +2694,7 @@ fn folder_origin(place: FolderPlace) -> Origin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::state::Profile;
 
     /// C3-l: while the judgement of the extra folders has not answered, Play starts nothing.
     #[test]
@@ -2714,6 +2749,8 @@ mod tests {
             card: None,
             wayland: None,
             memory: None,
+            threads: None,
+            display: None,
             problems: Vec::new(),
         });
         // The judgement runs on its own thread, whose answer this test never hands back.
@@ -2829,6 +2866,8 @@ mod tests {
             card: None,
             wayland: None,
             memory: Some(8 << 30),
+            threads: None,
+            display: None,
             problems: Vec::new(),
         };
         let display = Size {
@@ -2864,6 +2903,8 @@ mod tests {
             card: Some(card),
             wayland: None,
             memory: None,
+            threads: None,
+            display: None,
             problems: Vec::new(),
         };
         assert_eq!(
@@ -2873,6 +2914,164 @@ mod tests {
                 maker: Some(CardMaker::Nvidia),
                 video_memory: Some(16 << 30),
             })
+        );
+    }
+
+    fn amd(mebibytes: u64) -> Card {
+        Card {
+            name: "AMD Radeon RX 6600".to_owned(),
+            maker: Maker::Amd,
+            kind: hardware::Kind::Own,
+            video_memory: mebibytes << 20,
+            driver: hardware::Driver {
+                id: hardware::DriverId::Radv,
+                name: "radv".to_owned(),
+                version: "Mesa 26.3.1".to_owned(),
+                number: [26, 3, 1],
+            },
+            missing: Vec::new(),
+            full_ray_tracing: true,
+            uuid: None,
+        }
+    }
+
+    /// C22: the line under Play for a card with less video memory than the preset needs at the
+    /// size the game gets, one MiB below the need and not at it; for a preset the person chose and
+    /// for one the launcher picked. It advises alone, and a card whose memory is unknown says
+    /// nothing.
+    #[test]
+    fn the_line_under_play_names_a_card_short_of_the_presets_video_memory() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, settings) = home_folders(root);
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let mut worker = Worker::new(
+            parts_on(root, folders, updates),
+            Box::new(|_| {}),
+            mpsc::channel().0,
+        );
+        worker.open_state();
+        worker.display = Some(Size {
+            width: 1920,
+            height: 1080,
+        });
+        let report = |mebibytes: u64| Report {
+            cards: vec![amd(mebibytes)],
+            card: Some(amd(mebibytes)),
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        };
+        // The person chose Low, which needs 4885 MiB at 1080p.
+        worker.more.profile = Profile::named("low".to_owned());
+        worker.report = Some(report(4884));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "Your AMD Radeon RX 6600 has 4.7\u{a0}GB of video memory, less than the \
+                 recommended 4.8\u{a0}GB. The game may run poorly or not at all."
+                    .to_owned()
+            )
+        );
+        assert_eq!(worker.stage_before_play(), None, "the line stops nothing");
+        worker.report = Some(report(4885));
+        assert_eq!(worker.stage(), Stage::Ready);
+        // The launcher picked: a 4 GB card gets Very Low, which needs 4701 MiB at 720p.
+        worker.more.profile = Settings::default().profile;
+        worker.report = Some(report(4096));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "Your AMD Radeon RX 6600 has 4.0\u{a0}GB of video memory, less than the \
+                 recommended 4.6\u{a0}GB. A lighter preset was picked."
+                    .to_owned()
+            )
+        );
+        assert_eq!(worker.stage_before_play(), None, "the line stops nothing");
+        // A card whose memory the check could not read says nothing, also as last known.
+        worker.report = Some(report(0));
+        assert_eq!(worker.stage(), Stage::Ready);
+        worker.report = Some(Report {
+            card: None,
+            ..report(0)
+        });
+        worker.known_card = Some(amd(4096));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "Your AMD Radeon RX 6600 has 4.0\u{a0}GB of video memory, less than the \
+                 recommended 4.6\u{a0}GB. A lighter preset was picked."
+                    .to_owned()
+            )
+        );
+    }
+
+    /// C22 under Play follows the preset's need at the size the game gets alone: larp's one
+    /// recommendation, which the check reports for a card under 7 GiB, warns no card at or above
+    /// the need, for a preset the launcher picked or the person chose, and the advice after it
+    /// still stands beside Play.
+    #[test]
+    fn the_need_alone_says_a_card_lacks_video_memory_under_play() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, settings) = home_folders(root);
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let mut worker = Worker::new(
+            parts_on(root, folders, updates),
+            Box::new(|_| {}),
+            mpsc::channel().0,
+        );
+        worker.open_state();
+        worker.display = Some(Size {
+            width: 1920,
+            height: 1080,
+        });
+        // A 6 GB card, with the advice the check gives it.
+        let larp = Problem::LowVideoMemory {
+            card: "AMD Radeon RX 6600".to_owned(),
+            found: 6144 << 20,
+            recommended: 8 << 30,
+        };
+        let report = |problems: Vec<Problem>| Report {
+            cards: vec![amd(6144)],
+            card: Some(amd(6144)),
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems,
+        };
+        // The launcher picks Low for 6 GB, which needs 4885 MiB at 1080p.
+        worker.report = Some(report(vec![larp.clone()]));
+        assert_eq!(worker.stage(), Stage::Ready);
+        // The person chose Low.
+        worker.more.profile = Profile::named("low".to_owned());
+        assert_eq!(worker.stage(), Stage::Ready);
+        let little_memory = Problem::LowMemory {
+            found: 15 << 30,
+            tight: 16 << 30,
+        };
+        worker.report = Some(report(vec![larp.clone(), little_memory]));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "This computer has 15.0\u{a0}GB of RAM. The game runs smoother with more than \
+                 16.0\u{a0}GB. Close other programs before playing."
+                    .to_owned()
+            )
+        );
+        // The person chose Very High, which needs 7006 MiB at 1080p: the need's line counts.
+        worker.more.profile = Profile::named("very-high".to_owned());
+        worker.report = Some(report(vec![larp]));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "Your AMD Radeon RX 6600 has 6.0\u{a0}GB of video memory, less than the \
+                 recommended 6.9\u{a0}GB. The game may run poorly or not at all."
+                    .to_owned()
+            )
         );
     }
 
@@ -2943,6 +3142,8 @@ mod tests {
                 card: None,
                 wayland: None,
                 memory: None,
+                threads: None,
+                display: None,
                 problems: Vec::new(),
             }),
             trial: Arc::new(|| Sandbox::Works),
@@ -3103,6 +3304,8 @@ mod tests {
             card: None,
             wayland: None,
             memory: None,
+            threads: None,
+            display: None,
             problems: Vec::new(),
         });
         worker.event(Event::Play);

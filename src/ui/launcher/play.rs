@@ -2,6 +2,7 @@
 //! beside the launcher's, which it tells what happens. Every job writes into the data folder only
 //! through the [`DataFolder`] the launcher's thread judged before it began.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -12,7 +13,7 @@ use crate::engine::find::join::{self, Originals};
 use crate::engine::hardware::{Problem, Report};
 use crate::engine::host_environment;
 use crate::engine::launch::{self, Desktop, Inputs, Isolation, Outcome, Stopper, Switch};
-use crate::engine::list::{CardMaker, Setting, Size};
+use crate::engine::list::{List, Setting, Size};
 use crate::engine::preset::{self, Launch};
 use crate::engine::sandbox::WindowConnection;
 use crate::engine::setup::{self, Files, Host, Kept};
@@ -237,22 +238,12 @@ impl Job {
     /// The settings of the preset the person chose, or else of the one for this computer, with the
     /// person's own changes over them.
     fn preset(&self) -> Vec<Setting> {
-        let computer = preset_computer(
-            self.report.as_ref(),
-            self.display,
-            thread::available_parallelism()
-                .ok()
-                .and_then(|threads| u32::try_from(threads.get()).ok()),
-        );
-        let chosen = match &self.settings.profile {
-            Profile::Named { name, .. } => Some(name.as_str()),
-            Profile::Automatic { .. } | Profile::Unknown { .. } => None,
-        };
+        let computer = preset_computer(self.report.as_ref(), self.display, window_threads());
         self.updates.with_lists(|lists| {
-            let picked = preset::pick(lists.current(), &computer, chosen);
-            let launch = Launch::new(
-                picked.map(|picked| picked.preset),
+            let (_, launch) = pick_and_launch(
+                lists.current(),
                 &computer,
+                &self.settings.profile,
                 &self.settings.profile_switches,
             );
             for left_out in &launch.unusable {
@@ -317,25 +308,44 @@ impl Job {
     }
 }
 
-/// What the preset is picked for: the card and memory of the report, the display and the
-/// processor's threads.
+/// What the preset is picked for: the computer the report describes, with the display the window
+/// is on and the threads it runs with where the window knows them.
 pub(super) fn preset_computer(
     report: Option<&Report>,
     display: Option<Size>,
     threads: Option<u32>,
 ) -> preset::Computer {
-    preset::Computer {
-        card: report
-            .and_then(|report| report.card.as_ref())
-            .map(|card| preset::Card {
-                name: card.name.clone(),
-                maker: CardMaker::of(card),
-                video_memory: Some(card.video_memory),
-            }),
-        ram: report.and_then(|report| report.memory),
-        threads,
-        display,
-    }
+    let mut computer = report.map_or_else(preset::Computer::default, preset::Computer::of);
+    computer.display = display.or(computer.display);
+    computer.threads = threads.or(computer.threads);
+    computer
+}
+
+/// The threads this window runs with, where it can count them.
+pub(super) fn window_threads() -> Option<u32> {
+    let threads = thread::available_parallelism().ok()?;
+    u32::try_from(threads.get()).ok()
+}
+
+/// The preset chosen or picked for `computer`, and the launch it gives with the person's own
+/// changes: what Play starts and the line under it both read, so the two cannot drift.
+pub(super) fn pick_and_launch<'a>(
+    list: &'a List,
+    computer: &preset::Computer,
+    profile: &Profile,
+    switches: &BTreeMap<String, String>,
+) -> (Option<preset::Picked<'a>>, Launch) {
+    let chosen = match profile {
+        Profile::Named { name, .. } => Some(name.as_str()),
+        Profile::Automatic { .. } | Profile::Unknown { .. } => None,
+    };
+    let picked = preset::pick(list, computer, chosen);
+    let launch = Launch::new(
+        picked.as_ref().map(|picked| picked.preset),
+        computer,
+        switches,
+    );
+    (picked, launch)
 }
 
 /// The game's folder and exe as the person picked them, joined for larp below the game's folder of

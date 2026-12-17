@@ -1893,6 +1893,32 @@ fn the_record_of_used_data_folders_stays_right_through_claim_change_and_return()
     assert!(!second.exists(), "the second data folder was made anew");
 }
 
+/// A judgement that keeps the settings claims the folder and leaves the settings file byte for
+/// byte as it was, as a bench run's does.
+#[test]
+fn a_judgement_that_keeps_the_settings_claims_the_folder_and_leaves_its_bytes() {
+    let root = scratch("keeping-settings");
+    let chosen = root.join("chosen");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    let file = folders.config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings file");
+    let mut state = open_retrying(&folders).expect("open");
+    let data = state
+        .judge_keeping_settings()
+        .expect("judge keeping the settings");
+    assert_eq!(data.path(), chosen);
+    assert!(state.is_claimed());
+    assert_eq!(entries(&chosen), ["instance.lock"]);
+    drop(data);
+    drop(state);
+    assert_eq!(
+        fs::read(&file).expect("read the settings file again"),
+        before
+    );
+}
+
 /// A save before the claim records no data folder as used: one never claimed may be made later.
 #[test]
 fn a_save_before_the_claim_records_no_data_folder() {

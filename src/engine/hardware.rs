@@ -9,6 +9,8 @@
 mod cards;
 mod check;
 #[cfg(target_os = "linux")]
+mod display;
+#[cfg(target_os = "linux")]
 #[path = "hardware/linux.rs"]
 mod system;
 #[cfg(windows)]

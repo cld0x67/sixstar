@@ -5,6 +5,8 @@
 #[cfg(target_os = "linux")]
 mod asking;
 #[cfg(target_os = "linux")]
+mod compositor;
+#[cfg(target_os = "linux")]
 mod desk;
 #[cfg(target_os = "linux")]
 mod nvidia;
@@ -14,5 +16,7 @@ mod picking;
 mod problems;
 #[cfg(target_os = "linux")]
 mod program;
+#[cfg(target_os = "linux")]
+mod specs;
 #[cfg(windows)]
 mod windows;

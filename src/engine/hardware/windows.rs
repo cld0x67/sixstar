@@ -118,6 +118,8 @@ impl Computer {
 pub struct Facts {
     /// The computer's memory (RAM) in bytes.
     pub memory: Option<u64>,
+    /// The threads this process may run on at once.
+    pub threads: Option<u32>,
     /// Bytes the person can still write where the data folder lies.
     pub space: Option<u64>,
     /// Windows' `System32`, where an installed Visual C++ runtime lies.
@@ -311,6 +313,9 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         card,
         wayland: None,
         memory: facts.memory,
+        threads: facts.threads,
+        // The window knows its display; a start without one plans for none.
+        display: None,
         problems,
     }
 }
@@ -385,6 +390,9 @@ impl Facts {
         }
         Self {
             memory: system::memory(),
+            threads: std::thread::available_parallelism()
+                .ok()
+                .and_then(|threads| u32::try_from(threads.get()).ok()),
             space: space(&needs.data_folder),
             system_folder: system::system_folder(),
             gpu_preferences,

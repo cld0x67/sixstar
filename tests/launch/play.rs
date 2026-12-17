@@ -465,6 +465,98 @@ fn bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use() {
     assert_eq!(fixture.log_text(), "");
 }
 
+/// A card budget the settings table does not take refuses the bench before anything starts, as a
+/// preset it does not offer does; the person's settings stay as they were.
+#[test]
+fn a_card_budget_larp_does_not_take_refuses_the_bench_before_anything_starts() {
+    let fixture = Fixture::new();
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode").to_owned();
+    let before = config(&fixture);
+    for budget in ["0", "05", "abc", "1_048_577"] {
+        let (code, stdout, said) = run_with(
+            &fixture,
+            &["bench", "--route", &route, "--card-budget", budget],
+            &[],
+        );
+        assert_eq!((code, stdout), (Some(2), String::new()), "{budget}: {said}");
+        assert_eq!(
+            said,
+            format!(
+                "sixstar: the card budget cannot be used: the setting --card-budget does not take \
+                 the value \"{budget}\"\n"
+            )
+        );
+    }
+    assert_eq!(config(&fixture), before);
+    assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
+    assert_eq!(fixture.log_text(), "");
+}
+
+/// The bench prints the computer it ran on and the card budget it was given, after larp's figures
+/// and the game's; the budget reaches larp for that run alone, and the settings file stays as it
+/// was.
+#[test]
+#[ignore = "needs a graphics card the check finds: run it by name"]
+fn bench_prints_its_machine_and_card_budget_and_the_budget_reaches_larp_for_that_run_alone() {
+    let fixture = Fixture::new();
+    fixture.set_up(&world_with_batch());
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let before = config(&fixture);
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode").to_owned();
+    let (code, stdout, stderr) = run_with(
+        &fixture,
+        &[
+            "bench",
+            "--route",
+            &route,
+            "--card-budget",
+            "13500",
+            "--seconds",
+            "1",
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let at = |start: &str| {
+        lines
+            .iter()
+            .position(|line| line.starts_with(start))
+            .unwrap_or_else(|| panic!("{start}: not in {stdout}"))
+    };
+    for (figure, after) in [
+        ("video memory: ", "measured: "),
+        ("ram: ", "video memory: "),
+        ("processor load: ", "ram: "),
+        ("machine: ", "processor load: "),
+        ("card budget: 13500 MiB", "machine: "),
+    ] {
+        assert!(
+            at(figure) > at(after),
+            "{figure} comes before {after}:\n{stdout}"
+        );
+    }
+    let machine = lines[at("machine: ")];
+    assert!(
+        machine.contains(" MiB of video memory")
+            && machine.contains(" MiB of RAM")
+            && machine.contains(" threads"),
+        "{machine}"
+    );
+    let log = fixture.latest_log_text();
+    assert!(log.contains("\"--card-budget\" \"13500\""), "{log}");
+    assert_eq!(config(&fixture), before);
+    // The next start without the bench names no budget.
+    fixture.remove_latest_log();
+    let (code, printed, stderr) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!printed.contains("--card-budget"), "{printed}");
+}
+
 /// larp's lines of a game in the world, its environment first, left running for the bench to stop.
 const WORLD: &str = "\
 env | sort
@@ -474,6 +566,14 @@ cat <<'LINES'
 LINES
 sleep 1000
 ";
+
+/// The game in the world, the batch umu was given in place of its environment.
+fn world_with_batch() -> String {
+    let lines = WORLD
+        .strip_prefix("env | sort\n")
+        .expect("the environment comes first");
+    format!("cat sixstar-start.cmd\n{lines}")
+}
 
 /// The environment of a game that runs and ends normally, its own variables printed.
 const PLAY_GAME: &str = "env | sort; echo '[larp exited with code 0]'";

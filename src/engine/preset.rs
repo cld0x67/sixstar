@@ -8,6 +8,8 @@ mod crash;
 
 use std::collections::BTreeMap;
 
+#[cfg(any(target_os = "linux", windows))]
+use super::hardware::Report;
 use super::list::{CardMaker, Fault, List, Place, Preset, Setting, Size, Source, When};
 
 pub use crash::{Run, fix};
@@ -27,6 +29,25 @@ pub struct Computer {
     pub threads: Option<u32>,
     /// The display the game is shown on, in pixels.
     pub display: Option<Size>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Computer {
+    /// The computer the system check described: its picked card, with no video memory where the
+    /// driver said none, its memory, its threads and its display.
+    #[must_use]
+    pub fn of(report: &Report) -> Self {
+        Self {
+            card: report.card.as_ref().map(|card| Card {
+                name: card.name.clone(),
+                maker: CardMaker::of(card),
+                video_memory: (card.video_memory > 0).then_some(card.video_memory),
+            }),
+            ram: report.memory,
+            threads: report.threads,
+            display: report.display,
+        }
+    }
 }
 
 /// The card the game runs on.
@@ -227,6 +248,48 @@ fn by_memory(presets: &[Preset], memory: u32) -> Option<&Preset> {
 
 fn lightest(presets: &[Preset]) -> Option<&Preset> {
     presets.iter().min_by_key(|preset| preset.memory_from)
+}
+
+/// A card with less video memory than the preset needs at the size the game is started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Short {
+    /// The card, as the driver names it.
+    pub card: String,
+    /// Its video memory, in bytes.
+    pub found: u64,
+    /// The output size, in pixels.
+    pub output: Size,
+    /// The video memory the preset needs there, in MiB, as the list says.
+    pub needed: u32,
+}
+
+/// Whether the card has less video memory than `preset` needs at the output size `launch` gives
+/// the game. `None` where the list names no need for that size, where nothing says the size, or
+/// where the card's memory is unknown: nobody warns about what nobody knows.
+pub fn short(computer: &Computer, preset: &Preset, launch: &Launch) -> Option<Short> {
+    let card = computer.card.as_ref()?;
+    let found = card.video_memory?;
+    let output = launch.value("LARP_RESOLUTION").and_then(size)?;
+    let needed = preset
+        .needs
+        .iter()
+        .find(|need| need.output == output)?
+        .video_memory;
+    (u64::from(needed) > found / MIB).then_some(Short {
+        card: card.name.clone(),
+        found,
+        output,
+        needed,
+    })
+}
+
+/// A size as the settings table writes it, `1920x1080`.
+fn size(value: &str) -> Option<Size> {
+    let (width, height) = value.split_once('x')?;
+    Some(Size {
+        width: width.parse().ok()?,
+        height: height.parse().ok()?,
+    })
 }
 
 /// The frames a preset is shown with, and the run they came from.

@@ -257,6 +257,8 @@ impl Run {
                         card: check.card.lock().expect("the card").clone(),
                         wayland: check.wayland.clone(),
                         memory: None,
+                        threads: None,
+                        display: None,
                         problems: check.problems.lock().expect("the problems").clone(),
                     }
                 })

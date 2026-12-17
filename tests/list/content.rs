@@ -135,6 +135,7 @@ fn every_field_comes_back_as_written() {
             memory_to: None,
             ram_from: 16_384,
             cores_from: 8,
+            needs: Vec::new(),
             settings: vec![
                 Choice {
                     setting: resolution("2560x1440"),

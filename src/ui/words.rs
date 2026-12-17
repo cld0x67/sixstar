@@ -24,6 +24,7 @@ use crate::engine::find::{Character, Stop};
 use crate::engine::hardware::{
     self, Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS,
 };
+use crate::engine::preset::{Picked, Reason, Short};
 #[cfg(target_os = "linux")]
 use crate::engine::setup::{self, SetupError};
 #[cfg(target_os = "linux")]
@@ -71,6 +72,24 @@ enum Round {
     Down,
     /// What is needed: never less than it takes.
     Up,
+}
+
+/// The line under Play for a card with less video memory than the preset needs at the size the
+/// game is started with. What happened to the preset follows: Sixstar picked it, or the person did.
+pub(crate) fn short(picked: &Picked<'_>, short: &Short) -> String {
+    use Round::{Down, Up};
+    let found = format!(
+        "Your {} has {} of video memory, less than the recommended {}.",
+        short.card,
+        size(short.found, Down),
+        size(u64::from(short.needed) << 20, Up)
+    );
+    match picked.reason {
+        Reason::Chosen => format!("{found} The game may run poorly or not at all."),
+        Reason::Card { .. } | Reason::Unknown { .. } => {
+            format!("{found} A lighter preset was picked.")
+        }
+    }
 }
 
 /// One sentence for each thing the system check finds.

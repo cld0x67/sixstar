@@ -349,7 +349,7 @@ mod tests {
             crate::engine::state::State::open(folders.clone()).expect("open the folders");
         state.settings_mut().game_folder = Some(root.join("game"));
         state.settings_mut().game_exe = Some(root.join("game").join("game.exe"));
-        let result = state.judge_with_links(|_, _| Err(io::ErrorKind::Unsupported.into()));
+        let result = state.judge_with_links(|_, _| Err(io::ErrorKind::Unsupported.into()), true);
         drop(state);
         let error = result.expect_err("no links");
         let sentence = error.to_string();

@@ -8,6 +8,7 @@ use super::cards::{Card, Feature, Maker};
 use super::cards::{CardsError, DriverId, Kind, cards, pick};
 #[cfg(target_os = "linux")]
 use super::system::{self, Computer, Facts, Installed, NvidiaDevices, Thing, Version};
+use crate::engine::list::Size;
 #[cfg(target_os = "linux")]
 use crate::engine::{sandbox, setup};
 
@@ -139,6 +140,10 @@ pub struct Report {
     pub wayland: Option<PathBuf>,
     /// The computer's memory (RAM) in bytes, where the system says it.
     pub memory: Option<u64>,
+    /// The processor's threads, where the system says them.
+    pub threads: Option<u32>,
+    /// The display's size in pixels, where the session says it.
+    pub display: Option<Size>,
     /// What has to be fixed first comes first, and everything that blocks comes before advice.
     pub problems: Vec<Problem>,
 }
@@ -430,6 +435,8 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         card,
         wayland: facts.wayland,
         memory: facts.memory,
+        threads: facts.threads,
+        display: facts.display,
         problems,
     }
 }

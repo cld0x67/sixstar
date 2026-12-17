@@ -150,6 +150,9 @@
       "memory_to": 5500,
       "ram_from": 16384,
       "cores_from": 4,
+      "needs": [
+        { "output": { "width": 1280, "height": 720 }, "video_memory": 4701, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" }
+      ],
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "--stream-budget", "value": "2400", "source": "larp" },
@@ -172,6 +175,9 @@
       "memory_to": 7000,
       "ram_from": 16384,
       "cores_from": 6,
+      "needs": [
+        { "output": { "width": 1920, "height": 1080 }, "video_memory": 4885, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" }
+      ],
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "--stream-budget", "value": "2400", "source": "larp" },
@@ -194,6 +200,9 @@
       "memory_to": 9000,
       "ram_from": 16384,
       "cores_from": 6,
+      "needs": [
+        { "output": { "width": 1920, "height": 1080 }, "video_memory": 5146, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" }
+      ],
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
@@ -215,6 +224,10 @@
       "memory_to": 13500,
       "ram_from": 16384,
       "cores_from": 8,
+      "needs": [
+        { "output": { "width": 1920, "height": 1080 }, "video_memory": 5379, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" },
+        { "output": { "width": 2560, "height": 1440 }, "video_memory": 5681, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" }
+      ],
       "settings": [
         { "name": "--console", "value": "series-s", "source": "larp" },
         { "name": "LARP_RESOLUTION", "value": "2560x1440", "source": "larp", "when": { "display_from": { "width": 2560, "height": 1440 } } },
@@ -239,6 +252,11 @@
       "memory_from": 13500,
       "ram_from": 32768,
       "cores_from": 8,
+      "needs": [
+        { "output": { "width": 1920, "height": 1080 }, "video_memory": 7006, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" },
+        { "output": { "width": 2560, "height": 1440 }, "video_memory": 7519, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" },
+        { "output": { "width": 3840, "height": 2160 }, "video_memory": 8594, "source": "round pre2, measured 2026-12-16: card memory in use less larp's free heap, under the smallest card's budget (record of 2026-12-15, row pre2)" }
+      ],
       "settings": [
         { "name": "--console", "value": "series-x", "source": "larp" },
         { "name": "LARP_RESOLUTION", "value": "3840x2160", "source": "measured", "when": { "memory_from": 20000, "display_from": { "width": 3840, "height": 2160 } } },

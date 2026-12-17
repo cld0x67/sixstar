@@ -1,14 +1,16 @@
 //! The bench: the route larp follows, in the sandbox and without it, a game stopped its seconds
-//! after it reached the world or at the limit, and what larp's lines in the world sum up to. larp's
-//! lines are written here by hand in the shape larp v1.3.1 writes them.
+//! after it reached the world or at the limit, and what larp's lines in the world sum up to, beside
+//! what the game's processes used meanwhile. larp's lines are written here by hand in the shape
+//! larp v1.3.1 writes them; the game is a stand-in of the tests' own.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use sixstar::engine::launch::{self, Cut, Measure, Timing};
+use sixstar::engine::launch::{self, Cut, Measure, Timing, Usage};
 use sixstar::engine::list::{Fault, Setting};
 use sixstar::engine::preset::{Computer, Launch, Unusable};
 use sixstar::engine::state::Settings;
@@ -155,7 +157,7 @@ fn route_reaches_the_game_in_the_sandbox_and_without_it() {
         let mut start = fixture.plan(&settings, None, &[]).expect("a start");
         start.follow(ROUTE.to_owned()).expect("the route");
         let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
-        let benched = launch::bench(game, timing(Some(SECONDS), LIMIT), |_| {});
+        let benched = launch::bench(game, timing(Some(SECONDS), LIMIT), None, |_| {});
         assert_eq!(
             (benched.outcome.ending.verdict, benched.cut, benched.summary),
             (Verdict::Ended, None, None),
@@ -182,7 +184,7 @@ fn route_is_never_written_through_a_link_the_game_left_in_its_place() {
     let mut start = fixture.silent();
     start.follow(ROUTE.to_owned()).expect("the route");
     let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
-    let benched = launch::bench(game, timing(None, LIMIT), |_| {});
+    let benched = launch::bench(game, timing(None, LIMIT), None, |_| {});
     assert_eq!(benched.outcome.ending.verdict, Verdict::Ended);
     assert_eq!(
         fs::read_to_string(&letter).expect("read the letter"),
@@ -200,7 +202,7 @@ fn bench_stops_the_game_its_seconds_after_the_world_and_sums_up_larps_lines_in_n
     let game = launch::start(&fixture.silent(), &fixture.desktop(), |_| {}).expect("the start");
     let namespace = sandbox_of(&fixture);
     let started = Instant::now();
-    let benched = launch::bench(game, timing(Some(SECONDS), LIMIT), |_| {});
+    let benched = launch::bench(game, timing(Some(SECONDS), LIMIT), None, |_| {});
     let took = started.elapsed();
     let world = benched.world_after.expect("the world");
     assert!(
@@ -232,7 +234,7 @@ fn game_that_never_reaches_the_world_is_stopped_at_the_limit() {
     let game = launch::start(&fixture.silent(), &fixture.desktop(), |_| {}).expect("the start");
     let namespace = sandbox_of(&fixture);
     let started = Instant::now();
-    let benched = launch::bench(game, timing(Some(LIMIT), SECONDS), |_| {});
+    let benched = launch::bench(game, timing(Some(LIMIT), SECONDS), None, |_| {});
     let took = started.elapsed();
     assert!(took >= SECONDS, "{took:?}");
     assert!(
@@ -275,4 +277,207 @@ frames: not in larp's lines
 video memory: not in larp's lines
 "
     );
+}
+
+/// What the stand-in game holds in memory, in MiB.
+const HELD: usize = 64;
+/// Where the stand-in writes its resident size before it takes [`HELD`] MiB, in the game folder.
+const BEFORE_HELD: &str = "stand-in-ram";
+/// Long enough that the stand-in's start counts for nothing in the load.
+const HELD_SECONDS: Duration = Duration::from_secs(2);
+
+/// The threads of this computer, as the bench needs them to count its load.
+fn threads() -> u32 {
+    u32::try_from(std::thread::available_parallelism().map_or(1, usize::from)).expect("few")
+}
+
+/// This process's resident size, from `/proc/self/status`, in bytes.
+fn resident() -> u64 {
+    let status = fs::read_to_string("/proc/self/status").expect("read this process's status");
+    let kibibytes: u64 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))
+        .expect("the process's resident size")
+        .trim_end()
+        .strip_suffix("kB")
+        .expect("kilobytes")
+        .trim()
+        .parse()
+        .expect("a number");
+    kibibytes * 1024
+}
+
+/// The stand-in game of the tests' own: this program started with this test alone. It writes larp's
+/// line that begins the world, holds [`HELD`] MiB and keeps one thread busy until it is killed, or,
+/// with `SIXSTAR_STAND_IN_END` set to milliseconds, for that long, then it ends by itself. With
+/// `SIXSTAR_STAND_IN_RAM` set to a file, it writes its resident size there before it takes the
+/// memory.
+#[test]
+fn stand_in_game() {
+    if std::env::var_os("SIXSTAR_STAND_IN").is_none() {
+        return;
+    }
+    if let Some(path) = std::env::var_os("SIXSTAR_STAND_IN_RAM") {
+        fs::write(&path, resident().to_string()).expect("write the stand-in's resident size");
+    }
+    let held: Vec<u8> = vec![1; HELD << 20];
+    println!("{}", rate("2026-12-14T21:00:00.000000Z", "60.0", 600));
+    let end = std::env::var("SIXSTAR_STAND_IN_END")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    if end.is_some() {
+        println!("{}", rate("2026-12-14T21:00:05.000000Z", "60.0", 600));
+    }
+    while end.is_none_or(|end| Instant::now() < end) {
+        std::hint::black_box(&held);
+        std::hint::spin_loop();
+    }
+}
+
+/// This program as the stand-in game: copied where the sandbox sees it when the game runs in one.
+fn stand_in(fixture: &Fixture, sandbox_off: bool) -> PathBuf {
+    let exe = std::env::current_exe().expect("this program");
+    if sandbox_off {
+        return exe;
+    }
+    let inside = fixture.path("data/tools/stand-in/game");
+    fs::create_dir_all(inside.parent().expect("a parent")).expect("make the folder");
+    fs::copy(&exe, &inside).expect("copy the stand-in where the sandbox sees it");
+    inside
+}
+
+/// Makes umu the stand-in game, which ends by itself after `end` milliseconds in the world when
+/// given. Before it takes [`HELD`] MiB the stand-in writes its resident size to [`BEFORE_HELD`].
+fn game_of_the_test(fixture: &Fixture, sandbox_off: bool, end: Option<u64>) {
+    let program = stand_in(fixture, sandbox_off);
+    let end = end.map_or(String::new(), |end| format!(" SIXSTAR_STAND_IN_END={end}"));
+    fixture.umu(&format!(
+        "SIXSTAR_STAND_IN=1{end} SIXSTAR_STAND_IN_RAM={BEFORE_HELD} exec '{}' bench::stand_in_game --exact --nocapture",
+        program.display()
+    ));
+}
+
+/// The bench's figures for a stand-in game that holds 64 MiB and keeps one thread busy: the RAM
+/// within a tenth of the stand-in's own resident size before it took the 64 MiB plus those 64 MiB,
+/// and the processor load within a tenth of one thread's share of this computer, in the sandbox and
+/// without it. The person's settings file stays as it was.
+#[test]
+fn ram_and_processor_load_are_measured_over_the_world() {
+    let threads = threads();
+    let one_thread = 100.0 / f64::from(threads);
+    for sandbox_off in [false, true] {
+        let fixture = Fixture::new();
+        let mut settings = Settings::default();
+        settings.sound = false;
+        settings.sandbox_off = sandbox_off;
+        fixture.write_settings(&settings);
+        let settings_file = fixture.path("home/.config/sixstar/settings.json");
+        let before = fs::read(&settings_file).expect("read the settings");
+        game_of_the_test(&fixture, sandbox_off, None);
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
+        let benched = launch::bench(
+            game,
+            timing(Some(HELD_SECONDS), LIMIT),
+            Some(threads),
+            |_| {},
+        );
+        assert_eq!(
+            (benched.cut, benched.outcome.ending.verdict),
+            (Some(Cut::Measured), Verdict::Stopped),
+            "sandbox off: {sandbox_off}"
+        );
+        let Usage {
+            ram,
+            processor_load,
+        } = benched.usage;
+        let ram = ram.expect("the memory was measured");
+        let before_held: u64 = fs::read_to_string(fixture.path("data/game").join(BEFORE_HELD))
+            .expect("the stand-in's resident size")
+            .trim()
+            .parse()
+            .expect("a number of bytes");
+        let expected = (before_held + ((HELD as u64) << 20)) >> 20;
+        assert!(
+            ((ram as f64) - (expected as f64)).abs() <= (expected as f64) / 10.0,
+            "{ram} MiB against {expected} MiB, sandbox off: {sandbox_off}"
+        );
+        let load = processor_load.expect("the load was measured");
+        assert!(
+            (load - one_thread).abs() <= one_thread / 10.0,
+            "{load} % against {one_thread} %, sandbox off: {sandbox_off}"
+        );
+        assert_eq!(
+            fs::read(&settings_file).expect("read the settings again"),
+            before,
+            "sandbox off: {sandbox_off}"
+        );
+    }
+}
+
+/// A game that ends in the world before its seconds gives the figures it measured, a process gone
+/// between two looks ends nothing, and each line says what was not measured.
+#[test]
+fn a_game_that_ends_in_the_world_gives_what_it_measured_or_says_so() {
+    let fixture = Fixture::new();
+    let mut settings = Settings::default();
+    settings.sound = false;
+    settings.sandbox_off = true;
+    game_of_the_test(&fixture, true, Some(600));
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
+    let benched = launch::bench(
+        game,
+        timing(Some(HELD_SECONDS), LIMIT),
+        Some(threads()),
+        |_| {},
+    );
+    assert_eq!(
+        (benched.cut, benched.outcome.ending.verdict),
+        (None, Verdict::Ended)
+    );
+    assert!(benched.world_after.is_some());
+    assert!(benched.summary.expect("a frame rate in the world").seconds > 0.0);
+    let usage = benched.usage.to_string();
+    assert!(usage.starts_with("ram: "), "{usage}");
+    assert!(usage.contains("processor load: "), "{usage}");
+    assert_eq!(
+        Usage {
+            ram: None,
+            processor_load: None
+        }
+        .to_string(),
+        "ram: not measured\nprocessor load: not measured\n"
+    );
+    assert_eq!(
+        Usage {
+            ram: Some(6280),
+            processor_load: Some(37.46)
+        }
+        .to_string(),
+        "ram: 6280 MiB at most\nprocessor load: 37.5% of the whole processor\n"
+    );
+}
+
+/// The bench's card budget reaches larp as a person's change does, beside the preset's own settings;
+/// a start without it names none.
+#[test]
+fn the_card_budget_reaches_larp_beside_the_preset() {
+    let fixture = Fixture::new();
+    let budget = Setting::new("--card-budget", "13500").expect("on the table");
+    let start = fixture
+        .plan(&Settings::default(), None, &[budget])
+        .expect("a start");
+    assert!(
+        start
+            .larp_arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--card-budget" && pair[1] == "13500"),
+        "{:?}",
+        start.larp_arguments
+    );
+    assert!(start.batch_text.contains("\"--card-budget\" \"13500\""));
+    let without = fixture.silent();
+    assert!(!without.batch_text.contains("--card-budget"));
 }

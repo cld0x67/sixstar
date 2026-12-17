@@ -1,10 +1,13 @@
 //! Drives the presets and the known crashes through lists of the tests' own and the built-in one.
 
 mod built_in;
+#[cfg(any(target_os = "linux", windows))]
+mod detected;
 mod fixes;
 mod frame_generation;
 mod frames;
 mod launching;
+mod needs;
 mod picking;
 #[cfg(windows)]
 mod windows;

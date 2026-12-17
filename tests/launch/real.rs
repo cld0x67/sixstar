@@ -427,6 +427,7 @@ fn real_route_reaches_larp_in_the_sandbox() {
             seconds: None,
             limit: Duration::from_secs(120),
         },
+        None,
         |_| {},
     );
     let said = fs::read_to_string(&log).expect("read the log");

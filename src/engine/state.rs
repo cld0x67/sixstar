@@ -153,12 +153,23 @@ impl State {
     /// when another launcher holds it, and [`StartError::Unrecorded`] when the settings file cannot
     /// name it as used. Nothing is written into the data folder after any of these.
     pub fn judge(&mut self) -> Result<DataFolder, StartError> {
-        self.judge_with_links(|source, second| fs::hard_link(source, second))
+        self.judge_with_links(|source, second| fs::hard_link(source, second), true)
+    }
+
+    /// Judges the data folder and claims it as [`Self::judge`] does, without writing its used
+    /// record into the settings file: a bench run leaves the person's settings as they were.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::judge`], except that the settings file is not recorded and cannot be unrecorded.
+    pub fn judge_keeping_settings(&mut self) -> Result<DataFolder, StartError> {
+        self.judge_with_links(|source, second| fs::hard_link(source, second), false)
     }
 
     fn judge_with_links(
         &mut self,
         link: impl Fn(&Path, &Path) -> io::Result<()> + Copy,
+        record: bool,
     ) -> Result<DataFolder, StartError> {
         let (Some(game_folder), Some(game_exe)) =
             (&self.settings.game_folder, &self.settings.game_exe)
@@ -178,7 +189,7 @@ impl State {
                 );
                 // Written before the folder is: a start that finds it gone later must know that it
                 // held the person's files.
-                let recorded = self.settings.record_used(&self.data);
+                let recorded = record && self.settings.record_used(&self.data);
                 if recorded && let Err(error) = self.save() {
                     self.restore_used(before);
                     return Err(StartError::Unrecorded(error));

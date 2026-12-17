@@ -360,9 +360,23 @@ pub struct Preset {
     pub ram_from: u32,
     /// The least processor cores it is for.
     pub cores_from: u32,
+    /// What the game uses at each output size the preset names; at most one for a size.
+    pub needs: Vec<Need>,
     /// Of several choices with one name, the first whose `when` fits the computer counts.
     pub settings: Vec<Choice>,
     pub measured: Vec<Measurement>,
+}
+
+/// What the game uses at one output size, measured on a computer of ours.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Need {
+    /// The output size, as the preset's `LARP_RESOLUTION` names it.
+    pub output: Size,
+    /// The card's video memory the game needs there, in MiB.
+    pub video_memory: u32,
+    /// Where the figure comes from: the round it was measured in and its record.
+    pub source: String,
 }
 
 /// One setting of a preset.
@@ -699,6 +713,8 @@ struct RawPreset {
     memory_to: Option<u32>,
     ram_from: u32,
     cores_from: u32,
+    #[serde(default)]
+    needs: Vec<Need>,
     settings: Vec<RawChoice>,
     #[serde(default)]
     measured: Vec<Measurement>,
@@ -945,6 +961,19 @@ fn preset(entry: &str) -> Result<Preset, Fault> {
     if raw.cores_from == 0 {
         return Err(Fault::Cores);
     }
+    let needs = raw
+        .needs
+        .into_iter()
+        .map(need)
+        .collect::<Result<Vec<_>, _>>()?;
+    let twice = needs.iter().enumerate().any(|(at, need)| {
+        needs[at + 1..]
+            .iter()
+            .any(|other| other.output == need.output)
+    });
+    if twice {
+        return Err(Fault::Twice);
+    }
     Ok(Preset {
         id: word("id", raw.id)?,
         name: text("name", raw.name, MAX_NAME)?,
@@ -953,6 +982,7 @@ fn preset(entry: &str) -> Result<Preset, Fault> {
         memory_to: raw.memory_to,
         ram_from: raw.ram_from,
         cores_from: raw.cores_from,
+        needs,
         settings: raw
             .settings
             .into_iter()
@@ -987,6 +1017,20 @@ fn measurement(mut reading: Measurement) -> Result<Measurement, Fault> {
         return Err(Fault::Measurement(reading.machine));
     }
     Ok(reading)
+}
+
+fn need(mut need: Need) -> Result<Need, Fault> {
+    if need.video_memory == 0 {
+        return Err(Fault::Memory);
+    }
+    if need.output.width == 0 || need.output.height == 0 {
+        return Err(Fault::Shape(format!(
+            "its output is {}x{}",
+            need.output.width, need.output.height
+        )));
+    }
+    need.source = text("need's source", need.source, MAX_SENTENCE)?;
+    Ok(need)
 }
 
 fn fix(entry: &str) -> Result<Fix, Fault> {

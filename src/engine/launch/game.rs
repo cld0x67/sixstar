@@ -278,6 +278,12 @@ impl Game {
         self.watch.poll(Instant::now(), processor_time)
     }
 
+    /// What the game's processes use now: their processor time and the memory they hold, for a run
+    /// nobody plays.
+    pub(super) fn usage(&self) -> processes::Usage {
+        processes::usage(&self.inner.members())
+    }
+
     /// Whether the game's process has ended. [`Self::wait`] then returns at once, or after it has
     /// ended what the game left behind.
     #[must_use]
@@ -407,7 +413,7 @@ impl Inner {
 
     fn members(&self) -> Vec<u32> {
         match &self.process {
-            Process::Sandboxed(running) => processes::descendants(running.process_id()),
+            Process::Sandboxed(running) => processes::game(running.process_id()),
             Process::Plain { marker, .. } => processes::marked(marker),
         }
     }

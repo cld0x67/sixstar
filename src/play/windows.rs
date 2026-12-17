@@ -121,7 +121,13 @@ fn plan(play: bool) -> Result<Planned, String> {
     })?;
     let ready = ready_without_downloads(&data, &files)?;
     let exe = game_exe(&settings, &data)?;
-    let (_, preset) = updates.with_lists(|lists| preset(lists.current(), &settings, card));
+    let (_, preset) = updates.with_lists(|lists| {
+        preset(
+            lists.current(),
+            &settings,
+            &sixstar::engine::preset::Computer::of(&report),
+        )
+    });
     let log = RunLog::create(&data).map_err(|error| error.to_string())?;
     let start = launch::plan(&Inputs {
         settings: &settings,

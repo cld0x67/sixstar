@@ -11,6 +11,8 @@ use sixstar::engine::hardware::{
 };
 use tempfile::TempDir;
 
+use crate::compositor::Compositor;
+
 pub(crate) const GIB: u64 = 1 << 30;
 
 const PROGRAMS: [&str; 5] = [
@@ -25,7 +27,8 @@ pub(crate) struct Desk {
     folder: TempDir,
     pub(crate) computer: Computer,
     pub(crate) needs: Needs,
-    _compositor: UnixListener,
+    /// A socket that takes the connection and answers nobody, while a test wants one.
+    silent: Option<UnixListener>,
 }
 
 impl Desk {
@@ -41,7 +44,7 @@ impl Desk {
             data_folders: None,
         };
         let desk = Self {
-            _compositor: UnixListener::bind(at.join("wayland-5")).unwrap(),
+            silent: None,
             needs: Needs {
                 sandbox: Sandbox::Works,
                 data_folder: at.join("not/made/yet"),
@@ -52,6 +55,8 @@ impl Desk {
             computer,
             folder,
         };
+        // The session's socket answers at once with no output, until the test gives it some.
+        Compositor::listen(&desk.path().join("wayland-5"), &[]);
         let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hardware/launcher.sh");
         symlink(stand_in, &desk.computer.launcher).unwrap();
         desk.write("etc/os-release", "NAME=\"Arch Linux\"\nID=arch\n");
@@ -116,6 +121,29 @@ impl Desk {
             bytes / 1024
         );
         self.write("proc/meminfo", &text);
+    }
+
+    /// The kernel has this many threads online, numbered from 0.
+    pub(crate) fn threads(&self, count: u32) {
+        self.write(
+            "sys/devices/system/cpu/online",
+            &format!("0-{}\n", count - 1),
+        );
+    }
+
+    /// Replaces the session's socket with one that takes the connection and answers nobody.
+    pub(crate) fn silent(&mut self) {
+        let socket = self.path().join("wayland-5");
+        fs::remove_file(&socket).expect("take the answering socket away");
+        self.silent = Some(UnixListener::bind(&socket).expect("listen"));
+    }
+
+    /// Takes the session's socket away and answers there with one output of each of `modes`.
+    pub(crate) fn output(&mut self, modes: &[(i32, i32)]) -> Compositor {
+        let socket = self.path().join("wayland-5");
+        drop(self.silent.take());
+        fs::remove_file(&socket).expect("take the socket away");
+        Compositor::listen(&socket, modes)
     }
 
     /// Puts a device on the PCI bus.

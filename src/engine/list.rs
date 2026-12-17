@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use content::Key;
 pub use content::{
     Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
-    LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Preset, Recompile, Remedy, Size,
+    LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Need, Preset, Recompile, Remedy, Size,
     Source, System, When,
 };
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
