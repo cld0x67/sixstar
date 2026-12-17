@@ -272,6 +272,14 @@ fn file_of(path: &Path) -> Option<(PathBuf, u64)> {
     Some((PathBuf::from(id), file.number_of_links()))
 }
 
+/// The volume serial number and file index of the file a path reaches.
+#[cfg(windows)]
+fn identity_of(path: &Path) -> Option<(u64, u64)> {
+    let handle = winapi_util::Handle::from_path_any(path).ok()?;
+    let file = winapi_util::file::information(&handle).ok()?;
+    Some((file.volume_serial_number(), file.file_index()))
+}
+
 /// A full path as the join gives it back: on Windows without the `\\?\` that
 /// `canonicalize` and a link's target put in front, under which `/` would part
 /// no names.
@@ -820,6 +828,77 @@ fn an_exe_the_game_replaced_is_never_started() {
 }
 
 #[test]
+fn an_original_replaced_after_a_join_is_joined_again() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.path("games/one");
+    let file = sandbox.file("games/one/pack.bin", b"the old pack");
+    let exe = sandbox.path("downloads/game.exe");
+    sandbox.join_one().expect("a joined folder");
+
+    fs::remove_file(&file).expect("remove the original file");
+    sandbox.file("games/one/pack.bin", b"the new pack");
+    let answer = sandbox.join_one().expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert_eq!(
+        entries(&answer.folder),
+        links([
+            (CONFIG, &game.join(CONFIG)),
+            ("pack.bin", &file),
+            ("game.exe", &exe),
+        ])
+    );
+    assert_eq!(
+        fs::read(answer.folder.join("pack.bin")).expect("read the joined file"),
+        b"the new pack"
+    );
+
+    fs::remove_file(&exe).expect("remove the original exe");
+    sandbox.file("downloads/game.exe", b"MZ the new exe");
+    let answer = sandbox.join_one().expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert_eq!(
+        entries(&answer.folder),
+        links([
+            (CONFIG, &game.join(CONFIG)),
+            ("pack.bin", &file),
+            ("game.exe", &exe),
+        ])
+    );
+    assert_eq!(
+        fs::read(&answer.exe).expect("read the joined exe"),
+        b"MZ the new exe"
+    );
+}
+
+#[test]
+fn a_game_folder_taken_away_lets_another_game_join_over_it() {
+    let sandbox = Sandbox::new();
+    sandbox.file("games/one/pack.bin", b"one");
+    let two = sandbox.path("games/two");
+    sandbox.file(Path::new("games/two").join(CONFIG), b"<Game/>");
+    sandbox.file("games/two/pack.bin", b"two");
+    sandbox.join_one().expect("a joined folder");
+    fs::remove_dir_all(sandbox.path("games/one")).expect("remove the first game");
+
+    let answer = sandbox
+        .join("games/two", "downloads/game.exe")
+        .expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert_eq!(
+        entries(&answer.folder),
+        links([
+            (CONFIG, &two.join(CONFIG)),
+            ("pack.bin", &two.join("pack.bin")),
+            ("game.exe", &sandbox.path("downloads/game.exe")),
+        ])
+    );
+    assert_eq!(
+        fs::read(answer.folder.join("pack.bin")).expect("read the joined file"),
+        b"two"
+    );
+}
+
+#[test]
 fn a_link_in_place_of_the_joined_folder_is_not_followed() {
     let sandbox = Sandbox::new();
     let outside = sandbox.dir("outside");
@@ -835,7 +914,8 @@ fn a_file_in_place_of_the_joined_folder_stays() {
 }
 
 /// The record's bytes for these names and targets: on Unix each field's bytes
-/// and a zero, on Windows each field's length in bytes and its UTF-16.
+/// and a zero, on Windows each field's length in bytes and its UTF-16, then the
+/// identity of the target when it is a file, or none.
 fn record(links: &[(&OsStr, &Path)]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for (name, target) in links {
@@ -853,7 +933,42 @@ fn record(links: &[(&OsStr, &Path)]) -> Vec<u8> {
                 bytes.extend_from_slice(&wide);
             }
         }
+        #[cfg(windows)]
+        {
+            let second = fs::symlink_metadata(*target)
+                .ok()
+                .filter(fs::Metadata::is_file)
+                .and_then(|_| identity_of(target));
+            match second {
+                Some((volume, index)) => {
+                    let mut identity = [0_u8; 16];
+                    identity[..8].copy_from_slice(&volume.to_le_bytes());
+                    identity[8..].copy_from_slice(&index.to_le_bytes());
+                    bytes.extend_from_slice(&16_u32.to_le_bytes());
+                    bytes.extend_from_slice(&identity);
+                }
+                None => bytes.extend_from_slice(&0_u32.to_le_bytes()),
+            }
+        }
     }
+    bytes
+}
+
+/// The record's bytes for one Windows link whose second-name identity is given directly.
+#[cfg(windows)]
+fn record_with_second(name: &OsStr, target: &Path, second: (u64, u64)) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for field in [name, target.as_os_str()] {
+        let wide: Vec<u8> = field.encode_wide().flat_map(u16::to_le_bytes).collect();
+        let length = u32::try_from(wide.len()).expect("a field of a test is short");
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&wide);
+    }
+    let mut identity = [0_u8; 16];
+    identity[..8].copy_from_slice(&second.0.to_le_bytes());
+    identity[8..].copy_from_slice(&second.1.to_le_bytes());
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&identity);
     bytes
 }
 
@@ -931,11 +1046,36 @@ fn a_record_cannot_make_a_name_of_a_file_in_the_joined_folder_go() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows links a file under a second name the record knows by identity"
+)]
+fn a_record_cannot_make_a_name_of_a_file_in_the_joined_folder_go_through_a_target() {
+    #[cfg(windows)]
+    {
+        let sandbox = Sandbox::new();
+        let save = sandbox.file("data/game/joined/save.dat", b"a save");
+        let outside = sandbox.file("outside/file", b"x");
+        let second = identity_of(&save).expect("the save's identity");
+        sandbox.file(
+            "data/game/joined.links",
+            &record_with_second(OsStr::new("save.dat"), &outside, second),
+        );
+
+        let answer = sandbox.join_one().expect("a joined folder");
+        assert_eq!(answer.kept, Vec::<PathBuf>::new());
+        assert_eq!(fs::read(&save).expect("read the save"), b"a save");
+        assert_eq!(fs::read(&outside).expect("read the outside file"), b"x");
+    }
+}
+
+#[test]
 fn a_damaged_record_is_named() {
     let sandbox = Sandbox::new();
     let path = sandbox.path("data/game/joined.links");
-    // The last two are damaged in the Windows form: a field of an odd length,
-    // and a name without a target.
+    // The last three are damaged in the Windows form: a field of an odd length,
+    // a name without a target, and a second name's identity of a length it
+    // never takes.
     for bytes in [
         b"text".as_slice(),
         b"name\0",
@@ -943,6 +1083,7 @@ fn a_damaged_record_is_named() {
         b"\0",
         b"\x03\0\0\0a\0b",
         b"\x02\0\0\0a\0",
+        b"\x02\0\0\0a\0\x02\0\0\0b\0\x01\0\0\0x",
     ] {
         fs::write(&path, bytes).expect("write a record");
         sandbox.refuses(|| sandbox.join_one(), &JoinError::Record(path.clone()));
@@ -1142,11 +1283,14 @@ const OTHER_DRIVES: [&str; 1] = [env!("CARGO_TARGET_TMPDIR")];
 fn originals_on_another_drive_work() {
     let sandbox = Sandbox::new();
     let here = drive(&sandbox.top).expect("this drive");
-    let other = OTHER_DRIVES
+    let Some(other) = OTHER_DRIVES
         .map(Path::new)
         .into_iter()
         .find(|folder| drive(folder).is_some_and(|found| found != here))
-        .expect("a folder on another drive");
+    else {
+        eprintln!("skipped: no folder on another drive");
+        return;
+    };
     let drive = Sandbox::in_folder(other);
 
     let answer = join(
@@ -1303,4 +1447,202 @@ fn an_empty_folder_where_a_folders_link_was_is_a_cut_short_junction_on_windows_a
         expected.insert("data".into(), None);
     }
     assert_eq!(entries(&joined), expected);
+}
+
+#[test]
+fn an_empty_folder_the_game_made_where_a_file_link_was_stays() {
+    let sandbox = Sandbox::new();
+    sandbox.file("games/one/pack.bin", b"a pack");
+    let joined = sandbox.join_one().expect("a joined folder").folder;
+    let place = joined.join("pack.bin");
+    fs::remove_file(&place).expect("remove the link");
+    sandbox.dir("data/game/joined/pack.bin");
+
+    let answer = sandbox.join_one().expect("a joined folder");
+    assert_eq!(answer.kept, vec![place.clone()]);
+    assert!(place.is_dir(), "the empty folder stays");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "only a case-insensitive drive lets another letter case name the same folder"
+)]
+fn a_joined_folder_spelled_in_another_letter_case_meets_an_original() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.path("games/one");
+    let exe = sandbox.path("downloads/game.exe");
+    let other = game.parent().expect("a parent").join(
+        game.file_name()
+            .expect("a name")
+            .to_str()
+            .expect("text")
+            .to_uppercase(),
+    );
+    let before = snapshot(&sandbox.top);
+    let answer = join(
+        &Originals {
+            game_folder: &game,
+            exe: &exe,
+            exe_name: "game.exe",
+        },
+        &other.join("joined"),
+    );
+    match answer {
+        Err(JoinError::Overlap { folder, original }) => {
+            assert_eq!(original, game);
+            assert!(folder.ends_with("joined"), "{}", folder.display());
+        }
+        other => panic!("expected an overlap, got {other:?}"),
+    }
+    assert_eq!(snapshot(&sandbox.top), before);
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows links a file under a second name the record knows by identity"
+)]
+fn a_record_cannot_make_a_name_go_through_a_folder_spelled_in_another_case() {
+    let sandbox = Sandbox::new();
+    let save = sandbox.file("data/game/joined/save", b"a save");
+    let copy = sandbox.path("data/game/joined/copy");
+    fs::hard_link(&save, &copy).expect("make a second name");
+    sandbox.join_one().expect("a joined folder");
+    sandbox.file(
+        "data/game/joined.links",
+        &record(&[(OsStr::new("save"), &copy)]),
+    );
+    let joined = sandbox.joined();
+    let other = joined.parent().expect("a parent").join(
+        joined
+            .file_name()
+            .expect("a name")
+            .to_str()
+            .expect("text")
+            .to_uppercase(),
+    );
+
+    let answer = join(
+        &Originals {
+            game_folder: &sandbox.path("games/one"),
+            exe: &sandbox.path("downloads/game.exe"),
+            exe_name: "game.exe",
+        },
+        &other,
+    )
+    .expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert_eq!(fs::read(&save).expect("read the save"), b"a save");
+    assert_eq!(fs::read(&copy).expect("read the second name"), b"a save");
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "the on-disk spelling of an existing folder comes back from Windows' canonicalize"
+)]
+fn a_second_call_spelled_in_another_letter_case_answers_the_folders_own() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.join_one().expect("a joined folder");
+    let joined = first.folder.clone();
+    let spelled = joined.parent().expect("a parent").join(
+        joined
+            .file_name()
+            .expect("a name")
+            .to_str()
+            .expect("text")
+            .to_uppercase(),
+    );
+    let before = snapshot(&sandbox.top);
+    let answer = join(
+        &Originals {
+            game_folder: &sandbox.path("games/one"),
+            exe: &sandbox.path("downloads/game.exe"),
+            exe_name: "game.exe",
+        },
+        &spelled,
+    )
+    .expect("a joined folder");
+    assert_eq!(answer, first);
+    assert_eq!(snapshot(&sandbox.top), before);
+}
+
+#[test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "only a case-insensitive drive lets another letter case name the same folder"
+)]
+fn a_joined_folder_beside_the_exe_in_another_letter_case_meets_the_exe() {
+    let sandbox = Sandbox::new();
+    let exe = sandbox.path("downloads/game.exe");
+    let downloads = exe.parent().expect("a parent");
+    let spelled = downloads.parent().expect("a parent").join(
+        downloads
+            .file_name()
+            .expect("a name")
+            .to_str()
+            .expect("text")
+            .to_uppercase(),
+    );
+    let before = snapshot(&sandbox.top);
+    let answer = join(
+        &Originals {
+            game_folder: &sandbox.path("games/one"),
+            exe: &exe,
+            exe_name: "game.exe",
+        },
+        &spelled.join("joined"),
+    );
+    match answer {
+        Err(JoinError::Overlap { original, .. }) => assert_eq!(original, exe),
+        other => panic!("expected an overlap, got {other:?}"),
+    }
+    assert_eq!(snapshot(&sandbox.top), before);
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows makes a folder's link in two steps, leaving the empty folder behind"
+)]
+fn an_empty_folder_at_a_dropped_folders_link_is_removed_on_the_next_call() {
+    let sandbox = Sandbox::new();
+    sandbox.file(Path::new("games/two").join(CONFIG), b"<Game/>");
+    sandbox.dir("games/one/data");
+    sandbox.join_one().expect("a joined folder");
+    let place = sandbox.joined().join("data");
+    fs::remove_dir(&place).expect("remove the junction");
+    sandbox.dir("data/game/joined/data");
+
+    let answer = sandbox
+        .join("games/two", "downloads/game.exe")
+        .expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert!(!place.exists(), "the empty folder is gone");
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows makes a folder's link in two steps, leaving the empty folder behind"
+)]
+fn a_non_empty_folder_the_game_made_at_a_dropped_folders_link_stays() {
+    let sandbox = Sandbox::new();
+    sandbox.file(Path::new("games/two").join(CONFIG), b"<Game/>");
+    sandbox.dir("games/one/data");
+    sandbox.join_one().expect("a joined folder");
+    let place = sandbox.joined().join("data");
+    fs::remove_dir(&place).expect("remove the junction");
+    sandbox.dir("data/game/joined/data");
+    sandbox.file("data/game/joined/data/save", b"a save");
+
+    let answer = sandbox
+        .join("games/two", "downloads/game.exe")
+        .expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert_eq!(
+        fs::read(place.join("save")).expect("read the save"),
+        b"a save"
+    );
 }

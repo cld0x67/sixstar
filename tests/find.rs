@@ -71,7 +71,7 @@ impl Sandbox {
         ));
         fs::create_dir(&top).expect("create the sandbox folder");
         let top = plain(fs::canonicalize(top).expect("resolve the sandbox folder"));
-        let root = top.join("around/root");
+        let root = native(&top.join("around/root"));
         fs::create_dir_all(&root).expect("create the root folder");
         fs::write(root.join("readme.txt"), b"text").expect("write the root's file");
         Self { top, root }
@@ -82,13 +82,13 @@ impl Sandbox {
     }
 
     fn dir(&self, path: impl AsRef<Path>) -> PathBuf {
-        let path = self.root.join(path);
+        let path = native(&self.root.join(path));
         fs::create_dir_all(&path).expect("create a folder");
         path
     }
 
     fn file(&self, path: impl AsRef<Path>, contents: &[u8]) -> PathBuf {
-        let path = self.root.join(path);
+        let path = native(&self.root.join(path));
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create the parent folder");
         }
@@ -121,6 +121,12 @@ fn plain(path: PathBuf) -> PathBuf {
         return PathBuf::from(rest);
     }
     path
+}
+
+/// A path spelled with this system's own separators, as `canonicalize` and
+/// `read_dir` spell the paths the search gives back.
+fn native(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 /// Makes a link to a file or folder. Windows links a folder, or a target not
@@ -435,22 +441,113 @@ fn a_non_ascii_name_matches_ignoring_case() {
 }
 
 #[test]
-#[cfg_attr(
-    any(windows, target_os = "macos"),
-    ignore = "names that differ only in case are one name on this system's drive"
-)]
-fn a_non_mz_file_a_folder_and_an_empty_file_are_no_exes() {
+fn a_final_sigma_matches_its_middle_form() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("game");
-    sandbox.config(&game, &[("game.exe", false)]);
-    sandbox.file(game.join("game.exe"), b"XY no executable");
-    sandbox.file(game.join("GAME.EXE"), b"mz lower case is no match");
-    sandbox.file(game.join("Game.Exe"), b"");
-    sandbox.dir(game.join("gAmE.ExE"));
+    sandbox.config(&game, &[("Game\u{3a3}.exe", false)]);
+    let exe = sandbox.file(game.join("game\u{3c3}.exe"), EXE);
 
     let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
     let (_, _, look, _) = settled(answer);
-    assert_eq!(look.found, Vec::new());
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: exe.clone(),
+            place: ExePlace::InFolder
+        }]
+    );
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    assert_eq!(
+        answer.found,
+        vec![FoundFolder {
+            path: game,
+            place: FolderPlace::ExeFolder
+        }]
+    );
+}
+
+#[test]
+fn a_final_sigma_matches_its_final_form() {
+    for config in ["Game\u{3a3}.exe", "game\u{3c3}.exe"] {
+        let sandbox = Sandbox::new();
+        let game = sandbox.dir("game");
+        sandbox.config(&game, &[(config, false)]);
+        let exe = sandbox.file(game.join("game\u{3c2}.exe"), EXE);
+
+        let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+        let (_, _, look, _) = settled(answer);
+        assert_eq!(
+            look.found,
+            vec![FoundExe {
+                path: exe.clone(),
+                place: ExePlace::InFolder
+            }],
+            "{config}"
+        );
+        let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+        assert_eq!(
+            answer.found,
+            vec![FoundFolder {
+                path: game,
+                place: FolderPlace::ExeFolder
+            }],
+            "{config}"
+        );
+    }
+}
+
+#[test]
+fn a_dotted_capital_i_matches_only_on_macos() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("game");
+    sandbox.config(&game, &[("\u{130}.exe", false)]);
+    let exe = sandbox.file(game.join("i\u{307}.exe"), EXE);
+
+    let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+    let (_, _, look, _) = settled(answer);
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            look.found,
+            vec![FoundExe {
+                path: exe,
+                place: ExePlace::InFolder
+            }]
+        );
+        assert_eq!(
+            answer.found,
+            vec![FoundFolder {
+                path: game,
+                place: FolderPlace::ExeFolder
+            }]
+        );
+    } else {
+        assert_eq!(look.found, Vec::new());
+        assert_eq!(answer.found, Vec::new());
+    }
+}
+
+#[test]
+fn a_non_mz_file_a_folder_and_an_empty_file_are_no_exes() {
+    let sandbox = Sandbox::new();
+    let text = sandbox.dir("text");
+    sandbox.config(&text, &[("game.exe", false)]);
+    sandbox.file(text.join("GAME.EXE"), b"XY no executable");
+    let lower = sandbox.dir("lower");
+    sandbox.config(&lower, &[("game.exe", false)]);
+    sandbox.file(lower.join("game.exe"), b"mz lower case is no match");
+    let empty = sandbox.dir("empty");
+    sandbox.config(&empty, &[("game.exe", false)]);
+    sandbox.file(empty.join("Game.Exe"), b"");
+    let folder = sandbox.dir("folder");
+    sandbox.config(&folder, &[("game.exe", false)]);
+    sandbox.dir(folder.join("gAmE.ExE"));
+
+    for game in [text, lower, empty, folder] {
+        let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+        let (_, _, look, _) = settled(answer);
+        assert_eq!(look.found, Vec::new(), "{}", game.display());
+    }
 }
 
 #[test]
@@ -2144,6 +2241,46 @@ fn one_folder_under_two_names_comes_back_once() {
         "{text}{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "a Windows junction needs no privilege; Linux mounts a folder twice in the test before"
+)]
+fn a_folder_reached_through_a_junction_comes_back_once() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("picked/game");
+    sandbox.config(&game, &[("game.exe", false)]);
+    sandbox.file("picked/game/game.exe", EXE);
+    let picked = sandbox.root().join("picked");
+    let alias = picked.join("alias");
+    #[cfg(windows)]
+    junction::create(&game, &alias).expect("make a junction");
+
+    for picked in [&game, &alias] {
+        let answer = exe_from_folder(picked, &Cancel::new()).expect("a folder search");
+        let (folder, how, look, _) = settled(answer);
+        assert_eq!((folder, how), (game.clone(), GameFolderHow::Picked));
+        assert_eq!(
+            look.found,
+            vec![FoundExe {
+                path: game.join("game.exe"),
+                place: ExePlace::InFolder
+            }]
+        );
+    }
+    let answer = exe_from_folder(&picked, &Cancel::new()).expect("a folder search");
+    let (folder, how, look, problems) = settled(answer);
+    assert_eq!((folder, how), (game.clone(), GameFolderHow::Below));
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: game.join("game.exe"),
+            place: ExePlace::InFolder
+        }]
+    );
+    assert_eq!(problems, Vec::new());
 }
 
 #[test]

@@ -6,10 +6,11 @@
 //!
 //! The game can write in the joined folder and beside it. Nothing in there is
 //! followed, and only a link is ever removed: one whose name and target both
-//! stand in the record of the links made here, or on Windows the empty folder
-//! of a junction cut short under a name the record holds. That record lies beside the
-//! joined folder, under its name with `.links` added, and is written before the
-//! links change, so a call that was cut short is completed by the next one.
+//! stand in the record of the links made here, on Windows a second name whose
+//! identity the record kept, or the empty folder of a junction cut short under a
+//! name the record holds. That record lies beside the joined folder, under its
+//! name with `.links` added, and is written before the links change, so a call
+//! that was cut short is completed by the next one.
 //!
 //! The joined folder is looked at before it is changed, so call [`join`] while
 //! no game runs in it.
@@ -166,10 +167,11 @@ pub fn join(originals: &Originals<'_>, folder: &Path) -> Result<Joined, JoinErro
 
 /// Everything here that knows how this system links a file or folder.
 mod link {
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::{fs, io};
 
-    use super::Place;
+    use super::{Made, Place};
 
     /// Makes a link, unless something lies in its place already.
     #[cfg(unix)]
@@ -241,13 +243,17 @@ mod link {
     pub(super) fn other(
         _path: &Path,
         _metadata: &fs::Metadata,
-        _leads_to: &[&Path],
+        _wanted: Option<&Path>,
+        _made: Option<&BTreeSet<Made>>,
     ) -> io::Result<Place> {
         Ok(Place::Other)
     }
 
-    /// A file that is one of `leads_to` under a second name is the link made to it here. An empty
-    /// folder is a junction cut short between making its folder and pointing it.
+    /// A file that is a second name of `wanted`, or of one the record names, is a link made here.
+    /// For a wanted original a recorded identity says the original was replaced and the second
+    /// name is stale; for a name nothing wants any more only a file whose recorded target still
+    /// holds the same identity is provably a second name, and stale. An empty folder is a
+    /// junction cut short between making its folder and pointing it.
     ///
     /// An original counts only where it lies outside the joined folder once its links are
     /// followed: the record can name a file in there, and removing a second name then leaves the
@@ -256,13 +262,16 @@ mod link {
     pub(super) fn other(
         path: &Path,
         metadata: &fs::Metadata,
-        leads_to: &[&Path],
+        wanted: Option<&Path>,
+        made: Option<&BTreeSet<Made>>,
     ) -> io::Result<Place> {
-        use super::super::{identity, resolve};
+        use super::super::identity;
 
         if metadata.is_dir() {
             let is_empty = fs::read_dir(path)?.next().is_none();
-            return Ok(if is_empty {
+            let waits_for_folder = wanted.is_some_and(is_folder)
+                || made.is_some_and(|made| made.iter().any(|made| is_folder(&made.target)));
+            return Ok(if is_empty && waits_for_folder {
                 Place::Unfinished
             } else {
                 Place::Other
@@ -270,13 +279,62 @@ mod link {
         }
         let own = identity(path)?;
         let folder = path.parent().unwrap_or(path);
-        Ok(leads_to
-            .iter()
-            .find(|original| {
-                resolve(original).is_ok_and(|real| !real.starts_with(folder))
-                    && identity(original).is_ok_and(|identity| identity == own)
+        if let Some(wanted) = wanted {
+            if outside(folder, wanted) && identity(wanted).is_ok_and(|identity| identity == own) {
+                return Ok(Place::Link(wanted.to_path_buf()));
+            }
+            if let Some(made) = made
+                && made.iter().any(|made| {
+                    made.second.is_some_and(|second| second == own) && outside(folder, &made.target)
+                })
+            {
+                return Ok(Place::Stale);
+            }
+        } else if let Some(made) = made
+            && made.iter().any(|made| {
+                identity(&made.target).is_ok_and(|identity| identity == own)
+                    && outside(folder, &made.target)
             })
-            .map_or(Place::Other, |original| Place::Link(original.to_path_buf())))
+        {
+            return Ok(Place::Stale);
+        }
+        Ok(Place::Other)
+    }
+
+    /// Whether `path` lies outside `folder`, also when its end is not there yet: existing links
+    /// are followed and the rest is taken as written.
+    #[cfg(windows)]
+    fn outside(folder: &Path, path: &Path) -> bool {
+        use super::super::resolve;
+        use super::starts_with_path;
+
+        if let Ok(real) = resolve(path) {
+            return !starts_with_path(&real, folder);
+        }
+        let Ok(full) = std::path::absolute(path) else {
+            return false;
+        };
+        let mut real = full.clone();
+        for step in full.ancestors().skip(1) {
+            match fs::canonicalize(step) {
+                Ok(step_real) => {
+                    let step_real = crate::engine::state::without_verbatim(step_real);
+                    real = full
+                        .strip_prefix(step)
+                        .map_or(real, |rest| step_real.join(rest));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+            }
+        }
+        !starts_with_path(&real, folder)
+    }
+
+    /// Whether `path` is a folder or a link to one, as far as it is there.
+    #[cfg(windows)]
+    fn is_folder(path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 }
 
@@ -315,7 +373,7 @@ fn look_at(
         let mut target = entry.path();
         if entry.file_type().map_err(cannot_read)?.is_symlink() {
             let real = resolve(&target)?;
-            if real.starts_with(&game_folder) {
+            if starts_with_path(&real, &game_folder) {
                 target = real;
             } else {
                 reached.push(real);
@@ -327,10 +385,13 @@ fn look_at(
         return Err(JoinError::NoConfig(game_folder));
     }
 
-    let lies_beside = exe.parent() == folder.parent();
+    let lies_beside = exe
+        .parent()
+        .zip(folder.parent())
+        .is_some_and(|(exe_parent, folder_parent)| same_path(exe_parent, folder_parent));
     if let Some(original) = reached
         .iter()
-        .find(|original| folder.starts_with(original) || original.starts_with(folder))
+        .find(|original| starts_with_path(folder, original) || starts_with_path(original, folder))
         .or_else(|| lies_beside.then_some(&exe))
     {
         return Err(JoinError::Overlap {
@@ -343,6 +404,27 @@ fn look_at(
     read_only.sort_unstable();
     read_only.dedup_by(|next, kept| next.starts_with(kept));
     Ok(Wanted { links, read_only })
+}
+
+/// Whether `path` lies in `folder` or under it, comparing each name as the drive does: letter
+/// case matters only on Linux.
+fn starts_with_path(path: &Path, folder: &Path) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut parts = path.components();
+        folder.components().all(|step| {
+            parts
+                .next()
+                .is_some_and(|part| same_name(part.as_os_str(), step.as_os_str()))
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    path.starts_with(folder)
+}
+
+/// Whether two paths name the same place, comparing each name as the drive does.
+fn same_path(left: &Path, right: &Path) -> bool {
+    starts_with_path(left, right) && starts_with_path(right, left)
 }
 
 /// An original's path without links, when it is of the kind it has to be.
@@ -359,9 +441,44 @@ fn original(
     }
 }
 
+/// The volume serial number and file index Windows gives a file.
+#[cfg(windows)]
+type Identity = (u64, u64);
+
+/// What a link the record names leads to, and on Windows the identity a second name made for it
+/// had when it was made, so that replacing the original leaves a second name the record knows.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Made {
+    target: PathBuf,
+    #[cfg(windows)]
+    second: Option<Identity>,
+}
+
+/// The record entry for a link this call wants to `original`.
+#[cfg(unix)]
+fn made_now(original: &Path) -> Made {
+    Made {
+        target: original.to_path_buf(),
+    }
+}
+
+/// On Windows a regular file is linked under a second name, whose identity is kept with the
+/// target; a folder is a junction and a link a symlink, which the target alone names.
+#[cfg(windows)]
+fn made_now(original: &Path) -> Made {
+    let second = fs::symlink_metadata(original)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .and_then(|_| super::identity(original).ok());
+    Made {
+        target: original.to_path_buf(),
+        second,
+    }
+}
+
 /// The names links were made under, each with the targets they were given. A
 /// name has two targets while one link takes the place of another.
-type Record = BTreeMap<OsString, BTreeSet<PathBuf>>;
+type Record = BTreeMap<OsString, BTreeSet<Made>>;
 
 /// What has to change in the joined folder.
 struct Plan<'a> {
@@ -391,13 +508,18 @@ impl<'a> Plan<'a> {
         for (name, original) in links {
             let path = folder.join(name);
             let targets = recorded.get(name);
-            let leads_to: Vec<&Path> = std::iter::once(original.as_path())
-                .chain(targets.into_iter().flatten().map(PathBuf::as_path))
-                .collect();
-            match Place::look_at(&path, &leads_to)? {
+            match Place::look_at(&path, Some(original.as_path()), targets)? {
                 Place::Vacant => plan.missing.push((path, original)),
                 Place::Link(target) if target == *original => {}
-                Place::Link(target) if targets.is_some_and(|made| made.contains(&target)) => {
+                Place::Link(target)
+                    if targets
+                        .is_some_and(|made| made.iter().any(|made| made.target == target)) =>
+                {
+                    plan.stale.push(path.clone());
+                    plan.missing.push((path, original));
+                }
+                #[cfg(windows)]
+                Place::Stale => {
                     plan.stale.push(path.clone());
                     plan.missing.push((path, original));
                 }
@@ -416,7 +538,7 @@ impl<'a> Plan<'a> {
                 Place::Unfinished => in_the_way.push(path),
             }
             plan.record
-                .insert(name.clone(), BTreeSet::from([original.clone()]));
+                .insert(name.clone(), BTreeSet::from([made_now(original)]));
         }
         if !in_the_way.is_empty() {
             return Err(JoinError::InTheWay(in_the_way));
@@ -426,10 +548,13 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let path = folder.join(name);
-            let leads_to: Vec<&Path> = targets.iter().map(PathBuf::as_path).collect();
-            match Place::look_at(&path, &leads_to)? {
+            match Place::look_at(&path, None, Some(targets))? {
                 Place::Vacant => {}
-                Place::Link(target) if targets.contains(&target) => plan.stale.push(path),
+                Place::Link(target) if targets.iter().any(|made| made.target == target) => {
+                    plan.stale.push(path);
+                }
+                #[cfg(windows)]
+                Place::Stale => plan.stale.push(path),
                 #[cfg(windows)]
                 Place::Unfinished => plan.stale.push(path),
                 // The game's own version stays known as one, for when its
@@ -451,17 +576,25 @@ enum Place {
     /// The empty folder a junction leaves when it is cut short before it points anywhere.
     #[cfg(windows)]
     Unfinished,
+    /// On Windows a second name the record names by the identity it had when made, whose original
+    /// has since been replaced.
+    #[cfg(windows)]
+    Stale,
     Other,
 }
 
 impl Place {
-    /// Looks at the place of a link to one of `leads_to`.
-    fn look_at(path: &Path, leads_to: &[&Path]) -> Result<Self, JoinError> {
+    /// Looks at the place of a link to the wanted original, or to one the record names.
+    fn look_at(
+        path: &Path,
+        wanted: Option<&Path>,
+        made: Option<&BTreeSet<Made>>,
+    ) -> Result<Self, JoinError> {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_symlink() => {
                 fs::read_link(path).map(|target| Self::Link(link::target(target)))
             }
-            Ok(metadata) => link::other(path, &metadata, leads_to),
+            Ok(metadata) => link::other(path, &metadata, wanted, made),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Vacant),
             Err(error) => Err(error),
         }
@@ -469,7 +602,8 @@ impl Place {
     }
 }
 
-/// The joined folder's path without links, also when its end is not there yet.
+/// The joined folder's path without links, spelled as the folder on disk is when its end is there,
+/// also when its end is not there yet.
 fn without_links(folder: &Path) -> Result<PathBuf, JoinError> {
     let cannot_use = |error: io::Error| unusable(folder, &error);
     let full = std::path::absolute(folder).map_err(cannot_use)?;
@@ -492,7 +626,12 @@ fn without_links(folder: &Path) -> Result<PathBuf, JoinError> {
         }
     }
     match fs::symlink_metadata(&real) {
-        Ok(metadata) if metadata.is_dir() => Ok(real),
+        Ok(metadata) if metadata.is_dir() => {
+            let real = fs::canonicalize(&real).map_err(cannot_use)?;
+            #[cfg(windows)]
+            let real = crate::engine::state::without_verbatim(real);
+            Ok(real)
+        }
         Ok(_) => Err(JoinError::NotAFolder(real)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(real),
         Err(error) => Err(cannot_use(error)),
@@ -507,7 +646,8 @@ fn beside(folder: &Path, ending: &str) -> PathBuf {
 }
 
 /// Reads the record. The game can write there too, so it is judged like any
-/// other input: what it names can only ever make this module remove a link.
+/// other input: what it names can only ever make this module remove a link, or
+/// on Windows a second name in the joined folder whose identity it kept.
 fn read_record(path: &Path) -> Result<Record, JoinError> {
     let cannot_use = |error: io::Error| unusable(path, &error);
     match fs::symlink_metadata(path) {
@@ -527,10 +667,11 @@ fn read_record(path: &Path) -> Result<Record, JoinError> {
     parse_record(&bytes).ok_or_else(|| JoinError::Record(path.to_path_buf()))
 }
 
-/// A record is each link's name and target in turn. A name is kept as this system's own bytes, so
-/// no name is lost: on Unix the path's own bytes, each field ended by the one byte no Unix path
-/// can hold; on Windows the UTF-16 code units, each field with its length in front, because those
-/// bytes hold zeros of their own.
+/// A record is each link's name and target in turn, and on Windows also the identity of the
+/// second name that target was linked under, if any. A name is kept as this system's own bytes,
+/// so no name is lost: on Unix the path's own bytes, each field ended by the one byte no Unix
+/// path can hold; on Windows the UTF-16 code units, each field with its length in front, because
+/// those bytes hold zeros of their own.
 #[cfg(unix)]
 fn parse_record(bytes: &[u8]) -> Option<Record> {
     let mut record = Record::new();
@@ -546,10 +687,9 @@ fn parse_record(bytes: &[u8]) -> Option<Record> {
         if !is_file_name(name) {
             return None;
         }
-        record
-            .entry(name.to_owned())
-            .or_default()
-            .insert(target.into());
+        record.entry(name.to_owned()).or_default().insert(Made {
+            target: target.into(),
+        });
     }
     Some(record)
 }
@@ -559,53 +699,87 @@ fn parse_record(bytes: &[u8]) -> Option<Record> {
     let mut record = Record::new();
     let mut rest = bytes;
     while !rest.is_empty() {
-        let (name, target, left) = codec::next_pair(rest)?;
+        let (name, target, second, left) = codec::next_link(rest)?;
         rest = left;
         if !is_file_name(&name) {
             return None;
         }
-        record.entry(name).or_default().insert(target.into());
+        record.entry(name).or_default().insert(Made {
+            target: target.into(),
+            second,
+        });
     }
     Some(record)
 }
 
 #[cfg(unix)]
 mod codec {
-    use super::OsStr;
+    use super::{Made, OsStr};
 
-    pub(super) fn push_field(out: &mut Vec<u8>, name: &OsStr) {
+    pub(super) fn push_link(out: &mut Vec<u8>, name: &OsStr, made: &Made) {
         use std::os::unix::ffi::OsStrExt as _;
-        out.extend_from_slice(name.as_bytes());
-        out.push(0);
+        for field in [name, made.target.as_os_str()] {
+            out.extend_from_slice(field.as_bytes());
+            out.push(0);
+        }
     }
 }
 
 #[cfg(windows)]
 mod codec {
-    use super::OsStr;
+    use super::{Identity, Made, OsStr};
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 
-    pub(super) fn push_field(out: &mut Vec<u8>, name: &OsStr) {
-        let bytes: Vec<u8> = name.encode_wide().flat_map(u16::to_le_bytes).collect();
-        out.extend_from_slice(
-            &u32::try_from(bytes.len())
-                .expect("a name is far below 4 GiB")
-                .to_le_bytes(),
-        );
-        out.extend_from_slice(&bytes);
+    /// Writes a name, its target and the identity of a second name made for it, if one was.
+    pub(super) fn push_link(out: &mut Vec<u8>, name: &OsStr, made: &Made) {
+        push_field(out, name);
+        push_field(out, made.target.as_os_str());
+        match made.second {
+            Some((volume, index)) => {
+                let mut identity = [0_u8; 16];
+                identity[..8].copy_from_slice(&volume.to_le_bytes());
+                identity[8..].copy_from_slice(&index.to_le_bytes());
+                push_bytes(out, &identity);
+            }
+            None => push_bytes(out, &[]),
+        }
     }
 
-    /// The next name and target at the start of `bytes`, and what follows them.
-    pub(super) fn next_pair(bytes: &[u8]) -> Option<(OsString, OsString, &[u8])> {
+    fn push_field(out: &mut Vec<u8>, name: &OsStr) {
+        let bytes: Vec<u8> = name.encode_wide().flat_map(u16::to_le_bytes).collect();
+        push_bytes(out, &bytes);
+    }
+
+    fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(
+            &u32::try_from(bytes.len())
+                .expect("a field is far below 4 GiB")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(bytes);
+    }
+
+    /// The next name, target and identity of a second name at the start of `bytes`, and what
+    /// follows them.
+    pub(super) fn next_link(bytes: &[u8]) -> Option<(OsString, OsString, Option<Identity>, &[u8])> {
         let (name, left) = take_field(bytes)?;
         let (target, left) = take_field(left)?;
-        Some((name, target, left))
+        let (field, left) = take_raw(left)?;
+        let second = match field.len() {
+            0 => None,
+            16 => {
+                let volume = u64::from_le_bytes(field[..8].try_into().ok()?);
+                let index = u64::from_le_bytes(field[8..].try_into().ok()?);
+                Some((volume, index))
+            }
+            _ => return None,
+        };
+        Some((name, target, second, left))
     }
 
     fn take_field(bytes: &[u8]) -> Option<(OsString, &[u8])> {
-        let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-        let field = bytes.get(4..4 + length)?;
+        let (field, left) = take_raw(bytes)?;
         if !field.len().is_multiple_of(2) {
             return None;
         }
@@ -615,7 +789,13 @@ mod codec {
             .iter()
             .map(|&pair| u16::from_le_bytes(pair))
             .collect();
-        Some((OsString::from_wide(&wide), &bytes[4 + length..]))
+        Some((OsString::from_wide(&wide), left))
+    }
+
+    fn take_raw(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+        let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        let field = bytes.get(4..4 + length)?;
+        Some((field, &bytes[4 + length..]))
     }
 }
 
@@ -623,10 +803,8 @@ mod codec {
 fn write_record(folder: &Path, path: &Path, record: &Record) -> Result<(), JoinError> {
     let mut bytes = Vec::new();
     for (name, targets) in record {
-        for target in targets {
-            for field in [name.as_os_str(), target.as_os_str()] {
-                codec::push_field(&mut bytes, field);
-            }
+        for made in targets {
+            codec::push_link(&mut bytes, name.as_os_str(), made);
         }
     }
     let new = beside(folder, ".links.new");

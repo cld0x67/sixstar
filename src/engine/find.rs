@@ -1093,16 +1093,40 @@ fn same_name(left: &OsStr, right: &OsStr) -> bool {
             .is_some_and(|(left, right)| folded(left) == folded(right))
 }
 
-/// A name as names are compared here: in lower case, and on macOS composed, because a macOS drive
-/// finds a letter stored decomposed under its composed form.
+/// A name as names are compared here: in the case the drive ignores, and on macOS composed,
+/// because a macOS drive finds a letter stored decomposed under its composed form.
+#[cfg(target_os = "macos")]
 fn folded(name: &str) -> String {
-    #[cfg(target_os = "macos")]
-    {
-        use unicode_normalization::UnicodeNormalization as _;
-        name.to_lowercase().nfc().collect()
-    }
-    #[cfg(not(target_os = "macos"))]
-    name.to_lowercase()
+    use unicode_normalization::UnicodeNormalization as _;
+
+    let lower: String = name
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|letter| {
+            if letter == '\u{3c2}' {
+                '\u{3c3}'
+            } else {
+                letter
+            }
+        })
+        .collect();
+    lower.nfc().collect()
+}
+
+/// A name as names are compared here: by each letter's simple single-letter upper case, which
+/// maps a capital, a middle and a final sigma together and keeps a letter whose upper case is
+/// several letters apart distinct.
+#[cfg(not(target_os = "macos"))]
+fn folded(name: &str) -> String {
+    name.chars()
+        .map(|letter| {
+            let mut upper = letter.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(single), None) => single,
+                _ => letter,
+            }
+        })
+        .collect()
 }
 
 /// The file name part of a config name, which may be a Windows or POSIX path.
