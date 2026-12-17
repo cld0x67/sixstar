@@ -51,7 +51,7 @@ component ComingSwitch inherits Control {
 
     mark := UnbuiltMark {
         x: box.width + 10 * Size.px;
-        y: 2 * Size.px;
+        y: (parent.height - self.height) / 2;
     }
 
     label := Text {

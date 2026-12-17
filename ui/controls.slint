@@ -126,7 +126,9 @@ export global FocusSpot {
 /// fill all around its letters whatever page lies behind it.
 export component UnbuiltMark inherits Rectangle {
     width: label.preferred-width + 10 * Size.px;
-    height: 20 * Size.px;
+    // Tall enough that the rows a text's contrast is measured from (two above its line box and
+    // one below) land on the chip's own fill.
+    height: 24 * Size.px;
     border-radius: 2 * Size.px;
     background: Theme.rail;
 
@@ -269,7 +271,7 @@ export component TextButton inherits Control {
     mark := UnbuiltMark {
         visible: root.marked;
         x: root.mark-after ? parent.width - self.width : 0;
-        y: 2 * Size.px;
+        y: (parent.height - self.height) / 2;
     }
 
     label := Text {

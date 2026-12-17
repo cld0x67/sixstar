@@ -546,7 +546,10 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .texts()
                 .into_iter()
                 .filter(|text| text.text == MARK)
-                .map(|text| text.edges)
+                .map(|text| {
+                    assert_eq!(text.color, [0xFE, 0xC4, 0xD7], "{what}: the mark's colour");
+                    text.edges
+                })
                 .collect();
             for control in &waiting {
                 assert_eq!(
