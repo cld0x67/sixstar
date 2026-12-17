@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sixstar::engine::hardware::Sandbox;
 use sixstar::engine::state::{ExtraFolder, Proton, Settings};
-use sixstar::ui::{Event, LogText, Page, ProtonSwitch, Screen, Section, Stage, Variable};
+use sixstar::ui::{Access, Event, LogText, Page, ProtonSwitch, Screen, Section, Stage, Variable};
 
 use crate::{FakeCheck, Home, Run};
 
@@ -152,6 +152,61 @@ fn sandbox_off_stops_asking_the_check_about_the_sandbox() {
             .asked()
             .last()
             .is_some_and(|needs| matches!(needs.sandbox, Sandbox::Off))
+    });
+}
+
+/// The real sound server changes what the sandbox's sound needs, so the check is asked again when
+/// the option or the sound switch moves it.
+#[test]
+fn the_real_sound_server_asks_the_check_again_for_the_sound() {
+    let home = Home::new("real-sound-server-check");
+    let check = FakeCheck::default();
+    let mut run = Run::start(&home, &check);
+    checked(&mut run);
+    assert_eq!(check.asked().len(), 1);
+    assert!(!check.asked()[0].real_sound_server);
+
+    run.handle(Event::RealSoundServer(true));
+    run.until("on", |screen| {
+        screen.more.advanced.real_sound_server == Some(true)
+    });
+    wait_for(|| {
+        check
+            .asked()
+            .last()
+            .is_some_and(|needs| needs.real_sound_server)
+    });
+
+    // With Sound off the sandbox runs its own sound system again, silent.
+    run.handle(Event::Allow(Access::Sound, false));
+    run.until("sound off", |screen| {
+        !screen.allowed.contains(&Access::Sound)
+    });
+    wait_for(|| {
+        check
+            .asked()
+            .last()
+            .is_some_and(|needs| !needs.real_sound_server)
+    });
+
+    run.handle(Event::Allow(Access::Sound, true));
+    run.until("sound on", |screen| screen.allowed.contains(&Access::Sound));
+    wait_for(|| {
+        check
+            .asked()
+            .last()
+            .is_some_and(|needs| needs.real_sound_server)
+    });
+
+    run.handle(Event::Recommended(Section::Advanced));
+    run.until("back to recommended", |screen| {
+        screen.more.advanced.real_sound_server == Some(false)
+    });
+    wait_for(|| {
+        check
+            .asked()
+            .last()
+            .is_some_and(|needs| !needs.real_sound_server)
     });
 }
 

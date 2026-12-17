@@ -428,6 +428,8 @@ struct Worker {
     log_read: u64,
     /// The sandbox switch the last check that started was asked with.
     checked_sandbox_off: Option<bool>,
+    /// The real sound server the last check that started was asked with.
+    checked_real_sound_server: Option<bool>,
     /// The Proton build the last check that started was asked with.
     checked_proton: Option<Proton>,
     /// The card maker the last check that started was asked with.
@@ -662,6 +664,7 @@ impl Worker {
             runs: Vec::new(),
             log_read: 0,
             checked_sandbox_off: None,
+            checked_real_sound_server: None,
             checked_proton: None,
             checked_maker: None,
             known_card: None,
@@ -999,6 +1002,11 @@ impl Worker {
         self.more.sandbox_off
     }
 
+    /// Whether the game starts beside the desktop's own sound server instead of the sandbox's.
+    fn real_sound_server(&self) -> bool {
+        self.screen.allowed.contains(&Access::Sound) && self.more.real_sound_server
+    }
+
     fn start_check(&mut self) {
         if self.check != CheckRun::Idle {
             self.check = CheckRun::RunningThenAgain;
@@ -1007,6 +1015,8 @@ impl Worker {
         self.check = CheckRun::Running;
         let sandbox_off = self.sandbox_off();
         self.checked_sandbox_off = Some(sandbox_off);
+        let real_sound_server = self.real_sound_server();
+        self.checked_real_sound_server = Some(real_sound_server);
         self.checked_proton = Some(self.more.proton.clone());
         self.checked_maker = self.known_card.as_ref().and_then(CardMaker::of);
         let data_folder = match (&self.state, &self.parts.folders) {
@@ -1036,6 +1046,7 @@ impl Worker {
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
                 hdr,
+                real_sound_server,
             };
             let report = ask(&needs);
             // The card this check found picks larp's release, so a larp that differs by card
@@ -1082,6 +1093,9 @@ impl Worker {
                     self.screen.allowed.remove(&access);
                 }
                 self.save();
+                if Some(self.real_sound_server()) != self.checked_real_sound_server {
+                    self.start_check();
+                }
             }
             Event::OpenSettings => self.open(self.settings_part),
             Event::ShowSection(section) => self.open(Page::Settings(section)),
@@ -1592,9 +1606,10 @@ impl Worker {
         self.touched = true;
         self.save();
         self.unsaved_spot = self.unsaved.then_some(spot);
-        // The sandbox's own conditions, the Proton build's size and what is still to download are
-        // asked again when what the check judges changed.
+        // The sandbox's own conditions, its sound's among them, the Proton build's size and what
+        // is still to download are asked again when what the check judges changed.
         if Some(self.sandbox_off()) != self.checked_sandbox_off
+            || Some(self.real_sound_server()) != self.checked_real_sound_server
             || self
                 .checked_proton
                 .as_ref()

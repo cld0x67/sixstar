@@ -48,6 +48,7 @@ impl Desk {
                 to_download: 0,
                 for_shaders: 0,
                 hdr: false,
+                real_sound_server: false,
             },
             computer,
             folder,

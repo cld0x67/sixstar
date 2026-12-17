@@ -256,6 +256,7 @@ fn checked(
         to_download: 0,
         for_shaders: 0,
         hdr: settings.hdr,
+        real_sound_server: settings.sound && settings.real_sound_server,
     });
     let blocking: Vec<String> = report
         .problems

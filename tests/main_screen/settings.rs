@@ -880,6 +880,78 @@ fn real_sound_server_asks_before_it_goes_on_and_shows_no_line_while_on() {
     assert_eq!(Screen::default().more.advanced.real_sound_server, None);
 }
 
+/// A click on the words of the real sound server's row works its switch, as the main screen's
+/// switch rows do, and the row shows the hover the switch shows.
+#[test]
+fn the_real_sound_server_row_works_from_a_click_on_its_words() {
+    let opened = Opened::new(&screens::settings(Section::Advanced), SIZES[0]);
+    let (width, height) = SIZES[0];
+    let switch = opened.control("Real sound server").edges;
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let resting = opened.headless.picture(width, height);
+    opened
+        .headless
+        .point_at(opened.text(REAL_SOUND_SERVER_LINE).edges.centre());
+    opened.settle();
+    let pointed = opened.headless.picture(width, height);
+    let changed = pointed
+        .difference(&resting)
+        .expect("a look under the pointer");
+    assert!(
+        switch.contains(changed),
+        "the row's hover shows on its switch: {changed:?} against {switch:?}"
+    );
+
+    for (what, area) in [
+        ("label", opened.text("Real sound server").edges),
+        ("line", opened.text(REAL_SOUND_SERVER_LINE).edges),
+    ] {
+        opened.headless.point_at((1.0, 1.0));
+        opened.headless.click(area.centre());
+        opened.text(ASK_REAL_SOUND_SERVER);
+        assert_eq!(opened.focused().as_deref(), Some("Cancel"), "{what}");
+        opened
+            .headless
+            .click(opened.control("Cancel").edges.centre());
+        opened.settle();
+        assert_eq!(opened.events(), [], "{what}");
+        assert_eq!(
+            opened.control("Real sound server").checked,
+            Some(false),
+            "{what}"
+        );
+    }
+
+    // On, a click on the row turns it off and takes the keyboard without a ring, so the next Tab
+    // goes on from this switch.
+    let mut on = screens::settings(Section::Advanced);
+    on.more.advanced.real_sound_server = Some(true);
+    opened.display(&on);
+    opened.clear_focus();
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    let quiet = opened.headless.picture(width, height);
+    opened.tab_to("Real sound server");
+    opened.headless.press(Key::Tab);
+    let next = opened.focused().expect("a control after the switch");
+    assert_ne!(next, "Real sound server");
+    opened
+        .headless
+        .click(opened.text(REAL_SOUND_SERVER_LINE).edges.centre());
+    opened.headless.point_at((1.0, 1.0));
+    opened.settle();
+    assert_eq!(opened.events(), [Event::RealSoundServer(false)]);
+    assert_eq!(opened.focused().as_deref(), Some("Real sound server"));
+    assert_eq!(
+        opened.headless.picture(width, height).difference(&quiet),
+        None,
+        "a ring nobody asked for"
+    );
+    opened.headless.press(Key::Tab);
+    assert_eq!(opened.focused().as_deref(), Some(next.as_str()));
+}
+
 #[test]
 fn reset_of_the_windows_folder_asks_first_and_names_what_stays() {
     let opened = Opened::new(&screens::settings(Section::Proton), SIZES[1]);

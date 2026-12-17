@@ -142,6 +142,41 @@ fn without_the_sandbox_nothing_of_it_is_asked_for() {
     assert_eq!(desk.problems(), []);
 }
 
+/// With the real sound server on the game gets the desktop's own, so the check asks for none of
+/// the sandbox's sound programs; what else the sandbox needs is still asked for.
+#[test]
+fn the_real_sound_server_leaves_out_the_sandboxs_sound_programs_only() {
+    let mut desk = Desk::new();
+    for program in SOUND_PROGRAMS {
+        desk.remove(&format!("usr/bin/{program}"));
+    }
+    let pulseaudio = desk.write("usr/bin/pulseaudio", "");
+    fs::set_permissions(pulseaudio, fs::Permissions::from_mode(0o755)).unwrap();
+    desk.computer.wayland_display = None;
+    desk.needs.sandbox = Sandbox::BubblewrapMissing;
+    desk.needs.real_sound_server = true;
+    assert_eq!(
+        desk.problems(),
+        [Problem::NoWaylandSession, missing("bwrap", "bubblewrap")]
+    );
+
+    desk.needs.real_sound_server = false;
+    assert_eq!(
+        desk.problems(),
+        [
+            Problem::NoWaylandSession,
+            missing("bwrap", "bubblewrap"),
+            Problem::PlainPulseAudio {
+                package: Some("pipewire-pulse"),
+            },
+            missing("pipewire", "pipewire"),
+            missing("wireplumber", "wireplumber"),
+            missing("pactl", "libpulse"),
+            missing("pacat", "libpulse"),
+        ]
+    );
+}
+
 /// What Flatpak writes at the root of Flathub Steam's sandbox.
 const FLATPAK_STEAM: &str = "[Application]\nname=com.valvesoftware.Steam\n\
                              runtime=runtime/org.freedesktop.Platform/x86_64/26.08\n\n\

@@ -223,6 +223,9 @@ component Row inherits Rectangle {
 /// A square switch of 40 by 22.
 component Switch inherits Control {
     in property <bool> on;
+    /// The row around the switch is under the pointer or pressed, which the switch shows too.
+    in property <bool> row-hover;
+    in property <bool> row-pressed;
 
     width: 40 * Size.px;
     height: 22 * Size.px;
@@ -232,8 +235,8 @@ component Switch inherits Control {
 
     SwitchBox {
         on: root.on;
-        hover: root.has-hover;
-        pressed: root.pressed;
+        hover: root.has-hover || root.row-hover;
+        pressed: root.pressed || root.row-pressed;
     }
 }
 
@@ -998,6 +1001,15 @@ component UpdatesSection inherits VerticalLayout {
 component AdvancedSection inherits VerticalLayout {
     private property <length> arrow-size: Size.at(26, 28);
 
+    /// Turns the real sound server off at once, or asks before it goes on.
+    function toggle-real-sound-server() {
+        if (SettingsView.real-sound-server) {
+            SettingsView.real-sound-server-asked(false);
+        } else {
+            Question.asking = Asking.real-sound-server;
+        }
+    }
+
     Row {
         //the sandbox switch's name.
         label: "Sandbox";
@@ -1043,11 +1055,25 @@ component AdvancedSection inherits VerticalLayout {
         controls-width: 56 * Size.px;
         last: SettingsView.profile-settings.length == 0;
 
-        Switch {
+        // A click anywhere on the row works the switch; the switch's own touch stays above this.
+        row-tap := TouchArea {
+            width: parent.width;
+            height: parent.height;
+            mouse-cursor: pointer;
+            clicked => {
+                Press.by-pointer = true;
+                server.take-focus();
+                root.toggle-real-sound-server();
+            }
+        }
+
+        server := Switch {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: "Real sound server";
             on: SettingsView.real-sound-server;
+            row-hover: row-tap.has-hover;
+            row-pressed: row-tap.pressed;
             property <bool> asking: Question.asking == Asking.real-sound-server;
             // The answer gives the keyboard back here.
             changed asking => {
@@ -1056,11 +1082,7 @@ component AdvancedSection inherits VerticalLayout {
                 }
             }
             activated => {
-                if (SettingsView.real-sound-server) {
-                    SettingsView.real-sound-server-asked(false);
-                } else {
-                    Question.asking = Asking.real-sound-server;
-                }
+                root.toggle-real-sound-server();
             }
         }
     }

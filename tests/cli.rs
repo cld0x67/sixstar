@@ -206,10 +206,13 @@ fn check_takes_no_variable_for_a_flatpak_sandbox() {
     };
     let plain = printed(&[]);
     assert_eq!(plain.0, Some(0), "{plain:?}");
-    assert!(
-        !plain.1.iter().any(|line| line.contains("Flatpak")),
-        "{plain:?}"
-    );
+    // Inside Flatpak the check names its own sandbox by its file, and names no variable still.
+    if !Path::new("/.flatpak-info").exists() {
+        assert!(
+            !plain.1.iter().any(|line| line.contains("Flatpak")),
+            "{plain:?}"
+        );
+    }
     let named = printed(&[
         ("FLATPAK_ID", "com.valvesoftware.Steam"),
         ("container", "flatpak"),
