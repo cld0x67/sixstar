@@ -249,38 +249,63 @@ pub(crate) fn drawn_over(window: &impl ComponentHandle, text: &DrawnText) -> Vec
         .collect()
 }
 
-/// Every painted shape the window draws after `text` that reaches into `area`: what stands on
-/// top of or beside the text rather than behind it.
-pub(crate) fn painted_after_over(
+/// What a painted shape covers: its whole box where it has a fill, only the band of its border
+/// where it has none.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Paint {
+    edges: Edges,
+    /// The width of its border, for a shape without a fill.
+    border_only: Option<f32>,
+}
+
+impl Paint {
+    /// Whether the shape paints on some of the pixel whose top left corner is at `x` and `y`.
+    pub(crate) fn covers(&self, x: f32, y: f32) -> bool {
+        let outer = self.edges;
+        let reaches = |edges: Edges| {
+            edges.left < x + 1.0 && x < edges.right && edges.top < y + 1.0 && y < edges.bottom
+        };
+        if !reaches(outer) {
+            return false;
+        }
+        self.border_only.is_none_or(|border| {
+            let inner = Edges {
+                left: outer.left + border,
+                top: outer.top + border,
+                right: outer.right - border,
+                bottom: outer.bottom - border,
+            };
+            // The pixel lies wholly in the hole the border goes around.
+            !(inner.left <= x
+                && x + 1.0 <= inner.right
+                && inner.top <= y
+                && y + 1.0 <= inner.bottom)
+        })
+    }
+}
+
+/// Every painted shape that reaches into `area` and none of `text`'s letters, whether the window
+/// draws it before or after the text: a bar, a line or a ring that stands beside the text, not
+/// behind it.
+pub(crate) fn painted_beside(
     window: &impl ComponentHandle,
     text: &DrawnText,
     area: Edges,
-) -> Vec<Edges> {
-    let adapter = WindowInner::from_pub(window.window()).window_adapter();
-    let items = visible_items(window);
-    let at = items
-        .iter()
-        .position(|item| {
-            drawn_text(item, &adapter).is_some_and(|drawn| {
-                drawn.text == text.text
-                    && drawn.color == text.color
-                    && drawn.size.to_bits() == text.size.to_bits()
-                    && drawn.edges == text.edges
-                    && drawn.ink == text.ink
-                    && drawn.is_cut == text.is_cut
-                    && drawn.is_clipped == text.is_clipped
-            })
-        })
-        .unwrap_or_else(|| panic!("{text:?}: not drawn"));
-    items[at + 1..]
+) -> Vec<Paint> {
+    visible_items(window)
         .iter()
         .filter(|item| paints(item))
-        .map(Edges::of)
-        .filter(|edges| {
+        .map(|item| Paint {
+            edges: Edges::of(item),
+            border_only: (!has_fill(item)).then(|| border_width(item)),
+        })
+        .filter(|paint| {
+            let edges = paint.edges;
             edges.left < area.right
                 && area.left < edges.right
                 && edges.top < area.bottom
                 && area.top < edges.bottom
+                && !edges.overlaps(text.ink)
         })
         .collect()
 }
@@ -319,6 +344,46 @@ fn paints(item: &ItemRc) -> bool {
         let border = rectangle.border_width().get();
         paints(rectangle.background(), border, rectangle.border_color())
     })
+}
+
+/// A painting shape with a background of its own, not only a border.
+fn has_fill(item: &ItemRc) -> bool {
+    if let Some(rectangle) = item.downcast::<Rectangle>() {
+        return !rectangle.as_pin_ref().background().is_transparent();
+    }
+    if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+        return !rectangle.as_pin_ref().background().is_transparent();
+    }
+    item.downcast::<BorderRectangle>()
+        .is_some_and(|rectangle| !rectangle.as_pin_ref().background().is_transparent())
+}
+
+/// The width of a shape's border in logical pixels; 0 for one without a border.
+fn border_width(item: &ItemRc) -> f32 {
+    if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+        return rectangle.as_pin_ref().border_width().get();
+    }
+    item.downcast::<BorderRectangle>()
+        .map_or(0.0, |rectangle| rectangle.as_pin_ref().border_width().get())
+}
+
+/// The width of every border the window draws, in logical pixels.
+pub(crate) fn borders(window: &impl ComponentHandle) -> Vec<(Edges, f32)> {
+    visible_items(window)
+        .iter()
+        .filter(|item| !faded_out(item))
+        .filter_map(|item| {
+            let color = if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+                rectangle.as_pin_ref().border_color()
+            } else {
+                item.downcast::<BorderRectangle>()?
+                    .as_pin_ref()
+                    .border_color()
+            };
+            let width = border_width(item);
+            (width > 0.0 && !color.is_transparent()).then(|| (Edges::of(item), width))
+        })
+        .collect()
 }
 
 /// The part of the window that the items around `item` that cut off their children leave it.

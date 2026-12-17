@@ -73,6 +73,10 @@ export global Size {
     out property <float> large: max(self.both, 1) - 1;
     /// One pixel of the design. At 2560 by 1440 the design is drawn 1.28 times as large.
     out property <length> px: 1px * self.interface * (1 + 0.28 * self.large);
+    /// A border's width: one pixel of the design, and never under one pixel of the window. Slint's
+    /// software renderer leaves out a border thinner than a screen pixel (no outline on an off
+    /// switch at 75 and 90 percent, measured on CI's pictures of 2026-12-17).
+    out property <length> edge: max(1px, self.px);
 
     pure function step(value: float, small: float, base: float, large: float) -> float {
         value <= base

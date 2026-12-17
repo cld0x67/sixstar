@@ -39,8 +39,10 @@ fn contrast_knows_the_published_values() {
 
 /// The lowest contrast of `texts[index]` against the pixels around it: no letter reaches those,
 /// and the page and the bars run on evenly behind the text, so the brightest of them is among
-/// these. A ring pixel is left out when another text's letters stand on it, or when a shape the
-/// window draws after the text covers it: neither is what lies behind this text.
+/// these. The rows above and below stand one pixel clear of the box, which round letters and
+/// their smoothed edges reach past where the box hugs their line. A ring pixel is left out when
+/// another text's letters stand on it, or when a shape that reaches none of this text's letters
+/// paints it, as a bar, a line or a ring beside the text does: neither is what lies behind it.
 pub(crate) fn lowest_contrast(
     opened: &Opened,
     picture: &Picture,
@@ -50,14 +52,17 @@ pub(crate) fn lowest_contrast(
     let text = &texts[index];
     let edges = text.ink;
     let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
-    let (top, bottom) = (edges.top.floor() as usize - 1, edges.bottom.ceil() as usize);
+    let (top, bottom) = (
+        (edges.top.floor() as usize).saturating_sub(2),
+        (edges.bottom.ceil() as usize + 1).min(picture.height - 1),
+    );
     let ring = Edges {
         left: left as f32,
         top: top as f32,
         right: right as f32 + 1.0,
         bottom: bottom as f32 + 1.0,
     };
-    let over = tree::painted_after_over(&opened.window, text, ring);
+    let beside = tree::painted_beside(&opened.window, text, ring);
     let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
     let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
     let inside = |&(x, y): &(usize, usize)| {
@@ -70,12 +75,8 @@ pub(crate) fn lowest_contrast(
                 && y < drawn.ink.bottom
         })
     };
-    let covered = |&(x, y): &(usize, usize)| {
-        let (x, y) = (x as f32, y as f32);
-        over.iter().any(|shape| {
-            shape.left < x + 1.0 && x < shape.right && shape.top < y + 1.0 && y < shape.bottom
-        })
-    };
+    let covered =
+        |&(x, y): &(usize, usize)| beside.iter().any(|shape| shape.covers(x as f32, y as f32));
     let mut lowest = f64::INFINITY;
     for pixel in rows.chain(columns) {
         if inside(&pixel) || covered(&pixel) {

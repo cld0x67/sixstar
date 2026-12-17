@@ -462,6 +462,10 @@ fn interface_size_draws_the_same_layout_larger_or_smaller() {
             picture.write(&dir.join(format!("interface-{name}-{percent}.ppm")));
             let shown = laid_out(&opened);
             assert_eq!(shown.len(), designed.len(), "{what}");
+            // Within the two pixels that lengths rounded to whole ones move apart: whole pixels
+            // of the design, which a size above 100% draws larger than the window's own, and
+            // whole pixels of the window, which a text's height is rounded up to.
+            let near = 2.0f32.mul_add(factor.max(1.0), 0.01);
             for ((text, edges), (designed_text, designed_edges)) in shown.iter().zip(&designed) {
                 assert_eq!(text, designed_text, "{what}");
                 let scaled = [
@@ -470,13 +474,17 @@ fn interface_size_draws_the_same_layout_larger_or_smaller() {
                     (edges.right, designed_edges.right),
                     (edges.bottom, designed_edges.bottom),
                 ];
-                // Within the two pixels that lengths rounded to whole ones move apart.
                 assert!(
                     scaled
                         .iter()
-                        .all(|(shown, designed)| (shown - designed * factor).abs() <= 2.0),
+                        .all(|(shown, designed)| (shown - designed * factor).abs() <= near),
                     "{what}: {text} at {edges:?}, designed at {designed_edges:?}"
                 );
+            }
+            // Every border stays a screen pixel wide, so the off switch keeps its outline and a
+            // field its edge at the smaller sizes too.
+            for (edges, width) in tree::borders(&opened.window) {
+                assert!(width >= 1.0, "{what}: a border of {width} at {edges:?}");
             }
             // Larger means larger: the title's letters grow with the factor.
             let title = if name == "play" { "PLAY" } else { "SETTINGS" };

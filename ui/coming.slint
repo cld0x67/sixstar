@@ -18,7 +18,7 @@ component Nothing inherits Rectangle {
 
     height: Size.at(64, 78);
     background: Theme.card.with-alpha(62%);
-    border-width: 1 * Size.px;
+    border-width: Size.edge;
     border-color: Theme.white.with-alpha(14%);
     border-radius: 2 * Size.px;
 
@@ -199,7 +199,7 @@ export component GraphicsSection inherits ComingPart {
     card := Rectangle {
         height: buttons.y + buttons.height + 12 * Size.px;
         background: Theme.card.with-alpha(86%);
-        border-width: 1 * Size.px;
+        border-width: Size.edge;
         border-color: Theme.white.with-alpha(14%);
         border-radius: 2 * Size.px;
 

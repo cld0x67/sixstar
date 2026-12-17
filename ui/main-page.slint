@@ -456,7 +456,7 @@ component SlotRow inherits Rectangle {
 
                 // Darker than the page while it holds a path, fainter while it waits for one.
                 Rectangle {
-                    border-width: 1 * Size.px;
+                    border-width: Size.edge;
                     border-radius: 3 * Size.px;
                     border-color: root.slot.is-problem
                         ? (root.lit ? Theme.error.mix(Theme.white, 0.55) : Theme.error)
@@ -643,7 +643,7 @@ component StepLine inherits Rectangle {
         width: 6 * Size.px;
         height: 6 * Size.px;
         border-radius: 3 * Size.px;
-        border-width: root.step.state == StepState.waiting ? 1 * Size.px : 0px;
+        border-width: root.step.state == StepState.waiting ? Size.edge : 0px;
         border-color: Theme.muted;
         background: root.step.state == StepState.done ? Theme.pink
             : root.step.state == StepState.active ? Theme.white : Theme.white.with-alpha(0%);
@@ -797,7 +797,7 @@ component CrashPanel inherits Rectangle {
 
     height: self.around + box.height;
     background: Theme.card.with-alpha(86%);
-    border-width: 1 * Size.px;
+    border-width: Size.edge;
     border-color: Theme.white.with-alpha(14%);
 
     // The edge that marks the panel as the page's news.
@@ -832,7 +832,7 @@ component CrashPanel inherits Rectangle {
         width: parent.width - self.x - root.pad;
         height: root.rows * root.line + 2 * root.line-pad;
         background: Theme.field;
-        border-width: 1 * Size.px;
+        border-width: Size.edge;
         border-color: Theme.white.with-alpha(14%);
 
         for line[index] in MainView.log: Text {
@@ -895,7 +895,7 @@ export component WholePath inherits Rectangle {
     y: max(self.room-top,
         min(self.unfolding.y - self.unfolding.pad-y, self.room-bottom - self.height));
     background: Theme.arrow;
-    border-width: self.unfolding.ring ? 2 * Size.px : 1 * Size.px;
+    border-width: self.unfolding.ring ? 2 * Size.px : Size.edge;
     border-color: self.unfolding.ring ? Theme.white : Theme.white.with-alpha(30%);
     border-radius: self.unfolding.ring ? 3 * Size.px : 2 * Size.px;
 
@@ -957,7 +957,7 @@ component BuildCard inherits Rectangle {
 
     height: Size.at(42, 46);
     background: Theme.card.with-alpha(86%);
-    border-width: 1 * Size.px;
+    border-width: Size.edge;
     border-color: Theme.pink.with-alpha(70%);
     border-radius: 2 * Size.px;
 

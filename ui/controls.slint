@@ -403,7 +403,7 @@ export component SwitchBox inherits Rectangle {
 
     width: 40 * Size.px;
     height: 22 * Size.px;
-    border-width: 1 * Size.px;
+    border-width: Size.edge;
     border-radius: 2 * Size.px;
     border-color: root.on || root.hover ? Theme.white : Theme.white.with-alpha(60%);
     background: root.on ? Theme.white
