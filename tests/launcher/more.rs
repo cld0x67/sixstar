@@ -507,18 +507,17 @@ fn an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front() {
     kept.extra_folders = vec![ExtraFolder::new(drive.clone(), false)];
     keep(&home, &kept);
     let mut run = Run::start(&home, &FakeCheck::default());
-    let shown = run.until("refused", |screen| {
-        screen.stage != Stage::Checking && screen.more.folders.extra[0].problem.is_some()
+    run.until("refused", |screen| {
+        screen.stage == Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned())
+            && screen.more.folders.extra[0].problem.is_some()
     });
-    assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
 
     fs::create_dir_all(&drive).expect("plug the drive in");
     run.launcher.came_to_front();
-    // Until both checks have answered again, the stage says it checks.
-    let shown = run.until("taken", |screen| {
-        screen.more.folders.extra[0].problem.is_none() && screen.stage != Stage::Checking
+    // Until the folders are judged again, the stage says it checks.
+    run.until("taken", |screen| {
+        screen.stage == Stage::Ready && screen.more.folders.extra[0].problem.is_none()
     });
-    assert_eq!(shown.stage, Stage::Ready);
 }
 
 #[test]

@@ -100,13 +100,30 @@ jobs:
       # images' BASH_FUNC_ exports.
       - name: rust toolchain (stable + clippy)
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      # The runner images add package sources the workflow never asks for
+      # (Microsoft's among them), and one of them going bad fails any
+      # `apt-get update`. Give apt a list of Ubuntu's archive alone and stop it
+      # reading the image's source lists.
+      - name: apt sources (ubuntu archive only)
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+          : "${codename:?no Ubuntu codename in /etc/os-release}"
+          cat > "$RUNNER_TEMP/ubuntu.list" <<EOF
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-updates main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu $codename-backports main restricted universe multiverse
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu $codename-security main restricted universe multiverse
+          EOF
       # mold is the fast linker on linux; self-gates so the mac/windows legs
       # fall back to the platform default. Runs before rust-cache so RUSTFLAGS
       # is part of the cache key.
       - name: fast linker (mold on linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y mold
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y mold
           echo "RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       # Programs the Linux suite starts itself: bubblewrap and unprivileged user
       # namespaces for the sandbox tests, PipeWire with WirePlumber and
@@ -117,8 +134,8 @@ jobs:
       - name: linux test dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
             bubblewrap \
             dbus-daemon \
             fonts-dejavu-core \
@@ -184,7 +201,7 @@ jobs:
       - name: wireplumber 0.5.20
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y \
+          sudo apt-get -o Dir::Etc::sourcelist="$RUNNER_TEMP/ubuntu.list" -o Dir::Etc::sourceparts=- install -y \
             gettext \
             libglib2.0-dev \
             liblua5.4-dev \
@@ -286,6 +303,16 @@ jobs:
           else
             echo "no debug_assertions in crate; skipping debug legs"
           fi
+      # TEMP: dropped before the merge
+      - name: plugged-in drive test 50 times
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/heads/dev-')
+        run: |
+          for run in $(seq 1 50); do
+            echo "run $run of 50"
+            cargo nextest run --locked --release --all-targets --all-features \
+              -E "test(an_extra_folder_on_a_drive_plugged_in_later_is_judged_again_at_the_front)" \
+              --no-tests fail
+          done
       # nextest can't run doctests, so cover them with cargo test. Self-gates on
       # a doctest target so a bin-only crate skips instead of erroring with "no
       # library targets found". shell: bash so bash's [[ ]] works on all 3 OS
