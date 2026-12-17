@@ -125,6 +125,21 @@ impl Desk {
         self.write(&format!("{device}/vendor"), &format!("{vendor}\n"));
     }
 
+    /// NVIDIA's device nodes, its modules and its kernel mode setting, all in place.
+    pub(crate) fn nvidia_hardware(&self) {
+        for node in [
+            "dev/nvidiactl",
+            "dev/nvidia0",
+            "dev/nvidia-uvm",
+            "dev/nvidia-modeset",
+            "dev/dri/renderD128",
+        ] {
+            self.write(node, "");
+        }
+        fs::create_dir_all(self.path().join("sys/module/nvidia_uvm")).unwrap();
+        self.write("sys/module/nvidia_drm/parameters/modeset", "Y\n");
+    }
+
     /// Says in shell what the drivers do when they are asked.
     pub(crate) fn driver(&self, script: &str) {
         self.write("driver.sh", script);

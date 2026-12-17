@@ -39,17 +39,7 @@ fn nvidia_desk() -> Desk {
     let desk = Desk::new();
     desk.plug_in("0000:03:00.0", "0x030000", "0x10de");
     desk.cards(&[geforce()]);
-    for node in [
-        "dev/nvidiactl",
-        "dev/nvidia0",
-        "dev/nvidia-uvm",
-        "dev/nvidia-modeset",
-        "dev/dri/renderD128",
-    ] {
-        desk.write(node, "");
-    }
-    fs::create_dir_all(desk.path().join("sys/module/nvidia_uvm")).unwrap();
-    desk.write("sys/module/nvidia_drm/parameters/modeset", "Y\n");
+    desk.nvidia_hardware();
     desk
 }
 

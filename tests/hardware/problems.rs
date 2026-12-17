@@ -671,6 +671,9 @@ fn a_laptop_whose_own_card_has_no_driver_is_told_so() {
 #[test]
 fn an_old_driver_is_advice_unless_a_feature_is_missing() {
     let desk = Desk::new();
+    // With the sandbox on, NVIDIA's driver also asks for its nodes and mode setting: only the
+    // driver's version is what varies here.
+    desk.nvidia_hardware();
     let with = |id, number: [u32; 3], missing: &[Feature]| {
         let mut card = card("Card");
         card.driver.id = id;
