@@ -263,10 +263,11 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         run: Mutex::new(Run::Running),
         changed: Condvar::new(),
     });
+    let program = start.program.file_name().map(OsStr::to_owned);
     let follower = Arc::clone(&inner);
     let followed = thread::Builder::new()
         .name("game".to_owned())
-        .spawn(move || follow(&follower, root));
+        .spawn(move || follow(&follower, root, program));
     if let Err(error) = followed {
         // Nobody would learn of its end.
         if let Err(_ending_anyway) = inner.job.terminate() {}
@@ -384,9 +385,10 @@ impl Inner {
     }
 }
 
-/// Follows the job until it is empty, and keeps the exit code of the process that ended last: a
-/// larp that started a new `larp.exe` and ended, as its restart does, leaves the new one's code.
-fn follow(inner: &Inner, root: Process) {
+/// Follows the job until it is empty, and keeps the exit code of the larp process that ended last:
+/// a larp that started a new `larp.exe` and ended, as its restart does, leaves the new one's code.
+fn follow(inner: &Inner, root: Process, program: Option<OsString>) {
+    let program = program.map(OsString::into_encoded_bytes);
     let mut processes = vec![root];
     loop {
         match inner.job.next(watch::INTERVAL) {
@@ -394,6 +396,7 @@ fn follow(inner: &Inner, root: Process) {
                 // One that ended at once is gone already; the job counts it all the same.
                 if !processes.iter().any(|process| process.id() == id)
                     && let Ok(process) = Process::open(id)
+                    && runs_larp(&process, program.as_deref())
                 {
                     processes.push(process);
                 }
@@ -414,7 +417,20 @@ fn follow(inner: &Inner, root: Process) {
     inner.changed.notify_all();
 }
 
-/// The exit code of the process that ended last, as larp documents its codes: signed.
+/// Whether `process` runs the larp program the game was started with. Windows' console host and
+/// helpers larp leaves in the job end with codes of their own, which are not the game's.
+fn runs_larp(process: &Process, program: Option<&[u8]>) -> bool {
+    let Some(program) = program else {
+        return false;
+    };
+    process.image().is_ok_and(|image| {
+        image
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().eq_ignore_ascii_case(program))
+    })
+}
+
+/// The exit code of the larp process that ended last, as larp documents its codes: signed.
 fn last_exit_code(processes: &[Process]) -> Option<i32> {
     processes
         .iter()

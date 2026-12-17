@@ -59,8 +59,9 @@ use windows::Win32::System::Threading::{
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -334,6 +335,29 @@ impl Process {
 
     pub(crate) fn id(&self) -> u32 {
         self.id
+    }
+
+    /// The file this process runs, as Windows names it.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not say.
+    pub(crate) fn image(&self) -> io::Result<PathBuf> {
+        // A Win32 image path holds at most `MAX_PATH` (260) characters.
+        let mut name = [0_u16; 1024];
+        let mut size = u32::try_from(name.len()).unwrap_or(u32::MAX);
+        // SAFETY: the handle is open for as long as `self`; `name` holds `size` UTF-16 units for
+        // Windows to write, and `size` is updated to the count it wrote.
+        unsafe {
+            QueryFullProcessImageNameW(
+                handle(&self.handle),
+                PROCESS_NAME_WIN32,
+                PWSTR(name.as_mut_ptr()),
+                &raw mut size,
+            )
+        }?;
+        let written = usize::try_from(size).unwrap_or(name.len()).min(name.len());
+        Ok(PathBuf::from(OsString::from_wide(&name[..written])))
     }
 
     pub(crate) fn has_ended(&self) -> bool {

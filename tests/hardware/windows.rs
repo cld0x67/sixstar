@@ -103,8 +103,16 @@ fn stand_in() -> PathBuf {
     let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("stand-in-{key:016x}.exe"));
     if !built.is_file() {
         let fresh = built.with_file_name(format!("stand-in-{key:016x}-{}.exe", process::id()));
+        // The desks place byte-sized runtime DLLs beside the stand-in as larp's package does, so
+        // the stand-in must not load the system runtime from there.
         let status = Command::new("rustc")
-            .args(["--edition", "2024", "-o"])
+            .args([
+                "--edition",
+                "2024",
+                "-C",
+                "target-feature=+crt-static",
+                "-o",
+            ])
             .arg(&fresh)
             .arg(&source)
             .status()
