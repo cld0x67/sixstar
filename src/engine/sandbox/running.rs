@@ -15,7 +15,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 
 use super::connection::Restricted;
-use super::{Error, NotRestricted, WindowConnection};
+use super::{Breach, Error, NotRestricted, PadWatch, WindowConnection};
 
 /// How long the sandbox may take to stand. Long enough for a sleeping drive to spin up.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -30,15 +30,18 @@ pub struct Running {
     /// Its number, valid while [`Self::try_wait`] gives `None`.
     pid: u32,
     ended: Arc<OnceLock<Result<ExitStatus, io::ErrorKind>>>,
+    breach: Arc<OnceLock<Breach>>,
     window: WindowConnection,
 }
 
 impl Running {
     /// Bubblewrap ends when the thread that started it ends, so a thread of its own stays with it
-    /// until then.
+    /// until then. `watch` guards the sandbox from before the program enters, and ends before the
+    /// sandbox counts as ended.
     pub(super) fn start(
         command: Command,
         restricted: Option<Result<Restricted, NotRestricted>>,
+        mut watch: Option<PadWatch>,
     ) -> Result<Self, Error> {
         let (restricted, window) = match restricted {
             Some(Ok(restricted)) => (Some(restricted), WindowConnection::Restricted),
@@ -47,20 +50,23 @@ impl Running {
         };
         let ended = Arc::<OnceLock<_>>::default();
         let end = Arc::clone(&ended);
+        let breach = Arc::<OnceLock<_>>::default();
+        let guarded = Arc::clone(&breach);
         let (sender, started) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("sandbox".to_owned())
-            .spawn(move || match launch(command) {
+            .spawn(move || match launch(command, watch.as_mut(), guarded) {
                 Ok((helper, init, pid)) => {
-                    let init = Arc::new(init);
                     // The other side waits for the answer, so sending it cannot fail.
                     drop(sender.send(Ok((Arc::clone(&init), pid))));
                     let status = wait_for_all(helper, &init).map_err(|error| error.kind());
+                    drop(watch);
                     // The socket's file is gone before the launcher learns of the end.
                     drop(restricted);
                     end.get_or_init(|| status);
                 }
                 Err(error) => {
+                    drop(watch);
                     drop(restricted);
                     drop(sender.send(Err(error)));
                 }
@@ -71,8 +77,15 @@ impl Running {
             init,
             pid,
             ended,
+            breach,
             window,
         })
+    }
+
+    /// Why the watch over the game's pads stopped the sandbox, if it did.
+    #[must_use]
+    pub fn breach(&self) -> Option<&Breach> {
+        self.breach.get()
     }
 
     /// The process number of the sandbox's process 1, as the launcher's system sees it. Every
@@ -125,7 +138,11 @@ impl Drop for Running {
     }
 }
 
-fn launch(mut command: Command) -> Result<(Child, OwnedFd, u32), Error> {
+fn launch(
+    mut command: Command,
+    watch: Option<&mut PadWatch>,
+    breach: Arc<OnceLock<Breach>>,
+) -> Result<(Child, Arc<OwnedFd>, u32), Error> {
     leave_the_keys_behind().map_err(Error::Start)?;
     let (gate, inner_gate) = UnixStream::pair().map_err(Error::Start)?;
     let (errors, inner_errors) = io::pipe().map_err(Error::Start)?;
@@ -138,7 +155,7 @@ fn launch(mut command: Command) -> Result<(Child, OwnedFd, u32), Error> {
     let mut helper = command.spawn().map_err(Error::Start)?;
     // Until these copies are closed, `gate` and `errors` never reach their end.
     drop(command);
-    match open_gate(&helper, gate) {
+    match open_gate(&helper, gate, watch, breach) {
         Ok((init, pid)) => Ok((helper, init, pid)),
         Err(error) => Err(give_up(&mut helper, &error, errors)),
     }
@@ -156,8 +173,13 @@ fn leave_the_keys_behind() -> io::Result<()> {
     }
 }
 
-/// Waits until the sandbox stands, then lets the program in.
-fn open_gate(helper: &Child, mut gate: UnixStream) -> io::Result<(OwnedFd, u32)> {
+/// Waits until the sandbox stands, hands it to the watch, then lets the program in.
+fn open_gate(
+    helper: &Child,
+    mut gate: UnixStream,
+    watch: Option<&mut PadWatch>,
+    breach: Arc<OnceLock<Breach>>,
+) -> io::Result<(Arc<OwnedFd>, u32)> {
     gate.set_read_timeout(Some(PATIENCE))?;
     gate.read_exact(&mut [0])?;
     // The sandbox waits for the answer below, so its process 1 is alive and the number is still its
@@ -170,7 +192,10 @@ fn open_gate(helper: &Child, mut gate: UnixStream) -> io::Result<(OwnedFd, u32)>
         .and_then(|number| Pid::from_raw(number.parse().ok()?))
         .ok_or_else(|| io::Error::other("bubblewrap has no child process"))?;
     let pid = init.as_raw_pid().unsigned_abs();
-    let init = pidfd_open(init, PidfdFlags::empty())?;
+    let init = Arc::new(pidfd_open(init, PidfdFlags::empty())?);
+    if let Some(watch) = watch {
+        watch.guard(Arc::clone(&init), breach)?;
+    }
     gate.write_all(b"\n")?;
     Ok((init, pid))
 }

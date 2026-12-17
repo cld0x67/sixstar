@@ -16,6 +16,8 @@ mod computer;
 #[cfg(target_os = "linux")]
 mod fixture;
 #[cfg(target_os = "linux")]
+mod pads;
+#[cfg(target_os = "linux")]
 mod plan;
 #[cfg(target_os = "linux")]
 mod play;
@@ -34,5 +36,12 @@ mod signals;
 mod sound;
 #[cfg(target_os = "linux")]
 mod start;
+#[cfg(target_os = "linux")]
+#[path = "../sandbox/trees.rs"]
+#[expect(
+    dead_code,
+    reason = "the sandbox tests' device trees, of which these tests use a part"
+)]
+mod trees;
 #[cfg(windows)]
 mod windows;

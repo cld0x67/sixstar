@@ -24,10 +24,13 @@ use super::plan::{Fence, Isolation, Start};
 use super::processes;
 use crate::engine::audio::{self, Audio, Reach};
 use crate::engine::host_environment;
-use crate::engine::sandbox::{self, ExtraFolder, InputNode, Running, Sandbox, WindowConnection};
+use crate::engine::sandbox::{
+    self, Breach, Devices, ExtraFolder, InputNode, PadWatch, Running, Sandbox, WatchError,
+    WindowConnection,
+};
 use crate::engine::setup::Host;
 use crate::engine::update::Updates;
-use crate::engine::watch::{Ended, Ending, Status, Watch};
+use crate::engine::watch::{About, Ended, Ending, Person, Status, Watch};
 
 /// Names the processes of a game started without the sandbox, which can leave the process group
 /// it was started in. Only the launcher's start sets it.
@@ -71,6 +74,7 @@ pub struct Game {
     watch: Watch,
     pub(super) log: PathBuf,
     awake: Awake,
+    pads_withheld: Option<WatchError>,
     /// The game's sound; it ends with the sandbox.
     _audio: Option<Audio>,
     _lock: GameLock,
@@ -88,6 +92,18 @@ pub struct Outcome {
     pub log: PathBuf,
     /// Who kept the desktop awake; the log says it, the window does not.
     pub kept_awake: KeptAwake,
+    /// Why the launcher stopped a sandboxed game on its own: a device took the place of a pad the
+    /// game was given. The verdict is then [`crate::engine::watch::Verdict::Stopped`].
+    pub breach: Option<Breach>,
+}
+
+impl Outcome {
+    /// The versions, the card, the verdict and the last lines for the report a person copies,
+    /// naming the controller watch where it stopped the game.
+    #[must_use]
+    pub fn report(&self, about: &About<'_>, person: &Person) -> String {
+        self.ending.report(about, person, self.breach.is_some())
+    }
 }
 
 #[derive(Debug)]
@@ -150,6 +166,7 @@ pub fn start(
             source,
         })?;
     let started = Instant::now();
+    let mut pads = Pads::default();
     let (process, audio) = match &start.isolation {
         Isolation::Sandbox(fence) => {
             let (mut audio, inside) = Audio::start(
@@ -166,14 +183,13 @@ pub fn start(
                 arguments,
                 descriptors,
             } = inside;
-            let sandbox = sandbox(fence, desktop, start, program, arguments, || {
-                sandbox::select_controllers(
-                    Path::new("/dev"),
-                    Path::new("/run/udev/data"),
-                    Path::new("/sys"),
-                )
+            let sandbox = sandbox(fence, desktop, start, program, arguments, |devices| {
+                pads.choose(devices)
             });
-            let running = sandbox.start_with(log, descriptors)?;
+            let running = match pads.watch.take() {
+                Some(watch) => sandbox.start_watched(log, descriptors, watch)?,
+                None => sandbox.start_with(log, descriptors)?,
+            };
             if let Err(error) = audio.wait() {
                 drop(running.stop());
                 drop(running.wait());
@@ -227,6 +243,7 @@ pub fn start(
         watch: Watch::new(start.log.clone(), started),
         log: start.log.clone(),
         awake: Awake::ask(desktop.session_bus.clone()),
+        pads_withheld: pads.withheld,
         _audio: audio,
         _lock: lock,
     })
@@ -282,6 +299,13 @@ impl Game {
         }
     }
 
+    /// Why a sandboxed game with Controllers on got no pad although pads were plugged in: the watch
+    /// that stops the game when a keyboard or mouse takes a pad's place could not begin.
+    #[must_use]
+    pub fn pads_withheld(&self) -> Option<&WatchError> {
+        self.pads_withheld.as_ref()
+    }
+
     /// Ends the game and everything it started.
     ///
     /// # Errors
@@ -301,7 +325,8 @@ impl Game {
     #[must_use]
     pub fn wait(self) -> Outcome {
         let code = self.inner.wait();
-        let ended = if self.inner.stopped.load(Ordering::SeqCst) {
+        let breach = self.inner.breach();
+        let ended = if breach.is_some() || self.inner.stopped.load(Ordering::SeqCst) {
             Ended::Stopped
         } else {
             Ended::ByItself { code }
@@ -311,6 +336,7 @@ impl Game {
             ending: self.watch.end(ended),
             log: self.log,
             kept_awake,
+            breach,
         }
     }
 }
@@ -383,6 +409,13 @@ impl Inner {
         match &self.process {
             Process::Sandboxed(running) => processes::descendants(running.process_id()),
             Process::Plain { marker, .. } => processes::marked(marker),
+        }
+    }
+
+    fn breach(&self) -> Option<Breach> {
+        match &self.process {
+            Process::Sandboxed(running) => running.breach().cloned(),
+            Process::Plain { .. } => None,
         }
     }
 }
@@ -480,6 +513,38 @@ fn clear(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The pads of a sandboxed start, and the watch they come with.
+#[derive(Debug, Default)]
+struct Pads {
+    watch: Option<PadWatch>,
+    /// Why the pads plugged in were left out.
+    withheld: Option<WatchError>,
+}
+
+impl Pads {
+    /// Begins the watch, then chooses the pads under it. When the watch cannot begin, the game gets
+    /// no pad, and `withheld` says why if one was plugged in.
+    fn choose(&mut self, devices: &Devices) -> Vec<InputNode> {
+        match PadWatch::begin(devices) {
+            Ok(mut watch) => {
+                let chosen = watch.select();
+                if !chosen.is_empty() {
+                    self.watch = Some(watch);
+                }
+                chosen
+            }
+            Err(error) => {
+                if !sandbox::select_controllers(&devices.dev, &devices.udev, &devices.sys)
+                    .is_empty()
+                {
+                    self.withheld = Some(error);
+                }
+                Vec::new()
+            }
+        }
+    }
+}
+
 /// The sandbox of a sandboxed start, with the gamepad nodes selected once when Controllers is on.
 fn sandbox(
     fence: &Fence,
@@ -487,13 +552,9 @@ fn sandbox(
     start: &Start,
     program: PathBuf,
     arguments: Vec<OsString>,
-    select: impl FnOnce() -> Vec<InputNode>,
+    select: impl FnOnce(&Devices) -> Vec<InputNode>,
 ) -> Sandbox {
-    let controllers = if fence.controllers {
-        select()
-    } else {
-        Vec::new()
-    };
+    let controllers = fence.controllers.as_ref().map_or_default(select);
     Sandbox {
         person_home: desktop.host.person_home.clone(),
         config: desktop.host.config.clone(),
@@ -554,7 +615,7 @@ mod tests {
         let mut fence = Fence {
             sound: false,
             microphone: false,
-            controllers: true,
+            controllers: Some(Devices::host()),
             wayland: PathBuf::from("/run/user/1000/wayland-0"),
             game: PathBuf::from("/data/game"),
             read_only: vec![PathBuf::from("/data/tools")],
@@ -573,7 +634,7 @@ mod tests {
             &start,
             program.clone(),
             arguments.clone(),
-            || {
+            |_| {
                 selections += 1;
                 vec![node.clone()]
             },
@@ -583,14 +644,14 @@ mod tests {
         assert_eq!(on.program, PathBuf::from("/data/tools/umu/umu-run"));
         assert_eq!(on.extra, fence.extra);
 
-        fence.controllers = false;
+        fence.controllers = None;
         let off = sandbox(
             &fence,
             &desktop,
             &start,
             program,
             arguments,
-            || -> Vec<InputNode> { panic!("selection ran with Controllers off") },
+            |_| -> Vec<InputNode> { panic!("selection ran with Controllers off") },
         );
         assert_eq!(off.controllers, Vec::new());
     }

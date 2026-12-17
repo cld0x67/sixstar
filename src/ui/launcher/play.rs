@@ -59,6 +59,8 @@ pub(super) struct Started {
     pub(super) withheld: Vec<Switch>,
     /// The sandbox shows the game the controllers plugged in at the start, and no other.
     pub(super) fenced_controllers: bool,
+    /// The game went without controllers because they could not be watched.
+    pub(super) pads_unwatched: bool,
 }
 
 /// The engine's calls a job makes, as the launcher's [`super::Parts`] name them.
@@ -216,7 +218,9 @@ impl Job {
             plain_window: matches!(game.window(), Some(WindowConnection::Plain(_))),
             withheld: start.withheld.clone(),
             fenced_controllers: matches!(start.isolation, Isolation::Sandbox(_))
-                && self.settings.controllers,
+                && self.settings.controllers
+                && game.pads_withheld().is_none(),
+            pads_unwatched: game.pads_withheld().is_some(),
         }));
         let mut said = Status::default();
         while !game.has_ended() {

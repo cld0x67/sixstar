@@ -10,7 +10,7 @@ use sixstar::engine::find::Character;
 use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
 use sixstar::engine::launch::{Fence, Isolation, PlanError, Start, Switch};
 use sixstar::engine::list::{Fault, Setting};
-use sixstar::engine::sandbox::ExtraFolder;
+use sixstar::engine::sandbox::{Devices, ExtraFolder};
 use sixstar::engine::state::{ExtraFolder as PickedFolder, Settings};
 
 use crate::fixture::{Fixture, win};
@@ -244,7 +244,11 @@ fn start_runs_umu_with_the_batch_file_and_the_sandbox_as_set() {
         Isolation::Sandbox(Fence {
             sound: true,
             microphone: false,
-            controllers: true,
+            controllers: Some(Devices {
+                dev: PathBuf::from("/dev"),
+                udev: PathBuf::from("/run/udev/data"),
+                sys: PathBuf::from("/sys"),
+            }),
             wayland: fixture.path("run/wayland-0"),
             game: fixture.path("data/game"),
             read_only: vec![fixture.path("data/tools"), fixture.path("disk/Game Folder")],
@@ -323,7 +327,7 @@ fn microphone(start: &Start) -> Option<bool> {
 /// Whether the sandbox shows the game the input nodes udev marks as a gamepad.
 fn controllers(start: &Start) -> Option<bool> {
     match &start.isolation {
-        Isolation::Sandbox(fence) => Some(fence.controllers),
+        Isolation::Sandbox(fence) => Some(fence.controllers.is_some()),
         Isolation::None => None,
     }
 }
