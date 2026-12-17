@@ -6,7 +6,7 @@ use std::thread;
 use serde_json::{Value, json};
 use sixstar::engine::list::{Accepted, Lists, Refused};
 
-use crate::bench::{Bench, Folder, Key, kept, list, open};
+use crate::bench::{Bench, Folder, Key, build, curated, kept, list, open};
 
 #[test]
 fn accepted_list_is_there_after_a_restart() {
@@ -16,6 +16,51 @@ fn accepted_list_is_there_after_a_restart() {
     bench.restart();
     assert!(bench.lists.refused_at_start().is_none());
     assert_eq!(bench.lists.current(), &before);
+}
+
+/// What a newer list offers comes with the list alone, and a refused one changes none of it.
+#[test]
+fn refused_list_keeps_the_offer_of_the_last_accepted_one() {
+    let offer = |lists: &Lists| {
+        let current = lists.current();
+        let builds: Vec<(String, String)> = current
+            .builds
+            .iter()
+            .map(|build| (build.id.clone(), build.repository.clone()))
+            .collect();
+        let mods: Vec<String> = current.mods.iter().map(|entry| entry.id.clone()).collect();
+        (builds, mods)
+    };
+    let text = str::to_owned;
+    let mut bench = Bench::new();
+    let mut first = list(11);
+    first["builds"] = json!([build("fast")]);
+    first["mods"] = json!([curated("trainer")]);
+    bench.accept(&first).unwrap();
+    let first_offer = (
+        vec![(text("fast"), text("https://forge.example/maker/fast"))],
+        vec![text("trainer")],
+    );
+    assert_eq!(offer(&bench.lists), first_offer);
+
+    let mut moved = list(12);
+    moved["builds"] = json!([build("fast")]);
+    moved["builds"][0]["repository"] = "https://mirror.example/maker/fast".into();
+    let moved_text = moved.to_string();
+    let foreign = Key::new().sign(moved_text.as_bytes());
+    let refused = bench.lists.accept(moved_text.as_bytes(), &foreign);
+    assert!(matches!(refused, Err(Refused::ForeignKey)), "{refused:?}");
+    assert_eq!(offer(&bench.lists), first_offer);
+    bench.restart();
+    assert_eq!(offer(&bench.lists), first_offer);
+
+    assert_eq!(bench.accept(&moved).unwrap(), Accepted::New);
+    bench.restart();
+    let moved_offer = (
+        vec![(text("fast"), text("https://mirror.example/maker/fast"))],
+        vec![],
+    );
+    assert_eq!(offer(&bench.lists), moved_offer);
 }
 
 #[test]

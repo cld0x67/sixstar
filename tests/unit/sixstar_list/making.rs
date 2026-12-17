@@ -674,3 +674,106 @@ fn draft_needs_and_measured_runs_reach_the_list() {
     let list = read_json(&out.join("sixstar.json"));
     assert_eq!(list["presets"][0], draft_value["presets"][0]);
 }
+
+const ZIP_PATH: &str = "/files/trainer.zip";
+const DLL_PATH: &str = "/files/trainer.dll";
+const ZIP_BYTES: &[u8] = b"trainer-zip";
+const DLL_BYTES: &[u8] = b"trainer-dll";
+/// `sha256sum` of the bytes above.
+const ZIP_SHA: &str = "28f0972240b27bfc7e913f56fcff3c5946a50f15c475c81ee9c9ac8978fac513";
+const DLL_SHA: &str = "4f04e7d8808a841317ac77ace3b7a891bb42e6259a08c0635e1f19b27607bf6a";
+
+/// The standard draft with one build and one mod of two files, served by `server`.
+fn offering(server: &Server) -> Value {
+    serve(server);
+    server.put(ZIP_PATH, ZIP_BYTES);
+    server.put(DLL_PATH, DLL_BYTES);
+    let mut zip = entry(ZIP_PATH, "zip");
+    zip["installed"] = json!(["Trainer/trainer.asi", "Trainer/trainer.ini"]);
+    let mut dll = entry(DLL_PATH, "plain");
+    dll["installed"] = json!(["trainer.dll"]);
+    let mut draft_value = draft();
+    // Local fetches no address of another host: a build measured here would end the test.
+    draft_value["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast build",
+        "line": "A larp fork made for speed.",
+        "repository": "https://github.com/maker/fast",
+        "systems": ["linux", "windows"],
+        "not_makers": ["amd"],
+    }]);
+    draft_value["mods"] = json!([{
+        "id": "trainer",
+        "name": "Trainer",
+        "line": "Spawns cars and changes the weather.",
+        "licence": "GPL-3.0-or-later",
+        "credits": "Made by the trainer's makers.",
+        "files": [zip, dll],
+    }]);
+    draft_value
+}
+
+#[test]
+fn draft_builds_pass_through_and_mod_files_are_measured() {
+    let home = Scratch::new("offering");
+    let out = home.path().join("out");
+    let server = Server::new();
+    let draft_value = offering(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("a list with builds and mods");
+
+    let list = read_json(&out.join("sixstar.json"));
+    assert_eq!(list["builds"], draft_value["builds"]);
+    let mut measured = draft_value["mods"].clone();
+    measured[0]["files"][0]["size"] = json!(ZIP_BYTES.len());
+    measured[0]["files"][0]["sha256"] = json!(ZIP_SHA);
+    measured[0]["files"][1]["size"] = json!(DLL_BYTES.len());
+    measured[0]["files"][1]["sha256"] = json!(DLL_SHA);
+    assert_eq!(list["mods"], measured);
+    let paths: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    assert!(paths.contains(&ZIP_PATH.to_owned()), "{paths:?}");
+    assert!(paths.contains(&DLL_PATH.to_owned()), "{paths:?}");
+    assert!(
+        !paths.iter().any(|path| path.contains("maker/fast")),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn mod_addresses_that_serve_different_files_are_refused() {
+    let home = Scratch::new("mod-addresses-differ");
+    let out = home.path().join("out");
+    let server = Server::new();
+    let mut draft_value = offering(&server);
+    let other = b"trainer-ZIP";
+    assert_eq!(
+        other.len(),
+        ZIP_BYTES.len(),
+        "only the SHA-256 tells them apart"
+    );
+    server.put("/files/mirror.zip", other);
+    draft_value["mods"][0]["files"][0]["addresses"] = json!([
+        format!("https://files.example{ZIP_PATH}"),
+        "https://files.example/files/mirror.zip".to_owned(),
+    ]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let local = Local::new(&server);
+
+    let failure = run_with(&options(&draft_path, &out), &local)
+        .expect_err("two addresses with two files")
+        .to_string();
+
+    assert_eq!(
+        failure,
+        format!(
+            "https://files.example/files/mirror.zip serves another file than https://files.example{ZIP_PATH}: a launcher that falls back to it would refuse the file"
+        )
+    );
+    assert!(!out.join("sixstar.json").exists());
+}

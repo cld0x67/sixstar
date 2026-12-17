@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use sixstar::engine::fetch::Sha256;
 use sixstar::engine::list::{
-    CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher, List, Measurement,
-    Preset, Recompile, Remedy, Source, System, When,
+    Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher, List,
+    Measurement, Mod, Preset, Recompile, Remedy, Source, System, When,
 };
 
 /// The addresses `src/engine/update.rs` asks, in the same order. The test compares both.
@@ -116,7 +116,112 @@ pub(crate) fn changes(
     );
     diff_presets(&before.presets, &after.presets, &mut out);
     diff_fixes(&before.fixes, &after.fixes, &mut out);
+    diff_by_id(
+        "build",
+        &before.builds,
+        &after.builds,
+        |build| build.id.as_str(),
+        BUILD_FIELDS,
+        &mut out,
+    );
+    diff_by_id(
+        "mod",
+        &before.mods,
+        &after.mods,
+        |curated| curated.id.as_str(),
+        MOD_FIELDS,
+        &mut out,
+    );
     out
+}
+
+/// A field of an entry as the report names it and prints its value.
+type Field<T> = (&'static str, fn(&T) -> String);
+
+const BUILD_FIELDS: &[Field<Build>] = &[
+    ("name", |build| quote(&build.name)),
+    ("line", |build| quote(&build.line)),
+    ("repository", |build| build.repository.clone()),
+    ("systems", |build| {
+        names(build.systems.iter().map(|&system| system_name(system)))
+    }),
+    ("makers", |build| {
+        names(build.makers.iter().map(|&maker| maker_name(maker)))
+    }),
+    ("not_makers", |build| {
+        names(build.not_makers.iter().map(|&maker| maker_name(maker)))
+    }),
+];
+
+const MOD_FIELDS: &[Field<Mod>] = &[
+    ("name", |curated| quote(&curated.name)),
+    ("line", |curated| quote(&curated.line)),
+    ("licence", |curated| quote(&curated.licence)),
+    ("credits", |curated| quote(&curated.credits)),
+    ("files", |curated| {
+        let files = curated.files.iter().map(|entry| {
+            let installed = entry.installed.iter().map(|path| quote(path));
+            format!("{} installed {}", file_text(&entry.file), names(installed))
+        });
+        format!("[{}]", files.collect::<Vec<_>>().join("; "))
+    }),
+];
+
+fn names<S: AsRef<str>>(names: impl Iterator<Item = S>) -> String {
+    let names: Vec<String> = names.map(|name| name.as_ref().to_owned()).collect();
+    format!("[{}]", names.join(", "))
+}
+
+/// The entries of a sort that were added, removed or changed by id, then a new order of the same
+/// ids.
+fn diff_by_id<T>(
+    sort: &str,
+    before: &[T],
+    after: &[T],
+    id: fn(&T) -> &str,
+    fields: &[Field<T>],
+    out: &mut Vec<String>,
+) {
+    let summary = |entry: &T| {
+        let parts = fields
+            .iter()
+            .map(|(name, value)| format!("{name} {}", value(entry)));
+        parts.collect::<Vec<_>>().join(", ")
+    };
+    let old_ids: Vec<&str> = before.iter().map(id).collect();
+    let new_ids: Vec<&str> = after.iter().map(id).collect();
+    for old in before {
+        let name = id(old);
+        match after.iter().find(|new| id(new) == name) {
+            None => out.push(format!("{sort} {name}: removed ({})", summary(old))),
+            Some(new) => {
+                for (field, value) in fields {
+                    push(
+                        out,
+                        &format!("{sort} {name} {field}"),
+                        &value(old),
+                        &value(new),
+                    );
+                }
+            }
+        }
+    }
+    for new in after {
+        if !old_ids.contains(&id(new)) {
+            out.push(format!("{sort} {}: added ({})", id(new), summary(new)));
+        }
+    }
+    let mut old_sorted = old_ids.clone();
+    old_sorted.sort_unstable();
+    let mut new_sorted = new_ids.clone();
+    new_sorted.sort_unstable();
+    if old_sorted == new_sorted && old_ids != new_ids {
+        out.push(format!(
+            "{sort} order: [{}] -> [{}]",
+            old_ids.join(", "),
+            new_ids.join(", ")
+        ));
+    }
 }
 
 fn push(out: &mut Vec<String>, label: &str, old: &str, new: &str) {

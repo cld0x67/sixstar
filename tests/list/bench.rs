@@ -211,3 +211,29 @@ pub(crate) fn fix(id: &str) -> Value {
         "setting": { "name": "LARP_FRAME_GENERATION", "value": "off" },
     })
 }
+
+/// A build offered on Linux and Windows to every card but AMD's.
+pub(crate) fn build(id: &str) -> Value {
+    json!({
+        "id": id,
+        "name": "Fast build",
+        "line": "A larp fork made for speed.",
+        "repository": "https://forge.example/maker/fast",
+        "systems": ["linux", "windows"],
+        "not_makers": ["amd"],
+    })
+}
+
+/// A curated mod with one zip that installs two of its files.
+pub(crate) fn curated(id: &str) -> Value {
+    let mut zip = file("trainer.zip", "zip");
+    zip["installed"] = json!(["Trainer/trainer.asi", "Trainer/trainer.ini"]);
+    json!({
+        "id": id,
+        "name": "Trainer",
+        "line": "Spawns cars and changes the weather.",
+        "licence": "GPL-3.0-or-later",
+        "credits": "Made by the trainer's makers.",
+        "files": [zip],
+    })
+}

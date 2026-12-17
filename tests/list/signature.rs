@@ -1,9 +1,9 @@
 //! Whose list counts, and from when on.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sixstar::engine::list::{Accepted, Lists, Refused};
 
-use crate::bench::{Bench, Folder, Key, list, open, real_minisign};
+use crate::bench::{Bench, Folder, Key, build, curated, list, open, real_minisign};
 
 #[test]
 fn list_signed_by_the_real_tool_is_accepted() {
@@ -77,6 +77,98 @@ fn each_untrusted_list_is_refused_for_its_own_reason() {
         Accepted::New,
         "the control"
     );
+}
+
+/// The builds and mods of a list count only under its signature and its number, as the rest of it
+/// does.
+#[test]
+fn builds_and_mods_count_only_as_signed() {
+    let offering = |serial: u64| {
+        let mut list = list(serial);
+        list["builds"] = json!([build("fast")]);
+        list["mods"] = json!([curated("trainer")]);
+        list["mods"][0]["files"][0]["sha256"] = "ab".repeat(32).into();
+        list
+    };
+    let offer = |lists: &Lists| {
+        let current = lists.current();
+        (current.builds.clone(), current.mods.clone())
+    };
+    let mut bench = Bench::new();
+    bench.accept(&offering(20)).unwrap();
+    let accepted = offer(&bench.lists);
+    assert_eq!(
+        (accepted.0[0].repository.as_str(), accepted.1[0].id.as_str()),
+        ("https://forge.example/maker/fast", "trainer")
+    );
+
+    let new = offering(21).to_string();
+    let signature = bench.key.sign(new.as_bytes());
+    let changed = |from: &str, to: &str| {
+        assert_eq!((from.len(), new.matches(from).count()), (to.len(), 1));
+        new.replacen(from, to, 1)
+    };
+    let moved = changed("maker/fast", "thief/fast");
+    let summed = changed(&"ab".repeat(32), &"cd".repeat(32));
+    let mut newer = offering(21);
+    newer["format"] = 2.into();
+    let newer = newer.to_string();
+    let older = offering(19).to_string();
+    let mut twin = offering(20);
+    twin["builds"][0]["repository"] = "https://forge.example/thief/fast".into();
+    let twin = twin.to_string();
+
+    let not_signed = "the list is not the one that was signed";
+    let cases = [
+        ("a byte of a build", &moved, signature.clone(), not_signed),
+        (
+            "a byte of a mod's SHA-256",
+            &summed,
+            signature.clone(),
+            not_signed,
+        ),
+        ("missing", &new, vec![], "the list has no signature"),
+        (
+            "foreign",
+            &new,
+            Key::new().sign(new.as_bytes()),
+            "the list is signed with a key this launcher does not trust",
+        ),
+        (
+            "newer format",
+            &newer,
+            bench.key.sign(newer.as_bytes()),
+            "the list has format 2: a newer launcher is needed to read it",
+        ),
+        (
+            "older",
+            &older,
+            bench.key.sign(older.as_bytes()),
+            "the list has number 19, older than number 20 in use",
+        ),
+        (
+            "same number, other build",
+            &twin,
+            bench.key.sign(twin.as_bytes()),
+            "the list differs from the one in use but has the same number 20",
+        ),
+    ];
+    for (case, list, signature, reason) in cases {
+        let refused = bench.lists.accept(list.as_bytes(), &signature).unwrap_err();
+        assert_eq!(refused.to_string(), reason, "{case}");
+        assert_eq!(offer(&bench.lists), accepted, "{case}");
+        bench.restart();
+        assert!(bench.lists.refused_at_start().is_none(), "{case}");
+        assert_eq!(offer(&bench.lists), accepted, "{case}");
+    }
+    let same = offering(20).to_string();
+    let again = bench
+        .lists
+        .accept(same.as_bytes(), &bench.key.sign(same.as_bytes()));
+    assert_eq!(again.unwrap(), Accepted::Unchanged);
+    let taken = bench.lists.accept(new.as_bytes(), &signature);
+    assert_eq!(taken.unwrap(), Accepted::New, "the control");
+    assert_eq!(bench.lists.current().serial, 21);
 }
 
 #[test]

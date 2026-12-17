@@ -128,6 +128,7 @@ enum Part {
     Launcher,
     Larp,
     Component(&'static str),
+    Mod,
 }
 
 #[derive(Debug, Clone)]
@@ -416,6 +417,19 @@ fn file_pointers(root: &Value) -> Vec<(String, Part)> {
             }
         }
     }
+    // A build's files come from its maker's newest release and are never measured here.
+    if let Some(mods) = object.get("mods").and_then(Value::as_array) {
+        for (place, entry) in mods.iter().enumerate() {
+            let Some(files) = entry.get("files").and_then(Value::as_array) else {
+                continue;
+            };
+            for (index, item) in files.iter().enumerate() {
+                if item.is_object() {
+                    found.push((format!("/mods/{place}/files/{index}"), Part::Mod));
+                }
+            }
+        }
+    }
     found
 }
 
@@ -532,6 +546,7 @@ fn part_label(part: Part) -> &'static str {
         Part::Launcher => "the launcher file",
         Part::Larp => "a larp file",
         Part::Component(name) => name,
+        Part::Mod => "a mod file",
     }
 }
 

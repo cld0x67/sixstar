@@ -447,3 +447,60 @@ fn a_check_under_way_uses_the_maker_the_system_check_learns() {
     );
     assert_eq!(bench.serial(), 11);
 }
+
+/// A newer list from a host changes the builds and mods on offer, and where a build's releases
+/// come from, with no new launcher.
+#[test]
+fn a_newer_list_changes_the_builds_and_mods_on_offer() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, DAY);
+    let offer = || {
+        bench.updates.with_lists(|lists| {
+            let current = lists.current();
+            let builds: Vec<(String, String)> = current
+                .builds
+                .iter()
+                .map(|build| (build.id.clone(), build.repository.clone()))
+                .collect();
+            let mods: Vec<String> = current.mods.iter().map(|entry| entry.id.clone()).collect();
+            (builds, mods)
+        })
+    };
+    assert_eq!(offer(), (vec![], vec![]));
+    let build = |repository: &str| {
+        json!({
+            "id": "fast",
+            "name": "Fast build",
+            "line": "A larp fork made for speed.",
+            "repository": repository,
+            "systems": ["linux", "windows"],
+            "not_makers": ["amd"],
+        })
+    };
+    let mut zip = file("trainer.zip", "zip", 9);
+    zip["installed"] = json!(["trainer.asi"]);
+    let mut offering = list(11);
+    offering["builds"] = json!([build("https://forge.example/maker/fast")]);
+    offering["mods"] = json!([{
+        "id": "trainer",
+        "name": "Trainer",
+        "line": "Spawns cars and changes the weather.",
+        "licence": "GPL-3.0-or-later",
+        "credits": "Made by the trainer's makers.",
+        "files": [zip],
+    }]);
+    host.put_list("sixstar.json", &offering, &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    let text = str::to_owned;
+    let first = vec![(text("fast"), text("https://forge.example/maker/fast"))];
+    assert_eq!(offer(), (first, vec![text("trainer")]));
+
+    let mut moved = list(12);
+    moved["builds"] = json!([build("https://mirror.example/maker/fast")]);
+    host.put_list("sixstar.json", &moved, &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    let second = vec![(text("fast"), text("https://mirror.example/maker/fast"))];
+    assert_eq!(offer(), (second, vec![]));
+}

@@ -89,6 +89,32 @@
       "test_build": false
     }
   ],
+  "builds": [
+    {
+      "id": "vodka",
+      "name": "PLACEHOLDER(copy) Vodka",
+      "line": "PLACEHOLDER(copy) A larp fork made for speed.",
+      "repository": "https://github.com/skuza-oss/vodka",
+      "systems": ["linux", "windows"],
+      "not_makers": ["amd"]
+    },
+    {
+      "id": "vodka-rdna",
+      "name": "PLACEHOLDER(copy) Vodka-RDNA",
+      "line": "PLACEHOLDER(copy) Vodka, made for AMD Radeon cards.",
+      "repository": "https://github.com/VGLALALA/vodka-rdna",
+      "systems": ["linux", "windows"],
+      "makers": ["amd"]
+    },
+    {
+      "id": "gimzzy",
+      "name": "PLACEHOLDER(copy) Gimzzy",
+      "line": "PLACEHOLDER(copy) A larp build with many extra settings.",
+      "repository": "https://git.gtahub.st/gimzzy/GimzzyLarp",
+      "systems": ["linux", "windows"]
+    }
+  ],
+  "mods": [],
   "proton": {
     "version": "GE-Proton11-17",
     "files": [

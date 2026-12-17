@@ -1,4 +1,4 @@
-//! The signed list: which larp, Proton, presets and fixes everyone gets.
+//! The signed list: which larp, Proton, presets, fixes, builds and mods everyone gets.
 //!
 //! A list comes from a web host nobody has to trust, so it counts only with the maker's signature
 //! over its raw bytes, and that is checked before one of them is read as JSON. What a signed list
@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 
 use content::Key;
 pub use content::{
-    CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
-    LauncherFile, LeftOut, List, Measurement, Preset, Recompile, Remedy, Size, Source, System,
-    When,
+    Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
+    LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Preset, Recompile, Remedy, Size,
+    Source, System, When,
 };
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
