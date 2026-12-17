@@ -170,8 +170,8 @@ mod every {
     }
 }
 
-/// Windows and macOS: the system's own window to choose in, with the path box when it does not
-/// open.
+/// Windows and macOS: the system's own window to choose in, and each system's answer when the
+/// window cannot open: the path box on macOS, a cancel on Windows.
 #[cfg(not(target_os = "linux"))]
 mod chooser {
     use std::path::PathBuf;
@@ -221,8 +221,9 @@ mod chooser {
         assert_found(&screen.exe, &exe, Origin::FoundInside);
     }
 
-    /// P10-b: a window to choose in that does not open leaves the path box in the slot with its
-    /// own sentence, never the Linux portal's (C27), and a typed path still searches.
+    /// P10-b: on macOS a window to choose in that does not open leaves the path box in the slot
+    /// with its own sentence, never the Linux portal's (C27), and a typed path still searches.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_window_that_does_not_open_leaves_the_path_box() {
         let home = Home::new("systems-unopened");
@@ -246,6 +247,31 @@ mod chooser {
         let screen = run.until("the folder searched", |screen| {
             matches!(screen.folder, Slot::Filled { .. })
         });
+        assert_found(&screen.folder, &game, Origin::Chosen);
+    }
+
+    /// P10-b: on Windows a file window that cannot open reads as a cancel: Choose leaves the slot
+    /// as it was, the path box does not appear on its own, and a typed path still searches.
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_cannot_open_reads_as_a_cancel() {
+        let home = Home::new("systems-cancel");
+        let game = home.game_folder("my-game");
+        let mut run = Run::start(&home, &FakeCheck::default());
+        let screen = run.until("the check answered", |screen| {
+            screen.stage != sixstar::ui::Stage::Checking
+        });
+        assert_eq!(screen.exe, Slot::Empty);
+
+        run.handle(Event::ChooseExe);
+        let meanwhile = run.during(std::time::Duration::from_millis(300));
+        assert!(meanwhile.is_empty(), "a cancelled window showed a screen");
+
+        run.handle(Event::Typed(Which::Folder, game.clone()));
+        let screen = run.until("the folder searched", |screen| {
+            matches!(screen.folder, Slot::Filled { .. })
+        });
+        assert_eq!(screen.exe, Slot::NotFound);
         assert_found(&screen.folder, &game, Origin::Chosen);
     }
 }

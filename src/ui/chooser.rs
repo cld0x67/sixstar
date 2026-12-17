@@ -1,6 +1,7 @@
 //! Choosing a folder or a file in the system's own window on Windows and macOS, through Windows'
 //! file dialog and macOS's open panel.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 use crate::ui::screen::{Choice, Which};
@@ -51,34 +52,17 @@ impl Portal {
     }
 }
 
-/// The names of the rows the choice is for, as Linux's portal shows them, and whether it names a
-/// folder.
-fn choice_name(choice: Choice) -> (&'static str, bool) {
-    match choice {
+/// Windows' file dialog or macOS's open panel. macOS draws it on the window's own thread, which
+/// waits meanwhile; one asked for before that thread runs its windows panics in `rfd`, which is
+/// taken as a window that did not open.
+fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, PortalError> {
+    // The names of the rows the choice is for, as Linux's portal shows them.
+    let (title, folder) = match choice {
         Choice::Slot(Which::Folder) => ("Game folder", true),
         Choice::Slot(Which::Exe) => ("Game exe", false),
         Choice::DataFolder => ("Data folder", true),
         Choice::ExtraFolder => ("Extra folders", true),
-    }
-}
-
-/// Windows' file dialog, through the Shell's own interface, which tells a window that failed to
-/// open from one the person closed.
-#[cfg(windows)]
-fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, PortalError> {
-    let (title, folder) = choice_name(choice);
-    crate::windows::choose_path(folder, title, start_in)
-        .map_err(|error| PortalError::Unopened(error.to_string()))
-}
-
-/// macOS's open panel. It draws on the window's own thread, which waits meanwhile; one asked for
-/// before that thread runs its windows panics in `rfd`, which is taken as a window that did not
-/// open.
-#[cfg(target_os = "macos")]
-fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, PortalError> {
-    use std::panic::{self, AssertUnwindSafe};
-
-    let (title, folder) = choice_name(choice);
+    };
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if let Some(start_in) = start_in {
         dialog = dialog.set_directory(start_in);

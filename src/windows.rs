@@ -1,8 +1,7 @@
-//! The Windows calls the engine and the window need and std does not make: the graphics cards'
-//! answers through DXGI and Direct3D 12, a process created inside a job that ends with the
-//! launcher, a program run with administrator rights, the folder and file window to choose in, and
-//! a few of Windows' own settings. Everything here sits behind safe functions; each `unsafe` block
-//! holds one call, with what keeps it sound beside it.
+//! The Windows calls the engine needs and std does not make: the graphics cards' answers through
+//! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
+//! with administrator rights, and a few of Windows' own settings. Everything here sits behind safe
+//! functions; each `unsafe` block holds one call, with what keeps it sound beside it.
 
 #![expect(
     unsafe_code,
@@ -38,8 +37,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows::Win32::System::JobObjects::{
@@ -66,11 +64,10 @@ use windows::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHCreateItemFromParsingName,
-    SHELLEXECUTEINFOW, SIGDN_FILESYSPATH, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
 };
-use windows::core::{HRESULT, IUnknown, Interface, PCWSTR, PWSTR};
+use windows::core::{HRESULT, Interface, PCWSTR, PWSTR};
 
 /// The messages a job posts to its completion port (`winnt.h`), of which the engine reads these.
 const NEW_PROCESS: u32 = 6;
@@ -802,67 +799,6 @@ pub(crate) fn system_folder() -> Option<PathBuf> {
             length => units.resize(length, 0),
         }
     }
-}
-
-/// Shows Windows' own window to choose a folder or a file in, starting in `start_in` where Windows
-/// can reach it. Answers `Ok(None)` when the person closed the window, and an error when the
-/// window could not be shown.
-///
-/// # Errors
-///
-/// When COM or the Shell's dialog could not be started, or Windows gave no path for the choice.
-pub(crate) fn choose_path(
-    folder: bool,
-    title: &str,
-    start_in: Option<&Path>,
-) -> io::Result<Option<PathBuf>> {
-    let _com = Com::enter();
-    // SAFETY: `FileOpenDialog` is the Shell's own open dialog class and `None` asks for no outer
-    // object; the returned interface is owned and released on drop.
-    let dialog: IFileOpenDialog =
-        unsafe { CoCreateInstance(&FileOpenDialog, None::<&IUnknown>, CLSCTX_INPROC_SERVER) }?;
-    // SAFETY: `dialog` is a live interface; `GetOptions` and `SetOptions` write plain flag words.
-    let mut options = unsafe { dialog.GetOptions() }?;
-    options |= FOS_FORCEFILESYSTEM;
-    if folder {
-        options |= FOS_PICKFOLDERS;
-    }
-    // SAFETY: `dialog` is a live interface and `options` is a plain value.
-    unsafe { dialog.SetOptions(options) }?;
-    let title = wide(OsStr::new(title))?;
-    // SAFETY: `title` is NUL-terminated and lives for the call.
-    unsafe { dialog.SetTitle(PCWSTR(title.as_ptr())) }?;
-    if let Some(start_in) = start_in {
-        let start_in = wide(start_in.as_os_str())?;
-        // SAFETY: `start_in` is NUL-terminated and lives for the call; the item comes back owned.
-        if let Ok(item) = unsafe {
-            SHCreateItemFromParsingName::<_, _, IShellItem>(
-                PCWSTR(start_in.as_ptr()),
-                None::<&IBindCtx>,
-            )
-        } {
-            // SAFETY: `item` is a live shell item and `dialog` a live interface.
-            unsafe { dialog.SetFolder(&item) }?;
-        }
-    }
-    // SAFETY: `dialog` is a live interface; `None` gives it no owner window.
-    match unsafe { dialog.Show(None) } {
-        Ok(()) => {}
-        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
-        Err(error) => return Err(error.into()),
-    }
-    // SAFETY: the window ended with a choice, so the dialog holds its result item.
-    let item = unsafe { dialog.GetResult() }?;
-    // SAFETY: `item` is a live shell item; an error here means it has no file-system path.
-    let name = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }?;
-    if name.is_null() {
-        return Err(io::Error::other("Windows gave no path for the choice"));
-    }
-    // SAFETY: `name` is a NUL-terminated string Windows wrote and handed to this call.
-    let units = unsafe { name.as_wide() }.to_vec();
-    // SAFETY: `name.0` is the pointer `GetDisplayName` handed out, now copied and freed once.
-    unsafe { CoTaskMemFree(Some(name.0.cast())) };
-    Ok(Some(PathBuf::from(OsString::from_wide(&units))))
 }
 
 /// COM on the calling thread for as long as it lives, where this call started it; a thread that

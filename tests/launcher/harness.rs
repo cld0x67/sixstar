@@ -29,7 +29,7 @@ use sixstar::engine::list::Lists;
 use sixstar::engine::setup::SetupError;
 use sixstar::engine::state::{Folders, Settings};
 use sixstar::engine::update::Updates;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use sixstar::ui::PortalError;
 #[cfg(windows)]
 use sixstar::ui::RaiseShaderHeap;
@@ -245,9 +245,12 @@ impl Default for Setup {
             // No bus answers there: the window offers to type the path.
             #[cfg(target_os = "linux")]
             portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
-            // A window of the system's own would wait for a person: the window offers to type the
-            // path.
-            #[cfg(not(target_os = "linux"))]
+            // A window of the system's own would wait for a person; the stand-in answers as that
+            // system's chooser does when its window cannot open: a cancel on Windows, an error on
+            // macOS.
+            #[cfg(windows)]
+            portal: Portal::with(|_, _| Ok(None)),
+            #[cfg(not(any(target_os = "linux", windows)))]
             portal: Portal::with(|_, _| Err(PortalError::Unopened("a test's".to_owned()))),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
