@@ -6,10 +6,17 @@ use crate::common::screens::{self, SIZES};
 use crate::common::tree::{Edges, Node};
 use crate::opened::Opened;
 
-const BETWEEN_PLAY_AND_PANEL: [(&str, Event); 9] = [
+/// The rail's rows, top to bottom, with what each asks for.
+pub(crate) const RAIL: [(&str, Event); 5] = [
+    ("Play", Event::Back),
+    ("Builds", Event::OpenBuilds),
+    ("Mods", Event::OpenMods),
+    ("Saves", Event::OpenSaves),
+    ("Settings", Event::OpenSettings),
+];
+const RIGHT_COLUMN: [(&str, Event); 8] = [
     ("Sound", Event::Allow(Access::Sound, false)),
     ("Controller", Event::Allow(Access::Controller, false)),
-    ("Network", Event::Allow(Access::Network, true)),
     ("Microphone", Event::Allow(Access::Microphone, true)),
     ("Previous picture setting", Event::PickProfile(0)),
     ("Next picture setting", Event::PickProfile(2)),
@@ -17,26 +24,40 @@ const BETWEEN_PLAY_AND_PANEL: [(&str, Event); 9] = [
     ("Balanced", Event::PickProfile(1)),
     ("Light", Event::PickProfile(2)),
 ];
-const FOOTER: [(&str, Event); 2] = [
-    ("Logs", Event::OpenLogs),
-    ("More settings", Event::OpenSettings),
-];
 
-/// A state's name, its screen and the controls in it.
-type StateControls = (&'static str, Screen, Vec<(&'static str, Event)>);
+/// Where a stop of the keyboard stands: in the rail or on the page beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Rail,
+    Page,
+}
 
-/// Every control that can be used in each state of the large window, in reading order, with what
-/// it asks for.
+/// A row of the rail or a control of the page, with what it asks for.
+type Stop = (Part, &'static str, Event);
+
+/// A state's name, its screen and what can be used in it.
+type StateControls = (&'static str, Screen, Vec<Stop>);
+
+/// Everything that can be used in each state, in reading order, with what it asks for: the rail,
+/// then Play's left column with the panel under it, then its right column.
 fn controls_of_states() -> [StateControls; 6] {
     let choose_folder = ("Choose folder", Event::ChooseFolder);
     let choose_exe = ("Choose exe", Event::ChooseExe);
     let change_folder = ("Change game folder", Event::ChooseFolder);
     let change_exe = ("Change game exe", Event::ChooseExe);
     let cancel = ("Cancel", Event::CancelGetting);
-    let copy = ("Copy report", Event::CopyReport);
     let full_log = ("Open full log", Event::OpenFullLog);
+    let copy = ("Copy report", Event::CopyReport);
     let order = |left: &[(&'static str, Event)], panel: &[(&'static str, Event)]| {
-        [left, &BETWEEN_PLAY_AND_PANEL, panel, &FOOTER].concat()
+        let rail = RAIL
+            .iter()
+            .cloned()
+            .map(|(name, event)| (Part::Rail, name, event));
+        let page = [left, panel, &RIGHT_COLUMN]
+            .concat()
+            .into_iter()
+            .map(|(name, event)| (Part::Page, name, event));
+        rail.chain(page).collect::<Vec<Stop>>()
     };
     [
         (
@@ -75,7 +96,7 @@ fn controls_of_states() -> [StateControls; 6] {
                     change_exe.clone(),
                     ("Play again", Event::Play),
                 ],
-                &[copy, full_log],
+                &[full_log, copy],
             ),
         ),
         (
@@ -86,13 +107,21 @@ fn controls_of_states() -> [StateControls; 6] {
     ]
 }
 
+/// The row of the rail or the control of the page of this name.
+fn node(opened: &Opened, part: Part, name: &str) -> Node {
+    match part {
+        Part::Rail => opened.place(name),
+        Part::Page => opened.control(name),
+    }
+}
+
 #[test]
 fn click_on_each_control_reports_its_event() {
     let opened = Opened::new(&screens::empty(), SIZES[0]);
     for (state, screen, controls) in controls_of_states() {
         opened.display(&screen);
-        for (name, event) in controls {
-            let edges = opened.control(name).edges;
+        for (part, name, event) in controls {
+            let edges = node(&opened, part, name).edges;
             opened.headless.click(edges.centre());
             assert_eq!(opened.events(), [event], "{state}: {name}");
         }
@@ -104,9 +133,14 @@ fn tab_walks_the_controls_and_space_or_enter_presses_them() {
     let opened = Opened::new(&screens::empty(), SIZES[0]);
     for (state, screen, controls) in controls_of_states() {
         opened.display(&screen);
-        for (name, event) in controls {
+        for (part, name, event) in controls {
             opened.headless.press(Key::Tab);
-            assert_eq!(opened.focused().as_deref(), Some(name), "{state}");
+            let on = opened.focused_node().expect("the keyboard on something");
+            assert_eq!(
+                (on.name.as_str(), on.is_place()),
+                (name, part == Part::Rail),
+                "{state}"
+            );
             opened.headless.press(Key::Space);
             assert_eq!(
                 opened.events(),
@@ -118,20 +152,17 @@ fn tab_walks_the_controls_and_space_or_enter_presses_them() {
         }
         // Past the last control the walk starts over at the first one.
         opened.headless.press(Key::Tab);
+        assert!(opened.focus_is_in_rail(), "{state}: not back in the rail");
         opened.headless.press(Key::Backtab);
-        assert_eq!(
-            opened.focused().as_deref(),
-            Some("More settings"),
-            "{state}"
-        );
+        assert_eq!(opened.focused().as_deref(), Some("Light"), "{state}");
     }
 }
 
 #[test]
 fn tab_reaches_the_panel_right_after_play_where_it_stands_under_it() {
     let opened = Opened::new(&screens::crash(), (760, 560));
-    let mut reached = Vec::new();
-    for _ in 0..6 {
+    let mut reached = vec![opened.tab_past_rail().expect("a control")];
+    for _ in 0..5 {
         opened.headless.press(Key::Tab);
         reached.push(opened.focused().expect("a control"));
     }
@@ -141,8 +172,8 @@ fn tab_reaches_the_panel_right_after_play_where_it_stands_under_it() {
             "Change game folder",
             "Change game exe",
             "Play again",
-            "Copy report",
             "Open full log",
+            "Copy report",
             "Sound",
         ]
     );
@@ -200,8 +231,11 @@ fn screen_reader_presses_the_controls() {
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     let [.., (_, screen, controls), _] = controls_of_states();
     opened.display(&screen);
-    for (name, event) in controls {
-        opened.invoke(name);
+    for (part, name, event) in controls {
+        match part {
+            Part::Rail => opened.invoke_place(name),
+            Part::Page => opened.invoke(name),
+        }
         assert_eq!(opened.events(), [event], "{name}");
     }
 }
@@ -216,10 +250,10 @@ fn ring_goes_around_the_control_the_keyboard_is_on() {
         opened.headless.click((5.0, 5.0));
         opened.clear_focus();
         let without = opened.headless.picture(1000, 680);
-        for (name, _) in controls {
+        for (part, name, _) in controls {
             opened.headless.press(Key::Tab);
             let with = opened.headless.picture(1000, 680);
-            let edges = opened.control(name).edges;
+            let edges = node(&opened, part, name).edges;
             let drawn = with
                 .difference(&without)
                 .unwrap_or_else(|| panic!("{state}: no ring at {name}"));
@@ -260,15 +294,15 @@ fn click_shows_no_ring_and_tab_goes_on_from_there() {
 #[test]
 fn keyboard_stays_on_a_control_when_the_next_screen_is_shown() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    opened.tab_to("Network");
+    opened.tab_to("Microphone");
     opened.headless.press(Key::Space);
-    assert_eq!(opened.events(), [Event::Allow(Access::Network, true)]);
+    assert_eq!(opened.events(), [Event::Allow(Access::Microphone, true)]);
     let mut next = screens::found();
-    next.allowed.insert(Access::Network);
+    next.allowed.insert(Access::Microphone);
     opened.display(&next);
-    assert_eq!(opened.focused().as_deref(), Some("Network"));
+    assert_eq!(opened.focused().as_deref(), Some("Microphone"));
     opened.headless.press(Key::Space);
-    assert_eq!(opened.events(), [Event::Allow(Access::Network, false)]);
+    assert_eq!(opened.events(), [Event::Allow(Access::Microphone, false)]);
 }
 
 #[test]
@@ -277,23 +311,24 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
 
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     let told = |node: Node| (node.role, node.name, node.checked, node.enabled);
+    // The three that wait for a later part of the program stand in their place and are off.
     let expected = [
         (Button, "Change game folder", None, true),
         (Button, "Change game exe", None, true),
         (Button, "Play again", None, true),
+        (Button, "Open full log", None, true),
+        (Button, "Apply fix and start", None, false),
+        (Button, "Copy report", None, true),
+        (Button, "Change build", None, false),
         (Switch, "Sound", Some(true), true),
         (Switch, "Controller", Some(true), true),
-        (Switch, "Network", Some(false), true),
         (Switch, "Microphone", Some(false), true),
         (Button, "Previous picture setting", None, true),
         (Button, "Next picture setting", None, true),
         (RadioButton, "Sharp", Some(false), true),
         (RadioButton, "Balanced", Some(true), true),
         (RadioButton, "Light", Some(false), true),
-        (Button, "Copy report", None, true),
-        (Button, "Open full log", None, true),
-        (Button, "Logs", None, true),
-        (Button, "More settings", None, true),
+        (Button, "Open graphics", None, false),
     ];
     assert_eq!(
         opened.controls().into_iter().map(told).collect::<Vec<_>>(),

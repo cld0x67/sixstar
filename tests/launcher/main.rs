@@ -11,6 +11,7 @@ mod chooser;
 mod harness;
 mod kept;
 mod more;
+mod places;
 mod play;
 mod search;
 mod settings;

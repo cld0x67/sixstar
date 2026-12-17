@@ -7,6 +7,7 @@ use sixstar::ui::{
     AdvancedSettings, Ending, ExtraFolder, FolderSettings, Getting, LogLines, LogText, Logs, More,
     Origin, Page, Phase, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings,
     ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Source, Stage, Step, UpdateSettings,
+    WindowSettings,
 };
 
 pub(crate) const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
@@ -172,6 +173,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                 ],
                 changed: true,
             },
+            window: WindowSettings::default(),
             unsaved: None,
         },
         ..found()

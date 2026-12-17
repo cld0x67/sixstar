@@ -13,29 +13,32 @@ fn parts_stand_where_the_design_puts_them() {
         right,
         bottom,
     };
+    // The rail of 190, the left column of 438 from 216, the right one of 292 from 684.
     assert_eq!(
         opened.control("Play").edges,
-        edges(46.0, 321.0, 526.0, 399.0)
+        edges(216.0, 282.0, 654.0, 348.0)
     );
-    assert_eq!(opened.text("Ready to play.").edges.top, 414.0);
+    assert_eq!(opened.text("Ready to play.").edges.top, 358.0);
     for right_aligned in ["Change game folder", "Change game exe"] {
-        assert_eq!(opened.control(right_aligned).edges.right, 526.0);
+        assert_eq!(opened.control(right_aligned).edges.right, 654.0);
     }
-    for name in ["Sound", "Controller", "Network", "Microphone"] {
+    for name in ["Sound", "Controller", "Microphone"] {
         let row = opened.control(name).edges;
-        assert_eq!((row.left, row.right), (588.0, 956.0), "{name}");
+        assert_eq!((row.left, row.right), (684.0, 976.0), "{name}");
     }
-    let footer = opened.control("More settings").edges;
-    assert_eq!((footer.right, footer.bottom), (956.0, 656.0));
+    let settings = opened.place("Settings").edges;
+    assert_eq!((settings.left, settings.right), (12.0, 176.0));
 
+    // The rail of 148, the left column of 330 from 168, the right one of 224 from 520.
     opened.headless.resize(760, 560);
     assert_eq!(
         opened.control("Play").edges,
-        edges(28.0, 237.0, 380.0, 295.0)
+        edges(168.0, 222.0, 498.0, 274.0)
     );
     let sound = opened.control("Sound").edges;
-    assert_eq!((sound.left, sound.right), (408.0, 732.0));
-    assert_eq!(opened.control("More settings").edges.right, 732.0);
+    assert_eq!((sound.left, sound.right), (520.0, 744.0));
+    let settings = opened.place("Settings").edges;
+    assert_eq!((settings.left, settings.right), (10.0, 136.0));
 }
 
 #[test]
@@ -43,7 +46,6 @@ fn switch_rows_have_room_around_their_words() {
     let rows = [
         ("Sound", "The game can play sound."),
         ("Controller", "The game can use a controller."),
-        ("Network", "The game can't go online."),
         ("Microphone", "The game can't hear you."),
     ];
     let opened = Opened::new(&screens::crash(), SIZES[0]);
@@ -82,16 +84,6 @@ fn nothing_is_cut_or_runs_into_another_at_any_size() {
 }
 
 #[test]
-fn large_window_keeps_the_page_together_in_its_middle() {
-    let opened = Opened::new(&screens::found(), (2560, 1440));
-    let play = opened.control("Play").edges;
-    let footer = opened.control("More settings").edges;
-    assert_eq!(play.left, (2560.0 - 1120.0) / 2.0 + 46.0);
-    assert_eq!(footer.right, 2560.0 - (2560.0 - 1120.0) / 2.0 - 44.0);
-    assert_eq!(footer.bottom, 1440.0 - (1440.0 - 780.0) / 2.0 - 24.0);
-}
-
-#[test]
 fn long_sentence_for_something_missing_wraps() {
     let sentence = "The sandbox cannot start on this system. Install bubblewrap with your \
                     system's package manager, then start the launcher again.";
@@ -124,11 +116,12 @@ fn long_step_name_leaves_the_panel_where_it_can_be_used() {
         });
         for (width, height) in [(760, 560), (760, 600), (1000, 679), (1000, 680)] {
             opened.headless.resize(width, height);
-            let footer = opened.control("Logs").edges;
+            // The panel stands under the status and over the stars, which rest at the bottom.
+            let stars = opened.stars().edges;
             let cancel = opened.control("Cancel").edges;
             assert!(
-                cancel.bottom < footer.top,
-                "{width}x{height}: {cancel:?} beside {footer:?}"
+                cancel.bottom < stars.top,
+                "{width}x{height}: {cancel:?} beside {stars:?}"
             );
             let heading = opened.text("GETTING READY").edges;
             let status = opened.text(&status).edges;

@@ -1,17 +1,26 @@
-import { Theme } from "theme.slint";
+import { Size, Theme } from "theme.slint";
 
-/// How the main screen's switches move between their looks, and with them every other control of
-/// the window.
+/// How Play's switches move between their looks, and with them every other control of the
+/// window.
 export global Motion {
     out property <duration> duration: 120ms;
     out property <easing> easing: ease-out;
+}
+
+/// What stands in for a part of the program that is still to come: every control that waits for
+/// such a part shows this mark and says this reason to a screen reader.
+export global Unbuilt {
+    // PLACEHOLDER(copy): the mark on a control whose part of Sixstar is still to come.
+    out property <string> mark: "NOT BUILT";
+    // PLACEHOLDER(copy): what a screen reader says about such a control.
+    out property <string> reason: "Not built yet.";
 }
 
 export component Hairline inherits Rectangle {
     in property <percent> strength: 30%;
 
     // A whole number of screen pixels, or the line gets thicker and thinner from row to row.
-    height: max(1, round(1px / 1phx)) * 1phx;
+    height: max(1, round(Size.px / 1phx)) * 1phx;
     background: Theme.fade(Theme.white, root.strength, 96%);
 }
 
@@ -37,7 +46,7 @@ export component PageTitle inherits Rectangle {
 
     Rectangle {
         y: parent.height - self.height;
-        height: 2px;
+        height: 2 * Size.px;
         background: Theme.fade(Theme.pink, 100%, 100%);
     }
 }
@@ -64,10 +73,10 @@ export component FittedText inherits Text {
 }
 
 export component Heading inherits Text {
-    height: 24px;
+    height: 24 * Size.px;
     color: Theme.white;
     font-family: Theme.display-font;
-    font-size: 16px;
+    font-size: Size.at(14, 16);
     font-weight: 500;
     letter-spacing: 0.09 * self.font-size;
     vertical-alignment: center;
@@ -113,13 +122,36 @@ export global FocusSpot {
     }
 }
 
+/// The mark of a control whose part of the program is still to come: a dark chip, with its own
+/// fill all around its letters whatever page lies behind it.
+export component UnbuiltMark inherits Rectangle {
+    width: label.preferred-width + 10 * Size.px;
+    height: 20 * Size.px;
+    border-radius: 2 * Size.px;
+    background: Theme.rail;
+
+    label := Text {
+        text: Unbuilt.mark;
+        color: Theme.error;
+        font-family: Theme.display-font;
+        font-size: 11 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.06 * self.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
 /// What every control shares: the pointer, the keyboard, the white ring and the name a screen
 /// reader says.
 export component Control {
     in property <bool> enabled: true;
+    /// Its part of the program is still to come: it stands in its place and does nothing.
+    in property <bool> not-built;
     in property <string> name;
-    in property <length> ring-gap: 3px;
-    in property <length> ring-radius: 4px;
+    in property <length> ring-gap: 3 * Size.px;
+    in property <length> ring-radius: 4 * Size.px;
     /// The part the ring goes around.
     in property <length> ring-x: 0px;
     in property <length> ring-y: 0px;
@@ -130,9 +162,11 @@ export component Control {
     out property <bool> pressed: touch.pressed;
     /// The keyboard is on it, whether a Tab or a click put it there.
     out property <bool> has-focus: focus.has-focus;
-    out property <bool> has-ring: self.enabled && focus.has-focus && !self.by-pointer;
+    out property <bool> has-ring: self.usable && focus.has-focus && !self.by-pointer;
+    /// It takes the pointer and the keyboard.
+    out property <bool> usable: self.enabled && !self.not-built;
     private property <bool> by-pointer;
-    private property <length> ring-border: 2px;
+    private property <length> ring-border: 2 * Size.px;
     /// How far the ring reaches past the part it goes around.
     private property <length> ring-reach: self.ring-gap + self.ring-border;
 
@@ -157,15 +191,16 @@ export component Control {
     forward-focus: focus;
     accessible-role: button;
     accessible-label: root.name;
-    accessible-enabled: root.enabled;
+    accessible-description: root.not-built ? Unbuilt.reason : "";
+    accessible-enabled: root.usable;
     accessible-action-default => {
-        if (root.enabled) {
+        if (root.usable) {
             root.activated();
         }
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: root.usable;
         mouse-cursor: pointer;
         clicked => {
             // The next Tab goes on from here, but a ring nobody asked for stays away.
@@ -183,7 +218,7 @@ export component Control {
         y: 0;
         width: 0;
         height: 0;
-        enabled: root.enabled;
+        enabled: root.usable;
         focus-lost(reason) => {
             if (reason != FocusReason.window-activation) {
                 root.by-pointer = false;
@@ -191,7 +226,7 @@ export component Control {
         }
         key-pressed(event) => {
             // A control that got disabled while the keyboard was on it still gets the keys.
-            if (!root.enabled || (event.text != Key.Space && event.text != Key.Return)) {
+            if (!root.usable || (event.text != Key.Space && event.text != Key.Return)) {
                 return reject;
             }
             root.by-pointer = false;
@@ -216,26 +251,37 @@ export component Control {
 
 export component TextButton inherits Control {
     in property <string> text;
+    /// Shows the mark of a part still to come; a control that is `not-built` always does.
+    in property <bool> marked: self.not-built;
+    /// The mark stands after the word instead of before it.
+    in property <bool> mark-after;
     /// Pressed, the word sinks a pixel into the page and the line under it comes out whole.
-    private property <length> sink: self.pressed ? 1px : 0px;
+    private property <length> sink: self.pressed ? 1 * Size.px : 0px;
     private property <float> line: self.pressed ? 1 : 0.6;
+    private property <length> mark-room: self.marked ? mark.width + 8 * Size.px : 0px;
 
-    width: label.preferred-width;
-    height: 24px;
-    ring-gap: 4px;
+    width: label.preferred-width + self.mark-room;
+    height: 24 * Size.px;
+    ring-gap: 4 * Size.px;
 
     animate sink, line { duration: Motion.duration; easing: Motion.easing; }
 
+    mark := UnbuiltMark {
+        visible: root.marked;
+        x: root.mark-after ? parent.width - self.width : 0;
+        y: 2 * Size.px;
+    }
+
     label := Text {
-        x: 0;
+        x: root.mark-after ? 0 : root.mark-room;
         y: root.sink;
-        height: 22px;
+        height: 22 * Size.px;
         text: root.text;
         // Disabled: a dimmer white that still reads, and no line under it.
         color: !root.enabled ? Theme.body
             : root.has-hover || root.pressed ? Theme.error : Theme.white;
         font-family: Theme.display-font;
-        font-size: 14px;
+        font-size: 14 * Size.px;
         font-weight: 500;
         letter-spacing: 0.09 * self.font-size;
         vertical-alignment: center;
@@ -245,7 +291,9 @@ export component TextButton inherits Control {
     }
 
     Hairline {
+        x: label.x;
         y: parent.height - self.height;
+        width: label.width;
         opacity: root.enabled ? 1 : 0;
         background: @linear-gradient(90deg,
             label.color.with-alpha(root.line) 0%, label.color.with-alpha(root.line / 5) 100%);
@@ -258,7 +306,7 @@ component Chevron inherits Path {
     in property <bool> left;
 
     stroke: Theme.white;
-    stroke-width: 2px;
+    stroke-width: 2 * Size.px;
     stroke-line-cap: round;
     stroke-line-join: round;
     commands: root.left ? "M 1 0 L 0 1 L 1 2" : "M 0 0 L 1 1 L 0 2";
@@ -267,9 +315,9 @@ component Chevron inherits Path {
 export component ArrowButton inherits Control {
     in property <bool> left;
     /// Pressed, the button darkens and its arrow steps the way it points.
-    private property <length> step: self.pressed ? 1px : 0px;
+    private property <length> step: self.pressed ? 1 * Size.px : 0px;
 
-    ring-radius: self.ring-height / 2 + self.ring-gap + 2px;
+    ring-radius: self.ring-height / 2 + self.ring-gap + 2 * Size.px;
 
     animate step { duration: Motion.duration; easing: Motion.easing; }
 
@@ -281,9 +329,10 @@ export component ArrowButton inherits Control {
         animate background { duration: Motion.duration; easing: Motion.easing; }
 
         Chevron {
-            x: (parent.width - self.width) / 2 + (root.left ? -1px - root.step : 1px + root.step);
-            width: 8px;
-            height: 14px;
+            x: (parent.width - self.width) / 2
+                + (root.left ? -1 * Size.px - root.step : 1 * Size.px + root.step);
+            width: 8 * Size.px;
+            height: 14 * Size.px;
             left: root.left;
         }
     }
@@ -314,8 +363,7 @@ export component SelectedBar inherits Rectangle {
 
 export component PlayBar inherits Control {
     in property <string> text;
-    in property <bool> short;
-    private property <length> nudge: self.has-hover ? 4px : 0px;
+    private property <length> nudge: self.has-hover ? 4 * Size.px : 0px;
 
     animate nudge { duration: Motion.duration; easing: Motion.easing; }
 
@@ -329,19 +377,19 @@ export component PlayBar inherits Control {
     }
 
     Text {
-        x: root.short ? 20px : 26px;
+        x: Size.at(20, 26);
         text: root.text;
         color: root.enabled ? Theme.ink : Theme.body;
-        font-size: root.short ? 23px : 26px;
+        font-size: Size.at3(23, 26, 36);
         font-weight: 600;
         accessible-role: none;
     }
 
     Chevron {
         visible: root.enabled;
-        x: parent.width - self.width - 7px + root.nudge;
-        width: 9px;
-        height: 16px;
+        x: parent.width - self.width - 7 * Size.px + root.nudge;
+        width: 9 * Size.px;
+        height: 16 * Size.px;
     }
 }
 
@@ -353,10 +401,10 @@ export component SwitchBox inherits Rectangle {
     in property <bool> hover;
     in property <bool> pressed;
 
-    width: 40px;
-    height: 22px;
-    border-width: 1px;
-    border-radius: 2px;
+    width: 40 * Size.px;
+    height: 22 * Size.px;
+    border-width: 1 * Size.px;
+    border-radius: 2 * Size.px;
     border-color: root.on || root.hover ? Theme.white : Theme.white.with-alpha(60%);
     background: root.on ? Theme.white
         : root.hover ? Theme.white.with-alpha(12%) : Theme.white.with-alpha(0%);
@@ -364,11 +412,11 @@ export component SwitchBox inherits Rectangle {
     animate background, border-color { duration: Motion.duration; easing: Motion.easing; }
 
     Rectangle {
-        x: root.on ? parent.width - 4px - self.width : 4px;
-        y: 4px;
-        width: root.pressed ? 18px : root.hover ? 16px : 14px;
-        height: 14px;
-        border-radius: 1px;
+        x: root.on ? parent.width - 4 * Size.px - self.width : 4 * Size.px;
+        y: 4 * Size.px;
+        width: (root.pressed ? 18 : root.hover ? 16 : 14) * Size.px;
+        height: 14 * Size.px;
+        border-radius: 1 * Size.px;
         background: root.on ? Theme.ink : root.hover ? Theme.white : Theme.body;
 
         animate x, width, background { duration: Motion.duration; easing: Motion.easing; }
@@ -380,7 +428,7 @@ export component SwitchRow inherits Control {
     in property <bool> on;
     in property <bool> last;
 
-    height: 53px;
+    height: 53 * Size.px;
     ring-x: box.x;
     ring-y: box.y;
     ring-width: box.width;
@@ -392,12 +440,12 @@ export component SwitchRow inherits Control {
 
     Text {
         x: 0;
-        y: 8px;
-        width: box.x - 16px;
-        height: 20px;
+        y: 8 * Size.px;
+        width: box.x - 10 * Size.px;
+        height: 20 * Size.px;
         text: root.name;
         color: Theme.white;
-        font-size: 16px;
+        font-size: Size.at(15, 16);
         font-weight: 600;
         overflow: elide;
         vertical-alignment: center;
@@ -406,12 +454,13 @@ export component SwitchRow inherits Control {
 
     Text {
         x: 0;
-        y: 28px;
-        width: box.x - 16px;
-        height: 17px;
+        y: 28 * Size.px;
+        width: box.x - 10 * Size.px;
+        height: 17 * Size.px;
         text: root.line;
         color: Theme.body;
-        font-size: 14px;
+        // The narrowest column has 174 for the longest line, which is 163 wide at 12.
+        font-size: Size.at(12, 14);
         overflow: elide;
         vertical-alignment: center;
         accessible-role: none;
@@ -419,7 +468,7 @@ export component SwitchRow inherits Control {
 
     box := SwitchBox {
         x: parent.width - self.width;
-        y: 15px;
+        y: 15 * Size.px;
         on: root.on;
         hover: root.has-hover;
         pressed: root.pressed;
@@ -435,24 +484,75 @@ export component SwitchRow inherits Control {
 export component StepDot inherits Control {
     in property <bool> chosen;
 
-    width: 20px;
-    height: 24px;
+    width: 20 * Size.px;
+    height: 24 * Size.px;
     ring-x: dot.x;
     ring-y: dot.y;
     ring-width: dot.width;
     ring-height: dot.height;
-    ring-gap: 2px;
-    ring-radius: self.ring-height / 2 + self.ring-gap + 2px;
+    ring-gap: 2 * Size.px;
+    ring-radius: self.ring-height / 2 + self.ring-gap + 2 * Size.px;
     accessible-role: radio-button;
     accessible-checkable: true;
     accessible-checked: root.chosen;
 
     dot := Rectangle {
-        width: root.chosen ? 13px : 9px;
+        width: (root.chosen ? 13 : 9) * Size.px;
         height: self.width;
         border-radius: self.width / 2;
         background: root.chosen || root.has-hover ? Theme.white : Theme.muted;
 
         animate width, background { duration: Motion.duration; easing: Motion.easing; }
+    }
+}
+
+/// A place of the window in the rail: white and loud while it is the open one. Another one under
+/// the pointer shows the same white fade at a lower strength.
+export component RailRow inherits Control {
+    in property <string> text;
+    /// The icon's lines in a box of 16 by 16.
+    in property <string> icon;
+    /// The icon is a filled shape instead of lines.
+    in property <bool> icon-filled;
+    in property <bool> chosen;
+    /// How much of the open row's white it shows.
+    private property <float> strength: self.chosen ? 1 : self.has-hover || self.pressed ? 0.18 : 0;
+    private property <color> ink: self.chosen ? Theme.ink : Theme.white;
+
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.chosen;
+
+    animate strength, ink { duration: Motion.duration; easing: Motion.easing; }
+
+    SelectedBar {
+        border-radius: 3 * Size.px;
+        opacity: root.strength;
+    }
+
+    Path {
+        x: Size.at(12, 16);
+        y: (parent.height - self.height) / 2;
+        width: Size.at(15, 17);
+        height: self.width;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon;
+        fill: root.icon-filled ? root.ink : root.ink.with-alpha(0);
+        stroke: root.ink;
+        stroke-width: 1.6 * Size.px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    Text {
+        x: Size.at(34, 45);
+        width: parent.width - self.x - 4 * Size.px;
+        text: root.text;
+        color: root.ink;
+        font-size: Size.at(14, 15);
+        font-weight: 500;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 }

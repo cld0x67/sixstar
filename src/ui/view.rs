@@ -4,20 +4,24 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint::winit_030::WinitWindowAccessor;
+use slint::{
+    CloseRequestResponse, ComponentHandle, LogicalSize, Model, ModelRc, PhysicalSize, SharedString,
+    VecModel,
+};
 
 use crate::markup::{
-    Air, AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SlotView, StepState,
-    StepView, SwitchView,
+    AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SettingsView, Size,
+    SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, Ending, Event, Getting, Origin, Phase, Picture, Progress, Reason, Running, Screen,
-    Slot, Stage, Step, Which,
+    Access, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Progress, Readiness,
+    Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
 /// The lines and steps the panels have room for in the smallest window.
-const LOG_LINES: usize = 6;
+const LOG_LINES: usize = 3;
 const STEPS: usize = 5;
 /// The steps there is room for under the line of a first start, which takes about two of them.
 const STEPS_UNDER_ABOUT: usize = 3;
@@ -25,6 +29,14 @@ const STEPS_UNDER_ABOUT: usize = 3;
 const NAME_END: usize = 14;
 
 const NO_BREAK_SPACE: char = '\u{a0}';
+
+/// What the window offers a switch for. The game gets no network in this version, so that one has
+/// none.
+const SWITCHES: [Access; 3] = [Access::Sound, Access::Controller, Access::Microphone];
+/// A star that is full, in the thousandths the stars are counted in.
+const FULL_STAR: u16 = 1000;
+/// The last three stars, which the bytes of the first Play's parts fill as one span.
+const BYTES_SPAN: u16 = 3 * FULL_STAR;
 
 impl AppWindow {
     /// Shows `screen` in place of what the window showed before.
@@ -70,7 +82,7 @@ impl AppWindow {
         view.set_status(status(&screen.stage, missing));
         view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
-        let switches = Access::ALL.map(|access| switch_view(access, &screen.allowed));
+        let switches = SWITCHES.map(|access| switch_view(access, &screen.allowed));
         replace(&view.get_switches(), switches.to_vec(), |model| {
             view.set_switches(model)
         });
@@ -147,8 +159,23 @@ impl AppWindow {
             |model| view.set_log(model),
         );
         view.set_panel(panel);
-        view.set_pool_float(pool_float(screen));
+        let stars = stars(screen);
+        replace(
+            &view.get_stars(),
+            stars
+                .map(|star| f32::from(star) / f32::from(FULL_STAR))
+                .to_vec(),
+            |model| view.set_stars(model),
+        );
+        view.set_stars_ready(stars == [FULL_STAR; 6]);
+        // PLACEHOLDER(copy): what a screen reader calls the six stars, and how many are full.
+        view.set_stars_name("Readiness".into());
+        view.set_stars_value(stars_value(stars));
+        self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
+        if screen.maximize {
+            self.window().set_maximized(true);
+        }
         // The game the person closed the window over has ended: the window goes as asked. One the
         // platform cannot hide stays open, and its close button then closes it at once.
         if screen.close {
@@ -204,14 +231,12 @@ impl AppWindow {
         view.on_cancel(always(Event::CancelGetting));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
-        view.on_open_logs(always(Event::OpenLogs));
-        view.on_open_settings(always(Event::OpenSettings));
         view.on_switch_access({
             let report = Rc::clone(&report);
             move |index, on| {
                 let access = usize::try_from(index)
                     .ok()
-                    .and_then(|index| Access::ALL.get(index).copied());
+                    .and_then(|index| SWITCHES.get(index).copied());
                 if let Some(access) = access {
                     report(Event::Allow(access, on));
                 }
@@ -223,6 +248,128 @@ impl AppWindow {
             }
         });
     }
+
+    /// Draws the interface at the size of [`INTERFACE_SIZES`] the person keeps, or at the largest
+    /// one the window's display has room for, and offers the sizes that fit that display. The
+    /// window follows its interface: it grows or shrinks by as much, no further than the display
+    /// and no smaller than the size's smallest window.
+    fn show_interface_size(&self, kept: usize) {
+        let size = self.global::<Size<'_>>();
+        let kept = kept.min(INTERFACE_SIZES.len().saturating_sub(1));
+        size.set_kept(i32::try_from(kept).unwrap_or(0));
+        let smallest = LogicalSize::new(size.get_smallest_width(), size.get_smallest_height());
+        let display = self.display_size();
+        let offered = sizes_that_fit(smallest, display);
+        let drawn = kept.min(offered.saturating_sub(1));
+        let settings = self.global::<SettingsView<'_>>();
+        replace(
+            &settings.get_interface_sizes(),
+            INTERFACE_SIZES
+                .iter()
+                .take(offered)
+                .map(|percent| slint::format!("{percent}%"))
+                .collect(),
+            |model| settings.set_interface_sizes(model),
+        );
+        settings.set_interface_size(i32::try_from(drawn).unwrap_or(0));
+
+        let factor = INTERFACE_SIZES
+            .get(drawn)
+            .map_or(1.0, |&percent| f32::from(percent) / 100.0);
+        let grown = factor / size.get_interface();
+        size.set_interface(factor);
+
+        // A maximized or full-screen window keeps its size, and lays the page out anew in it.
+        let window = self.window();
+        if window.is_maximized() || window.is_fullscreen() {
+            return;
+        }
+        let changed = (grown - 1.0).abs() > f32::EPSILON;
+        if !changed && !size.get_unbounded() {
+            return;
+        }
+        let now = window.size().to_logical(window.scale_factor());
+        // A window that is not on the desktop yet opens at the size its interface asks for.
+        if now.width <= 0.0 || now.height <= 0.0 {
+            size.set_unbounded(true);
+            return;
+        }
+        if changed || display.is_some() {
+            let wanted = if changed {
+                LogicalSize::new((now.width * grown).round(), (now.height * grown).round())
+            } else {
+                now
+            };
+            let least = LogicalSize::new(smallest.width * factor, smallest.height * factor);
+            let sized = bounded(wanted, display, least);
+            if sized != now {
+                window.set_size(sized);
+            }
+        }
+        // Held to its display once: from then on the person sizes the window as they like.
+        size.set_unbounded(display.is_none());
+    }
+
+    /// Shows the interface size again for the display the window stands on now: the sizes on
+    /// offer follow that display, and a window sized before anybody knew it is held to it.
+    #[cfg(target_os = "linux")]
+    pub(super) fn fit_display(&self) {
+        let kept = self.global::<Size<'_>>().get_kept();
+        self.show_interface_size(usize::try_from(kept).unwrap_or(0));
+    }
+
+    /// The display the window is on, in the window's own pixels: what the window system says
+    /// now, else what it said last, and `None` while it has said nothing.
+    fn display_size(&self) -> Option<LogicalSize> {
+        let window = self.window();
+        let scale = window.scale_factor();
+        let told = window
+            .with_winit_window(|shown| {
+                shown.current_monitor().map(|monitor| {
+                    let size = monitor.size();
+                    PhysicalSize::new(size.width, size.height).to_logical(scale)
+                })
+            })
+            .flatten();
+        if let Some(told) = told {
+            self.set_display_width(told.width.floor());
+            self.set_display_height(told.height.floor());
+        }
+        let (width, height) = (self.get_display_width(), self.get_display_height());
+        (width > 0.0 && height > 0.0).then_some(LogicalSize::new(width, height))
+    }
+}
+
+/// How many of [`INTERFACE_SIZES`], from the smallest up, draw their smallest window on a display
+/// of this size: all of them while nobody knows the display, and never none.
+fn sizes_that_fit(smallest: LogicalSize, display: Option<LogicalSize>) -> usize {
+    let Some(display) = display else {
+        return INTERFACE_SIZES.len();
+    };
+    INTERFACE_SIZES
+        .iter()
+        .take_while(|&&percent| {
+            let percent = f32::from(percent);
+            smallest.width * percent / 100.0 <= display.width
+                && smallest.height * percent / 100.0 <= display.height
+        })
+        .count()
+        .max(1)
+}
+
+/// `wanted`, no larger than the display where somebody knows it and no smaller than `least`,
+/// which wins where both cannot hold.
+fn bounded(wanted: LogicalSize, display: Option<LogicalSize>, least: LogicalSize) -> LogicalSize {
+    let within = display.map_or(wanted, |display| {
+        LogicalSize::new(
+            wanted.width.min(display.width),
+            wanted.height.min(display.height),
+        )
+    });
+    LogicalSize::new(
+        within.width.max(least.width),
+        within.height.max(least.height),
+    )
 }
 
 /// Puts `rows` into `model` where it has as many already, because a new model builds its controls
@@ -368,15 +515,41 @@ pub(super) fn missing_file(screen: &Screen) -> Option<&'static str> {
     }
 }
 
-/// Flat after the game died, half full until a file is chosen.
-fn pool_float(screen: &Screen) -> Air {
-    let has_path = |slot: &Slot| slot.path().is_some() || matches!(slot, Slot::Searching { .. });
-    if matches!(screen.stage, Stage::Crashed(_)) {
-        Air::Flat
-    } else if has_path(&screen.folder) || has_path(&screen.exe) {
-        Air::Full
+/// How full each of the six stars is, in thousandths: one for each slot that holds its path, one
+/// for the system check, and three that fill as one span with the share of the first Play's bytes
+/// that are on the computer.
+fn stars(screen: &Screen) -> [u16; 6] {
+    let full = |is: bool| if is { FULL_STAR } else { 0 };
+    let Readiness {
+        checked,
+        have,
+        total,
+    } = screen.ready;
+    let got = (u128::from(have.min(total)) * u128::from(BYTES_SPAN))
+        .checked_div(total.into())
+        .unwrap_or(0);
+    let got = u16::try_from(got).unwrap_or(BYTES_SPAN);
+    // The part of the span that lies in the star starting at `start`.
+    let within = |start: u16| got.saturating_sub(start).min(FULL_STAR);
+    [
+        full(screen.folder.path().is_some()),
+        full(screen.exe.path().is_some()),
+        full(checked),
+        within(0),
+        within(FULL_STAR),
+        within(2 * FULL_STAR),
+    ]
+}
+
+/// "4 of 6", or "4.5 of 6" with a star partly full: tenths, rounded down.
+fn stars_value(stars: [u16; 6]) -> SharedString {
+    let tenths: u16 = stars.iter().sum::<u16>() / (FULL_STAR / 10);
+    let (whole, tenth) = (tenths / 10, tenths % 10);
+    // PLACEHOLDER(copy): how many of the six stars are full, for a screen reader.
+    if tenth == 0 {
+        slint::format!("{whole} of 6")
     } else {
-        Air::Half
+        slint::format!("{whole}.{tenth} of 6")
     }
 }
 

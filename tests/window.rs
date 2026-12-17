@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+use std::time::Duration;
 
 use common::screens::{self, SIZES};
 use common::{HeadlessWindow, Picture, Request, Rgb};
@@ -55,8 +56,11 @@ fn picture_path(dir: &Path, width: u16, height: u16) -> PathBuf {
     dir.join(format!("{width}x{height}.ppm"))
 }
 
+/// The word mark stands in the rail, above the launcher's version; the title beside the rail
+/// and that version are as light as it is, so the search stays clear of both.
 fn assert_word_mark_at(picture: &Picture, designed: [usize; 4]) {
-    let drawn = picture.white_box(0..400, 0..80).expect("a word mark");
+    let rows = if picture.height > 600 { 0..56 } else { 0..46 };
+    let drawn = picture.white_box(0..140, rows).expect("a word mark");
     assert!(
         drawn
             .iter()
@@ -86,6 +90,7 @@ fn child_draws_the_window() {
     let window = AppWindow::new().expect("create the window");
     window.display(&screen);
     window.show().expect("show the window");
+    opened(&headless);
     for (width, height) in SIZES {
         headless
             .picture(width, height)
@@ -93,38 +98,57 @@ fn child_draws_the_window() {
     }
 }
 
+/// Ends the window's opening, during which only the stars are drawn: a click ends it at once and
+/// does nothing else, and a second lets the stars fill. A picture before and after the click
+/// makes what stands over the page until then, and takes it away again.
+fn opened(headless: &HeadlessWindow) {
+    let (width, height) = SIZES[0];
+    headless.picture(width, height);
+    headless.click((1.0, 1.0));
+    headless.picture(width, height);
+    headless.advance(Duration::from_secs(1));
+}
+
 #[test]
 fn page_carries_the_measured_gradient_at_both_sizes() {
-    // Measured on a 1920x1080 page.
-    let stops: [((usize, usize), Rgb); 4] = [
-        ((1860, 40), [0x91, 0x51, 0x87]),
-        ((1410, 290), [0x83, 0x4B, 0x7E]),
-        ((510, 790), [0x4D, 0x31, 0x57]),
-        ((100, 980), [0x43, 0x2B, 0x4F]),
+    // Measured on a 1920x1080 page, each at a place that Play leaves bare at both sizes: its
+    // upper right corner, the gap between its columns, and its left column under the status. A
+    // colour holds along every line that runs as the page's top-left to bottom-right diagonal
+    // does. The darkest one lies under the rail. The two stops at the bright end are 5 of 255
+    // darker than the measure, so the pink hover text keeps its 4.5 to 1 on the page there.
+    const RAIL: Rgb = [0x15, 0x0B, 0x29];
+    let stops: [((usize, usize), Rgb); 3] = [
+        ((1860, 40), [0x8C, 0x4C, 0x82]),
+        ((1285, 220), [0x7E, 0x46, 0x79]),
+        ((461, 762), [0x4D, 0x31, 0x57]),
     ];
-    // The pool float lies over the lower left of the page, 6 to 12 percent lighter than it.
-    let through_float = |drawn: u8, expected: u8| {
-        let lighter = |share: f64| share.mul_add(f64::from(255 - expected), f64::from(expected));
-        (lighter(0.06) - 6.0..=lighter(0.12) + 6.0).contains(&f64::from(drawn))
-    };
     for picture in draw_without_display("gradient", "found", None) {
-        for (index, ((x, y), expected)) in stops.into_iter().enumerate() {
+        for ((x, y), expected) in stops {
             let (x, y) = (x * picture.width / 1920, y * picture.height / 1080);
             let drawn = picture.pixel(x, y);
-            let pairs = || drawn.into_iter().zip(expected);
-            let bare = pairs().all(|(drawn, expected)| drawn.abs_diff(expected) <= 6);
-            let lower = index >= 2;
             assert!(
-                bare || lower && pairs().all(|(drawn, expected)| through_float(drawn, expected)),
+                drawn
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(drawn, expected)| drawn.abs_diff(expected) <= 6),
                 "{}x{} at {x},{y}: {drawn:02X?}, expected {expected:02X?}",
                 picture.width,
                 picture.height
             );
         }
+        let (x, y) = (60, picture.height - 40);
+        assert_eq!(
+            picture.pixel(x, y),
+            RAIL,
+            "{}x{}: the rail at {x},{y}",
+            picture.width,
+            picture.height
+        );
     }
 }
 
-// The designed places are where a browser draws the same word mark in Oswald SemiBold.
+// The designed places are the render's: the word mark in the rail as the final design's picture
+// draws its ink, and the same mark one step smaller in the smallest window.
 
 #[test]
 fn window_is_the_same_without_installed_fonts() {
@@ -136,9 +160,21 @@ fn window_is_the_same_without_installed_fonts() {
     let installed = draw_without_display("installed-fonts", "crash", None);
     let bare = draw_without_display("no-fonts", "crash", Some(no_fonts.as_os_str()));
 
-    assert_word_mark_at(&bare[0], [48, 158, 42, 69]);
-    assert_word_mark_at(&bare[1], [29, 121, 27, 49]);
+    // In the rail: 24 high from 51 with its middle at 40, its ink rows 32 to 50 in the render;
+    // and 20 high from 38 with its middle at 31 in the smallest window.
+    assert_word_mark_at(&bare[0], [52, 130, 32, 50]);
+    assert_word_mark_at(&bare[1], [38, 104, 23, 38]);
     assert!(installed == bare, "the installed fonts change the picture");
+}
+
+/// Where the window draws its word mark, as its own tree says: left edge and height.
+fn word_mark(window: &AppWindow) -> (f32, f32) {
+    let texts = common::tree::texts(window);
+    let marks: Vec<_> = texts.iter().filter(|text| text.text == "SIXSTAR").collect();
+    let [mark] = marks[..] else {
+        panic!("not exactly one word mark: {marks:?}");
+    };
+    (mark.edges.left, mark.edges.bottom - mark.edges.top)
 }
 
 #[test]
@@ -146,11 +182,39 @@ fn word_mark_shrinks_where_the_window_gets_narrow_or_short() {
     let headless = HeadlessWindow::install();
     let window = AppWindow::new().expect("create the window");
     window.show().expect("show the window");
+    opened(&headless);
 
-    assert_word_mark_at(&headless.picture(881, 700), [48, 158, 42, 69]);
-    assert_word_mark_at(&headless.picture(880, 700), [29, 128, 32, 55]);
-    assert_word_mark_at(&headless.picture(1000, 601), [48, 158, 42, 69]);
-    assert_word_mark_at(&headless.picture(1000, 600), [47, 139, 27, 49]);
+    // From the measured window down to the smallest one it gets smaller little by little, and
+    // as much for a window that is only narrow as for one that is only short.
+    headless.resize(1000, 680);
+    let (left, height) = word_mark(&window);
+    assert_eq!(left, 51.0);
+    for (width, height_of_window) in [(760, 560), (760, 680), (1000, 560)] {
+        headless.resize(width, height_of_window);
+        let (small_left, small_height) = word_mark(&window);
+        assert_eq!(small_left, 38.0, "{width}x{height_of_window}");
+        assert!(
+            (small_height / height - 20.0 / 24.0).abs() < 0.01,
+            "{width}x{height_of_window}: {small_height} high, {height} in the measured window"
+        );
+    }
+    headless.resize(880, 620);
+    let (between_left, between_height) = word_mark(&window);
+    assert!(
+        38.0 < between_left && between_left < 51.0,
+        "880x620: at {between_left}"
+    );
+    assert!(
+        between_height < height && between_height > height * 20.0 / 24.0,
+        "880x620: {between_height} high"
+    );
+    // A larger window leaves it as measured, drawn larger with everything else.
+    headless.resize(2560, 1440);
+    let (large_left, large_height) = word_mark(&window);
+    assert!(
+        (large_left / left - 1.28).abs() < 0.01 && (large_height / height - 1.28).abs() < 0.01,
+        "2560x1440: at {large_left}, {large_height} high"
+    );
 }
 
 #[test]
@@ -226,47 +290,4 @@ fn icon_at_32_still_has_a_body_and_two_grips() {
             .count()
     };
     assert_eq!((light_runs(12), light_runs(20)), (1, 2));
-}
-
-/// The float's outline and layers, without their colours.
-fn float_shape(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join(name);
-    let svg = fs::read_to_string(&path).expect("read the drawing");
-    let between = |start: &str, end: &str| {
-        let (_, after) = svg.split_once(start).expect("the start");
-        let (inside, _) = after.split_once(end).expect("the end");
-        inside.to_owned()
-    };
-    let outline = between(r#"<path id="outline" d=""#, r#"""#);
-    let layers = between(r#"<g id="float">"#, "</g>");
-    let mut shape = outline;
-    for line in layers.lines().map(str::trim) {
-        shape.push('\n');
-        let mut colour = false;
-        for (index, part) in line.split('"').enumerate() {
-            if index > 0 {
-                shape.push('"');
-            }
-            shape.push_str(if colour && part.starts_with('#') {
-                "#"
-            } else {
-                part
-            });
-            colour = part.ends_with("fill=") || part.ends_with("stroke=");
-        }
-    }
-    shape
-}
-
-#[test]
-fn icon_holds_the_float_of_the_window() {
-    let window = float_shape("float-full.svg");
-    assert!(
-        window.contains(r##"<use href="#outline" fill="#"/>"##) && window.contains("<circle "),
-        "{window}"
-    );
-    assert_ne!(float_shape("float-half.svg"), window);
-    assert_eq!(float_shape("icon.svg"), window);
 }
