@@ -1093,12 +1093,11 @@ fn same_name(left: &OsStr, right: &OsStr) -> bool {
             .is_some_and(|(left, right)| folded(left) == folded(right))
 }
 
-/// A name as names are compared here: in the case the drive ignores, and on macOS composed,
-/// because a macOS drive finds a letter stored decomposed under its composed form.
-#[cfg(target_os = "macos")]
+/// A name as Unix compares names: in the case the drive ignores, with the final sigma folded into
+/// the middle one, and on macOS composed, because a macOS drive finds a letter stored decomposed
+/// under its composed form.
+#[cfg(not(windows))]
 fn folded(name: &str) -> String {
-    use unicode_normalization::UnicodeNormalization as _;
-
     let lower: String = name
         .chars()
         .flat_map(char::to_lowercase)
@@ -1110,13 +1109,21 @@ fn folded(name: &str) -> String {
             }
         })
         .collect();
-    lower.nfc().collect()
+    #[cfg(target_os = "macos")]
+    {
+        use unicode_normalization::UnicodeNormalization as _;
+        lower.nfc().collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        lower
+    }
 }
 
-/// A name as names are compared here: by each letter's simple single-letter upper case, which
-/// maps a capital, a middle and a final sigma together and keeps a letter whose upper case is
-/// several letters apart distinct.
-#[cfg(not(target_os = "macos"))]
+/// A name as Windows compares names: by each letter's simple single-letter upper case, which maps
+/// a capital, a middle and a final sigma together and keeps a letter whose upper case is several
+/// letters apart distinct.
+#[cfg(windows)]
 fn folded(name: &str) -> String {
     name.chars()
         .map(|letter| {

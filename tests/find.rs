@@ -497,7 +497,7 @@ fn a_final_sigma_matches_its_final_form() {
 }
 
 #[test]
-fn a_dotted_capital_i_matches_only_on_macos() {
+fn a_dotted_capital_i_matches_on_macos_and_linux_alone() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("game");
     sandbox.config(&game, &[("\u{130}.exe", false)]);
@@ -506,7 +506,10 @@ fn a_dotted_capital_i_matches_only_on_macos() {
     let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
     let (_, _, look, _) = settled(answer);
     let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
-    if cfg!(target_os = "macos") {
+    if cfg!(windows) {
+        assert_eq!(look.found, Vec::new());
+        assert_eq!(answer.found, Vec::new());
+    } else {
         assert_eq!(
             look.found,
             vec![FoundExe {
@@ -521,10 +524,36 @@ fn a_dotted_capital_i_matches_only_on_macos() {
                 place: FolderPlace::ExeFolder
             }]
         );
-    } else {
-        assert_eq!(look.found, Vec::new());
-        assert_eq!(answer.found, Vec::new());
     }
+}
+
+// Windows compares names by single-letter upper case, which leaves the small sharp s apart
+// from the capital.
+#[cfg(not(windows))]
+#[test]
+fn a_capital_sharp_s_matches_its_lowercase_name() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("game");
+    sandbox.config(&game, &[("\u{1e9e}.exe", false)]);
+    let exe = sandbox.file(game.join("\u{df}.exe"), EXE);
+
+    let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+    let (_, _, look, _) = settled(answer);
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: exe,
+            place: ExePlace::InFolder
+        }]
+    );
+    assert_eq!(
+        answer.found,
+        vec![FoundFolder {
+            path: game,
+            place: FolderPlace::ExeFolder
+        }]
+    );
 }
 
 #[test]

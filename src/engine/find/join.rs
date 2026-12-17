@@ -10,7 +10,10 @@
 //! identity the record kept, or the empty folder of a junction cut short under a
 //! name the record holds. That record lies beside the joined folder, under its
 //! name with `.links` added, and is written before the links change, so a call
-//! that was cut short is completed by the next one.
+//! that was cut short is completed by the next one. The record is trusted for
+//! the names it holds: a forged entry can make a join put the original in place
+//! of the game's own file in the joined folder, or remove the file it names
+//! there, which the game could do to itself anyway.
 //!
 //! The joined folder is looked at before it is changed, so call [`join`] while
 //! no game runs in it.
@@ -65,8 +68,8 @@ pub struct Joined {
 
 /// Why nothing was joined.
 ///
-/// Only after [`Self::Unusable`] may the joined folder have changed, and the
-/// next call goes on from there.
+/// Only after [`Self::Unusable`], [`Self::CrossDrive`] or [`Self::Symlink`]
+/// may the joined folder have changed, and the next call goes on from there.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JoinError {
     /// The path larp would get holds a character its start cannot pass on.
@@ -100,6 +103,23 @@ pub enum JoinError {
     /// The record beside the joined folder was not written here.
     #[error("the list of links {} is damaged", .0.display())]
     Record(PathBuf),
+    /// A file on another drive than the joined folder needs a symbolic link, which Windows lets
+    /// only an administrator or Developer Mode make.
+    #[error(
+        "{} lies on another drive than {}, and Windows lets only an administrator or Developer Mode link it there",
+        .original.display(),
+        .folder.display()
+    )]
+    CrossDrive {
+        /// The joined folder.
+        folder: PathBuf,
+        /// The file it has to link.
+        original: PathBuf,
+    },
+    /// A link in the game folder needs a symbolic link, which Windows lets only an administrator
+    /// or Developer Mode make.
+    #[error("{} needs a symbolic link that only an administrator or Developer Mode may make", .0.display())]
+    Symlink(PathBuf),
     /// Reading or changing something in or beside the joined folder failed.
     #[error("{} cannot be used: {kind}", path.display())]
     Unusable {
@@ -124,6 +144,15 @@ pub enum JoinError {
 ///
 /// A [`JoinError`]. An original is never changed, whatever the answer.
 pub fn join(originals: &Originals<'_>, folder: &Path) -> Result<Joined, JoinError> {
+    join_with(originals, folder, link::make)
+}
+
+/// [`join`] with `make` making each link: this system's own, or a stand-in in a test.
+fn join_with(
+    originals: &Originals<'_>,
+    folder: &Path,
+    make: impl Fn(&Path, &Path) -> Result<(), link::Error>,
+) -> Result<Joined, JoinError> {
     let folder = without_links(folder)?;
     let exe_name = OsStr::new(base_name(originals.exe_name));
     if !is_file_name(exe_name) {
@@ -152,7 +181,16 @@ pub fn join(originals: &Originals<'_>, folder: &Path) -> Result<Joined, JoinErro
         link::remove(path).map_err(|error| unusable(path, &error))?;
     }
     for (path, original) in &plan.missing {
-        link::make(original, path).map_err(|error| unusable(path, &error))?;
+        make(original, path).map_err(|error| match error {
+            #[cfg(windows)]
+            link::Error::CrossDrive => JoinError::CrossDrive {
+                folder: folder.clone(),
+                original: original.to_path_buf(),
+            },
+            #[cfg(windows)]
+            link::Error::Symlink => JoinError::Symlink(path.clone()),
+            link::Error::Io(error) => unusable(path, &error),
+        })?;
     }
     if plan.record != during {
         write_record(&folder, &record_path, &plan.record)?;
@@ -173,10 +211,31 @@ mod link {
 
     use super::{Made, Place};
 
+    /// Why a link was not made.
+    pub(super) enum Error {
+        /// Windows refused the symbolic link a file on another drive needs: the process has no
+        /// administrator's rights and the computer is not in Developer Mode.
+        #[cfg(windows)]
+        CrossDrive,
+        /// Windows refused the symbolic link a link in the game folder needs: the process has no
+        /// administrator's rights and the computer is not in Developer Mode.
+        #[cfg(windows)]
+        Symlink,
+        /// What the system answered.
+        Io(io::Error),
+    }
+
+    impl From<io::Error> for Error {
+        fn from(error: io::Error) -> Self {
+            Self::Io(error)
+        }
+    }
+
     /// Makes a link, unless something lies in its place already.
     #[cfg(unix)]
-    pub(super) fn make(original: &Path, link: &Path) -> io::Result<()> {
-        std::os::unix::fs::symlink(original, link)
+    pub(super) fn make(original: &Path, link: &Path) -> Result<(), Error> {
+        std::os::unix::fs::symlink(original, link)?;
+        Ok(())
     }
 
     /// Makes a link that needs no privilege where Windows has one: a junction for a folder, a
@@ -184,22 +243,77 @@ mod link {
     /// stands for a file on another drive than the joined folder, and for a link to a file the game
     /// folder holds, whose target a second name would read from the joined folder.
     #[cfg(windows)]
-    pub(super) fn make(original: &Path, link: &Path) -> io::Result<()> {
+    pub(super) fn make(original: &Path, link: &Path) -> Result<(), Error> {
         use std::os::windows::fs::{FileTypeExt, symlink_file};
 
         let kind = fs::symlink_metadata(original)?.file_type();
         if kind.is_dir() || kind.is_symlink_dir() {
-            junction::create(original, link)
+            junction::create(original, link)?;
+            Ok(())
         } else if kind.is_symlink() {
-            symlink_file(original, link)
+            link_symlink(original, link, |original, link| {
+                symlink_file(original, link)
+            })
         } else {
-            match fs::hard_link(original, link) {
-                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-                    symlink_file(original, link)
-                }
-                made => made,
+            link_file(
+                original,
+                link,
+                |original, link| fs::hard_link(original, link),
+                |original, link| symlink_file(original, link),
+            )
+        }
+    }
+
+    /// Links a game folder's own link: a symbolic link, whatever its target's drive.
+    #[cfg(windows)]
+    pub(super) fn link_symlink(
+        original: &Path,
+        link: &Path,
+        symlink_file: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        symlink(original, link, Error::Symlink, symlink_file)
+    }
+
+    /// Links a file: a second name, or a symbolic link when it lies on another drive.
+    #[cfg(windows)]
+    pub(super) fn link_file(
+        original: &Path,
+        link: &Path,
+        hard_link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+        symlink_file: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        match hard_link(original, link) {
+            Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                symlink(original, link, Error::CrossDrive, symlink_file)
+            }
+            made => {
+                made?;
+                Ok(())
             }
         }
+    }
+
+    /// The Win32 error `CreateSymbolicLink` answers when the process lacks the
+    /// `SeCreateSymbolicLinkPrivilege` and the computer is not in Developer Mode.
+    #[cfg(windows)]
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
+    /// Makes a symbolic link. Windows refusing the privilege this process lacks is `refusal`;
+    /// anything else is what the system said.
+    #[cfg(windows)]
+    pub(super) fn symlink(
+        original: &Path,
+        link: &Path,
+        refusal: Error,
+        symlink_file: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
+        symlink_file(original, link).map_err(|error| {
+            if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+                refusal
+            } else {
+                Error::Io(error)
+            }
+        })
     }
 
     /// Removes a link and leaves what it leads to.
@@ -250,10 +364,9 @@ mod link {
     }
 
     /// A file that is a second name of `wanted`, or of one the record names, is a link made here.
-    /// For a wanted original a recorded identity says the original was replaced and the second
-    /// name is stale; for a name nothing wants any more only a file whose recorded target still
-    /// holds the same identity is provably a second name, and stale. An empty folder is a
-    /// junction cut short between making its folder and pointing it.
+    /// A recorded identity that matches the file says that second name is stale: a wanted
+    /// original was replaced since it was linked, or nothing wants that name any more. An empty
+    /// folder is a junction cut short between making its folder and pointing it.
     ///
     /// An original counts only where it lies outside the joined folder once its links are
     /// followed: the record can name a file in there, and removing a second name then leaves the
@@ -279,21 +392,15 @@ mod link {
         }
         let own = identity(path)?;
         let folder = path.parent().unwrap_or(path);
-        if let Some(wanted) = wanted {
-            if outside(folder, wanted) && identity(wanted).is_ok_and(|identity| identity == own) {
-                return Ok(Place::Link(wanted.to_path_buf()));
-            }
-            if let Some(made) = made
-                && made.iter().any(|made| {
-                    made.second.is_some_and(|second| second == own) && outside(folder, &made.target)
-                })
-            {
-                return Ok(Place::Stale);
-            }
-        } else if let Some(made) = made
+        if let Some(wanted) = wanted
+            && outside(folder, wanted)
+            && identity(wanted).is_ok_and(|identity| identity == own)
+        {
+            return Ok(Place::Link(wanted.to_path_buf()));
+        }
+        if let Some(made) = made
             && made.iter().any(|made| {
-                identity(&made.target).is_ok_and(|identity| identity == own)
-                    && outside(folder, &made.target)
+                made.second.is_some_and(|second| second == own) && outside(folder, &made.target)
             })
         {
             return Ok(Place::Stale);
@@ -576,8 +683,8 @@ enum Place {
     /// The empty folder a junction leaves when it is cut short before it points anywhere.
     #[cfg(windows)]
     Unfinished,
-    /// On Windows a second name the record names by the identity it had when made, whose original
-    /// has since been replaced.
+    /// On Windows a second name the record names by the identity it had when made, for a wanted
+    /// original replaced since or a name nothing wants any more.
     #[cfg(windows)]
     Stale,
     Other,
@@ -841,5 +948,131 @@ fn named(paths: &[PathBuf]) -> String {
         [] => String::new(),
         [path] => path.display().to_string(),
         [path, more @ ..] => format!("{} (and {} more)", path.display(), more.len()),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::fs;
+    use std::io;
+    use std::path::PathBuf;
+
+    use super::{CONFIG_FILE, JoinError, Originals, join, join_with, link};
+
+    /// A folder of its own holding a game folder with a config and one file, an exe, and a
+    /// joined folder to make in it.
+    fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let base = crate::engine::state::without_verbatim(
+            fs::canonicalize(root.path()).expect("resolve the temporary folder"),
+        );
+        let game = base.join("games").join("one");
+        let exe = base.join("downloads").join("game.exe");
+        fs::create_dir_all(&game).expect("create the game folder");
+        fs::create_dir_all(base.join("downloads")).expect("create the downloads folder");
+        fs::write(game.join(CONFIG_FILE), b"<Game/>").expect("write the config");
+        fs::write(game.join("pack.bin"), b"the pack").expect("write the pack");
+        fs::write(&exe, b"MZ").expect("write the exe");
+        let joined = base.join("data").join("game").join("joined");
+        (root, game, exe, joined)
+    }
+
+    #[test]
+    fn a_cross_drive_link_without_the_privilege_is_its_own_problem() {
+        let (_root, game, exe, joined) = fixture();
+        let originals = Originals {
+            game_folder: &game,
+            exe: &exe,
+            exe_name: "game.exe",
+        };
+        let refused = join_with(&originals, &joined, |original, link_path| {
+            if link_path.ends_with("game.exe") {
+                // ERROR_NOT_SAME_DEVICE, then ERROR_PRIVILEGE_NOT_HELD: no Developer Mode and no
+                // administrator's rights.
+                link::link_file(
+                    original,
+                    link_path,
+                    |_, _| Err(io::Error::from_raw_os_error(17)),
+                    |_, _| Err(io::Error::from_raw_os_error(1314)),
+                )
+            } else {
+                link::make(original, link_path)
+            }
+        });
+        let Err(JoinError::CrossDrive { folder, original }) = refused else {
+            panic!("expected the cross-drive problem, got {refused:?}");
+        };
+        assert_eq!(folder, joined);
+        assert_eq!(original, exe);
+        assert_eq!(
+            super::super::identity(&joined.join(CONFIG_FILE)).expect("the config link's identity"),
+            super::super::identity(&game.join(CONFIG_FILE)).expect("the config's identity")
+        );
+        assert!(!joined.join("game.exe").exists());
+        assert!(!joined.join("pack.bin").exists());
+
+        // ERROR_ACCESS_DENIED is no claim of another drive.
+        assert!(matches!(
+            link::link_file(
+                &exe,
+                &joined.join("game.exe"),
+                |_, _| Err(io::Error::from_raw_os_error(17)),
+                |_, _| Err(io::Error::from_raw_os_error(5)),
+            ),
+            Err(link::Error::Io(error)) if error.raw_os_error() == Some(5)
+        ));
+
+        // The next call goes on from there.
+        let answer = join(&originals, &joined).expect("a joined folder");
+        assert_eq!(fs::read(answer.exe).expect("read the joined exe"), b"MZ");
+        assert_eq!(
+            fs::read(answer.folder.join("pack.bin")).expect("read the joined pack"),
+            b"the pack"
+        );
+    }
+
+    #[test]
+    fn a_link_in_the_game_folder_without_the_privilege_is_its_own_problem() {
+        let (_root, game, exe, joined) = fixture();
+        let originals = Originals {
+            game_folder: &game,
+            exe: &exe,
+            exe_name: "game.exe",
+        };
+        assert!(matches!(
+            link::link_symlink(&exe, &joined.join("game.exe"), |_, _| {
+                Err(io::Error::from_raw_os_error(1314))
+            }),
+            Err(link::Error::Symlink)
+        ));
+        assert!(matches!(
+            link::link_symlink(&exe, &joined.join("game.exe"), |_, _| {
+                Err(io::Error::from_raw_os_error(5))
+            }),
+            Err(link::Error::Io(error)) if error.raw_os_error() == Some(5)
+        ));
+        let refused = join_with(&originals, &joined, |original, link_path| {
+            link::link_symlink(original, link_path, |_, _| {
+                Err(io::Error::from_raw_os_error(1314))
+            })
+        });
+        assert_eq!(refused, Err(JoinError::Symlink(joined.join(CONFIG_FILE))));
+
+        let (_root, game, exe, joined) = fixture();
+        let originals = Originals {
+            game_folder: &game,
+            exe: &exe,
+            exe_name: "game.exe",
+        };
+        let refused = join_with(&originals, &joined, |_, _| {
+            Err(link::Error::Io(io::Error::from_raw_os_error(5)))
+        });
+        assert_eq!(
+            refused,
+            Err(JoinError::Unusable {
+                path: joined.join(CONFIG_FILE),
+                kind: io::ErrorKind::PermissionDenied,
+            })
+        );
     }
 }

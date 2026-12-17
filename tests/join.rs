@@ -871,6 +871,29 @@ fn an_original_replaced_after_a_join_is_joined_again() {
 }
 
 #[test]
+fn a_dropped_name_of_a_replaced_original_leaves_the_joined_folder() {
+    let sandbox = Sandbox::new();
+    sandbox.file("games/one/pack.bin", b"the old pack");
+    sandbox.join_one().expect("a joined folder");
+    let file = sandbox.path("games/one/pack.bin");
+    fs::remove_file(&file).expect("remove the original");
+    sandbox.file("games/one/pack.bin", b"the new pack");
+    let two = sandbox.file(Path::new("games/two").join(CONFIG), b"<Game/>");
+
+    let answer = sandbox
+        .join("games/two", "downloads/game.exe")
+        .expect("a joined folder");
+    assert_eq!(answer.kept, Vec::<PathBuf>::new());
+    assert_eq!(
+        entries(&answer.folder),
+        links([
+            (CONFIG, &two),
+            ("game.exe", &sandbox.path("downloads/game.exe")),
+        ])
+    );
+}
+
+#[test]
 fn a_game_folder_taken_away_lets_another_game_join_over_it() {
     let sandbox = Sandbox::new();
     sandbox.file("games/one/pack.bin", b"one");
@@ -1050,7 +1073,38 @@ fn a_record_cannot_make_a_name_of_a_file_in_the_joined_folder_go() {
     not(windows),
     ignore = "only Windows links a file under a second name the record knows by identity"
 )]
-fn a_record_cannot_make_a_name_of_a_file_in_the_joined_folder_go_through_a_target() {
+fn a_record_is_trusted_for_a_wanted_name_and_puts_the_original_back() {
+    #[cfg(windows)]
+    {
+        let sandbox = Sandbox::new();
+        sandbox.file("games/one/settings.ini", b"default");
+        let joined = sandbox.join_one().expect("a joined folder").folder;
+        let settings = joined.join("settings.ini");
+        fs::remove_file(&settings).expect("remove the link");
+        fs::write(&settings, b"changed").expect("write the game's version");
+        let second = identity_of(&settings).expect("the game's file's identity");
+        let outside = sandbox.file("outside/file", b"x");
+        sandbox.file(
+            "data/game/joined.links",
+            &record_with_second(OsStr::new("settings.ini"), &outside, second),
+        );
+
+        let answer = sandbox.join_one().expect("a joined folder");
+        assert_eq!(answer.kept, Vec::<PathBuf>::new());
+        assert_eq!(
+            fs::read(&settings).expect("read the file in the joined folder"),
+            b"default"
+        );
+        assert_eq!(fs::read(&outside).expect("read the outside file"), b"x");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows links a file under a second name the record knows by identity"
+)]
+fn a_record_is_trusted_for_a_dropped_name_and_removes_the_joined_file() {
     #[cfg(windows)]
     {
         let sandbox = Sandbox::new();
@@ -1064,7 +1118,13 @@ fn a_record_cannot_make_a_name_of_a_file_in_the_joined_folder_go_through_a_targe
 
         let answer = sandbox.join_one().expect("a joined folder");
         assert_eq!(answer.kept, Vec::<PathBuf>::new());
-        assert_eq!(fs::read(&save).expect("read the save"), b"a save");
+        assert_eq!(
+            entries(&answer.folder),
+            links([
+                (CONFIG, &sandbox.path("games/one").join(CONFIG)),
+                ("game.exe", &sandbox.path("downloads/game.exe")),
+            ])
+        );
         assert_eq!(fs::read(&outside).expect("read the outside file"), b"x");
     }
 }
@@ -1307,6 +1367,64 @@ fn originals_on_another_drive_work() {
         fs::read(answer.folder.join(CONFIG)).expect("read the config"),
         b"<Game/>"
     );
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows needs a privilege for a symbolic link to a file on another drive"
+)]
+fn a_file_on_another_drive_without_the_symlink_right_is_its_own_problem() {
+    #[cfg(windows)]
+    {
+        let sandbox = Sandbox::new();
+        let here = drive(&sandbox.top).expect("this drive");
+        let Some(other) = OTHER_DRIVES
+            .map(Path::new)
+            .into_iter()
+            .find(|folder| drive(folder).is_some_and(|found| found != here))
+        else {
+            eprintln!("skipped: no folder on another drive");
+            return;
+        };
+        let drive = Sandbox::in_folder(other);
+        let before = snapshot(&drive.top);
+        let answer = join(
+            &Originals {
+                game_folder: &drive.path("games/one"),
+                exe: &drive.path("downloads/game.exe"),
+                exe_name: "game.exe",
+            },
+            &sandbox.joined(),
+        );
+
+        match answer {
+            Ok(joined) => {
+                // This process holds the right: an administrator or Developer Mode.
+                assert_eq!(fs::read(joined.exe).expect("read the exe"), EXE);
+                assert_eq!(
+                    fs::read(joined.folder.join(CONFIG)).expect("read the config"),
+                    b"<Game/>"
+                );
+                assert_eq!(
+                    entries(&joined.folder),
+                    links([
+                        (CONFIG, &drive.path("games/one").join(CONFIG)),
+                        ("game.exe", &drive.path("downloads/game.exe")),
+                    ])
+                );
+            }
+            Err(error) => {
+                // Without it the join names its own problem and copies nothing.
+                assert!(
+                    matches!(error, JoinError::CrossDrive { .. }),
+                    "expected the cross-drive problem, got {error:?}"
+                );
+                assert_eq!(entries(&sandbox.joined()), BTreeMap::new());
+            }
+        }
+        assert_eq!(snapshot(&drive.top), before, "an original changed");
+    }
 }
 
 #[test]
