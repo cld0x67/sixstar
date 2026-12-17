@@ -147,13 +147,16 @@ pub(crate) fn problem(problem: &Problem) -> String {
             .to_owned(),
         Problem::CardLacks {
             card,
+            features,
             old_driver: Some(old),
-            ..
-        } => format!(
-            "Your {card} needs a newer driver for the game: {} is installed, {} or newer works. \
-             Update your graphics driver.",
-            old.found, old.needed
-        ),
+        } => match feature_names(features) {
+            Some(features) => format!(
+                "PLACEHOLDER(copy) Your {card} lacks {features} with driver {}. Driver {} or newer \
+                 may bring what's missing; if it doesn't, the card is too old for the game.",
+                old.found, old.needed
+            ),
+            None => FAULT.to_owned(),
+        },
         Problem::CardLacks {
             card,
             features,
@@ -238,6 +241,21 @@ pub(crate) fn problem(problem: &Problem) -> String {
             size(*found, Down),
             size(*missing, Up)
         ),
+        Problem::NvidiaModesetOff => format!(
+            "PLACEHOLDER(copy) The sandbox needs NVIDIA's kernel mode setting, which is off. Add \
+             nvidia-drm.modeset=1 to the kernel's command line and restart, {TURN_SANDBOX_OFF}"
+        ),
+        Problem::NvidiaDeviceMissing { node } => format!(
+            "PLACEHOLDER(copy) The sandbox needs NVIDIA's device {}, which is missing. Restart the \
+             computer, {TURN_SANDBOX_OFF}",
+            node.display()
+        ),
+        Problem::NvidiaDeviceLocked { node } => format!(
+            "PLACEHOLDER(copy) The sandbox can't open NVIDIA's device {}, which only a group of \
+             users may open. Set the nvidia module's NVreg_DeviceFileMode to 0666 and restart, \
+             {TURN_SANDBOX_OFF}",
+            node.display()
+        ),
         Problem::CardsUnknown { .. } => "Sixstar couldn't ask your graphics drivers about your \
                                          card, so it can't pick a picture setting for it. You can \
                                          still play."
@@ -268,9 +286,10 @@ pub(crate) fn problem(problem: &Problem) -> String {
              isn't running yet. Restart the computer to use it.",
             card_of(*maker)
         ),
+        // Only vkd3d-proton's own floors reach it: Mesa 26.1 for AMD and 595 for NVIDIA.
         Problem::OldGraphicsDriver(old) => format!(
-            "Your graphics driver is {}, and the game asks for {} or newer. Update it from your \
-             system's updates.",
+            "PLACEHOLDER(copy) Your graphics driver is {}, and vkd3d-proton, which draws the game, \
+             recommends {} or newer. You can still play.",
             old.found, old.needed
         ),
         Problem::PartialRayTracing { card } => format!(
@@ -308,6 +327,19 @@ pub(crate) fn problem(problem: &Problem) -> String {
             "The game runs faster with ntsync turned on. The README shows how.".to_owned()
         }
         Problem::NoDesktopPortal { package } => no_portal(*package),
+        Problem::FaultyNvidiaDriver { found, wanted } => format!(
+            "PLACEHOLDER(copy) Your NVIDIA driver is {found}, on which the game crashes and hangs \
+             more often. Update to {wanted} or newer."
+        ),
+        Problem::FullNvidiaShaderCache { folder, size: held } => format!(
+            "PLACEHOLDER(copy) NVIDIA's shader cache in {} has grown to {}, and past 4 GB the game \
+             stutters again. Delete the folder; the next start builds it anew.",
+            folder.display(),
+            size(*held, Down)
+        ),
+        Problem::HdrOnNvidia => "PLACEHOLDER(copy) HDR is untested on NVIDIA cards. Turn it on \
+                                 only where your desktop shows HDR."
+            .to_owned(),
         Problem::NoVisualCppRuntime { missing } => format!(
             "PLACEHOLDER(copy) Microsoft's Visual C++ runtime is missing ({}). Install the \
              Microsoft Visual C++ 2015-2022 Redistributable (x64).",
@@ -424,6 +456,16 @@ fn card_of(maker: Maker) -> String {
     match maker {
         Maker::Other => "graphics card".to_owned(),
         maker => format!("{} card", maker_name(maker)),
+    }
+}
+
+/// "mesh shaders and ray tracing"; `None` for none.
+#[cfg(target_os = "linux")]
+fn feature_names(features: &[Feature]) -> Option<String> {
+    let names: Vec<&str> = features.iter().copied().map(feature_name).collect();
+    match names.split_last()? {
+        (last, []) => Some((*last).to_owned()),
+        (last, rest) => Some(format!("{} and {last}", rest.join(", "))),
     }
 }
 
@@ -1809,8 +1851,37 @@ mod tests {
                         needed: "Mesa 26.1",
                     }),
                 },
-                "Your Radeon RX 7600 needs a newer driver for the game: Mesa 25.0.1 is installed, \
-                 Mesa 26.1 or newer works. Update your graphics driver.",
+                "PLACEHOLDER(copy) Your Radeon RX 7600 lacks ray tracing with driver Mesa 25.0.1. \
+                 Driver Mesa 26.1 or newer may bring what's missing; if it doesn't, the card is \
+                 too old for the game.",
+            ),
+            (
+                Problem::CardLacks {
+                    card: "Radeon RX 580 Series".to_owned(),
+                    features: vec![
+                        Feature::Barycentrics,
+                        Feature::MeshShaders,
+                        Feature::RayTracing,
+                    ],
+                    old_driver: Some(OldDriver {
+                        found: "Mesa 25.2.8".to_owned(),
+                        needed: "Mesa 26.1",
+                    }),
+                },
+                "PLACEHOLDER(copy) Your Radeon RX 580 Series lacks barycentric shading, mesh \
+                 shaders and ray tracing with driver Mesa 25.2.8. Driver Mesa 26.1 or newer may \
+                 bring what's missing; if it doesn't, the card is too old for the game.",
+            ),
+            (
+                Problem::CardLacks {
+                    card: card(),
+                    features: Vec::new(),
+                    old_driver: Some(OldDriver {
+                        found: "Mesa 25.0.1".to_owned(),
+                        needed: "Mesa 26.1",
+                    }),
+                },
+                FAULT,
             ),
             (
                 Problem::CardLacks {
@@ -1972,8 +2043,60 @@ mod tests {
                     found: "590.12".to_owned(),
                     needed: "595",
                 }),
-                "Your graphics driver is 590.12, and the game asks for 595 or newer. Update it \
-                 from your system's updates.",
+                "PLACEHOLDER(copy) Your graphics driver is 590.12, and vkd3d-proton, which draws \
+                 the game, recommends 595 or newer. You can still play.",
+            ),
+            (
+                Problem::OldGraphicsDriver(OldDriver {
+                    found: "Mesa 25.2.8".to_owned(),
+                    needed: "Mesa 26.1",
+                }),
+                "PLACEHOLDER(copy) Your graphics driver is Mesa 25.2.8, and vkd3d-proton, which \
+                 draws the game, recommends Mesa 26.1 or newer. You can still play.",
+            ),
+            (
+                Problem::NvidiaModesetOff,
+                "PLACEHOLDER(copy) The sandbox needs NVIDIA's kernel mode setting, which is off. \
+                 Add nvidia-drm.modeset=1 to the kernel's command line and restart, or turn the \
+                 sandbox off in More settings, Advanced.",
+            ),
+            (
+                Problem::NvidiaDeviceMissing {
+                    node: PathBuf::from("/dev/nvidia-uvm"),
+                },
+                "PLACEHOLDER(copy) The sandbox needs NVIDIA's device /dev/nvidia-uvm, which is \
+                 missing. Restart the computer, or turn the sandbox off in More settings, \
+                 Advanced.",
+            ),
+            (
+                Problem::NvidiaDeviceLocked {
+                    node: PathBuf::from("/dev/nvidia0"),
+                },
+                "PLACEHOLDER(copy) The sandbox can't open NVIDIA's device /dev/nvidia0, which only \
+                 a group of users may open. Set the nvidia module's NVreg_DeviceFileMode to 0666 \
+                 and restart, or turn the sandbox off in More settings, Advanced.",
+            ),
+            (
+                Problem::FaultyNvidiaDriver {
+                    found: "595.58.03".to_owned(),
+                    wanted: "620.73.04",
+                },
+                "PLACEHOLDER(copy) Your NVIDIA driver is 595.58.03, on which the game crashes and \
+                 hangs more often. Update to 620.73.04 or newer.",
+            ),
+            (
+                Problem::FullNvidiaShaderCache {
+                    folder: PathBuf::from("/data/game/cache/gl-shader-cache"),
+                    size: 4 * GIB + GIB / 2,
+                },
+                "PLACEHOLDER(copy) NVIDIA's shader cache in /data/game/cache/gl-shader-cache has \
+                 grown to 4.5\u{a0}GB, and past 4 GB the game stutters again. Delete the folder; \
+                 the next start builds it anew.",
+            ),
+            (
+                Problem::HdrOnNvidia,
+                "PLACEHOLDER(copy) HDR is untested on NVIDIA cards. Turn it on only where your \
+                 desktop shows HDR.",
             ),
             (
                 Problem::PartialRayTracing { card: card() },
@@ -2026,6 +2149,29 @@ mod tests {
         for (value, sentence) in cases {
             assert_eq!(problem(&value), sentence, "{value:?}");
         }
+    }
+
+    /// No driver brings what an old card lacks: the sentence never promises that one works.
+    #[test]
+    fn an_old_card_on_an_old_driver_is_not_promised_a_driver_that_works() {
+        let lacks = Problem::CardLacks {
+            card: "Radeon RX 580 Series".to_owned(),
+            features: vec![Feature::MeshShaders, Feature::RayTracing],
+            old_driver: Some(OldDriver {
+                found: "Mesa 25.2.8".to_owned(),
+                needed: "Mesa 26.1",
+            }),
+        };
+        assert!(lacks.blocks());
+        let sentence = problem(&lacks);
+        assert!(!sentence.contains("or newer works"), "{sentence}");
+        assert!(sentence.contains("Radeon RX 580 Series"), "{sentence}");
+        assert!(
+            sentence.contains("mesh shaders and ray tracing"),
+            "{sentence}"
+        );
+        assert!(sentence.contains("Mesa 25.2.8"), "{sentence}");
+        assert!(sentence.contains("Mesa 26.1"), "{sentence}");
     }
 
     #[test]

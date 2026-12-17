@@ -408,21 +408,39 @@ fn card_is_described_and_no_other_hardware() {
             _ => format!("list {folder} = {}", there.join(" ")),
         }
     };
+    // Of the kernel's modules, NVIDIA's alone, where the host has them.
+    let nvidia: Vec<String> = fixture::names("/sys/module")
+        .into_iter()
+        .filter(|name| name.starts_with("nvidia"))
+        .collect();
+    let (sys, modules) = if nvidia.is_empty() {
+        (
+            "bus class dev devices",
+            "list /sys/module = No such file or directory".to_owned(),
+        )
+    } else {
+        (
+            "bus class dev devices module",
+            format!("list /sys/module = {}", nvidia.join(" ")),
+        )
+    };
     let asked = questions(
         "list /sys
          list /sys/bus
          list /sys/class
          list /sys/devices/virtual
-         list /sys/firmware",
+         list /sys/firmware
+         list /sys/module",
     );
     assert_eq!(
         fixture.inside(&asked),
         [
-            shown("/sys", "bus class dev devices"),
+            shown("/sys", sys),
             shown("/sys/bus", "pci"),
             shown("/sys/class", "drm"),
             "list /sys/devices/virtual = No such file or directory".to_owned(),
             "list /sys/firmware = No such file or directory".to_owned(),
+            modules,
         ]
         .join("\n")
     );

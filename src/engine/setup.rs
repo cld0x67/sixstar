@@ -44,6 +44,8 @@ const LARP_FOLDERS: &str = "larp";
 const SETTINGS_FILE: &str = "prefix.reg";
 const SAVES: &str = "data";
 const CACHES: &str = "cache";
+/// The folder of NVIDIA's own shader cache, below larp's caches.
+pub const NVIDIA_SHADER_CACHE: &str = "gl-shader-cache";
 const UMU_FOLDERS: &str = "umu";
 const LOGS: &str = "logs";
 const LOG: &str = "sixstar-setup.log";
@@ -220,6 +222,16 @@ pub fn shown_folders(data_folder: &Path, installed: Option<&Path>) -> Shown {
             .collect(),
         logs: data_folder.join(LOGS),
     }
+}
+
+/// Where a start in `data_folder` keeps NVIDIA's own shader cache, also before [`prepare`] made the
+/// folder it lies in.
+#[must_use]
+pub fn nvidia_shader_cache(data_folder: &Path) -> PathBuf {
+    data_folder
+        .join(GAME)
+        .join(CACHES)
+        .join(NVIDIA_SHADER_CACHE)
 }
 
 /// A GE-Proton that the person installed for Steam.

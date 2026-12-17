@@ -11,6 +11,8 @@ use std::env;
 #[cfg(any(target_os = "linux", windows))]
 use std::fmt::Write as _;
 use std::io::{self, Write};
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::process::ExitCode;
 #[cfg(any(target_os = "linux", windows))]
 use std::thread;
@@ -24,7 +26,7 @@ use sixstar::engine::find::join::{self, Originals};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::hardware::Card;
 #[cfg(target_os = "linux")]
-use sixstar::engine::hardware::{self, Computer, Needs, Sandbox};
+use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
 #[cfg(target_os = "linux")]
 use sixstar::engine::host_environment;
 #[cfg(target_os = "linux")]
@@ -37,6 +39,8 @@ use sixstar::engine::list::Lists;
 use sixstar::engine::list::{CardMaker, List, Setting};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset::{self, Launch};
+#[cfg(target_os = "linux")]
+use sixstar::engine::sandbox;
 #[cfg(target_os = "linux")]
 use sixstar::engine::setup::{self, Event, Files, Host, Ready};
 #[cfg(target_os = "linux")]
@@ -170,31 +174,12 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         changes.apply(&mut settings);
     }
 
-    let report = hardware::check(
-        &Computer::this(),
-        &Needs {
-            sandbox: if settings.sandbox_off {
-                Sandbox::Off
-            } else {
-                Sandbox::Untried
-            },
-            data_folder: state.data_folder().to_owned(),
-            to_download: 0,
-            for_shaders: 0,
-        },
-    );
-    let blocking: Vec<String> = report
-        .problems
-        .iter()
-        .filter(|problem| problem.blocks())
-        .map(crate::tester::sentence)
-        .collect();
-    if !blocking.is_empty() {
-        return Err(format!(
-            "the game cannot start here: {}",
-            blocking.join("; ")
-        ));
-    }
+    let report = checked(
+        &settings,
+        state.data_folder(),
+        || Sandbox::tried(sandbox::check()),
+        |needs| hardware::check(&Computer::this(), needs),
+    )?;
 
     let host = Host {
         person_home: env::home_dir().ok_or("there is no home folder")?,
@@ -250,6 +235,42 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         _log: log,
         _state: state,
     })
+}
+
+/// The system check as the window makes it: with the sandbox on, `trial` first tries the sandbox
+/// and `ask` judges what it said. Whatever blocks refuses the start with its sentence.
+#[cfg(target_os = "linux")]
+fn checked(
+    settings: &Settings,
+    data_folder: &Path,
+    trial: impl FnOnce() -> Sandbox,
+    ask: impl FnOnce(&Needs) -> Report,
+) -> Result<Report, String> {
+    let report = ask(&Needs {
+        sandbox: if settings.sandbox_off {
+            Sandbox::Off
+        } else {
+            trial()
+        },
+        data_folder: data_folder.to_owned(),
+        to_download: 0,
+        for_shaders: 0,
+        hdr: settings.hdr,
+    });
+    let blocking: Vec<String> = report
+        .problems
+        .iter()
+        .filter(|problem| problem.blocks())
+        .map(crate::tester::sentence)
+        .collect();
+    if blocking.is_empty() {
+        Ok(report)
+    } else {
+        Err(format!(
+            "the game cannot start here: {}",
+            blocking.join("; ")
+        ))
+    }
 }
 
 /// Starts the game as planned, and stops it on SIGTERM and Ctrl+C.
@@ -474,7 +495,9 @@ pub(crate) fn say(line: &str) {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use sixstar::engine::hardware::{Driver, DriverId, Kind, Maker};
+    use std::path::PathBuf;
+
+    use sixstar::engine::hardware::{Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
     use sixstar::engine::list::{Choice, Preset, Size, Source, When};
     use sixstar::engine::watch::Crash;
 
@@ -757,5 +780,73 @@ mod tests {
             exit_code(&crash, Some(15)),
         ];
         assert_eq!(codes, [0, 0, 143, 130, 129, 1, 1, 1]);
+    }
+
+    fn report(problems: Vec<Problem>) -> Report {
+        Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems,
+        }
+    }
+
+    /// The window's trial and check, stood in for: what the trial said reaches the check, and the
+    /// rule the check found picks the sentence that refuses the start.
+    #[test]
+    fn play_with_the_sandbox_on_tries_it_first_and_names_the_rule_that_forbids_it() {
+        let mut on = Settings::default();
+        on.sandbox_off = false;
+        let message = "setting up uid map: Permission denied".to_owned();
+        let forbidden = Sandbox::NamespacesForbidden {
+            message: message.clone(),
+        };
+        for (rule, said) in [
+            (
+                NamespaceRule::AppArmor,
+                "the game cannot start here: AppArmor's rule does not let bubblewrap make a sandbox",
+            ),
+            (
+                NamespaceRule::Kernel,
+                "the game cannot start here: a kernel setting does not let bubblewrap make a sandbox",
+            ),
+        ] {
+            let mut asked = None;
+            let refused = checked(
+                &on,
+                Path::new("/data"),
+                || forbidden.clone(),
+                |needs| {
+                    asked = Some(needs.sandbox.clone());
+                    report(vec![Problem::NamespacesForbidden {
+                        message: message.clone(),
+                        rule,
+                    }])
+                },
+            );
+            assert_eq!(asked.as_ref(), Some(&forbidden), "{rule:?}");
+            assert_eq!(refused.err().as_deref(), Some(said), "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn play_with_the_sandbox_off_tries_nothing_and_passes_the_hdr_switch_on() {
+        let mut off = Settings::default();
+        off.sandbox_off = true;
+        off.hdr = true;
+        let mut asked = None;
+        let passed = checked(
+            &off,
+            Path::new("/data"),
+            || panic!("the sandbox was tried"),
+            |needs| {
+                asked = Some((needs.sandbox.clone(), needs.hdr, needs.data_folder.clone()));
+                report(vec![Problem::HdrOnNvidia])
+            },
+        )
+        .expect("advice alone lets the game start");
+        assert_eq!(passed.problems, [Problem::HdrOnNvidia]);
+        assert_eq!(asked, Some((Sandbox::Off, true, PathBuf::from("/data"))));
     }
 }

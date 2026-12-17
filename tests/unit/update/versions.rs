@@ -176,6 +176,45 @@ fn a_yes_takes_the_new_version_and_the_old_one_stays_until_the_new_one_started()
     assert_eq!(bench.updates.offers(), [launcher]);
 }
 
+/// A kept list naming GE-Proton11-17 and a newer one naming GE-Proton11-19: the start keeps 11-17,
+/// also after a restart, until the person takes the offer, which names both and the new size.
+#[test]
+fn a_kept_proton_stays_until_the_offer_of_ge_proton_11_19_is_taken() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    let mut newer = list(11);
+    newer["proton"] = json!({
+        "version": "GE-Proton11-19",
+        "files": [file("GE-Proton11-19-x86_64.tar.gz", "tar.gz", 599_002_993)],
+    });
+    host.put_list("sixstar.json", &newer, &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    let offer = Offer::Proton {
+        from: "GE-Proton11-17".to_owned(),
+        to: "GE-Proton11-19".to_owned(),
+        size: 599_002_993,
+    };
+    let kept = (Some("v1.3.1"), "GE-Proton11-17", None, None);
+    assert_eq!(bench.updates.offers(), std::slice::from_ref(&offer));
+    assert_eq!(versions(&bench.updates.for_start()), kept);
+    bench.restart(&[gone()], false, DAY);
+    assert_eq!(versions(&bench.updates.for_start()), kept);
+    assert_eq!(bench.updates.offers(), [offer]);
+
+    bench.updates.say_yes(Part::Proton).unwrap();
+    let taken = (
+        Some("v1.3.1"),
+        "GE-Proton11-19",
+        None,
+        Some("GE-Proton11-17"),
+    );
+    assert_eq!(versions(&bench.updates.for_start()), taken);
+    assert_eq!(bench.updates.offers(), []);
+}
+
 #[test]
 fn before_the_first_start_the_list_in_use_counts() {
     let host = Host::new();

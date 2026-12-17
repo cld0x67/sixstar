@@ -47,6 +47,7 @@ impl Desk {
                 data_folder: at.join("not/made/yet"),
                 to_download: 0,
                 for_shaders: 0,
+                hdr: false,
             },
             computer,
             folder,

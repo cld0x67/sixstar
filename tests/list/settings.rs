@@ -176,6 +176,7 @@ fn table_is_the_one_that_was_checked_against_the_programs() {
             "DXVK_DEBUG",
             "VKD3D_DEBUG",
             "VKD3D_SHADER_DEBUG",
+            "VKD3D_DISABLE_EXTENSIONS",
             "WINEDEBUG",
         ]
     );
@@ -310,6 +311,51 @@ fn debug_variables_refuse_a_path_and_path_named_variables_stay_out() {
             Setting::new(name, "1"),
             Err(Fault::UnknownSetting(name.to_owned())),
             "{name}"
+        );
+    }
+}
+
+/// NVIDIA's clothing workaround takes its one value alone; the shader-heap variable, which changes
+/// only what larp says on Linux, and the variables that take a computer down stay off the table.
+#[test]
+fn nvidia_workaround_takes_one_value_and_the_heap_variable_stays_out() {
+    let setting = Setting::new("VKD3D_DISABLE_EXTENSIONS", "VK_NV_raw_access_chains").unwrap();
+    assert_eq!(
+        (setting.name(), setting.value(), setting.allowed().place),
+        (
+            "VKD3D_DISABLE_EXTENSIONS",
+            "VK_NV_raw_access_chains",
+            Place::Variable
+        )
+    );
+    for value in [
+        "VK_EXT_descriptor_heap",
+        "VK_NV_raw_access_chains,VK_EXT_mesh_shader",
+        "VK_EXT_mesh_shader,VK_NV_raw_access_chains",
+        "vk_nv_raw_access_chains",
+        " VK_NV_raw_access_chains",
+        "VK_NV_raw_access_chains ",
+        "",
+    ] {
+        assert_eq!(
+            Setting::new("VKD3D_DISABLE_EXTENSIONS", value),
+            Err(Fault::Value {
+                name: "VKD3D_DISABLE_EXTENSIONS",
+                value: value.to_owned(),
+            }),
+            "{value:?}"
+        );
+    }
+    for (name, value) in [
+        ("DXVK_NVAPI_DRS_SETTINGS", "0x1ABC0F=0x80000000"),
+        ("LARP_LOOP_EXIT", "1"),
+        ("LARP_WINE_NO_SPARSE", "1"),
+        ("LARP_WINE_NO_SPARSE", "0"),
+    ] {
+        assert_eq!(
+            Setting::new(name, value),
+            Err(Fault::UnknownSetting(name.to_owned())),
+            "{name}={value}"
         );
     }
 }

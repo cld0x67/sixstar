@@ -5,13 +5,13 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::process::{Signal, set_parent_process_death_signal};
 
@@ -38,9 +38,53 @@ const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const MODULES: &str = "/usr/lib/modules";
 /// `1` while AppArmor lets only the programs it names make user namespaces.
 const APPARMOR_USERNS: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+/// AppArmor's profiles, and the folder of links that keep those of the same names from loading.
+const APPARMOR_PROFILES: &str = "/etc/apparmor.d";
+const APPARMOR_DISABLED: &str = "/etc/apparmor.d/disable";
+/// What a profile attaches to bubblewrap with, and the profile that Ubuntu's own
+/// `bwrap-userns-restrict` hands everything bubblewrap starts, which denies a nested bubblewrap
+/// its capabilities.
+const BUBBLEWRAP: &str = "/usr/bin/bwrap";
+const RESTRICTED_BUBBLEWRAP: &str = "unpriv_bwrap";
+const LONGEST_PROFILE: u64 = 1 << 20;
 /// How long a program gets to say its version; a few milliseconds are usual.
 const VERSION_PATIENCE: Duration = Duration::from_secs(1);
 const LONGEST_VERSION: u64 = 4096;
+/// `Y` while NVIDIA's driver sets the screen's mode itself, which a Wayland window on its card
+/// needs.
+const NVIDIA_MODESET: &str = "/sys/module/nvidia_drm/parameters/modeset";
+/// NVIDIA's own tool that loads its modules and makes their device nodes.
+const NVIDIA_MODPROBE: &str = "nvidia-modprobe";
+/// How long `nvidia-modprobe` gets before the check goes on without it.
+const MODPROBE_PATIENCE: Duration = Duration::from_secs(10);
+/// The device nodes of NVIDIA's driver that the game opens, each with the call of
+/// [`NVIDIA_MODPROBE`] that makes it, as Steam's container calls it.
+const NVIDIA_NODES: [NvidiaNode; 4] = [
+    NvidiaNode {
+        path: "/dev/nvidiactl",
+        call: &["-c=0"],
+        module: None,
+    },
+    NvidiaNode {
+        path: "/dev/nvidia0",
+        call: &["-c=0"],
+        module: None,
+    },
+    NvidiaNode {
+        path: "/dev/nvidia-uvm",
+        call: &["-u", "-c=0"],
+        // The node alone can outlive its module.
+        module: Some("/sys/module/nvidia_uvm"),
+    },
+    NvidiaNode {
+        path: "/dev/nvidia-modeset",
+        call: &["-m"],
+        module: None,
+    },
+];
+/// The folder of each card's render node, `renderD` and a number.
+const RENDER_NODES: &str = "/dev/dri";
+const RENDER_NODE: &str = "renderD";
 
 /// The computer and the session to look at.
 #[derive(Debug, Clone)]
@@ -131,6 +175,33 @@ pub(super) struct Version {
     /// In the program's own words.
     pub(super) text: String,
     pub(super) number: [u32; 3],
+}
+
+/// A device node of NVIDIA's driver, the arguments of [`NVIDIA_MODPROBE`] that make it, and the
+/// folder of its kernel module where that can be missing on its own.
+struct NvidiaNode {
+    path: &'static str,
+    call: &'static [&'static str],
+    module: Option<&'static str>,
+}
+
+impl NvidiaNode {
+    fn is_there(&self, computer: &Computer) -> bool {
+        computer.at(self.path).exists()
+            && self
+                .module
+                .is_none_or(|module| computer.at(module).is_dir())
+    }
+}
+
+/// What the sandbox needs of NVIDIA's driver. Paths are the system's own.
+#[derive(Debug)]
+pub(super) struct NvidiaDevices {
+    pub(super) modeset: bool,
+    /// Device nodes still missing after [`NVIDIA_MODPROBE`] was asked to make them.
+    pub(super) missing: Vec<PathBuf>,
+    /// Device nodes this user opens only through a group other than its own.
+    pub(super) locked: Vec<PathBuf>,
 }
 
 /// A thing that a package can bring.
@@ -225,6 +296,123 @@ pub(super) fn facts(computer: &Computer, data_folder: &Path) -> Facts {
 pub(super) fn end_with_parent() {
     // Without it a process can stay behind and everything else still works.
     let _ = set_parent_process_death_signal(Some(Signal::KILL));
+}
+
+/// Has [`NVIDIA_MODPROBE`] make each missing device node first, outside the sandbox: inside it no
+/// program can make one.
+pub(super) fn nvidia_devices(computer: &Computer) -> NvidiaDevices {
+    let mut calls: Vec<&[&str]> = Vec::new();
+    for node in NVIDIA_NODES.iter().filter(|node| !node.is_there(computer)) {
+        if !calls.contains(&node.call) {
+            calls.push(node.call);
+        }
+    }
+    if !calls.is_empty()
+        && let Some(tool) = program(computer, NVIDIA_MODPROBE)
+    {
+        for call in calls {
+            run_briefly(&tool, call);
+        }
+    }
+    let mut missing: Vec<PathBuf> = NVIDIA_NODES
+        .iter()
+        .filter(|node| !node.is_there(computer))
+        .map(|node| PathBuf::from(node.path))
+        .collect();
+    let rendering = files(&computer.at(RENDER_NODES)).iter().any(|node| {
+        node.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(RENDER_NODE.as_bytes()))
+    });
+    if !rendering {
+        missing.push(Path::new(RENDER_NODES).join(format!("{RENDER_NODE}*")));
+    }
+    NvidiaDevices {
+        modeset: computer.line(NVIDIA_MODESET).as_deref() == Some("Y"),
+        missing,
+        locked: locked_nodes(computer),
+    }
+}
+
+/// What it says and how it ends count for nothing: the caller reads again what it was to make.
+fn run_briefly(program: &Path, arguments: &[&str]) {
+    let Ok(mut child) = Command::new(program)
+        .args(arguments)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let start = Instant::now();
+    while start.elapsed() < MODPROBE_PATIENCE {
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Ok(Some(_)) | Err(_) => return,
+        }
+    }
+    abandon(child);
+}
+
+/// Those of [`NVIDIA_NODES`] and every card's `/dev/nvidia<number>` that are there and that this
+/// user cannot open without a group other than its own.
+fn locked_nodes(computer: &Computer) -> Vec<PathBuf> {
+    let user = rustix::process::getuid().as_raw();
+    let group = rustix::process::getgid().as_raw();
+    let dev = Path::new("/dev");
+    files(&computer.at(dev))
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let node = dev.join(name);
+            let card = name.strip_prefix("nvidia").is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            let known = NVIDIA_NODES
+                .iter()
+                .any(|known| node == Path::new(known.path));
+            let file = fs::metadata(&path).ok()?;
+            let opens = opens_alone((user, group), file.mode(), (file.uid(), file.gid()));
+            ((card || known) && !opens).then_some(node)
+        })
+        .collect()
+}
+
+/// Whether a user with its own group and no other may read and write a file of this mode, owner
+/// and group: the owner's bits count for its owner, the group's bits for its group, the others'
+/// bits for everyone else.
+fn opens_alone((user, group): (u32, u32), mode: u32, (owner, owners): (u32, u32)) -> bool {
+    let bits = if owner == user {
+        mode >> 6
+    } else if owners == group {
+        mode >> 3
+    } else {
+        mode
+    };
+    bits & 0o6 == 0o6
+}
+
+/// The bytes the files below `folder` take, links left out; nothing when it is not there.
+pub(super) fn size_of(folder: &Path) -> u64 {
+    let mut size = 0_u64;
+    let mut folders = vec![folder.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(found) = entry.metadata() else {
+                continue;
+            };
+            if found.is_dir() {
+                folders.push(entry.path());
+            } else if found.is_file() {
+                size = size.saturating_add(found.len());
+            }
+        }
+    }
+    size
 }
 
 fn wayland(computer: &Computer) -> Option<PathBuf> {
@@ -333,12 +521,44 @@ fn version(text: &str) -> Option<Version> {
 }
 
 /// Only Ubuntu's kernel has the setting, and only while AppArmor runs; Ubuntu turns it on from
-/// 24.04. A system built on Ubuntu may bring a kernel of its own without it.
+/// 24.04. A system built on Ubuntu may bring a kernel of its own without it. With the setting
+/// turned off, a profile that restricts bubblewrap still refuses the nested one.
 fn namespace_rule(computer: &Computer) -> NamespaceRule {
     match computer.line(APPARMOR_USERNS).as_deref() {
         Some("1") => NamespaceRule::AppArmor,
+        Some("0") if restricts_bubblewrap(computer) => NamespaceRule::AppArmor,
         _ => NamespaceRule::Kernel,
     }
+}
+
+/// An enabled profile attaches to bubblewrap and hands what it starts to the restricted profile,
+/// as Ubuntu's packaged `bwrap-userns-restrict` does from 26.04. A profile that only lets
+/// bubblewrap make namespaces restricts nothing.
+fn restricts_bubblewrap(computer: &Computer) -> bool {
+    let disabled = computer.at(APPARMOR_DISABLED);
+    files(&computer.at(APPARMOR_PROFILES))
+        .into_iter()
+        .filter(|profile| {
+            profile.is_file()
+                && profile
+                    .file_name()
+                    .is_some_and(|name| fs::symlink_metadata(disabled.join(name)).is_err())
+        })
+        .any(|profile| {
+            let mut text = String::new();
+            let read = fs::File::open(&profile)
+                .and_then(|file| file.take(LONGEST_PROFILE).read_to_string(&mut text));
+            // A comment attaches nothing.
+            let rules: Vec<&str> = text
+                .lines()
+                .map(|line| line.split_once('#').map_or(line, |(rule, _)| rule))
+                .collect();
+            read.is_ok()
+                && rules.iter().any(|rule| rule.contains(BUBBLEWRAP))
+                && rules
+                    .iter()
+                    .any(|rule| rule.contains(RESTRICTED_BUBBLEWRAP))
+        })
 }
 
 fn kernel(computer: &Computer) -> Option<(u32, u32)> {
@@ -541,4 +761,31 @@ fn package(distribution: Distribution, kernel: &Kernel, thing: Thing) -> Option<
         (Thing::Driver(Maker::Nvidia | Maker::Other) | Thing::Program(_), _) => return None,
     };
     Some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_alone;
+
+    /// A user 1000 whose own group is 1000, also a member of the video group 44 elsewhere.
+    #[test]
+    fn only_the_owner_its_own_group_or_everyone_open_a_node_alone() {
+        let me = (1000, 1000);
+        let cases = [
+            (0o666, (0, 0), true),
+            (0o660, (0, 44), false),
+            (0o660, (0, 1000), true),
+            (0o640, (0, 1000), false),
+            (0o600, (1000, 44), true),
+            (0o066, (1000, 1000), false),
+            (0o664, (0, 44), false),
+            (0o662, (0, 44), false),
+        ];
+        let found: Vec<bool> = cases
+            .iter()
+            .map(|&(mode, owner, _)| opens_alone(me, mode, owner))
+            .collect();
+        let expected: Vec<bool> = cases.iter().map(|&(_, _, opens)| opens).collect();
+        assert_eq!(found, expected);
+    }
 }

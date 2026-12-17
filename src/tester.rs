@@ -28,6 +28,9 @@ pub(crate) fn report() -> String {
         // larp's own folder is the window's and `--play`'s to name.
         #[cfg(windows)]
         larp: None,
+        // The person's switches are the window's and `--play`'s too.
+        #[cfg(target_os = "linux")]
+        hdr: false,
     };
     text(&hardware::check(&Computer::this(), &needs))
 }
@@ -183,6 +186,17 @@ pub(crate) fn sentence(problem: &Problem) -> String {
         Problem::TooLittleSpace { missing, .. } => {
             format!("{} of free space are missing", gigabytes(*missing))
         }
+        Problem::NvidiaModesetOff => {
+            "NVIDIA's kernel mode setting (nvidia-drm.modeset) is off, and the sandbox needs it"
+                .to_owned()
+        }
+        Problem::NvidiaDeviceMissing { node } => {
+            format!("{} is missing, also after nvidia-modprobe", node.display())
+        }
+        Problem::NvidiaDeviceLocked { node } => format!(
+            "{} opens only through a group the sandbox does not keep",
+            node.display()
+        ),
         Problem::CardsUnknown { reason } => {
             format!("the graphics drivers could not be asked: {reason}")
         }
@@ -231,6 +245,15 @@ pub(crate) fn sentence(problem: &Problem) -> String {
                 brought_by(*package)
             )
         }
+        Problem::FaultyNvidiaDriver { found, wanted } => format!(
+            "the NVIDIA driver is {found}; the game crashes and hangs less from {wanted} on"
+        ),
+        // The folder names the person's home.
+        Problem::FullNvidiaShaderCache { size, .. } => format!(
+            "NVIDIA's shader cache holds {}, more than the 4 GB its index covers",
+            gigabytes(*size)
+        ),
+        Problem::HdrOnNvidia => "HDR is on, which nobody has tried on NVIDIA cards".to_owned(),
         Problem::NoVisualCppRuntime { missing } => format!(
             "the Visual C++ 2015-2022 runtime is missing: {}",
             missing.join(", ")

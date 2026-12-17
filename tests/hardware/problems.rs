@@ -1,7 +1,7 @@
 //! What the check finds wrong, with one thing taken away at a time.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use sixstar::engine::hardware::{
     Card, DriverId, Feature, Kind, Maker, NamespaceRule, OldDriver, Problem, SOUND_PROGRAMS,
     Sandbox,
 };
+use sixstar::engine::sandbox;
 
 use crate::asking::wait_until;
 use crate::desk::{Desk, GIB, card};
@@ -211,6 +212,162 @@ fn forbidden_namespaces_name_the_rule_to_change() {
         desk.needs.sandbox = Sandbox::Works;
         assert_eq!(desk.problems(), [], "{os} {value:?}");
     }
+}
+
+/// Ubuntu 26.04's own profile, `bwrap-userns-restrict`: bubblewrap may make its namespaces, and
+/// what it starts runs under `unpriv_bwrap`, which may not.
+const PACKAGED_PROFILE: &str = "abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow userns,
+  allow px /** -> &bwrap//&unpriv_bwrap,
+
+  include if exists <local/bwrap-userns-restrict>
+}
+
+profile unpriv_bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow file rwlkmix /{**,},
+  audit deny capability,
+
+  include if exists <local/unpriv_bwrap>
+}
+";
+/// The README's fix: bubblewrap may make namespaces, with nothing stacked on what it starts.
+const UNCONFINED_PROFILE: &str = "abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+}
+";
+
+/// The setting's value, empty for a kernel without it; the profiles by name and text; whether each
+/// has its disable link; the rule.
+type ProfileCase = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    bool,
+    NamespaceRule,
+);
+
+/// With the kernel's setting off, the files under `/etc/apparmor.d` decide whether AppArmor still
+/// keeps the nested bubblewrap out: each file's contents, unless a link of its name disables it.
+#[test]
+fn a_profile_that_restricts_bubblewrap_names_apparmor_with_the_setting_off() {
+    let mut desk = Desk::new();
+    desk.write("etc/os-release", "ID=ubuntu\nID_LIKE=debian\n");
+    let message = "bwrap: setting up uid map: Permission denied".to_owned();
+    desk.needs.sandbox = Sandbox::NamespacesForbidden {
+        message: message.clone(),
+    };
+    let profiles = desk.path().join("etc/apparmor.d");
+    let setting = "proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+    let commented =
+        format!("# Unlike unpriv_bwrap, this lets bubblewrap nest.\n{UNCONFINED_PROFILE}");
+    let cases: [ProfileCase; 8] = [
+        ("0", &[], false, NamespaceRule::Kernel),
+        (
+            "0",
+            &[("bwrap-userns-restrict", PACKAGED_PROFILE)],
+            false,
+            NamespaceRule::AppArmor,
+        ),
+        (
+            "0",
+            &[("bwrap-userns-restrict", PACKAGED_PROFILE)],
+            true,
+            NamespaceRule::Kernel,
+        ),
+        (
+            "0",
+            &[("bwrap", UNCONFINED_PROFILE)],
+            false,
+            NamespaceRule::Kernel,
+        ),
+        (
+            "0",
+            &[("local-bwrap", UNCONFINED_PROFILE)],
+            false,
+            NamespaceRule::Kernel,
+        ),
+        (
+            "0",
+            &[("local-bwrap", PACKAGED_PROFILE)],
+            false,
+            NamespaceRule::AppArmor,
+        ),
+        (
+            "1",
+            &[("bwrap", UNCONFINED_PROFILE)],
+            false,
+            NamespaceRule::AppArmor,
+        ),
+        // A kernel without the setting keeps its sentence, profile or not.
+        (
+            "",
+            &[("bwrap-userns-restrict", PACKAGED_PROFILE)],
+            false,
+            NamespaceRule::Kernel,
+        ),
+    ];
+    for (value, files, disabled, rule) in cases {
+        drop(fs::remove_dir_all(&profiles));
+        fs::create_dir_all(profiles.join("disable")).unwrap();
+        for (name, text) in files {
+            desk.write(&format!("etc/apparmor.d/{name}"), text);
+            if disabled {
+                symlink(profiles.join(name), profiles.join("disable").join(name)).unwrap();
+            }
+        }
+        match value {
+            "" => drop(fs::remove_file(desk.path().join(setting))),
+            value => drop(desk.write(setting, &format!("{value}\n"))),
+        }
+        let names: Vec<&str> = files.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            desk.problems(),
+            [Problem::NamespacesForbidden {
+                message: message.clone(),
+                rule,
+            }],
+            "setting {value:?}, {names:?}, disabled {disabled}"
+        );
+    }
+
+    // Only a rule names the restricted profile: one in a comment attaches nothing.
+    desk.write(setting, "0\n");
+    drop(fs::remove_dir_all(&profiles));
+    desk.write("etc/apparmor.d/bwrap", &commented);
+    assert_eq!(
+        desk.problems(),
+        [Problem::NamespacesForbidden {
+            message,
+            rule: NamespaceRule::Kernel,
+        }]
+    );
+}
+
+#[test]
+fn a_trial_of_the_sandbox_reaches_the_check_as_it_said() {
+    let message = "setting up uid map: Permission denied".to_owned();
+    assert_eq!(Sandbox::tried(Ok(())), Sandbox::Works);
+    assert_eq!(
+        Sandbox::tried(Err(sandbox::Error::BubblewrapMissing)),
+        Sandbox::BubblewrapMissing
+    );
+    assert_eq!(
+        Sandbox::tried(Err(sandbox::Error::NamespacesForbidden {
+            message: message.clone()
+        })),
+        Sandbox::NamespacesForbidden { message }
+    );
+    assert_eq!(
+        Sandbox::tried(Err(sandbox::Error::OutputIsATerminal)),
+        Sandbox::Untried
+    );
 }
 
 #[test]
@@ -527,13 +684,25 @@ fn an_old_driver_is_advice_unless_a_feature_is_missing() {
         found: "what the driver says".to_owned(),
         needed,
     };
-    for (id, last_old, first_new, needed) in [
-        (DriverId::Radv, [26, 0, 9], [26, 1, 0], "Mesa 26.1"),
-        (DriverId::Nvidia, [594, 99, 9], [595, 0, 0], "595"),
+    // NVIDIA's driver from vkd3d-proton's 595 on hears of the first one without the game's known
+    // crashes instead.
+    let faulty = vec![Problem::FaultyNvidiaDriver {
+        found: "what the driver says".to_owned(),
+        wanted: "620.73.04",
+    }];
+    for (id, last_old, first_new, at_first_new, needed) in [
+        (
+            DriverId::Radv,
+            [26, 0, 9],
+            [26, 1, 0],
+            Vec::new(),
+            "Mesa 26.1",
+        ),
+        (DriverId::Nvidia, [594, 99, 9], [595, 0, 0], faulty, "595"),
     ] {
         let advice = with(id, last_old, &[]);
         assert_eq!(advice, [Problem::OldGraphicsDriver(old(needed))]);
-        assert_eq!(with(id, first_new, &[]), []);
+        assert_eq!(with(id, first_new, &[]), at_first_new);
         assert_eq!(
             with(id, last_old, &[Feature::Direct3D12]),
             [Problem::CardLacks {

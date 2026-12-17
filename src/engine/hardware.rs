@@ -2,8 +2,9 @@
 //!
 //! [`check`] answers both, and [`pick`] with [`Card::pin`] say how to keep the game on that card.
 //! Nothing here changes the computer, so it can be asked again as often as the person likes; on
-//! Windows [`raise_shader_heap`] alone changes a driver setting, after the person said yes to
-//! Windows' prompt.
+//! Linux [`check`] has NVIDIA's own `nvidia-modprobe` make a device node of its driver that is
+//! missing, and on Windows [`raise_shader_heap`] alone changes a driver setting, after the person
+//! said yes to Windows' prompt.
 
 mod cards;
 mod check;

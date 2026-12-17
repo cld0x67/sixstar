@@ -135,7 +135,7 @@ fn play_and_print_start_name_what_is_missing_and_start_nothing() {
     assert_eq!(fixture.log_text(), "");
 }
 
-/// A data folder without the files of the signed list: all of them, 919731090 bytes, are still to
+/// A data folder without the files of the signed list: all of them, 919963378 bytes, are still to
 /// download, and neither command downloads.
 #[test]
 fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing() {
@@ -159,7 +159,7 @@ fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing()
     }
     for version in [
         "larp/v1.3.1",
-        "proton/GE-Proton11-17",
+        "proton/GE-Proton11-19",
         "umu/1.4.4",
         "sdl3/3.4.22",
         "d3dcompiler/47",
@@ -375,11 +375,11 @@ fn a_partly_complete_data_folder_counts_only_what_is_missing() {
     .expect("copy the record");
     assert_eq!(
         setup::space_needed(&partial, &files),
-        5_475_662_269 - 6 * 1_168_379
+        5_477_055_997 - 6 * 1_168_379
     );
     assert_eq!(
         setup::still_to_download(&partial, &files),
-        919_731_090 - 1_168_379
+        919_963_378 - 1_168_379
     );
 }
 

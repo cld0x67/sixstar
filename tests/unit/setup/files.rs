@@ -102,14 +102,14 @@ fn signed_list_gives_setup_the_files_it_names() {
         files.proton,
         Proton::Download(package(
             "proton",
-            "GE-Proton11-17",
+            "GE-Proton11-19",
             &[
-                "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"
+                "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-19/GE-Proton11-19-x86_64.tar.gz"
             ],
-            598_770_705,
-            "2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78",
+            599_002_993,
+            "84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f",
             Kind::TarGz,
-            2_993_853_525,
+            2_995_014_965,
         ))
     );
     assert_eq!(
@@ -430,7 +430,7 @@ fn list_whose_files_this_launcher_cannot_take_is_refused_with_the_file() {
     );
     assert_eq!(
         refused(|list| list.proton.files.clear()),
-        Err("the signed list names no file of version GE-Proton11-17".to_owned())
+        Err("the signed list names no file of version GE-Proton11-19".to_owned())
     );
 }
 
