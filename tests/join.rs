@@ -1427,6 +1427,74 @@ fn a_file_on_another_drive_without_the_symlink_right_is_its_own_problem() {
     }
 }
 
+/// The same folder reached through this computer's own share of its drive, as a network share is
+/// reached; `None` where the drive is not shared.
+#[cfg(windows)]
+fn through_a_share(folder: &Path) -> Option<PathBuf> {
+    let (drive, rest) = folder.to_str()?.split_once(':')?;
+    let shared = PathBuf::from(format!(r"\\localhost\{drive}${rest}"));
+    shared.is_dir().then_some(shared)
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows reaches a network share under a path of its own"
+)]
+fn originals_on_a_network_share_work() {
+    #[cfg(windows)]
+    {
+        let sandbox = Sandbox::new();
+        sandbox.file("games/one/data/inner", b"inner");
+        let Some(shared) = through_a_share(&sandbox.top) else {
+            eprintln!("skipped: this computer does not share its drive");
+            return;
+        };
+        let answer = join(
+            &Originals {
+                game_folder: &shared.join("games").join("one"),
+                exe: &shared.join("downloads").join("game.exe"),
+                exe_name: "game.exe",
+            },
+            &sandbox.joined(),
+        );
+
+        match answer {
+            Ok(joined) => {
+                // This process holds the right: an administrator or Developer Mode.
+                assert_eq!(fs::read(joined.exe).expect("read the exe"), EXE);
+                assert_eq!(
+                    fs::read(joined.folder.join(CONFIG)).expect("read the config"),
+                    b"<Game/>"
+                );
+                assert_eq!(
+                    fs::read(joined.folder.join("data").join("inner")).expect("read the folder"),
+                    b"inner"
+                );
+            }
+            Err(error) => assert!(
+                matches!(error, JoinError::CrossDrive { .. }),
+                "expected the cross-drive problem, got {error:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "only Windows marks a file offline")]
+fn an_exe_a_cloud_drive_keeps_offline_is_joined() {
+    let sandbox = Sandbox::new();
+    let marked = Command::new("attrib")
+        .arg("+O")
+        .arg(sandbox.path("downloads/game.exe"))
+        .status()
+        .expect("run attrib");
+    assert!(marked.success(), "attrib failed");
+
+    let answer = sandbox.join_one().expect("a joined folder");
+    assert_eq!(fs::read(answer.exe).expect("read the exe"), EXE);
+}
+
 #[test]
 fn links_in_the_game_folder_name_nothing_outside_it() {
     let sandbox = Sandbox::new();

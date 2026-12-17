@@ -1166,6 +1166,20 @@ enum FileKind {
 /// for its other end, and reading a cloud file would download it.
 fn file_kind(path: &Path) -> io::Result<FileKind> {
     let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_file() && metadata.len() > 0 && is_offline(&metadata) {
+        return Err(offline());
+    }
+    kind_of(path, &metadata)
+}
+
+/// [`file_kind`] of a path the person chose to play, whose first two bytes are read also where a
+/// cloud drive keeps them: the game's start asks the drive for them anyway.
+fn fetched_kind(path: &Path) -> io::Result<FileKind> {
+    kind_of(path, &fs::symlink_metadata(path)?)
+}
+
+/// What a path is by its metadata, opening only a regular file that is not empty.
+fn kind_of(path: &Path, metadata: &fs::Metadata) -> io::Result<FileKind> {
     if metadata.is_dir() {
         return Ok(FileKind::Folder);
     }
@@ -1174,9 +1188,6 @@ fn file_kind(path: &Path) -> io::Result<FileKind> {
     }
     if metadata.len() == 0 {
         return Ok(FileKind::Empty);
-    }
-    if is_offline(&metadata) {
-        return Err(offline());
     }
     let mut head = [0_u8; 2];
     match File::open(path)?.read_exact(&mut head) {

@@ -27,7 +27,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    CONFIG_FILE, FileKind, Refused, Stop, base_name, characters, file_kind, resolve, same_name,
+    CONFIG_FILE, FileKind, Refused, Stop, base_name, characters, fetched_kind, resolve, same_name,
     unreadable,
 };
 
@@ -103,8 +103,8 @@ pub enum JoinError {
     /// The record beside the joined folder was not written here.
     #[error("the list of links {} is damaged", .0.display())]
     Record(PathBuf),
-    /// A file on another drive than the joined folder needs a symbolic link, which Windows lets
-    /// only an administrator or Developer Mode make.
+    /// A file on another drive than the joined folder, or anything on a network share, needs a
+    /// symbolic link, which Windows lets only an administrator or Developer Mode make.
     #[error(
         "{} lies on another drive than {}, and Windows lets only an administrator or Developer Mode link it there",
         .original.display(),
@@ -116,8 +116,8 @@ pub enum JoinError {
         /// The file it has to link.
         original: PathBuf,
     },
-    /// A link in the game folder needs a symbolic link, which Windows lets only an administrator
-    /// or Developer Mode make.
+    /// A link in the game folder, or a file Windows gives this user no second name of, needs a
+    /// symbolic link, which Windows lets only an administrator or Developer Mode make.
     #[error("{} needs a symbolic link that only an administrator or Developer Mode may make", .0.display())]
     Symlink(PathBuf),
     /// Reading or changing something in or beside the joined folder failed.
@@ -213,12 +213,14 @@ mod link {
 
     /// Why a link was not made.
     pub(super) enum Error {
-        /// Windows refused the symbolic link a file on another drive needs: the process has no
-        /// administrator's rights and the computer is not in Developer Mode.
+        /// Windows refused the symbolic link a file on another drive, or anything on a network
+        /// share, needs: the process has no administrator's rights and the computer is not in
+        /// Developer Mode.
         #[cfg(windows)]
         CrossDrive,
-        /// Windows refused the symbolic link a link in the game folder needs: the process has no
-        /// administrator's rights and the computer is not in Developer Mode.
+        /// Windows refused the symbolic link a link in the game folder, or a file without a second
+        /// name, needs: the process has no administrator's rights and the computer is not in
+        /// Developer Mode.
         #[cfg(windows)]
         Symlink,
         /// What the system answered.
@@ -240,14 +242,26 @@ mod link {
 
     /// Makes a link that needs no privilege where Windows has one: a junction for a folder, a
     /// second name for a file. A symlink, which only an administrator or Developer Mode may make,
-    /// stands for a file on another drive than the joined folder, and for a link to a file the game
-    /// folder holds, whose target a second name would read from the joined folder.
+    /// stands for anything on a network share, because a junction links only this computer's own
+    /// drives, for a file on another drive than the joined folder or one Windows gives no second
+    /// name, and for a link to a file the game folder holds, whose target a second name would read
+    /// from the joined folder.
     #[cfg(windows)]
     pub(super) fn make(original: &Path, link: &Path) -> Result<(), Error> {
-        use std::os::windows::fs::{FileTypeExt, symlink_file};
+        use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
 
         let kind = fs::symlink_metadata(original)?.file_type();
-        if kind.is_dir() || kind.is_symlink_dir() {
+        let is_folder = kind.is_dir() || kind.is_symlink_dir();
+        let on_a_share = is_remote(original);
+        if on_a_share && is_folder {
+            symlink(original, link, Error::CrossDrive, |original, link| {
+                symlink_dir(original, link)
+            })
+        } else if on_a_share {
+            symlink(original, link, Error::CrossDrive, |original, link| {
+                symlink_file(original, link)
+            })
+        } else if is_folder {
             junction::create(original, link)?;
             Ok(())
         } else if kind.is_symlink() {
@@ -274,7 +288,8 @@ mod link {
         symlink(original, link, Error::Symlink, symlink_file)
     }
 
-    /// Links a file: a second name, or a symbolic link when it lies on another drive.
+    /// Links a file: a second name, or a symbolic link when it lies on another drive or Windows
+    /// refuses this user a second name of it.
     #[cfg(windows)]
     pub(super) fn link_file(
         original: &Path,
@@ -285,6 +300,9 @@ mod link {
         match hard_link(original, link) {
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
                 symlink(original, link, Error::CrossDrive, symlink_file)
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                symlink(original, link, Error::Symlink, symlink_file)
             }
             made => {
                 made?;
@@ -305,15 +323,27 @@ mod link {
         original: &Path,
         link: &Path,
         refusal: Error,
-        symlink_file: impl FnOnce(&Path, &Path) -> io::Result<()>,
+        make: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> Result<(), Error> {
-        symlink_file(original, link).map_err(|error| {
+        make(original, link).map_err(|error| {
             if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
                 refusal
             } else {
                 Error::Io(error)
             }
         })
+    }
+
+    /// Whether a path lies on a network share.
+    #[cfg(windows)]
+    pub(super) fn is_remote(path: &Path) -> bool {
+        use std::path::{Component, Prefix};
+
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        )
     }
 
     /// Removes a link and leaves what it leads to.
@@ -541,7 +571,7 @@ fn original(
     otherwise: impl FnOnce(PathBuf) -> Stop,
 ) -> Result<PathBuf, Stop> {
     let real = resolve(path)?;
-    if file_kind(&real).map_err(|error| unreadable(path, &error))? == kind {
+    if fetched_kind(&real).map_err(|error| unreadable(path, &error))? == kind {
         Ok(real)
     } else {
         Err(otherwise(path.to_path_buf()))
@@ -955,7 +985,7 @@ fn named(paths: &[PathBuf]) -> String {
 mod tests {
     use std::fs;
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{CONFIG_FILE, JoinError, Originals, join, join_with, link};
 
@@ -1074,5 +1104,57 @@ mod tests {
                 kind: io::ErrorKind::PermissionDenied,
             })
         );
+    }
+
+    #[test]
+    fn a_file_windows_gives_no_second_name_is_linked_by_a_symlink() {
+        let (_root, _game, exe, joined) = fixture();
+        let link_path = joined.join("game.exe");
+        // ERROR_ACCESS_DENIED for the second name, then ERROR_PRIVILEGE_NOT_HELD.
+        assert!(matches!(
+            link::link_file(
+                &exe,
+                &link_path,
+                |_, _| Err(io::Error::from_raw_os_error(5)),
+                |_, _| Err(io::Error::from_raw_os_error(1314)),
+            ),
+            Err(link::Error::Symlink)
+        ));
+        // With the right, the symlink stands in for the second name.
+        assert!(matches!(
+            link::link_file(
+                &exe,
+                &link_path,
+                |_, _| Err(io::Error::from_raw_os_error(5)),
+                |_, _| Ok(()),
+            ),
+            Ok(())
+        ));
+        // A joined folder this user may not write in refuses both.
+        assert!(matches!(
+            link::link_file(
+                &exe,
+                &link_path,
+                |_, _| Err(io::Error::from_raw_os_error(5)),
+                |_, _| Err(io::Error::from_raw_os_error(5)),
+            ),
+            Err(link::Error::Io(error)) if error.raw_os_error() == Some(5)
+        ));
+    }
+
+    #[test]
+    fn a_network_share_is_known_by_its_path() {
+        for (path, is_remote) in [
+            (r"\\nas\games\one", true),
+            (r"\\?\UNC\nas\games\one", true),
+            (r"D:\games\one", false),
+            (r"\\?\D:\games\one", false),
+            (
+                r"\\?\Volume{0b1c2d3e-0000-0000-0000-000000000000}\games",
+                false,
+            ),
+        ] {
+            assert_eq!(link::is_remote(Path::new(path)), is_remote, "{path}");
+        }
     }
 }
