@@ -19,7 +19,7 @@ const ALREADY_OPEN: &str =
     "Sixstar is already open. Switch to that window, or close it and open Sixstar again.";
 /// The bytes of every part the built-in list names for a first Play: larp, Proton, umu and its
 /// runtime, `SDL3.dll` and the shader compiler's cabinet.
-const FIRST_PLAY: u64 = 919_731_090;
+const FIRST_PLAY: u64 = 919_963_378;
 /// What the first Play brings when the Proton in use is already installed: [`FIRST_PLAY`] less
 /// the tested Proton's download.
 const INSTALLED_PROTON_TOTAL: u64 = 320_960_385;
