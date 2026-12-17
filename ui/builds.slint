@@ -44,6 +44,8 @@ export global BuildsView {
     in property <string> unavailable;
     /// The makers' repositories are being asked for their newest releases.
     in property <bool> checking;
+    /// The list offers a maker build whose repository can be asked.
+    in property <bool> checkable;
 
     callback choose(index: int);
     /// `warned`: the person answered the warning that Sixstar does not check the build.
@@ -428,7 +430,8 @@ export component BuildsPage inherits Rectangle {
         // name.
         text: "CHECK FOR UPDATES";
         name: "Check for updates of the builds";
-        enabled: BuildsView.unavailable == "" && !BuildsView.checking;
+        enabled: BuildsView.checkable && BuildsView.unavailable == ""
+            && !BuildsView.checking;
         activated => {
             BuildsView.check();
         }

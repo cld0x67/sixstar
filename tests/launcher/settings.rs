@@ -11,9 +11,16 @@ use sixstar::ui::{Event, LogText, Page, ProtonSwitch, Screen, Section, Stage, Va
 
 use crate::{FakeCheck, Home, Run};
 
+/// The screen once the check answered and the builds were looked at: the builds' look answers on
+/// a thread of its own, and its answer fills larp's version on the first card.
 fn checked(run: &mut Run) -> Screen {
-    run.until("the check answered", |screen| {
+    run.until("the check answered and the builds looked at", |screen| {
         screen.stage != Stage::Checking
+            && screen
+                .builds
+                .cards
+                .first()
+                .is_some_and(|card| card.version.is_some())
     })
 }
 

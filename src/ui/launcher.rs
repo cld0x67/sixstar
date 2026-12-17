@@ -1457,6 +1457,8 @@ impl Worker {
                     updates.game_ended();
                 }
                 self.refused(kind, words::files_error(&error, maker));
+                // The chosen build's files may have gone from the disk: show its card as it is.
+                self.look_at_builds();
                 return;
             }
         };

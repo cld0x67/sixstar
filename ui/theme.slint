@@ -26,10 +26,11 @@ export global Theme {
     out property <color> card: #2A1B3F;
 
     // The angle keeps the 50% line on the page's top-left to bottom-right diagonal, so every stop
-    // stays at the same share of the width and height whatever the window's shape.
+    // stays at the same share of the width and height whatever the window's shape. The bright
+    // stops keep #FEC4D7 at 4.5 to 1 or more anywhere on the page.
     public pure function plum-page(width: length, height: length) -> brush {
         return @linear-gradient(180deg + atan2(height / 1px, width / 1px),
-            #8C4C82 11%, #7E4679 26.7%, #603C67 50%, #4D3157 73.3%, #432B4F 92.8%);
+            #7C4373 11%, #703E6B 26.7%, #603C67 50%, #4D3157 73.3%, #432B4F 92.8%);
     }
 
     // Fades end in their own colour at no opacity: `transparent` is black, which greys the middle

@@ -1104,9 +1104,9 @@ export component MainPage inherits Rectangle {
             // PLACEHOLDER(copy): the button that opens the build sheet, and its name.
             text: "CHANGE";
             name: "Change build";
-            // Closing the sheet gives the keyboard back here.
+            // Closing the sheet on Play gives the keyboard back here.
             changed sheet => {
-                if (!self.sheet) {
+                if (!self.sheet && root.visible) {
                     self.take-focus();
                 }
             }

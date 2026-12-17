@@ -67,7 +67,7 @@ pub struct Readiness {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Builds {
     pub cards: Vec<BuildCard>,
-    /// Index into `cards` of the build Play starts; one past the end stands for the first.
+    /// Index into `cards` of the build Play starts; one past the end stands for the last.
     pub chosen: usize,
     /// The build sheet stands over Play's right column.
     pub sheet: bool,
@@ -167,6 +167,8 @@ pub struct BuildOffer {
 pub enum BuildWork {
     /// Its maker's repository is asked for its newest release.
     LookingUp,
+    /// Its release is being looked up before its install begins.
+    Starting,
     /// Its release is being brought in.
     Installing(Progress),
     Removing,

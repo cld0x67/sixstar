@@ -130,7 +130,10 @@ impl Files {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilesError {
     /// `name` is the build's name where the list in use still names it.
-    #[error("the build {id} chosen to start is not installed")]
+    #[error(
+        "the build {} chosen to start is not installed",
+        name.as_deref().unwrap_or(id.as_str())
+    )]
     BuildNotInstalled { id: String, name: Option<String> },
     #[error("the signed list names no larp for Linux")]
     NoLarpForLinux,

@@ -45,7 +45,7 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
     let busy = builds.cards.iter().any(|card| {
         matches!(
             card.work,
-            Some(BuildWork::Installing(_) | BuildWork::Removing)
+            Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
         )
     });
     let changeable = builds.unavailable.is_none() && !busy;
@@ -63,6 +63,12 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
     view.set_sheet(builds.sheet);
     view.set_unavailable(text(builds.unavailable.as_deref()));
     view.set_checking(builds.checking);
+    view.set_checkable(
+        builds
+            .cards
+            .iter()
+            .any(|card| card.source == BuildSource::Maker),
+    );
 }
 
 fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
@@ -82,7 +88,7 @@ fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
     };
     let installing = matches!(
         card.work,
-        Some(BuildWork::Installing(_) | BuildWork::Removing)
+        Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
     );
     let install = match (card.source, &card.offer, card.installed) {
         (BuildSource::Maker, _, _) if installing => None,
@@ -103,7 +109,7 @@ fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
         line: printable(line).into(),
         state: printable(&state).into(),
         detail: printable(&detail).into(),
-        can_choose: card.can_start(),
+        can_choose: card.can_start() && !installing,
         install: install.map_or_else(SharedString::new, |(update, size)| {
             words::build_install(update, size).into()
         }),
@@ -117,7 +123,10 @@ fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
             .work
             .map_or_else(SharedString::new, |work| words::build_work(work).into()),
         progress,
-        can_cancel: matches!(card.work, Some(BuildWork::Installing(_))),
+        can_cancel: matches!(
+            card.work,
+            Some(BuildWork::Starting | BuildWork::Installing(_))
+        ),
         problem: text(card.problem.as_deref()),
     }
 }

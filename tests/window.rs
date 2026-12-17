@@ -114,12 +114,13 @@ fn page_carries_the_measured_gradient_at_both_sizes() {
     // Measured on a 1920x1080 page, each at a place that Play leaves bare at both sizes: its
     // upper right corner, the gap between its columns, and its left column under the status. A
     // colour holds along every line that runs as the page's top-left to bottom-right diagonal
-    // does. The darkest one lies under the rail. The two stops at the bright end are 5 of 255
-    // darker than the measure, so the pink hover text keeps its 4.5 to 1 on the page there.
+    // does. The darkest one lies under the rail. The two stops at the bright end are darker than
+    // the measure, so the pink hover text keeps its 4.5 to 1 on the page, its brightest corner
+    // included.
     const RAIL: Rgb = [0x15, 0x0B, 0x29];
     let stops: [((usize, usize), Rgb); 3] = [
-        ((1860, 40), [0x8C, 0x4C, 0x82]),
-        ((1285, 220), [0x7E, 0x46, 0x79]),
+        ((1860, 40), [0x7C, 0x43, 0x73]),
+        ((1285, 220), [0x70, 0x3E, 0x6B]),
         ((461, 762), [0x4D, 0x31, 0x57]),
     ];
     for picture in draw_without_display("gradient", "found", None) {

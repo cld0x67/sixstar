@@ -34,6 +34,8 @@ use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, launch, sandbox};
 use crate::ui::screen::{BuildWork, Ending, Progress, Source, Which};
+#[cfg(target_os = "linux")]
+use crate::ui::view::printable;
 
 /// For whatever has no sentence of its own: the launcher's own fault.
 pub(crate) const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. \
@@ -895,7 +897,7 @@ pub(crate) fn build_install_name(update: bool, name: &str) -> String {
 pub(crate) fn build_work(work: BuildWork) -> String {
     // PLACEHOLDER(copy): what an install or a removal of a build is doing.
     match work {
-        BuildWork::LookingUp => "Checking for updates…".to_owned(),
+        BuildWork::LookingUp | BuildWork::Starting => "Checking for updates…".to_owned(),
         BuildWork::Installing(Progress::Active { done, total }) if total > 0 => {
             format!("Downloading: {}%", share_percent(done, total))
         }
@@ -926,15 +928,14 @@ pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
     "Builds can't change while the game is getting ready.";
 // PLACEHOLDER(copy): beside Play while a build is installed or removed.
 #[cfg(target_os = "linux")]
-pub(crate) const BUILD_WORK_UNDERWAY: &str =
-    "A build is being installed or removed. Press Play once it's done.";
+pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or removed.";
 // PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
 #[cfg(target_os = "linux")]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
-// PLACEHOLDER(copy): a build's look-up, install or removal failed on a fault of Sixstar's own.
+// PLACEHOLDER(copy): a build's look-up, install or removal failed.
 #[cfg(target_os = "linux")]
 pub(crate) const BUILD_FAULT: &str =
-    "Sixstar ran into a fault of its own. Open Logs, and send the report from there.";
+    "A build step failed. Open Logs, and send the report from there.";
 
 /// Play refused: the chosen build is not installed, or its files are gone.
 #[cfg(target_os = "linux")]
@@ -1513,7 +1514,10 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
         ) => build_not_installed(name),
         // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
         (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
-            format!("{id} is no longer offered. Pick another build.")
+            format!(
+                "{} is no longer offered. Pick another build.",
+                printable(id)
+            )
         }
         _ => FAULT.to_owned(),
     }

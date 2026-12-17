@@ -375,15 +375,9 @@ fn the_cards_are_official_larp_then_the_builds_offered_for_the_cards_maker() {
             Some(Maker::Nvidia),
             vec![official(), listed("Quick"), listed("Wide")],
         ),
-        // No card named: no larp release is picked, and the builds for every other maker show.
-        (
-            None,
-            vec![
-                BuildCard::official(None, false),
-                listed("Quick"),
-                listed("Wide"),
-            ],
-        ),
+        // No card named: the larp release every Linux card maker shares is picked, and the
+        // builds for every other maker show.
+        (None, vec![official(), listed("Quick"), listed("Wide")]),
     ];
     for (maker, expected) in cases {
         let fixture = Fixture::new();
@@ -508,6 +502,14 @@ fn play_with_the_chosen_builds_files_gone_is_refused_with_its_name() {
             "Fast isn't installed. Install it on the Builds page, or pick another build.".into()
         )
     );
+    // The Builds page is told too: its card no longer says installed.
+    run.until("Fast not installed on its card", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| !card.installed)
+    });
     assert_eq!(fixture.prepared(), None, "the setup ran");
     assert_eq!(refused.builds.chosen, 1);
     assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
@@ -711,7 +713,7 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     });
     run.handle(Event::ChooseBuild(1));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
-    let saves = fixture.data().join("game/data/7952987A/saves");
+    let saves = fixture.data().join("game/data");
     fs::create_dir_all(&saves).expect("make the saves");
     fs::write(saves.join("save-1"), b"a save").expect("write a save");
 
@@ -719,6 +721,10 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     let removed = run.until("Fast removed", |screen| {
         screen.builds.cards.get(1)
             == Some(&BuildCard {
+                offer: Some(BuildOffer {
+                    version: "v1".to_owned(),
+                    size: v1.release.size,
+                }),
                 ask_first: false,
                 ..listed("Fast")
             })
@@ -778,7 +784,7 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
     });
     assert_eq!(
         underway.stage,
-        Stage::Blocked("A build is being installed or removed. Press Play once it's done.".into())
+        Stage::Blocked("A build is being installed or removed.".into())
     );
     run.handle(Event::Play);
     run.handle(Event::InstallBuild(2, true));
@@ -797,6 +803,10 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
     assert_eq!(
         after.builds.cards.get(1),
         Some(&BuildCard {
+            offer: Some(BuildOffer {
+                version: "v1".to_owned(),
+                size: v1.release.size,
+            }),
             ask_first: false,
             ..listed("Fast")
         })
@@ -860,4 +870,197 @@ fn while_play_gets_ready_builds_do_not_change_and_say_why() {
         !matches!(screen.stage, Stage::Getting(_))
     });
     assert_eq!(ended.builds.unavailable, None);
+}
+
+/// B3-e: while an install looks up its release, its card shows the work, Play waits, another
+/// install or removal waits, and Cancel stops it.
+#[test]
+fn an_install_looking_up_its_release_shows_the_work_and_can_be_cancelled() {
+    let fixture = Fixture::new();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let look_up: Arc<LookUp> = {
+        let asked = Arc::clone(&asked);
+        Arc::new(
+            move |_: &Build, cancel: &fetch::Cancel| -> Result<Release, LookupError> {
+                asked.fetch_add(1, Ordering::SeqCst);
+                while !cancel.is_cancelled() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(LookupError::Cancelled)
+            },
+        )
+    };
+    let never_installs: Arc<InstallBuild> = Arc::new(
+        |_: &DataFolder,
+         _: &Build,
+         _: &Release,
+         _: &fetch::Cancel,
+         _: &mut dyn FnMut(Fetched)|
+         -> Result<engine_builds::Installed, InstallError> { Err(InstallError::Cancelled) },
+    );
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(
+            &fixture.folders.config,
+            &[fast(), entry("wide", "Wide", &[], &[])],
+        ),
+        look_up,
+        never_installs,
+    ));
+    run.ready();
+    run.handle(Event::InstallBuild(1, true));
+    let underway = run.until("the look-up under way", |screen| {
+        screen.builds.cards.get(1).and_then(|card| card.work) == Some(BuildWork::Starting)
+    });
+    assert_eq!(
+        underway.stage,
+        Stage::Blocked("A build is being installed or removed.".into())
+    );
+    // Another install or a removal waits for this one.
+    run.handle(Event::InstallBuild(2, true));
+    run.handle(Event::RemoveBuild(2));
+    let settled = run.settled();
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "a second look-up was asked"
+    );
+    assert_eq!(settled.builds.cards.get(2).and_then(|card| card.work), None);
+
+    run.handle(Event::CancelBuild);
+    let after = run.until("the install ended", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.work.is_none())
+    });
+    assert_eq!(
+        after.builds.cards.get(1),
+        Some(&BuildCard {
+            ask_first: false,
+            ..listed("Fast")
+        })
+    );
+    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(
+        !matches!(after.stage, Stage::Blocked(_)),
+        "{:?}",
+        after.stage
+    );
+}
+
+/// B3-d: a failed install says why under the card and keeps the build as it was.
+#[test]
+fn a_failed_install_says_why_and_keeps_the_build_as_it_was() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let failing: Arc<InstallBuild> = Arc::new(
+        |_: &DataFolder, _: &Build, _: &Release, _: &fetch::Cancel, _: &mut dyn FnMut(Fetched)| {
+            Err(InstallError::DiskFull {
+                path: std::path::PathBuf::from("data"),
+            })
+        },
+    );
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        failing,
+    ));
+    run.ready();
+    run.handle(Event::InstallBuild(1, true));
+    let failed = run.until("the install failed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.problem.is_some())
+    });
+    assert_eq!(
+        failed.builds.cards.get(1),
+        Some(&BuildCard {
+            offer: Some(BuildOffer {
+                version: "v1".to_owned(),
+                size: v1.release.size,
+            }),
+            ask_first: false,
+            problem: Some(
+                "The drive filled up while getting Fast. Free some space, then try again."
+                    .to_owned()
+            ),
+            ..listed("Fast")
+        })
+    );
+    assert!(!fixture.data().join("tools/build-fast").exists());
+}
+
+/// B3-f: with the folders held by another launcher, the Builds page says why it cannot change.
+#[test]
+fn the_builds_page_says_why_when_another_launcher_holds_the_folders() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut first = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    ));
+    first.ready();
+    let mut second = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    ));
+    let blocked = second.until("the second window", |screen| {
+        matches!(screen.stage, Stage::Blocked(_))
+    });
+    let Stage::Blocked(sentence) = blocked.stage else {
+        unreachable!("the screen waited for")
+    };
+    second.handle(Event::OpenBuilds);
+    let page = second.until("the Builds page", |screen| screen.page == Page::Builds);
+    assert_eq!(page.builds.unavailable.as_deref(), Some(sentence.as_str()));
+
+    second.handle(Event::InstallBuild(1, true));
+    let settled = second.settled();
+    assert_eq!(settled.builds.cards.get(1).and_then(|card| card.work), None);
+    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    drop(second);
+    drop(first);
+}
+
+/// B3-b: a control letter in the chosen build's id from the settings file is printed plain.
+#[test]
+fn a_control_letter_in_a_chosen_builds_id_is_printed_plain() {
+    let fixture = Fixture::new();
+    let mut settings = fixture.settings();
+    settings.build = Some("fa\nst".to_owned());
+    settings
+        .save(&fixture.folders.config)
+        .expect("save the settings");
+    let v1 = served("v1", 100);
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    ));
+    run.ready();
+    run.handle(Event::Play);
+    let refused = run.until("Play refused", |screen| {
+        matches!(screen.stage, Stage::Failed(_))
+    });
+    assert_eq!(
+        refused.stage,
+        Stage::Failed("fa\u{fffd}st is no longer offered. Pick another build.".into())
+    );
+    assert_eq!(fixture.settings().build.as_deref(), Some("fa\nst"));
 }

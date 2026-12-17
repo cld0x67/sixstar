@@ -16,7 +16,7 @@ use crate::engine::state::DataFolder;
 use crate::ui::screen::{BuildCard, BuildOffer, BuildSource, BuildWork, Builds};
 use crate::ui::words;
 
-use super::{Kind, Message, Worker, deliver, progress_shown};
+use super::{Kind, Message, Unopened, Worker, deliver, progress_shown};
 
 /// What the launcher knows of the builds beside the choice the settings keep.
 #[derive(Default)]
@@ -194,9 +194,18 @@ impl Worker {
         if running || self.external_game.is_some() {
             return Some(words::BUILDS_WHILE_PLAYING.to_owned());
         }
-        self.job
-            .is_some()
-            .then(|| words::BUILDS_WHILE_SETTING_UP.to_owned())
+        if self.state.is_none()
+            && let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
+                &self.state_problem
+        {
+            return Some(sentence.clone());
+        }
+        match &self.job {
+            Some(job) if job.kind == Kind::Winecfg => Some(words::WINECFG_OPEN.to_owned()),
+            Some(job) if job.kind == Kind::Reset => Some(words::WINDOWS_FOLDER.to_owned()),
+            Some(_) => Some(words::BUILDS_WHILE_SETTING_UP.to_owned()),
+            None => None,
+        }
     }
 
     /// Why Play waits: an install or removal of a build under way.
@@ -285,7 +294,6 @@ impl Worker {
                 let installed = install(&data, &build, &release, &cancel, &mut |progress| {
                     tell(Worked::Progress(progress));
                 });
-                // The claim goes before the launcher hears that the install ended.
                 drop(data);
                 tell(Worked::Installed(installed));
             }
@@ -544,7 +552,7 @@ impl Worker {
                 Some(work) if work.id == build.id => Some(if work.removing {
                     BuildWork::Removing
                 } else {
-                    work.progress.map_or(BuildWork::LookingUp, |progress| {
+                    work.progress.map_or(BuildWork::Starting, |progress| {
                         BuildWork::Installing(progress_shown(progress))
                     })
                 }),

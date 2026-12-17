@@ -287,6 +287,16 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
     assert_eq!(opened.focused().as_deref(), Some("Change build"));
 }
 
+/// B3-b: the sheet closing because another page opens leaves the keyboard off the hidden CHANGE.
+#[test]
+fn the_sheet_closing_for_another_page_leaves_focus_off_the_hidden_change() {
+    let opened = Opened::new(&sheet(three()), SIZES[0]);
+    let mut builds = three();
+    builds.page = Page::Builds;
+    opened.display(&builds);
+    assert_ne!(opened.focused().as_deref(), Some("Change build"));
+}
+
 /// B3-a: Play shows as many cards as it has room for, the first ones in the list's order with
 /// the chosen one always among them; the sheet shows them all.
 #[test]
@@ -526,6 +536,41 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
         opened.assert_tidy_in_view(&format!("installing at {width}x{height}"));
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
+
+    // An install still looking up its release: the same work and its Cancel.
+    let mut starting = page();
+    starting.builds.cards[1].work = Some(BuildWork::Starting);
+    opened.display(&starting);
+    opened.text("Checking for updates…");
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Install Fast")
+    );
+    assert!(!opened.control("Update Wide").enabled);
+    assert!(!opened.control("Remove Wide").enabled);
+    opened
+        .headless
+        .click(opened.control("Cancel the install of Fast").edges.centre());
+    assert_eq!(opened.events(), [Event::CancelBuild]);
+
+    // A build being removed cannot be picked.
+    let mut removing = page();
+    removing.builds.cards[2].work = Some(BuildWork::Removing);
+    opened.display(&removing);
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Select Wide")
+    );
+
+    // With no maker build offered, checking has nothing to ask.
+    let mut alone = page();
+    alone.builds.cards.truncate(1);
+    opened.display(&alone);
+    assert!(!opened.control("Check for updates of the builds").enabled);
 
     // While the game runs: why, and nothing but SELECT does anything.
     let mut playing = page();

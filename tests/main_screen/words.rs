@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{Access, Origin, Progress, Reason, Screen, Slot, Stage, Step};
 
 use crate::common::screens::{self, SIZES, filled};
@@ -390,7 +391,11 @@ fn switches_say_what_they_let_the_game_do() {
         },
         SIZES[0],
     );
+    // The build cards are radio buttons; only the switches say what the game may use.
     let lines = opened.controls().into_iter().filter_map(|node| {
+        if node.role != AccessibleRole::Switch {
+            return None;
+        }
         let checked = node.checked?;
         Some((node.name, checked, node.description))
     });
