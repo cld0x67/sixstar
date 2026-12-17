@@ -6,7 +6,7 @@ use i_slint_core::{MotionPreference, context};
 use sixstar::ui::{Access, Screen, Stage};
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::DrawnText;
+use crate::common::tree::{self, DrawnText, Edges};
 use crate::common::{Picture, Rgb};
 use crate::opened::Opened;
 
@@ -37,42 +37,58 @@ fn contrast_knows_the_published_values() {
     assert_eq!(rounded([0x77; 3], [255; 3]), 4.48);
 }
 
-/// The lowest contrast of a text against the pixels around it: no letter reaches those, and the
-/// page and the bars run on evenly behind the text, so the brightest of them is among these.
-pub(crate) fn lowest_contrast(picture: &Picture, text: &DrawnText) -> f64 {
-    picture
-        .around(text.ink)
-        .map(|behind| contrast(text.color, behind))
-        .fold(f64::INFINITY, f64::min)
-}
-
-/// [`lowest_contrast`] of `texts[index]`, leaving out the ring pixels another text's box stands
-/// on: a line packed tight under another has that one's descender on its ring, and what is
-/// behind this text is not that letter.
-pub(crate) fn lowest_contrast_clear_of_others(
+/// The lowest contrast of `texts[index]` against the pixels around it: no letter reaches those,
+/// and the page and the bars run on evenly behind the text, so the brightest of them is among
+/// these. A ring pixel is left out when another text's letters stand on it, or when a shape the
+/// window draws after the text covers it: neither is what lies behind this text.
+pub(crate) fn lowest_contrast(
+    opened: &Opened,
     picture: &Picture,
     texts: &[DrawnText],
     index: usize,
 ) -> f64 {
-    let edges = texts[index].ink;
+    let text = &texts[index];
+    let edges = text.ink;
     let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
     let (top, bottom) = (edges.top.floor() as usize - 1, edges.bottom.ceil() as usize);
+    let ring = Edges {
+        left: left as f32,
+        top: top as f32,
+        right: right as f32 + 1.0,
+        bottom: bottom as f32 + 1.0,
+    };
+    let over = tree::painted_after_over(&opened.window, text, ring);
     let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
     let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
     let inside = |&(x, y): &(usize, usize)| {
         let (x, y) = (x as f32, y as f32);
         texts.iter().enumerate().any(|(other, drawn)| {
             other != index
-                && drawn.edges.left <= x
-                && x < drawn.edges.right
-                && drawn.edges.top <= y
-                && y < drawn.edges.bottom
+                && drawn.ink.left <= x
+                && x < drawn.ink.right
+                && drawn.ink.top <= y
+                && y < drawn.ink.bottom
         })
     };
-    rows.chain(columns)
-        .filter(|pixel| !inside(pixel))
-        .map(|(x, y)| contrast(texts[index].color, picture.pixel(x, y)))
-        .fold(f64::INFINITY, f64::min)
+    let covered = |&(x, y): &(usize, usize)| {
+        let (x, y) = (x as f32, y as f32);
+        over.iter().any(|shape| {
+            shape.left < x + 1.0 && x < shape.right && shape.top < y + 1.0 && y < shape.bottom
+        })
+    };
+    let mut lowest = f64::INFINITY;
+    for pixel in rows.chain(columns) {
+        if inside(&pixel) || covered(&pixel) {
+            continue;
+        }
+        lowest = lowest.min(contrast(text.color, picture.pixel(pixel.0, pixel.1)));
+    }
+    assert!(
+        lowest.is_finite(),
+        "{}: every pixel around the text is covered by other things",
+        text.text
+    );
+    lowest
 }
 
 #[test]
@@ -83,8 +99,9 @@ fn every_text_stands_out_from_what_is_behind_it() {
         for (width, height) in SIZES {
             opened.headless.point_at((1.0, 1.0));
             let picture = opened.headless.picture(width, height);
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(
                     contrast >= 4.5,
                     "{state} at {width}x{height}: {contrast:.2} for {text:?}"
@@ -96,8 +113,9 @@ fn every_text_stands_out_from_what_is_behind_it() {
                 opened.headless.point_at(control.edges.centre());
                 opened.settle();
                 let picture = opened.headless.picture(width, height);
-                for text in opened.texts() {
-                    let contrast = lowest_contrast(&picture, &text);
+                let texts = opened.texts();
+                for (index, text) in texts.iter().enumerate() {
+                    let contrast = lowest_contrast(&opened, &picture, &texts, index);
                     assert!(
                         contrast >= 4.5 || !control.edges.contains(text.edges),
                         "{state} at {width}x{height}, pointer on {}: {contrast:.2} for {text:?}",

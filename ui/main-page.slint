@@ -422,7 +422,7 @@ component SlotRow inherits Rectangle {
 
     lines := VerticalLayout {
         x: 0;
-        y: floor((parent.height - self.height) / 2px - 1) * 1px;
+        y: floor((parent.height - self.height) / (2 * Size.px) - 1) * Size.px;
         width: button.x - 20 * Size.px;
         height: self.preferred-height;
 
@@ -477,7 +477,7 @@ component SlotRow inherits Rectangle {
 
                 path := PathLine {
                     x: root.inset;
-                    y: round((parent.height - self.height) / 2px) * 1px;
+                    y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                     width: parent.width - 2 * root.inset;
                     visible: root.filled;
                     path: root.slot.path;
@@ -537,7 +537,7 @@ component SlotRow inherits Rectangle {
     button := TextButton {
         x: parent.width - self.width;
         // Its word on the field's middle.
-        y: lines.y + room.y + round((room.height - 22 * Size.px) / 2px) * 1px;
+        y: lines.y + room.y + round((room.height - 22 * Size.px) / (2 * Size.px)) * Size.px;
         text: root.filled ? "CHANGE" : root.choose-text;
         name: root.filled ? root.change-name : root.choose-name;
         activated => {
@@ -785,6 +785,7 @@ component CrashPanel inherits Rectangle {
     /// The room from its top down to what lies under it.
     in property <length> room;
     private property <length> pad: Size.at(8, 10);
+    private property <length> line-pad: 4 * Size.px;
     private property <length> line: 17 * Size.px;
     /// The buttons stand in one row where the panel is wide enough for both.
     private property <bool> one-row: fix.width + 18 * Size.px + copy.width <= self.width - 2 * self.pad - 3 * Size.px;
@@ -792,7 +793,7 @@ component CrashPanel inherits Rectangle {
     /// What the panel takes beside the box of lines.
     private property <length> around: 2 * self.pad + 24 * Size.px + 6 * Size.px + 8 * Size.px + self.buttons-height;
     private property <int> rows: clamp(
-        floor((self.room - self.around - 14 * Size.px) / self.line), 1, max(1, MainView.log.length));
+        floor((self.room - self.around - 2 * self.line-pad) / self.line), 1, max(1, MainView.log.length));
 
     height: self.around + box.height;
     background: Theme.card.with-alpha(86%);
@@ -829,7 +830,7 @@ component CrashPanel inherits Rectangle {
         x: root.pad + 3 * Size.px;
         y: root.pad + 24 * Size.px + 6 * Size.px;
         width: parent.width - self.x - root.pad;
-        height: root.rows * root.line + 14 * Size.px;
+        height: root.rows * root.line + 2 * root.line-pad;
         background: Theme.field;
         border-width: 1 * Size.px;
         border-color: Theme.white.with-alpha(14%);
@@ -838,7 +839,7 @@ component CrashPanel inherits Rectangle {
             /// Its place among the lines the box shows; below 0, it is one of those left out.
             property <int> place: index - (MainView.log.length - root.rows);
             x: 10 * Size.px;
-            y: 7 * Size.px + self.place * root.line;
+            y: root.line-pad + self.place * root.line;
             width: parent.width - 2 * self.x;
             height: root.line;
             visible: self.place >= 0;

@@ -86,15 +86,6 @@ impl Picture {
         })
     }
 
-    /// The pixels of the frame, one pixel wide, around these edges.
-    pub(crate) fn around(&self, edges: Edges) -> impl Iterator<Item = Rgb> {
-        let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
-        let (top, bottom) = (edges.top.floor() as usize - 1, edges.bottom.ceil() as usize);
-        let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
-        let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
-        rows.chain(columns).map(|(x, y)| self.pixel(x, y))
-    }
-
     /// Writes a binary PPM, which image viewers open.
     pub(crate) fn write(&self, path: &Path) {
         let mut file = ppm_header(self.width, self.height).into_bytes();

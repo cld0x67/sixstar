@@ -183,8 +183,9 @@ fn each_step_is_drawn_tidy_and_readable_at_both_sizes() {
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{step}-{width}x{height}.ppm")));
             opened.assert_tidy(&format!("{step} at {width}x{height}"));
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(
                     contrast >= 4.5,
                     "{step} at {width}x{height}: {contrast:.2} for {text:?}"

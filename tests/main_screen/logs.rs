@@ -49,8 +49,9 @@ fn logs_list_the_newest_first_with_time_and_ending_beside_the_chosen_text() {
             last.starts_with("00:14:") && last.contains(" game   line "),
             "{width}x{height}: {last} after the log"
         );
-        for text in opened.texts() {
-            let contrast = lowest_contrast(&picture, &text);
+        let texts = opened.texts();
+        for (index, text) in texts.iter().enumerate() {
+            let contrast = lowest_contrast(&opened, &picture, &texts, index);
             assert!(
                 contrast >= 4.5,
                 "{width}x{height}: {contrast:.2} for {text:?}"
@@ -201,7 +202,8 @@ fn long_log_shows_a_bar_to_drag_to_its_end() {
             .into_iter()
             .find(|scroll_box| scroll_box.contains(first))
             .unwrap_or_else(|| panic!("{what}: no box around the log"));
-        // The one painted shape right of the log's lines.
+        // The one painted shape right of the log's lines, inside the box: the skyline's
+        // antennae stand past the box's bottom.
         let bar = || {
             painted(&opened.window)
                 .into_iter()
@@ -209,6 +211,8 @@ fn long_log_shows_a_bar_to_drag_to_its_end() {
                     shape.left >= log.right
                         && shape.left < log.right + 16.0
                         && shape.right - shape.left <= 6.0
+                        && shape.top >= log.top
+                        && shape.bottom <= log.bottom
                 })
                 .unwrap_or_else(|| panic!("{what}: no bar"))
         };

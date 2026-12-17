@@ -923,11 +923,18 @@ fn every_animation_takes_the_main_screen_switches_motion() {
         microphone,
         "Microphone",
     );
+    // The 8-bit picture rounds each channel's premultiplied composite, so a small change between
+    // two nearby colours measures a few steps off: the tolerance allows four steps of its distance.
+    let half_tolerance = |from: Rgb, to: Rgb| {
+        let distance = f64::from(sum(to) - sum(from)).abs().max(1.0);
+        0.06 + 4.0 / distance
+    };
     let filled = main.moved(&opened, size, duration);
     assert_starts_where_it_was(main.what, filled[0], filled[1]);
     let main_half = progress(filled[1], filled[2], filled[4]);
+    let tolerance = half_tolerance(filled[1], filled[4]);
     assert!(
-        (main_half - EASE_OUT_AT_HALF).abs() <= 0.06 && filled[3] == filled[4],
+        (main_half - EASE_OUT_AT_HALF).abs() <= tolerance && filled[3] == filled[4],
         "the main screen's switch: {filled:?}, {main_half:.3} halfway"
     );
     assert_square_slides(&main, &opened, size, duration);
@@ -947,8 +954,9 @@ fn every_animation_takes_the_main_screen_switches_motion() {
             "{what}: nothing moves: {start:?}"
         );
         let half = progress(start, halfway, stopped);
+        let tolerance = half_tolerance(start, stopped);
         assert!(
-            (half - main_half).abs() <= 0.06 && (half - EASE_OUT_AT_HALF).abs() <= 0.06,
+            (half - main_half).abs() <= tolerance && (half - EASE_OUT_AT_HALF).abs() <= tolerance,
             "{what}: {half:.3} of the way halfway, the main screen's switch {main_half:.3}"
         );
         assert!(

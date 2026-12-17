@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 use crate::common::screens;
 use crate::common::tree::{self, Edges};
 use crate::common::{Picture, Rgb};
-use crate::look::lowest_contrast_clear_of_others;
+use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
 /// The sizes a window is checked at: the smallest one, the measured one, two between that and the
@@ -267,7 +267,7 @@ fn pictures_of_every_place_at_three_sizes_with_every_text_readable() {
             picture.write(&dir.join(format!("{place}-{width}x{height}.ppm")));
             let texts = opened.texts();
             for (index, text) in texts.iter().enumerate() {
-                let contrast = lowest_contrast_clear_of_others(&picture, &texts, index);
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
             }
         }
@@ -297,7 +297,7 @@ fn play_ready_with_the_sandbox_off_is_readable_at_every_size() {
         opened.assert_tidy(&what);
         let texts = opened.texts();
         for (index, text) in texts.iter().enumerate() {
-            let contrast = lowest_contrast_clear_of_others(&picture, &texts, index);
+            let contrast = lowest_contrast(&opened, &picture, &texts, index);
             assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
         }
     }

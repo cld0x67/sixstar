@@ -249,6 +249,42 @@ pub(crate) fn drawn_over(window: &impl ComponentHandle, text: &DrawnText) -> Vec
         .collect()
 }
 
+/// Every painted shape the window draws after `text` that reaches into `area`: what stands on
+/// top of or beside the text rather than behind it.
+pub(crate) fn painted_after_over(
+    window: &impl ComponentHandle,
+    text: &DrawnText,
+    area: Edges,
+) -> Vec<Edges> {
+    let adapter = WindowInner::from_pub(window.window()).window_adapter();
+    let items = visible_items(window);
+    let at = items
+        .iter()
+        .position(|item| {
+            drawn_text(item, &adapter).is_some_and(|drawn| {
+                drawn.text == text.text
+                    && drawn.color == text.color
+                    && drawn.size.to_bits() == text.size.to_bits()
+                    && drawn.edges == text.edges
+                    && drawn.ink == text.ink
+                    && drawn.is_cut == text.is_cut
+                    && drawn.is_clipped == text.is_clipped
+            })
+        })
+        .unwrap_or_else(|| panic!("{text:?}: not drawn"));
+    items[at + 1..]
+        .iter()
+        .filter(|item| paints(item))
+        .map(Edges::of)
+        .filter(|edges| {
+            edges.left < area.right
+                && area.left < edges.right
+                && edges.top < area.bottom
+                && area.top < edges.bottom
+        })
+        .collect()
+}
+
 /// A shape inside an `opacity: 0` layer paints nothing.
 fn faded_out(item: &ItemRc) -> bool {
     let mut ancestor = item.parent_item(ParentItemTraversalMode::StopAtPopups);

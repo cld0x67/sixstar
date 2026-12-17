@@ -131,8 +131,9 @@ fn every_text_of_play_stands_out_from_what_is_behind_it() {
             opened.headless.point_at((1.0, 1.0));
             opened.settle();
             let picture = opened.headless.picture(width, height);
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(
                     contrast >= 4.5,
                     "{state} at {width}x{height}: {contrast:.2} for {text:?}"
@@ -145,8 +146,9 @@ fn every_text_of_play_stands_out_from_what_is_behind_it() {
     opened.settle();
     for (width, height) in SIZES {
         let picture = opened.headless.picture(width, height);
-        for text in opened.texts() {
-            let contrast = lowest_contrast(&picture, &text);
+        let texts = opened.texts();
+        for (index, text) in texts.iter().enumerate() {
+            let contrast = lowest_contrast(&opened, &picture, &texts, index);
             assert!(
                 contrast >= 4.5,
                 "the question at {width}x{height}: {contrast:.2} for {text:?}"

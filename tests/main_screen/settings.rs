@@ -679,7 +679,7 @@ fn sandbox_off_puts_a_red_line_on_the_main_screen_that_cannot_be_closed() {
                 "{state} at {width}x{height}: not red: {red} {green} {blue}"
             );
             assert!(
-                lowest_contrast(&picture, &line) >= 4.5,
+                lowest_contrast(&opened, &picture, std::slice::from_ref(&line), 0) >= 4.5,
                 "{state} at {width}x{height}"
             );
             opened.assert_tidy(&format!("{state} at {width}x{height}"));
@@ -1327,8 +1327,9 @@ fn every_settings_text_stands_out_from_what_is_behind_it() {
             }
             opened.headless.point_at((1.0, 1.0));
             let picture = opened.headless.picture(width, height);
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(
                     contrast >= 4.5,
                     "{:?} asking {asking:?} at {width}x{height}: {contrast:.2} for {text:?}",
@@ -1539,7 +1540,7 @@ fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
             let name = format!("{spot:?}").replace(['(', ')'], "-");
             picture.write(&pictures().join(format!("unsaved-{name}-{width}x{height}.ppm")));
             let line = opened.text(D11);
-            let contrast = lowest_contrast(&picture, &line);
+            let contrast = lowest_contrast(&opened, &picture, std::slice::from_ref(&line), 0);
             assert!(
                 contrast >= 4.5,
                 "{spot:?} at {width}x{height}: {contrast:.2}"
@@ -1602,8 +1603,9 @@ fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build
                 let row = &words[at.saturating_sub(2)..words.len().min(at + 3)];
                 assert!(row.iter().any(|word| word == sentence), "{what}: {words:?}");
             }
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(contrast >= 4.5, "{what}: {contrast:.2} for {text:?}");
             }
             opened.assert_tidy_in_view(&what);

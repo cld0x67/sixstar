@@ -186,7 +186,7 @@ component Row inherits Rectangle {
 
     words := VerticalLayout {
         x: 0;
-        y: round((parent.height - self.height) / 2px) * 1px;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
         width: root.words-width;
         height: self.preferred-height;
         spacing: 2 * Size.px;
@@ -690,7 +690,7 @@ component ProtonSection inherits VerticalLayout {
 
         build := Picker {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             arrow-size: root.arrow-size;
             value: SettingsView.builds[SettingsView.build];
             value-dim: SettingsView.build-refused != "";
@@ -721,7 +721,7 @@ component ProtonSection inherits VerticalLayout {
 
         Switch {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: toggle.name;
             on: root.is-on(index);
             activated => {
@@ -738,7 +738,7 @@ component ProtonSection inherits VerticalLayout {
 
         winecfg := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "OPEN WINECFG";
             //the name a screen reader says for OPEN WINECFG.
             name: "Open winecfg";
@@ -759,7 +759,7 @@ component ProtonSection inherits VerticalLayout {
 
         reset := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "RESET";
             //the name a screen reader says for RESET.
             name: "Reset Windows folder";
@@ -787,7 +787,7 @@ component ProtonSection inherits VerticalLayout {
 
         add := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "ADD VARIABLE";
             //the name a screen reader says for ADD VARIABLE.
             name: "Add variable";
@@ -812,7 +812,7 @@ component ProtonSection inherits VerticalLayout {
 
         remove := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             //the button and the name a screen reader says for it.
             text: "REMOVE";
             name: "Remove " + variable;
@@ -839,7 +839,7 @@ component FoldersSection inherits VerticalLayout {
 
         change := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "CHANGE";
             //the name a screen reader says for CHANGE.
             name: "Change data folder";
@@ -860,7 +860,7 @@ component FoldersSection inherits VerticalLayout {
 
         add := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "ADD FOLDER";
             name: "Add folder";
             activated => {
@@ -883,7 +883,7 @@ component FoldersSection inherits VerticalLayout {
 
         switch := Switch {
             x: remove.x - self.width - 16 * Size.px;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             //the name a screen reader says for the switch.
             name: "Writable: " + folder.path;
             on: folder.writable;
@@ -894,7 +894,7 @@ component FoldersSection inherits VerticalLayout {
 
         remove := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             //the button and the name a screen reader says for it.
             text: "REMOVE";
             name: "Remove " + folder.path;
@@ -962,7 +962,7 @@ component UpdatesSection inherits VerticalLayout {
 
         check := TextButton {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "CHECK NOW";
             name: "Check now";
             activated => {
@@ -981,7 +981,7 @@ component UpdatesSection inherits VerticalLayout {
 
         Switch {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: "Check every day";
             on: SettingsView.daily;
             activated => {
@@ -1008,7 +1008,7 @@ component AdvancedSection inherits VerticalLayout {
 
         Switch {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: "Sandbox";
             on: !SettingsView.sandbox-off;
             property <bool> asking: Question.asking == Asking.sandbox-off;
@@ -1056,7 +1056,7 @@ component AdvancedSection inherits VerticalLayout {
 
         picker := Picker {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             arrow-size: root.arrow-size;
             value: setting.value;
             chosen: setting.chosen;
@@ -1082,7 +1082,7 @@ component InterfaceSizeSection inherits VerticalLayout {
 
         size := Picker {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             arrow-size: Size.at(26, 28);
             value: SettingsView.interface-sizes[SettingsView.interface-size];
             chosen: SettingsView.interface-size;
@@ -1108,7 +1108,7 @@ component StartMaximizedSection inherits VerticalLayout {
 
         Switch {
             x: parent.width - self.width;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             // PLACEHOLDER(copy): what a screen reader calls the switch; the part's row in the
             // list has the row's own name.
             name: "Start the window maximized";
@@ -1143,8 +1143,8 @@ component QuestionBox inherits Rectangle {
         }
 
         box := Rectangle {
-            x: round((parent.width - self.width) / 2px) * 1px;
-            y: round((parent.height - self.height) / 2px) * 1px;
+            x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             width: min(460 * Size.px, parent.width - 56 * Size.px);
             height: words.preferred-height + 30 * Size.px + 24 * Size.px + 22 * Size.px;
             background: Theme.arrow;
@@ -1330,6 +1330,11 @@ export component SettingsPage inherits Rectangle {
     changed shown => {
         root.start-over();
     }
+    // Logs is a part of Settings, so `shown` and the chosen section stay as they were: its page
+    // still puts the form for a new variable away.
+    changed logs => {
+        root.start-over();
+    }
 
     function start-over() {
         body.to-top();
@@ -1456,7 +1461,7 @@ export component SettingsPage inherits Rectangle {
 
     heading := Text {
         x: root.part-x;
-        y: root.top + Size.at(4, 12) + round((24 * Size.px - self.height) / 2px) * 1px;
+        y: root.top + Size.at(4, 12) + round((24 * Size.px - self.height) / (2 * Size.px)) * Size.px;
         height: self.preferred-height;
         text: root.logs ? "LOGS" : root.part-name(SettingsView.section);
         color: Theme.white;
