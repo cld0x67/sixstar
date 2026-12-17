@@ -69,7 +69,21 @@ export struct StepView {
 
 export enum Panel { none, getting, crash }
 
+/// The button beside the advice that runs its fix with administrator rights.
+export enum Elevation { none, offered, running }
+
 export global MainView {
+    /// The game runs in the sandbox, as on Linux. Elsewhere the sandbox's switches and pages are
+    /// left out.
+    in property <bool> sandboxed: true;
+    /// The permanent lines of a system where the game runs without a sandbox and that nobody played
+    /// it on through Sixstar; empty on Linux.
+    in property <string> no-sandbox-line;
+    in property <string> untested-line;
+    /// The mark of a graphics card nobody played the game with; empty for a tested one.
+    in property <string> untested-card;
+    in property <Elevation> elevation;
+
     in property <SlotView> folder;
     in property <SlotView> exe;
 
@@ -116,6 +130,7 @@ export global MainView {
     callback pick-profile(index: int);
     callback copy-report();
     callback open-full-log();
+    callback elevate();
 }
 
 component Line inherits Text {
@@ -1023,6 +1038,9 @@ export component MainPage inherits Rectangle {
     private property <length> panel-bottom: self.stars-y - Stars.glow-reach - 4 * Size.px;
     private property <length> panel-top: status.y + status.height + Size.at(8, 10);
     private property <length> panel-room: self.panel-bottom - self.panel-top;
+    /// The row of the advice's button under the status.
+    private property <length> elevate-room: MainView.elevation != Elevation.none
+        ? elevate.height + Size.at(4, 6) : 0px;
 
     folder := SlotRow {
         x: root.left-x;
@@ -1107,9 +1125,10 @@ export component MainPage inherits Rectangle {
         x: root.left-x;
         y: play.y + play.height + Size.at(7, 10);
         width: root.left-width;
-        // A panel below has room for two lines above it, whatever the status says.
+        // A panel below has room for two lines above it, whatever the status says, and the
+        // button of an advice keeps its row above the stars.
         height: min(self.preferred-height, MainView.panel != Panel.none
-            ? 2 * self.line : root.panel-bottom - self.y);
+            ? 2 * self.line : root.panel-bottom - self.y - root.elevate-room);
         text: MainView.status;
         color: MainView.status-is-problem ? Theme.error : Theme.body;
         font-size: 15 * Size.px;
@@ -1121,6 +1140,19 @@ export component MainPage inherits Rectangle {
             ? AccessibleLiveness.off : AccessibleLiveness.polite;
         /// One line of it.
         property <length> line: 22 * Size.px;
+    }
+
+    elevate := TextButton {
+        visible: MainView.elevation != Elevation.none;
+        x: root.left-x;
+        y: status.y + status.height + Size.at(4, 6);
+        // PLACEHOLDER(copy): the button that runs the advice's fix with administrator rights.
+        text: "ELEVATE";
+        name: "Elevate";
+        enabled: MainView.elevation == Elevation.offered;
+        activated => {
+            MainView.elevate();
+        }
     }
 
     // A panel shows only where it has room above the stars: a list of paths to pick from can take
@@ -1162,13 +1194,16 @@ export component MainPage inherits Rectangle {
         version: root.larp-version;
     }
 
+    // The sandbox's switches, on Linux alone: elsewhere the game runs without one, and the window
+    // leaves them out.
     may-use := Heading {
+        visible: MainView.sandboxed;
         x: root.right-x;
         y: card.y + card.height + Size.at(8, 16);
         text: "THE GAME MAY USE";
     }
 
-    Hairline {
+    if MainView.sandboxed: Hairline {
         x: root.right-x;
         y: may-use.y + may-use.height + 4 * Size.px;
         width: root.right-width;
@@ -1192,10 +1227,35 @@ export component MainPage inherits Rectangle {
         }
     }
 
+    // The card the game runs on, where nobody played the game with its maker's cards: beside the
+    // picture that is picked for it.
+    untested := Rectangle {
+        visible: MainView.untested-card != "";
+        x: root.right-x;
+        y: switches.y + switches.height + 8 * Size.px;
+        width: min(card-mark.preferred-width + 16 * Size.px, root.right-width);
+        height: self.visible ? card-mark.height + 8 * Size.px : 0px;
+        border-radius: 2 * Size.px;
+        background: Theme.rail;
+
+        card-mark := Text {
+            x: 8 * Size.px;
+            y: 4 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+            text: MainView.untested-card;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
+        }
+    }
+
     picture := Heading {
         visible: MainView.profiles.length > 0;
         x: root.right-x;
-        y: switches.y + switches.height + 10 * Size.px;
+        y: !MainView.sandboxed ? card.y + card.height + Size.at(8, 16)
+            : untested.visible ? untested.y + untested.height + 6 * Size.px
+            : switches.y + switches.height + 10 * Size.px;
         text: "GRAPHICS";
     }
 

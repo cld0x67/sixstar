@@ -15,7 +15,7 @@ use zbus::names::{InterfaceName, MemberName};
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, OwnedMatchRule};
 
-use crate::ui::screen::Which;
+use crate::ui::screen::{Choice, Which};
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
@@ -31,16 +31,6 @@ static TOKENS: AtomicU32 = AtomicU32::new(0);
 pub struct Portal {
     /// `None` is the session's own bus.
     address: Option<String>,
-}
-
-/// What the person chooses in the desktop's window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Choice {
-    /// The game folder or the game exe.
-    Slot(Which),
-    DataFolder,
-    /// A folder the game may reach beside its own.
-    ExtraFolder,
 }
 
 /// Why no window to choose in could be shown.

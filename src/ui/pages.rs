@@ -13,7 +13,8 @@ use crate::markup::{
     SpotView,
 };
 use crate::ui::screen::{
-    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Spot, Variable,
+    Event, LogLines, LogText, Logs, More, Page, Platform, ProtonSwitch, Screen, Section, Spot,
+    Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -32,7 +33,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         }
         Page::Logs => view.set_page(PageView::Logs),
     }
-    show_more(&view, &screen.more);
+    show_more(&view, &screen.more, screen.platform == Platform::Linux);
     show_unsaved(&view, screen);
     show_logs(&view, &screen.logs, SystemTime::now());
 }
@@ -63,7 +64,8 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
     view.set_unsaved_folder(folder);
 }
 
-fn show_more(view: &SettingsView<'_>, more: &More) {
+/// `sandboxed` on Linux, the one system whose sandbox shows the game extra folders.
+fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     let proton = &more.proton;
     replace(
         &view.get_builds(),
@@ -117,6 +119,7 @@ fn show_more(view: &SettingsView<'_>, more: &More) {
         folders
             .extra
             .iter()
+            .filter(|_| sandboxed)
             .map(|folder| FolderView {
                 path: printable(&folder.path.to_string_lossy()).into(),
                 writable: folder.writable,

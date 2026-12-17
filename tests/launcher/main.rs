@@ -1,20 +1,29 @@
 //! The window's connection to the engine, driven without a window: each test hands in its own
-//! folders, its own system check and its own desktop portal, and reads the screens it gets.
+//! folders, its own system check and its own window to choose in, and reads the screens it gets.
 //!
-//! The connection of the window on Windows and macOS is row P10's; until then these tests run
-//! where the connected launcher exists.
+//! `systems` runs on Linux, Windows and macOS alike. The other modules hold what Linux alone has:
+//! the desktop portal, the sandbox, Proton and the Linux setup, or paths only Linux spells as they
+//! assert them.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(target_os = "linux")]
 mod check;
+#[cfg(target_os = "linux")]
 mod chooser;
 mod harness;
+#[cfg(target_os = "linux")]
 mod kept;
+#[cfg(target_os = "linux")]
 mod more;
+#[cfg(target_os = "linux")]
 mod places;
+#[cfg(target_os = "linux")]
 mod play;
+#[cfg(target_os = "linux")]
 mod search;
+#[cfg(target_os = "linux")]
 mod settings;
+mod systems;
+#[cfg(target_os = "linux")]
 #[path = "../sandbox/trees.rs"]
 #[expect(
     dead_code,
@@ -22,4 +31,6 @@ mod settings;
 )]
 mod trees;
 
-pub(crate) use harness::{CONFIG, EXE, FakeCheck, Home, Run, Setup};
+#[cfg(target_os = "linux")]
+pub(crate) use harness::{CONFIG, EXE};
+pub(crate) use harness::{FakeCheck, Home, Run, Setup};

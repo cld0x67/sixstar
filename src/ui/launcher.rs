@@ -2,42 +2,83 @@
 //! of Settings, the place in front, the system check with what the stars count, and Play with what
 //! it gets ready, starts and stops. All of it runs beside the window, so a drive that sleeps or a
 //! driver that hangs never freezes it.
+//!
+//! Linux has all of it. Windows has neither the sandbox nor Proton: larp itself is the runtime
+//! there. macOS has no system check and no start yet: Play says so, and the rest works as on the
+//! others.
 
+#![cfg_attr(
+    not(any(target_os = "linux", windows)),
+    allow(
+        dead_code,
+        clippy::allow_attributes,
+        reason = "macOS has no system check and no start yet, which read the rest of the state"
+    )
+)]
+
+#[cfg(any(target_os = "linux", windows))]
 mod play;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(target_os = "linux", windows))]
+use std::time::Instant;
 
+#[cfg(target_os = "linux")]
 use crate::engine::audio::{Reach, Way};
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::fetch;
 use crate::engine::find::{
     self, Cancel, ExeAnswer, ExePlace, FolderAnswer, FolderOutcome, FolderPlace, GameFolderHow,
     ProblemKind, Stop,
 };
-use crate::engine::hardware::{self, Card, Computer, Maker, Needs, Problem, Report, Sandbox};
-use crate::engine::launch::{self, Desktop, Game, Start};
-use crate::engine::list::{CardMaker, Larp, Lists, Setting, Size, System};
+#[cfg(target_os = "linux")]
+use crate::engine::hardware::Maker;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::hardware::{self, Card, Computer, Needs, Problem, Report, Sandbox};
+#[cfg(windows)]
+use crate::engine::hardware::{HeapError, Raised};
+#[cfg(target_os = "linux")]
+use crate::engine::launch::Desktop;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::launch::{self, Game, Start};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::list::{CardMaker, Size};
+use crate::engine::list::{Larp, Lists, Setting, System};
+#[cfg(target_os = "linux")]
 use crate::engine::sandbox;
-use crate::engine::setup::{self, Files, Host, Ready, SetupError};
+#[cfg(target_os = "linux")]
+use crate::engine::setup::Host;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::setup::{self, Files, Ready, SetupError};
+#[cfg(target_os = "linux")]
+use crate::engine::state::Proton;
 use crate::engine::state::{
-    self, DataFolder, ExtraFolder, FolderError, Folders, Proton, Section as Part, Settings,
-    StartError, State,
+    self, DataFolder, ExtraFolder, FolderError, Folders, Section as Part, Settings, StartError,
+    State,
 };
 use crate::engine::update::Updates;
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::watch::{Status, Verdict};
-use crate::ui::portal::{Choice, Portal, PortalError};
+#[cfg(windows)]
+use crate::ui::screen::Elevate;
 use crate::ui::screen::{
-    self as shown, Access, Event, Getting, LogLines, LogText, Match, More, Origin, Page, Phase,
-    Progress, ProtonBuild, ProtonSwitch, Readiness, Run, Running, Screen, Section, Slot, Spot,
-    Stage, Step, Variable, Which,
+    self as shown, Access, Choice, Event, LogLines, LogText, Match, More, Origin, Page, Platform,
+    ProtonSwitch, Readiness, Run, Screen, Section, Slot, Spot, Stage, Variable, Which,
 };
-use crate::ui::words;
+#[cfg(any(target_os = "linux", windows))]
+use crate::ui::screen::{Getting, Phase, Progress, Running, Step};
+#[cfg(target_os = "linux")]
+use crate::ui::screen::{ProtonBuild, UntestedCard};
+use crate::ui::{Portal, PortalError, words};
+#[cfg(any(target_os = "linux", windows))]
 use play::{Calls, Job, Kind, Started, Told};
 
 /// The Wayland driver options the Proton section switches, by the variable each sets to 1.
@@ -50,19 +91,39 @@ const LOG_SHOWN: u64 = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(1);
 
 /// How often the launcher looks whether a game started outside the window still runs.
+#[cfg(any(target_os = "linux", windows))]
 const EXTERNAL_POLL: Duration = Duration::from_millis(200);
 /// How long the folders are looked at again after a game outside the window ended while its start
 /// still held them, as it does until it has said how the game ended: a launcher that holds them
 /// longer is another window.
+#[cfg(any(target_os = "linux", windows))]
 const LETTING_GO: Duration = Duration::from_secs(5);
 
 /// Asks the system check; blocks for as long as the drivers take.
+#[cfg(any(target_os = "linux", windows))]
 pub type Check = dyn Fn(&Needs) -> Report + Send + Sync;
 /// Tries the sandbox, for the check.
+#[cfg(target_os = "linux")]
 pub type Trial = dyn Fn() -> Sandbox + Send + Sync;
 /// Takes one line of engine text for the terminal.
 pub type Log = dyn Fn(&str) + Send + Sync;
+/// Brings what the start needs on Windows into the judged data folder: [`setup::prepare`].
+#[cfg(windows)]
+pub type Prepare = fn(
+    &DataFolder,
+    &Files,
+    &fetch::Cancel,
+    &mut dyn FnMut(setup::Event),
+) -> Result<Ready, SetupError>;
+/// Starts the game on Windows as planned: [`launch::start`].
+#[cfg(windows)]
+pub type StartGame = fn(&Start) -> Result<Game, launch::StartError>;
+/// Raises NVIDIA's shader heap for a `larp.exe` to so many MiB with administrator rights, and reads
+/// it again: [`hardware::raise_shader_heap`].
+#[cfg(windows)]
+pub type RaiseShaderHeap = fn(&Path, u32) -> Result<Raised, HeapError>;
 /// Brings what the start needs into the judged data folder: [`setup::prepare`].
+#[cfg(target_os = "linux")]
 pub type Prepare = fn(
     &DataFolder,
     &Files,
@@ -71,6 +132,7 @@ pub type Prepare = fn(
     &mut dyn FnMut(setup::Event),
 ) -> Result<Ready, SetupError>;
 /// Makes the game's Windows folder anew: [`setup::reset_windows_folder`].
+#[cfg(target_os = "linux")]
 pub type ResetWindowsFolder = fn(
     &DataFolder,
     &Files,
@@ -79,6 +141,7 @@ pub type ResetWindowsFolder = fn(
     &mut dyn FnMut(setup::Event),
 ) -> Result<setup::Reset, SetupError>;
 /// Opens Wine's settings window on the game's Windows folder: [`setup::winecfg`].
+#[cfg(target_os = "linux")]
 pub type Winecfg = fn(
     &DataFolder,
     &Files,
@@ -88,6 +151,7 @@ pub type Winecfg = fn(
     &mut dyn FnMut(setup::Event),
 ) -> Result<(), SetupError>;
 /// Starts the game as planned: [`launch::start`].
+#[cfg(target_os = "linux")]
 pub type StartGame =
     fn(&Start, &Desktop, Box<dyn FnMut(Reach) + Send>) -> Result<Game, launch::StartError>;
 
@@ -100,13 +164,21 @@ pub struct Parts {
     pub portal: Portal,
     pub exe_from_folder: fn(&Path, &Cancel) -> Result<FolderAnswer, Stop>,
     pub folder_from_exe: fn(&Path, &Cancel) -> Result<ExeAnswer, Stop>,
+    #[cfg(any(target_os = "linux", windows))]
     pub check: Arc<Check>,
+    #[cfg(target_os = "linux")]
     pub trial: Arc<Trial>,
     pub log: Arc<Log>,
+    #[cfg(any(target_os = "linux", windows))]
     pub prepare: Prepare,
+    #[cfg(target_os = "linux")]
     pub reset: ResetWindowsFolder,
+    #[cfg(target_os = "linux")]
     pub winecfg: Winecfg,
+    #[cfg(any(target_os = "linux", windows))]
     pub start: StartGame,
+    #[cfg(windows)]
+    pub raise_shader_heap: RaiseShaderHeap,
     /// The signed list and the versions the person kept; `None` without a config folder.
     pub updates: Option<Arc<Updates>>,
 }
@@ -125,6 +197,7 @@ impl Parts {
     /// This computer, its session and its user's folders; engine text goes to `log`.
     #[must_use]
     pub fn this_computer(log: Arc<Log>) -> Self {
+        #[cfg(any(target_os = "linux", windows))]
         let computer = Computer::this();
         let folders = Folders::from_environment();
         // The daily check follows the setting the window opens with and is held from the start
@@ -141,7 +214,9 @@ impl Parts {
             portal: Portal::session(),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
+            #[cfg(any(target_os = "linux", windows))]
             check: Arc::new(move |needs: &Needs| hardware::check(&computer, needs)),
+            #[cfg(target_os = "linux")]
             trial: Arc::new(|| match sandbox::check() {
                 Ok(()) => Sandbox::Works,
                 Err(sandbox::Error::BubblewrapMissing) => Sandbox::BubblewrapMissing,
@@ -152,10 +227,20 @@ impl Parts {
                 Err(_) => Sandbox::Untried,
             }),
             log,
+            #[cfg(any(target_os = "linux", windows))]
             prepare: setup::prepare,
+            #[cfg(target_os = "linux")]
             reset: setup::reset_windows_folder,
+            #[cfg(target_os = "linux")]
             winecfg: setup::winecfg,
+            #[cfg(target_os = "linux")]
             start: |start, desktop, told| launch::start(start, desktop, told),
+            #[cfg(windows)]
+            start: launch::start,
+            #[cfg(windows)]
+            raise_shader_heap: |larp, mebibytes| {
+                hardware::raise_shader_heap(larp, mebibytes, hardware::elevate)
+            },
             updates,
         }
     }
@@ -173,7 +258,7 @@ fn open_updates(
         .data_folder
         .clone()
         .unwrap_or_else(|| folders.data.clone());
-    let held = chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false);
+    let held = game_runs(&chosen);
     let lists = Lists::open(&folders.config);
     let started = if held {
         Updates::start_held(lists, &folders.config, None, daily, told)
@@ -181,6 +266,18 @@ fn open_updates(
         Updates::start(lists, &folders.config, None, daily, told)
     };
     started.map(Arc::new)
+}
+
+/// Whether a game of the data folder `chosen` runs, from this window or from outside it.
+#[cfg(any(target_os = "linux", windows))]
+fn game_runs(chosen: &Path) -> bool {
+    chosen.is_absolute() && launch::is_running(chosen).unwrap_or(false)
+}
+
+/// macOS starts no game yet.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn game_runs(_chosen: &Path) -> bool {
+    false
 }
 
 /// The running connection. Dropping it ends its thread once the work under way is done.
@@ -220,9 +317,15 @@ impl Launcher {
     }
 
     /// The window is shown on a display of this size in pixels, which the preset is picked for.
+    #[cfg(any(target_os = "linux", windows))]
     pub fn shown_on(&self, width: u32, height: u32) {
         self.send(Message::Display(Size { width, height }));
     }
+
+    /// The window is shown on a display of this size in pixels. Nothing picks a preset on macOS
+    /// yet, which it would be picked for.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn shown_on(&self, _width: u32, _height: u32) {}
 
     fn send(&self, message: Message) {
         deliver(&self.sender, message);
@@ -255,19 +358,28 @@ enum Message {
     Slow(u64),
     /// The system check's answer, and the parts of the first Play where the signed list names
     /// them.
+    #[cfg(any(target_os = "linux", windows))]
     Checked(Report, Option<Vec<Download>>),
     /// The text of a log, by the number of the read; `None` where it could not be read.
     LogRead(u64, Option<LogLines>),
     /// The installed Protons the picker lists after the tested one.
+    #[cfg(target_os = "linux")]
     Protons(Vec<Build>),
     /// By the number of the judgement, a sentence for each extra folder the sandbox would refuse.
+    #[cfg(target_os = "linux")]
     FoldersJudged(u64, Vec<Option<String>>),
     /// What the job of this number tells.
+    #[cfg(any(target_os = "linux", windows))]
     Job(u64, Told),
+    /// How the shader heap's fix with administrator rights ended.
+    #[cfg(windows)]
+    Raised(Result<Raised, HeapError>),
+    #[cfg(any(target_os = "linux", windows))]
     Display(Size),
 }
 
 /// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Clone, Copy)]
 struct Download {
     part: setup::Part,
@@ -275,8 +387,18 @@ struct Download {
     complete: bool,
 }
 
+/// Every package the first Play downloads on Windows: larp's package and `SDL3.dll`.
+#[cfg(windows)]
+fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
+    vec![
+        (setup::Part::Larp, &files.larp),
+        (setup::Part::ControllerSupport, &files.sdl3),
+    ]
+}
+
 /// Every package the first Play downloads for `files`, by the part of the setup it is. An
 /// installed Proton is not among them: it is used where it lies.
+#[cfg(target_os = "linux")]
 fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
     let Files {
         larp,
@@ -300,6 +422,7 @@ fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
 }
 
 /// An installed Proton the picker lists.
+#[cfg(target_os = "linux")]
 #[derive(Clone)]
 struct Build {
     path: PathBuf,
@@ -308,6 +431,7 @@ struct Build {
 }
 
 /// What the extra folders are judged on: what the sandbox would be given at the next start.
+#[cfg(target_os = "linux")]
 #[derive(Clone, PartialEq, Eq)]
 struct FolderInputs {
     home: PathBuf,
@@ -321,6 +445,7 @@ struct FolderInputs {
     wayland: Option<PathBuf>,
 }
 
+#[cfg(target_os = "linux")]
 impl FolderInputs {
     /// The sandbox of the next start, as far as its folders go. Its extra folders are the person's,
     /// then the folder of the logs.
@@ -406,7 +531,9 @@ struct Worker {
     search: u64,
     cancel: Option<Cancel>,
     choosing: bool,
+    #[cfg(any(target_os = "linux", windows))]
     check: CheckRun,
+    #[cfg(any(target_os = "linux", windows))]
     report: Option<Report>,
     /// What Settings changes, as the person has it. The settings file gets it at each save.
     more: Settings,
@@ -414,10 +541,13 @@ struct Worker {
     settings_part: Page,
     /// The parts of the first Play as the last check counted them; `None` while the signed list
     /// names none.
+    #[cfg(any(target_os = "linux", windows))]
     downloads: Option<Vec<Download>>,
     /// The bytes a part holds that a download brought in since the start without finishing it.
+    #[cfg(any(target_os = "linux", windows))]
     held: Vec<(setup::Part, u64)>,
     /// The version of the Proton build the launcher was tested with.
+    #[cfg(target_os = "linux")]
     tested_proton: String,
     /// The larp releases the signed list names.
     larps: Vec<Larp>,
@@ -426,43 +556,74 @@ struct Worker {
     /// Counts the reads of a log; only the last one's text is shown.
     log_read: u64,
     /// The sandbox switch the last check that started was asked with.
+    #[cfg(target_os = "linux")]
     checked_sandbox_off: Option<bool>,
     /// The Proton build the last check that started was asked with.
+    #[cfg(target_os = "linux")]
     checked_proton: Option<Proton>,
     /// The card maker the last check that started was asked with.
+    #[cfg(any(target_os = "linux", windows))]
     checked_maker: Option<CardMaker>,
     /// The card the system check last named: a later check that names none keeps it.
+    #[cfg(any(target_os = "linux", windows))]
     known_card: Option<Card>,
     /// The installed Proton builds the person chose since the start, kept to choose again.
+    #[cfg(target_os = "linux")]
     installed_protons: Vec<PathBuf>,
     /// The installed GE-Protons found, newest first, then those chosen since the start.
+    #[cfg(target_os = "linux")]
     protons: Vec<Build>,
     /// A build the picker shows that cannot be picked, while the person looks at it.
+    #[cfg(target_os = "linux")]
     viewed_proton: Option<PathBuf>,
     /// Counts the judgements of the extra folders; only the last one's answer is taken.
+    #[cfg(target_os = "linux")]
     folders_judged: u64,
     /// What the extra folders were last judged on, and the answer once it came.
+    #[cfg(target_os = "linux")]
     extra_judged: Option<(FolderInputs, Option<Vec<Option<String>>>)>,
     updates: Option<Arc<Updates>>,
     /// The data folder whose game started outside the window, while the updates are held for it
     /// or the start of that game still holds the folders.
+    #[cfg(any(target_os = "linux", windows))]
     external_game: Option<PathBuf>,
     /// When a game outside the window was first seen ended while its start still held the folders.
+    #[cfg(any(target_os = "linux", windows))]
     letting_go: Option<Instant>,
     /// The job under way: the game from Play to its end, a reset of the Windows folder or winecfg.
+    #[cfg(any(target_os = "linux", windows))]
     job: Option<Underway>,
     /// Counts the jobs; only the one under way is listened to.
+    #[cfg(any(target_os = "linux", windows))]
     jobs: u64,
     /// How the last game ended or why the last Play failed, said until the next Play.
+    #[cfg(any(target_os = "linux", windows))]
     after: Option<Stage>,
     /// The display the window is shown on.
+    #[cfg(any(target_os = "linux", windows))]
     display: Option<Size>,
     /// What the last reset of the Windows folder kept.
+    #[cfg(target_os = "linux")]
     reset_done: Option<String>,
     /// Why the last reset or winecfg failed.
+    #[cfg(target_os = "linux")]
     tool_failure: Option<String>,
+    /// Where the fix of NVIDIA's shader heap stands.
+    #[cfg(windows)]
+    heap: Heap,
     /// The data folder's last judgement against the two game paths, with what it was judged on.
     judged: Option<(Judgement, Result<(), String>)>,
+}
+
+/// The fix of a small NVIDIA shader heap, which runs larp's own `nv-profile` with administrator
+/// rights.
+#[cfg(windows)]
+enum Heap {
+    Untouched,
+    Raising,
+    /// It did not run or did not hold: the sentence with the command that does it by hand stands in
+    /// place of the advice.
+    ByHand(String),
 }
 
 /// What the data folder was judged on: the paths as they were at that moment.
@@ -474,12 +635,14 @@ struct Judgement {
 }
 
 /// A job under way, as far as the window shows it.
+#[cfg(any(target_os = "linux", windows))]
 struct Underway {
     number: u64,
     kind: Kind,
     /// The data folder the job was judged on and uses: the launcher's own claim while it runs.
     data: DataFolder,
     /// The Proton the job began with: it goes on with it, whatever Settings hold since.
+    #[cfg(target_os = "linux")]
     proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
@@ -491,13 +654,16 @@ struct Underway {
     /// no total.
     most_shaders: u64,
     /// The game's sound does not reach the desktop, or the desktop's microphone the game.
+    #[cfg(target_os = "linux")]
     lost: BTreeSet<Lost>,
     /// Wine's settings window is open.
+    #[cfg(target_os = "linux")]
     open: bool,
     /// The person closed the window while the game ran: it closes once the game has ended.
     close_after: bool,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Lost {
     Speakers,
@@ -505,6 +671,7 @@ enum Lost {
 }
 
 /// What the setup brings, step by step, and how fast it downloads.
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Default)]
 struct Gotten {
     steps: Vec<(setup::Part, Step)>,
@@ -517,8 +684,10 @@ struct Gotten {
 }
 
 /// A rate measured over less than this says nothing about the minutes left.
+#[cfg(any(target_os = "linux", windows))]
 const RATE_AFTER: Duration = Duration::from_secs(2);
 
+#[cfg(any(target_os = "linux", windows))]
 impl Gotten {
     fn take(&mut self, event: setup::Event) {
         use setup::Event;
@@ -602,6 +771,7 @@ impl Gotten {
 
 /// The time left at the rate `received` of `total` bytes took over `elapsed`, once there is
 /// enough of both to say.
+#[cfg(any(target_os = "linux", windows))]
 fn time_left(total: u64, received: u64, elapsed: Duration) -> Option<Duration> {
     if elapsed < RATE_AFTER || received == 0 {
         return None;
@@ -614,6 +784,7 @@ fn time_left(total: u64, received: u64, elapsed: Duration) -> Option<Duration> {
 }
 
 /// One check runs at a time; a reason to check again while it runs starts the next one after it.
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CheckRun {
     Idle,
@@ -625,14 +796,24 @@ impl Worker {
     fn new(parts: Parts, show: Box<dyn Fn(Screen) + Send>, sender: mpsc::Sender<Message>) -> Self {
         Self {
             updates: parts.updates.clone(),
+            #[cfg(any(target_os = "linux", windows))]
             external_game: None,
+            #[cfg(any(target_os = "linux", windows))]
             letting_go: None,
+            #[cfg(any(target_os = "linux", windows))]
             job: None,
+            #[cfg(any(target_os = "linux", windows))]
             jobs: 0,
+            #[cfg(any(target_os = "linux", windows))]
             after: None,
+            #[cfg(any(target_os = "linux", windows))]
             display: None,
+            #[cfg(target_os = "linux")]
             reset_done: None,
+            #[cfg(target_os = "linux")]
             tool_failure: None,
+            #[cfg(windows)]
+            heap: Heap::Untouched,
             judged: None,
             parts,
             show,
@@ -650,24 +831,43 @@ impl Worker {
             search: 0,
             cancel: None,
             choosing: false,
+            #[cfg(any(target_os = "linux", windows))]
             check: CheckRun::Idle,
+            #[cfg(any(target_os = "linux", windows))]
             report: None,
             more: Settings::default(),
-            settings_part: Page::Settings(Section::Proton),
+            // The first section with controls of its own on this system.
+            settings_part: Page::Settings(if Platform::THIS == Platform::Linux {
+                Section::Proton
+            } else {
+                Section::Folders
+            }),
+            #[cfg(any(target_os = "linux", windows))]
             downloads: None,
+            #[cfg(any(target_os = "linux", windows))]
             held: Vec::new(),
+            #[cfg(target_os = "linux")]
             tested_proton: String::new(),
             larps: Vec::new(),
             runs: Vec::new(),
             log_read: 0,
+            #[cfg(target_os = "linux")]
             checked_sandbox_off: None,
+            #[cfg(target_os = "linux")]
             checked_proton: None,
+            #[cfg(any(target_os = "linux", windows))]
             checked_maker: None,
+            #[cfg(any(target_os = "linux", windows))]
             known_card: None,
+            #[cfg(target_os = "linux")]
             installed_protons: Vec::new(),
+            #[cfg(target_os = "linux")]
             protons: Vec::new(),
+            #[cfg(target_os = "linux")]
             viewed_proton: None,
+            #[cfg(target_os = "linux")]
             folders_judged: 0,
+            #[cfg(target_os = "linux")]
             extra_judged: None,
         }
     }
@@ -683,29 +883,20 @@ impl Worker {
             (None, Err(_)) => None,
         };
         if let Some((proton, larps)) = listed {
-            self.tested_proton = proton;
+            #[cfg(target_os = "linux")]
+            {
+                self.tested_proton = proton;
+            }
+            #[cfg(not(target_os = "linux"))]
+            drop(proton);
             self.larps = larps;
         }
         self.open_state();
-        self.start_check();
-        self.find_protons();
+        self.look_again();
         self.show();
         loop {
-            let message = if self.external_game.is_some() {
-                match receiver.recv_timeout(EXTERNAL_POLL) {
-                    Ok(message) => message,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        self.watch_external_game();
-                        self.show();
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            } else {
-                match receiver.recv() {
-                    Ok(message) => message,
-                    Err(_disconnected) => return,
-                }
+            let Some(message) = self.next(receiver) else {
+                return;
             };
             match message {
                 Message::Quit => {
@@ -718,12 +909,14 @@ impl Worker {
                     if self.state.is_none() {
                         self.open_state();
                     }
-                    self.start_check();
-                    self.find_protons();
-                    self.extra_judged = None;
+                    self.look_again();
                     self.judged = None;
                 }
+                #[cfg(any(target_os = "linux", windows))]
                 Message::Job(number, told) => self.told(number, told),
+                #[cfg(windows)]
+                Message::Raised(raised) => self.raised(raised),
+                #[cfg(any(target_os = "linux", windows))]
                 Message::Display(size) => self.display = Some(size),
                 Message::Chosen(choice, answer) => self.chosen(choice, answer),
                 Message::Found(search, found) => {
@@ -742,6 +935,7 @@ impl Worker {
                         }
                     }
                 }
+                #[cfg(any(target_os = "linux", windows))]
                 Message::Checked(report, downloads) => {
                     if let Some(card) = report.card.clone() {
                         self.known_card = Some(card);
@@ -754,8 +948,10 @@ impl Worker {
                     }
                     self.report = Some(report);
                     self.downloads = downloads;
-                    let again = self.check == CheckRun::RunningThenAgain
-                        || (self.checked_sandbox_off.is_some() && self.checked_maker != maker);
+                    // A maker other than the one the check began with picks another larp, whose
+                    // size the check judges the space on.
+                    let again =
+                        self.check == CheckRun::RunningThenAgain || self.checked_maker != maker;
                     self.check = CheckRun::Idle;
                     if again {
                         self.start_check();
@@ -766,6 +962,7 @@ impl Worker {
                         self.screen.logs.text = lines.map_or(LogText::Unreadable, LogText::Read);
                     }
                 }
+                #[cfg(target_os = "linux")]
                 Message::Protons(builds) => {
                     self.protons = builds;
                     if let Some(viewed) = &self.viewed_proton
@@ -774,6 +971,7 @@ impl Worker {
                         self.viewed_proton = None;
                     }
                 }
+                #[cfg(target_os = "linux")]
                 Message::FoldersJudged(judged, verdicts) => {
                     if judged == self.folders_judged
                         && let Some((_, answer)) = &mut self.extra_judged
@@ -783,6 +981,42 @@ impl Worker {
                 }
             }
             self.show();
+        }
+    }
+
+    /// The next message; `None` once nobody can send one. While a game started outside the window
+    /// holds the folders, whether it still runs is looked at between messages.
+    #[cfg(any(target_os = "linux", windows))]
+    fn next(&mut self, receiver: &mpsc::Receiver<Message>) -> Option<Message> {
+        while self.external_game.is_some() {
+            match receiver.recv_timeout(EXTERNAL_POLL) {
+                Ok(message) => return Some(message),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.watch_external_game();
+                    self.show();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        receiver.recv().ok()
+    }
+
+    /// The next message; `None` once nobody can send one. macOS starts no game, from outside the
+    /// window or in it.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn next(&self, receiver: &mpsc::Receiver<Message>) -> Option<Message> {
+        receiver.recv().ok()
+    }
+
+    /// Asks again what the person may have installed, plugged in or fixed: the system check, the
+    /// installed Protons and the extra folders.
+    fn look_again(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        self.start_check();
+        #[cfg(target_os = "linux")]
+        {
+            self.find_protons();
+            self.extra_judged = None;
         }
     }
 
@@ -803,38 +1037,46 @@ impl Worker {
         };
         // A start from outside the window holds the folders while its game runs: the window says so
         // instead of that another window is open. The window's own game holds that lock too.
+        #[cfg(any(target_os = "linux", windows))]
         let chosen = Settings::load(&folders.config)
             .settings
             .data_folder
             .unwrap_or_else(|| folders.data.clone());
-        let own_game = self
-            .job
-            .as_ref()
-            .is_some_and(|job| job.kind == Kind::Game && job.data.is_at(&chosen));
-        if !own_game && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
-            if let Some(updates) = &self.updates {
-                updates.game_started();
-            }
-            self.external_game = Some(chosen);
-            self.letting_go = None;
-            self.state_problem = Some(Unopened::Other(words::RUNNING_ELSEWHERE.to_owned()));
-            if !self.touched {
-                self.load(&Settings::load(&folders.config).settings);
-            }
-            return;
-        }
-        let game_job = self.job.as_ref().is_some_and(|job| job.kind == Kind::Game);
-        let released = self.external_game.take().is_some();
-        // A game outside the window ended: the one it watched, or the one its update check was held
-        // for from the start.
-        let held = self.updates.as_deref().is_some_and(Updates::is_held);
-        let ended_outside = !game_job && (released || held);
-        if ended_outside && let Some(updates) = &self.updates {
-            updates.game_ended();
-        }
-        match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
-            Ok(state) => {
+        #[cfg(any(target_os = "linux", windows))]
+        let ended_outside = {
+            let own_game = self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.kind == Kind::Game && job.data.is_at(&chosen));
+            if !own_game && game_runs(&chosen) {
+                if let Some(updates) = &self.updates {
+                    updates.game_started();
+                }
+                self.external_game = Some(chosen);
                 self.letting_go = None;
+                self.state_problem = Some(Unopened::Other(words::RUNNING_ELSEWHERE.to_owned()));
+                if !self.touched {
+                    self.load(&Settings::load(&folders.config).settings);
+                }
+                return;
+            }
+            let game_job = self.job.as_ref().is_some_and(|job| job.kind == Kind::Game);
+            let released = self.external_game.take().is_some();
+            // A game outside the window ended: the one it watched, or the one its update check was
+            // held for from the start.
+            let held = self.updates.as_deref().is_some_and(Updates::is_held);
+            let ended_outside = !game_job && (released || held);
+            if ended_outside && let Some(updates) = &self.updates {
+                updates.game_ended();
+            }
+            ended_outside
+        };
+        match State::open_holding(folders.clone(), self.held_by_job()) {
+            Ok(state) => {
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.letting_go = None;
+                }
                 self.state_problem = None;
                 self.data_folder_problem = None;
                 self.recovered = state
@@ -850,6 +1092,7 @@ impl Worker {
             }
             Err(error) => {
                 self.log("the settings", &error);
+                #[cfg(any(target_os = "linux", windows))]
                 if ended_outside
                     && matches!(
                         error,
@@ -888,6 +1131,7 @@ impl Worker {
 
     /// Lets go once the game started outside the window has ended, without waiting for the window
     /// to come back to the front.
+    #[cfg(any(target_os = "linux", windows))]
     fn watch_external_game(&mut self) {
         let Some(chosen) = self.external_game.as_ref() else {
             return;
@@ -899,9 +1143,7 @@ impl Worker {
         if self.external_game.is_some() {
             return;
         }
-        self.start_check();
-        self.find_protons();
-        self.extra_judged = None;
+        self.look_again();
         self.judged = None;
     }
 
@@ -931,6 +1173,7 @@ impl Worker {
         if self.shown.is_none() {
             self.screen.maximize = settings.start_maximized;
         }
+        #[cfg(target_os = "linux")]
         if let Proton::Installed { path, .. } = &settings.proton
             && !self.installed_protons.contains(path)
         {
@@ -993,46 +1236,70 @@ impl Worker {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn sandbox_off(&self) -> bool {
         self.more.sandbox_off
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     fn start_check(&mut self) {
         if self.check != CheckRun::Idle {
             self.check = CheckRun::RunningThenAgain;
             return;
         }
         self.check = CheckRun::Running;
-        let sandbox_off = self.sandbox_off();
-        self.checked_sandbox_off = Some(sandbox_off);
-        self.checked_proton = Some(self.more.proton.clone());
         self.checked_maker = self.known_card.as_ref().and_then(CardMaker::of);
         let data_folder = match (&self.state, &self.parts.folders) {
             (Some(state), _) => state.data_folder().to_path_buf(),
             (None, Ok(folders)) => folders.data.clone(),
             (None, Err(_)) => PathBuf::from("/"),
         };
-        let (ask, trial) = (Arc::clone(&self.parts.check), Arc::clone(&self.parts.trial));
+        let ask = Arc::clone(&self.parts.check);
         let sender = self.sender.clone();
         // The card of the last check picks larp's release, whose size the space is judged on.
         let card = self.known_card.clone();
-        let (updates, proton, hdr) = (
-            self.updates.clone(),
-            self.more.proton.clone(),
-            self.more.hdr,
-        );
+        let updates = self.updates.clone();
+        #[cfg(target_os = "linux")]
+        let (sandbox_off, trial, proton, hdr) = {
+            let sandbox_off = self.sandbox_off();
+            self.checked_sandbox_off = Some(sandbox_off);
+            self.checked_proton = Some(self.more.proton.clone());
+            (
+                sandbox_off,
+                Arc::clone(&self.parts.trial),
+                self.more.proton.clone(),
+                self.more.hdr,
+            )
+        };
+        // What the start brings for the game on `card`, as the list in use names it.
+        let files_for = move |card: Option<&Card>| {
+            let updates = updates.as_ref()?;
+            #[cfg(target_os = "linux")]
+            let files = Files::for_start(updates, card, &proton);
+            #[cfg(windows)]
+            let files = Files::for_start(updates, card);
+            files.ok()
+        };
         self.spawn("check", move || {
-            let files = updates
-                .as_ref()
-                .and_then(|updates| Files::for_start(updates, card.as_ref(), &proton).ok());
+            let files = files_for(card.as_ref());
             let to_download = files
                 .as_ref()
                 .map_or(0, |files| setup::space_needed(&data_folder, files));
             let needs = Needs {
+                #[cfg(target_os = "linux")]
                 sandbox: if sandbox_off { Sandbox::Off } else { trial() },
+                #[cfg(windows)]
+                sandbox: Sandbox::Off,
+                // larp's package, the runtime beside it and the shader heap are read once a
+                // release is unpacked there.
+                #[cfg(windows)]
+                larp: files
+                    .as_ref()
+                    .map(|files| setup::prepared_larp(&data_folder, files)),
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
+                #[cfg(target_os = "linux")]
                 hdr,
             };
             let report = ask(&needs);
@@ -1040,19 +1307,16 @@ impl Worker {
             // maker is counted from the first answer; a check that names no card keeps the one an
             // earlier check named, as Play does.
             let card = report.card.as_ref().or(card.as_ref());
-            let downloads = updates
-                .as_ref()
-                .and_then(|updates| Files::for_start(updates, card, &proton).ok())
-                .map(|files| {
-                    packages(&files)
-                        .into_iter()
-                        .map(|(part, package)| Download {
-                            part,
-                            size: package.size,
-                            complete: fetch::is_complete(&needs.data_folder, package),
-                        })
-                        .collect()
-                });
+            let downloads = files_for(card).map(|files| {
+                packages(&files)
+                    .into_iter()
+                    .map(|(part, package)| Download {
+                        part,
+                        size: package.size,
+                        complete: fetch::is_complete(&needs.data_folder, package),
+                    })
+                    .collect()
+            });
             deliver(&sender, Message::Checked(report, downloads));
         });
     }
@@ -1119,7 +1383,10 @@ impl Worker {
                     | Section::AddToSteam => {}
                     Section::Proton => {
                         self.more.reset(Part::Proton);
-                        self.viewed_proton = None;
+                        #[cfg(target_os = "linux")]
+                        {
+                            self.viewed_proton = None;
+                        }
                         self.changed(spot);
                     }
                     Section::Folders => {
@@ -1143,6 +1410,7 @@ impl Worker {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
             Event::PickProton(index) => self.pick_proton(index),
             Event::ProtonSwitch(switch, on) => {
                 let more = &mut self.more;
@@ -1188,10 +1456,15 @@ impl Worker {
                 self.more.sandbox_off = off;
                 self.changed(Spot::Sandbox);
             }
+            #[cfg(any(target_os = "linux", windows))]
             Event::Play => self.begin(Kind::Game),
+            #[cfg(target_os = "linux")]
             Event::ResetWindowsFolder => self.begin(Kind::Reset),
+            #[cfg(target_os = "linux")]
             Event::OpenWinecfg => self.begin(Kind::Winecfg),
+            #[cfg(any(target_os = "linux", windows))]
             Event::Stop => self.stop(),
+            #[cfg(any(target_os = "linux", windows))]
             Event::StopAndClose => match &mut self.job {
                 Some(job) if job.started.is_some() => {
                     job.close_after = true;
@@ -1200,24 +1473,62 @@ impl Worker {
                 // The game ended meanwhile, or never started.
                 Some(_) | None => self.screen.close = true,
             },
+            // No game runs on macOS.
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Event::StopAndClose => self.screen.close = true,
+            #[cfg(any(target_os = "linux", windows))]
             Event::CancelGetting => {
                 if let Some(job) = &self.job {
                     job.cancel.cancel();
                 }
             }
-            // Later rows connect these.
+            #[cfg(windows)]
+            Event::Elevate => self.elevate(),
+            // Later rows connect the first five. Only Windows offers a fix that needs
+            // administrator rights.
+            #[cfg(target_os = "linux")]
             Event::PickProfile(_)
             | Event::CopyReport
             | Event::OpenFullLog
             | Event::CheckUpdates
-            | Event::PickProfileSetting(..) => {}
+            | Event::PickProfileSetting(..)
+            | Event::Elevate => {}
+            // Later rows connect the first five. The Proton page, which the others come from, is
+            // left out on Windows.
+            #[cfg(windows)]
+            Event::PickProfile(_)
+            | Event::CopyReport
+            | Event::OpenFullLog
+            | Event::CheckUpdates
+            | Event::PickProfileSetting(..)
+            | Event::PickProton(_)
+            | Event::ResetWindowsFolder
+            | Event::OpenWinecfg => {}
+            // Later rows connect the first five. The Proton page is left out on macOS, which
+            // starts no game yet and offers no fix that needs administrator rights.
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Event::PickProfile(_)
+            | Event::CopyReport
+            | Event::OpenFullLog
+            | Event::CheckUpdates
+            | Event::PickProfileSetting(..)
+            | Event::PickProton(_)
+            | Event::ResetWindowsFolder
+            | Event::OpenWinecfg
+            | Event::Play
+            | Event::Stop
+            | Event::CancelGetting
+            | Event::Elevate => {}
         }
     }
 
     /// Brings `page` to the front. Settings remembers the part it shows, Logs lists the starts
     /// anew, and a build that cannot be picked is shown only while the person looks at it.
     fn open(&mut self, page: Page) {
-        self.viewed_proton = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.viewed_proton = None;
+        }
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
         }
@@ -1229,6 +1540,7 @@ impl Worker {
 
     /// What a setup tells about a part of the first Play: the bytes it holds so far, and that it
     /// is there once it is done.
+    #[cfg(any(target_os = "linux", windows))]
     fn count(&mut self, event: &setup::Event) {
         let (part, bytes) = match event {
             setup::Event::Fetching { part, progress } => match progress.step {
@@ -1253,6 +1565,7 @@ impl Worker {
     /// data folder it began in and runs the Proton it began with: its parts are another folder's
     /// once the person changed the data folder, and its Proton is another one's once they picked
     /// another.
+    #[cfg(target_os = "linux")]
     fn counts(&self, job: &Underway, event: &setup::Event) -> bool {
         let about_proton = matches!(
             event,
@@ -1267,8 +1580,23 @@ impl Worker {
             && (!about_proton || same_build(&job.proton, &self.more.proton))
     }
 
+    /// Whether what `job` tells about a part is about the part the stars count: its parts are
+    /// another folder's once the person changed the data folder.
+    #[cfg(windows)]
+    fn counts(&self, job: &Underway, _event: &setup::Event) -> bool {
+        self.data_folder().as_deref() == Some(job.data.path())
+    }
+
+    /// How far the computer is from the first game: nothing on macOS, which neither checks the
+    /// computer nor gets anything for a start yet.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn readiness(&self) -> Readiness {
+        Readiness::default()
+    }
+
     /// How far the computer is from the first game: the check's verdict, and of every part the
     /// first Play downloads the bytes that are on the computer.
+    #[cfg(any(target_os = "linux", windows))]
     fn readiness(&self) -> Readiness {
         let checked = self
             .report
@@ -1303,6 +1631,7 @@ impl Worker {
     /// folder passes its judgement against the two game paths as they are now. One job runs at a
     /// time: none starts while another runs, and a game refuses to start while a reset or winecfg
     /// runs.
+    #[cfg(any(target_os = "linux", windows))]
     fn begin(&mut self, kind: Kind) {
         if self.job.is_some() || self.ready_to_begin(kind).is_some() {
             return;
@@ -1310,14 +1639,14 @@ impl Worker {
         let Some(updates) = self.updates.clone() else {
             return;
         };
-        let home = self.parts.home.clone();
+        #[cfg(target_os = "linux")]
         let Some((config, person_home)) = self
             .parts
             .folders
             .as_ref()
             .ok()
             .map(|folders| folders.config.clone())
-            .zip(home)
+            .zip(self.parts.home.clone())
         else {
             return;
         };
@@ -1343,7 +1672,11 @@ impl Worker {
             // chosen below are the ones the start records.
             updates.game_started();
         }
-        let files = match Files::for_start(&updates, card, &settings.proton) {
+        #[cfg(target_os = "linux")]
+        let files = Files::for_start(&updates, card, &settings.proton);
+        #[cfg(windows)]
+        let files = Files::for_start(&updates, card);
+        let files = match files {
             Ok(files) => files,
             Err(error) => {
                 (self.parts.log)(&format!("the files of the start: {error}"));
@@ -1355,25 +1688,32 @@ impl Worker {
                 return;
             }
         };
-        if kind == Kind::Game {
-            self.after = None;
-        } else {
-            self.reset_done = None;
-            self.tool_failure = None;
+        match kind {
+            Kind::Game => self.after = None,
+            #[cfg(target_os = "linux")]
+            Kind::Reset | Kind::Winecfg => {
+                self.reset_done = None;
+                self.tool_failure = None;
+            }
         }
         self.jobs = self.jobs.wrapping_add(1);
         let cancel = fetch::Cancel::default();
+        #[cfg(target_os = "linux")]
         let proton = settings.proton.clone();
         let job = Job {
             number: self.jobs,
             kind,
             data: data.clone(),
             files,
+            #[cfg(target_os = "linux")]
             host: Host {
                 person_home,
                 config,
             },
+            #[cfg(windows)]
+            home: self.parts.home.clone(),
             cancel: cancel.clone(),
+            #[cfg(target_os = "linux")]
             extra: settings
                 .extra_folders
                 .iter()
@@ -1388,7 +1728,9 @@ impl Worker {
             updates,
             calls: Calls {
                 prepare: self.parts.prepare,
+                #[cfg(target_os = "linux")]
                 reset: self.parts.reset,
+                #[cfg(target_os = "linux")]
                 winecfg: self.parts.winecfg,
                 start: self.parts.start,
             },
@@ -1399,6 +1741,7 @@ impl Worker {
             number: self.jobs,
             kind,
             data,
+            #[cfg(target_os = "linux")]
             proton,
             cancel,
             getting: Gotten::default(),
@@ -1406,13 +1749,17 @@ impl Worker {
             stopping: false,
             status: Status::default(),
             most_shaders: 0,
+            #[cfg(target_os = "linux")]
             lost: BTreeSet::new(),
+            #[cfg(target_os = "linux")]
             open: false,
             close_after: false,
         });
         let name = match kind {
             Kind::Game => "game",
+            #[cfg(target_os = "linux")]
             Kind::Reset => "reset",
+            #[cfg(target_os = "linux")]
             Kind::Winecfg => "winecfg",
         };
         if let Err(error) = thread::Builder::new()
@@ -1431,25 +1778,35 @@ impl Worker {
     }
 
     /// Says why a job did not begin: beside Play for the game, beside RESET for the others.
+    #[cfg(any(target_os = "linux", windows))]
     fn refused(&mut self, kind: Kind, sentence: String) {
         match kind {
             Kind::Game => self.after = Some(Stage::Failed(sentence)),
+            #[cfg(target_os = "linux")]
             Kind::Reset | Kind::Winecfg => self.tool_failure = Some(sentence),
         }
     }
 
     /// Why a job of this kind cannot begin now, in the sentence the window shows for it; `None`
     /// once both game paths are there and nothing stands in the way.
+    #[cfg(any(target_os = "linux", windows))]
     fn ready_to_begin(&self, kind: Kind) -> Option<String> {
         if let Some(missing) = crate::ui::view::missing_file(&self.screen) {
             return Some(missing.to_owned());
         }
         if let Some(job) = &self.job {
+            #[cfg(target_os = "linux")]
             return Some(match (job.kind, job.started.is_some(), job.open) {
                 (Kind::Game, true, _) => words::ALREADY_RUNNING.to_owned(),
                 (Kind::Winecfg, _, true) => words::WINECFG_OPEN.to_owned(),
                 (Kind::Reset, ..) => words::WINDOWS_FOLDER.to_owned(),
                 (Kind::Game | Kind::Winecfg, ..) => "Getting ready.".to_owned(),
+            });
+            #[cfg(windows)]
+            return Some(if job.started.is_some() {
+                words::ALREADY_RUNNING.to_owned()
+            } else {
+                "Getting ready.".to_owned()
             });
         }
         match self.stage_before_play() {
@@ -1457,18 +1814,20 @@ impl Worker {
             Some(Stage::Checking) => return Some("Checking your computer.".to_owned()),
             _ => {}
         }
-        if kind == Kind::Game {
-            return None;
-        }
-        // The tools write into the data folder only once it was judged against both paths.
-        match &self.judged {
-            Some((_, Ok(()))) => None,
-            Some((_, Err(sentence))) => Some(sentence.clone()),
-            None => Some("Checking your computer.".to_owned()),
+        match kind {
+            Kind::Game => None,
+            // The tools write into the data folder only once it was judged against both paths.
+            #[cfg(target_os = "linux")]
+            Kind::Reset | Kind::Winecfg => match &self.judged {
+                Some((_, Ok(()))) => None,
+                Some((_, Err(sentence))) => Some(sentence.clone()),
+                None => Some("Checking your computer.".to_owned()),
+            },
         }
     }
 
     /// Stops the game beside the window; the screen says R7 until its processes have ended.
+    #[cfg(any(target_os = "linux", windows))]
     fn stop(&mut self) {
         let Some(job) = &mut self.job else {
             return;
@@ -1488,6 +1847,7 @@ impl Worker {
     }
 
     /// What a job told, when it is the one under way.
+    #[cfg(any(target_os = "linux", windows))]
     fn told(&mut self, number: u64, told: Told) {
         let Some(job) = self.job.as_ref().filter(|job| job.number == number) else {
             return;
@@ -1502,6 +1862,7 @@ impl Worker {
         };
         match told {
             Told::Setup(event) => {
+                #[cfg(target_os = "linux")]
                 if job.kind == Kind::Winecfg
                     && event
                         == (setup::Event::Done {
@@ -1513,6 +1874,7 @@ impl Worker {
                 job.getting.take(event);
             }
             Told::Started(started) => job.started = Some(started),
+            #[cfg(target_os = "linux")]
             Told::Reach(Reach { way, reached }) => {
                 let lost = match way {
                     Way::Speakers => Lost::Speakers,
@@ -1532,10 +1894,13 @@ impl Worker {
             }
             Told::Ended(outcome) => {
                 self.after = Some(match outcome.ending.verdict {
+                    #[cfg(target_os = "linux")]
                     Verdict::Stopped => match &outcome.breach {
                         Some(breach) => Stage::Advised(words::breach(breach).to_owned()),
                         None => Stage::Stopped,
                     },
+                    #[cfg(windows)]
+                    Verdict::Stopped => Stage::Stopped,
                     Verdict::Ended => Stage::Closed,
                     Verdict::Crashed(_) => Stage::Crashed(outcome.ending.last_lines),
                 });
@@ -1546,15 +1911,18 @@ impl Worker {
                 self.finish();
                 self.refused(kind, sentence);
             }
+            #[cfg(target_os = "linux")]
             Told::Reset(kept) => {
                 self.reset_done = Some(words::reset_done(&kept));
                 self.finish();
             }
+            #[cfg(target_os = "linux")]
             Told::Closed => self.finish(),
         }
     }
 
     /// The job under way has ended.
+    #[cfg(any(target_os = "linux", windows))]
     fn finish(&mut self) {
         let Some(job) = self.job.take() else {
             return;
@@ -1570,6 +1938,7 @@ impl Worker {
     }
 
     /// The window is gone: the game it started ends with it, and so does anything getting ready.
+    #[cfg(any(target_os = "linux", windows))]
     fn quit(&mut self) {
         if let Some(job) = &self.job {
             job.cancel.cancel();
@@ -1581,6 +1950,10 @@ impl Worker {
         }
     }
 
+    /// The window is gone. macOS started nothing that would outlive it.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn quit(&self) {}
+
     /// A change in Settings, made with the control at `spot`: kept like the others.
     fn changed(&mut self, spot: Spot) {
         self.touched = true;
@@ -1588,6 +1961,7 @@ impl Worker {
         self.unsaved_spot = self.unsaved.then_some(spot);
         // The sandbox's own conditions, the Proton build's size and what is still to download are
         // asked again when what the check judges changed.
+        #[cfg(target_os = "linux")]
         if Some(self.sandbox_off()) != self.checked_sandbox_off
             || self
                 .checked_proton
@@ -1598,8 +1972,75 @@ impl Worker {
         }
     }
 
+    /// Runs the fix of the shader-heap advice in front with administrator rights, beside the
+    /// window: Windows' prompt waits for the person.
+    #[cfg(windows)]
+    fn elevate(&mut self) {
+        if matches!(self.heap, Heap::Raising) {
+            return;
+        }
+        let Some((larp, wanted)) = self.heap_fix() else {
+            return;
+        };
+        self.heap = Heap::Raising;
+        let (raise, sender) = (self.parts.raise_shader_heap, self.sender.clone());
+        self.spawn("shader heap", move || {
+            deliver(&sender, Message::Raised(raise(&larp, wanted)));
+        });
+    }
+
+    /// The `larp.exe` and the heap in MiB that the advice in front asks for, where it is the
+    /// shader heap's and larp's own profile holds it: the fix changes only that one.
+    #[cfg(windows)]
+    fn heap_fix(&self) -> Option<(PathBuf, u32)> {
+        if self.stage_before_advice().is_some() {
+            return None;
+        }
+        match self.report.as_ref()?.problems.first()? {
+            Problem::SmallShaderHeap {
+                wanted,
+                larp: Some(larp),
+                ..
+            } => Some((larp.clone(), *wanted)),
+            _ => None,
+        }
+    }
+
+    /// How the fix of the shader heap ended. One that held clears the advice and asks the check
+    /// again; any other leaves the command that does it by hand in its place.
+    #[cfg(windows)]
+    fn raised(&mut self, raised: Result<Raised, HeapError>) {
+        match raised {
+            Ok(Raised::Cleared { found }) => {
+                (self.parts.log)(&format!("the shader heap is {found} MiB now"));
+                self.heap = Heap::Untouched;
+                if let Some(report) = &mut self.report {
+                    report
+                        .problems
+                        .retain(|problem| !matches!(problem, Problem::SmallShaderHeap { .. }));
+                }
+                self.start_check();
+            }
+            Ok(Raised::StillSmall { found }) => {
+                (self.parts.log)(&format!("the shader heap is still {found} MiB"));
+                self.heap = Heap::Untouched;
+                self.start_check();
+            }
+            Err(error) => {
+                self.log("the shader heap", &error);
+                self.heap = match &error {
+                    HeapError::Declined { command }
+                    | HeapError::Elevation { command, .. }
+                    | HeapError::Unread { command } => Heap::ByHand(words::heap_by_hand(command)),
+                    HeapError::Size { .. } => Heap::ByHand(words::FAULT.to_owned()),
+                };
+            }
+        }
+    }
+
     /// Picks the build at `index` of the Proton section's list. One that cannot be picked is shown
     /// with why, and the one in use stays.
+    #[cfg(target_os = "linux")]
     fn pick_proton(&mut self, index: usize) {
         let proton = match index.checked_sub(1) {
             None => Proton::tested(),
@@ -1632,6 +2073,7 @@ impl Worker {
 
     /// The installed Protons in the order the Proton section lists them after the tested one: those
     /// found, then those chosen since the start that were not.
+    #[cfg(target_os = "linux")]
     fn builds(&self) -> Vec<Build> {
         let mut builds = self.protons.clone();
         for path in &self.installed_protons {
@@ -1647,6 +2089,7 @@ impl Worker {
 
     /// Looks beside the window for the GE-Protons installed for Steam, and judges the ones chosen
     /// since the start as the start would.
+    #[cfg(target_os = "linux")]
     fn find_protons(&self) {
         let Some(home) = self.parts.home.clone() else {
             return;
@@ -1735,14 +2178,17 @@ impl Worker {
         let Some(mut settings) = written else {
             return;
         };
-        match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
+        match State::open_holding(folders.clone(), self.held_by_job()) {
             Ok(state) => {
                 self.state = Some(state);
                 self.state_problem = None;
                 self.data_folder_problem = None;
                 // Bytes a download held and what the last check counted belong to the old folder.
-                self.held.clear();
-                self.downloads = None;
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.held.clear();
+                    self.downloads = None;
+                }
                 self.more.data_folder = chosen;
                 // Saves the choice; State::judge records the folder as used and claims it once both
                 // game paths are set.
@@ -1760,7 +2206,20 @@ impl Worker {
             }
         }
         // The space and the folders of the data folder in use are looked at again.
+        #[cfg(any(target_os = "linux", windows))]
         self.start_check();
+    }
+
+    /// The data folder's claim of the job under way, which counts as this launcher's own.
+    #[cfg(any(target_os = "linux", windows))]
+    fn held_by_job(&self) -> Option<&DataFolder> {
+        self.job.as_ref().map(|job| &job.data)
+    }
+
+    /// macOS runs no job.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn held_by_job(&self) -> Option<&DataFolder> {
+        None
     }
 
     /// Lists the run logs and reads the newest.
@@ -1832,6 +2291,84 @@ impl Worker {
             }
             recommended == *settings
         };
+        #[cfg(target_os = "linux")]
+        let (proton, proton_version) = self.proton_shown(!recommended(Part::Proton));
+        // The Proton page is Linux's alone.
+        #[cfg(not(target_os = "linux"))]
+        let (proton, proton_version) = (shown::ProtonSettings::default(), None);
+        // The larp the signed list names for this system and this computer's card.
+        #[cfg(any(target_os = "linux", windows))]
+        let card_maker = self
+            .report
+            .as_ref()
+            .and_then(|report| report.card.as_ref())
+            .and_then(CardMaker::of);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let card_maker = None;
+        let system = match Platform::THIS {
+            Platform::Linux => System::Linux,
+            Platform::Windows => System::Windows,
+            Platform::MacOs => System::MacOs,
+        };
+        let larp_version =
+            Larp::for_card(&self.larps, system, card_maker).map(|larp| larp.version.clone());
+        #[cfg(target_os = "linux")]
+        let verdicts = self.extra_verdicts();
+        // No sandbox judges extra folders elsewhere.
+        #[cfg(not(target_os = "linux"))]
+        let verdicts: Option<&[Option<String>]> = None;
+        More {
+            proton,
+            folders: shown::FolderSettings {
+                data_folder: self.shown_data_folder(),
+                data_folder_problem: self.data_folder_problem.clone().or_else(|| {
+                    let (_, verdict) = self.judged.as_ref()?;
+                    verdict.clone().err()
+                }),
+                extra: settings
+                    .extra_folders
+                    .iter()
+                    .enumerate()
+                    .map(
+                        |(index, ExtraFolder { path, writable, .. })| shown::ExtraFolder {
+                            path: path.clone(),
+                            writable: *writable,
+                            problem: verdicts
+                                .and_then(|verdicts| verdicts.get(index).cloned().flatten()),
+                        },
+                    )
+                    .collect(),
+                changed: !recommended(Part::Folders),
+            },
+            updates: shown::UpdateSettings {
+                larp: larp_version,
+                proton: proton_version,
+                daily: settings.daily_update_check,
+                changed: !recommended(Part::Updates),
+                ..shown::UpdateSettings::default()
+            },
+            advanced: shown::AdvancedSettings {
+                // Only Linux has a sandbox to turn off.
+                sandbox_off: Platform::THIS == Platform::Linux && settings.sandbox_off,
+                // The picture profile's settings come with the presets.
+                profile: Vec::new(),
+                changed: !recommended(Part::Advanced),
+            },
+            window: shown::WindowSettings {
+                interface_size: shown::interface_size_near(settings.interface_size),
+                start_maximized: settings.start_maximized,
+                size_changed: !recommended(Part::InterfaceSize),
+                maximized_changed: !recommended(Part::StartMaximized),
+            },
+            unsaved: self.unsaved_spot,
+        }
+    }
+
+    /// The Proton section as Settings hold it, `changed` from the recommended values, with the
+    /// version of the Proton in use.
+    #[cfg(target_os = "linux")]
+    fn proton_shown(&self, changed: bool) -> (shown::ProtonSettings, Option<String>) {
+        let settings = &self.more;
         let option = |name: &str| {
             settings
                 .wayland_driver_options
@@ -1866,89 +2403,33 @@ impl Worker {
             .as_ref()
             .and_then(place)
             .unwrap_or(in_use);
-        // The versions the signed list names for this computer's card, and the Proton in use.
-        let proton_version = builds.get(in_use).map(|build| build.name.clone());
-        let card_maker = self
-            .report
-            .as_ref()
-            .and_then(|report| report.card.as_ref())
-            .and_then(|card| match card.maker {
-                Maker::Amd => Some(CardMaker::Amd),
-                Maker::Nvidia => Some(CardMaker::Nvidia),
-                Maker::Intel => Some(CardMaker::Intel),
-                Maker::Other => None,
-            });
-        let larp_version =
-            Larp::for_card(&self.larps, System::Linux, card_maker).map(|larp| larp.version.clone());
-        let verdicts = self.extra_verdicts();
-        More {
-            proton: shown::ProtonSettings {
-                builds,
-                chosen,
-                on: [
-                    (ProtonSwitch::RawInput, option(RAW_INPUT) == Some("1")),
-                    (ProtonSwitch::NoFrame, option(NO_FRAME) == Some("1")),
-                    (ProtonSwitch::Hdr, settings.hdr),
-                    (ProtonSwitch::Ntsync, settings.ntsync),
-                ]
-                .into_iter()
-                .filter_map(|(switch, on)| on.then_some(switch))
+        let version = builds.get(in_use).map(|build| build.name.clone());
+        let proton = shown::ProtonSettings {
+            builds,
+            chosen,
+            on: [
+                (ProtonSwitch::RawInput, option(RAW_INPUT) == Some("1")),
+                (ProtonSwitch::NoFrame, option(NO_FRAME) == Some("1")),
+                (ProtonSwitch::Hdr, settings.hdr),
+                (ProtonSwitch::Ntsync, settings.ntsync),
+            ]
+            .into_iter()
+            .filter_map(|(switch, on)| on.then_some(switch))
+            .collect(),
+            variables: settings
+                .extra_variables
+                .iter()
+                .map(|(name, value)| Variable {
+                    name: name.clone(),
+                    value: value.clone(),
+                })
                 .collect(),
-                variables: settings
-                    .extra_variables
-                    .iter()
-                    .map(|(name, value)| Variable {
-                        name: name.clone(),
-                        value: value.clone(),
-                    })
-                    .collect(),
-                changed: !recommended(Part::Proton),
-                unavailable: self.ready_to_begin(Kind::Reset),
-                reset_done: self.reset_done.clone(),
-                failure: self.tool_failure.clone(),
-            },
-            folders: shown::FolderSettings {
-                data_folder: self.shown_data_folder(),
-                data_folder_problem: self.data_folder_problem.clone().or_else(|| {
-                    let (_, verdict) = self.judged.as_ref()?;
-                    verdict.clone().err()
-                }),
-                extra: settings
-                    .extra_folders
-                    .iter()
-                    .enumerate()
-                    .map(
-                        |(index, ExtraFolder { path, writable, .. })| shown::ExtraFolder {
-                            path: path.clone(),
-                            writable: *writable,
-                            problem: verdicts
-                                .and_then(|verdicts| verdicts.get(index).cloned().flatten()),
-                        },
-                    )
-                    .collect(),
-                changed: !recommended(Part::Folders),
-            },
-            updates: shown::UpdateSettings {
-                larp: larp_version,
-                proton: proton_version,
-                daily: settings.daily_update_check,
-                changed: !recommended(Part::Updates),
-                ..shown::UpdateSettings::default()
-            },
-            advanced: shown::AdvancedSettings {
-                sandbox_off: settings.sandbox_off,
-                // The picture profile's settings come with the presets.
-                profile: Vec::new(),
-                changed: !recommended(Part::Advanced),
-            },
-            window: shown::WindowSettings {
-                interface_size: shown::interface_size_near(settings.interface_size),
-                start_maximized: settings.start_maximized,
-                size_changed: !recommended(Part::InterfaceSize),
-                maximized_changed: !recommended(Part::StartMaximized),
-            },
-            unsaved: self.unsaved_spot,
-        }
+            changed,
+            unavailable: self.ready_to_begin(Kind::Reset),
+            reset_done: self.reset_done.clone(),
+            failure: self.tool_failure.clone(),
+        };
+        (proton, version)
     }
 
     /// The data folder the Folders page names: the one in use, or the one chosen while none is.
@@ -1960,6 +2441,7 @@ impl Worker {
     }
 
     /// What the extra folders are judged on now; `None` where nothing would show them to a game.
+    #[cfg(target_os = "linux")]
     fn folder_inputs(&self) -> Option<FolderInputs> {
         let settings = &self.more;
         if settings.sandbox_off || settings.extra_folders.is_empty() {
@@ -1993,6 +2475,7 @@ impl Worker {
 
     /// Judges the extra folders beside the window, as the sandbox would at the start, whenever
     /// what it would be given differs from what they were judged on.
+    #[cfg(target_os = "linux")]
     fn judge_extra_folders(&mut self) {
         let inputs = self.folder_inputs();
         if self.extra_judged.as_ref().map(|(judged, _)| judged) == inputs.as_ref() {
@@ -2027,6 +2510,7 @@ impl Worker {
     }
 
     /// For each extra folder, why the sandbox would refuse it, once it was judged as it is now.
+    #[cfg(target_os = "linux")]
     fn extra_verdicts(&self) -> Option<&[Option<String>]> {
         let (judged, verdicts) = self.extra_judged.as_ref()?;
         (Some(judged) == self.folder_inputs().as_ref())
@@ -2097,14 +2581,8 @@ impl Worker {
             }
             (Choice::Slot(which), Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
-                let package = self.report.as_ref().and_then(|report| {
-                    report.problems.iter().find_map(|problem| match problem {
-                        Problem::NoDesktopPortal { package } => *package,
-                        _ => None,
-                    })
-                });
                 *self.slot(which) = Slot::Typing {
-                    sentence: words::no_portal(package),
+                    sentence: self.unopened_chooser(),
                 };
             }
             // The Folders page has no box to type a path in; the system check names the portal
@@ -2113,6 +2591,26 @@ impl Worker {
                 self.log("the desktop's window to choose in", &error);
             }
         }
+    }
+
+    /// The sentence in a slot whose Choose found no window to choose in: C27 names the desktop
+    /// portal's package the system check found missing.
+    #[cfg(target_os = "linux")]
+    fn unopened_chooser(&self) -> String {
+        let package = self.report.as_ref().and_then(|report| {
+            report.problems.iter().find_map(|problem| match problem {
+                Problem::NoDesktopPortal { package } => *package,
+                _ => None,
+            })
+        });
+        words::no_portal(package)
+    }
+
+    /// The sentence in a slot whose Choose found no window to choose in. Windows and macOS have no
+    /// desktop portal to install.
+    #[cfg(not(target_os = "linux"))]
+    fn unopened_chooser(&self) -> String {
+        words::CHOOSER_UNOPENED.to_owned()
     }
 
     /// Starts the search from a path the person picked; one still under way is dropped.
@@ -2411,39 +2909,63 @@ impl Worker {
     /// What stands beside Play: the job under way, else the first thing that stops the game, else
     /// how the last game ended, else advice.
     fn stage(&self) -> Stage {
-        if let Some(job) = &self.job {
-            return job_stage(job);
-        }
-        if let Some(stage) = self.stage_before_play() {
+        if let Some(stage) = self.stage_before_advice() {
             return stage;
         }
-        if let Some(after) = &self.after {
-            return after.clone();
-        }
-        if self.unsaved {
-            return Stage::Advised(words::NOT_SAVED.to_owned());
-        }
-        if let Some(recovered) = &self.recovered {
-            return Stage::Advised(recovered.clone());
-        }
-        match self
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(problem) = self
             .report
             .as_ref()
             .and_then(|report| report.problems.first())
         {
-            Some(problem) => Stage::Advised(words::problem(problem)),
-            None => Stage::Ready,
+            #[cfg(windows)]
+            if let Heap::ByHand(sentence) = &self.heap
+                && matches!(problem, Problem::SmallShaderHeap { .. })
+            {
+                return Stage::Advised(sentence.clone());
+            }
+            return Stage::Advised(words::problem(problem));
         }
+        Stage::Ready
     }
 
-    /// What keeps Play from starting anything: the settings, the system check, the data folder's
-    /// judgement and the extra folders, the check of which still running counts as not ready.
+    /// What stands beside Play in place of the system check's advice: the job under way, what
+    /// stops the game, how the last game ended, a change that could not be saved and settings that
+    /// could not be read.
+    fn stage_before_advice(&self) -> Option<Stage> {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(job) = &self.job {
+            return Some(job_stage(job));
+        }
+        if let Some(stage) = self.stage_before_play() {
+            return Some(stage);
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(after) = &self.after {
+            return Some(after.clone());
+        }
+        if self.unsaved {
+            return Some(Stage::Advised(words::NOT_SAVED.to_owned()));
+        }
+        self.recovered.clone().map(Stage::Advised)
+    }
+
+    /// What keeps Play from starting anything: the settings, then the system check and what it
+    /// stands for.
     fn stage_before_play(&self) -> Option<Stage> {
         if let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
             &self.state_problem
         {
             return Some(Stage::Blocked(sentence.clone()));
         }
+        self.stage_before_start()
+    }
+
+    /// What keeps Play from starting the game once the settings are open: the system check, the
+    /// data folder's judgement and the extra folders, the check of which still running counts as
+    /// not ready.
+    #[cfg(any(target_os = "linux", windows))]
+    fn stage_before_start(&self) -> Option<Stage> {
         let Some(report) = &self.report else {
             return Some(Stage::Checking);
         };
@@ -2453,17 +2975,32 @@ impl Worker {
         if let Some((_, Err(sentence))) = &self.judged {
             return Some(Stage::Blocked(sentence.clone()));
         }
-        if self.folder_inputs().is_some() && self.extra_verdicts().is_none() {
-            return Some(Stage::Checking);
-        }
-        // The start would refuse such a folder; the Folders page says which and why.
-        if self
-            .extra_verdicts()
-            .is_some_and(|verdicts| verdicts.iter().any(Option::is_some))
+        #[cfg(target_os = "linux")]
         {
-            return Some(Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned()));
+            if self.folder_inputs().is_some() && self.extra_verdicts().is_none() {
+                return Some(Stage::Checking);
+            }
+            // The start would refuse such a folder; the Folders page says which and why.
+            if self
+                .extra_verdicts()
+                .is_some_and(|verdicts| verdicts.iter().any(Option::is_some))
+            {
+                return Some(Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned()));
+            }
         }
         None
+    }
+
+    /// macOS starts no game in this version: the steps that play it there without Sixstar stand
+    /// beside Play.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[allow(
+        clippy::unnecessary_wraps,
+        clippy::allow_attributes,
+        reason = "the system check that lets a start through there comes with macOS's start"
+    )]
+    fn stage_before_start(&self) -> Option<Stage> {
+        Some(Stage::Blocked(words::MAC_PORT_STEPS.to_owned()))
     }
 
     /// Judges the data folder against both game paths once the screen holds both and they differ
@@ -2506,12 +3043,42 @@ impl Worker {
         self.judged = Some((judgement, verdict));
     }
 
+    /// The mark of a card whose maker's cards nobody played the game with on Linux. Windows and
+    /// macOS carry a line of their own for the whole system instead.
+    #[cfg(target_os = "linux")]
+    fn untested_card(&self) -> Option<UntestedCard> {
+        match self.known_card.as_ref()?.maker {
+            Maker::Nvidia => Some(UntestedCard::Nvidia),
+            Maker::Intel => Some(UntestedCard::Intel),
+            Maker::Amd | Maker::Other => None,
+        }
+    }
+
+    /// The Elevate button beside the shader-heap advice, while that advice stands beside Play.
+    #[cfg(windows)]
+    fn elevate_shown(&self) -> Elevate {
+        match (&self.heap, self.heap_fix()) {
+            (_, None) => Elevate::None,
+            (Heap::Raising, Some(_)) => Elevate::Running,
+            (Heap::Untouched | Heap::ByHand(_), Some(_)) => Elevate::Offered,
+        }
+    }
+
     fn show(&mut self) {
+        #[cfg(target_os = "linux")]
         self.judge_extra_folders();
         self.judge_data_folder();
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
         self.screen.ready = self.readiness();
+        #[cfg(target_os = "linux")]
+        {
+            self.screen.untested_card = self.untested_card();
+        }
+        #[cfg(windows)]
+        {
+            self.screen.elevate = self.elevate_shown();
+        }
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
             (self.show)(self.screen.clone());
@@ -2521,6 +3088,7 @@ impl Worker {
 }
 
 /// What a job under way shows beside Play.
+#[cfg(any(target_os = "linux", windows))]
 fn job_stage(job: &Underway) -> Stage {
     match (job.kind, &job.started) {
         (Kind::Game, Some(started)) => {
@@ -2533,43 +3101,64 @@ fn job_stage(job: &Underway) -> Stage {
             } else {
                 Phase::Starting
             };
-            let mut lines = Vec::new();
-            if job.lost.contains(&Lost::Speakers) {
-                lines.push(words::NO_SPEAKERS.to_owned());
-            }
-            if job.lost.contains(&Lost::Microphone) {
-                lines.push(words::NO_MICROPHONE.to_owned());
-            }
-            if started.plain_window {
-                lines.push(words::PLAIN_WINDOW.to_owned());
-            }
-            if started.fenced_controllers {
-                lines.push(words::PLUG_IN_FIRST.to_owned());
-            }
-            if started.pads_unwatched {
-                lines.push(words::PADS_UNWATCHED.to_owned());
-            }
-            lines.extend(
-                started
-                    .withheld
-                    .iter()
-                    .map(|switch| words::withheld(*switch)),
-            );
-            Stage::Running(Running { phase, lines })
+            Stage::Running(Running {
+                phase,
+                lines: running_lines(job, started),
+            })
         }
+        #[cfg(target_os = "linux")]
         (Kind::Winecfg, _) if job.open => Stage::Blocked(words::WINECFG_OPEN.to_owned()),
-        (Kind::Game | Kind::Reset | Kind::Winecfg, _) => Stage::Getting(job.getting.shown()),
+        // A game before it runs, and the tools, get their files ready.
+        _ => Stage::Getting(job.getting.shown()),
     }
+}
+
+/// What holds while the game runs, one sentence each: what the sandbox and the sound could not
+/// give it.
+#[cfg(target_os = "linux")]
+fn running_lines(job: &Underway, started: &Started) -> Vec<String> {
+    let mut lines = Vec::new();
+    if job.lost.contains(&Lost::Speakers) {
+        lines.push(words::NO_SPEAKERS.to_owned());
+    }
+    if job.lost.contains(&Lost::Microphone) {
+        lines.push(words::NO_MICROPHONE.to_owned());
+    }
+    if started.plain_window {
+        lines.push(words::PLAIN_WINDOW.to_owned());
+    }
+    if started.fenced_controllers {
+        lines.push(words::PLUG_IN_FIRST.to_owned());
+    }
+    if started.pads_unwatched {
+        lines.push(words::PADS_UNWATCHED.to_owned());
+    }
+    lines.extend(
+        started
+            .withheld
+            .iter()
+            .map(|switch| words::withheld(*switch)),
+    );
+    lines
+}
+
+/// What holds while the game runs on Windows: nothing, as no sandbox keeps anything from it and
+/// larp plays its sound itself.
+#[cfg(windows)]
+fn running_lines(_job: &Underway, _started: &Started) -> Vec<String> {
+    Vec::new()
 }
 
 /// How far a shader batch is: against the total larp named, or else the largest count seen since
 /// this start counting as all.
+#[cfg(any(target_os = "linux", windows))]
 fn shader_phase(left: u64, all: Option<u64>, most: u64) -> u8 {
     let all = all.unwrap_or(most);
     words::share_percent(all.saturating_sub(left), all)
 }
 
 /// The last part of a path, as a build is named by its folder.
+#[cfg(target_os = "linux")]
 fn folder_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -2578,6 +3167,7 @@ fn folder_name(path: &Path) -> String {
 }
 
 /// Both name the same build, whatever a newer launcher kept beside it.
+#[cfg(target_os = "linux")]
 fn same_build(one: &Proton, other: &Proton) -> bool {
     match (one, other) {
         (Proton::Tested { .. }, Proton::Tested { .. }) => true,
@@ -2658,6 +3248,7 @@ fn folder_origin(place: FolderPlace) -> Origin {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     use super::*;
 

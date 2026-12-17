@@ -1,37 +1,37 @@
 //! The window's sentences for what the engine reports. An engine error's own text never reaches the
 //! window: it goes to the terminal, and each value here has one sentence of its own.
-//!
-//! The sentences the Linux window shows are carried over to Windows and macOS by row P10, which
-//! uses this same set.
 
 #![cfg_attr(
-    not(target_os = "linux"),
-    expect(
+    not(any(target_os = "linux", windows)),
+    allow(
         dead_code,
-        reason = "the sentences the Linux window shows; their Windows and macOS forms are row P10's"
+        clippy::allow_attributes,
+        reason = "the sentences of the system check and the start, which macOS has not yet"
     )
 )]
 
 use std::path::Path;
 use std::time::SystemTime;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::fetch::FetchError;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::find::join::JoinError;
 use crate::engine::find::{Character, Stop};
 #[cfg(target_os = "linux")]
-use crate::engine::hardware::{
-    self, Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS,
-};
-#[cfg(target_os = "linux")]
+use crate::engine::hardware;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::launch;
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::LogError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
 #[cfg(target_os = "linux")]
-use crate::engine::{audio, launch, sandbox};
-use crate::ui::screen::{Ending, Source, Which};
+use crate::engine::{audio, sandbox};
+use crate::ui::screen::{Ending, Platform, Source, UntestedCard, Which};
 
 /// For whatever has no sentence of its own: the launcher's own fault.
 pub(crate) const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. \
@@ -40,7 +40,6 @@ pub(crate) const NOT_SAVED: &str = "Sixstar couldn't save this change, so it las
                                     close Sixstar. Check that the drive isn't full.";
 /// Beside the data folder when the folder the person chose could not be written to the settings,
 /// which leave the data folder as it was.
-#[cfg(target_os = "linux")]
 pub(crate) const DATA_FOLDER_NOT_SAVED: &str =
     "Sixstar couldn't save the data folder you chose. Check that the drive isn't full.";
 
@@ -87,8 +86,62 @@ enum Round {
     Up,
 }
 
+/// B15: the permanent line of a system where the game runs without a sandbox; `None` on Linux,
+/// where it runs in one.
+pub(crate) fn no_sandbox(platform: Platform) -> Option<String> {
+    let system = system_name(platform)?;
+    Some(format!(
+        "On {system} the game runs without a sandbox and can reach your files."
+    ))
+}
+
+/// The permanent mark of a system nobody played the game on through Sixstar; `None` on Linux.
+pub(crate) fn untested_system(platform: Platform) -> Option<String> {
+    system_name(platform).map(|system| format!("PLACEHOLDER(copy) Untested on {system}."))
+}
+
+/// The mark beside a graphics card nobody played the game with on Linux.
+pub(crate) fn untested_card(card: UntestedCard) -> String {
+    let maker = match card {
+        UntestedCard::Nvidia => "NVIDIA",
+        UntestedCard::Intel => "Intel",
+    };
+    format!("PLACEHOLDER(copy) Untested on {maker} cards.")
+}
+
+fn system_name(platform: Platform) -> Option<&'static str> {
+    match platform {
+        Platform::Linux => None,
+        Platform::Windows => Some("Windows"),
+        Platform::MacOs => Some("macOS"),
+    }
+}
+
+/// In the slot whose Choose found no window of the system's to choose in: the path box stands
+/// there instead.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const CHOOSER_UNOPENED: &str =
+    "PLACEHOLDER(copy) The file window didn't open. Type the path instead.";
+
+/// Beside Play on macOS, where the game's start comes after this version.
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(crate) const MAC_PORT_STEPS: &str = "PLACEHOLDER(copy) Playing on macOS comes in a later \
+                                         version. Until then, a macOS port of larp runs the game \
+                                         with CrossOver Preview, Rosetta 2 and Apple's Command \
+                                         Line Tools.";
+
+/// Beside the shader-heap advice once its fix did not run or did not hold: the command that does
+/// it by hand.
+#[cfg(windows)]
+pub(crate) fn heap_by_hand(command: &str) -> String {
+    format!(
+        "PLACEHOLDER(copy) The shader heap wasn't raised. Run this in a terminal opened as \
+         administrator: {command}"
+    )
+}
+
 /// One sentence for each thing the system check finds.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn problem(problem: &Problem) -> String {
     use Round::{Down, Up};
     match problem {
@@ -411,7 +464,7 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn missing_program(program: &str, package: Option<&str>) -> String {
     let (need, fallback) = match program {
         "bwrap" => (
@@ -440,7 +493,7 @@ fn missing_program(program: &str, package: Option<&str>) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn maker_name(maker: Maker) -> &'static str {
     match maker {
         Maker::Amd => "AMD",
@@ -451,7 +504,7 @@ fn maker_name(maker: Maker) -> &'static str {
 }
 
 /// "AMD card", or "graphics card" for a maker without a name.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn card_of(maker: Maker) -> String {
     match maker {
         Maker::Other => "graphics card".to_owned(),
@@ -460,7 +513,7 @@ fn card_of(maker: Maker) -> String {
 }
 
 /// "mesh shaders and ray tracing"; `None` for none.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn feature_names(features: &[Feature]) -> Option<String> {
     let names: Vec<&str> = features.iter().copied().map(feature_name).collect();
     match names.split_last()? {
@@ -469,7 +522,7 @@ fn feature_names(features: &[Feature]) -> Option<String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn feature_name(feature: Feature) -> &'static str {
     match feature {
         Feature::Vulkan13 => "Vulkan 1.3",
@@ -566,6 +619,12 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
     use crate::engine::state::DataFolderError as Data;
     let choose = "Choose another data folder in More settings.";
     match error {
+        // D1, with the start of a full path as the system writes it.
+        StartError::DataFolder(Data::NotAbsolute { .. }) if cfg!(windows) => {
+            "PLACEHOLDER(copy) The data folder needs a full path, starting with a drive such as \
+             C:\\. Choose it again in More settings."
+                .to_owned()
+        }
         StartError::DataFolder(Data::NotAbsolute { .. }) => {
             "The data folder needs a full path, starting with /. Choose it again in More settings."
                 .to_owned()
@@ -778,22 +837,47 @@ pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it f
 pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another program, such as \
                                             Lutris or Steam. Close it there to use this window.";
 /// B12: the desktop gave the game's window the plain connection.
+#[cfg(target_os = "linux")]
 pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't limit the game's window, so the game \
                                        could read the clipboard or record the screen.";
 /// B16, while the Controllers switch is on in the sandbox.
+#[cfg(target_os = "linux")]
 pub(crate) const PLUG_IN_FIRST: &str = "Plug in your controller before you press Play: the game \
                                         won't see one plugged in later.";
 /// A5.
+#[cfg(target_os = "linux")]
 pub(crate) const NO_SPEAKERS: &str = "The game's sound can't reach your speakers. Check that your \
                                       desktop's sound works; the game plays on.";
 /// A6.
+#[cfg(target_os = "linux")]
 pub(crate) const NO_MICROPHONE: &str = "The game can't hear you: Sixstar couldn't open your \
                                         microphone. Check your desktop's sound settings.";
 /// G21: the reset of the Windows folder makes it anew.
+#[cfg(target_os = "linux")]
 pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
 // PLACEHOLDER(copy): a start refused while Wine's settings window is open; no row of
 // `window-sentences.md` covers it.
+#[cfg(target_os = "linux")]
 pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
+
+/// The window's name of a part of the Windows setup with its version, as the Getting ready list
+/// names it.
+#[cfg(windows)]
+pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
+    match part {
+        setup::Part::Larp => format!("larp {version}"),
+        setup::Part::ControllerSupport => part_label(part).to_owned(),
+    }
+}
+
+/// The window's name of a part of the Windows setup without its version.
+#[cfg(windows)]
+fn part_label(part: setup::Part) -> &'static str {
+    match part {
+        setup::Part::Larp => "larp",
+        setup::Part::ControllerSupport => "Controller support",
+    }
+}
 
 /// The window's name of a part of the setup with its version, as the Getting ready list names it.
 #[cfg(target_os = "linux")]
@@ -871,14 +955,45 @@ pub(crate) fn withheld(switch: launch::Switch) -> String {
 }
 
 /// What the window knows when it puts a failed start into words.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) struct Known<'a> {
     pub(crate) home: Option<&'a Path>,
     pub(crate) data_folder: &'a Path,
     /// The extra folders, whose refusal the Folders page explains.
+    #[cfg(target_os = "linux")]
     pub(crate) extra: &'a [std::path::PathBuf],
     /// The system check's last answer, which knows package names and the namespace rule.
+    #[cfg(target_os = "linux")]
     pub(crate) report: Option<&'a hardware::Report>,
+}
+
+/// G19: no host answered before the first byte of the first start.
+#[cfg(any(target_os = "linux", windows))]
+fn offline(missing: u64) -> String {
+    format!(
+        "You're offline, and the first start needs to download {}. Connect to the internet, then \
+         press Play.",
+        size(missing, Round::Up)
+    )
+}
+
+/// The sentence for a Windows setup that did not finish: G7 to G19, and X1 for the rest. A part
+/// missing from a package whose size and SHA-256 matched the signed list is the list's fault, as
+/// on Linux.
+#[cfg(windows)]
+pub(crate) fn setup_error(error: &SetupError) -> String {
+    match error {
+        SetupError::Cancelled => STOPPED.to_owned(),
+        SetupError::Offline { missing, .. } => offline(*missing),
+        SetupError::Fetch {
+            part,
+            version,
+            source,
+        } => fetch_error(*part, version, source),
+        SetupError::Incomplete { .. } | SetupError::DiskFull { .. } | SetupError::File { .. } => {
+            FAULT.to_owned()
+        }
+    }
 }
 
 /// The sentence for a setup that did not finish: G7 to G20, P1, R19, B1 to B11, and X1 for the
@@ -887,11 +1002,7 @@ pub(crate) struct Known<'a> {
 pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     match error {
         SetupError::Cancelled => STOPPED.to_owned(),
-        SetupError::Offline { missing, .. } => format!(
-            "You're offline, and the first start needs to download {}. Connect to the internet, \
-             then press Play.",
-            size(*missing, Round::Up)
-        ),
+        SetupError::Offline { missing, .. } => offline(*missing),
         SetupError::Fetch {
             part,
             version,
@@ -919,11 +1030,11 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
 }
 
 /// G7: the person cancelled the downloads.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const STOPPED: &str = "Stopped. Press Play to go on where it left off.";
 
 /// G7 to G18 for one part's download.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
     let label = part_label(part);
     let named = part_name(part, version);
@@ -995,19 +1106,19 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
 }
 
 /// G16.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn disk_full(label: &str) -> String {
     format!("The drive filled up while getting {label}. Free some space, then press Play to go on.")
 }
 
 /// G18 and J8.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const DATA_FOLDER_UNWRITABLE: &str = "Sixstar can't write its data folder. Check that its drive \
                                       is plugged in, or choose another data folder in More \
                                       settings.";
 
 /// J1 to J8: the game folder and the exe could not be joined for larp.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_>) -> String {
     match error {
         JoinError::Refused(refused) => data_folder_character(refused.character),
@@ -1073,7 +1184,7 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
 }
 
 /// J1: a character larp's start cannot pass lies in the data folder's path.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn data_folder_character(found: Character) -> String {
     format!(
         "Sixstar's data folder has {} in its path, which larp can't take. Choose another data \
@@ -1083,7 +1194,7 @@ fn data_folder_character(found: Character) -> String {
 }
 
 /// J6.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn in_the_way(folder: &Path, home: Option<&Path>) -> String {
     format!(
         "Files Sixstar didn't make are in the way in {}. Move them out, then press Play.",
@@ -1092,7 +1203,7 @@ fn in_the_way(folder: &Path, home: Option<&Path>) -> String {
 }
 
 /// The path a search's stop names, where it names one.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn stop_path(stop: &Stop) -> Option<&Path> {
     match stop {
         Stop::Refused(refused) => Some(&refused.path),
@@ -1107,7 +1218,7 @@ fn stop_path(stop: &Stop) -> Option<&Path> {
 }
 
 /// D12: the run log could not be made.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn log_error(error: &LogError) -> String {
     match error {
         LogError::Folder { .. } | LogError::File { .. } => {
@@ -1116,6 +1227,24 @@ pub(crate) fn log_error(error: &LogError) -> String {
                 .to_owned()
         }
         LogError::Remove { .. } => FAULT.to_owned(),
+    }
+}
+
+/// X1 for a Windows start that could not be made: the window hands larp full paths, and only the
+/// variables the table of settings takes.
+#[cfg(windows)]
+pub(crate) fn plan_error(error: &launch::PlanError) -> String {
+    match error {
+        launch::PlanError::NotAbsolute { .. } | launch::PlanError::Setting(_) => FAULT.to_owned(),
+    }
+}
+
+/// R15 for a Windows game that did not start, and X1 for the rest.
+#[cfg(windows)]
+pub(crate) fn game_error(error: &launch::StartError) -> String {
+    match error {
+        launch::StartError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
+        launch::StartError::File { .. } | launch::StartError::Start(_) => FAULT.to_owned(),
     }
 }
 
@@ -1254,12 +1383,34 @@ fn sound_error(error: &audio::Error) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
-        (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => format!(
-            "larp has no release for {} cards on this system yet.",
-            maker_name(maker)
-        ),
+        (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => {
+            no_larp_for(maker)
+        }
         _ => FAULT.to_owned(),
     }
+}
+
+/// U20 for a list without a larp for Windows or for this card's maker there; X1 for a list this
+/// launcher cannot use.
+#[cfg(windows)]
+pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
+    match (error, maker) {
+        (setup::FilesError::NoLarpForCard | setup::FilesError::NoLarpForWindows, Some(maker))
+            if maker != Maker::Other =>
+        {
+            no_larp_for(maker)
+        }
+        _ => FAULT.to_owned(),
+    }
+}
+
+/// U20.
+#[cfg(any(target_os = "linux", windows))]
+fn no_larp_for(maker: Maker) -> String {
+    format!(
+        "larp has no release for {} cards on this system yet.",
+        maker_name(maker)
+    )
 }
 
 /// How a start of the game ended.

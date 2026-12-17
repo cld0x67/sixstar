@@ -9,22 +9,35 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", windows))]
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use sixstar::engine::find;
-use sixstar::engine::hardware::{
-    Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report, Sandbox,
-};
+#[cfg(windows)]
+use sixstar::engine::hardware::HeapError;
+#[cfg(target_os = "linux")]
+use sixstar::engine::hardware::Sandbox;
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report};
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::setup::SetupError;
 use sixstar::engine::state::{Folders, Settings};
 use sixstar::engine::update::Updates;
-use sixstar::ui::{
-    Event, Launcher, Parts, Portal, Prepare, ResetWindowsFolder, Screen, StartGame, Winecfg,
-};
+#[cfg(not(target_os = "linux"))]
+use sixstar::ui::PortalError;
+#[cfg(windows)]
+use sixstar::ui::RaiseShaderHeap;
+use sixstar::ui::{Event, Launcher, Parts, Portal, Screen};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::ui::{Prepare, StartGame};
+#[cfg(target_os = "linux")]
+use sixstar::ui::{ResetWindowsFolder, Winecfg};
 
 /// Long enough for a search over a few test folders under any load.
 const WAIT: Duration = Duration::from_secs(20);
@@ -103,8 +116,14 @@ impl Drop for Home {
     }
 }
 
+/// macOS has no system check yet: the launcher there asks none.
+#[cfg(not(any(target_os = "linux", windows)))]
+#[derive(Clone, Default)]
+pub(crate) struct FakeCheck;
+
 /// The system check a test hands in: it answers with the problems the test set, and keeps what it
 /// was asked.
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Clone)]
 pub(crate) struct FakeCheck {
     pub(crate) problems: Arc<Mutex<Vec<Problem>>>,
@@ -118,6 +137,7 @@ pub(crate) struct FakeCheck {
     pub(crate) card: Arc<Mutex<Option<Card>>>,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl Default for FakeCheck {
     fn default() -> Self {
         Self {
@@ -132,6 +152,7 @@ impl Default for FakeCheck {
 }
 
 /// A card of `maker` that has everything the game asks for.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn card(maker: Maker) -> Card {
     Card {
         name: "A graphics card".to_owned(),
@@ -150,6 +171,7 @@ pub(crate) fn card(maker: Maker) -> Card {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl FakeCheck {
     pub(crate) fn finding(problems: Vec<Problem>) -> Self {
         let check = Self::default();
@@ -196,26 +218,55 @@ pub(crate) struct Setup {
     pub(crate) portal: Portal,
     pub(crate) exe_from_folder: fn(&Path, &find::Cancel) -> Result<find::FolderAnswer, find::Stop>,
     pub(crate) folder_from_exe: fn(&Path, &find::Cancel) -> Result<find::ExeAnswer, find::Stop>,
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) prepare: Prepare,
+    #[cfg(target_os = "linux")]
     pub(crate) reset: ResetWindowsFolder,
+    #[cfg(target_os = "linux")]
     pub(crate) winecfg: Winecfg,
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) start: StartGame,
+    #[cfg(windows)]
+    pub(crate) raise_shader_heap: RaiseShaderHeap,
     /// The test's own, to watch what the launcher tells it; else one that never asks a host.
     pub(crate) updates: Option<Arc<Updates>>,
 }
 
 impl Default for Setup {
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::result_large_err,
+            reason = "the stand-in for Windows' setup has the setup's own type"
+        )
+    )]
     fn default() -> Self {
         Self {
             // No bus answers there: the window offers to type the path.
+            #[cfg(target_os = "linux")]
             portal: Portal::at("unix:path=/nonexistent/sixstar-test-bus".to_owned()),
+            // A window of the system's own would wait for a person: the window offers to type the
+            // path.
+            #[cfg(not(target_os = "linux"))]
+            portal: Portal::with(|_, _| Err(PortalError::Unopened("a test's".to_owned()))),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
             // A test that plays hands in its own: these reach no host and start nothing.
+            #[cfg(target_os = "linux")]
             prepare: |_, _, _, _, _| Err(SetupError::Cancelled),
+            #[cfg(windows)]
+            prepare: |_, _, _, _| Err(SetupError::Cancelled),
+            #[cfg(target_os = "linux")]
             reset: |_, _, _, _, _| Err(SetupError::Cancelled),
+            #[cfg(target_os = "linux")]
             winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
+            #[cfg(target_os = "linux")]
             start: |_, _, _| Err(launch::StartError::AlreadyRunning),
+            #[cfg(windows)]
+            start: |_| Err(launch::StartError::AlreadyRunning),
+            // Never Windows' prompt in a test.
+            #[cfg(windows)]
+            raise_shader_heap: |_, mebibytes| Err(HeapError::Size { mebibytes }),
             updates: None,
         }
     }
@@ -226,6 +277,10 @@ impl Run {
         Self::start_with(home, check, Setup::default())
     }
 
+    #[cfg_attr(
+        not(any(target_os = "linux", windows)),
+        expect(unused_variables, reason = "macOS has no system check to hand in")
+    )]
     pub(crate) fn start_with(home: &Home, check: &FakeCheck, setup: Setup) -> Self {
         let (sender, screens) = mpsc::channel();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -243,6 +298,7 @@ impl Run {
             portal: setup.portal,
             exe_from_folder: setup.exe_from_folder,
             folder_from_exe: setup.folder_from_exe,
+            #[cfg(any(target_os = "linux", windows))]
             check: {
                 let check = check.clone();
                 Arc::new(move |needs: &Needs| {
@@ -261,6 +317,7 @@ impl Run {
                     }
                 })
             },
+            #[cfg(target_os = "linux")]
             trial: {
                 let trials = Arc::clone(&check.trials);
                 Arc::new(move || {
@@ -272,10 +329,16 @@ impl Run {
                 let log = Arc::clone(&log);
                 Arc::new(move |line: &str| log.lock().expect("the log").push(line.to_owned()))
             },
+            #[cfg(any(target_os = "linux", windows))]
             prepare: setup.prepare,
+            #[cfg(target_os = "linux")]
             reset: setup.reset,
+            #[cfg(target_os = "linux")]
             winecfg: setup.winecfg,
+            #[cfg(any(target_os = "linux", windows))]
             start: setup.start,
+            #[cfg(windows)]
+            raise_shader_heap: setup.raise_shader_heap,
             updates: Some(updates),
         };
         let launcher = Launcher::start(parts, move |screen| {

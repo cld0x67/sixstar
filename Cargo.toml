@@ -78,6 +78,11 @@ rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process
 # names composed.
 unicode-normalization = "0.1.26"
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# The system's own window to choose the game's folder or exe in, without `unsafe` here. Linux asks
+# the desktop portal over the session bus instead.
+rfd = { version = "0.18", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 # The crate forbids unsafe code, and std leaves the Windows file identity (volume serial and file
 # index) unstable, has no free-space call and makes no junction: these wrap them safely.

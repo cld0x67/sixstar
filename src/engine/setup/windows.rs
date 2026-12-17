@@ -232,6 +232,20 @@ pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
+/// The larp folder [`prepare`] makes in `data_folder` for `files`, whether it is there yet or not:
+/// where the system check reads larp's package from. Reads nothing.
+pub fn prepared_larp(data_folder: &Path, files: &Files) -> PathBuf {
+    data_folder
+        .join(SETUP)
+        .join(LARP_FOLDERS)
+        .join(larp_name(files))
+}
+
+/// The larp folder's name: one for each pair of larp and `SDL3.dll`.
+fn larp_name(files: &Files) -> String {
+    format!("{}+{}", files.larp.version, files.sdl3.version)
+}
+
 pub(crate) fn prepare_with(
     conduct: &fetch::Conduct,
     data_folder: &Path,
@@ -282,10 +296,9 @@ pub(crate) fn prepare_with(
             missing: PathBuf::from(SDL3),
         });
     }
-    let name = format!("{}+{}", files.larp.version, files.sdl3.version);
     let larp = larp_folder(
         &data_folder.join(SETUP).join(LARP_FOLDERS),
-        &name,
+        &larp_name(files),
         &release,
         &sdl3,
         cancel,
