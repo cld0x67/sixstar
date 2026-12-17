@@ -73,10 +73,16 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process", "system"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# A macOS drive finds a name stored decomposed under its composed form, so the search compares
+# names composed.
+unicode-normalization = "0.1.26"
+
 [target.'cfg(windows)'.dependencies]
 # The crate forbids unsafe code, and std leaves the Windows file identity (volume serial and file
-# index) unstable and has no free-space call: these two wrap them safely.
+# index) unstable, has no free-space call and makes no junction: these wrap them safely.
 fs4 = "0.13"
+junction = { version = "2.1", default-features = false }
 same-file = "1.0"
 # `src/windows.rs` alone calls it: the graphics cards' answers through DXGI and Direct3D 12, the
 # game in a job that ends with the launcher, the elevated shader-heap fix, a few registry values.
@@ -95,6 +101,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Threading",
   "Win32_UI_Shell",
 ] }
+winapi-util = "0.1.11"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-protocols = { version = "0.32.13", features = ["server"] }

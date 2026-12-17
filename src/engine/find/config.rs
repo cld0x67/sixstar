@@ -95,6 +95,9 @@ fn read_names(path: &Path, cancel: &Cancel) -> Result<Option<Vec<String>>, Unrea
     if metadata.len() > CONFIG_LIMIT {
         return Err(ConfigProblem::TooLarge.into());
     }
+    if super::is_offline(&metadata) {
+        return Err(super::offline().into());
+    }
     let mut file = File::open(path)?.take(CONFIG_LIMIT + 1);
     let mut bytes = Vec::new();
     loop {
