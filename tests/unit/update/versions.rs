@@ -473,6 +473,7 @@ fn a_newer_list_changes_the_builds_and_mods_on_offer() {
             "name": "Fast build",
             "line": "A larp fork made for speed.",
             "repository": repository,
+            "executable": "bin/fast.exe",
             "systems": ["linux", "windows"],
             "not_makers": ["amd"],
         })

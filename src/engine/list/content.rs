@@ -24,7 +24,8 @@ const MAX_ENTRIES: usize = 256;
 const MAX_ADDRESS: usize = 2048;
 /// A mod's file lies at its maker's host and a mirror or two.
 const MAX_ADDRESSES: usize = 16;
-/// For a whole path inside a mod's file: the longest single name most file systems take.
+/// For a whole path inside a mod's file or a build's release: the longest single name most file
+/// systems take.
 const MAX_PATH: usize = 255;
 const MAX_FILE: u64 = 10_000_000_000;
 const MAX_NAME: usize = 64;
@@ -176,8 +177,8 @@ pub struct Date {
 
 impl Date {
     /// Days since 1970-01-01, after the `days_from_civil` algorithm: the year starts in March, so
-    /// that the leap day is its last.
-    fn days(self) -> u64 {
+    /// that the leap day is its last. A day before 1970 has no such number.
+    pub(crate) fn days(self) -> u64 {
         let (month, day) = (u64::from(self.month), u64::from(self.day));
         let year = u64::from(self.year) - u64::from(month <= 2);
         let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
@@ -477,6 +478,10 @@ pub struct Build {
     pub line: String,
     /// The repository whose newest release gives the build, as `https://<host>/<owner>/<name>`.
     pub repository: String,
+    /// The program the build starts, as a path inside its release with `/` between its parts
+    /// (`bin/start.exe`): relative, without `.` or `..`, and no character Windows refuses in a file
+    /// name.
+    pub executable: String,
     /// At least one.
     pub systems: Vec<System>,
     /// Only cards of these makers get it; empty means every card.
@@ -593,6 +598,8 @@ pub enum Fault {
     Twice,
     #[error("the repository \"{0}\" is not an https address like https://host/owner/name")]
     Repository(String),
+    #[error("the executable \"{0}\" is not a plain path inside the release like bin/start.exe")]
+    Executable(String),
     #[error("it is for no system")]
     NoSystem,
     #[error("it names both the card makers it is for and the ones it is not for")]
@@ -733,6 +740,7 @@ struct RawBuild {
     name: String,
     line: String,
     repository: String,
+    executable: String,
     systems: Vec<System>,
     #[serde(default)]
     makers: Vec<CardMaker>,
@@ -1026,6 +1034,9 @@ fn build(entry: &str) -> Result<Build, Fault> {
     if !is_repository(&raw.repository) {
         return Err(Fault::Repository(excerpt(&raw.repository)));
     }
+    if !is_inside(&raw.executable) {
+        return Err(Fault::Executable(excerpt(&raw.executable)));
+    }
     if raw.systems.is_empty() {
         return Err(Fault::NoSystem);
     }
@@ -1037,6 +1048,7 @@ fn build(entry: &str) -> Result<Build, Fault> {
         name: text("name", raw.name, MAX_NAME)?,
         line: text("line under the name", raw.line, MAX_SENTENCE)?,
         repository: raw.repository,
+        executable: raw.executable,
         systems: raw.systems,
         makers: raw.makers,
         not_makers: raw.not_makers,

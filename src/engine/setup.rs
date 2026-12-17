@@ -7,7 +7,8 @@
 //! game's paths. Below the data folder:
 //!
 //! - `tools/<name>/<version>/` what [`fetch`] brought; `tools/.setup/` larp's folder of links per
-//!   larp and `SDL3.dll`, and the settings that the prefix gets.
+//!   larp and `SDL3.dll`, each build's per version in `builds/<id>/`, and the settings that the
+//!   prefix gets.
 //! - `game/prefix/` the prefix, which holds nothing the game keeps; `game/data/` the game's saves
 //!   and settings; `game/cache/` its shader caches; `game/umu/` umu's folders, with a copy of
 //!   umu's runtime.
@@ -31,6 +32,7 @@ pub use files::FilesError;
 use inside::Folder;
 pub(crate) use prefix::windows_path;
 
+use crate::engine::builds;
 use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
@@ -331,6 +333,32 @@ pub fn prepare(
         host,
         cancel,
         report,
+    )
+}
+
+/// Makes the folder a build starts from, as [`prepare`] makes larp's: links into the build's
+/// release, with `SDL3.dll` from `sdl3`, the folder [`fetch`] gave for its package, beside the
+/// build's executable and no `D3D12` folder there; gives the executable's path in it. Downloads
+/// nothing.
+pub fn prepare_build(
+    data_folder: &DataFolder,
+    build: &builds::Installed,
+    sdl3: &Path,
+) -> Result<PathBuf, SetupError> {
+    prepare_build_in(data_folder.path(), build, sdl3)
+}
+
+pub(crate) fn prepare_build_in(
+    data_folder: &Path,
+    build: &builds::Installed,
+    sdl3: &Path,
+) -> Result<PathBuf, SetupError> {
+    larp::prepare_build(
+        &builds::prepared_folder(data_folder, &build.id),
+        &build.version,
+        &build.root,
+        &build.executable,
+        sdl3,
     )
 }
 

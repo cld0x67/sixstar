@@ -17,7 +17,7 @@ use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::record::{Entries, Entry, FILES_FOLDER, Hasher, Sha256, read_pieces};
 use super::{
-    ArchiveError, FetchError, Kind, Package, Places, Reporter, Step, make_folder, on_disk,
+    ArchiveError, FetchError, Job, Kind, Places, Reporter, Step, make_folder, on_disk,
     remove_folder, system,
 };
 
@@ -25,9 +25,11 @@ use super::{
 const MOST_LINKS: usize = 40;
 const LONGEST_LINK: u64 = 4096;
 
-/// Unpacks the download into the new folder and gives what it put there.
+/// Unpacks the download, whose SHA-256 is `sha256`, into the new folder and gives what it put
+/// there.
 pub(super) fn unpack(
-    package: &Package,
+    job: &Job<'_>,
+    sha256: Sha256,
     places: &Places,
     reporter: &mut Reporter<'_>,
 ) -> Result<Entries, FetchError> {
@@ -37,21 +39,21 @@ pub(super) fn unpack(
     make_folder(&root)?;
     let path = &places.download;
     let mut unpacking = Unpacking {
-        package,
+        job,
         download: path,
         root,
         entries: Entries::new(),
         reporter,
     };
-    if let Kind::File { name } = &package.kind {
-        unpacking.take_file(name)?;
+    if let Kind::File { name } = &job.kind {
+        unpacking.take_file(name, sha256)?;
         return Ok(unpacking.entries);
     }
     let file = File::open(path).map_err(|source| on_disk(path, source))?;
-    unpacking.reporter.begin(Step::Unpacking, 0, package.size)?;
+    unpacking.reporter.begin(Step::Unpacking, 0, job.size)?;
     let read = Cell::new(0);
     let archive = BufReader::with_capacity(64 * 1024, Counted { file, read: &read });
-    match &package.kind {
+    match &job.kind {
         Kind::File { .. } => {}
         Kind::Zip => unpacking.zip(archive)?,
         Kind::Tar => unpacking.tar(archive, &read)?,
@@ -94,7 +96,7 @@ impl Seek for Counted<'_> {
 }
 
 struct Unpacking<'a, 'r> {
-    package: &'a Package,
+    job: &'a Job<'a>,
     download: &'a Path,
     root: PathBuf,
     entries: Entries,
@@ -158,13 +160,12 @@ impl Unpacking<'_, '_> {
                 .name()
                 .map_err(|error| self.bad_zip(error))?
                 .into_owned();
-            // The format knows `/` alone, and on Windows a `\` would lead into other folders.
-            if name.contains('\\') {
+            let Some(place) = zip_place(&name) else {
                 return Err(self.refuse(ArchiveError::Outside { entry: name.into() }));
-            }
+            };
             let (packed, size) = (entry.compressed_size(), entry.size());
             if entry.is_dir() {
-                self.folder(Path::new(&name))?;
+                self.folder(&place)?;
             } else if entry.is_symlink() {
                 let mut target = String::new();
                 entry
@@ -172,10 +173,10 @@ impl Unpacking<'_, '_> {
                     .take(LONGEST_LINK)
                     .read_to_string(&mut target)
                     .map_err(|error| self.unreadable(error))?;
-                self.link(Path::new(&name), target.into())?;
+                self.link(&place, target.into())?;
             } else {
                 let executable = entry.unix_mode().is_some_and(|mode| mode & 0o111 != 0);
-                self.file(Path::new(&name), executable, &mut entry, |written| {
+                self.file(&place, executable, &mut entry, |written| {
                     done.saturating_add(share(packed, written, size))
                 })?;
             }
@@ -207,7 +208,7 @@ impl Unpacking<'_, '_> {
         let mut packed = cabinet
             .read_file(member)
             .map_err(|error| self.unreadable(error))?;
-        let total = self.package.size;
+        let total = self.job.size;
         self.file(Path::new(name), false, &mut packed, |written| {
             share(total, written, size)
         })?;
@@ -224,14 +225,14 @@ impl Unpacking<'_, '_> {
 
     /// Gives the download its place without a copy. A second name leaves the first one in place
     /// for the next call, if this one is killed before the switch.
-    fn take_file(&mut self, name: &str) -> Result<(), FetchError> {
+    fn take_file(&mut self, name: &str, sha256: Sha256) -> Result<(), FetchError> {
         let path = self.root.join(name);
         if fs::hard_link(self.download, &path).is_err() {
             fs::rename(self.download, &path).map_err(|source| on_disk(&path, source))?;
         }
         let entry = Entry::File {
-            size: self.package.size,
-            sha256: self.package.sha256,
+            size: self.job.size,
+            sha256,
             executable: false,
         };
         self.entries.insert(name.into(), entry);
@@ -256,11 +257,11 @@ impl Unpacking<'_, '_> {
             system::create_file(&path, executable).map_err(|source| on_disk(&path, source))?;
         let mut hasher = Hasher::new();
         let mut size = 0_u64;
-        let (package, download) = (self.package, self.download);
+        let (job, download) = (self.job, self.download);
         let reporter = &mut *self.reporter;
         read_pieces(
             packed,
-            |error| unreadable(package, download, error),
+            |error| unreadable(job, download, error),
             |piece| {
                 file.write_all(piece)
                     .map_err(|source| on_disk(&path, source))?;
@@ -312,19 +313,11 @@ impl Unpacking<'_, '_> {
 
     /// The entry's name as a place below the folder.
     fn place_of(&self, name: &Path) -> Result<PathBuf, FetchError> {
-        let mut place = PathBuf::new();
-        for component in name.components() {
-            match component {
-                Component::Normal(part) => place.push(part),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(self.refuse(ArchiveError::Outside {
-                        entry: name.to_owned(),
-                    }));
-                }
-            }
-        }
-        Ok(place)
+        inside(name).ok_or_else(|| {
+            self.refuse(ArchiveError::Outside {
+                entry: name.to_owned(),
+            })
+        })
     }
 
     /// The place of an entry that is no folder, with its folders made and nothing there: of two
@@ -416,11 +409,11 @@ impl Unpacking<'_, '_> {
     }
 
     fn refuse(&self, reason: ArchiveError) -> FetchError {
-        refuse(self.package, reason)
+        refuse(self.job, reason)
     }
 
     fn unreadable(&self, error: io::Error) -> FetchError {
-        unreadable(self.package, self.download, error)
+        unreadable(self.job, self.download, error)
     }
 
     fn bad_zip(&self, error: zip::result::ZipError) -> FetchError {
@@ -431,6 +424,40 @@ impl Unpacking<'_, '_> {
             }),
         }
     }
+}
+
+/// `name` as a place below the folder, or nothing when it leads up or starts at a root.
+fn inside(name: &Path) -> Option<PathBuf> {
+    let mut place = PathBuf::new();
+    for component in name.components() {
+        match component {
+            Component::Normal(part) => place.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(place)
+}
+
+/// A zip entry's name as a place below the folder. The format knows `/` alone, but some makers
+/// pack with `\`, which Windows reads as a separator too: either one parts the name, and the parts
+/// are judged one by one, on every system as Windows would read them, so that neither a way up,
+/// a root nor a drive becomes a name.
+fn zip_place(name: &str) -> Option<PathBuf> {
+    if name.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut place = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        let drive = matches!(part.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            _ if drive && place.as_os_str().is_empty() => return None,
+            _ => place.push(part),
+        }
+    }
+    inside(&place)
 }
 
 fn parts_backwards(path: &OsStr) -> Vec<OsString> {
@@ -444,17 +471,17 @@ fn share(whole: u64, done: u64, total: u64) -> u64 {
     u64::try_from(part).map_or(whole, |part| part.min(whole))
 }
 
-fn refuse(package: &Package, reason: ArchiveError) -> FetchError {
+fn refuse(job: &Job<'_>, reason: ArchiveError) -> FetchError {
     FetchError::Archive {
-        name: package.name.clone(),
-        version: package.version.clone(),
+        name: job.name.to_owned(),
+        version: job.version.to_owned(),
         reason,
     }
 }
 
 /// A decoder reports a broken archive with an error of its own; one with a system's error code
 /// comes from the drive the archive lies on.
-fn unreadable(package: &Package, download: &Path, error: io::Error) -> FetchError {
+fn unreadable(job: &Job<'_>, download: &Path, error: io::Error) -> FetchError {
     if error.raw_os_error().is_some() {
         return on_disk(download, error);
     }
@@ -465,7 +492,7 @@ fn unreadable(package: &Package, download: &Path, error: io::Error) -> FetchErro
         detail.push_str(&inner.to_string());
         cause = inner.source();
     }
-    refuse(package, ArchiveError::Unreadable { detail })
+    refuse(job, ArchiveError::Unreadable { detail })
 }
 
 /// Reads all frames of a zstd file, where [`FrameDecoder`] knows one at a time: a file that was

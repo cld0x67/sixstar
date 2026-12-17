@@ -68,6 +68,42 @@ pub enum Kind {
     },
 }
 
+/// One version of a build as its maker's newest release gives it. No list pins its SHA-256: the
+/// release names its size, and the archive's own checks and the unpacking rules are all that
+/// stand behind its bytes, so only a build source makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unpinned {
+    /// Plain names, as a [`Package`]'s.
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) address: String,
+    /// The size the release names.
+    pub(crate) size: u64,
+    pub(crate) archive: Archive,
+}
+
+/// The kinds of [`Kind`] that unpack into folders the unpacking rules judge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Archive {
+    Zip,
+    Tar,
+    TarGz,
+    TarXz,
+    TarZst,
+}
+
+impl Archive {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Zip => Kind::Zip,
+            Self::Tar => Kind::Tar,
+            Self::TarGz => Kind::TarGz,
+            Self::TarXz => Kind::TarXz,
+            Self::TarZst => Kind::TarZst,
+        }
+    }
+}
+
 /// What to do with a version that is there already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Existing {
@@ -143,11 +179,22 @@ pub fn fetch(
 /// Whether the package is complete in the data folder as [`Existing::Trust`] takes it, so that
 /// [`fetch`] would need no network for it. Changes nothing.
 pub fn is_complete(data_folder: &Path, package: &Package) -> bool {
+    let job = package.job();
     let version = data_folder
         .join(TOOLS_FOLDER)
-        .join(&package.name)
-        .join(&package.version);
-    package.check().is_ok() && record::made_from(&version, package).is_some()
+        .join(job.name)
+        .join(job.version);
+    job.check().is_ok() && record::made_from(&version, &job).is_some()
+}
+
+/// The folder of a version's files when the version under `tools/<name>/` is complete, whatever
+/// it was made from. Changes nothing.
+pub(crate) fn complete_files(data_folder: &Path, name: &str, version: &str) -> Option<PathBuf> {
+    if !is_plain_name(name) || !is_plain_name(version) {
+        return None;
+    }
+    let version = data_folder.join(TOOLS_FOLDER).join(name).join(version);
+    record::read(&version).map(|_| version.join(record::FILES_FOLDER))
 }
 
 /// How patient a call is. Only a test build has the door to a server without HTTPS.
@@ -194,18 +241,65 @@ pub(crate) fn fetch_with(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf, FetchError> {
-    package.check()?;
+    run(
+        conduct,
+        data_folder,
+        &package.job(),
+        existing,
+        cancel,
+        progress,
+    )
+}
+
+/// Leaves a build's version complete under `tools/` as [`fetch`] leaves a package, and gives the
+/// folder that holds its files; a version that is complete already is taken as it is.
+pub(crate) fn fetch_unpinned(
+    conduct: &Conduct,
+    data_folder: &Path,
+    build: &Unpinned,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf, FetchError> {
+    let job = Job {
+        name: &build.name,
+        version: &build.version,
+        addresses: std::slice::from_ref(&build.address),
+        size: build.size,
+        sha256: None,
+        kind: build.archive.kind(),
+        // At least the archive itself; a disk that fills while unpacking says so then.
+        unpacked_size: build.size,
+    };
+    run(
+        conduct,
+        data_folder,
+        &job,
+        Existing::Trust,
+        cancel,
+        progress,
+    )
+}
+
+fn run(
+    conduct: &Conduct,
+    data_folder: &Path,
+    job: &Job<'_>,
+    existing: Existing,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf, FetchError> {
+    job.check()?;
     let mut reporter = Reporter::new(cancel, progress, conduct.report_every);
-    let places = Places::make(data_folder, package)?;
-    let _claim = VersionClaim::acquire(&places, package)?;
+    let places = Places::make(data_folder, job)?;
+    let _claim = VersionClaim::acquire(&places, job)?;
     places.undo_half_switch()?;
-    if record::holds(&places.version, package, existing, &mut reporter)? {
+    if record::holds(&places.version, job, existing, &mut reporter)? {
         places.clear_work();
         return Ok(places.files());
     }
     make_folder(&places.work)?;
-    download::download(conduct, package, &places, &mut reporter)?;
-    if let Err(error) = unpack_and_switch(package, &places, &mut reporter) {
+    let sha256 = download::download(conduct, job, &places, &mut reporter)?;
+    if let Err(error) = unpack_and_switch(job, sha256, &places, &mut reporter) {
         // Half of a version takes space for nothing. The next call deletes what stays here.
         if let Err(_leftover) = fs::remove_dir_all(&places.new) {}
         return Err(error);
@@ -214,32 +308,63 @@ pub(crate) fn fetch_with(
     Ok(places.files())
 }
 
+/// `sha256` is the download's own, as the download proved or measured it.
 fn unpack_and_switch(
-    package: &Package,
+    job: &Job<'_>,
+    sha256: Sha256,
     places: &Places,
     reporter: &mut Reporter<'_>,
 ) -> Result<(), FetchError> {
-    let entries = unpack::unpack(package, places, reporter)?;
-    record::write(&places.new, package, entries)?;
+    let entries = unpack::unpack(job, sha256, places, reporter)?;
+    record::write(&places.new, &job.kind, sha256, entries)?;
     flush(&places.new, reporter)?;
     reporter.check_cancel()?;
     places.switch()
 }
 
+/// What the work on one version needs, from a [`Package`] or an [`Unpinned`] build.
+#[derive(Debug)]
+struct Job<'a> {
+    name: &'a str,
+    version: &'a str,
+    addresses: &'a [String],
+    size: u64,
+    /// What the download has to prove; nothing for an [`Unpinned`] build.
+    sha256: Option<Sha256>,
+    kind: Kind,
+    unpacked_size: u64,
+}
+
 impl Package {
+    fn job(&self) -> Job<'_> {
+        Job {
+            name: &self.name,
+            version: &self.version,
+            addresses: &self.addresses,
+            size: self.size,
+            sha256: Some(self.sha256),
+            kind: self.kind.clone(),
+            unpacked_size: self.unpacked_size,
+        }
+    }
+}
+
+impl Job<'_> {
     fn check(&self) -> Result<(), FetchError> {
         let file_name = match &self.kind {
-            Kind::File { name } | Kind::CabinetMember { name, .. } => Some(name),
+            Kind::File { name } | Kind::CabinetMember { name, .. } => Some(name.as_str()),
             Kind::Zip | Kind::Tar | Kind::TarGz | Kind::TarXz | Kind::TarZst => None,
         };
-        for name in [&self.name, &self.version].into_iter().chain(file_name) {
+        for name in [self.name, self.version].into_iter().chain(file_name) {
             if !is_plain_name(name) {
-                return Err(FetchError::BadName { name: name.clone() });
+                return Err(FetchError::BadName {
+                    name: name.to_owned(),
+                });
             }
         }
         if self.addresses.is_empty() {
             return Err(FetchError::NoAddress {
-                name: self.name.clone(),
+                name: self.name.to_owned(),
             });
         }
         Ok(())
@@ -276,12 +401,12 @@ struct Places {
 impl Places {
     /// Makes the folders down to `tools/<name>/`, but never the data folder: one that is gone lies
     /// on a drive that is not there.
-    fn make(data_folder: &Path, package: &Package) -> Result<Self, FetchError> {
+    fn make(data_folder: &Path, job: &Job<'_>) -> Result<Self, FetchError> {
         let tools = data_folder.join(TOOLS_FOLDER);
         make_folder(&tools)?;
-        let folder = tools.join(&package.name);
+        let folder = tools.join(job.name);
         make_folder(&folder)?;
-        let version = &package.version;
+        let version = job.version;
         let work = folder.join(format!(".{version}.work"));
         Ok(Self {
             version: folder.join(version),
@@ -330,7 +455,7 @@ impl Places {
 struct VersionClaim(File);
 
 impl VersionClaim {
-    fn acquire(places: &Places, package: &Package) -> Result<Self, FetchError> {
+    fn acquire(places: &Places, job: &Job<'_>) -> Result<Self, FetchError> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -340,8 +465,8 @@ impl VersionClaim {
         match file.try_lock() {
             Ok(()) => Ok(Self(file)),
             Err(TryLockError::WouldBlock) => Err(FetchError::Busy {
-                name: package.name.clone(),
-                version: package.version.clone(),
+                name: job.name.to_owned(),
+                version: job.version.to_owned(),
             }),
             Err(TryLockError::Error(source)) => Err(on_disk(&places.lock, source)),
         }
