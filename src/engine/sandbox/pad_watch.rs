@@ -14,6 +14,7 @@ use std::io::{self, PipeReader, PipeWriter};
 use std::mem::{self, MaybeUninit};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
@@ -228,6 +229,7 @@ impl Watched {
     /// Follows the host's devices until the sandbox ends or a newcomer breaches it.
     fn follow(&self, target: &Target) -> Option<Breach> {
         let mut newcomers = Vec::new();
+        let mut rewritten = Vec::new();
         let mut buffer = [MaybeUninit::uninit(); EVENTS];
         loop {
             let now = Instant::now();
@@ -250,20 +252,24 @@ impl Watched {
             if ended || quit {
                 return None;
             }
-            if changed && let Err(breach) = self.read(&mut buffer, &mut newcomers) {
+            if changed && let Err(breach) = self.read(&mut buffer, &mut newcomers, &mut rewritten) {
                 return Some(breach);
             }
             if let Some(breach) = self.judge(&mut newcomers, &target.pads) {
                 return Some(breach);
             }
+            if let Some(breach) = self.recheck(&mut rewritten, &target.pads) {
+                return Some(breach);
+            }
         }
     }
 
-    /// Takes in every event since the last read.
+    /// Takes in every event since the last read, and the numbers whose udev entry was written.
     fn read(
         &self,
         buffer: &mut [MaybeUninit<u8>],
         newcomers: &mut Vec<Newcomer>,
+        rewritten: &mut Vec<Number>,
     ) -> Result<(), Breach> {
         let lost = ReadFlags::QUEUE_OVERFLOW
             | ReadFlags::IGNORED
@@ -309,6 +315,9 @@ impl Watched {
                         newcomer.written.push(number);
                     }
                 }
+                if !rewritten.contains(&number) {
+                    rewritten.push(number);
+                }
             }
         }
     }
@@ -333,14 +342,17 @@ impl Watched {
     }
 
     /// Whether a newcomer at `node` may stay: harmless when it is gone, holds no passed pad's
-    /// number, or udev's own entry for it marks a gamepad alone, as the choice of pads asks.
+    /// number, is the chosen pad's own node, or udev's entry for it marks a gamepad alone as the
+    /// choice of pads asks; a breach when its entry marks anything else; open otherwise, until
+    /// [`Self::judge`]'s wait runs out.
     fn settle(&self, newcomer: &mut Newcomer, node: &Path, pads: &[Pad]) -> Settled {
-        match fs::symlink_metadata(node) {
+        let file = match fs::symlink_metadata(node) {
             // What takes the number of a node that is gone appears anew.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Settled::Harmless,
             Ok(found) if found.is_dir() || found.is_symlink() => return Settled::Harmless,
-            Ok(_) | Err(_) => {}
-        }
+            Ok(found) => Some((found.dev(), found.ino())),
+            Err(_) => None,
+        };
         if newcomer.number.is_none() {
             newcomer.number = Number::of(&self.devices.sys, &newcomer.name);
         }
@@ -350,14 +362,19 @@ impl Watched {
         let Some(pad) = pads.iter().find(|pad| pad.number == number) else {
             return Settled::Harmless;
         };
-        if !newcomer.written.contains(&number) {
-            return Settled::Open;
-        }
         let Ok(entry) = number.entry(&self.devices.udev) else {
             return Settled::Open;
         };
-        // The departed pad's own entry, written late, tells nothing of the newcomer.
+        // The pad's own entry tells nothing of a newcomer, unless the newcomer is the chosen node
+        // itself: its node event can reach the watch with no entry write after it.
         if controllers::initialized(&entry) == pad.initialized.as_deref() {
+            return if file.is_some() && file == pad.file {
+                Settled::Harmless
+            } else {
+                Settled::Open
+            };
+        }
+        if !newcomer.written.contains(&number) {
             return Settled::Open;
         }
         if controllers::gamepad_alone(&entry) {
@@ -365,6 +382,19 @@ impl Watched {
         } else {
             Settled::Breach
         }
+    }
+
+    /// Judges every write of a passed number's udev entry on its own: a newcomer settled harmless
+    /// by an earlier device's entry still meets its own, written later, since udev runs one device
+    /// id's events in their order (systemd 262 `udev-manager.c` `event_find_blocker`).
+    fn recheck(&self, rewritten: &mut Vec<Number>, pads: &[Pad]) -> Option<Breach> {
+        rewritten.drain(..).find_map(|number| {
+            let pad = pads.iter().find(|pad| pad.number == number)?;
+            let entry = number.entry(&self.devices.udev).ok()?;
+            (!controllers::gamepad_alone(&entry)).then(|| Breach::Taken {
+                node: pad.node.host.clone(),
+            })
+        })
     }
 }
 

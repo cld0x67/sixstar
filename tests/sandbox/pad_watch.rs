@@ -241,7 +241,9 @@ fn a_device_on_a_passed_number_whose_own_marks_do_not_come_within_the_wait_stops
                     fs::write(&node, "bytes of event20").unwrap();
                     node
                 },
-                |trees| trees.entry(80, 2001, &KEYBOARD),
+                // Marks the choice passes, so the write itself does not stop the game before the
+                // wait this case pins.
+                |trees| trees.entry(80, 2001, &JOYSTICK),
             ),
         ),
     ];
@@ -310,6 +312,168 @@ fn a_pad_back_in_its_own_number_a_device_on_another_number_and_another_pad_stop_
         "{took:?}"
     );
     assert_eq!(running.breach(), Some(&Breach::Taken { node }));
+}
+
+#[test]
+fn a_pad_that_arrives_between_the_watchs_start_and_the_choice_stops_nothing() {
+    type Arrange = fn(&Trees) -> PadWatch;
+    let orders: [(&str, Arrange); 4] = [
+        ("the node, then its entry", |trees| {
+            let watch = PadWatch::begin(&trees.devices()).unwrap();
+            trees.arrive("event20", 80, PAD, PAD_ID);
+            trees.entry(80, 1001, &JOYSTICK);
+            watch
+        }),
+        ("the entry, then the node", |trees| {
+            let watch = PadWatch::begin(&trees.devices()).unwrap();
+            trees.entry(80, 1001, &JOYSTICK);
+            trees.arrive("event20", 80, PAD, PAD_ID);
+            watch
+        }),
+        (
+            "the node before the watch starts, then its entry",
+            |trees| {
+                trees.arrive("event20", 80, PAD, PAD_ID);
+                let watch = PadWatch::begin(&trees.devices()).unwrap();
+                trees.entry(80, 1001, &JOYSTICK);
+                watch
+            },
+        ),
+        (
+            "the entry before the watch starts, then the node",
+            |trees| {
+                trees.entry(80, 1001, &JOYSTICK);
+                let watch = PadWatch::begin(&trees.devices()).unwrap();
+                trees.arrive("event20", 80, PAD, PAD_ID);
+                watch
+            },
+        ),
+    ];
+    for (order, arrange) in orders {
+        let trees = Trees::new();
+        let mut watch = arrange(&trees);
+        let chosen = watch.select();
+        assert_eq!(
+            chosen,
+            [InputNode {
+                host: trees.dev.join("input/event20"),
+                inside: PathBuf::from("/dev/input/event20"),
+                sysfs: None,
+            }],
+            "{order}"
+        );
+        let fixture = Fixture::new();
+        fixture.open_session();
+        let mut sandbox = fixture.sandbox(&["namespace".to_owned(), "stay".to_owned()]);
+        sandbox.controllers = chosen;
+        let running = fixture.start_watched(&sandbox, watch).unwrap();
+        wait_until("the game runs", || {
+            fixture.answers().contains("namespace = ")
+        });
+        // Past the watch's second of patience.
+        assert_eq!(
+            ended_within(&running, Instant::now(), Duration::from_millis(1500)),
+            None,
+            "{order}: {:?}",
+            running.breach()
+        );
+
+        // The control: the watch still runs, and a keyboard on the pad's number stops the game.
+        trees.leave("event20", 80);
+        let node = trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID);
+        let appeared = Instant::now();
+        trees.entry(80, 2001, &KEYBOARD);
+        let took = ended_within(&running, appeared, Duration::from_secs(3));
+        assert!(
+            took.is_some_and(|took| took < Duration::from_secs(2)),
+            "{order}: {took:?}"
+        );
+        assert_eq!(running.breach(), Some(&Breach::Taken { node }), "{order}");
+    }
+}
+
+#[test]
+fn a_keyboards_entry_stops_the_game_before_or_after_a_pads_late_entry() {
+    for keyboard_first in [false, true] {
+        let order = if keyboard_first {
+            "the keyboard's entry, then the pad's late entry"
+        } else {
+            "the pad's late entry, then the keyboard's entry"
+        };
+        let trees = Trees::new();
+        trees.arrive("event20", 80, PAD, PAD_ID);
+        trees.entry(80, 1001, &JOYSTICK);
+        let (fixture, running) = play(&trees);
+
+        // The pad leaves, comes back and leaves again before udev has written its entry, and a
+        // keyboard takes the number.
+        trees.leave("event20", 80);
+        trees.arrive("event20", 80, PAD, PAD_ID);
+        fs::remove_file(trees.dev.join("input/event20")).unwrap();
+        fs::remove_dir_all(trees.sys.join("class/input/event20")).unwrap();
+        let node = trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID);
+
+        if keyboard_first {
+            let written = Instant::now();
+            trees.entry(80, 2001, &KEYBOARD);
+            let took = ended_within(&running, written, Duration::from_secs(3));
+            assert!(
+                took.is_some_and(|took| took < Duration::from_secs(2)),
+                "{order}: {took:?}"
+            );
+            // udev catches up with the returned pad's entry later: it cannot clear the keyboard
+            // that holds the number.
+            trees.entry(80, 1101, &JOYSTICK);
+            thread::sleep(Duration::from_millis(100));
+            assert!(running.try_wait().is_some(), "{order}: the game runs again");
+        } else {
+            // udev catches up in order: the returned pad's entry first, then the keyboard's once
+            // the pad's departure is handled. The wait stands for that handling.
+            trees.entry(80, 1101, &JOYSTICK);
+            thread::sleep(Duration::from_millis(500));
+            let written = Instant::now();
+            trees.entry(80, 2001, &KEYBOARD);
+            let took = ended_within(&running, written, Duration::from_secs(3));
+            assert!(
+                took.is_some_and(|took| took < Duration::from_secs(2)),
+                "{order}: {took:?}"
+            );
+        }
+        assert_eq!(running.breach(), Some(&Breach::Taken { node }), "{order}");
+        assert!(
+            fixture.process_folders().is_empty(),
+            "{order}: a process of the sandbox stays"
+        );
+    }
+}
+
+#[test]
+fn a_keyboard_passed_from_a_stale_entry_before_play_is_stopped_by_its_own_entry() {
+    let trees = Trees::new();
+    // The pad left and udev has not removed its entry when a keyboard takes the number: the
+    // choice reads the pad's stale marks and passes the keyboard's node.
+    trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID);
+    trees.entry(80, 1001, &JOYSTICK);
+    let (fixture, running) = play(&trees);
+    assert_eq!(running.breach(), None, "before the keyboard's own entry");
+
+    let written = Instant::now();
+    trees.entry(80, 2001, &KEYBOARD);
+    let took = ended_within(&running, written, Duration::from_secs(3));
+    assert!(
+        took.is_some_and(|took| took < Duration::from_secs(2)),
+        "{took:?}"
+    );
+    assert_eq!(
+        running.breach(),
+        Some(&Breach::Taken {
+            node: trees.dev.join("input/event20")
+        })
+    );
+    assert!(
+        fixture.process_folders().is_empty(),
+        "a process of the sandbox stays"
+    );
 }
 
 #[test]

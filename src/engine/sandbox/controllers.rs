@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Where a computer keeps its device nodes, udev's marks for them and the kernel's account of them.
@@ -59,6 +60,9 @@ pub(super) struct Pad {
     /// The `I:` line of the pad's udev entry, the moment udev first saw this device: a device
     /// that takes the number later gets one of its own.
     pub(super) initialized: Option<String>,
+    /// The node's own file, its file system and inode, as the choice found it: a device that
+    /// takes the number later gets a node of its own.
+    pub(super) file: Option<(u64, u64)>,
 }
 
 /// A character device's number.
@@ -77,7 +81,7 @@ pub fn select(dev: &Path, udev: &Path, sys: &Path) -> Vec<InputNode> {
         .collect()
 }
 
-/// [`select`], with each node's number and udev's first sight of it.
+/// [`select`], with each node's number, udev's first sight of it and its file.
 pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
     let input = dev.join("input");
     let mut pads = Vec::new();
@@ -85,6 +89,9 @@ pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
         let Some(event) = name.to_str().filter(|name| numbered("event", name)) else {
             continue;
         };
+        // Taken before the number and the entry: a node that replaces this one while they are read
+        // has a file of its own, not this one.
+        let file = node_file(&input.join(event));
         // A missing or unreadable device number, entry or database does not mark the node.
         let Some(number) = Number::of(sys, OsStr::new(event)) else {
             continue;
@@ -103,9 +110,17 @@ pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
             node,
             number,
             initialized: initialized(&entry).map(str::to_owned),
+            file,
         });
     }
     pads
+}
+
+/// The file system and inode of the node at `path`, not following a link.
+fn node_file(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|found| (found.dev(), found.ino()))
 }
 
 impl Number {
