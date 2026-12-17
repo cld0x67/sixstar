@@ -1055,6 +1055,14 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
             );
             in_the_way(common.as_deref().unwrap_or(known.data_folder), known.home)
         }
+        JoinError::CrossDrive { .. } => "PLACEHOLDER(copy) Sixstar's data folder is on another \
+                                         drive than the game's files. Move the data folder to \
+                                         the game's drive in Storage, or turn on Developer Mode."
+            .to_owned(),
+        JoinError::Symlink(_) => "PLACEHOLDER(copy) Windows won't let Sixstar link the game's \
+                                  files without Developer Mode or administrator rights. Turn on \
+                                  Developer Mode, then press Play."
+            .to_owned(),
         JoinError::Unusable {
             kind: std::io::ErrorKind::StorageFull,
             ..
@@ -1533,6 +1541,22 @@ mod tests {
                 JoinError::InTheWay(vec![joined.join("a"), joined.join("b/c")]),
                 "Files Sixstar didn't make are in the way in ~/.local/share/sixstar/game/joined. \
                  Move them out, then press Play."
+                    .to_owned(),
+            ),
+            (
+                JoinError::CrossDrive {
+                    folder: joined.clone(),
+                    original: game.to_owned(),
+                },
+                "PLACEHOLDER(copy) Sixstar's data folder is on another drive than the game's \
+                 files. Move the data folder to the game's drive in Storage, or turn on \
+                 Developer Mode."
+                    .to_owned(),
+            ),
+            (
+                JoinError::Symlink(joined.clone()),
+                "PLACEHOLDER(copy) Windows won't let Sixstar link the game's files without \
+                 Developer Mode or administrator rights. Turn on Developer Mode, then press Play."
                     .to_owned(),
             ),
             (

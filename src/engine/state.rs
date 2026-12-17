@@ -466,7 +466,7 @@ fn resolve(path: &Path) -> PathBuf {
 /// Without the `\\?\` prefix `canonicalize` adds on Windows, which a window or a program of the
 /// system would see; a verbatim path of another kind stays as it is.
 #[cfg(windows)]
-fn without_verbatim(path: PathBuf) -> PathBuf {
+pub(super) fn without_verbatim(path: PathBuf) -> PathBuf {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
