@@ -57,6 +57,7 @@ pub(crate) fn getting() -> Screen {
     Screen {
         stage: Stage::Getting(Getting {
             about: None,
+            eta: None,
             steps: vec![
                 step("Launcher 1.3.0", Progress::Done),
                 step("Proton 9.0", proton),
@@ -71,7 +72,11 @@ pub(crate) fn getting() -> Screen {
 
 /// Getting ready with these steps and no line above them.
 pub(crate) fn getting_of(steps: Vec<Step>) -> Stage {
-    Stage::Getting(Getting { about: None, steps })
+    Stage::Getting(Getting {
+        about: None,
+        eta: None,
+        steps,
+    })
 }
 
 pub(crate) fn stuck() -> Screen {
@@ -160,7 +165,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                 launcher: "0.1.0".into(),
                 larp: Some("1.3.0".into()),
                 proton: Some("9.0".into()),
-                news: Some("You're up to date. Last checked today at 14:02.".into()),
+                news: Some("You're all up to date. Last checked today at 14:02.".into()),
                 daily: false,
                 changed: true,
             },

@@ -39,7 +39,7 @@ fn path_texts(opened: &Opened) -> Vec<DrawnText> {
         let at = texts.iter().position(|drawn| drawn.text == text);
         at.expect("a text of the row")
     };
-    texts[after("Game exe") + 1..after("Found beside your game folder.")].to_vec()
+    texts[after("Game exe") + 1..after("Auto-detected.")].to_vec()
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn whole_path_shows_under_the_pointer_and_for_the_keyboard() {
         let notes: Vec<DrawnText> = opened
             .texts()
             .into_iter()
-            .filter(|drawn| drawn.text == "Found beside your game folder.")
+            .filter(|drawn| drawn.text == "Auto-detected.")
             .collect();
         let [covered, again] = notes.try_into().expect("the note twice");
         assert!(covered.edges.top < whole.edges.bottom, "{covered:?}");
@@ -323,9 +323,7 @@ fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'sta
             Screen {
                 folder: Slot::Several {
                     path: Some(PathBuf::from(DRIVE)),
-                    sentence: "Several folders in here hold the game's files. Pick one from the \
-                               list."
-                        .to_owned(),
+                    sentence: "Multiple game folders found.".to_owned(),
                     matches,
                 },
                 ..Screen::default()
@@ -337,8 +335,7 @@ fn list_of(which: Which, paths: &[(OsString, String, String)]) -> (Screen, &'sta
                 folder: filled(DRIVE, Origin::Chosen),
                 exe: Slot::Several {
                     path: None,
-                    sentence: "Several files here could be the game's exe. Pick one from the list."
-                        .to_owned(),
+                    sentence: "Multiple exes found.".to_owned(),
                     matches,
                 },
                 ..Screen::default()
@@ -395,7 +392,7 @@ fn each_listed_path_unfolds_whole_under_the_pointer_and_for_the_keyboard() {
         let (screen, before) = list_of(which, &paths);
         let note = match which {
             Which::Folder => None,
-            Which::Exe => Some("Found in your game folder."),
+            Which::Exe => Some("Auto-detected."),
         };
         for (width, height) in SIZES {
             let size = format!("{which:?} list at {width}x{height}");

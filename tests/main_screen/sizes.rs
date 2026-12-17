@@ -31,8 +31,7 @@ const MEASURED: [((u16, u16), [f32; 5]); 3] = [
     ((1000, 680), [190.0, 216.0, 438.0, 684.0, 976.0]),
     ((2560, 1440), [248.0, 304.0, 900.0, 1260.0, 1800.0]),
 ];
-const D11: &str = "Sixstar couldn't save this change, so it lasts only until you close Sixstar. \
-                   Check that the drive isn't full.";
+const D11: &str = "Couldn't save changes.";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
@@ -743,7 +742,7 @@ fn a_maximized_or_full_screen_window_keeps_its_size() {
         window.set_fullscreen(!maximized);
         opened.display(&play_at(index));
         assert_eq!(window_size(&opened), (1000, 680), "maximized: {maximized}");
-        let status = opened.text("Ready to play.").size;
+        let status = opened.text("Ready to play!").size;
         assert!(
             is_near(status, letters),
             "maximized: {maximized}: the status line's letters are {status}"

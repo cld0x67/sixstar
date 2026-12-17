@@ -86,10 +86,14 @@ export global MainView {
     in property <[string]> profiles;
     in property <int> profile;
     in property <string> profile-reason;
+    /// The person chose the preset shown: its name carries a `*`.
+    in property <bool> profile-chosen;
 
     in property <Panel> panel;
     /// Above the list of a first start: how much is downloaded and how long it takes.
     in property <string> getting-about;
+    /// Beside the Getting ready list: the minutes left at the rate seen.
+    in property <string> getting-eta;
     in property <[StepView]> steps;
     in property <float> progress;
     in property <[string]> log;
@@ -442,7 +446,8 @@ component SlotRow inherits Rectangle {
         // The field's place in the column; its box starts on the column with the name and the
         // note, reaching `inset` past the line column on the right so the path keeps its padding.
         room := Rectangle {
-            height: Size.at(26, 30);
+            // An empty hint wraps to two lines in the narrowest window.
+            height: root.slot.empty ? Size.at(41, 30) : Size.at(26, 30);
 
             // The pointer anywhere on the field is on its path; a click chooses another.
             field := TouchArea {
@@ -486,13 +491,15 @@ component SlotRow inherits Rectangle {
 
                 if root.slot.empty: FittedText {
                     x: path.x;
-                    y: path.y;
+                    y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                     width: path.width;
-                    height: path.height;
+                    height: self.preferred-height;
                     text: root.slot.note;
                     color: Theme.body;
                     full-size: 14 * Size.px;
                     least-size: 12 * Size.px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
                 }
 
                 if root.slot.typing: TextInput {
@@ -562,7 +569,7 @@ component ProfilePicker inherits Rectangle {
         width: root.arrow-size;
         height: root.arrow-size;
         left: true;
-        name: "Previous picture setting";
+        name: "Previous preset";
         activated => {
             MainView.pick-profile(mod(MainView.profile + root.count - 1, root.count));
         }
@@ -574,7 +581,7 @@ component ProfilePicker inherits Rectangle {
         y: 0;
         width: parent.width - 2 * self.x;
         height: max(root.arrow-size, self.preferred-height);
-        text: MainView.profiles[MainView.profile];
+        text: MainView.profiles[MainView.profile] + (MainView.profile-chosen ? " *" : "");
         color: Theme.white;
         font-size: name-at-full.preferred-width > self.width ? Size.at(14, 15) : Size.at(19, 21);
         font-weight: 500;
@@ -596,7 +603,7 @@ component ProfilePicker inherits Rectangle {
         y: 0;
         width: root.arrow-size;
         height: root.arrow-size;
-        name: "Next picture setting";
+        name: "Next preset";
         activated => {
             MainView.pick-profile(mod(MainView.profile + 1, root.count));
         }
@@ -619,7 +626,7 @@ component ProfilePicker inherits Rectangle {
         width: self.preferred-width;
         height: 24 * Size.px;
         accessible-role: radio-group;
-        accessible-label: "Picture";
+        accessible-label: "Presets";
 
         for profile[index] in MainView.profiles: StepDot {
             name: profile;
@@ -692,7 +699,7 @@ component GettingPanel inherits Rectangle {
         font-size: 14 * Size.px;
     }
 
-    TextButton {
+    cancel := TextButton {
         x: parent.width - self.width;
         y: 0;
         text: "CANCEL";
@@ -700,6 +707,17 @@ component GettingPanel inherits Rectangle {
         activated => {
             MainView.cancel();
         }
+    }
+
+    eta := Text {
+        visible: MainView.getting-eta != "";
+        x: cancel.x - self.width - 12 * Size.px;
+        y: 0;
+        height: 22 * Size.px;
+        text: MainView.getting-eta;
+        color: Theme.body;
+        font-size: 13 * Size.px;
+        vertical-alignment: center;
     }
 
     about := Text {

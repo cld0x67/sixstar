@@ -13,23 +13,17 @@ use sixstar::ui::{Event, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
 use crate::chooser::{Answer, Asked, Bus, portal};
 use crate::{FakeCheck, Home, Run, Setup};
 
-const D1: &str =
-    "The data folder needs a full path, starting with /. Choose it again in More settings.";
-const D2: &str =
-    "The data folder is a file, not a folder. Choose another data folder in More settings.";
-const D3: &str = "Sixstar keeps its files apart from the game's, so the data folder can't be in \
-                  or around the game folder. Choose another data folder in More settings.";
-const D4: &str = "The data folder can't hold Sixstar's settings or lie inside them. Choose \
-                  another data folder in More settings.";
+const D1: &str = "The data folder needs a full path, starting with /. Change it in More settings.";
+const D2: &str = "The data folder is a file. Choose a different one in More settings.";
+const D3: &str = "The data folder can't be in or around the game folder. Choose a different one in More settings.";
+const D4: &str = "The data folder can't overlap Sixstar's settings folder. Choose a different one \
+                  in More settings.";
 const D5: &str =
-    "Sixstar isn't allowed to write to the data folder. Choose another one in More settings.";
-const D6: &str = "Sixstar can't open its data folder. Check that its drive is plugged in, or \
-                  choose another one in More settings.";
-const D11: &str = "Sixstar couldn't save this change, so it lasts only until you close Sixstar. \
-                   Check that the drive isn't full.";
+    "No permission to write to the data folder. Choose a different one in More settings.";
+const D6: &str = "Can't open the data folder. Choose a different one in More settings.";
+const D11: &str = "Couldn't save changes.";
 const EXTRA_FOLDER_TO_FIX: &str = "An extra folder needs fixing in More settings.";
-const DATA_FOLDER_NOT_SAVED: &str =
-    "Sixstar couldn't save the data folder you chose. Check that the drive isn't full.";
+const DATA_FOLDER_NOT_SAVED: &str = "Couldn't save the data folder.";
 
 fn checked(run: &mut Run) -> Screen {
     run.until("the check answered", |screen| {
@@ -347,8 +341,7 @@ fn a_data_folder_another_launcher_uses_is_refused_beside_the_row() {
     let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
     checked(&mut run);
     run.handle(Event::ChooseDataFolder);
-    let in_use = "Sixstar is already open. Switch to that window, or close it and open Sixstar \
-                  again.";
+    let in_use = "Another Sixstar window is already open.";
     let shown = run.until("refused", |screen| {
         screen.more.folders.data_folder_problem.as_deref() == Some(in_use)
     });
@@ -451,31 +444,19 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
     assert_eq!(
         problems,
         [
-            Some("Extra folders need a full path, starting with /. Choose shots again.".to_owned()),
+            Some("shots isn't a full path. It must start with /.".to_owned()),
+            Some(format!("{root}/unplugged not found.")),
+            Some(format!("Can't open {root}/locked/inner.")),
             Some(format!(
-                "The extra folder {root}/unplugged can't be found. Plug in its drive, or remove it \
-                 from the list."
+                "{root} would expose your whole home folder to the game. Choose a subfolder."
             )),
             Some(format!(
-                "Sixstar can't open the extra folder {root}/locked/inner. Check that you may read \
-                 it, or remove it from the list."
+                "{root}/config would expose Sixstar's settings to the game. Choose a subfolder."
             )),
+            Some("/etc would expose system files to the game. Choose a subfolder.".to_owned()),
             Some(format!(
-                "The extra folder {root} would show the game your whole home folder, which the \
-                 sandbox keeps from it. Choose a folder further down."
-            )),
-            Some(format!(
-                "The extra folder {root}/config would show the game Sixstar's settings, which the \
-                 sandbox keeps from it. Choose a folder further down."
-            )),
-            Some(
-                "The extra folder /etc would show the game system files, which the sandbox keeps \
-                 from it. Choose a folder further down."
-                    .to_owned()
-            ),
-            Some(format!(
-                "The writable folder {} overlaps {}. Make it read-only, or choose folders that \
-                 don't lie in each other.",
+                "Writable folder {} overlaps {}. Make it read-only, or choose folders that don't \
+                 overlap.",
                 around.display(),
                 game.display()
             )),
@@ -537,8 +518,8 @@ fn the_folder_of_the_run_logs_may_be_shown_but_not_written() {
     assert_eq!(
         shown.more.folders.extra[0].problem,
         Some(format!(
-            "The writable folder {logs_shown} overlaps {logs_shown}. Make it read-only, or choose \
-             folders that don't lie in each other."
+            "Writable folder {logs_shown} overlaps {logs_shown}. Make it read-only, or choose \
+             folders that don't overlap."
         ))
     );
     assert_eq!(shown.stage, Stage::Blocked(EXTRA_FOLDER_TO_FIX.to_owned()));
@@ -575,8 +556,7 @@ fn the_folder_of_the_wayland_session_is_refused_before_the_start() {
     assert_eq!(
         shown.more.folders.extra[0].problem,
         Some(format!(
-            "The extra folder {} would show the game system files, which the sandbox keeps from \
-             it. Choose a folder further down.",
+            "{} would expose system files to the game. Choose a subfolder.",
             session.display()
         ))
     );
@@ -640,24 +620,16 @@ fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {
             (
                 "GE-Proton10-4",
                 Some(
-                    "GE-Proton 10-4 needs an older runtime Sixstar doesn't set up. Pick \
-                     GE-Proton 11 or newer."
+                    "GE-Proton 10-4 needs an unsupported older runtime. Pick GE-Proton 11 or newer."
                 )
             ),
             (
                 "GE-Proton9-27",
                 Some(
-                    "GE-Proton 9-27 needs an older runtime Sixstar doesn't set up. Pick \
-                     GE-Proton 11 or newer."
+                    "GE-Proton 9-27 needs an unsupported older runtime. Pick GE-Proton 11 or newer."
                 )
             ),
-            (
-                "GE-Proton11-9",
-                Some(
-                    "The Proton you picked, GE-Proton11-9, can't be found any more. Pick another \
-                     in More settings."
-                )
-            ),
+            ("GE-Proton11-9", Some("GE-Proton11-9 not found.")),
         ]
     );
     assert_eq!(shown.more.proton.builds[0].refused, None);

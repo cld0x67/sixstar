@@ -428,7 +428,11 @@ export component SwitchRow inherits Control {
     in property <bool> on;
     in property <bool> last;
 
-    height: 53 * Size.px;
+    // A line too long for the column wraps under the name, and the row grows with it.
+    height: max(
+        53 * Size.px,
+        28 * Size.px + (root.line == "" ? 0px : line-text.preferred-height) + 10 * Size.px
+    );
     ring-x: box.x;
     ring-y: box.y;
     ring-width: box.width;
@@ -452,23 +456,22 @@ export component SwitchRow inherits Control {
         accessible-role: none;
     }
 
-    Text {
+    line-text := Text {
         x: 0;
         y: 28 * Size.px;
         width: box.x - 10 * Size.px;
-        height: 17 * Size.px;
+        height: self.preferred-height;
         text: root.line;
         color: Theme.body;
-        // The narrowest column has 174 for the longest line, which is 163 wide at 12.
         font-size: Size.at(12, 14);
-        overflow: elide;
+        wrap: word-wrap;
         vertical-alignment: center;
         accessible-role: none;
     }
 
     box := SwitchBox {
         x: parent.width - self.width;
-        y: 15 * Size.px;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
         on: root.on;
         hover: root.has-hover;
         pressed: root.pressed;

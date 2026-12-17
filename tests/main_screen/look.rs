@@ -335,8 +335,8 @@ fn scaled_pictures_are_sharp_and_smooth() {
                 .filter(|&y| picture.pixel(at(x), y)[0] > behind + 12)
                 .count()
         };
-        // Each slot's line is the last row of its 90, from 85 down; a switch row's the last of its
-        // 53, from 204 down, and the last of the three rows has none.
+        // Each slot's line is the last row of its 90, from 85 down; the two switch rows with an
+        // empty line are 53 high, their lines at 257 and 310, and the last row has none.
         let slots = [(330.0, 175.0), (330.0, 265.0)].map(thickness);
         let switches = [(700.0, 257.0), (700.0, 310.0)].map(thickness);
         let whole = scale.round() as usize;

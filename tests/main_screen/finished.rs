@@ -61,9 +61,7 @@ fn refused() -> Screen {
     Screen {
         folder: Slot::Refused {
             path: Some("/mnt/games/downloads".into()),
-            sentence: "Neither this folder nor the folders in it hold the game's files. Choose \
-                       the folder that does."
-                .to_owned(),
+            sentence: "No game files found.".to_owned(),
         },
         ..screens::empty()
     }
@@ -251,7 +249,7 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
             title: "Game folder",
             button: "Choose folder",
             event: Event::ChooseFolder,
-            inside: Some("The folder with the game's files."),
+            inside: Some("The folder with game files (~208GB)."),
         },
         SlotFieldCase {
             what: "empty exe",
@@ -259,7 +257,7 @@ fn slot_field_cases() -> Vec<SlotFieldCase> {
             title: "Game exe",
             button: "Choose exe",
             event: Event::ChooseExe,
-            inside: Some("The file that starts the game."),
+            inside: Some("The game executable (game_scarlett_master.exe)."),
         },
         SlotFieldCase {
             what: "filled folder",
@@ -687,13 +685,13 @@ fn each_path_stands_in_a_field_of_its_own() {
         (
             "Game folder",
             "/mnt/games/my-game",
-            "Chosen by you.",
+            None,
             "Change game folder",
         ),
         (
             "Game exe",
             "/mnt/games/my-game-exe/game.exe",
-            "Found beside your game folder.",
+            Some("Auto-detected."),
             "Change game exe",
         ),
     ];
@@ -716,7 +714,9 @@ fn each_path_stands_in_a_field_of_its_own() {
                 "{what}: no room around the path: {text:?} in {field:?}"
             );
             assert!(opened.text(title).edges.bottom <= field.top, "{what}");
-            assert!(opened.text(note).edges.top >= field.bottom, "{what}");
+            if let Some(note) = note {
+                assert!(opened.text(note).edges.top >= field.bottom, "{what}");
+            }
             let button = opened.control(button).edges;
             let (_, middle) = button.centre();
             assert!(
@@ -746,8 +746,11 @@ fn each_path_stands_in_a_field_of_its_own() {
 #[test]
 fn an_empty_slot_shows_its_hint_inside_its_field() {
     let hints = [
-        ("The folder with the game's files.", "Choose folder"),
-        ("The file that starts the game.", "Choose exe"),
+        ("The folder with game files (~208GB).", "Choose folder"),
+        (
+            "The game executable (game_scarlett_master.exe).",
+            "Choose exe",
+        ),
     ];
     let opened = Opened::new(&screens::empty(), SIZES[0]);
     for (width, height) in SIZES {
@@ -1179,13 +1182,13 @@ fn every_field_stands_on_the_left_column_with_its_label_note_separator_and_play(
                 (
                     "Game folder",
                     "/mnt/games/my-game",
-                    Some("Chosen by you."),
+                    None,
                     "Change game folder",
                 ),
                 (
                     "Game exe",
                     "/mnt/games/my-game-exe/game.exe",
-                    Some("Found beside your game folder."),
+                    Some("Auto-detected."),
                     "Change game exe",
                 ),
             ],
@@ -1196,13 +1199,13 @@ fn every_field_stands_on_the_left_column_with_its_label_note_separator_and_play(
             &[
                 (
                     "Game folder",
-                    "The folder with the game's files.",
+                    "The folder with game files (~208GB).",
                     None,
                     "Choose folder",
                 ),
                 (
                     "Game exe",
-                    "The file that starts the game.",
+                    "The game executable (game_scarlett_master.exe).",
                     None,
                     "Choose exe",
                 ),
@@ -1215,15 +1218,12 @@ fn every_field_stands_on_the_left_column_with_its_label_note_separator_and_play(
                 (
                     "Game folder",
                     "/mnt/games/downloads",
-                    Some(
-                        "Neither this folder nor the folders in it hold the game's files. Choose \
-                         the folder that does.",
-                    ),
+                    Some("No game files found."),
                     "Change game folder",
                 ),
                 (
                     "Game exe",
-                    "The file that starts the game.",
+                    "The game executable (game_scarlett_master.exe).",
                     None,
                     "Choose exe",
                 ),
@@ -1449,7 +1449,7 @@ fn the_graphics_heading_stands_with_more_room_and_a_hairline_like_the_switches_h
                 "{what}: {name}'s hairline {on:?} over {above:?}"
             );
         }
-        let arrows = opened.control("Previous picture setting").edges;
+        let arrows = opened.control("Previous preset").edges;
         assert!(
             graphics_line.bottom <= arrows.top,
             "{what}: {graphics_line:?} over {arrows:?}"
@@ -1457,7 +1457,7 @@ fn the_graphics_heading_stands_with_more_room_and_a_hairline_like_the_switches_h
 
         // The keyboard's ring round the arrow under the line stays clear of it.
         opened.clear_focus();
-        opened.tab_to("Previous picture setting");
+        opened.tab_to("Previous preset");
         opened.settle();
         let ring = painted(&opened.window)
             .into_iter()

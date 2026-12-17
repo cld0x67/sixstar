@@ -224,21 +224,18 @@ fn the_steps_say_their_sentences() {
     assert_eq!(
         stage("no-graphics-driver"),
         Stage::Blocked(
-            "Your NVIDIA card has no driver the game can use. Install the nvidia-open-dkms and \
-             linux-zen-headers packages."
+            "Your NVIDIA card has no usable driver. Install nvidia-open-dkms and \
+             linux-zen-headers, then retry."
                 .to_owned()
         )
     );
     assert_eq!(
         stage("no-pipewire"),
-        Stage::Blocked("The game's sound needs pipewire. Install the pipewire package.".to_owned())
+        Stage::Blocked("Game sound needs pipewire. Install pipewire and retry.".to_owned())
     );
     assert_eq!(
         stage("second-launcher"),
-        Stage::Blocked(
-            "Sixstar is already open. Switch to that window, or close it and open Sixstar again."
-                .to_owned()
-        )
+        Stage::Blocked("Another Sixstar window is already open.".to_owned())
     );
 }
 
@@ -295,9 +292,7 @@ fn long_list(which: Which, count: usize) -> (Screen, &'static str) {
             Screen {
                 folder: Slot::Several {
                     path: Some(PathBuf::from("/mnt/games/pack")),
-                    sentence: "Several folders in here hold the game's files. Pick one from the \
-                               list."
-                        .to_owned(),
+                    sentence: "Multiple game folders found.".to_owned(),
                     matches: matches("copy", None),
                 },
                 ..Screen::default()
@@ -309,8 +304,7 @@ fn long_list(which: Which, count: usize) -> (Screen, &'static str) {
                 folder: filled("/mnt/games/pack", Origin::Chosen),
                 exe: Slot::Several {
                     path: None,
-                    sentence: "Several files here could be the game's exe. Pick one from the list."
-                        .to_owned(),
+                    sentence: "Multiple exes found.".to_owned(),
                     matches: matches("bin", Some(Origin::FoundInside)),
                 },
                 ..Screen::default()

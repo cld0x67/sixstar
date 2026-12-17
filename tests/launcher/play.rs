@@ -31,13 +31,11 @@ use crate::{FakeCheck, Home, Run, Setup as Parts};
 const R15: &str = "The game is already running. Stop it first.";
 const D9: &str = "The game is running from another program, such as Lutris or Steam. Close it \
                   there to use this window.";
-const G7: &str = "Stopped. Press Play to go on where it left off.";
-const A5: &str = "The game's sound can't reach your speakers. Check that your desktop's sound \
-                  works; the game plays on.";
-const B12: &str = "Your desktop can't limit the game's window, so the game could read the \
+const G7: &str = "Stopped. Press Play to resume.";
+const A5: &str = "Game sound can't reach your speakers.";
+const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
                    clipboard or record the screen.";
-const B16: &str = "Plug in your controller before you press Play: the game won't see one plugged \
-                   in later.";
+const B16: &str = "The game won't detect controllers plugged in after Play.";
 const BREACH_TAKEN: &str = "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or \
                             other new device took a controller's place.";
 const PADS_UNWATCHED: &str = "PLACEHOLDER(copy) The game started without controllers because \
@@ -47,25 +45,22 @@ const PAD: &str = "pci0000:00/usb1/1-2/1-2:1.0/input/input20";
 const PAD_ID: (&str, &str) = ("045e", "02ea");
 const KEYBOARD_DEVICE: &str = "pci0000:00/usb1/1-3/1-3:1.0/input/input31";
 const KEYBOARD_ID: (&str, &str) = ("046d", "c31c");
-const R21: &str = "This version of Sixstar can't give the game the network yet.";
-const D3: &str = "Sixstar keeps its files apart from the game's, so the data folder can't be in \
-                  or around the game folder. Choose another data folder in More settings.";
-const J5: &str = "The game's files lie inside Sixstar's data folder. Move the game elsewhere, or \
-                  choose another data folder in More settings.";
-const D12: &str = "Sixstar can't write the game's log, so a crash couldn't be explained. Free \
-                   some space, or choose another data folder in More settings.";
+const R21: &str = "Can't give the game the network in this version yet.";
+const D3: &str = "The data folder can't be in or around the game folder. Choose a different one \
+                  in More settings.";
+const J5: &str = "The game files are inside Sixstar's data folder. Move the game somewhere else, \
+                  or choose a different data folder in More settings.";
+const D12: &str = "Can't write the game's log. Free some space, or choose a different data folder \
+                   in More settings.";
 const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
-const C12: &str = "The sandbox needs a Wayland session. Log out, choose a Wayland session on the \
-                   login screen, and log in again. Or turn the sandbox off in More settings, \
-                   Advanced.";
-const A6: &str = "The game can't hear you: Sixstar couldn't open your microphone. Check your \
-                  desktop's sound settings.";
-const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. Open Logs, \
-                     and send the report from there.";
-const DATA_FOLDER_FILE: &str = "The data folder is a file, not a folder. Choose another data \
-                                folder in More settings.";
-const DATA_FOLDER_UNOPENED: &str = "Sixstar can't open its data folder. Check that its drive is \
-                                    plugged in, or choose another one in More settings.";
+const C12: &str = "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
+                   More settings, Advanced.";
+const A6: &str = "Can't open your microphone, so the game can't hear you.";
+const FAULT: &str = "Internal error. Send the report from Logs.";
+const DATA_FOLDER_FILE: &str = "The data folder is a file. Choose a different one in More \
+                                settings.";
+const DATA_FOLDER_UNOPENED: &str = "Can't open the data folder. Choose a different one in More \
+                                    settings.";
 /// What an empty data folder needs for the built-in list's files, downloaded and unpacked:
 /// 919963378 B of downloads (910467743 B of five archives and the 9495635 B cabinet), five times
 /// the five archives' 910467743 B unpacked, and the shader compiler's 4753904 B taken out of its
@@ -434,10 +429,11 @@ fn play_gets_each_part_ready_with_its_version_and_share() {
         shown.stage,
         Stage::Getting(Getting {
             about: Some(
-                "The first start downloads 3\u{a0}MB and then prepares the game's shaders for 10 \
-                 to 30 minutes."
+                "A 3\u{a0}MB download and shader compilation (10-30min) are required on first \
+                 launch."
                     .to_owned()
             ),
+            eta: None,
             steps: vec![
                 step(
                     "larp v1.3.1",
@@ -491,17 +487,16 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
     for (setup, sentence) in [
         (
             "offline",
-            "You're offline, and the first start needs to download 3\u{a0}MB. Connect to the \
-             internet, then press Play.",
+            "You're offline. First launch needs a 3\u{a0}MB download.",
         ),
         (
             "unreachable",
-            "Sixstar can't reach codeberg.org. Check that you're online, then press Play.",
+            "codeberg.org is unreachable. Check your network.",
         ),
         (
             "proton-failed",
-            "Proton doesn't start on this computer. Open Logs to see why, or pick another Proton \
-             in More settings.",
+            "Proton didn't start. Open Logs to see why, or pick a different Proton in More \
+             settings.",
         ),
         ("no-logs", D12),
     ] {
@@ -785,7 +780,7 @@ fn reset_and_winecfg_run_beside_the_window_and_never_beside_the_game() {
     });
     assert_eq!(
         shown.more.proton.reset_done.as_deref(),
-        Some("The Windows folder is new. Kept: saves, game settings and shader caches.")
+        Some("Windows folder reset. Kept: saves, game settings and shader caches.")
     );
 
     // winecfg's window is open: the game does not start.
@@ -890,7 +885,7 @@ fn the_tools_name_the_missing_path_until_the_data_folder_is_judged() {
     let shown = run.until("checked", |screen| screen.stage != Stage::Checking);
     assert_eq!(
         shown.more.proton.unavailable.as_deref(),
-        Some("Choose the game exe to play.")
+        Some("Choose the game exe.")
     );
     run.handle(Event::Typed(
         sixstar::ui::Which::Exe,

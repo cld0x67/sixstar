@@ -1,9 +1,9 @@
-use sixstar::ui::{Event, Picture, Reason, Screen};
+use sixstar::ui::{Event, Picture, Reason, Screen, Section};
 
 use crate::common::screens::{self, SIZES};
 use crate::opened::Opened;
 
-const CONTROLS: [&str; 2] = ["Previous picture setting", "Next picture setting"];
+const CONTROLS: [&str; 2] = ["Previous preset", "Next preset"];
 
 fn with_profiles(profiles: &[&str], chosen: usize) -> Screen {
     let profiles = profiles.iter().copied().map(String::from).collect();
@@ -63,12 +63,35 @@ fn single_profile_has_nothing_to_choose() {
 }
 
 #[test]
-fn own_choice_says_so() {
+fn own_choice_marks_the_preset() {
     let mut screen = with_profiles(&["Sharp", "Balanced"], 0);
     screen.picture.reason = Reason::ChosenByPerson;
-    screen.folder = screens::empty().folder;
     let opened = Opened::new(&screen, SIZES[0]);
-    opened.text("Chosen by you.");
+    opened.text("Sharp *");
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|text| text == "Chosen by you." || text.starts_with("Recommended for your")),
+        "{:?}",
+        opened.words()
+    );
+}
+
+#[test]
+fn own_choice_marks_the_preset_on_the_graphics_page() {
+    let mut screen = screens::settings(Section::Graphics);
+    screen.picture.reason = Reason::ChosenByPerson;
+    let opened = Opened::new(&screen, SIZES[0]);
+    opened.text("Balanced *");
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|text| text == "Chosen by you." || text.starts_with("Recommended for your")),
+        "{:?}",
+        opened.words()
+    );
 }
 
 #[test]

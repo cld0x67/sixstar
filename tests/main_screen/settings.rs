@@ -49,13 +49,13 @@ const BUILT: [Section; 4] = [
     Section::Advanced,
 ];
 const SANDBOX_OFF: &str = "The sandbox is off: the game can read and change all your files.";
-const ASK_SANDBOX_OFF: &str = "Turn the sandbox off? The game can then read and change all your \
-                               files and reach the programs you run.";
-const ASK_RESET: &str =
-    "Reset the game's Windows folder? Your saves, game settings and shader caches stay.";
-const REFUSED_NAME: &str = "The game may not get the variable HOME. Remove it on the Proton page.";
-const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. Open Logs, \
-                     and send the report from there.";
+const ASK_SANDBOX_OFF_TITLE: &str = "Turn the sandbox off?";
+const ASK_SANDBOX_OFF: &str =
+    "The game will be able to read and change all your files and reach the programs you run.";
+const ASK_RESET_TITLE: &str = "Reset the game's Windows folder?";
+const ASK_RESET: &str = "Saves, game settings and shader caches are kept.";
+const REFUSED_NAME: &str = "HOME isn't an allowed variable.";
+const FAULT: &str = "Internal error. Send the report from Logs.";
 
 /// A control's name and what it reports.
 type Reports = Vec<(&'static str, Event)>;
@@ -88,7 +88,6 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "Windows settings",
                 "OPEN WINECFG",
                 "Reset Windows folder but keep saves",
-                "Your saves stay.",
                 "RESET",
                 "Extra variables",
                 "None set.",
@@ -160,7 +159,7 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "1.3.0",
                 "Proton",
                 "9.0",
-                "You're up to date. Last checked today at 14:02.",
+                "You're all up to date. Last checked today at 14:02.",
                 "Check for updates",
                 "CHECK NOW",
                 "Check every day",
@@ -186,7 +185,7 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "Measured by us",
                 "60",
                 "LARP_SHARPENING",
-                "Changed by you",
+                "Set by you",
                 "0",
                 "BACK TO RECOMMENDED",
             ],
@@ -321,15 +320,11 @@ fn section_shows_the_values_it_is_given() {
     screen.more.proton.builds[2] = ProtonBuild {
         name: "GE-Proton 10-4".into(),
         refused: Some(
-            "GE-Proton 10-4 needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 or \
-             newer."
-                .into(),
+            "GE-Proton 10-4 needs an unsupported older runtime. Pick GE-Proton 11 or newer.".into(),
         ),
     };
     opened.display(&screen);
-    opened.text(
-        "GE-Proton 10-4 needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 or newer.",
-    );
+    opened.text("GE-Proton 10-4 needs an unsupported older runtime. Pick GE-Proton 11 or newer.");
     opened.assert_tidy_in_view("refused build");
 }
 
@@ -615,6 +610,7 @@ fn sandbox_off_asks_once_with_the_safe_answer_first() {
             .headless
             .click(opened.control("Sandbox").edges.centre());
         assert_eq!(opened.events(), [], "{how}: no answer yet");
+        opened.text(ASK_SANDBOX_OFF_TITLE);
         opened.text(ASK_SANDBOX_OFF);
         assert_eq!(opened.focused().as_deref(), Some("Keep it on"), "{how}");
         // Nothing behind the question can be used meanwhile.
@@ -631,7 +627,10 @@ fn sandbox_off_asks_once_with_the_safe_answer_first() {
         opened.headless.press(answer);
         assert_eq!(opened.events(), events, "{how}");
         assert!(
-            !opened.words().iter().any(|text| text == ASK_SANDBOX_OFF),
+            !opened
+                .words()
+                .iter()
+                .any(|text| text == ASK_SANDBOX_OFF_TITLE || text == ASK_SANDBOX_OFF),
             "{how}: the question stays"
         );
         assert_eq!(opened.control("Sandbox").checked, Some(true), "{how}");
@@ -703,6 +702,7 @@ fn reset_of_the_windows_folder_asks_first_and_names_what_stays() {
         .headless
         .click(opened.control("Reset Windows folder").edges.centre());
     assert_eq!(opened.events(), []);
+    opened.text(ASK_RESET_TITLE);
     opened.text(ASK_RESET);
     assert_eq!(opened.focused().as_deref(), Some("Cancel"));
     let (width, height) = SIZES[1];
@@ -711,7 +711,12 @@ fn reset_of_the_windows_folder_asks_first_and_names_what_stays() {
     opened.assert_tidy("question");
     opened.headless.press(Key::Return);
     assert_eq!(opened.events(), []);
-    assert!(!opened.words().iter().any(|text| text == ASK_RESET));
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|text| text == ASK_RESET_TITLE || text == ASK_RESET)
+    );
 
     opened
         .headless
@@ -1054,7 +1059,7 @@ fn variable_the_table_does_not_take_is_refused_beside_its_field() {
         !opened
             .words()
             .iter()
-            .any(|text| text.starts_with("The game may not get the variable")),
+            .any(|text| text.contains("isn't an allowed variable.")),
         "{:?}",
         opened.words()
     );
@@ -1092,7 +1097,7 @@ fn refusal_goes_once_its_field_changes() {
         opened
             .words()
             .into_iter()
-            .filter(|text| text.starts_with("The game may not get the variable") || text == FAULT)
+            .filter(|text| text.contains("isn't an allowed variable.") || text == FAULT)
             .collect::<Vec<_>>()
     };
     let type_in = |field: &str, text: &str| {
@@ -1349,14 +1354,11 @@ fn long_values_break_no_layout() {
     let mut screen = screens::settings(Section::Folders);
     screen.more.folders.data_folder = Some(long.clone().into());
     screen.more.folders.data_folder_problem = Some(
-        "Sixstar isn't allowed to write to the data folder. Choose another one in More settings."
+        "No permission to write to the data folder. Choose a different one in More settings."
             .into(),
     );
     screen.more.folders.extra[0].path = long.into();
-    screen.more.folders.extra[0].problem = Some(
-        "The extra folder /mnt/x can't be found. Plug in its drive, or remove it from the list."
-            .into(),
-    );
+    screen.more.folders.extra[0].problem = Some("/mnt/x not found.".into());
     // The longest value the table of settings has, and a long name of an installed Proton.
     let mut advanced = screens::settings(Section::Advanced);
     advanced.more.advanced.profile[0].choices[2] = "ultra performance".to_owned();
@@ -1486,8 +1488,7 @@ fn page_change_ends_in_the_same_picture_with_less_motion() {
     );
 }
 
-const D11: &str = "Sixstar couldn't save this change, so it lasts only until you close Sixstar. \
-                   Check that the drive isn't full.";
+const D11: &str = "Couldn't save changes.";
 
 #[test]
 fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
@@ -1556,9 +1557,9 @@ fn a_change_that_was_not_saved_says_so_beside_its_control_on_its_page() {
 
 #[test]
 fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build() {
-    const B4: &str = "The extra folder /mnt/films can't be found. Plug in its drive, or remove it from the list.";
+    const B4: &str = "/mnt/films not found.";
     const P1: &str =
-        "GE-Proton 10-4 needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 or newer.";
+        "GE-Proton 10-4 needs an unsupported older runtime. Pick GE-Proton 11 or newer.";
     let dir = pictures();
     let mut folders = screens::settings(Section::Folders);
     folders.more.folders.extra.push(sixstar::ui::ExtraFolder {
@@ -1619,7 +1620,7 @@ fn advanced_settings_name_their_source() {
     for (source, words) in [
         (Source::Larp, "larp's recommendation"),
         (Source::Measured, "Measured by us"),
-        (Source::Person, "Changed by you"),
+        (Source::Person, "Set by you"),
     ] {
         let mut screen = screens::settings(Section::Advanced);
         screen.more.advanced.profile.truncate(1);

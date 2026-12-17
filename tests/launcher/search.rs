@@ -81,8 +81,7 @@ fn several_game_folders_are_a_list_and_the_one_picked_finds_its_exe() {
         folder,
         Slot::Several {
             path: Some(home.games.join("pack")),
-            sentence: "Several folders in here hold the game's files. Pick one from the list."
-                .to_owned(),
+            sentence: "Multiple game folders found.".to_owned(),
             matches: vec![
                 Match {
                     path: first,
@@ -118,8 +117,7 @@ fn several_exes_are_a_list_and_the_one_picked_fills_the_slot() {
         exes,
         Slot::Several {
             path: None,
-            sentence: "Several files here could be the game's exe. Pick one from the list."
-                .to_owned(),
+            sentence: "Multiple exes found.".to_owned(),
             matches: vec![
                 Match {
                     path: near,
@@ -154,7 +152,7 @@ fn several_game_folders_naming_the_exe_are_a_list() {
         folders,
         Slot::Several {
             path: None,
-            sentence: "Several game folders name this exe. Pick one from the list.".to_owned(),
+            sentence: "Multiple game folders use this exe.".to_owned(),
             matches: vec![
                 Match {
                     path: own,
@@ -183,49 +181,19 @@ fn a_pick_that_cannot_be_used_says_why_in_its_slot() {
     let mut run = Run::start(&home, &FakeCheck::default());
 
     let cases: [(Which, &PathBuf, &str); 8] = [
-        (
-            Which::Folder,
-            &missing,
-            "This folder can't be found any more. Plug in its drive, or choose it again.",
-        ),
-        (
-            Which::Exe,
-            &missing,
-            "This file can't be found any more. Plug in its drive, or choose it again.",
-        ),
-        (
-            Which::Folder,
-            &exe,
-            "This is a file, not a folder. Choose the folder with the game's files.",
-        ),
-        (
-            Which::Exe,
-            &game,
-            "This is a folder, not the game's exe. Choose the file that starts the game.",
-        ),
-        (
-            Which::Exe,
-            &empty,
-            "This file is empty, as if it wasn't copied to the end. Copy it again, or choose \
-             another.",
-        ),
-        (
-            Which::Exe,
-            &text,
-            "This file isn't a Windows program. Choose the file that starts the game.",
-        ),
+        (Which::Folder, &missing, "folder not found."),
+        (Which::Exe, &missing, "file not found."),
+        (Which::Folder, &exe, "This is not a folder."),
+        (Which::Exe, &game, "This is not the game's exe."),
+        (Which::Exe, &empty, "This file is empty."),
+        (Which::Exe, &text, "This is not a Windows program."),
         (
             Which::Folder,
             &percent,
-            "Sixstar can't pass a path with a percent sign to larp. Rename that folder, or move \
-             the game to one without it.",
+            "Can't pass a path with a percent sign to larp. Rename that folder, or move the game \
+             somewhere else.",
         ),
-        (
-            Which::Folder,
-            &plain,
-            "Neither this folder nor the folders in it hold the game's files. Choose the folder \
-             that does.",
-        ),
+        (Which::Folder, &plain, "No game files found."),
     ];
     for (which, path, sentence) in cases {
         let (folder, exe) = pick(&mut run, which, path);

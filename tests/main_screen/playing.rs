@@ -14,12 +14,13 @@ use crate::common::screens::{self, SIZES};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-const G0: &str = "The first start downloads 2.8\u{a0}GB and then prepares the game's shaders for \
-                  10 to 30 minutes. About 12 minutes left.";
-const B12: &str = "Your desktop can't limit the game's window, so the game could read the \
+const G0: &str = "A 2.8\u{a0}GB download and shader compilation (10-30min) are required on first \
+                  launch.";
+const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
                    clipboard or record the screen.";
-const R21: &str = "This version of Sixstar can't give the game the network yet.";
-const R20: &str = "The game is still running. Closing Sixstar stops it.";
+const R21: &str = "Can't give the game the network in this version yet.";
+const R20_TITLE: &str = "The game is still running.";
+const R20: &str = "Closing Sixstar will stop the game. Unsaved progress may be lost!";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("playing");
@@ -36,6 +37,7 @@ fn getting() -> Screen {
     Screen {
         stage: Stage::Getting(Getting {
             about: Some(G0.to_owned()),
+            eta: Some("~12 min left.".to_owned()),
             steps: vec![
                 step(
                     "larp v1.3.1",
@@ -162,9 +164,9 @@ fn every_text_of_play_stands_out_from_what_is_behind_it() {
 fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (stage, expected) in [
-        (Phase::Starting, "Starting the game."),
-        (Phase::Shaders(41), "Preparing shaders: 41%"),
-        (Phase::Playing, "The game is running."),
+        (Phase::Starting, "Starting the game!"),
+        (Phase::Shaders(41), "Compiling shaders: 41%."),
+        (Phase::Playing, "The game is running!"),
         (Phase::Stopping, "Stopping the game."),
     ] {
         opened.display(&running(stage, &[B12, R21]));
@@ -187,10 +189,38 @@ fn the_line_under_play_follows_the_start_and_names_what_holds_under_it() {
     opened.display(&getting());
     let words = opened.words();
     assert!(words.contains(&G0.to_owned()), "{words:?}");
+    assert!(words.contains(&"~12 min left.".to_owned()), "{words:?}");
     assert!(
         words.contains(&"Getting larp v1.3.1: 41%.".to_owned()),
         "{words:?}"
     );
+}
+
+/// G3 and G3-list: a download waiting to retry says so and keeps what it has.
+#[test]
+fn a_download_waiting_to_retry_says_so() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    opened.display(&Screen {
+        stage: screens::getting_of(vec![Step {
+            name: "Proton GE-Proton11-17".into(),
+            progress: Progress::Reconnecting {
+                done: 1_200_000_000,
+            },
+        }]),
+        ..screens::found()
+    });
+    let words = opened.words();
+    assert!(
+        words.contains(
+            &"Connection lost. Retrying, keeping the 1.1\u{a0}GB already downloaded.".to_owned()
+        ),
+        "{words:?}"
+    );
+    assert!(
+        words.contains(&"Waiting for the connection".to_owned()),
+        "{words:?}"
+    );
+    opened.assert_tidy("reconnecting");
 }
 
 /// W1-c, W1-d and W1-f for these states: Stop and Cancel report their events by click and by key,
@@ -227,6 +257,7 @@ fn closing_while_the_game_runs_asks_first() {
     let opened = Opened::new(&running(Phase::Playing, &[]), SIZES[0]);
     opened.headless.close();
     opened.settle();
+    assert!(opened.words().contains(&R20_TITLE.to_owned()));
     assert!(opened.words().contains(&R20.to_owned()));
     assert_eq!(opened.focused().as_deref(), Some("Keep playing"));
     let answers: Vec<(AccessibleRole, String)> = opened
@@ -244,6 +275,7 @@ fn closing_while_the_game_runs_asks_first() {
 
     opened.headless.press(Key::Escape);
     opened.settle();
+    assert!(!opened.words().contains(&R20_TITLE.to_owned()));
     assert!(!opened.words().contains(&R20.to_owned()));
     assert!(opened.window.window().is_visible());
 
@@ -251,6 +283,7 @@ fn closing_while_the_game_runs_asks_first() {
     opened.settle();
     opened.headless.press(Key::Return);
     opened.settle();
+    assert!(!opened.words().contains(&R20_TITLE.to_owned()));
     assert!(!opened.words().contains(&R20.to_owned()));
 
     opened.headless.close();
@@ -290,7 +323,7 @@ fn closing_without_a_game_closes_at_once() {
 #[test]
 fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
     let mut screen = screens::settings(sixstar::ui::Section::Proton);
-    screen.more.proton.unavailable = Some("Choose the game exe to play.".to_owned());
+    screen.more.proton.unavailable = Some("Choose the game exe.".to_owned());
     let opened = Opened::new(&screen, SIZES[0]);
     for name in ["Open winecfg", "Reset Windows folder"] {
         assert!(!opened.control(name).enabled, "{name}");
@@ -298,32 +331,30 @@ fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
     let words = opened.words();
     let said = words
         .iter()
-        .filter(|word| *word == "Choose the game exe to play.")
+        .filter(|word| *word == "Choose the game exe.")
         .count();
     assert_eq!(said, 2, "{words:?}");
 
     screen.more.proton.unavailable = None;
     screen.more.proton.reset_done =
-        Some("The Windows folder is new. Kept: saves, game settings and shader caches.".to_owned());
+        Some("Windows folder reset. Kept: saves, game settings and shader caches.".to_owned());
     opened.display(&screen);
     for name in ["Open winecfg", "Reset Windows folder"] {
         assert!(opened.control(name).enabled, "{name}");
     }
     assert!(opened.words().contains(
-        &"The Windows folder is new. Kept: saves, game settings and shader caches.".to_owned()
+        &"Windows folder reset. Kept: saves, game settings and shader caches.".to_owned()
     ));
     opened.invoke("Open winecfg");
     assert_eq!(opened.events(), [Event::OpenWinecfg]);
 
     screen.more.proton.failure = Some(
-        "Proton doesn't start on this computer. Open Logs to see why, or pick another Proton in \
-         More settings."
+        "Proton didn't start. Open Logs to see why, or pick a different Proton in More settings."
             .to_owned(),
     );
     opened.display(&screen);
     let failure = opened.text(
-        "Proton doesn't start on this computer. Open Logs to see why, or pick another Proton in \
-         More settings.",
+        "Proton didn't start. Open Logs to see why, or pick a different Proton in More settings.",
     );
     assert_ne!(failure.color, opened.text("Windows settings").color);
 }

@@ -100,12 +100,13 @@ impl AppWindow {
         let chosen = (*chosen).min(profiles.len().saturating_sub(1));
         view.set_profile(i32::try_from(chosen).unwrap_or(0));
         view.set_profile_reason(match reason {
-            Reason::ChosenByPerson => "Chosen by you.".into(),
+            Reason::ChosenByPerson => SharedString::new(),
             Reason::PickedFor { card, memory_gb } => {
                 let card = printable(card);
-                slint::format!("Picked for your {card}, {memory_gb}{NO_BREAK_SPACE}GB.")
+                slint::format!("Recommended for your {card}, {memory_gb}{NO_BREAK_SPACE}GB.")
             }
         });
+        view.set_profile_chosen(matches!(reason, Reason::ChosenByPerson));
 
         let (panel, steps, log) = match &screen.stage {
             Stage::Getting(getting) => {
@@ -138,6 +139,10 @@ impl AppWindow {
             Stage::Getting(Getting {
                 about: Some(about), ..
             }) => printable(about).into(),
+            _ => SharedString::new(),
+        });
+        view.set_getting_eta(match &screen.stage {
+            Stage::Getting(Getting { eta: Some(eta), .. }) => printable(eta).into(),
             _ => SharedString::new(),
         });
         replace(
@@ -414,9 +419,9 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         .iter()
         .map(|found| MatchView {
             path: path_view(&found.path),
-            note: found.origin.map_or_else(SharedString::new, |origin| {
-                origin_note(which, origin).into()
-            }),
+            note: found
+                .origin
+                .map_or_else(SharedString::new, |origin| origin_note(origin).into()),
         })
         .collect();
     let same = shown.row_count() == matches.len()
@@ -438,17 +443,14 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
 
 fn slot_note(slot: &Slot, which: Which) -> &str {
     match (slot, which) {
-        (Slot::Empty, Which::Folder) => "The folder with the game's files.",
-        (Slot::Empty, Which::Exe) => "The file that starts the game.",
-        (Slot::Filled { origin, .. }, _) => origin_note(which, *origin),
-        (Slot::NotFound, Which::Folder) => {
-            "No game folder near this exe.\nChoose the folder yourself."
-        }
-        (Slot::NotFound, Which::Exe) => {
-            "No exe found in or beside this folder.\nChoose the exe yourself."
-        }
-        (Slot::Searching { slow: true, .. }, _) => "Searching around this folder.",
-        (Slot::Searching { slow: false, .. }, _) => "Chosen by you.",
+        (Slot::Empty, Which::Folder) => "The folder with game files (~208GB).",
+        (Slot::Empty, Which::Exe) => "The game executable (game_scarlett_master.exe).",
+        (Slot::Filled { origin, .. }, _) => origin_note(*origin),
+        (Slot::NotFound, Which::Folder) => "No game folder detected.",
+        (Slot::NotFound, Which::Exe) => "No exe found.",
+        (Slot::Searching { slow: true, .. }, Which::Folder) => "Searching for the exe.",
+        (Slot::Searching { slow: true, .. }, Which::Exe) => "Searching for the game folder.",
+        (Slot::Searching { slow: false, .. }, _) => "",
         (
             Slot::Told { sentence, .. }
             | Slot::Refused { sentence, .. }
@@ -459,17 +461,13 @@ fn slot_note(slot: &Slot, which: Which) -> &str {
     }
 }
 
-/// How a path was found, told from the exe for the folder and from the game folder for the exe.
-fn origin_note(which: Which, origin: Origin) -> &'static str {
-    match (which, origin) {
-        (_, Origin::Chosen) => "Chosen by you.",
-        (_, Origin::FoundBelow) => "Found inside the folder you chose.",
-        (Which::Folder, Origin::FoundInside) => "Found in your exe's folder.",
-        (Which::Folder, Origin::FoundBeside) => "Found beside your exe's folder.",
-        (Which::Folder, Origin::FoundAbove) => "Found above your exe's folder.",
-        (Which::Exe, Origin::FoundInside) => "Found in your game folder.",
-        (Which::Exe, Origin::FoundBeside) => "Found beside your game folder.",
-        (Which::Exe, Origin::FoundAbove) => "Found next to your game folder.",
+/// How a path was found.
+fn origin_note(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Chosen => "",
+        Origin::FoundInside | Origin::FoundBeside | Origin::FoundAbove | Origin::FoundBelow => {
+            "Auto-detected."
+        }
     }
 }
 
@@ -507,11 +505,9 @@ pub(super) fn missing_file(screen: &Screen) -> Option<&'static str> {
     let has_path = |slot: &Slot| slot.path().is_some();
     match (has_path(&screen.folder), has_path(&screen.exe)) {
         (true, true) => None,
-        (true, false) => Some("Choose the game exe to play."),
-        (false, true) => Some("Choose the game folder to play."),
-        (false, false) => {
-            Some("Choose your game folder or the exe. The other one is found for you.")
-        }
+        (true, false) => Some("Choose the game exe."),
+        (false, true) => Some("Choose the game folder."),
+        (false, false) => Some("Choose the game folder or exe. The other is auto-detected."),
     }
 }
 
@@ -585,8 +581,8 @@ fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
             | Stage::Crashed(_),
             Some(missing),
         ) => missing.into(),
-        (Stage::Ready, None) => "Ready to play.".into(),
-        (Stage::Checking, None) => "Checking your computer.".into(),
+        (Stage::Ready, None) => "Ready to play!".into(),
+        (Stage::Checking, None) => "Checking your system.".into(),
         // R8, R9, R10, as the Logs page says how each run ended.
         (Stage::Stopped, None) => words::ending(Ending::Stopped).into(),
         (Stage::Closed, None) => words::ending(Ending::Closed).into(),
@@ -598,9 +594,9 @@ fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
 /// it.
 fn running_status(running: &Running) -> String {
     let status = match running.phase {
-        Phase::Starting => "Starting the game.".to_owned(),
-        Phase::Shaders(percent) => format!("Preparing shaders: {percent}%"),
-        Phase::Playing => "The game is running.".to_owned(),
+        Phase::Starting => "Starting the game!".to_owned(),
+        Phase::Shaders(percent) => format!("Compiling shaders: {percent}%."),
+        Phase::Playing => "The game is running!".to_owned(),
         Phase::Stopping => "Stopping the game.".to_owned(),
     };
     std::iter::once(status)
@@ -612,34 +608,37 @@ fn running_status(running: &Running) -> String {
 /// G1 to G5 and G21, for the step under way.
 fn getting_status(steps: &[Step]) -> String {
     let Some(step) = active_step(steps) else {
-        return "Getting ready.".to_owned();
+        return "Getting everything ready...".to_owned();
     };
     let name = printable(&step.name);
     match step.progress {
         Progress::Active { total: 0, .. } => format!("Getting {name}."),
         Progress::Active { done, total } => format!("Getting {name}: {}.", percent(done, total)),
         Progress::Reconnecting { done } => format!(
-            "The connection dropped. Sixstar tries again by itself and keeps the {} it has.",
+            "Connection lost. Retrying, keeping the {} already downloaded.",
             words::amount(done)
         ),
         Progress::Checking => format!("Checking {name}."),
         Progress::Unpacking => format!("Unpacking {name}."),
         Progress::Preparing => "Setting up the game's Windows folder.".to_owned(),
-        Progress::Waiting | Progress::Done => "Getting ready.".to_owned(),
+        Progress::Waiting | Progress::Done => "Getting everything ready...".to_owned(),
     }
 }
 
 fn switch_view(access: Access, allowed: &std::collections::BTreeSet<Access>) -> SwitchView {
     let on = allowed.contains(&access);
-    let (name, line) = match (access, on) {
-        (Access::Sound, true) => ("Sound", "The game can play sound."),
-        (Access::Sound, false) => ("Sound", "The game can't play sound."),
-        (Access::Controller, true) => ("Controller", "The game can use a controller."),
-        (Access::Controller, false) => ("Controller", "The game can't use a controller."),
-        (Access::Network, true) => ("Network", "The game can go online."),
-        (Access::Network, false) => ("Network", "The game can't go online."),
-        (Access::Microphone, true) => ("Microphone", "The game can hear you."),
-        (Access::Microphone, false) => ("Microphone", "The game can't hear you."),
+    let name = match access {
+        Access::Sound => "Sound",
+        Access::Controller => "Controller",
+        Access::Network => "Network",
+        Access::Microphone => "Microphone",
+    };
+    let line = match (access, on) {
+        (Access::Sound | Access::Controller, _) => "",
+        (Access::Network, true) => "Allow the game to go online.",
+        (Access::Network, false) => "Don't allow the game to go online.",
+        (Access::Microphone, true) => "Allow the game to access your microphone.",
+        (Access::Microphone, false) => "Don't allow the game to access your microphone.",
     };
     SwitchView {
         name: name.into(),

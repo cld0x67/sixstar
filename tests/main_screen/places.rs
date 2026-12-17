@@ -201,13 +201,13 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
             "empty",
             screens::empty(),
             &["Choose folder", "Choose exe", "Play"],
-            "Choose your game folder or the exe. The other one is found for you.",
+            "Choose the game folder or exe. The other is auto-detected.",
         ),
         (
             "found",
             screens::found(),
             &["Change game folder", "Change game exe", "Play"],
-            "Ready to play.",
+            "Ready to play!",
         ),
         (
             "getting",
@@ -225,13 +225,13 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
                 "Open full log",
                 "Apply fix and start",
             ],
-            "The game stopped by itself.",
+            "The game crashed.",
         ),
         (
             "running",
             screens::running(),
             &["Change game folder", "Change game exe", "Stop"],
-            "The game is running.",
+            "The game is running!",
         ),
     ];
     let right = [
@@ -239,7 +239,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
         "Sound",
         "Controller",
         "Microphone",
-        "Previous picture setting",
+        "Previous preset",
         "Open graphics",
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -656,7 +656,7 @@ fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
             &[
                 "PRESET",
                 "Balanced",
-                "Picked for your Radeon RX 7900 XTX, 24\u{a0}GB.",
+                "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.",
                 "larp's settings show up here.",
             ],
         ),

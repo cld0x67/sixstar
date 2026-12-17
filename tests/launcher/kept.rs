@@ -13,8 +13,7 @@ use sixstar::ui::{Access, Event, Origin, Screen, Slot, Stage, Which};
 
 use crate::{FakeCheck, Home, Run, Setup};
 
-const ALREADY_OPEN: &str =
-    "Sixstar is already open. Switch to that window, or close it and open Sixstar again.";
+const ALREADY_OPEN: &str = "Another Sixstar window is already open.";
 
 /// A launcher on folders that an earlier one in this test held, and its first screen after the
 /// check. The earlier one lets go of them on its own thread, and for a moment a child process that
@@ -113,9 +112,7 @@ fn a_used_data_folder_that_is_gone_is_not_made_anew() {
     assert_eq!(
         screen.stage,
         Stage::Blocked(
-            "Sixstar can't open its data folder. Check that its drive is plugged in, or choose \
-             another one in More settings."
-                .to_owned()
+            "Can't open the data folder. Choose a different one in More settings.".to_owned()
         )
     );
     assert!(!drive.exists(), "the data folder was made anew");
@@ -141,9 +138,7 @@ fn a_chosen_data_folder_counts_as_used_after_a_start_that_changed_nothing() {
     assert_eq!(
         screen.stage,
         Stage::Blocked(
-            "Sixstar can't open its data folder. Check that its drive is plugged in, or choose \
-             another one in More settings."
-                .to_owned()
+            "Can't open the data folder. Choose a different one in More settings.".to_owned()
         )
     );
     assert!(!drive.exists(), "the data folder was made anew");

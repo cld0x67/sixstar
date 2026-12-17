@@ -50,8 +50,8 @@ fn the_first_blocking_problem_stands_beside_play_and_advice_lets_play() {
     assert_eq!(
         screen.stage,
         Stage::Blocked(
-            "Your NVIDIA card has no driver the game can use. Install the nvidia-open-dkms and \
-             linux-zen-headers packages."
+            "Your NVIDIA card has no usable driver. Install nvidia-open-dkms and \
+             linux-zen-headers, then retry."
                 .to_owned()
         )
     );
@@ -64,10 +64,7 @@ fn the_first_blocking_problem_stands_beside_play_and_advice_lets_play() {
     });
     assert_eq!(
         screen.stage,
-        Stage::Advised(
-            "The game runs faster on Linux 6.14 or newer. Install your system's updates to get it."
-                .to_owned()
-        )
+        Stage::Advised("The game runs faster on Linux 6.14 or newer.".to_owned())
     );
 }
 
@@ -79,7 +76,7 @@ fn a_problem_fixed_meanwhile_unblocks_play_when_the_window_comes_back() {
     let screen = run.until("the check answered", |screen| checked(&screen.stage));
     assert_eq!(
         screen.stage,
-        Stage::Blocked("The game's sound needs pipewire. Install the pipewire package.".to_owned())
+        Stage::Blocked("Game sound needs pipewire. Install pipewire and retry.".to_owned())
     );
     assert_eq!(check.asked().len(), 1);
 
@@ -130,11 +127,6 @@ fn the_sandbox_fix_named_is_the_one_for_the_system() {
     let screen = run.until("the check answered", |screen| checked(&screen.stage));
     assert_eq!(
         screen.stage,
-        Stage::Blocked(
-            "Your system doesn't let Sixstar build its sandbox. Ubuntu allows it only for \
-             programs named in AppArmor: the README's Ubuntu section shows the command and what \
-             it costs."
-                .to_owned()
-        )
+        Stage::Blocked("AppArmor blocks the sandbox.".to_owned())
     );
 }

@@ -18,7 +18,7 @@ fn parts_stand_where_the_design_puts_them() {
         opened.control("Play").edges,
         edges(216.0, 282.0, 654.0, 348.0)
     );
-    assert_eq!(opened.text("Ready to play.").edges.top, 358.0);
+    assert_eq!(opened.text("Ready to play!").edges.top, 358.0);
     for right_aligned in ["Change game folder", "Change game exe"] {
         assert_eq!(opened.control(right_aligned).edges.right, 654.0);
     }
@@ -43,10 +43,13 @@ fn parts_stand_where_the_design_puts_them() {
 
 #[test]
 fn switch_rows_have_room_around_their_words() {
-    let rows = [
-        ("Sound", "The game can play sound."),
-        ("Controller", "The game can use a controller."),
-        ("Microphone", "The game can't hear you."),
+    let rows: [(&str, Option<&str>); 3] = [
+        ("Sound", None),
+        ("Controller", None),
+        (
+            "Microphone",
+            Some("Don't allow the game to access your microphone."),
+        ),
     ];
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     for (width, height) in SIZES {
@@ -54,10 +57,12 @@ fn switch_rows_have_room_around_their_words() {
         for (name, line) in rows {
             let row = opened.control(name).edges;
             let above = opened.text(name).edges.top - row.top;
-            let below = row.bottom - opened.text(line).edges.bottom;
             assert!(row.bottom - row.top >= 52.0, "{width}x{height}: {name}");
             assert!(above >= 8.0, "{width}x{height}: {above} above {name}");
-            assert!(below >= 8.0, "{width}x{height}: {below} below {name}");
+            if let Some(line) = line {
+                let below = row.bottom - opened.text(line).edges.bottom;
+                assert!(below >= 8.0, "{width}x{height}: {below} below {name}");
+            }
         }
     }
 }

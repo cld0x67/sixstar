@@ -483,7 +483,7 @@ pub enum Which {
 pub enum Stage {
     #[default]
     Ready,
-    /// Ready, with one sentence of advice in place of "Ready to play.".
+    /// Ready, with one sentence of advice in place of "Ready to play!".
     Advised(String),
     /// The system check has not answered yet.
     Checking,
@@ -509,6 +509,8 @@ pub enum Stage {
 pub struct Getting {
     /// On a first start, how much is downloaded and how long it takes, above the list.
     pub about: Option<String>,
+    /// Beside the list, how long is left once the rate says it.
+    pub eta: Option<String>,
     pub steps: Vec<Step>,
 }
 

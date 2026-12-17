@@ -586,15 +586,16 @@ impl Gotten {
         }
     }
 
-    /// G0 above the list while anything is to be downloaded, with the minutes left once the rate
-    /// says them.
+    /// G0 above the list while anything is to be downloaded, with G0-eta once the rate says the
+    /// minutes left.
     fn shown(&self) -> Getting {
         let received: u64 = self.received.iter().map(|(_, bytes)| bytes).sum();
         let left = self
             .since
             .and_then(|since| time_left(self.total, received, since.elapsed()));
         Getting {
-            about: (self.total > 0).then(|| words::first_start(self.total, left)),
+            about: (self.total > 0).then(|| words::first_start(self.total)),
+            eta: left.map(words::eta_left),
             steps: self.steps.iter().map(|(_, step)| step.clone()).collect(),
         }
     }
@@ -1449,12 +1450,12 @@ impl Worker {
                 (Kind::Game, true, _) => words::ALREADY_RUNNING.to_owned(),
                 (Kind::Winecfg, _, true) => words::WINECFG_OPEN.to_owned(),
                 (Kind::Reset, ..) => words::WINDOWS_FOLDER.to_owned(),
-                (Kind::Game | Kind::Winecfg, ..) => "Getting ready.".to_owned(),
+                (Kind::Game | Kind::Winecfg, ..) => "Getting everything ready...".to_owned(),
             });
         }
         match self.stage_before_play() {
             Some(Stage::Blocked(sentence)) => return Some(sentence),
-            Some(Stage::Checking) => return Some("Checking your computer.".to_owned()),
+            Some(Stage::Checking) => return Some("Checking your system.".to_owned()),
             _ => {}
         }
         if kind == Kind::Game {
@@ -1464,7 +1465,7 @@ impl Worker {
         match &self.judged {
             Some((_, Ok(()))) => None,
             Some((_, Err(sentence))) => Some(sentence.clone()),
-            None => Some("Checking your computer.".to_owned()),
+            None => Some("Checking your system.".to_owned()),
         }
     }
 
@@ -2640,7 +2641,6 @@ fn exe_origin(place: ExePlace) -> Origin {
         ExePlace::BesideFolder | ExePlace::InOuterFolderTwoLevels | ExePlace::BesideOuterFolder => {
             Origin::FoundBeside
         }
-        // The exe's own line for it is "Found next to your game folder.".
         ExePlace::LooseBesideFolder | ExePlace::LooseBesideOuterFolder => Origin::FoundAbove,
     }
 }
@@ -2770,7 +2770,7 @@ mod tests {
         );
     }
 
-    /// C3-a, G0: the minutes left follow the rate seen once enough of it is there.
+    /// C3-a, G0 and G0-eta: the minutes left follow the rate seen once enough of it is there.
     #[test]
     fn the_minutes_left_follow_the_rate_seen() {
         assert_eq!(time_left(1_000_000, 0, Duration::from_secs(5)), None);
@@ -2793,6 +2793,7 @@ mod tests {
 
         let mut gotten = Gotten::default();
         assert_eq!(gotten.shown().about, None);
+        assert_eq!(gotten.shown().eta, None);
         gotten.take(setup::Event::Plan(vec![setup::Planned {
             part: setup::Part::Larp,
             version: "v1.3.1".to_owned(),
@@ -2801,10 +2802,14 @@ mod tests {
         assert_eq!(
             gotten.shown().about.as_deref(),
             Some(
-                "The first start downloads 1\u{a0}MB and then prepares the game's shaders for 10 \
-                 to 30 minutes."
+                "A 1\u{a0}MB download and shader compilation (10-30min) are required on first \
+                 launch."
             )
         );
+        assert_eq!(gotten.shown().eta, None);
+        gotten.received.push((setup::Part::Larp, 500_000));
+        gotten.since = Some(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+        assert_eq!(gotten.shown().eta.as_deref(), Some("~1 min left."));
     }
 
     /// C3-d: a shader batch's share is against the total larp named, else the most seen.
@@ -3107,8 +3112,7 @@ mod tests {
     }
 
     /// D8, as the window says it while another launcher holds the folders.
-    const ALREADY_OPEN: &str =
-        "Sixstar is already open. Switch to that window, or close it and open Sixstar again.";
+    const ALREADY_OPEN: &str = "Another Sixstar window is already open.";
 
     /// The folders as `sixstar --play` holds them until it has said how its game ended.
     fn held_as_a_start_does(folders: &Folders) -> State {

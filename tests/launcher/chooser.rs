@@ -329,8 +329,8 @@ fn without_a_portal_the_path_is_typed_and_searched_from() {
         package: Some("xdg-desktop-portal-gtk"),
     }]);
     let mut run = Run::start(&home, &check);
-    let sentence = "Choosing folders in a window needs the xdg-desktop-portal-gtk package. Until \
-                    it's installed, type the path instead.";
+    let sentence = "The file chooser needs xdg-desktop-portal-gtk. Until it's installed, type the \
+                    path.";
     let screen = run.until("the check answered", |screen| {
         matches!(screen.stage, Stage::Advised(_))
     });

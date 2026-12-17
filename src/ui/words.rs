@@ -34,32 +34,21 @@ use crate::engine::{audio, launch, sandbox};
 use crate::ui::screen::{Ending, Source, Which};
 
 /// For whatever has no sentence of its own: the launcher's own fault.
-pub(crate) const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. \
-                                Open Logs, and send the report from there.";
-pub(crate) const NOT_SAVED: &str = "Sixstar couldn't save this change, so it lasts only until you \
-                                    close Sixstar. Check that the drive isn't full.";
+pub(crate) const FAULT: &str = "Internal error. Send the report from Logs.";
+pub(crate) const NOT_SAVED: &str = "Couldn't save changes.";
 /// Beside the data folder when the folder the person chose could not be written to the settings,
 /// which leave the data folder as it was.
 #[cfg(target_os = "linux")]
-pub(crate) const DATA_FOLDER_NOT_SAVED: &str =
-    "Sixstar couldn't save the data folder you chose. Check that the drive isn't full.";
+pub(crate) const DATA_FOLDER_NOT_SAVED: &str = "Couldn't save the data folder.";
 
-pub(crate) const NO_GAME_FOLDER: &str = "Neither this folder nor the folders in it hold the \
-                                         game's files. Choose the folder that does.";
-pub(crate) const UNREADABLE_CONFIG: &str = "This folder holds the game's files, but the file \
-                                            naming its exe can't be read. Copy the game folder \
-                                            again, or choose the exe yourself.";
-pub(crate) const SEVERAL_FOLDERS: &str =
-    "Several folders in here hold the game's files. Pick one from the list.";
-pub(crate) const SEVERAL_EXES: &str =
-    "Several files here could be the game's exe. Pick one from the list.";
-pub(crate) const SEVERAL_NAMING: &str =
-    "Several game folders name this exe. Pick one from the list.";
-pub(crate) const STOPPED_WITH_MATCH: &str = "This drive holds too many files to search them all, \
-                                             so there may be more matches. Check the one found, \
-                                             or choose it yourself.";
-pub(crate) const UNREADABLE_NEARBY: &str = "Some folders nearby couldn't be read, so it may lie \
-                                            in one of them. Choose it yourself.";
+pub(crate) const NO_GAME_FOLDER: &str = "No game files found.";
+pub(crate) const UNREADABLE_CONFIG: &str = "Can't read the game's config file.";
+pub(crate) const SEVERAL_FOLDERS: &str = "Multiple game folders found.";
+pub(crate) const SEVERAL_EXES: &str = "Multiple exes found.";
+pub(crate) const SEVERAL_NAMING: &str = "Multiple game folders use this exe.";
+pub(crate) const STOPPED_WITH_MATCH: &str =
+    "Too many files to search them all. More matches may exist.";
+pub(crate) const UNREADABLE_NEARBY: &str = "Not found; a nearby folder can't be read.";
 
 /// No match, because the search stopped early; `other` is the slot that stayed empty.
 pub(crate) fn stopped_without_match(other: Which) -> String {
@@ -67,10 +56,7 @@ pub(crate) fn stopped_without_match(other: Which) -> String {
         Which::Folder => "folder",
         Which::Exe => "exe",
     };
-    format!(
-        "Sixstar stopped searching because this drive holds too many files. Choose the {other} \
-         yourself."
-    )
+    format!("Too many files to search them all. No {other} found.")
 }
 
 const GIB: u64 = 1 << 30;
@@ -92,21 +78,18 @@ enum Round {
 pub(crate) fn problem(problem: &Problem) -> String {
     use Round::{Down, Up};
     match problem {
-        Problem::NoGraphicsCard => "Sixstar can't find a graphics card. The game needs one that \
-                                   can do ray tracing."
-            .to_owned(),
-        Problem::NoVulkanLoader { package } => {
-            let fix = match package {
-                Some(package) => format!("Install the {package} package."),
-                None => "Install Vulkan support for your system.".to_owned(),
-            };
-            format!("Your system is missing Vulkan, which the game draws with. {fix}")
-        }
+        Problem::NoGraphicsCard => "No ray-tracing graphics card found.".to_owned(),
+        Problem::NoVulkanLoader { package } => match package {
+            Some(package) => {
+                format!("Vulkan is missing on your system. Install {package} and retry.")
+            }
+            None => "Vulkan is missing on your system. Install it and retry.".to_owned(),
+        },
         Problem::NoGraphicsDriver {
             maker: Maker::Other,
             installed: false,
             ..
-        } => "Your graphics card has no driver the game can use. Install its maker's driver."
+        } => "Your graphics card has no usable driver. Install its maker's driver and retry."
             .to_owned(),
         Problem::NoGraphicsDriver {
             maker,
@@ -117,54 +100,48 @@ pub(crate) fn problem(problem: &Problem) -> String {
             let maker = maker_name(*maker);
             let fix = match (package, headers) {
                 (Some(package), Some(headers)) => {
-                    format!("Install the {package} and {headers} packages.")
+                    format!("Install {package} and {headers}, then retry.")
                 }
-                (Some(package), None) => format!("Install the {package} package."),
-                (None, _) => format!("Install {maker}'s driver for your system."),
+                (Some(package), None) => format!("Install {package} and retry."),
+                (None, _) => format!("Install {maker}'s driver and retry."),
             };
-            format!("Your {maker} card has no driver the game can use. {fix}")
+            format!("Your {maker} card has no usable driver. {fix}")
         }
         Problem::NoGraphicsDriver {
             maker,
             installed: true,
             ..
         } => format!(
-            "Your {}'s driver is installed but not running yet. Restart the computer.",
+            "Your {}'s driver is installed but not running. Restart your computer.",
             card_of(*maker)
         ),
-        Problem::GraphicsDriverCrashed { .. } => "Your graphics driver crashed when Sixstar asked \
-                                                  about your card. Restart the computer, and \
-                                                  update the driver if it happens again."
+        Problem::GraphicsDriverCrashed { .. } => "Your graphics driver crashed. Restart your \
+                                                  computer, and update the driver if it happens \
+                                                  again."
             .to_owned(),
         Problem::GraphicsDriverHung { after } => format!(
-            "Your graphics driver didn't answer for {} seconds. Restart the computer, then open \
-             Sixstar again.",
+            "Your graphics driver didn't respond for {} seconds. Restart your computer.",
             after.as_secs()
         ),
-        Problem::GraphicsDriverRefused { .. } => "Your graphics driver wouldn't name your cards. \
-                                                  Restart the computer, and reinstall the driver \
+        Problem::GraphicsDriverRefused { .. } => "Your graphics driver couldn't list your cards. \
+                                                  Restart your computer, and reinstall the driver \
                                                   if it happens again."
             .to_owned(),
         Problem::CardLacks {
             card,
             features,
             old_driver: Some(old),
-        } => match feature_names(features) {
-            Some(features) => format!(
-                "PLACEHOLDER(copy) Your {card} lacks {features} with driver {}. Driver {} or newer \
-                 may bring what's missing; if it doesn't, the card is too old for the game.",
-                old.found, old.needed
-            ),
-            None => FAULT.to_owned(),
-        },
+        } if !features.is_empty() => format!(
+            "Your {card} needs driver {} or newer ({} installed).",
+            old.needed, old.found
+        ),
         Problem::CardLacks {
             card,
             features,
             old_driver: None,
         } => match features.first() {
             Some(feature) => format!(
-                "Your {card} can't run the game: it lacks {}. The game needs a newer graphics \
-                 card.",
+                "Your {card} can't run the game: it lacks {}.",
                 feature_name(*feature)
             ),
             None => FAULT.to_owned(),
@@ -174,71 +151,58 @@ pub(crate) fn problem(problem: &Problem) -> String {
             found,
             needed,
         } => format!(
-            "Your {card} has {} of video memory, and the game needs {} to start. No setting gets \
-             around this.",
+            "Your {card} has {} of video memory, but the game needs {}. No setting gets around \
+             this.",
             size(*found, Down),
             size(*needed, Up)
         ),
         Problem::TooLittleMemory { found, needed } => format!(
-            "This computer has {} of memory (RAM), and the game needs {} to start. No setting \
-             gets around this.",
+            "This computer has {} of RAM, but the game needs {}. No setting gets around this.",
             size(*found, Down),
             size(*needed, Up)
         ),
-        Problem::NoWaylandSession => "The sandbox needs a Wayland session. Log out, choose a \
-                                      Wayland session on the login screen, and log in again. Or \
-                                      turn the sandbox off in More settings, Advanced."
-            .to_owned(),
+        Problem::NoWaylandSession => {
+            format!("The sandbox needs a Wayland session. Log in to one, {TURN_SANDBOX_OFF}")
+        }
         Problem::MissingProgram { program, package } => missing_program(program, *package),
         Problem::OldProgram {
             program: PYTHON,
             found,
             package,
             ..
-        } => {
-            let first = format!(
-                "Your Python is {found}, and Sixstar needs 3.10 or newer to start the game."
-            );
-            match package {
-                Some(package) => format!("{first} Update the {package} package."),
-                // The form for a computer whose package name is unknown.
-                None => first,
-            }
-        }
+        } => match package {
+            Some(package) => format!(
+                "Python 3.10 or newer is required ({found} installed). Update {package} and retry."
+            ),
+            None => format!(
+                "Python 3.10 or newer is required ({found} installed). Update it and retry."
+            ),
+        },
         Problem::OldProgram {
             program: "pipewire",
             found,
             ..
         } => format!(
-            "Your PipeWire is {found}, and the sandbox's sound needs 0.3.52 or newer. Update \
-             PipeWire, {TURN_SANDBOX_OFF}"
+            "The sandbox needs PipeWire 0.3.52 or newer ({found} installed). Update PipeWire, \
+             {TURN_SANDBOX_OFF}"
         ),
-        Problem::OldProgram { .. } => FAULT.to_owned(),
+        Problem::CardLacks { .. } | Problem::OldProgram { .. } => FAULT.to_owned(),
         Problem::PlainPulseAudio { .. } => format!(
-            "The sandbox needs PipeWire 0.3.52 or newer as your sound system. Install \
-             pipewire-pulse in place of PulseAudio, {TURN_SANDBOX_OFF}"
+            "The sandbox needs PipeWire 0.3.52 or newer, not PulseAudio. Replace PulseAudio with \
+             pipewire-pulse, {TURN_SANDBOX_OFF}"
         ),
-        Problem::NamespacesForbidden { rule, .. } => {
-            let fix = match rule {
-                NamespaceRule::AppArmor => {
-                    "Ubuntu allows it only for programs named in AppArmor: the README's Ubuntu \
-                     section shows the command and what it costs."
-                }
-                NamespaceRule::Kernel => {
-                    "Allow user namespaces for bubblewrap: the README shows how and what it costs."
-                }
-            };
-            format!("Your system doesn't let Sixstar build its sandbox. {fix}")
-        }
+        Problem::NamespacesForbidden { rule, .. } => match rule {
+            NamespaceRule::AppArmor => "AppArmor blocks the sandbox.".to_owned(),
+            NamespaceRule::Kernel => "Your system blocks user namespaces for the sandbox. Allow \
+                                      them for bubblewrap."
+                .to_owned(),
+        },
         Problem::TooLittleSpace {
-            found,
-            needed,
-            missing,
+            needed, missing, ..
         } => format!(
-            "The first start needs {} on this drive, and {} is free. Free {}, or choose another \
-             data folder in More settings.",
+            "{} free space is required. Free at least {}, or choose a different data folder in \
+             More settings.",
             size(*needed, Up),
-            size(*found, Down),
             size(*missing, Up)
         ),
         Problem::NvidiaModesetOff => format!(
@@ -256,10 +220,9 @@ pub(crate) fn problem(problem: &Problem) -> String {
              {TURN_SANDBOX_OFF}",
             node.display()
         ),
-        Problem::CardsUnknown { .. } => "Sixstar couldn't ask your graphics drivers about your \
-                                         card, so it can't pick a picture setting for it. You can \
-                                         still play."
-            .to_owned(),
+        Problem::CardsUnknown { .. } => {
+            "Couldn't detect your graphics card, so no preset was picked for it.".to_owned()
+        }
         Problem::UnusedCard {
             maker,
             installed: false,
@@ -267,13 +230,12 @@ pub(crate) fn problem(problem: &Problem) -> String {
             ..
         } => {
             let fix = match package {
-                Some(package) => format!("Install the {package} package to use it."),
+                Some(package) => format!("Install {package} to use it."),
                 // The form for a computer whose package name is unknown.
                 None => format!("Install {}'s driver to use it.", maker_name(*maker)),
             };
             format!(
-                "The game will run on your processor's built-in graphics, because your {} has no \
-                 driver. {fix}",
+                "The game will run on integrated graphics: your {} has no driver. {fix}",
                 card_of(*maker)
             )
         }
@@ -282,50 +244,43 @@ pub(crate) fn problem(problem: &Problem) -> String {
             installed: true,
             ..
         } => format!(
-            "The game will run on your processor's built-in graphics, because your {}'s driver \
-             isn't running yet. Restart the computer to use it.",
+            "The game will run on integrated graphics: your {}'s driver isn't running. Restart \
+             your computer to use it.",
             card_of(*maker)
         ),
-        // Only vkd3d-proton's own floors reach it: Mesa 26.1 for AMD and 595 for NVIDIA.
         Problem::OldGraphicsDriver(old) => format!(
-            "PLACEHOLDER(copy) Your graphics driver is {}, and vkd3d-proton, which draws the game, \
-             recommends {} or newer. You can still play.",
-            old.found, old.needed
+            "The game needs graphics driver {} or newer ({} installed).",
+            old.needed, old.found
         ),
         Problem::PartialRayTracing { card } => format!(
-            "Your {card} does only part of the game's ray tracing, so places with indirect light \
-             look dark. You can still play."
+            "Your {card} supports only part of the game's ray tracing, so indirect light looks dark."
         ),
         Problem::LowVideoMemory {
             card,
             found,
             recommended,
         } => format!(
-            "Your {card} has {} of video memory, and the game runs best with {}. Sixstar picked a \
-             lighter picture setting for it.",
+            "Your {card} has {} of video memory, less than the recommended {}. A lighter preset was \
+             picked.",
             size(*found, Down),
             size(*recommended, Up)
         ),
         Problem::LowMemory { found, tight } => format!(
-            "This computer has {} of memory, and the game runs smoother with more than {}. Close \
-             other programs before you play.",
+            "This computer has {} of RAM. The game runs smoother with more than {}. Close other \
+             programs before playing.",
             size(*found, Down),
             size(*tight, Down)
         ),
         Problem::LowSpaceForShaders { left, needed } => format!(
-            "After the download {} will be free here, and the game's shaders take up to {}. Free \
-             {} more, or the first start may stop when the drive is full.",
+            "Only {} will be free after the download, and shaders need up to {}. Free {} more.",
             size(*left, Down),
             size(*needed, Up),
             size(needed.saturating_sub(*left), Up)
         ),
         Problem::NoNtsync { old_kernel: true } => {
-            "The game runs faster on Linux 6.14 or newer. Install your system's updates to get it."
-                .to_owned()
+            "The game runs faster on Linux 6.14 or newer.".to_owned()
         }
-        Problem::NoNtsync { old_kernel: false } => {
-            "The game runs faster with ntsync turned on. The README shows how.".to_owned()
-        }
+        Problem::NoNtsync { old_kernel: false } => "The game runs faster with ntsync.".to_owned(),
         Problem::NoDesktopPortal { package } => no_portal(*package),
         Problem::FaultyNvidiaDriver { found, wanted } => format!(
             "PLACEHOLDER(copy) Your NVIDIA driver is {found}, on which the game crashes and hangs \
@@ -404,8 +359,7 @@ pub(crate) fn problem(problem: &Problem) -> String {
 /// the portal's own one, which every distribution carries.
 pub(crate) fn no_portal(package: Option<&str>) -> String {
     format!(
-        "Choosing folders in a window needs the {} package. Until it's installed, type the path \
-         instead.",
+        "The file chooser needs {}. Until it's installed, type the path.",
         // The form for a computer whose package name is unknown.
         package.unwrap_or("xdg-desktop-portal")
     )
@@ -413,30 +367,22 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
 
 #[cfg(target_os = "linux")]
 fn missing_program(program: &str, package: Option<&str>) -> String {
-    let (need, fallback) = match program {
-        "bwrap" => (
-            "The sandbox needs bubblewrap.",
-            "Install bubblewrap for your system.".to_owned(),
-        ),
-        PYTHON => (
-            "Sixstar needs Python 3.10 or newer to start the game.",
-            "Install Python 3 for your system.".to_owned(),
-        ),
+    let need = match program {
+        "bwrap" => "The sandbox needs bubblewrap.",
+        PYTHON => "Python 3.10 or newer is required.",
         _ if SOUND_PROGRAMS.contains(&program) => {
             return match package {
                 Some(package) => {
-                    format!("The game's sound needs {program}. Install the {package} package.")
+                    format!("Game sound needs {program}. Install {package} and retry.")
                 }
-                None => {
-                    format!("The game's sound needs {program}. Install {program} for your system.")
-                }
+                None => format!("Game sound needs {program}. Install it and retry."),
             };
         }
         _ => return FAULT.to_owned(),
     };
     match package {
-        Some(package) => format!("{need} Install the {package} package."),
-        None => format!("{need} {fallback}"),
+        Some(package) => format!("{need} Install {package} and retry."),
+        None => format!("{need} Install it and retry."),
     }
 }
 
@@ -456,16 +402,6 @@ fn card_of(maker: Maker) -> String {
     match maker {
         Maker::Other => "graphics card".to_owned(),
         maker => format!("{} card", maker_name(maker)),
-    }
-}
-
-/// "mesh shaders and ray tracing"; `None` for none.
-#[cfg(target_os = "linux")]
-fn feature_names(features: &[Feature]) -> Option<String> {
-    let names: Vec<&str> = features.iter().copied().map(feature_name).collect();
-    match names.split_last()? {
-        (last, []) => Some((*last).to_owned()),
-        (last, rest) => Some(format!("{} and {last}", rest.join(", "))),
     }
 }
 
@@ -520,35 +456,20 @@ pub(crate) fn stop(stop: &Stop, which: Which) -> Option<String> {
     };
     Some(match stop {
         Stop::Refused(refused) => format!(
-            "Sixstar can't pass a path with {} to larp. Rename that folder, or move the game to \
-             one without it.",
+            "Can't pass a path with {} to larp. Rename that folder, or move the game somewhere \
+             else.",
             character(refused.character)
         ),
-        Stop::Missing(_) => {
-            format!("This {thing} can't be found any more. Plug in its drive, or choose it again.")
-        }
+        Stop::Missing(_) => format!("{thing} not found."),
         Stop::Unreadable {
             kind: std::io::ErrorKind::PermissionDenied,
             ..
-        } => format!(
-            "Sixstar isn't allowed to read this {thing}. Choose another, or allow reading it in \
-             its properties."
-        ),
-        Stop::Unreadable { .. } => format!(
-            "Sixstar can't read this {thing}. Check that its drive works, then choose it again."
-        ),
-        Stop::NotAFolder(_) => {
-            "This is a file, not a folder. Choose the folder with the game's files.".to_owned()
-        }
-        Stop::ExeIsFolder(_) => {
-            "This is a folder, not the game's exe. Choose the file that starts the game.".to_owned()
-        }
-        Stop::ExeIsEmpty(_) => "This file is empty, as if it wasn't copied to the end. Copy it \
-                                again, or choose another."
-            .to_owned(),
-        Stop::NotAProgram(_) => {
-            "This file isn't a Windows program. Choose the file that starts the game.".to_owned()
-        }
+        } => format!("No permission to read {thing}."),
+        Stop::Unreadable { .. } => format!("Can't read {thing}."),
+        Stop::NotAFolder(_) => "This is not a folder.".to_owned(),
+        Stop::ExeIsFolder(_) => "This is not the game's exe.".to_owned(),
+        Stop::ExeIsEmpty(_) => "This file is empty.".to_owned(),
+        Stop::NotAProgram(_) => "This is not a Windows program.".to_owned(),
         Stop::Cancelled => return None,
     })
 }
@@ -564,34 +485,31 @@ fn character(character: Character) -> &'static str {
 /// Why the launcher's folders cannot be opened.
 pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
     use crate::engine::state::DataFolderError as Data;
-    let choose = "Choose another data folder in More settings.";
+    let choose = "Choose a different one in More settings.";
     match error {
         StartError::DataFolder(Data::NotAbsolute { .. }) => {
-            "The data folder needs a full path, starting with /. Choose it again in More settings."
+            "The data folder needs a full path, starting with /. Change it in More settings."
                 .to_owned()
         }
         StartError::DataFolder(Data::NotAFolder { .. }) => {
-            format!("The data folder is a file, not a folder. {choose}")
+            format!("The data folder is a file. {choose}")
         }
         // D3.
         StartError::DataFolder(
             Data::IsGameFolder { .. }
             | Data::InsideGameFolder { .. }
             | Data::ContainsGameFolder { .. },
-        ) => format!(
-            "Sixstar keeps its files apart from the game's, so the data folder can't be in or \
-             around the game folder. {choose}"
-        ),
+        ) => format!("The data folder can't be in or around the game folder. {choose}"),
         // J5.
         StartError::DataFolder(Data::ContainsGameExe { .. }) => GAME_IN_DATA_FOLDER.to_owned(),
         // No row of window-sentences covers a data folder in the place of the game exe itself: rare.
         StartError::DataFolder(Data::InsideGameExe { .. }) => FAULT.to_owned(),
         StartError::DataFolder(Data::OverlapsConfigFolder { .. }) => {
-            format!("The data folder can't hold Sixstar's settings or lie inside them. {choose}")
+            format!("The data folder can't overlap Sixstar's settings folder. {choose}")
         }
-        StartError::DataFolder(Data::NotWritable { .. }) => "Sixstar isn't allowed to write to \
-                                                              the data folder. Choose another one \
-                                                              in More settings."
+        StartError::DataFolder(Data::NotWritable { .. }) => "No permission to write to the data \
+                                                              folder. Choose a different one in \
+                                                              More settings."
             .to_owned(),
         StartError::DataFolder(Data::NoLinks { path }) => format!(
             "PLACEHOLDER(copy) The data folder {} is on a drive that can't make links, such as a \
@@ -599,40 +517,33 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
              settings.",
             shown_path(path, home)
         ),
-        StartError::DataFolder(Data::Io { .. }) => "Sixstar can't open its data folder. Check \
-                                                    that its drive is plugged in, or choose \
-                                                    another one in More settings."
-            .to_owned(),
-        StartError::ConfigFolder { path, .. } => format!(
-            "Sixstar can't open its settings folder {}. Check that your user owns it.",
-            shown_path(path, home)
-        ),
-        StartError::ConfigInUse { .. } | StartError::DataInUse { .. } => "Sixstar is already \
-                                                                          open. Switch to that \
-                                                                          window, or close it and \
-                                                                          open Sixstar again."
-            .to_owned(),
+        StartError::DataFolder(Data::Io { .. }) => {
+            "Can't open the data folder. Choose a different one in More settings.".to_owned()
+        }
+        StartError::ConfigFolder { path, .. } => {
+            format!("Can't open the settings folder {}.", shown_path(path, home))
+        }
+        StartError::ConfigInUse { .. } | StartError::DataInUse { .. } => {
+            "Another Sixstar window is already open.".to_owned()
+        }
         // W1's line for the slots, which the window shows before it judges anything.
         StartError::GameNotChosen => {
-            "Choose your game folder or the exe. The other one is found for you.".to_owned()
+            "Choose the game folder or exe. The other is auto-detected.".to_owned()
         }
         // D14.
-        StartError::Unrecorded(_) => {
-            "Sixstar couldn't save the data folder you chose. Check that the drive isn't full."
-                .to_owned()
-        }
+        StartError::Unrecorded(_) => "Couldn't save the data folder.".to_owned(),
     }
 }
 
 /// J5: the game's files lie inside the data folder.
-pub(crate) const GAME_IN_DATA_FOLDER: &str = "The game's files lie inside Sixstar's data folder. \
-                                              Move the game elsewhere, or choose another data \
-                                              folder in More settings.";
+pub(crate) const GAME_IN_DATA_FOLDER: &str = "The game files are inside Sixstar's data folder. \
+                                              Move the game somewhere else, or choose a different \
+                                              data folder in More settings.";
 
 pub(crate) fn folder_error(error: &FolderError) -> String {
     match error {
         FolderError::NoHome { .. } => {
-            "Sixstar can't find your home folder. Start it from your desktop's menu.".to_owned()
+            "Can't find your home folder. Start Sixstar from your desktop's menu.".to_owned()
         }
         FolderError::WindowsVariable { folder, .. } | FolderError::HomeVariable { folder, .. } => {
             let what = if *folder == "config" {
@@ -656,20 +567,18 @@ pub(crate) fn recovered(recovered: &Recovered, home: Option<&Path>) -> String {
         .map(|kept| shown_path(kept, home));
     match (&recovered.reason, kept) {
         (Unreadable::Version(_), Some(kept)) => format!(
-            "Your settings come from a newer Sixstar, so this one started with the recommended \
-             ones. The newer file is kept as {kept}."
+            "Your settings are from a newer Sixstar. Using the recommended ones. Newer file kept \
+             as {kept}."
         ),
-        (Unreadable::Version(_), None) => "Your settings come from a newer Sixstar, so this one \
-                                           started with the recommended ones."
-            .to_owned(),
+        (Unreadable::Version(_), None) => {
+            "Your settings are from a newer Sixstar. Using the recommended ones.".to_owned()
+        }
         (Unreadable::Io(_) | Unreadable::Format(_), Some(kept)) => format!(
-            "Your settings couldn't be read, so Sixstar started with the recommended ones. The \
-             old file is kept as {kept}."
+            "Couldn't read your settings. Using the recommended ones. Old file kept as {kept}."
         ),
-        (Unreadable::Io(_) | Unreadable::Format(_), None) => "Your settings couldn't be read, so \
-                                                              Sixstar started with the \
-                                                              recommended ones."
-            .to_owned(),
+        (Unreadable::Io(_) | Unreadable::Format(_), None) => {
+            "Couldn't read your settings. Using the recommended ones.".to_owned()
+        }
     }
 }
 
@@ -695,19 +604,11 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
     use sandbox::Error;
     let shown = |path: &Path| path.to_string_lossy().into_owned();
     match error {
-        Error::NotAFullPath(path) => format!(
-            "Extra folders need a full path, starting with /. Choose {} again.",
-            shown(path)
-        ),
-        Error::Missing(path) => format!(
-            "The extra folder {} can't be found. Plug in its drive, or remove it from the list.",
-            shown(path)
-        ),
-        Error::Unreadable { path, .. } => format!(
-            "Sixstar can't open the extra folder {}. Check that you may read it, or remove it \
-             from the list.",
-            shown(path)
-        ),
+        Error::NotAFullPath(path) => {
+            format!("{} isn't a full path. It must start with /.", shown(path))
+        }
+        Error::Missing(path) => format!("{} not found.", shown(path)),
+        Error::Unreadable { path, .. } => format!("Can't open {}.", shown(path)),
         Error::Protected { folder, protected } => {
             let what = if protected == home {
                 "your whole home folder"
@@ -717,14 +618,13 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
                 "system files"
             };
             format!(
-                "The extra folder {} would show the game {what}, which the sandbox keeps from it. \
-                 Choose a folder further down.",
+                "{} would expose {what} to the game. Choose a subfolder.",
                 shown(folder)
             )
         }
         Error::Overlap { folder, other } => format!(
-            "The writable folder {} overlaps {}. Make it read-only, or choose folders that don't \
-             lie in each other.",
+            "Writable folder {} overlaps {}. Make it read-only, or choose folders that don't \
+             overlap.",
             shown(folder),
             shown(other)
         ),
@@ -746,14 +646,10 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
 pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
     match error {
         SetupError::OtherRuntime { .. } => Some(format!(
-            "GE-Proton {} needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 or \
-             newer.",
+            "GE-Proton {} needs an unsupported older runtime. Pick GE-Proton 11 or newer.",
             name.strip_prefix("GE-Proton").unwrap_or(name)
         )),
-        SetupError::ProtonGone { .. } => Some(format!(
-            "The Proton you picked, {name}, can't be found any more. Pick another in More \
-             settings."
-        )),
+        SetupError::ProtonGone { .. } => Some(format!("{name} not found.")),
         SetupError::Cancelled
         | SetupError::NoPython { .. }
         | SetupError::Offline { .. }
@@ -769,7 +665,7 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
 
 /// A variable the table of settings does not take, beside the field it was typed into.
 pub(crate) fn refused_variable(name: &str) -> String {
-    format!("The game may not get the variable {name}. Remove it on the Proton page.")
+    format!("{name} isn't an allowed variable.")
 }
 
 /// R15: a start beside a game of the same data folder.
@@ -778,17 +674,14 @@ pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it f
 pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another program, such as \
                                             Lutris or Steam. Close it there to use this window.";
 /// B12: the desktop gave the game's window the plain connection.
-pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't limit the game's window, so the game \
-                                       could read the clipboard or record the screen.";
+pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't restrict the game's window, so the \
+                                       game can read the clipboard or record the screen.";
 /// B16, while the Controllers switch is on in the sandbox.
-pub(crate) const PLUG_IN_FIRST: &str = "Plug in your controller before you press Play: the game \
-                                        won't see one plugged in later.";
+pub(crate) const PLUG_IN_FIRST: &str = "The game won't detect controllers plugged in after Play.";
 /// A5.
-pub(crate) const NO_SPEAKERS: &str = "The game's sound can't reach your speakers. Check that your \
-                                      desktop's sound works; the game plays on.";
+pub(crate) const NO_SPEAKERS: &str = "Game sound can't reach your speakers.";
 /// A6.
-pub(crate) const NO_MICROPHONE: &str = "The game can't hear you: Sixstar couldn't open your \
-                                        microphone. Check your desktop's sound settings.";
+pub(crate) const NO_MICROPHONE: &str = "Can't open your microphone, so the game can't hear you.";
 /// G21: the reset of the Windows folder makes it anew.
 pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
 // PLACEHOLDER(copy): a start refused while Wine's settings window is open; no row of
@@ -825,17 +718,17 @@ fn part_label(part: setup::Part) -> &'static str {
     }
 }
 
-/// G0, above the Getting ready list of a first start; `left` once a rate is known.
-pub(crate) fn first_start(total: u64, left: Option<std::time::Duration>) -> String {
-    let first = format!(
-        "The first start downloads {} and then prepares the game's shaders for 10 to 30 minutes.",
+/// G0, above the Getting ready list of a first start.
+pub(crate) fn first_start(total: u64) -> String {
+    format!(
+        "A {} download and shader compilation (10-30min) are required on first launch.",
         size(total, Round::Up)
-    );
-    match left.map(|left| left.as_secs().div_ceil(60).max(1)) {
-        Some(1) => format!("{first} About 1 minute left."),
-        Some(minutes) => format!("{first} About {minutes} minutes left."),
-        None => first,
-    }
+    )
+}
+
+/// G0-eta, beside the Getting ready list: the minutes left at the rate seen.
+pub(crate) fn eta_left(left: std::time::Duration) -> String {
+    format!("~{} min left.", left.as_secs().div_ceil(60).max(1))
 }
 
 /// R18: the Windows folder was made anew, and these were kept.
@@ -858,7 +751,7 @@ pub(crate) fn reset_done(kept: &[setup::Kept]) -> String {
         Some((last, before)) => format!("{} and {last}", before.join(", ")),
         None => "nothing".to_owned(),
     };
-    format!("The Windows folder is new. Kept: {kept}.")
+    format!("Windows folder reset. Kept: {kept}.")
 }
 
 /// R21, for each switch the start could not give the game.
@@ -867,7 +760,7 @@ pub(crate) fn withheld(switch: launch::Switch) -> String {
     let what = match switch {
         launch::Switch::Network => "the network",
     };
-    format!("This version of Sixstar can't give the game {what} yet.")
+    format!("Can't give the game {what} in this version yet.")
 }
 
 /// What the window knows when it puts a failed start into words.
@@ -888,8 +781,7 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     match error {
         SetupError::Cancelled => STOPPED.to_owned(),
         SetupError::Offline { missing, .. } => format!(
-            "You're offline, and the first start needs to download {}. Connect to the internet, \
-             then press Play.",
+            "You're offline. First launch needs a {} download.",
             size(*missing, Round::Up)
         ),
         SetupError::Fetch {
@@ -906,8 +798,8 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
             )
             .unwrap_or_else(|| FAULT.to_owned())
         }
-        SetupError::ProtonFailed { .. } => "Proton doesn't start on this computer. Open Logs to \
-                                            see why, or pick another Proton in More settings."
+        SetupError::ProtonFailed { .. } => "Proton didn't start. Open Logs to see why, or pick a \
+                                            different Proton in More settings."
             .to_owned(),
         SetupError::Sandbox(error) => sandbox_error(error, known),
         SetupError::NoPython { .. }
@@ -920,7 +812,7 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
 
 /// G7: the person cancelled the downloads.
 #[cfg(target_os = "linux")]
-const STOPPED: &str = "Stopped. Press Play to go on where it left off.";
+const STOPPED: &str = "Stopped. Press Play to resume.";
 
 /// G7 to G18 for one part's download.
 #[cfg(target_os = "linux")]
@@ -933,15 +825,17 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
     };
     match error {
         FetchError::Cancelled => STOPPED.to_owned(),
-        FetchError::Busy { .. } => {
-            format!("Another Sixstar is getting {named}. Close it, or wait until it's done.")
-        }
+        FetchError::Busy { .. } => format!("Another Sixstar window is getting {named}."),
         FetchError::NoConnection { address, .. } => host(address).map_or_else(
             || FAULT.to_owned(),
-            |host| format!("Sixstar can't reach {host}. Check that you're online, then press Play."),
+            |host| format!("{host} is unreachable. Check your network."),
         ),
-        FetchError::Cut { received, size: all, .. } => format!(
-            "The download of {label} broke off at {} of {}. Press Play to go on from there.",
+        FetchError::Cut {
+            received,
+            size: all,
+            ..
+        } => format!(
+            "The {label} download stopped at {} of {}. Press Play to resume.",
             size(*received, Round::Down),
             size(*all, Round::Up)
         ),
@@ -949,29 +843,28 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
             || FAULT.to_owned(),
             |host| match status {
                 429 | 500..=599 => {
-                    format!("{host} is busy and won't send {label} right now. Try again in a few minutes.")
+                    format!("{host} is busy and not sending {label}. Try again in a few minutes.")
                 }
-                _ => format!(
-                    "{host} no longer hands out {named}. Check for updates in More settings, then \
-                     press Play."
-                ),
+                _ => {
+                    format!("{host} no longer offers {named}. Check for updates in More settings.")
+                }
             },
         ),
         FetchError::WrongSize { address, .. } => host(address).map_or_else(
             || FAULT.to_owned(),
             |host| {
                 format!(
-                    "{host} sends a different {label} than the one Sixstar trusts, so it wasn't \
-                     used. Try again later."
+                    "{host} sent {label} with the wrong size, so it wasn't used. Try again \
+                     later."
                 )
             },
         ),
         FetchError::WrongSha256 { .. } => {
-            format!("The download of {label} came out damaged. Press Play to fetch it again.")
+            format!("The {label} download is corrupted.")
         }
         FetchError::NoSpace { missing, .. } => format!(
-            "{label} needs {} more space. Free some space, or choose another data folder in More \
-             settings.",
+            "Not enough space for {label}. Free at least {}, or choose a different data folder \
+             in More settings.",
             size(*missing, Round::Up)
         ),
         FetchError::DiskFull { .. } => disk_full(label),
@@ -984,8 +877,8 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
             disk_full(label)
         }
         FetchError::Archive { .. } => format!(
-            "Sixstar can't unpack {named}. Check for updates in More settings, and send a report \
-             if it stays."
+            "Can't unpack {named}. Check for updates in More settings, and send a report if it \
+             keeps happening."
         ),
         FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
         FetchError::NotHttps { .. } | FetchError::BadName { .. } | FetchError::NoAddress { .. } => {
@@ -997,14 +890,15 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
 /// G16.
 #[cfg(target_os = "linux")]
 fn disk_full(label: &str) -> String {
-    format!("The drive filled up while getting {label}. Free some space, then press Play to go on.")
+    format!(
+        "The drive filled up while getting {label}. Free some space, then press Play to resume."
+    )
 }
 
 /// G18 and J8.
 #[cfg(target_os = "linux")]
-const DATA_FOLDER_UNWRITABLE: &str = "Sixstar can't write its data folder. Check that its drive \
-                                      is plugged in, or choose another data folder in More \
-                                      settings.";
+const DATA_FOLDER_UNWRITABLE: &str = "Can't write to the data folder. Choose a different one in \
+                                      More settings.";
 
 /// J1 to J8: the game folder and the exe could not be joined for larp.
 #[cfg(target_os = "linux")]
@@ -1012,11 +906,12 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
     match error {
         JoinError::Refused(refused) => data_folder_character(refused.character),
         JoinError::Original(original) => {
-            let (which, game) = if stop_path(original).is_some_and(|path| path == game_folder) {
-                (Which::Folder, "game folder")
-            } else {
-                (Which::Exe, "game exe")
-            };
+            let (which, game, title) =
+                if stop_path(original).is_some_and(|path| path == game_folder) {
+                    (Which::Folder, "game folder", "Game folder")
+                } else {
+                    (Which::Exe, "game exe", "Game exe")
+                };
             let thing = match which {
                 Which::Folder => "folder",
                 Which::Exe => "file",
@@ -1024,17 +919,24 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
             stop(original, which).map_or_else(
                 || FAULT.to_owned(),
                 |sentence| {
-                    sentence
-                        .replace(&format!("This {thing}"), &format!("The {game}"))
-                        .replace(&format!("this {thing}"), &format!("the {game}"))
+                    let sentence =
+                        sentence.replace(&format!("This {thing}"), &format!("The {game}"));
+                    match sentence.as_str() {
+                        s if s == format!("{thing} not found.") => format!("{title} not found."),
+                        s if s == format!("No permission to read {thing}.") => {
+                            format!("No permission to read the {game}.")
+                        }
+                        s if s == format!("Can't read {thing}.") => {
+                            format!("Can't read the {game}.")
+                        }
+                        _ => sentence,
+                    }
                 },
             )
         }
-        JoinError::NoConfig(_) => "The game folder looks empty, as when its drive isn't plugged \
-                                   in. Plug in the drive, or choose the folder again."
-            .to_owned(),
+        JoinError::NoConfig(_) => "The game folder is empty.".to_owned(),
         JoinError::ExeName(_) => {
-            "The game's files name an exe Sixstar can't use. Copy the game folder again.".to_owned()
+            "The game's config file names an unusable exe. Copy the game folder again.".to_owned()
         }
         JoinError::Overlap { .. } => GAME_IN_DATA_FOLDER.to_owned(),
         JoinError::NotAFolder(path) | JoinError::Record(path) => {
@@ -1066,8 +968,7 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
         JoinError::Unusable {
             kind: std::io::ErrorKind::StorageFull,
             ..
-        } => "The drive with Sixstar's data folder is full. Free some space, then press Play."
-            .to_owned(),
+        } => "The data folder's drive is full.".to_owned(),
         JoinError::Unusable { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
     }
 }
@@ -1076,8 +977,8 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
 #[cfg(target_os = "linux")]
 fn data_folder_character(found: Character) -> String {
     format!(
-        "Sixstar's data folder has {} in its path, which larp can't take. Choose another data \
-         folder in More settings.",
+        "Can't pass a data folder path with {} to larp. Choose a different data folder in More \
+         settings.",
         character(found)
     )
 }
@@ -1086,7 +987,7 @@ fn data_folder_character(found: Character) -> String {
 #[cfg(target_os = "linux")]
 fn in_the_way(folder: &Path, home: Option<&Path>) -> String {
     format!(
-        "Files Sixstar didn't make are in the way in {}. Move them out, then press Play.",
+        "Unknown files in {} are in the way. Move them out.",
         shown_path(folder, home)
     )
 }
@@ -1111,8 +1012,8 @@ fn stop_path(stop: &Stop) -> Option<&Path> {
 pub(crate) fn log_error(error: &LogError) -> String {
     match error {
         LogError::Folder { .. } | LogError::File { .. } => {
-            "Sixstar can't write the game's log, so a crash couldn't be explained. Free some \
-             space, or choose another data folder in More settings."
+            "Can't write the game's log. Free some space, or choose a different data folder in \
+             More settings."
                 .to_owned()
         }
         LogError::Remove { .. } => FAULT.to_owned(),
@@ -1190,13 +1091,13 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
             EXTRA_FOLDER_TO_FIX.to_owned()
         }
         Error::Variable(name) => refused_variable(&name.to_string_lossy()),
-        Error::NoWaylandSocket(_) => "Sixstar can't find your Wayland session's window \
-                                      connection. Log out and in again, then press Play."
-            .to_owned(),
-        Error::Setup { .. } => "The sandbox couldn't be set up, so the game wasn't started. Open \
+        Error::NoWaylandSocket(_) => {
+            "Can't connect to your Wayland session. Log out and back in.".to_owned()
+        }
+        Error::Setup { .. } => "Couldn't set up the sandbox, so the game wasn't started. Open \
                                 Logs to see why."
             .to_owned(),
-        Error::Start(_) => "The sandbox couldn't start, so the game wasn't started. Open Logs to \
+        Error::Start(_) => "The sandbox failed to start, so the game wasn't started. Open Logs to \
                             see why."
             .to_owned(),
         Error::Protected { .. }
@@ -1236,17 +1137,17 @@ pub(crate) const PADS_UNWATCHED: &str =
 fn sound_error(error: &audio::Error) -> String {
     match error {
         audio::Error::Missing(program) => missing_program(program.name(), None),
-        audio::Error::Failed(_) | audio::Error::Setup(_) => "The game's sound didn't start, so \
-                                                             the game wasn't started. Press Play \
-                                                             to try again, and open Logs if it \
-                                                             fails again."
-            .to_owned(),
-        audio::Error::Ended => "The sandbox closed before the game's sound was ready, so the game \
-                                wasn't started. Press Play to try again."
-            .to_owned(),
-        audio::Error::NoAnswer => "The game's sound didn't answer in time, so Sixstar stopped the \
-                                   start. Press Play to try again."
-            .to_owned(),
+        audio::Error::Failed(_) | audio::Error::Setup(_) => {
+            "Game sound failed to start, so the game wasn't started. Open Logs if it keeps \
+             failing."
+                .to_owned()
+        }
+        audio::Error::Ended => {
+            "The sandbox closed before game sound was ready, so the game wasn't started.".to_owned()
+        }
+        audio::Error::NoAnswer => {
+            "Game sound didn't respond in time, so the game wasn't started.".to_owned()
+        }
     }
 }
 
@@ -1255,7 +1156,7 @@ fn sound_error(error: &audio::Error) -> String {
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
         (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => format!(
-            "larp has no release for {} cards on this system yet.",
+            "No larp release for {} cards on this system yet.",
             maker_name(maker)
         ),
         _ => FAULT.to_owned(),
@@ -1267,7 +1168,7 @@ pub(crate) fn ending(ending: Ending) -> &'static str {
     match ending {
         Ending::Stopped => "The game was stopped.",
         Ending::Closed => "The game closed normally.",
-        Ending::Crashed => "The game stopped by itself.",
+        Ending::Crashed => "The game crashed.",
     }
 }
 
@@ -1276,7 +1177,7 @@ pub(crate) fn source(source: Source) -> &'static str {
     match source {
         Source::Larp => "larp's recommendation",
         Source::Measured => "Measured by us",
-        Source::Person => "Changed by you",
+        Source::Person => "Set by you",
     }
 }
 
@@ -1335,24 +1236,20 @@ mod tests {
     #[test]
     fn every_setup_that_did_not_finish_has_its_sentence() {
         let cases = [
-            (
-                SetupError::Cancelled,
-                "Stopped. Press Play to go on where it left off.",
-            ),
+            (SetupError::Cancelled, "Stopped. Press Play to resume."),
             (
                 fetched(FetchError::Busy {
                     name: "proton".to_owned(),
                     version: "GE-Proton11-17".to_owned(),
                 }),
-                "Another Sixstar is getting Proton GE-Proton11-17. Close it, or wait until it's \
-                 done.",
+                "Another Sixstar window is getting Proton GE-Proton11-17.",
             ),
             (
                 fetched(FetchError::NoConnection {
                     address: address(),
                     detail: String::new(),
                 }),
-                "Sixstar can't reach github.com. Check that you're online, then press Play.",
+                "github.com is unreachable. Check your network.",
             ),
             (
                 fetched(FetchError::Cut {
@@ -1361,23 +1258,22 @@ mod tests {
                     size: 571 << 20,
                     detail: String::new(),
                 }),
-                "The download of Proton broke off at 300\u{a0}MB of 571\u{a0}MB. Press Play to go \
-                 on from there.",
+                "The Proton download stopped at 300\u{a0}MB of 571\u{a0}MB. Press Play to resume.",
             ),
             (
                 fetched(FetchError::Status {
                     address: address(),
                     status: 503,
                 }),
-                "github.com is busy and won't send Proton right now. Try again in a few minutes.",
+                "github.com is busy and not sending Proton. Try again in a few minutes.",
             ),
             (
                 fetched(FetchError::Status {
                     address: address(),
                     status: 404,
                 }),
-                "github.com no longer hands out Proton GE-Proton11-17. Check for updates in More \
-                 settings, then press Play.",
+                "github.com no longer offers Proton GE-Proton11-17. Check for updates in More \
+                 settings.",
             ),
             (
                 fetched(FetchError::WrongSize {
@@ -1385,8 +1281,7 @@ mod tests {
                     expected: 1,
                     found: Some(2),
                 }),
-                "github.com sends a different Proton than the one Sixstar trusts, so it wasn't \
-                 used. Try again later.",
+                "github.com sent Proton with the wrong size, so it wasn't used. Try again later.",
             ),
             (
                 fetched(FetchError::WrongSha256 {
@@ -1394,22 +1289,22 @@ mod tests {
                     expected: crate::engine::fetch::Sha256::from([0; 32]),
                     found: crate::engine::fetch::Sha256::from([1; 32]),
                 }),
-                "The download of Proton came out damaged. Press Play to fetch it again.",
+                "The Proton download is corrupted.",
             ),
             (
                 fetched(FetchError::NoSpace {
                     path: PathBuf::from("/data"),
                     missing: 2 * GIB + GIB / 2,
                 }),
-                "Proton needs 2.5\u{a0}GB more space. Free some space, or choose another data \
-                 folder in More settings.",
+                "Not enough space for Proton. Free at least 2.5\u{a0}GB, or choose a different \
+                 data folder in More settings.",
             ),
             (
                 fetched(FetchError::DiskFull {
                     path: PathBuf::from("/data"),
                 }),
                 "The drive filled up while getting Proton. Free some space, then press Play to \
-                 go on.",
+                 resume.",
             ),
             (
                 fetched(FetchError::Archive {
@@ -1417,16 +1312,15 @@ mod tests {
                     version: "GE-Proton11-17".to_owned(),
                     reason: crate::engine::fetch::ArchiveError::Empty,
                 }),
-                "Sixstar can't unpack Proton GE-Proton11-17. Check for updates in More settings, \
-                 and send a report if it stays.",
+                "Can't unpack Proton GE-Proton11-17. Check for updates in More settings, and send \
+                 a report if it keeps happening.",
             ),
             (
                 fetched(FetchError::File {
                     path: PathBuf::from("/data"),
                     source: std::io::ErrorKind::PermissionDenied.into(),
                 }),
-                "Sixstar can't write its data folder. Check that its drive is plugged in, or \
-                 choose another data folder in More settings.",
+                "Can't write to the data folder. Choose a different one in More settings.",
             ),
             (
                 SetupError::Offline {
@@ -1436,8 +1330,7 @@ mod tests {
                         detail: String::new(),
                     },
                 },
-                "You're offline, and the first start needs to download 878\u{a0}MB. Connect to \
-                 the internet, then press Play.",
+                "You're offline. First launch needs a 878\u{a0}MB download.",
             ),
             (
                 SetupError::ProtonFailed {
@@ -1445,8 +1338,8 @@ mod tests {
                     status: Some(1),
                     last_lines: Vec::new(),
                 },
-                "Proton doesn't start on this computer. Open Logs to see why, or pick another \
-                 Proton in More settings.",
+                "Proton didn't start. Open Logs to see why, or pick a different Proton in More \
+                 settings.",
             ),
             (
                 SetupError::OtherRuntime {
@@ -1455,8 +1348,7 @@ mod tests {
                     ),
                     appid: None,
                 },
-                "GE-Proton 9-20 needs an older runtime Sixstar doesn't set up. Pick GE-Proton 11 \
-                 or newer.",
+                "GE-Proton 9-20 needs an unsupported older runtime. Pick GE-Proton 11 or newer.",
             ),
             (
                 SetupError::ProtonGone {
@@ -1464,15 +1356,13 @@ mod tests {
                         "/home/person/.steam/root/compatibilitytools.d/GE-Proton11-3",
                     ),
                 },
-                "The Proton you picked, GE-Proton11-3, can't be found any more. Pick another in \
-                 More settings.",
+                "GE-Proton11-3 not found.",
             ),
             (
                 SetupError::Sandbox(sandbox::Error::Setup {
                     message: String::new(),
                 }),
-                "The sandbox couldn't be set up, so the game wasn't started. Open Logs to see \
-                 why.",
+                "Couldn't set up the sandbox, so the game wasn't started. Open Logs to see why.",
             ),
             (SetupError::NoPython { found: None }, FAULT),
             (
@@ -1498,30 +1388,43 @@ mod tests {
                     path: joined.clone(),
                     character: Character::Percent,
                 }),
-                "Sixstar's data folder has a percent sign in its path, which larp can't take. \
-                 Choose another data folder in More settings."
+                "Can't pass a data folder path with a percent sign to larp. Choose a different \
+                 data folder in More settings."
                     .to_owned(),
             ),
             (
                 JoinError::Original(Stop::Missing(game.to_owned())),
-                "The game folder can't be found any more. Plug in its drive, or choose it again."
-                    .to_owned(),
+                "Game folder not found.".to_owned(),
+            ),
+            (
+                JoinError::Original(Stop::Missing(game.join("game.exe"))),
+                "Game exe not found.".to_owned(),
             ),
             (
                 JoinError::Original(Stop::ExeIsEmpty(game.join("game.exe"))),
-                "The game exe is empty, as if it wasn't copied to the end. Copy it again, or \
-                 choose another."
-                    .to_owned(),
+                "The game exe is empty.".to_owned(),
+            ),
+            (
+                JoinError::Original(Stop::Unreadable {
+                    path: game.to_owned(),
+                    kind: std::io::ErrorKind::PermissionDenied,
+                }),
+                "No permission to read the game folder.".to_owned(),
+            ),
+            (
+                JoinError::Original(Stop::Unreadable {
+                    path: game.to_owned(),
+                    kind: std::io::ErrorKind::Other,
+                }),
+                "Can't read the game folder.".to_owned(),
             ),
             (
                 JoinError::NoConfig(game.to_owned()),
-                "The game folder looks empty, as when its drive isn't plugged in. Plug in the \
-                 drive, or choose the folder again."
-                    .to_owned(),
+                "The game folder is empty.".to_owned(),
             ),
             (
                 JoinError::ExeName("a/b".to_owned()),
-                "The game's files name an exe Sixstar can't use. Copy the game folder again."
+                "The game's config file names an unusable exe. Copy the game folder again."
                     .to_owned(),
             ),
             (
@@ -1533,14 +1436,13 @@ mod tests {
             ),
             (
                 JoinError::NotAFolder(joined.clone()),
-                "Files Sixstar didn't make are in the way in ~/.local/share/sixstar/game. Move \
-                 them out, then press Play."
+                "Unknown files in ~/.local/share/sixstar/game are in the way. Move them out."
                     .to_owned(),
             ),
             (
                 JoinError::InTheWay(vec![joined.join("a"), joined.join("b/c")]),
-                "Files Sixstar didn't make are in the way in ~/.local/share/sixstar/game/joined. \
-                 Move them out, then press Play."
+                "Unknown files in ~/.local/share/sixstar/game/joined are in the way. Move them \
+                 out."
                     .to_owned(),
             ),
             (
@@ -1564,8 +1466,7 @@ mod tests {
                     path: joined.clone(),
                     kind: std::io::ErrorKind::StorageFull,
                 },
-                "The drive with Sixstar's data folder is full. Free some space, then press Play."
-                    .to_owned(),
+                "The data folder's drive is full.".to_owned(),
             ),
             (
                 JoinError::Unusable {
@@ -1595,14 +1496,13 @@ mod tests {
             ),
             (
                 sandboxed(sandbox::Error::BubblewrapMissing),
-                "The sandbox needs bubblewrap. Install bubblewrap for your system.".to_owned(),
+                "The sandbox needs bubblewrap. Install it and retry.".to_owned(),
             ),
             (
                 sandboxed(sandbox::Error::NamespacesForbidden {
                     message: String::new(),
                 }),
-                "Your system doesn't let Sixstar build its sandbox. Allow user namespaces for \
-                 bubblewrap: the README shows how and what it costs."
+                "Your system blocks user namespaces for the sandbox. Allow them for bubblewrap."
                     .to_owned(),
             ),
             (
@@ -1615,16 +1515,13 @@ mod tests {
             ),
             (
                 sandboxed(sandbox::Error::Variable("LD_PRELOAD".into())),
-                "The game may not get the variable LD_PRELOAD. Remove it on the Proton page."
-                    .to_owned(),
+                "LD_PRELOAD isn't an allowed variable.".to_owned(),
             ),
             (
                 sandboxed(sandbox::Error::NoWaylandSocket(PathBuf::from(
                     "/run/wayland-0",
                 ))),
-                "Sixstar can't find your Wayland session's window connection. Log out and in \
-                 again, then press Play."
-                    .to_owned(),
+                "Can't connect to your Wayland session. Log out and back in.".to_owned(),
             ),
             (
                 sandboxed(sandbox::Error::Protected {
@@ -1656,29 +1553,26 @@ mod tests {
             ),
             (
                 sandboxed(sandbox::Error::Start(std::io::ErrorKind::Other.into())),
-                "The sandbox couldn't start, so the game wasn't started. Open Logs to see why."
+                "The sandbox failed to start, so the game wasn't started. Open Logs to see why."
                     .to_owned(),
             ),
             (
                 sound(audio::Error::Missing(audio::Program::PipeWire)),
-                "The game's sound needs pipewire. Install pipewire for your system.".to_owned(),
+                "Game sound needs pipewire. Install it and retry.".to_owned(),
             ),
             (
                 sound(audio::Error::Ended),
-                "The sandbox closed before the game's sound was ready, so the game wasn't \
-                 started. Press Play to try again."
+                "The sandbox closed before game sound was ready, so the game wasn't started."
                     .to_owned(),
             ),
             (
                 sound(audio::Error::NoAnswer),
-                "The game's sound didn't answer in time, so Sixstar stopped the start. Press Play \
-                 to try again."
-                    .to_owned(),
+                "Game sound didn't respond in time, so the game wasn't started.".to_owned(),
             ),
             (
                 sound(audio::Error::Setup(std::io::ErrorKind::Other.into())),
-                "The game's sound didn't start, so the game wasn't started. Press Play to try \
-                 again, and open Logs if it fails again."
+                "Game sound failed to start, so the game wasn't started. Open Logs if it keeps \
+                 failing."
                     .to_owned(),
             ),
             (
@@ -1706,13 +1600,13 @@ mod tests {
             data(crate::engine::state::DataFolderError::IsGameFolder {
                 path: PathBuf::from("/games/game"),
             }),
-            "Sixstar keeps its files apart from the game's, so the data folder can't be in or \
-             around the game folder. Choose another data folder in More settings."
+            "The data folder can't be in or around the game folder. Choose a different one in \
+             More settings."
         );
         assert_eq!(
             plan_error(&launch::PlanError::NoWaylandSession, &known),
-            "The sandbox needs a Wayland session. Log out, choose a Wayland session on the login \
-             screen, and log in again. Or turn the sandbox off in More settings, Advanced."
+            "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in More \
+             settings, Advanced."
         );
         assert_eq!(
             plan_error(
@@ -1722,20 +1616,20 @@ mod tests {
                 }),
                 &known
             ),
-            "Sixstar can't pass a path with a percent sign to larp. Rename that folder, or move \
-             the game to one without it."
+            "Can't pass a path with a percent sign to larp. Rename that folder, or move the game \
+             somewhere else."
         );
         assert_eq!(
             log_error(&LogError::File {
                 path: PathBuf::from("/data/logs/sixstar-run-000001.log"),
                 source: std::io::ErrorKind::StorageFull.into(),
             }),
-            "Sixstar can't write the game's log, so a crash couldn't be explained. Free some \
-             space, or choose another data folder in More settings."
+            "Can't write the game's log. Free some space, or choose a different data folder in \
+             More settings."
         );
         assert_eq!(
             files_error(&setup::FilesError::NoLarpForCard, Some(Maker::Intel)),
-            "larp has no release for Intel cards on this system yet."
+            "No larp release for Intel cards on this system yet."
         );
         assert_eq!(
             files_error(&setup::FilesError::NoRuntime, Some(Maker::Amd)),
@@ -1743,31 +1637,28 @@ mod tests {
         );
     }
 
-    /// G0 with the minutes left once known, R18 and R21.
+    /// G0, R18 and R21.
     #[test]
     fn the_first_start_a_reset_and_a_withheld_switch_say_their_sentences() {
         assert_eq!(
-            first_start(919_731_090, None),
-            "The first start downloads 878\u{a0}MB and then prepares the game's shaders for 10 \
-             to 30 minutes."
+            first_start(919_731_090),
+            "A 878\u{a0}MB download and shader compilation (10-30min) are required on first \
+             launch."
         );
         assert_eq!(
-            first_start(3 * GIB, Some(Duration::from_secs(61))),
-            "The first start downloads 3.0\u{a0}GB and then prepares the game's shaders for 10 \
-             to 30 minutes. About 2 minutes left."
+            first_start(3 * GIB),
+            "A 3.0\u{a0}GB download and shader compilation (10-30min) are required on first \
+             launch."
         );
-        assert_eq!(
-            first_start(3 * GIB, Some(Duration::from_secs(30))),
-            "The first start downloads 3.0\u{a0}GB and then prepares the game's shaders for 10 \
-             to 30 minutes. About 1 minute left."
-        );
+        assert_eq!(eta_left(Duration::from_secs(61)), "~2 min left.");
+        assert_eq!(eta_left(Duration::from_secs(30)), "~1 min left.");
         assert_eq!(
             reset_done(&[setup::Kept::Saves]),
-            "The Windows folder is new. Kept: saves."
+            "Windows folder reset. Kept: saves."
         );
         assert_eq!(
             withheld(launch::Switch::Network),
-            "This version of Sixstar can't give the game the network yet."
+            "Can't give the game the network in this version yet."
         );
         assert_eq!(
             [
@@ -1850,34 +1741,30 @@ mod tests {
         let cases: Vec<(Problem, &str)> = vec![
             (
                 Problem::NoGraphicsCard,
-                "Sixstar can't find a graphics card. The game needs one that can do ray tracing.",
+                "No ray-tracing graphics card found.",
             ),
             (
                 Problem::NoVulkanLoader {
                     package: Some("vulkan-icd-loader"),
                 },
-                "Your system is missing Vulkan, which the game draws with. Install the \
-                 vulkan-icd-loader package.",
+                "Vulkan is missing on your system. Install vulkan-icd-loader and retry.",
             ),
             (
                 Problem::NoVulkanLoader { package: None },
-                "Your system is missing Vulkan, which the game draws with. Install Vulkan support \
-                 for your system.",
+                "Vulkan is missing on your system. Install it and retry.",
             ),
             (
                 nvidia(false, Some("nvidia-open-dkms"), None),
-                "Your NVIDIA card has no driver the game can use. Install the nvidia-open-dkms \
-                 package.",
+                "Your NVIDIA card has no usable driver. Install nvidia-open-dkms and retry.",
             ),
             (
                 nvidia(false, Some("nvidia-open-dkms"), Some("linux-zen-headers")),
-                "Your NVIDIA card has no driver the game can use. Install the nvidia-open-dkms \
-                 and linux-zen-headers packages.",
+                "Your NVIDIA card has no usable driver. Install nvidia-open-dkms and \
+                 linux-zen-headers, then retry.",
             ),
             (
                 nvidia(false, None, None),
-                "Your NVIDIA card has no driver the game can use. Install NVIDIA's driver for \
-                 your system.",
+                "Your NVIDIA card has no usable driver. Install NVIDIA's driver and retry.",
             ),
             (
                 Problem::NoGraphicsDriver {
@@ -1886,32 +1773,30 @@ mod tests {
                     package: None,
                     headers: None,
                 },
-                "Your graphics card has no driver the game can use. Install its maker's driver.",
+                "Your graphics card has no usable driver. Install its maker's driver and retry.",
             ),
             (
                 nvidia(true, None, None),
-                "Your NVIDIA card's driver is installed but not running yet. Restart the \
-                 computer.",
+                "Your NVIDIA card's driver is installed but not running. Restart your computer.",
             ),
             (
                 Problem::GraphicsDriverCrashed {
                     status: "signal 11".to_owned(),
                 },
-                "Your graphics driver crashed when Sixstar asked about your card. Restart the \
-                 computer, and update the driver if it happens again.",
+                "Your graphics driver crashed. Restart your computer, and update the driver if it \
+                 happens again.",
             ),
             (
                 Problem::GraphicsDriverHung {
                     after: Duration::from_secs(10),
                 },
-                "Your graphics driver didn't answer for 10 seconds. Restart the computer, then \
-                 open Sixstar again.",
+                "Your graphics driver didn't respond for 10 seconds. Restart your computer.",
             ),
             (
                 Problem::GraphicsDriverRefused {
                     reason: "VK_ERROR_INITIALIZATION_FAILED".to_owned(),
                 },
-                "Your graphics driver wouldn't name your cards. Restart the computer, and \
+                "Your graphics driver couldn't list your cards. Restart your computer, and \
                  reinstall the driver if it happens again.",
             ),
             (
@@ -1923,9 +1808,7 @@ mod tests {
                         needed: "Mesa 26.1",
                     }),
                 },
-                "PLACEHOLDER(copy) Your Radeon RX 7600 lacks ray tracing with driver Mesa 25.0.1. \
-                 Driver Mesa 26.1 or newer may bring what's missing; if it doesn't, the card is \
-                 too old for the game.",
+                "Your Radeon RX 7600 needs driver Mesa 26.1 or newer (Mesa 25.0.1 installed).",
             ),
             (
                 Problem::CardLacks {
@@ -1940,9 +1823,8 @@ mod tests {
                         needed: "Mesa 26.1",
                     }),
                 },
-                "PLACEHOLDER(copy) Your Radeon RX 580 Series lacks barycentric shading, mesh \
-                 shaders and ray tracing with driver Mesa 25.2.8. Driver Mesa 26.1 or newer may \
-                 bring what's missing; if it doesn't, the card is too old for the game.",
+                "Your Radeon RX 580 Series needs driver Mesa 26.1 or newer (Mesa 25.2.8 \
+                 installed).",
             ),
             (
                 Problem::CardLacks {
@@ -1961,8 +1843,7 @@ mod tests {
                     features: vec![Feature::MeshShaders, Feature::RayTracing],
                     old_driver: None,
                 },
-                "Your Radeon RX 7600 can't run the game: it lacks mesh shaders. The game needs a \
-                 newer graphics card.",
+                "Your Radeon RX 7600 can't run the game: it lacks mesh shaders.",
             ),
             (
                 Problem::TooLittleVideoMemory {
@@ -1970,66 +1851,63 @@ mod tests {
                     found: 3 * GIB,
                     needed: 4 * GIB,
                 },
-                "Your Radeon RX 7600 has 3.0\u{a0}GB of video memory, and the game needs \
-                 4.0\u{a0}GB to start. No setting gets around this.",
+                "Your Radeon RX 7600 has 3.0\u{a0}GB of video memory, but the game needs \
+                 4.0\u{a0}GB. No setting gets around this.",
             ),
             (
                 Problem::TooLittleMemory {
                     found: 5 * GIB + GIB / 2 + 1,
                     needed: 8 * GIB,
                 },
-                "This computer has 5.5\u{a0}GB of memory (RAM), and the game needs 8.0\u{a0}GB \
-                 to start. No setting gets around this.",
+                "This computer has 5.5\u{a0}GB of RAM, but the game needs 8.0\u{a0}GB. No setting \
+                 gets around this.",
             ),
             (
                 Problem::NoWaylandSession,
-                "The sandbox needs a Wayland session. Log out, choose a Wayland session on the \
-                 login screen, and log in again. Or turn the sandbox off in More settings, \
-                 Advanced.",
+                "The sandbox needs a Wayland session. Log in to one, or turn the sandbox off in \
+                 More settings, Advanced.",
             ),
             (
                 Problem::MissingProgram {
                     program: "bwrap",
                     package: Some("bubblewrap"),
                 },
-                "The sandbox needs bubblewrap. Install the bubblewrap package.",
+                "The sandbox needs bubblewrap. Install bubblewrap and retry.",
             ),
             (
                 Problem::MissingProgram {
                     program: "bwrap",
                     package: None,
                 },
-                "The sandbox needs bubblewrap. Install bubblewrap for your system.",
+                "The sandbox needs bubblewrap. Install it and retry.",
             ),
             (
                 Problem::MissingProgram {
                     program: "wireplumber",
                     package: Some("wireplumber"),
                 },
-                "The game's sound needs wireplumber. Install the wireplumber package.",
+                "Game sound needs wireplumber. Install wireplumber and retry.",
             ),
             (
                 Problem::MissingProgram {
                     program: "pactl",
                     package: None,
                 },
-                "The game's sound needs pactl. Install pactl for your system.",
+                "Game sound needs pactl. Install it and retry.",
             ),
             (
                 Problem::MissingProgram {
                     program: "python3",
                     package: Some("python"),
                 },
-                "Sixstar needs Python 3.10 or newer to start the game. Install the python \
-                 package.",
+                "Python 3.10 or newer is required. Install python and retry.",
             ),
             (
                 Problem::MissingProgram {
                     program: "python3",
                     package: None,
                 },
-                "Sixstar needs Python 3.10 or newer to start the game. Install Python 3 for your \
-                 system.",
+                "Python 3.10 or newer is required. Install it and retry.",
             ),
             (
                 Problem::MissingProgram {
@@ -2045,8 +1923,7 @@ mod tests {
                     needed: "3.10",
                     package: Some("python3"),
                 },
-                "Your Python is 3.9.2, and Sixstar needs 3.10 or newer to start the game. Update \
-                 the python3 package.",
+                "Python 3.10 or newer is required (3.9.2 installed). Update python3 and retry.",
             ),
             (
                 Problem::OldProgram {
@@ -2055,24 +1932,22 @@ mod tests {
                     needed: "0.3.52",
                     package: Some("pipewire"),
                 },
-                "Your PipeWire is 0.3.48, and the sandbox's sound needs 0.3.52 or newer. Update \
-                 PipeWire, or turn the sandbox off in More settings, Advanced.",
+                "The sandbox needs PipeWire 0.3.52 or newer (0.3.48 installed). Update PipeWire, \
+                 or turn the sandbox off in More settings, Advanced.",
             ),
             (
                 Problem::PlainPulseAudio {
                     package: Some("pipewire-pulse"),
                 },
-                "The sandbox needs PipeWire 0.3.52 or newer as your sound system. Install \
-                 pipewire-pulse in place of PulseAudio, or turn the sandbox off in More \
-                 settings, Advanced.",
+                "The sandbox needs PipeWire 0.3.52 or newer, not PulseAudio. Replace PulseAudio \
+                 with pipewire-pulse, or turn the sandbox off in More settings, Advanced.",
             ),
             (
                 Problem::NamespacesForbidden {
                     message: "bwrap: No permissions".to_owned(),
                     rule: NamespaceRule::Kernel,
                 },
-                "Your system doesn't let Sixstar build its sandbox. Allow user namespaces for \
-                 bubblewrap: the README shows how and what it costs.",
+                "Your system blocks user namespaces for the sandbox. Allow them for bubblewrap.",
             ),
             (
                 Problem::TooLittleSpace {
@@ -2080,15 +1955,14 @@ mod tests {
                     needed: 15 * GIB,
                     missing: 3 * GIB,
                 },
-                "The first start needs 15.0\u{a0}GB on this drive, and 12.0\u{a0}GB is free. \
-                 Free 3.0\u{a0}GB, or choose another data folder in More settings.",
+                "15.0\u{a0}GB free space is required. Free at least 3.0\u{a0}GB, or choose a \
+                 different data folder in More settings.",
             ),
             (
                 Problem::CardsUnknown {
                     reason: "no answer".to_owned(),
                 },
-                "Sixstar couldn't ask your graphics drivers about your card, so it can't pick a \
-                 picture setting for it. You can still play.",
+                "Couldn't detect your graphics card, so no preset was picked for it.",
             ),
             (
                 Problem::UnusedCard {
@@ -2097,8 +1971,8 @@ mod tests {
                     package: Some("vulkan-radeon"),
                     headers: None,
                 },
-                "The game will run on your processor's built-in graphics, because your AMD card \
-                 has no driver. Install the vulkan-radeon package to use it.",
+                "The game will run on integrated graphics: your AMD card has no driver. Install \
+                 vulkan-radeon to use it.",
             ),
             (
                 Problem::UnusedCard {
@@ -2107,24 +1981,22 @@ mod tests {
                     package: None,
                     headers: None,
                 },
-                "The game will run on your processor's built-in graphics, because your AMD \
-                 card's driver isn't running yet. Restart the computer to use it.",
+                "The game will run on integrated graphics: your AMD card's driver isn't running. \
+                 Restart your computer to use it.",
             ),
             (
                 Problem::OldGraphicsDriver(OldDriver {
                     found: "590.12".to_owned(),
                     needed: "595",
                 }),
-                "PLACEHOLDER(copy) Your graphics driver is 590.12, and vkd3d-proton, which draws \
-                 the game, recommends 595 or newer. You can still play.",
+                "The game needs graphics driver 595 or newer (590.12 installed).",
             ),
             (
                 Problem::OldGraphicsDriver(OldDriver {
                     found: "Mesa 25.2.8".to_owned(),
                     needed: "Mesa 26.1",
                 }),
-                "PLACEHOLDER(copy) Your graphics driver is Mesa 25.2.8, and vkd3d-proton, which \
-                 draws the game, recommends Mesa 26.1 or newer. You can still play.",
+                "The game needs graphics driver Mesa 26.1 or newer (Mesa 25.2.8 installed).",
             ),
             (
                 Problem::NvidiaModesetOff,
@@ -2172,8 +2044,8 @@ mod tests {
             ),
             (
                 Problem::PartialRayTracing { card: card() },
-                "Your Radeon RX 7600 does only part of the game's ray tracing, so places with \
-                 indirect light look dark. You can still play.",
+                "Your Radeon RX 7600 supports only part of the game's ray tracing, so indirect \
+                 light looks dark.",
             ),
             (
                 Problem::LowVideoMemory {
@@ -2181,41 +2053,39 @@ mod tests {
                     found: 6 * GIB,
                     recommended: 8 * GIB,
                 },
-                "Your Radeon RX 7600 has 6.0\u{a0}GB of video memory, and the game runs best \
-                 with 8.0\u{a0}GB. Sixstar picked a lighter picture setting for it.",
+                "Your Radeon RX 7600 has 6.0\u{a0}GB of video memory, less than the recommended \
+                 8.0\u{a0}GB. A lighter preset was picked.",
             ),
             (
                 Problem::LowMemory {
                     found: 15 * GIB + GIB / 2,
                     tight: 16 * GIB,
                 },
-                "This computer has 15.5\u{a0}GB of memory, and the game runs smoother with more \
-                 than 16.0\u{a0}GB. Close other programs before you play.",
+                "This computer has 15.5\u{a0}GB of RAM. The game runs smoother with more than \
+                 16.0\u{a0}GB. Close other programs before playing.",
             ),
             (
                 Problem::LowSpaceForShaders {
                     left: 512 * (1 << 20),
                     needed: 20 * GIB,
                 },
-                "After the download 512\u{a0}MB will be free here, and the game's shaders take up \
-                 to 20.0\u{a0}GB. Free 19.5\u{a0}GB more, or the first start may stop when the \
-                 drive is full.",
+                "Only 512\u{a0}MB will be free after the download, and shaders need up to \
+                 20.0\u{a0}GB. Free 19.5\u{a0}GB more.",
             ),
             (
                 Problem::NoNtsync { old_kernel: true },
-                "The game runs faster on Linux 6.14 or newer. Install your system's updates to \
-                 get it.",
+                "The game runs faster on Linux 6.14 or newer.",
             ),
             (
                 Problem::NoNtsync { old_kernel: false },
-                "The game runs faster with ntsync turned on. The README shows how.",
+                "The game runs faster with ntsync.",
             ),
             (
                 Problem::NoDesktopPortal {
                     package: Some("xdg-desktop-portal-gtk"),
                 },
-                "Choosing folders in a window needs the xdg-desktop-portal-gtk package. Until \
-                 it's installed, type the path instead.",
+                "The file chooser needs xdg-desktop-portal-gtk. Until it's installed, type the \
+                 path.",
             ),
         ];
         for (value, sentence) in cases {
@@ -2238,10 +2108,6 @@ mod tests {
         let sentence = problem(&lacks);
         assert!(!sentence.contains("or newer works"), "{sentence}");
         assert!(sentence.contains("Radeon RX 580 Series"), "{sentence}");
-        assert!(
-            sentence.contains("mesh shaders and ray tracing"),
-            "{sentence}"
-        );
         assert!(sentence.contains("Mesa 25.2.8"), "{sentence}");
         assert!(sentence.contains("Mesa 26.1"), "{sentence}");
     }
@@ -2298,8 +2164,7 @@ mod tests {
         };
         assert_eq!(
             start_error(&error, Some(home)),
-            "Sixstar can't open its settings folder ~/.config/sixstar. Check that your user owns \
-             it."
+            "Can't open the settings folder ~/.config/sixstar."
         );
         let recovered = Recovered {
             reason: Unreadable::Version(7),
@@ -2307,8 +2172,8 @@ mod tests {
         };
         assert_eq!(
             super::recovered(&recovered, Some(home)),
-            "Your settings come from a newer Sixstar, so this one started with the recommended \
-             ones. The newer file is kept as ~/.config/sixstar/settings.json.unreadable."
+            "Your settings are from a newer Sixstar. Using the recommended ones. Newer file kept \
+             as ~/.config/sixstar/settings.json.unreadable."
         );
     }
 }

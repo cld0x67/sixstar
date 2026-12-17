@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use sixstar::ui::{Access, Origin, Progress, Reason, Screen, Slot, Stage, Step};
+use sixstar::ui::{Access, Origin, Progress, Reason, Screen, Slot, Stage, Step, Which};
 
 use crate::common::screens::{self, SIZES, filled};
 use crate::opened::Opened;
@@ -18,47 +18,43 @@ const BUILD: [&str; 5] = [
     "larp (official)",
     "PLAY STARTS",
 ];
-const SWITCHES: [&str; 7] = [
+const SWITCHES: [&str; 5] = [
     "THE GAME MAY USE",
     "Sound",
-    "The game can play sound.",
     "Controller",
-    "The game can use a controller.",
     "Microphone",
-    "The game can't hear you.",
+    "Don't allow the game to access your microphone.",
 ];
 const PROFILE: [&str; 5] = [
     "GRAPHICS",
     "Balanced",
-    "Picked for your Radeon RX 7900 XTX, 24\u{a0}GB.",
+    "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.",
     "NOT BUILT",
     "OPEN GRAPHICS",
 ];
-const FOUND_SLOTS: [&str; 8] = [
+const FOUND_SLOTS: [&str; 7] = [
     "Game folder",
     "/mnt/games/my-game",
-    "Chosen by you.",
     "CHANGE",
     "Game exe",
     "/mnt/games/my-game-exe/game.exe",
-    "Found beside your game folder.",
+    "Auto-detected.",
     "CHANGE",
 ];
-const STUCK_SLOTS: [&str; 7] = [
+const STUCK_SLOTS: [&str; 6] = [
     "Game folder",
     "/mnt/games/my-game",
-    "Chosen by you.",
     "CHANGE",
     "Game exe",
-    "No exe found in or beside this folder.\nChoose the exe yourself.",
+    "No exe found.",
     "CHOOSE EXE",
 ];
 const EMPTY_SLOTS: [&str; 6] = [
     "Game folder",
-    "The folder with the game's files.",
+    "The folder with game files (~208GB).",
     "CHOOSE FOLDER",
     "Game exe",
-    "The file that starts the game.",
+    "The game executable (game_scarlett_master.exe).",
     "CHOOSE EXE",
 ];
 const GETTING: [&str; 9] = [
@@ -85,7 +81,7 @@ const CRASH: [&str; 9] = [
     "NOT BUILT",
     "COPY REPORT",
 ];
-const CHOOSE_ONE: &str = "Choose your game folder or the exe. The other one is found for you.";
+const CHOOSE_ONE: &str = "Choose the game folder or exe. The other is auto-detected.";
 
 /// The words before Play's own: the rail with the launcher's version, and the title.
 fn head() -> Vec<String> {
@@ -111,29 +107,24 @@ type StateWords = (
 fn every_state_says_its_words_in_reading_order() {
     let states: [StateWords; 6] = [
         ("empty", &EMPTY_SLOTS, ["Play", CHOOSE_ONE], &[]),
-        ("found", &FOUND_SLOTS, ["Play", "Ready to play."], &[]),
+        ("found", &FOUND_SLOTS, ["Play", "Ready to play!"], &[]),
         (
             "getting",
             &FOUND_SLOTS,
             ["Play", "Getting Proton 9.0: 41%."],
             &GETTING,
         ),
-        (
-            "stuck",
-            &STUCK_SLOTS,
-            ["Play", "Choose the game exe to play."],
-            &[],
-        ),
+        ("stuck", &STUCK_SLOTS, ["Play", "Choose the game exe."], &[]),
         (
             "crash",
             &FOUND_SLOTS,
-            ["Play again", "The game stopped by itself."],
+            ["Play again", "The game crashed."],
             &CRASH,
         ),
         (
             "running",
             &FOUND_SLOTS,
-            ["Stop", "The game is running."],
+            ["Stop", "The game is running!"],
             &[],
         ),
     ];
@@ -167,7 +158,7 @@ fn status_names_the_one_missing_thing() {
     let blocked = Stage::Blocked("Install bubblewrap to play.".into());
     let cases = [
         ("both", screens::empty(), CHOOSE_ONE),
-        ("exe", screens::stuck(), "Choose the game exe to play."),
+        ("exe", screens::stuck(), "Choose the game exe."),
         (
             "folder",
             Screen {
@@ -175,7 +166,7 @@ fn status_names_the_one_missing_thing() {
                 exe: exe.clone(),
                 ..screens::empty()
             },
-            "Choose the game folder to play.",
+            "Choose the game folder.",
         ),
         (
             "something else",
@@ -205,15 +196,11 @@ fn status_names_the_one_missing_thing() {
         (
             "the folder before advice",
             Screen {
-                stage: Stage::Advised(
-                    "The game runs faster on Linux 6.14 or newer. Install your system's updates \
-                     to get it."
-                        .into(),
-                ),
+                stage: Stage::Advised("The game runs faster on Linux 6.14 or newer.".into()),
                 exe: exe.clone(),
                 ..screens::empty()
             },
-            "Choose the game folder to play.",
+            "Choose the game folder.",
         ),
         (
             "the folder before the check",
@@ -222,7 +209,7 @@ fn status_names_the_one_missing_thing() {
                 exe,
                 ..screens::empty()
             },
-            "Choose the game folder to play.",
+            "Choose the game folder.",
         ),
         (
             "the folder after a crash",
@@ -230,7 +217,7 @@ fn status_names_the_one_missing_thing() {
                 folder: Slot::Empty,
                 ..screens::crash()
             },
-            "Choose the game folder to play.",
+            "Choose the game folder.",
         ),
         (
             "the exe after a crash",
@@ -238,7 +225,7 @@ fn status_names_the_one_missing_thing() {
                 exe: Slot::NotFound,
                 ..screens::crash()
             },
-            "Choose the game exe to play.",
+            "Choose the game exe.",
         ),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -298,7 +285,7 @@ fn download_between_two_steps_says_getting_ready() {
         });
         // After the rail and the title, the slots and Play's own word.
         let status = &opened.words()[head().len() + FOUND_SLOTS.len() + 1];
-        assert_eq!(status, "Getting ready.", "{stage:?}");
+        assert_eq!(status, "Getting everything ready...", "{stage:?}");
     }
 }
 
@@ -326,7 +313,7 @@ fn text_from_outside_stays_on_one_line() {
     opened.display(&screen);
     for shown in [
         "Low\u{fffd}memory",
-        "Picked for your Radeon\u{fffd}RX, 8\u{a0}GB.",
+        "Recommended for your Radeon\u{fffd}RX, 8\u{a0}GB.",
         "Getting Pro\u{fffd}ton.",
         "Pro\u{fffd}ton",
     ] {
@@ -337,35 +324,23 @@ fn text_from_outside_stays_on_one_line() {
 #[test]
 fn slots_say_how_each_path_was_found() {
     let path = "/mnt/games/my-game";
-    let cases = [
-        (
-            filled(path, Origin::Chosen),
-            ["Chosen by you.", "Chosen by you."],
-        ),
+    let cases: [(Slot, &[&str]); 5] = [
+        (filled(path, Origin::Chosen), &[]),
         (
             filled(path, Origin::FoundInside),
-            ["Found in your exe's folder.", "Found in your game folder."],
+            &["Auto-detected.", "Auto-detected."],
         ),
         (
             filled(path, Origin::FoundBeside),
-            [
-                "Found beside your exe's folder.",
-                "Found beside your game folder.",
-            ],
+            &["Auto-detected.", "Auto-detected."],
         ),
         (
             filled(path, Origin::FoundAbove),
-            [
-                "Found above your exe's folder.",
-                "Found next to your game folder.",
-            ],
+            &["Auto-detected.", "Auto-detected."],
         ),
         (
             Slot::NotFound,
-            [
-                "No game folder near this exe.\nChoose the folder yourself.",
-                "No exe found in or beside this folder.\nChoose the exe yourself.",
-            ],
+            &["No game folder detected.", "No exe found."],
         ),
     ];
     let opened = Opened::new(&Screen::default(), (760, 560));
@@ -386,6 +361,52 @@ fn slots_say_how_each_path_was_found() {
 }
 
 #[test]
+fn a_slow_search_names_what_the_chosen_slot_looks_for() {
+    let opened = Opened::new(&Screen::default(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        for (which, note, slot) in [
+            (
+                Which::Folder,
+                "Searching for the exe.",
+                Slot::Searching {
+                    path: "/mnt/games/my-game".into(),
+                    slow: true,
+                },
+            ),
+            (
+                Which::Exe,
+                "Searching for the game folder.",
+                Slot::Searching {
+                    path: "/mnt/games/my-game/game.exe".into(),
+                    slow: true,
+                },
+            ),
+        ] {
+            let (folder, exe) = match which {
+                Which::Folder => (slot, Slot::Empty),
+                Which::Exe => (Slot::Empty, slot),
+            };
+            opened.display(&Screen {
+                folder,
+                exe,
+                ..Screen::default()
+            });
+            opened.text(note);
+            assert!(
+                !opened
+                    .words()
+                    .iter()
+                    .any(|text| text.starts_with("Searching for") && text != note),
+                "{width}x{height}: {which:?}: {:?}",
+                opened.words()
+            );
+            opened.assert_tidy(&format!("{which:?} at {width}x{height}"));
+        }
+    }
+}
+
+#[test]
 fn switches_say_what_they_let_the_game_do() {
     // The game gets no network in this version: the window has no switch for it.
     let opened = Opened::new(
@@ -400,9 +421,13 @@ fn switches_say_what_they_let_the_game_do() {
         Some((node.name, checked, node.description))
     });
     let expected = [
-        ("Sound", false, "The game can't play sound."),
-        ("Controller", false, "The game can't use a controller."),
-        ("Microphone", true, "The game can hear you."),
+        ("Sound", false, ""),
+        ("Controller", false, ""),
+        (
+            "Microphone",
+            true,
+            "Allow the game to access your microphone.",
+        ),
     ];
     assert_eq!(
         lines.collect::<Vec<_>>(),

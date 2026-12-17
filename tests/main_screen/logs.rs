@@ -13,14 +13,13 @@ use crate::opened::Opened;
 
 const RUNS: [&str; 6] = [
     "2 minutes ago",
-    "The game stopped by itself.",
+    "The game crashed.",
     "3 hours ago",
     "The game was stopped.",
     "2 days ago",
     "The game closed normally.",
 ];
-const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. Open Logs, \
-                     and send the report from there.";
+const FAULT: &str = "Internal error. Send the report from Logs.";
 
 #[test]
 fn logs_list_the_newest_first_with_time_and_ending_beside_the_chosen_text() {
