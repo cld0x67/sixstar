@@ -142,6 +142,7 @@ const BUILD_FIELDS: &[Field<Build>] = &[
     ("name", |build| quote(&build.name)),
     ("line", |build| quote(&build.line)),
     ("repository", |build| build.repository.clone()),
+    ("executable", |build| quote(&build.executable)),
     ("systems", |build| {
         names(build.systems.iter().map(|&system| system_name(system)))
     }),

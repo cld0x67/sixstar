@@ -219,6 +219,7 @@ pub(crate) fn build(id: &str) -> Value {
         "name": "Fast build",
         "line": "A larp fork made for speed.",
         "repository": "https://forge.example/maker/fast",
+        "executable": "bin/fast.exe",
         "systems": ["linux", "windows"],
         "not_makers": ["amd"],
     })

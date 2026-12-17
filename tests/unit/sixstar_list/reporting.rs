@@ -577,6 +577,7 @@ fn builds_and_mods_are_reported_with_their_fields() {
             "name": name,
             "line": line,
             "repository": format!("https://github.com/maker/{id}"),
+            "executable": format!("bin/{id}.exe"),
             "systems": systems,
         })
     };
@@ -635,8 +636,8 @@ fn builds_and_mods_are_reported_with_their_fields() {
             "build fast repository: https://github.com/maker/fast -> https://git.forge.example/maker/fast".to_owned(),
             "build fast makers: [] -> [amd]".to_owned(),
             "build fast not_makers: [amd] -> []".to_owned(),
-            "build slow: removed (name \"Slow build\", line \"Slower.\", repository https://github.com/maker/slow, systems [windows], makers [], not_makers [])".to_owned(),
-            "build everyone: added (name \"Everyone's build\", line \"For every card.\", repository https://github.com/maker/everyone, systems [linux, windows, macos], makers [], not_makers [])".to_owned(),
+            "build slow: removed (name \"Slow build\", line \"Slower.\", repository https://github.com/maker/slow, executable \"bin/slow.exe\", systems [windows], makers [], not_makers [])".to_owned(),
+            "build everyone: added (name \"Everyone's build\", line \"For every card.\", repository https://github.com/maker/everyone, executable \"bin/everyone.exe\", systems [linux, windows, macos], makers [], not_makers [])".to_owned(),
             "mod trainer licence: \"MIT\" -> \"GPL-3.0-or-later\"".to_owned(),
             "mod trainer credits: \"Old credits.\" -> \"Made by the trainer's makers.\"".to_owned(),
             format!(
@@ -660,6 +661,30 @@ fn builds_and_mods_are_reported_with_their_fields() {
             format!(
                 "mod trainer: removed (name \"Trainer\", line \"Spawns cars.\", licence \"MIT\", credits \"Old credits.\", files {old_files})"
             ),
+        ]
+    );
+}
+
+#[test]
+fn a_build_whose_executable_moved_is_reported_with_both_paths() {
+    let build = json!({
+        "id": "fast",
+        "name": "Fast build",
+        "line": "Made for speed.",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "fast.exe",
+        "systems": ["linux"],
+    });
+    let mut old = measured_before();
+    old["builds"] = json!([build]);
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+    new["builds"][0]["executable"] = json!("Fast Build/bin/fast.exe");
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5",
+            "build fast executable: \"fast.exe\" -> \"Fast Build/bin/fast.exe\"",
         ]
     );
 }

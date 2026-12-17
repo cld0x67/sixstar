@@ -1,4 +1,6 @@
-//! Loads a package's file piece by piece and proves its size and SHA-256.
+//! Loads a package's file piece by piece and proves its size and SHA-256; a build without a
+//! SHA-256 to prove gets its size proven, and is put together from pieces only where the server
+//! promised that they belong to one file.
 //!
 //! The network runs on a small runtime of this call alone and only while the call waits for it:
 //! what arrives is written before the next piece is asked for, so a slow disk slows the server
@@ -19,51 +21,51 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::{self, Runtime};
 
 use super::record::{Sha256, sha256_of};
-use super::{Conduct, FetchError, Package, Places, Reporter, Step, on_disk, system};
+use super::{Conduct, FetchError, Job, Places, Reporter, Step, on_disk, system};
 
 const MOST_REDIRECTS: usize = 10;
 /// A try that brought this much makes the tries count from the start again, so a line that drops
 /// every few minutes still loads a large file.
 const WORTHWHILE: u64 = 64 * 1024;
 
-/// Leaves the package's file whole and proven in the work folder.
+/// Leaves the job's file whole and proven in the work folder, and gives its SHA-256.
 pub(super) fn download(
     conduct: &Conduct,
-    package: &Package,
+    job: &Job<'_>,
     places: &Places,
     reporter: &mut Reporter<'_>,
-) -> Result<(), FetchError> {
-    let part = Part::open(package, places)?;
-    check_space(package, places, &part)?;
+) -> Result<Sha256, FetchError> {
+    let part = Part::open(job, places)?;
+    check_space(job, places, &part)?;
     let mut loading = Loading {
         conduct,
-        package,
+        job,
         reporter,
         network: Network::new(conduct).map_err(|detail| FetchError::NoConnection {
-            address: package.addresses.join(", "),
+            address: job.addresses.join(", "),
             detail,
         })?,
         part,
     };
     let mut last = None;
-    for address in &package.addresses {
+    for address in job.addresses {
         match loading.load_from(address) {
-            Ok(()) => return Ok(()),
+            Ok(sha256) => return Ok(sha256),
             Err(error) if error.is_about_the_address() => last = Some(error),
             Err(error) => return Err(error),
         }
     }
     Err(last.unwrap_or_else(|| FetchError::NoAddress {
-        name: package.name.clone(),
+        name: job.name.to_owned(),
     }))
 }
 
-fn check_space(package: &Package, places: &Places, part: &Part<'_>) -> Result<(), FetchError> {
+fn check_space(job: &Job<'_>, places: &Places, part: &Part<'_>) -> Result<(), FetchError> {
     let free = system::free_space(&places.work).map_err(|source| on_disk(&places.work, source))?;
-    let needed = package
+    let needed = job
         .size
         .saturating_sub(part.length)
-        .saturating_add(package.unpacked_size);
+        .saturating_add(job.unpacked_size);
     if needed > free {
         return Err(FetchError::NoSpace {
             path: places.work.clone(),
@@ -97,30 +99,33 @@ impl FetchError {
 
 struct Loading<'a, 'r> {
     conduct: &'a Conduct,
-    package: &'a Package,
+    job: &'a Job<'a>,
     reporter: &'a mut Reporter<'r>,
     network: Network,
     part: Part<'a>,
 }
 
 impl Loading<'_, '_> {
-    /// Loads the file from one address and proves it. A wrong SHA-256 is final for the address,
-    /// unless the file was put together from pieces that may not belong together: then it is
-    /// loaded once more from the start.
-    fn load_from(&mut self, address: &str) -> Result<(), FetchError> {
+    /// Loads the file from one address, proves it and gives its SHA-256. A wrong SHA-256 is final
+    /// for the address, unless the file was put together from pieces that may not belong
+    /// together: then it is loaded once more from the start.
+    fn load_from(&mut self, address: &str) -> Result<Sha256, FetchError> {
         let mut started_over = false;
         loop {
             self.load_with_tries(address)?;
             let found = self.part.sha256(self.reporter)?;
-            if found == self.package.sha256 {
-                return Ok(());
+            let Some(expected) = self.job.sha256 else {
+                return Ok(found);
+            };
+            if found == expected {
+                return Ok(found);
             }
             let pieced = self.part.pieced;
             self.part.clear()?;
             if started_over || !pieced {
                 return Err(FetchError::WrongSha256 {
                     address: address.to_owned(),
-                    expected: self.package.sha256,
+                    expected,
                     found,
                 });
             }
@@ -144,7 +149,7 @@ impl Loading<'_, '_> {
                 return Err(error);
             };
             self.reporter
-                .begin(Step::Waiting, self.part.length, self.package.size)?;
+                .begin(Step::Waiting, self.part.length, self.job.size)?;
             self.network
                 .wait(self.reporter, *pause, std::future::pending::<()>())?;
         }
@@ -152,7 +157,7 @@ impl Loading<'_, '_> {
 
     /// One try: asks for what is missing, and for everything when that cannot be had alone.
     fn load_rest(&mut self, address: &str) -> Result<(), FetchError> {
-        let size = self.package.size;
+        let size = self.job.size;
         loop {
             self.reporter
                 .begin(Step::Downloading, self.part.length, size)?;
@@ -169,7 +174,10 @@ impl Loading<'_, '_> {
                         (Some(version), Some(found)) => Some(version == found),
                         _ => None,
                     };
-                    if same_file == Some(false) || !continues(&response, from, size) {
+                    // Without a SHA-256 that proves the whole afterwards, only the server's
+                    // promise of the same file lets the pieces be joined.
+                    let unprovable = same_file.is_none() && self.job.sha256.is_none();
+                    if same_file == Some(false) || unprovable || !continues(&response, from, size) {
                         self.part.clear()?;
                         continue;
                     }
@@ -263,7 +271,7 @@ impl Loading<'_, '_> {
         // end looks the same as a cut line. Part of a file proves neither.
         let end_is_told = response.status() == StatusCode::OK
             && response.headers().contains_key(TRANSFER_ENCODING);
-        let size = self.package.size;
+        let size = self.job.size;
         loop {
             let silence = self.conduct.silence;
             match self
@@ -299,7 +307,7 @@ impl Loading<'_, '_> {
         FetchError::Cut {
             address: address.to_owned(),
             received: self.part.length,
-            size: self.package.size,
+            size: self.job.size,
             detail,
         }
     }
@@ -312,7 +320,7 @@ impl Loading<'_, '_> {
     fn wrong_size(&self, address: &str, found: Option<u64>) -> FetchError {
         FetchError::WrongSize {
             address: address.to_owned(),
-            expected: self.package.size,
+            expected: self.job.size,
             found,
         }
     }
@@ -446,7 +454,8 @@ impl FileVersion {
 /// Where the bytes on the disk came from, and which file they are to become.
 #[derive(Debug, Serialize, Deserialize)]
 struct Source {
-    sha256: Sha256,
+    /// Nothing for a build without a SHA-256 to prove.
+    sha256: Option<Sha256>,
     size: u64,
     address: String,
     version: Option<FileVersion>,
@@ -454,7 +463,7 @@ struct Source {
 
 /// The file as far as it was loaded.
 struct Part<'a> {
-    package: &'a Package,
+    job: &'a Job<'a>,
     places: &'a Places,
     file: File,
     length: u64,
@@ -464,8 +473,9 @@ struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    /// Takes up what an earlier call left, if it was to become the same file.
-    fn open(package: &'a Package, places: &'a Places) -> Result<Self, FetchError> {
+    /// Takes up what an earlier call left, if it was to become the same file: without a SHA-256
+    /// to prove it, only where the server can be asked to promise the rest is of that file.
+    fn open(job: &'a Job<'a>, places: &'a Places) -> Result<Self, FetchError> {
         let path = &places.download;
         let failed = |source| on_disk(path, source);
         let file = OpenOptions::new()
@@ -477,10 +487,11 @@ impl<'a> Part<'a> {
         let source = fs::read(&places.source)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Source>(&bytes).ok())
-            .filter(|source| source.sha256 == package.sha256 && source.size == package.size);
-        let fits = source.is_some() && length <= package.size;
+            .filter(|source| source.sha256 == job.sha256 && source.size == job.size)
+            .filter(|source| job.sha256.is_some() || source.version.is_some());
+        let fits = source.is_some() && length <= job.size;
         let mut part = Self {
-            package,
+            job,
             places,
             file,
             length,
@@ -539,8 +550,8 @@ impl<'a> Part<'a> {
         version: Option<FileVersion>,
     ) -> Result<(), FetchError> {
         let source = Source {
-            sha256: self.package.sha256,
-            size: self.package.size,
+            sha256: self.job.sha256,
+            size: self.job.size,
             address: address.to_owned(),
             version,
         };

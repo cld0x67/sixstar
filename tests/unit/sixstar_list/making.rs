@@ -699,6 +699,7 @@ fn offering(server: &Server) -> Value {
         "name": "Fast build",
         "line": "A larp fork made for speed.",
         "repository": "https://github.com/maker/fast",
+        "executable": "bin/fast.exe",
         "systems": ["linux", "windows"],
         "not_makers": ["amd"],
     }]);

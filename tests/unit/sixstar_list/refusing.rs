@@ -213,6 +213,7 @@ fn a_draft_whose_build_or_mod_would_be_left_out_is_refused_with_the_reasons() {
         "name": "Fast build",
         "line": "A larp fork made for speed.",
         "repository": "http://github.com/maker/fast",
+        "executable": "bin/fast.exe",
         "systems": ["linux"],
     }]);
     draft_value["mods"] = json!([{
