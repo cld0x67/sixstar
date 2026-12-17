@@ -237,8 +237,8 @@ pub enum Problem {
     NvidiaDeviceMissing {
         node: PathBuf,
     },
-    /// This user opens a device node of NVIDIA's driver only through a group other than its own,
-    /// which the sandbox does not keep.
+    /// This user may not read and write a device node of NVIDIA's driver: neither as its owner, nor
+    /// in its group, nor as anyone.
     NvidiaDeviceLocked {
         node: PathBuf,
     },

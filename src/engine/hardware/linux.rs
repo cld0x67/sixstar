@@ -200,7 +200,7 @@ pub(super) struct NvidiaDevices {
     pub(super) modeset: bool,
     /// Device nodes still missing after [`NVIDIA_MODPROBE`] was asked to make them.
     pub(super) missing: Vec<PathBuf>,
-    /// Device nodes this user opens only through a group other than its own.
+    /// Device nodes this user may not read and write.
     pub(super) locked: Vec<PathBuf>,
 }
 
@@ -356,10 +356,17 @@ fn run_briefly(program: &Path, arguments: &[&str]) {
 }
 
 /// Those of [`NVIDIA_NODES`] and every card's `/dev/nvidia<number>` that are there and that this
-/// user cannot open without a group other than its own.
+/// user may not read and write.
 fn locked_nodes(computer: &Computer) -> Vec<PathBuf> {
     let user = rustix::process::getuid().as_raw();
-    let group = rustix::process::getgid().as_raw();
+    // The sandbox's user namespace keeps every group of the user: unmapped there, they still open
+    // what they open outside (measured 2026-12-17 through a nested bubblewrap).
+    let groups: Vec<u32> = rustix::process::getgroups()
+        .unwrap_or_default()
+        .into_iter()
+        .chain([rustix::process::getgid()])
+        .map(rustix::fs::Gid::as_raw)
+        .collect();
     let dev = Path::new("/dev");
     files(&computer.at(dev))
         .into_iter()
@@ -373,19 +380,19 @@ fn locked_nodes(computer: &Computer) -> Vec<PathBuf> {
                 .iter()
                 .any(|known| node == Path::new(known.path));
             let file = fs::metadata(&path).ok()?;
-            let opens = opens_alone((user, group), file.mode(), (file.uid(), file.gid()));
+            let opens = may_open((user, &groups), file.mode(), (file.uid(), file.gid()));
             ((card || known) && !opens).then_some(node)
         })
         .collect()
 }
 
-/// Whether a user with its own group and no other may read and write a file of this mode, owner
-/// and group: the owner's bits count for its owner, the group's bits for its group, the others'
-/// bits for everyone else.
-fn opens_alone((user, group): (u32, u32), mode: u32, (owner, owners): (u32, u32)) -> bool {
+/// Whether a user of these groups may read and write a file of this mode, owner and group: the
+/// owner's bits count for its owner, the group's bits for a member of its group, the others' bits
+/// for everyone else.
+fn may_open((user, groups): (u32, &[u32]), mode: u32, (owner, owners): (u32, u32)) -> bool {
     let bits = if owner == user {
         mode >> 6
-    } else if owners == group {
+    } else if groups.contains(&owners) {
         mode >> 3
     } else {
         mode
@@ -765,25 +772,27 @@ fn package(distribution: Distribution, kernel: &Kernel, thing: Thing) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::opens_alone;
+    use super::may_open;
 
-    /// A user 1000 whose own group is 1000, also a member of the video group 44 elsewhere.
+    /// A user 1000 whose own group is 1000, also a member of the video group 44 and of no group 45.
     #[test]
-    fn only_the_owner_its_own_group_or_everyone_open_a_node_alone() {
-        let me = (1000, 1000);
+    fn only_the_owner_its_groups_or_everyone_open_a_node() {
+        let me = (1000, [1000, 44].as_slice());
         let cases = [
             (0o666, (0, 0), true),
-            (0o660, (0, 44), false),
+            (0o660, (0, 44), true),
+            (0o640, (0, 44), false),
+            (0o660, (0, 45), false),
             (0o660, (0, 1000), true),
             (0o640, (0, 1000), false),
             (0o600, (1000, 44), true),
             (0o066, (1000, 1000), false),
-            (0o664, (0, 44), false),
-            (0o662, (0, 44), false),
+            (0o664, (0, 45), false),
+            (0o662, (0, 45), false),
         ];
         let found: Vec<bool> = cases
             .iter()
-            .map(|&(mode, owner, _)| opens_alone(me, mode, owner))
+            .map(|&(mode, owner, _)| may_open(me, mode, owner))
             .collect();
         let expected: Vec<bool> = cases.iter().map(|&(_, _, opens)| opens).collect();
         assert_eq!(found, expected);

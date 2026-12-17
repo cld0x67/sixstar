@@ -193,10 +193,9 @@ pub(crate) fn sentence(problem: &Problem) -> String {
         Problem::NvidiaDeviceMissing { node } => {
             format!("{} is missing, also after nvidia-modprobe", node.display())
         }
-        Problem::NvidiaDeviceLocked { node } => format!(
-            "{} opens only through a group the sandbox does not keep",
-            node.display()
-        ),
+        Problem::NvidiaDeviceLocked { node } => {
+            format!("no permission to read and write {}", node.display())
+        }
         Problem::CardsUnknown { reason } => {
             format!("the graphics drivers could not be asked: {reason}")
         }

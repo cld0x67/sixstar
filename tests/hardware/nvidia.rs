@@ -186,8 +186,8 @@ fn nodes_count_only_for_nvidia_s_driver_in_the_sandbox() {
     assert_eq!(calls(&desk), None);
 }
 
-/// A node this user opens only through another of its groups, which the sandbox does not keep,
-/// blocks with its name; NVIDIA's capability nodes, which no game opens, do not count.
+/// A node this user may not read and write blocks with its name; NVIDIA's capability nodes, which
+/// no game opens, do not count.
 #[test]
 fn a_node_this_user_cannot_open_alone_blocks_with_its_name() {
     let desk = nvidia_desk();
