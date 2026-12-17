@@ -8,6 +8,106 @@ use std::path::PathBuf;
 use sixstar::engine::sandbox::{Devices, InputNode, PadWatch};
 use tempfile::TempDir;
 
+/// The kernel's description of an input device: the sysfs files udev's `input_id` reads.
+#[derive(Clone, Copy)]
+struct Description {
+    ev: &'static str,
+    key: &'static str,
+    rel: &'static str,
+    abs: &'static str,
+    properties: &'static str,
+    bustype: &'static str,
+}
+
+/// The kind of input device an arrival is, with the kernel description it carries.
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Pad,
+    Keyboard,
+    Mouse,
+    NumberPad,
+    Touchpad,
+    Tablet,
+    Motion,
+    KeyOnly,
+    KeyboardWithJoystick,
+    Unreadable,
+}
+
+impl Kind {
+    fn description(self) -> Option<Description> {
+        let description = |ev, key, rel, abs, properties, bustype| Description {
+            ev,
+            key,
+            rel,
+            abs,
+            properties,
+            bustype,
+        };
+        match self {
+            Self::Pad => Some(description(
+                "20000b",
+                "7fdb000000000000 0 0 0 0",
+                "0",
+                "3003f",
+                "0",
+                "0005",
+            )),
+            Self::Keyboard => Some(description(
+                "120013",
+                "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe",
+                "0",
+                "0",
+                "0",
+                "0003",
+            )),
+            Self::Mouse => Some(description(
+                "17",
+                "1f0000 0 0 0 0",
+                "1943",
+                "0",
+                "0",
+                "0003",
+            )),
+            Self::NumberPad => Some(description(
+                "3",
+                "70000 0 1000 200005000fffa0 2814403e0444000",
+                "0",
+                "0",
+                "0",
+                "0000",
+            )),
+            Self::Touchpad => Some(description(
+                "1b",
+                "e520 10000 0 0 0 0",
+                "0",
+                "2e0800000000003",
+                "5",
+                "0018",
+            )),
+            Self::Tablet => Some(description("b", "800 0 0 0 0 0", "0", "3", "0", "0003")),
+            Self::Motion => Some(description("19", "0", "0", "3f", "40", "0005")),
+            Self::KeyOnly => Some(description(
+                "3",
+                "8000 10000000000000 0",
+                "0",
+                "0",
+                "0",
+                "0019",
+            )),
+            Self::KeyboardWithJoystick => Some(description(
+                "3",
+                "300000000 0 0 0 fffffffe",
+                "0",
+                "0",
+                "0",
+                "0003",
+            )),
+            Self::Unreadable => None,
+        }
+    }
+}
+
 pub(crate) struct Trees {
     pub(crate) root: PathBuf,
     /// Owns the folder of [`Self::new`]; `None` for trees at a folder of the caller's.
@@ -99,19 +199,39 @@ impl Trees {
     }
 
     /// The event node `event` of a device that arrives: its `/sys` entries first, under the
-    /// device folder `devices/<device>` with its vendor and product, then its node, as the kernel
-    /// makes them. udev's entry comes after, by [`Self::entry`].
+    /// device folder `devices/<device>` with its vendor, product and kernel description, then its
+    /// node, as the kernel makes them. udev's entry comes after, by [`Self::entry`].
     pub(crate) fn arrive(
         &self,
         event: &str,
         minor: u32,
         device: &str,
         (vendor, product): (&str, &str),
+        kind: Kind,
     ) -> PathBuf {
         let folder = self.sys.join("devices").join(device);
         fs::create_dir_all(folder.join("id")).unwrap();
         fs::write(folder.join("id/vendor"), format!("{vendor}\n")).unwrap();
         fs::write(folder.join("id/product"), format!("{product}\n")).unwrap();
+        fs::write(folder.join("id/bustype"), "0003\n").unwrap();
+        if let Some(description) = kind.description() {
+            let capabilities = folder.join("capabilities");
+            fs::create_dir_all(&capabilities).unwrap();
+            fs::write(capabilities.join("ev"), format!("{}\n", description.ev)).unwrap();
+            fs::write(capabilities.join("key"), format!("{}\n", description.key)).unwrap();
+            fs::write(capabilities.join("rel"), format!("{}\n", description.rel)).unwrap();
+            fs::write(capabilities.join("abs"), format!("{}\n", description.abs)).unwrap();
+            fs::write(
+                folder.join("properties"),
+                format!("{}\n", description.properties),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("id/bustype"),
+                format!("{}\n", description.bustype),
+            )
+            .unwrap();
+        }
         let class = self.sys.join("class/input").join(event);
         fs::create_dir_all(&class).unwrap();
         fs::write(class.join("dev"), format!("13:{minor}\n")).unwrap();
@@ -126,7 +246,9 @@ impl Trees {
     pub(crate) fn leave(&self, event: &str, minor: u32) {
         fs::remove_file(self.dev.join("input").join(event)).unwrap();
         fs::remove_dir_all(self.sys.join("class/input").join(event)).unwrap();
-        fs::remove_file(self.udev.join(format!("c13:{minor}"))).unwrap();
+        if let Err(error) = fs::remove_file(self.udev.join(format!("c13:{minor}"))) {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        }
     }
 
     /// An event node of a virtual input device, under `devices/virtual/input`, with its class

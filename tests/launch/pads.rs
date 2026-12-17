@@ -14,7 +14,7 @@ use sixstar::engine::watch::{About, Person, Verdict};
 
 use crate::fixture::{Fixture, wait_until};
 use crate::start::{in_namespace, sandbox_of};
-use crate::trees::Trees;
+use crate::trees::{Kind, Trees};
 
 const JOYSTICK: [&str; 1] = ["ID_INPUT_JOYSTICK=1"];
 const KEYBOARD: [&str; 2] = ["ID_INPUT_KEY=1", "ID_INPUT_KEYBOARD=1"];
@@ -47,7 +47,7 @@ fn zebra() -> Person {
 /// Fake trees with one pad at `event20`.
 fn one_pad() -> Trees {
     let trees = Trees::new();
-    trees.arrive("event20", 80, PAD, PAD_ID);
+    trees.arrive("event20", 80, PAD, PAD_ID, Kind::Pad);
     trees.entry(80, 1001, &JOYSTICK);
     trees
 }
@@ -103,9 +103,8 @@ fn a_keyboard_that_takes_a_passed_pads_number_stops_the_game_as_stop_does_and_sa
     let namespace = sandbox_of(&fixture);
 
     trees.leave("event20", 80);
-    let node = trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID);
     let appeared = Instant::now();
-    trees.entry(80, 2001, &KEYBOARD);
+    let node = trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
     wait_until("the game is stopped", || game.has_ended());
     let took = appeared.elapsed();
     let outcome = game.wait();
@@ -127,8 +126,10 @@ fn a_keyboard_that_takes_a_passed_pads_number_stops_the_game_as_stop_does_and_sa
 #[test]
 fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     let trees = one_pad();
-    // udev's folder can be entered but not read: its entries open by name, and no watch follows it.
-    fs::set_permissions(&trees.udev, fs::Permissions::from_mode(0o100)).unwrap();
+    // The kernel's class folder can be entered but not read: its entries open by name, and no
+    // watch follows it.
+    let class = trees.sys.join("class/input");
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o100)).unwrap();
     let refused = PadWatch::begin(&trees.devices());
     let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
     let fixture = Fixture::new();
@@ -141,7 +142,7 @@ fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     let withheld = game.pads_withheld().map(ToString::to_string);
     wait_until("the game ends", || game.has_ended());
     let outcome = game.wait();
-    fs::set_permissions(&trees.udev, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(
         refused.is_err(),
@@ -169,7 +170,8 @@ fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     // With no pad plugged in, a watch that cannot begin leaves nothing out to say.
     let keyboard_only = Trees::new();
     keyboard_only.event("event1", 64, Some(&KEYBOARD));
-    fs::set_permissions(&keyboard_only.udev, fs::Permissions::from_mode(0o100)).unwrap();
+    let class = keyboard_only.sys.join("class/input");
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o100)).unwrap();
     let game = launch::start(
         &with_pads_of(&fixture, &keyboard_only),
         &fixture.desktop(),
@@ -179,7 +181,7 @@ fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     let withheld = game.pads_withheld().map(ToString::to_string);
     wait_until("the game ends", || game.has_ended());
     let outcome = game.wait();
-    fs::set_permissions(&keyboard_only.udev, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(withheld, None);
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
 }
@@ -193,14 +195,15 @@ fn with_no_pad_plugged_in_no_watch_runs() {
     let game = launch::start(&with_pads_of(&fixture, &trees), &fixture.desktop(), |_| {})
         .expect("the start");
     sandbox_of(&fixture);
-    let (input, udev, threads) = (
+    let (input, class, udev, threads) = (
         watches_on(&trees.dev.join("input")),
+        watches_on(&trees.sys.join("class/input")),
         watches_on(&trees.udev),
         watch_threads(),
     );
     game.stop().expect("the stop");
     let outcome = game.wait();
-    assert_eq!((input, udev, threads), (0, 0, 0));
+    assert_eq!((input, class, udev, threads), (0, 0, 0, 0));
     assert!(outcome.breach.is_none());
 }
 
@@ -214,6 +217,7 @@ fn the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
     sandbox_of(&fixture);
     let running = (
         watches_on(&trees.dev.join("input")),
+        watches_on(&trees.sys.join("class/input")),
         watches_on(&trees.udev),
         watch_threads(),
     );
@@ -221,11 +225,12 @@ fn the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
     let outcome = game.wait();
     let after = (
         watches_on(&trees.dev.join("input")),
+        watches_on(&trees.sys.join("class/input")),
         watches_on(&trees.udev),
         watch_threads(),
     );
-    assert_eq!(running, (1, 1, 1));
-    assert_eq!(after, (0, 0, 0));
+    assert_eq!(running, (1, 1, 0, 1));
+    assert_eq!(after, (0, 0, 0, 0));
     assert_eq!(outcome.ending.verdict, Verdict::Stopped);
     assert_eq!(outcome.breach, None);
     assert_eq!(

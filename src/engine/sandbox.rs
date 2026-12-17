@@ -11,6 +11,7 @@ mod controllers;
 mod environment;
 mod error;
 mod folders;
+mod input_id;
 mod pad_watch;
 mod running;
 

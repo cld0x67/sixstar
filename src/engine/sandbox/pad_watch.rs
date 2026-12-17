@@ -6,7 +6,7 @@
 //! lowest free one to the next input device (linux 7.3 `drivers/input/evdev.c` `evdev_disconnect`,
 //! `drivers/input/input.c` `input_get_new_minor`), so a keyboard that arrives later can be read
 //! through the pad's old path. The watch follows the host's own events: the kernel's new node in
-//! `<dev>/input`, and udev's entry for it.
+//! `<dev>/input`, judged by the kernel's own description of that device under `<sys>`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -14,26 +14,19 @@ use std::io::{self, PipeReader, PipeWriter};
 use std::mem::{self, MaybeUninit};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::io::Errno;
 use rustix::process::{Signal, pidfd_send_signal};
 
 use super::Error;
 use super::controllers::{self, Devices, InputNode, Number, Pad};
+use super::input_id;
 
-/// How long a node that took a passed pad's number may go without udev's marks before the game is
-/// stopped. udev writes them within milliseconds; with the stop itself this stays within 2 s of the
-/// node's appearance.
-const PATIENCE: Duration = Duration::from_secs(1);
-/// How soon the watch looks again for the number of a node whose `/sys` entry is not there yet.
-const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// Room for many events at once: each takes 16 bytes and its name.
 const EVENTS: usize = 4096;
 
@@ -41,8 +34,8 @@ const EVENTS: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Breach {
     /// A node that the choice of pads would not have given the game took the device number of one
-    /// it was given: a keyboard, a mouse, or a device whose marks did not come in time. `node` is
-    /// its path on the host.
+    /// it was given: a keyboard, mouse, number pad, touchpad, tablet, motion sensor or another
+    /// device, or one whose kernel description could not be read. `node` is its path on the host.
     Taken { node: PathBuf },
     /// The watch lost sight of the host's input devices, so it could no longer tell.
     Lost,
@@ -79,37 +72,19 @@ struct Target {
 struct Watched {
     inotify: OwnedFd,
     input: i32,
-    udev: i32,
-    /// The parents of the two watched folders, and the names of their entries: a folder whose
-    /// child the sandbox has bound stays alive after `rmdir`, so its own watch sees no
-    /// `DELETE_SELF`; the parent's `DELETE` or `MOVED_FROM` names the entry going.
+    /// The parent of `<dev>/input`, and its name: a folder whose child the sandbox has bound stays
+    /// alive after `rmdir`, so its own watch sees no `DELETE_SELF`; the parent's `DELETE` or
+    /// `MOVED_FROM` names the entry going.
     input_parent: i32,
-    udev_parent: i32,
     input_name: OsString,
-    udev_name: OsString,
     devices: Devices,
     quit: PipeReader,
 }
 
-/// A node that appeared in `<dev>/input` and is not settled yet.
-struct Newcomer {
-    name: OsString,
-    seen: Instant,
-    number: Option<Number>,
-    /// The numbers whose udev entry was written since the node appeared: only those can hold its
-    /// own marks.
-    written: Vec<Number>,
-}
-
-enum Settled {
-    Harmless,
-    Breach,
-    Open,
-}
-
 impl PadWatch {
-    /// Begins watching the input devices of `devices`. Choose the pads with [`Self::select`] after
-    /// it, so that no change between the choice and the game's end goes unseen.
+    /// Begins watching the input devices of `devices` and the kernel's descriptions of them. Choose
+    /// the pads with [`Self::select`] after it, so that no change between the choice and the game's
+    /// end goes unseen.
     ///
     /// # Errors
     ///
@@ -124,36 +99,21 @@ impl PadWatch {
             WatchFlags::CREATE | WatchFlags::MOVED_TO | gone,
         )
         .map_err(io::Error::from)?;
-        let udev = inotify::add_watch(
+        inotify::add_watch(&inotify, devices.sys.join("class/input"), gone)
+            .map_err(io::Error::from)?;
+        let input_parent = inotify::add_watch(
             &inotify,
-            &devices.udev,
-            WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | gone,
+            &devices.dev,
+            WatchFlags::DELETE | WatchFlags::MOVED_FROM | gone,
         )
         .map_err(io::Error::from)?;
-        let udev_name = devices
-            .udev
-            .file_name()
-            .ok_or_else(|| io::Error::other("the udev data folder has no name"))?
-            .to_owned();
-        let udev_parent = devices
-            .udev
-            .parent()
-            .ok_or_else(|| io::Error::other("the udev data folder has no parent"))?;
-        let entry_gone = WatchFlags::DELETE | WatchFlags::MOVED_FROM | gone;
-        let input_parent =
-            inotify::add_watch(&inotify, &devices.dev, entry_gone).map_err(io::Error::from)?;
-        let udev_parent =
-            inotify::add_watch(&inotify, udev_parent, entry_gone).map_err(io::Error::from)?;
         let (quit_reader, quit) = io::pipe()?;
         let (guard, guarded) = mpsc::sync_channel(1);
         let watched = Watched {
             inotify,
             input,
-            udev,
             input_parent,
-            udev_parent,
             input_name: OsString::from("input"),
-            udev_name,
             devices: devices.clone(),
             quit: quit_reader,
         };
@@ -226,24 +186,16 @@ impl Watched {
         }
     }
 
-    /// Follows the host's devices until the sandbox ends or a newcomer breaches it.
+    /// Follows the host's devices until the sandbox ends or a device takes a passed number.
     fn follow(&self, target: &Target) -> Option<Breach> {
-        let mut newcomers = Vec::new();
-        let mut rewritten = Vec::new();
         let mut buffer = [MaybeUninit::uninit(); EVENTS];
         loop {
-            let now = Instant::now();
-            let wake = newcomers
-                .iter()
-                .map(|newcomer: &Newcomer| newcomer.wake(now))
-                .min()
-                .map(|wake| Timespec::try_from(wake).expect("a wait of a second at most fits"));
             let mut ready = [
                 PollFd::new(&self.inotify, PollFlags::IN),
                 PollFd::new(&*target.init, PollFlags::IN),
                 PollFd::new(&self.quit, PollFlags::IN),
             ];
-            match poll(&mut ready, wake.as_ref()) {
+            match poll(&mut ready, None) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
                 Err(_) => return Some(Breach::Lost),
@@ -252,31 +204,31 @@ impl Watched {
             if ended || quit {
                 return None;
             }
-            if changed && let Err(breach) = self.read(&mut buffer, &mut newcomers, &mut rewritten) {
-                return Some(breach);
-            }
-            if let Some(breach) = self.judge(&mut newcomers, &target.pads) {
-                return Some(breach);
-            }
-            if let Some(breach) = self.recheck(&mut rewritten, &target.pads) {
-                return Some(breach);
+            if changed {
+                let mut arrivals = Vec::new();
+                if let Err(breach) = self.read(&mut buffer, &mut arrivals) {
+                    return Some(breach);
+                }
+                for name in arrivals {
+                    if let Some(breach) = self.judge(name.as_os_str(), &target.pads) {
+                        return Some(breach);
+                    }
+                }
             }
         }
     }
 
-    /// Takes in every event since the last read, and the numbers whose udev entry was written.
+    /// Takes in every event since the last read and collects the names of the nodes that appeared.
     fn read(
         &self,
         buffer: &mut [MaybeUninit<u8>],
-        newcomers: &mut Vec<Newcomer>,
-        rewritten: &mut Vec<Number>,
+        arrivals: &mut Vec<OsString>,
     ) -> Result<(), Breach> {
         let lost = ReadFlags::QUEUE_OVERFLOW
             | ReadFlags::IGNORED
             | ReadFlags::DELETE_SELF
             | ReadFlags::MOVE_SELF
             | ReadFlags::UNMOUNT;
-        let now = Instant::now();
         let mut events = inotify::Reader::new(&self.inotify, buffer);
         loop {
             let event = match events.next() {
@@ -294,118 +246,45 @@ impl Watched {
             };
             let name = OsStr::from_bytes(name.to_bytes());
             let entry_gone = flags.intersects(ReadFlags::DELETE | ReadFlags::MOVED_FROM);
-            if entry_gone
-                && ((event.wd() == self.input_parent && name == self.input_name.as_os_str())
-                    || (event.wd() == self.udev_parent && name == self.udev_name.as_os_str()))
+            if entry_gone && event.wd() == self.input_parent && name == self.input_name.as_os_str()
             {
                 return Err(Breach::Lost);
             }
-            if event.wd() == self.input && !flags.contains(ReadFlags::ISDIR) {
-                newcomers.push(Newcomer {
-                    name: name.to_owned(),
-                    seen: now,
-                    number: None,
-                    written: Vec::new(),
-                });
-            } else if event.wd() == self.udev
-                && let Some(number) = Number::of_entry(name)
+            if event.wd() == self.input
+                && flags.intersects(ReadFlags::CREATE | ReadFlags::MOVED_TO)
+                && !flags.contains(ReadFlags::ISDIR)
             {
-                for newcomer in newcomers.iter_mut() {
-                    if !newcomer.written.contains(&number) {
-                        newcomer.written.push(number);
-                    }
-                }
-                if !rewritten.contains(&number) {
-                    rewritten.push(number);
-                }
+                arrivals.push(name.to_owned());
             }
         }
     }
 
-    /// Settles each newcomer that can be settled.
-    fn judge(&self, newcomers: &mut Vec<Newcomer>, pads: &[Pad]) -> Option<Breach> {
-        let now = Instant::now();
-        let input = self.devices.dev.join("input");
-        let mut breach = None;
-        newcomers.retain_mut(|newcomer| {
-            let node = input.join(&newcomer.name);
-            match self.settle(newcomer, &node, pads) {
-                Settled::Harmless => false,
-                Settled::Open if now.saturating_duration_since(newcomer.seen) < PATIENCE => true,
-                Settled::Breach | Settled::Open => {
-                    breach.get_or_insert(Breach::Taken { node });
-                    true
-                }
-            }
-        });
-        breach
-    }
-
-    /// Whether a newcomer at `node` may stay: harmless when it is gone, holds no passed pad's
-    /// number, is the chosen pad's own node, or udev's entry for it marks a gamepad alone as the
-    /// choice of pads asks; a breach when its entry marks anything else; open otherwise, until
-    /// [`Self::judge`]'s wait runs out.
-    fn settle(&self, newcomer: &mut Newcomer, node: &Path, pads: &[Pad]) -> Settled {
-        let file = match fs::symlink_metadata(node) {
+    /// Stops the game when the node that appeared at `name` holds a passed pad's device number and
+    /// is a device the Controllers switch would not pass, or its kernel description cannot be read.
+    fn judge(&self, name: &OsStr, pads: &[Pad]) -> Option<Breach> {
+        let node = self.devices.dev.join("input").join(name);
+        match fs::symlink_metadata(&node) {
             // What takes the number of a node that is gone appears anew.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Settled::Harmless,
-            Ok(found) if found.is_dir() || found.is_symlink() => return Settled::Harmless,
-            Ok(found) => Some((found.dev(), found.ino())),
-            Err(_) => None,
-        };
-        if newcomer.number.is_none() {
-            newcomer.number = Number::of(&self.devices.sys, &newcomer.name);
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Ok(found) if found.is_dir() || found.is_symlink() => return None,
+            Ok(_) => {}
+            Err(_) => return Some(Breach::Taken { node }),
         }
-        let Some(number) = newcomer.number else {
-            return Settled::Open;
+        let Some(number) = Number::of(&self.devices.sys, name) else {
+            return Some(Breach::Taken { node });
         };
-        let Some(pad) = pads.iter().find(|pad| pad.number == number) else {
-            return Settled::Harmless;
-        };
-        let Ok(entry) = number.entry(&self.devices.udev) else {
-            return Settled::Open;
-        };
-        // The pad's own entry tells nothing of a newcomer, unless the newcomer is the chosen node
-        // itself: its node event can reach the watch with no entry write after it.
-        if controllers::initialized(&entry) == pad.initialized.as_deref() {
-            return if file.is_some() && file == pad.file {
-                Settled::Harmless
-            } else {
-                Settled::Open
-            };
+        if !pads.iter().any(|pad| pad.number == number) {
+            return None;
         }
-        if !newcomer.written.contains(&number) {
-            return Settled::Open;
-        }
-        if controllers::gamepad_alone(&entry) {
-            Settled::Harmless
-        } else {
-            Settled::Breach
-        }
-    }
-
-    /// Judges every write of a passed number's udev entry on its own: a newcomer settled harmless
-    /// by an earlier device's entry still meets its own, written later, since udev runs one device
-    /// id's events in their order (systemd 262 `udev-manager.c` `event_find_blocker`).
-    fn recheck(&self, rewritten: &mut Vec<Number>, pads: &[Pad]) -> Option<Breach> {
-        rewritten.drain(..).find_map(|number| {
-            let pad = pads.iter().find(|pad| pad.number == number)?;
-            let entry = number.entry(&self.devices.udev).ok()?;
-            (!controllers::gamepad_alone(&entry)).then(|| Breach::Taken {
-                node: pad.node.host.clone(),
-            })
-        })
-    }
-}
-
-impl Newcomer {
-    /// How long the watch may sleep before this newcomer needs another look.
-    fn wake(&self, now: Instant) -> Duration {
-        let left = PATIENCE.saturating_sub(now.saturating_duration_since(self.seen));
-        if self.number.is_none() {
-            left.min(LOOK_AGAIN)
-        } else {
-            left
+        let device = self
+            .devices
+            .sys
+            .join("class/input")
+            .join(name)
+            .join("device");
+        match input_id::read(&device) {
+            Ok(marks) if marks.gamepad_alone() => None,
+            _ => Some(Breach::Taken { node }),
         }
     }
 }

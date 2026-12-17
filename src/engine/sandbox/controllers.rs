@@ -3,7 +3,6 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Where a computer keeps its device nodes, udev's marks for them and the kernel's account of them.
@@ -52,17 +51,11 @@ pub struct VirtualPad {
     pub target: PathBuf,
 }
 
-/// A chosen pad, with what a device that later takes its number is told apart by.
+/// A chosen pad: its node and its device number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Pad {
     pub(super) node: InputNode,
     pub(super) number: Number,
-    /// The `I:` line of the pad's udev entry, the moment udev first saw this device: a device
-    /// that takes the number later gets one of its own.
-    pub(super) initialized: Option<String>,
-    /// The node's own file, its file system and inode, as the choice found it: a device that
-    /// takes the number later gets a node of its own.
-    pub(super) file: Option<(u64, u64)>,
 }
 
 /// A character device's number.
@@ -81,7 +74,7 @@ pub fn select(dev: &Path, udev: &Path, sys: &Path) -> Vec<InputNode> {
         .collect()
 }
 
-/// [`select`], with each node's number, udev's first sight of it and its file.
+/// [`select`], with each node's device number.
 pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
     let input = dev.join("input");
     let mut pads = Vec::new();
@@ -89,9 +82,6 @@ pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
         let Some(event) = name.to_str().filter(|name| numbered("event", name)) else {
             continue;
         };
-        // Taken before the number and the entry: a node that replaces this one while they are read
-        // has a file of its own, not this one.
-        let file = node_file(&input.join(event));
         // A missing or unreadable device number, entry or database does not mark the node.
         let Some(number) = Number::of(sys, OsStr::new(event)) else {
             continue;
@@ -106,21 +96,9 @@ pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
             continue;
         };
         node.sysfs = virtual_pad(sys, event);
-        pads.push(Pad {
-            node,
-            number,
-            initialized: initialized(&entry).map(str::to_owned),
-            file,
-        });
+        pads.push(Pad { node, number });
     }
     pads
-}
-
-/// The file system and inode of the node at `path`, not following a link.
-fn node_file(path: &Path) -> Option<(u64, u64)> {
-    fs::symlink_metadata(path)
-        .ok()
-        .map(|found| (found.dev(), found.ino()))
 }
 
 impl Number {
@@ -128,15 +106,6 @@ impl Number {
     pub(super) fn of(sys: &Path, name: &OsStr) -> Option<Self> {
         let number = fs::read_to_string(sys.join("class/input").join(name).join("dev")).ok()?;
         let (major, minor) = number.trim().split_once(':')?;
-        Some(Self {
-            major: major.parse().ok()?,
-            minor: minor.parse().ok()?,
-        })
-    }
-
-    /// The number a file of udev's data folder is the entry of: `c<major>:<minor>`.
-    pub(super) fn of_entry(name: &OsStr) -> Option<Self> {
-        let (major, minor) = name.to_str()?.strip_prefix('c')?.split_once(':')?;
         Some(Self {
             major: major.parse().ok()?,
             minor: minor.parse().ok()?,
@@ -167,11 +136,6 @@ pub(super) fn gamepad_alone(entry: &str) -> bool {
         })
     };
     marked("ID_INPUT_JOYSTICK") && !marked("ID_INPUT_KEYBOARD") && !marked("ID_INPUT_MOUSE")
-}
-
-/// The `I:` line of a udev entry.
-pub(super) fn initialized(entry: &str) -> Option<&str> {
-    entry.lines().find_map(|line| line.strip_prefix("I:"))
 }
 
 /// The `/sys` entries Proton resolves a virtual pad's event node through: its input device's

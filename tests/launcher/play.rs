@@ -25,7 +25,7 @@ use sixstar::engine::state::{DataFolder, Settings};
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
 
-use crate::trees::Trees;
+use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const R15: &str = "The game is already running. Stop it first.";
@@ -43,7 +43,6 @@ const BREACH_TAKEN: &str = "PLACEHOLDER(copy) The game was stopped because a key
 const PADS_UNWATCHED: &str = "PLACEHOLDER(copy) The game started without controllers because \
                               they couldn't be watched.";
 const JOYSTICK: [&str; 1] = ["ID_INPUT_JOYSTICK=1"];
-const KEYBOARD: [&str; 2] = ["ID_INPUT_KEY=1", "ID_INPUT_KEYBOARD=1"];
 const PAD: &str = "pci0000:00/usb1/1-2/1-2:1.0/input/input20";
 const PAD_ID: (&str, &str) = ("045e", "02ea");
 const KEYBOARD_DEVICE: &str = "pci0000:00/usb1/1-3/1-3:1.0/input/input31";
@@ -1083,7 +1082,7 @@ fn a_stop_by_the_controller_watch_says_why_in_the_window() {
     settings.microphone = false;
     keep(&home, &settings);
     let trees = Trees::under(home.root.join("devices"));
-    trees.arrive("event20", 80, PAD, PAD_ID);
+    trees.arrive("event20", 80, PAD, PAD_ID, Kind::Pad);
     trees.entry(80, 1001, &JOYSTICK);
     say(&home, "stand-in.sh", "exec sleep 600");
     let check = FakeCheck {
@@ -1109,8 +1108,7 @@ fn a_stop_by_the_controller_watch_says_why_in_the_window() {
         })
     );
     trees.leave("event20", 80);
-    trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID);
-    trees.entry(80, 2001, &KEYBOARD);
+    trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
     let shown = run.until("stopped by the watch", |screen| {
         screen.stage == Stage::Advised(BREACH_TAKEN.to_owned())
     });
@@ -1128,9 +1126,10 @@ fn pads_withheld_because_the_watch_cannot_begin_are_said_in_the_window() {
     settings.microphone = false;
     keep(&home, &settings);
     let trees = Trees::under(home.root.join("devices"));
-    trees.arrive("event20", 80, PAD, PAD_ID);
+    trees.arrive("event20", 80, PAD, PAD_ID, Kind::Pad);
     trees.entry(80, 1001, &JOYSTICK);
-    fs::set_permissions(&trees.udev, fs::Permissions::from_mode(0o100)).unwrap();
+    let class = trees.sys.join("class/input");
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o100)).unwrap();
     say(&home, "stand-in.sh", "exec sleep 600");
     let check = FakeCheck {
         wayland: Some(wayland(&home)),
@@ -1156,7 +1155,7 @@ fn pads_withheld_because_the_watch_cannot_begin_are_said_in_the_window() {
     );
     run.handle(Event::Stop);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
-    fs::set_permissions(&trees.udev, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// C3-m: once the system check names the card, the update check picks larp for its maker.
