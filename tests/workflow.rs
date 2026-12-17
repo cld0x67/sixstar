@@ -1,11 +1,18 @@
 //! A failed step of the CI's Windows leg fails the whole run: no `continue-on-error` lets it
 //! through. Only the macOS leg may fail without failing the run, until its tests have run on a Mac.
+//! And the package steps read Ubuntu's archive alone, ignoring any source the runner image adds.
 
 use std::fs;
 use std::path::Path;
 
 /// What `continue-on-error` may say: never, or for the macOS leg alone.
 const ALLOWED: [&str; 2] = ["false", "${{ matrix.os == 'macos-latest' }}"];
+
+/// The source list the workflow writes for apt, naming Ubuntu's archive alone.
+const UBUNTU_LIST: &str = "$RUNNER_TEMP/ubuntu.list";
+
+/// Ubuntu's archive and security hosts; the apt source list may name no other.
+const ARCHIVE_HOSTS: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
 
 fn workflow() -> String {
     fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"))
@@ -85,4 +92,87 @@ fn a_job_ends_at_the_next_jobs_key() {
     );
     assert_eq!(job(text, "deny"), ["  deny:", "    runs-on: z"]);
     assert_eq!(job(text, "audit"), Vec::<&str>::new());
+}
+
+/// What breaks the apt isolation: an `apt-get` or `apt` command in an Ubuntu step lacking the
+/// options that limit it to the workflow's own source list, or a step writing that list that names
+/// a host other than Ubuntu's archive and security hosts. A shell form the scan does not read (a
+/// masked exit status, `set +e`, a substitution, a command assembled at run time, a quoted
+/// mention) is outside it.
+fn apt_findings(text: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    let (mut linux, mut writes_list) = (false, false);
+    for line in job(text, "check") {
+        let line = line.trim();
+        if line.starts_with("- ") {
+            (linux, writes_list) = (false, false);
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        linux |= line.starts_with("if:") && line.contains("runner.os == 'Linux'");
+        if line
+            .find('>')
+            .zip(line.find(UBUNTU_LIST))
+            .is_some_and(|(at, list)| at < list)
+        {
+            writes_list = true;
+        }
+        if writes_list {
+            for host in line.split("://").skip(1) {
+                let host = host.split(['/', ' ', ':']).next().unwrap_or("");
+                if !ARCHIVE_HOSTS.contains(&host) {
+                    findings.push(format!("the apt sources step names {host}: {line}"));
+                }
+            }
+        }
+        if linux
+            && line
+                .split_whitespace()
+                .any(|word| matches!(word.rsplit('/').next(), Some("apt-get" | "apt")))
+        {
+            let flat = line
+                .replace(['\'', '"'], "")
+                .replace("${RUNNER_TEMP}", "$RUNNER_TEMP");
+            let option = |name: &str| {
+                flat.contains(&format!("-o {name}")) || flat.contains(&format!("-o{name}"))
+            };
+            if !option("Dir::Etc::sourcelist=$RUNNER_TEMP/ubuntu.list")
+                || !option("Dir::Etc::sourceparts=-")
+            {
+                findings.push(format!("an apt command lacks the archive options: {line}"));
+            }
+        }
+    }
+    findings
+}
+
+#[test]
+fn the_ubuntu_package_steps_read_ubuntus_archive_alone() {
+    let text = workflow();
+    assert_eq!(apt_findings(&text), Vec::<String>::new());
+    let apt_frontend = text.replace("sudo apt-get -o ", "sudo apt -o ");
+    assert!(
+        apt_findings(&apt_frontend).is_empty(),
+        "an apt command with each option present passes"
+    );
+    let list = " -o Dir::Etc::sourcelist=\"$RUNNER_TEMP/ubuntu.list\"";
+    let parts = " -o Dir::Etc::sourceparts=-";
+    let foreign = text.replace(
+        "http://archive.ubuntu.com/ubuntu",
+        "https://packages.microsoft.com/ubuntu/26.04/prod",
+    );
+    for (case, workflow) in [
+        (
+            "apt-get without the source list option",
+            text.replace(list, ""),
+        ),
+        (
+            "apt without the source parts option",
+            apt_frontend.replace(parts, ""),
+        ),
+        ("apt sources step naming another host", foreign),
+    ] {
+        assert!(!apt_findings(&workflow).is_empty(), "{case}");
+    }
 }
