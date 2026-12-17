@@ -31,6 +31,14 @@ pub(crate) enum Kind {
     Motion,
     KeyOnly,
     KeyboardWithJoystick,
+    /// Rudder pedals with three axes and no key, which input_id alone takes for motion sensors
+    /// and udev's hardware database marks a joystick (systemd `hwdb.d/60-input-id.hwdb`, "CH
+    /// Products Pro Pedals"); no real capture.
+    Pedals,
+    /// A pad with four of input_id's well-known keyboard keys, which input_id alone takes for no
+    /// joystick and udev's hardware database marks one (systemd `hwdb.d/60-input-id.hwdb`, "XBox
+    /// Series Elite controller"); the Xbox pad's capture with four keys added, no real capture.
+    PadWithKeyboardKeys,
     Unreadable,
 }
 
@@ -102,6 +110,15 @@ impl Kind {
                 "0",
                 "0",
                 "0003",
+            )),
+            Self::Pedals => Some(description("9", "0", "0", "7", "0", "0003")),
+            Self::PadWithKeyboardKeys => Some(description(
+                "b",
+                "3ff000000000000 0 1008001800 2000000000000 0",
+                "0",
+                "3003f",
+                "0",
+                "0005",
             )),
             Self::Unreadable => None,
         }
@@ -185,13 +202,13 @@ impl Trees {
     }
 
     /// An event node with its device number and udev marks, or no marks file when `marks` is
-    /// `None`.
+    /// `None`: its `/sys` entry first, then its node, as the kernel makes them.
     pub(crate) fn event(&self, name: &str, minor: u32, marks: Option<&[&str]>) -> PathBuf {
-        let host = self.dev.join("input").join(name);
-        fs::write(&host, format!("bytes of {name}")).unwrap();
         let sys = self.sys.join("class/input").join(name);
         fs::create_dir_all(&sys).unwrap();
         fs::write(sys.join("dev"), format!("13:{minor}\n")).unwrap();
+        let host = self.dev.join("input").join(name);
+        fs::write(&host, format!("bytes of {name}")).unwrap();
         if let Some(marks) = marks {
             self.marked(minor, marks);
         }
@@ -252,7 +269,8 @@ impl Trees {
     }
 
     /// An event node of a virtual input device, under `devices/virtual/input`, with its class
-    /// entry as a link to the event's folder.
+    /// entry as a link to the event's folder: its `/sys` entries first, then its node, as the
+    /// kernel makes them.
     pub(crate) fn virtual_pad(
         &self,
         event: &str,
@@ -260,8 +278,6 @@ impl Trees {
         minor: u32,
         marks: &[&str],
     ) -> PathBuf {
-        let host = self.dev.join("input").join(event);
-        fs::write(&host, format!("bytes of {event}")).unwrap();
         let folder = self.sys.join("devices/virtual/input").join(input);
         let event_folder = folder.join(event);
         fs::create_dir_all(&event_folder).unwrap();
@@ -273,6 +289,8 @@ impl Trees {
             self.sys.join("class/input").join(event),
         )
         .unwrap();
+        let host = self.dev.join("input").join(event);
+        fs::write(&host, format!("bytes of {event}")).unwrap();
         self.marked(minor, marks);
         host
     }

@@ -271,7 +271,7 @@ impl Watched {
             Err(_) => return Some(Breach::Taken { node }),
         }
         let Some(number) = Number::of(&self.devices.sys, name) else {
-            return Some(Breach::Taken { node });
+            return taken_unless_gone(node);
         };
         if !pads.iter().any(|pad| pad.number == number) {
             return None;
@@ -282,10 +282,29 @@ impl Watched {
             .join("class/input")
             .join(name)
             .join("device");
-        match input_id::read(&device) {
-            Ok(marks) if marks.gamepad_alone() => None,
-            _ => Some(Breach::Taken { node }),
-        }
+        let Ok(description) = input_id::describe(&device) else {
+            return taken_unless_gone(node);
+        };
+        let marks = description.sort();
+        // udev's hardware database marks some pads a joystick against input_id's own sort
+        // (systemd `hwdb.d/60-input-id.hwdb`), so a pad the choice passed can sort here as no
+        // gamepad: a device that neither types nor points and carries a passed pad's kernel
+        // description is taken for that pad.
+        let as_passed = !marks.keyboard_or_mouse()
+            && pads
+                .iter()
+                .any(|pad| pad.description.as_ref() == Some(&description));
+        (!marks.gamepad_alone() && !as_passed).then_some(Breach::Taken { node })
+    }
+}
+
+/// Stops the game for a node whose `/sys` entries cannot be read, unless the node is gone: the
+/// kernel takes a leaving device's node before those entries (linux 7.3
+/// `drivers/base/core.c` `device_del`).
+fn taken_unless_gone(node: PathBuf) -> Option<Breach> {
+    match fs::symlink_metadata(&node) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => Some(Breach::Taken { node }),
     }
 }
 

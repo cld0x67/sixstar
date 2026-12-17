@@ -77,11 +77,16 @@ impl Marks {
     pub(super) fn gamepad_alone(self) -> bool {
         self.joystick && !self.keyboard && !self.mouse
     }
+
+    /// Whether the device types or points.
+    pub(super) fn keyboard_or_mouse(self) -> bool {
+        self.keyboard || self.mouse
+    }
 }
 
 /// The kernel's description of an input device: its capability bitmasks, properties and bus.
-#[derive(Debug)]
-struct Description {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Description {
     ev: Bits,
     key: Bits,
     rel: Bits,
@@ -90,19 +95,19 @@ struct Description {
     bustype: u16,
 }
 
-/// Reads the kernel's description of the input device at `device` and sorts it.
+/// Reads the kernel's description of the input device at `device`.
 ///
 /// # Errors
 ///
 /// When any capability, property or bus type file cannot be read or parsed.
-pub(super) fn read(device: &Path) -> io::Result<Marks> {
+pub(super) fn describe(device: &Path) -> io::Result<Description> {
     let ev = read_text(&device.join("capabilities/ev"))?;
     let key = read_text(&device.join("capabilities/key"))?;
     let rel = read_text(&device.join("capabilities/rel"))?;
     let abs = read_text(&device.join("capabilities/abs"))?;
     let props = read_text(&device.join("properties"))?;
     let bustype = read_text(&device.join("id/bustype"))?;
-    Ok(Description::parse(&ev, &key, &rel, &abs, &props, &bustype)?.sort())
+    Description::parse(&ev, &key, &rel, &abs, &props, &bustype)
 }
 
 fn read_text(path: &Path) -> io::Result<String> {
@@ -131,7 +136,8 @@ impl Description {
         })
     }
 
-    fn sort(&self) -> Marks {
+    /// Sorts the device as udev's `input_id` builtin does.
+    pub(super) fn sort(&self) -> Marks {
         let mut marks = Marks {
             input: true,
             ..Marks::default()
@@ -295,7 +301,7 @@ impl Description {
 
 /// A capability bitmask as the kernel prints it under `/sys`: words separated by spaces, the
 /// lowest bits in the last word; each word is one `unsigned long`, as udev reads it.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Bits(Vec<usize>);
 
 impl Bits {
@@ -547,6 +553,23 @@ mod tests {
         assert_eq!(
             sorted("3", "300000000 0 0 0 fffffffe", "0", "0", "0", "0003"),
             marks(&["input", "key", "keyboard", "joystick"])
+        );
+        // Two pads udev's hardware database marks a joystick against this sort: rudder pedals
+        // with three axes and no key, and a pad with four well-known keyboard keys.
+        assert_eq!(
+            sorted("9", "0", "0", "7", "0", "0003"),
+            marks(&["input", "accelerometer"])
+        );
+        assert_eq!(
+            sorted(
+                "b",
+                "3ff000000000000 0 1008001800 2000000000000 0",
+                "0",
+                "3003f",
+                "0",
+                "0005"
+            ),
+            marks(&["input", "key"])
         );
     }
 

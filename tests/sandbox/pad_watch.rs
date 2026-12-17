@@ -491,6 +491,85 @@ fn a_keyboard_on_a_passed_number_stops_the_game_whichever_order_a_pads_late_entr
 }
 
 #[test]
+fn a_pad_udevs_hardware_database_marks_a_joystick_stops_nothing_by_its_own_arrivals() {
+    for (case, kind) in [
+        ("rudder pedals", Kind::Pedals),
+        ("a pad with four keyboard keys", Kind::PadWithKeyboardKeys),
+    ] {
+        // The pad's node arrives between the watch's start and the choice.
+        let trees = Trees::new();
+        let mut watch = PadWatch::begin(&trees.devices()).unwrap();
+        trees.arrive("event20", 80, PAD, PAD_ID, kind);
+        trees.entry(80, 1001, &JOYSTICK);
+        let chosen = watch.select();
+        assert_eq!(
+            chosen,
+            [InputNode {
+                host: trees.dev.join("input/event20"),
+                inside: PathBuf::from("/dev/input/event20"),
+                sysfs: None,
+            }],
+            "{case}"
+        );
+        let fixture = Fixture::new();
+        fixture.open_session();
+        let mut sandbox = fixture.sandbox(&["namespace".to_owned(), "stay".to_owned()]);
+        sandbox.controllers = chosen;
+        let running = fixture.start_watched(&sandbox, watch).unwrap();
+        wait_until("the game runs", || {
+            fixture.answers().contains("namespace = ")
+        });
+        assert_eq!(
+            ended_within(&running, Instant::now(), Duration::from_millis(1500)),
+            None,
+            "{case}, its arrival at the start: {:?}",
+            running.breach()
+        );
+
+        // The pad comes back into its own number.
+        trees.leave("event20", 80);
+        trees.arrive("event20", 80, PAD, PAD_ID, kind);
+        assert_eq!(
+            ended_within(&running, Instant::now(), Duration::from_millis(1500)),
+            None,
+            "{case}, back in its number: {:?}",
+            running.breach()
+        );
+
+        // The control: a keyboard on the pad's number stops the game.
+        trees.leave("event20", 80);
+        let node = trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
+        let took = ended_within(&running, Instant::now(), Duration::from_secs(3));
+        assert!(
+            took.is_some_and(|took| took < Duration::from_secs(2)),
+            "{case}: {took:?}"
+        );
+        assert_eq!(running.breach(), Some(&Breach::Taken { node }), "{case}");
+    }
+}
+
+#[test]
+fn a_keyboard_chosen_from_a_departed_pads_entry_stops_the_game_when_it_comes_back() {
+    let trees = Trees::new();
+    trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
+    trees.entry(80, 1001, &JOYSTICK);
+    let (fixture, running) = play(&trees);
+
+    trees.leave("event20", 80);
+    let node = trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
+    let took = ended_within(&running, Instant::now(), Duration::from_secs(3));
+    assert!(
+        took.is_some_and(|took| took < Duration::from_secs(2)),
+        "{took:?}"
+    );
+    assert_eq!(running.breach(), Some(&Breach::Taken { node }));
+    assert!(
+        fixture.process_folders().is_empty(),
+        "a process of the sandbox stays"
+    );
+}
+
+#[test]
 fn pads_reach_a_sandbox_only_with_the_watch_that_chose_them() {
     let trees = Trees::new();
     trees.arrive("event20", 80, PAD, PAD_ID, Kind::Pad);

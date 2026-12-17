@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::input_id::{self, Description};
+
 /// Where a computer keeps its device nodes, udev's marks for them and the kernel's account of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Devices {
@@ -51,11 +53,12 @@ pub struct VirtualPad {
     pub target: PathBuf,
 }
 
-/// A chosen pad: its node and its device number.
+/// A chosen pad: its node, its device number and the kernel's description of its device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Pad {
     pub(super) node: InputNode,
     pub(super) number: Number,
+    pub(super) description: Option<Description>,
 }
 
 /// A character device's number.
@@ -74,7 +77,7 @@ pub fn select(dev: &Path, udev: &Path, sys: &Path) -> Vec<InputNode> {
         .collect()
 }
 
-/// [`select`], with each node's device number.
+/// [`select`], with each node's device number and kernel description.
 pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
     let input = dev.join("input");
     let mut pads = Vec::new();
@@ -96,7 +99,13 @@ pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
             continue;
         };
         node.sysfs = virtual_pad(sys, event);
-        pads.push(Pad { node, number });
+        let description =
+            input_id::describe(&sys.join("class/input").join(event).join("device")).ok();
+        pads.push(Pad {
+            node,
+            number,
+            description,
+        });
     }
     pads
 }
