@@ -70,6 +70,16 @@ impl Edges {
             && self.right + 0.1 >= other.right
             && self.bottom + 0.1 >= other.bottom
     }
+
+    /// These edges moved `by` toward the middle on every side.
+    fn inset(self, by: f32) -> Self {
+        Self {
+            left: self.left + by,
+            top: self.top + by,
+            right: self.right - by,
+            bottom: self.bottom - by,
+        }
+    }
 }
 
 /// One node a screen reader can stand on.
@@ -229,13 +239,7 @@ pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
 pub(crate) fn drawn_over(window: &impl ComponentHandle, text: &DrawnText) -> Vec<Edges> {
     let adapter = WindowInner::from_pub(window.window()).window_adapter();
     let items = visible_items(window);
-    let at = items
-        .iter()
-        .position(|item| {
-            drawn_text(item, &adapter)
-                .is_some_and(|drawn| drawn.text == text.text && drawn.edges == text.edges)
-        })
-        .unwrap_or_else(|| panic!("{text:?}: not drawn"));
+    let at = drawn_at(&items, &adapter, text);
     items[at + 1..]
         .iter()
         .filter(|item| {
@@ -269,12 +273,7 @@ impl Paint {
             return false;
         }
         self.border_only.is_none_or(|border| {
-            let inner = Edges {
-                left: outer.left + border,
-                top: outer.top + border,
-                right: outer.right - border,
-                bottom: outer.bottom - border,
-            };
+            let inner = outer.inset(border);
             // The pixel lies wholly in the hole the border goes around.
             !(inner.left <= x
                 && x + 1.0 <= inner.right
@@ -308,6 +307,32 @@ pub(crate) fn painted_beside(
                 && !edges.overlaps(text.ink)
         })
         .collect()
+}
+
+/// The fill inside its border that the window draws last before `text` and that holds all of the
+/// text's line: what the text stands on, such as a button's bar or a chip. A text that stands on
+/// the page has none.
+pub(crate) fn backing(window: &impl ComponentHandle, text: &DrawnText) -> Option<Edges> {
+    let adapter = WindowInner::from_pub(window.window()).window_adapter();
+    let items = visible_items(window);
+    let at = drawn_at(&items, &adapter, text);
+    items[..at]
+        .iter()
+        .rev()
+        .filter(|item| paints(item) && has_fill(item))
+        .map(|item| Edges::of(item).inset(border_width(item)))
+        .find(|fill| fill.contains(text.ink))
+}
+
+/// Where `text` stands among `items`, which the window draws in their order.
+fn drawn_at(items: &[ItemRc], adapter: &Rc<dyn WindowAdapter>, text: &DrawnText) -> usize {
+    items
+        .iter()
+        .position(|item| {
+            drawn_text(item, adapter)
+                .is_some_and(|drawn| drawn.text == text.text && drawn.edges == text.edges)
+        })
+        .unwrap_or_else(|| panic!("{text:?}: not drawn"))
 }
 
 /// A shape inside an `opacity: 0` layer paints nothing.

@@ -40,9 +40,12 @@ fn contrast_knows_the_published_values() {
 /// The lowest contrast of `texts[index]` against the pixels around it: no letter reaches those,
 /// and the page and the bars run on evenly behind the text, so the brightest of them is among
 /// these. The rows above and below stand one pixel clear of the box, which round letters and
-/// their smoothed edges reach past where the box hugs their line. A ring pixel is left out when
-/// another text's letters stand on it, or when a shape that reaches none of this text's letters
-/// paints it, as a bar, a line or a ring beside the text does: neither is what lies behind it.
+/// their smoothed edges reach past where the box hugs their line. A text on a fill of its own,
+/// such as a button's bar or a chip, is read against that fill alone: where the fill ends closer
+/// than the ring, the ring keeps to its edge, as what lies around the fill is not behind the text.
+/// A ring pixel is left out when another text's letters stand on it, or when a shape that reaches
+/// none of this text's letters paints it, as a bar, a line or a ring beside the text does:
+/// neither is what lies behind it.
 pub(crate) fn lowest_contrast(
     opened: &Opened,
     picture: &Picture,
@@ -56,6 +59,15 @@ pub(crate) fn lowest_contrast(
         (edges.top.floor() as usize).saturating_sub(2),
         (edges.bottom.ceil() as usize + 1).min(picture.height - 1),
     );
+    let (left, top, right, bottom) =
+        tree::backing(&opened.window, text).map_or((left, top, right, bottom), |fill| {
+            (
+                left.max(fill.left.ceil() as usize),
+                top.max(fill.top.ceil() as usize),
+                right.min(fill.right.floor() as usize - 1),
+                bottom.min(fill.bottom.floor() as usize - 1),
+            )
+        });
     let ring = Edges {
         left: left as f32,
         top: top as f32,
@@ -125,6 +137,31 @@ fn every_text_stands_out_from_what_is_behind_it() {
                 }
             }
         }
+    }
+}
+
+/// A text on a fill of its own is read against that fill: the crash panel's first button has its
+/// dark words on a pink bar that ends a pixel and a half above and below their line, and the panel
+/// around the bar is as dark as the words.
+#[test]
+fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
+    let ink_on_pink = contrast([0x24, 0x24, 0x30], [0xFD, 0x8A, 0xB4]);
+    let opened = Opened::new(&screens::crash(), SIZES[0]);
+    for (width, height) in [(760, 560), (1000, 680), (2560, 1440)] {
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        let texts = opened.texts();
+        let index = texts
+            .iter()
+            .position(|text| text.text == "APPLY FIX AND START")
+            .expect("the crash panel's first button");
+        let measured = lowest_contrast(&opened, &picture, &texts, index);
+        assert!(
+            (measured - ink_on_pink).abs() < 0.01,
+            "{width}x{height}: {measured:.2}, where the ink on the pink is {ink_on_pink:.2}"
+        );
     }
 }
 
