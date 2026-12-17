@@ -1208,6 +1208,67 @@ fn builds_and_mods_come_back_as_written() {
 }
 
 #[test]
+fn builds_are_offered_by_their_systems_and_card_makers() {
+    let entry = |id: &str, systems: &[&str], makers: &[&str], not_makers: &[&str]| {
+        let mut entry = json!({
+            "id": id,
+            "name": format!("Build {id}"),
+            "line": "A build of the test's own.",
+            "repository": format!("https://example.org/maker/{id}"),
+            "systems": systems,
+        });
+        if !makers.is_empty() {
+            entry["makers"] = json!(makers);
+        }
+        if !not_makers.is_empty() {
+            entry["not_makers"] = json!(not_makers);
+        }
+        entry
+    };
+    let mut full = list(11);
+    full["builds"] = json!([
+        entry("fast", &["linux", "windows"], &[], &["amd"]),
+        entry("windows-only", &["windows"], &[], &["amd"]),
+        entry("mac-only", &["macos"], &["nvidia", "intel"], &[]),
+        entry("everyone", &["linux", "macos"], &[], &[]),
+    ]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    let offered = |system, maker| {
+        read.builds
+            .iter()
+            .filter(|build| build.is_for(system, maker))
+            .map(|build| build.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(System::Linux, Some(CardMaker::Amd)), ["everyone"]);
+    assert_eq!(
+        offered(System::Linux, Some(CardMaker::Nvidia)),
+        ["fast", "everyone"]
+    );
+    assert_eq!(offered(System::Linux, None), ["fast", "everyone"]);
+    assert_eq!(
+        offered(System::Windows, Some(CardMaker::Amd)),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        offered(System::Windows, Some(CardMaker::Nvidia)),
+        ["fast", "windows-only"]
+    );
+    assert_eq!(
+        offered(System::MacOs, Some(CardMaker::Nvidia)),
+        ["mac-only", "everyone"]
+    );
+    assert_eq!(
+        offered(System::MacOs, Some(CardMaker::Intel)),
+        ["mac-only", "everyone"]
+    );
+    assert_eq!(offered(System::MacOs, Some(CardMaker::Amd)), ["everyone"]);
+    assert_eq!(offered(System::MacOs, Some(CardMaker::Apple)), ["everyone"]);
+    assert_eq!(offered(System::MacOs, None), ["everyone"]);
+}
+
+#[test]
 fn list_written_before_builds_and_mods_counts_with_an_empty_offer() {
     let read = Bench::read(&list(11));
     assert_eq!(read.serial, 11);

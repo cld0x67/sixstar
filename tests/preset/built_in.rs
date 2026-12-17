@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
 use std::time::Instant;
 
-use sixstar::engine::list::{Build, CardMaker, File, Kind, List, Lists, Remedy, Source, System};
+use serde_json::{Value, json};
+use sixstar::engine::list::{CardMaker, File, Kind, List, Lists, Remedy, Source, System};
 use sixstar::engine::preset::{By, Card, Launch, Run, fix, pick};
 use sixstar::engine::watch::{Ended, LAST_LINES, Watch};
 
@@ -905,122 +905,17 @@ fn proton_steps_name_the_tested_proton() {
 }
 
 #[test]
-fn three_builds_from_the_repositories_the_research_read() {
+fn built_in_list_holds_no_build() {
     let list = built_in();
-    let text = str::to_owned;
-    assert_eq!(
-        list.builds,
-        [
-            Build {
-                id: text("vodka"),
-                name: text("PLACEHOLDER(copy) Vodka"),
-                line: text("PLACEHOLDER(copy) A larp fork made for speed."),
-                repository: text("https://github.com/skuza-oss/vodka"),
-                systems: vec![System::Linux],
-                makers: vec![],
-                not_makers: vec![CardMaker::Amd],
-            },
-            Build {
-                id: text("vodka-rdna"),
-                name: text("PLACEHOLDER(copy) Vodka-RDNA"),
-                line: text("PLACEHOLDER(copy) Vodka, made for AMD Radeon cards."),
-                repository: text("https://github.com/VGLALALA/vodka-rdna"),
-                systems: vec![System::Linux],
-                makers: vec![CardMaker::Amd],
-                not_makers: vec![],
-            },
-            Build {
-                id: text("gimzzy"),
-                name: text("PLACEHOLDER(copy) Gimzzy"),
-                line: text("PLACEHOLDER(copy) A larp build with many extra settings."),
-                repository: text("https://git.gtahub.st/gimzzy/GimzzyLarp"),
-                systems: vec![System::Linux],
-                makers: vec![],
-                not_makers: vec![],
-            },
-        ]
-    );
+    assert_eq!(list.builds, []);
     assert_eq!(list.mods, []);
-    let offered = |system, maker| {
-        let builds = list.builds.iter();
-        let offered = builds.filter(|build| build.is_for(system, maker));
-        offered.map(|build| build.id.as_str()).collect::<Vec<_>>()
-    };
-    let amd = offered(System::Linux, Some(CardMaker::Amd));
-    assert_eq!(amd, ["vodka-rdna", "gimzzy"]);
-    for maker in [
-        Some(CardMaker::Nvidia),
-        Some(CardMaker::Intel),
-        Some(CardMaker::Apple),
-        None,
-    ] {
-        let other = offered(System::Linux, maker);
-        assert_eq!(other, ["vodka", "gimzzy"], "{maker:?}");
-    }
-    for maker in [
-        Some(CardMaker::Amd),
-        Some(CardMaker::Nvidia),
-        Some(CardMaker::Intel),
-        Some(CardMaker::Apple),
-        None,
-    ] {
-        let windows = offered(System::Windows, maker);
-        assert_eq!(windows, Vec::<&str>::new(), "{maker:?}");
-        let mac = offered(System::MacOs, maker);
-        assert_eq!(mac, Vec::<&str>::new(), "{maker:?}");
-    }
-}
-
-/// The program names no maker's repository outside the built-in list, so that a newer list moves
-/// a build by naming another one. An address put together from pieces is not seen here.
-#[test]
-fn maker_repositories_live_in_the_built_in_list_alone() {
-    let pieces: Vec<String> = built_in()
-        .builds
-        .iter()
-        .filter_map(|build| {
-            let (_, path) = build.repository.strip_prefix("https://")?.split_once('/')?;
-            Some(path.to_ascii_lowercase())
-        })
-        .collect();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut holding = Vec::new();
-    let mut folders = vec![root.clone()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-                continue;
-            }
-            let bytes = fs::read(&path).unwrap().to_ascii_lowercase();
-            let parts = path.strip_prefix(&root).unwrap().components();
-            let name: Vec<_> = parts
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect();
-            for piece in &pieces {
-                let found = bytes
-                    .windows(piece.len())
-                    .any(|window| window == piece.as_bytes());
-                if found {
-                    holding.push(format!("{} {piece}", name.join("/")));
-                }
-            }
-        }
-    }
-    holding.sort();
-    assert_eq!(
-        holding,
-        [
-            "engine/list/built-in.json gimzzy/gimzzylarp",
-            "engine/list/built-in.json skuza-oss/vodka",
-            "engine/list/built-in.json vglalala/vodka-rdna",
-        ]
-    );
+    let raw: Value = serde_json::from_str(BUILT_IN).unwrap();
+    assert_eq!(raw["builds"], json!([]));
+    assert_eq!(raw["mods"], json!([]));
 }
 
 #[test]
-fn no_sentence_but_a_builds_name_and_line_carries_the_mark() {
+fn no_sentence_of_the_list_carries_the_mark() {
     let list = built_in();
     let ids: Vec<&str> = list.fixes.iter().map(|fix| fix.id.as_str()).collect();
     assert_eq!(
@@ -1047,19 +942,8 @@ fn no_sentence_but_a_builds_name_and_line_carries_the_mark() {
     let marked: Vec<&str> = BUILT_IN
         .lines()
         .filter(|line| line.contains("PLACEHOLDER(copy)"))
-        .map(str::trim)
         .collect();
-    assert_eq!(
-        marked,
-        [
-            r#""name": "PLACEHOLDER(copy) Vodka","#,
-            r#""line": "PLACEHOLDER(copy) A larp fork made for speed.","#,
-            r#""name": "PLACEHOLDER(copy) Vodka-RDNA","#,
-            r#""line": "PLACEHOLDER(copy) Vodka, made for AMD Radeon cards.","#,
-            r#""name": "PLACEHOLDER(copy) Gimzzy","#,
-            r#""line": "PLACEHOLDER(copy) A larp build with many extra settings.","#,
-        ]
-    );
+    assert_eq!(marked, Vec::<&str>::new());
 }
 
 #[test]
