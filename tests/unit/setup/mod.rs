@@ -2,6 +2,7 @@
 //! `python3`. Proton and umu are stood in for by one shell script, packed as umu's release, that
 //! leaves a prefix the way Proton does; it runs in the real sandbox.
 
+mod builds;
 mod files;
 
 use std::collections::BTreeMap;

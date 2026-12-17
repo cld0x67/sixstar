@@ -1143,6 +1143,7 @@ fn builds_and_mods_come_back_as_written() {
                 name: text("Fast build"),
                 line: text("A larp fork made for speed."),
                 repository: text("https://forge.example/maker/fast"),
+                executable: text("bin/fast.exe"),
                 systems: vec![System::Linux, System::Windows],
                 makers: vec![],
                 not_makers: vec![CardMaker::Amd],
@@ -1152,6 +1153,7 @@ fn builds_and_mods_come_back_as_written() {
                 name: text("Fast build for AMD"),
                 line: text("The fast build, made for Radeon cards."),
                 repository: text("https://git.forge.example/other.maker/Fast-AMD"),
+                executable: text("bin/fast.exe"),
                 systems: vec![System::Windows],
                 makers: vec![CardMaker::Amd, CardMaker::Intel],
                 not_makers: vec![],
@@ -1161,6 +1163,7 @@ fn builds_and_mods_come_back_as_written() {
                 name: text("Fast build"),
                 line: text("A larp fork made for speed."),
                 repository: text("https://forge.example/maker/fast"),
+                executable: text("bin/fast.exe"),
                 systems: vec![System::MacOs, System::Linux],
                 makers: vec![],
                 not_makers: vec![],
@@ -1215,6 +1218,7 @@ fn builds_are_offered_by_their_systems_and_card_makers() {
             "name": format!("Build {id}"),
             "line": "A build of the test's own.",
             "repository": format!("https://example.org/maker/{id}"),
+            "executable": "bin/fast.exe",
             "systems": systems,
         });
         if !makers.is_empty() {
@@ -1709,6 +1713,67 @@ fn broken_build_or_mod_costs_itself_alone() {
             "the control: {sort} {path} {value}"
         );
     }
+}
+
+#[test]
+fn a_build_names_the_executable_inside_its_release() {
+    let mut deep = build("deep");
+    deep["executable"] = "Fast Build/bin/fast v2 (x64).exe".into();
+    let mut top = build("top");
+    top["executable"] = "fast.exe".into();
+    let mut full = list(11);
+    full["builds"] = json!([deep, top]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    let executables: Vec<&str> = read
+        .builds
+        .iter()
+        .map(|kept| kept.executable.as_str())
+        .collect();
+    assert_eq!(
+        executables,
+        ["Fast Build/bin/fast v2 (x64).exe", "fast.exe"]
+    );
+
+    let refused = |shown: &str| {
+        format!(
+            "the executable \"{shown}\" is not a plain path inside the release like bin/start.exe"
+        )
+    };
+    let long = "a".repeat(252) + ".exe";
+    let long_shown = format!("{}...", "a".repeat(120));
+    let entry = build("other");
+    for (path, shown) in [
+        ("/fast.exe", "/fast.exe"),
+        ("C:/fast.exe", "C:/fast.exe"),
+        ("../fast.exe", "../fast.exe"),
+        ("bin/../fast.exe", "bin/../fast.exe"),
+        ("./fast.exe", "./fast.exe"),
+        ("bin\\fast.exe", "bin\\fast.exe"),
+        ("bin//fast.exe", "bin//fast.exe"),
+        ("bin/", "bin/"),
+        ("", ""),
+        (long.as_str(), long_shown.as_str()),
+    ] {
+        assert_eq!(
+            offer_left_out("builds", &entry, "/executable", Some(json!(path))),
+            Some(refused(shown)),
+            "{path:?}"
+        );
+    }
+    let missing = offer_left_out("builds", &entry, "/executable", None).unwrap_or_default();
+    assert!(
+        missing.starts_with(
+            "it does not have the form this launcher reads: missing field `executable`"
+        ),
+        "{missing}"
+    );
+    let longest = "a".repeat(251) + ".exe";
+    assert_eq!(
+        offer_left_out("builds", &entry, "/executable", Some(json!(longest))),
+        None,
+        "the control: the longest path"
+    );
 }
 
 #[test]

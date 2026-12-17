@@ -472,11 +472,76 @@ fn an_entry_that_would_land_outside_ends_the_unpacking() {
 }
 
 #[test]
-fn a_zip_name_with_a_backslash_is_refused() {
+fn a_zip_name_that_leads_up_by_a_backslash_is_refused() {
     let data = Scratch::new("backslash");
     let archive = zip(&[("..\\evil", file(b"evil", 0o644))]);
     let result = fetch_archive(&data, Kind::Zip, &archive);
     assert_refused(&result, "..\\evil", "a backslash");
+}
+
+/// Some makers pack zips with `\` between the parts of every name, as Windows writes paths.
+#[test]
+fn a_zip_with_backslashes_between_its_names_parts_unpacks_into_its_folders() {
+    let data = Scratch::new("backslashes");
+    let archive = zip(&[
+        ("Wrapper4.2\\", folder()),
+        ("Wrapper4.2\\bin\\", folder()),
+        ("Wrapper4.2\\bin\\run.exe", file(b"run me", 0o755)),
+        ("Wrapper4.2\\bin\\D3D12\\core.dll", file(b"core", 0o644)),
+        ("Wrapper4.2\\notes.txt", file(b"notes", 0o644)),
+        ("Wrapper4.2/mixed\\both.txt", file(b"both", 0o644)),
+    ]);
+    let files = fetch_archive(&data, Kind::Zip, &archive).expect("unpack the zip");
+    // Windows keeps no executable mode, and the zip crate marks its archives DOS there.
+    let run = if cfg!(unix) {
+        "755 run me"
+    } else {
+        "644 run me"
+    };
+    assert_eq!(
+        tree(&files),
+        expected_tree(&[
+            ("Wrapper4.2", "folder"),
+            ("Wrapper4.2/bin", "folder"),
+            ("Wrapper4.2/bin/D3D12", "folder"),
+            ("Wrapper4.2/bin/D3D12/core.dll", "644 core"),
+            ("Wrapper4.2/bin/run.exe", run),
+            ("Wrapper4.2/mixed", "folder"),
+            ("Wrapper4.2/mixed/both.txt", "644 both"),
+            ("Wrapper4.2/notes.txt", "644 notes"),
+        ])
+    );
+
+    for (what, name) in [
+        ("a drive", "C:\\evil"),
+        ("a drive without a separator after it", "C:evil"),
+        ("a drive written with a slash", "C:/evil"),
+        ("a root", "\\evil"),
+        ("a share", "\\\\host\\share\\evil"),
+        ("a way up below a folder", "Wrapper4.2\\..\\..\\evil"),
+    ] {
+        let root = Scratch::new("backslash-outside");
+        let data = root.join("data");
+        fs::create_dir_all(&data).expect("make the data folder");
+        let before = install(&data, "2.0", b"before");
+        let archive = zip(&[
+            ("Wrapper4.2\\good.txt", file(b"good", 0o644)),
+            (name, file(b"evil", 0o644)),
+        ]);
+        let result = fetch_archive(&data, Kind::Zip, &archive);
+        assert_refused(&result, name, what);
+        assert_eq!(
+            tree(&before),
+            expected_tree(&[("tool.bin", "644 before")]),
+            "{what}"
+        );
+        assert_eq!(versions(&data), ["2.0"], "{what}");
+        assert_eq!(
+            fs::read_dir(&*root).expect("list the root").count(),
+            1,
+            "{what}: something lies beside the data folder"
+        );
+    }
 }
 
 #[test]

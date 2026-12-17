@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod audio;
+pub mod builds;
 pub mod fetch;
 pub mod find;
 #[cfg(any(target_os = "linux", windows))]

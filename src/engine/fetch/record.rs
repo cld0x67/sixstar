@@ -11,7 +11,7 @@ use std::str::FromStr;
 use aws_lc_rs::digest;
 use serde::{Deserialize, Serialize};
 
-use super::{Existing, FetchError, Kind, Package, Reporter, Step, on_disk, system};
+use super::{Existing, FetchError, Job, Kind, Reporter, Step, on_disk, system};
 
 /// The folder of a version that holds what its maker packed. The record lies beside it, where no
 /// packed file can have its name.
@@ -142,10 +142,15 @@ pub(super) enum Entry {
 /// What a version holds, by its place below the files folder.
 pub(super) type Entries = BTreeMap<PathBuf, Entry>;
 
-pub(super) fn write(version: &Path, package: &Package, entries: Entries) -> Result<(), FetchError> {
+pub(super) fn write(
+    version: &Path,
+    kind: &Kind,
+    sha256: Sha256,
+    entries: Entries,
+) -> Result<(), FetchError> {
     let record = Record {
-        sha256: package.sha256,
-        kind: package.kind.clone(),
+        sha256,
+        kind: kind.clone(),
         entries: entries
             .into_iter()
             .map(|(path, entry)| (path.into_os_string(), entry))
@@ -166,11 +171,11 @@ pub(super) fn write(version: &Path, package: &Package, entries: Entries) -> Resu
 /// A record that is missing or cannot be read is an answer too: such a version is not complete.
 pub(super) fn holds(
     version: &Path,
-    package: &Package,
+    job: &Job<'_>,
     existing: Existing,
     reporter: &mut Reporter<'_>,
 ) -> Result<bool, FetchError> {
-    let Some(record) = made_from(version, package) else {
+    let Some(record) = made_from(version, job) else {
         return Ok(false);
     };
     match existing {
@@ -179,11 +184,18 @@ pub(super) fn holds(
     }
 }
 
-/// The version's record, when the version was made from this very package.
-pub(super) fn made_from(version: &Path, package: &Package) -> Option<Record> {
+/// The version's record, when the version was made from this very package: the same kind, and
+/// the same SHA-256 where the job has one to prove.
+pub(super) fn made_from(version: &Path, job: &Job<'_>) -> Option<Record> {
+    let record = read(version)?;
+    let same_file = job.sha256.is_none_or(|sha256| record.sha256 == sha256);
+    (same_file && record.kind == job.kind).then_some(record)
+}
+
+/// The record of a complete version.
+pub(super) fn read(version: &Path) -> Option<Record> {
     let file = File::open(version.join(RECORD_FILE)).ok()?;
-    let record: Record = serde_json::from_reader(BufReader::new(file)).ok()?;
-    (record.sha256 == package.sha256 && record.kind == package.kind).then_some(record)
+    serde_json::from_reader(BufReader::new(file)).ok()
 }
 
 /// Looks at every name first, because a missing file is found at once that way, then reads the
