@@ -1,8 +1,8 @@
-//! Which preset a computer gets, and what larp is started with for it.
+//! Which preset a computer gets, the frames it shows, and what larp is started with for it.
 //!
-//! The presets, their limits and the known crashes come with the signed list; this part only reads
-//! them. The person's own choice and single changes live in the launcher's settings, apart from the
-//! list, so a new list keeps them; they win over the automatic pick.
+//! The presets, their limits, their measured runs and the known crashes come with the signed list;
+//! this part only reads them. The person's own choice and single changes live in the launcher's
+//! settings, apart from the list, so a new list keeps them; they win over the automatic pick.
 
 mod crash;
 
@@ -58,6 +58,15 @@ impl Card {
     fn memory(&self) -> Option<u32> {
         self.video_memory
             .map(|bytes| u32::try_from(bytes / MIB).unwrap_or(u32::MAX))
+    }
+
+    /// The model a list's measurements name: the driver's name without its parenthesised driver
+    /// tag, such as `(RADV NAVI31)` in `AMD Radeon RX 7900 XTX (RADV NAVI31)`.
+    fn model(&self) -> &str {
+        self.name
+            .strip_suffix(')')
+            .and_then(|rest| rest.rsplit_once('('))
+            .map_or(self.name.as_str(), |(model, _)| model.trim_end())
     }
 }
 
@@ -218,6 +227,41 @@ fn by_memory(presets: &[Preset], memory: u32) -> Option<&Preset> {
 
 fn lightest(presets: &[Preset]) -> Option<&Preset> {
     presets.iter().min_by_key(|preset| preset.memory_from)
+}
+
+/// The frames a preset is shown with, and the run they came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frames {
+    /// Average frames a second, without generated ones.
+    pub frames: f64,
+    /// The card the run was measured on, as the list names it.
+    pub card: String,
+    /// The machine the run was measured on.
+    pub machine: String,
+    /// Whether the run's card is this computer's card; `false` makes the frames an estimate.
+    pub measured: bool,
+}
+
+/// The frames to show for `preset` on the computer's card: the first run measured on the card's
+/// model reads as measured; with no such run, the preset's first run is an estimate; a preset with
+/// no measured run gives none.
+pub fn frames(preset: &Preset, card: Option<&Card>) -> Option<Frames> {
+    let on_this_card = card.map(Card::model).and_then(|model| {
+        preset
+            .measured
+            .iter()
+            .find(|run| run.card.as_str() == model)
+    });
+    let (run, measured) = match on_this_card {
+        Some(run) => (run, true),
+        None => (preset.measured.first()?, false),
+    };
+    Some(Frames {
+        frames: run.frames,
+        card: run.card.clone(),
+        machine: run.machine.clone(),
+        measured,
+    })
 }
 
 /// What larp is started with.

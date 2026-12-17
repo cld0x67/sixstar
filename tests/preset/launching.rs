@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use sixstar::engine::list::{CardMaker, Fault, List, Source};
-use sixstar::engine::preset::{By, Card, Computer, Launch, Unusable, pick};
+use sixstar::engine::preset::{By, Card, Computer, Frames, Launch, Reason, Unusable, frames, pick};
 
 use crate::{card, computer, list, preset};
 
@@ -369,4 +369,102 @@ fn card_of_unknown_family_fits_no_family_condition() {
     assert_eq!(unknown.family(), None);
     let started = launch(&list, &computer(Some(unknown), None), &[]);
     assert_eq!(set(&started), Vec::<String>::new());
+}
+
+#[test]
+fn frames_follow_neither_choice_nor_changes_and_take_a_new_lists_runs() {
+    let measured = |frames: f64, machine: &str| {
+        json!({
+            "frames": frames,
+            "lowest": frames / 2.0,
+            "video_memory": 10240,
+            "ram": 16384,
+            "processor_load": 50.0,
+            "machine": machine,
+            "card": "AMD Radeon RX 7900 XTX",
+            "run": "night-1",
+        })
+    };
+    let mut low = preset(
+        "low",
+        0,
+        None,
+        json!([{ "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" }]),
+    );
+    low["measured"] = json!([measured(48.5, "RX 7900 XTX, Ryzen 9 7900X")]);
+    let mut high = preset(
+        "high",
+        0,
+        None,
+        json!([{ "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" }]),
+    );
+    high["measured"] = json!([measured(62.25, "RX 7900 XTX, Ryzen 9 7900X")]);
+    let old = list(json!([low, high]), json!([]));
+    let gpu = card(
+        "AMD Radeon RX 7900 XTX (RADV NAVI31)",
+        Some(CardMaker::Amd),
+        Some(24560),
+    );
+    let computer = computer(Some(gpu), Some((2560, 1440)));
+    let expected_low = Some(Frames {
+        frames: 48.5,
+        card: "AMD Radeon RX 7900 XTX".to_owned(),
+        machine: "RX 7900 XTX, Ryzen 9 7900X".to_owned(),
+        measured: true,
+    });
+
+    let picked = pick(&old, &computer, None).unwrap();
+    assert_eq!(picked.preset.id, "low");
+    assert_eq!(frames(picked.preset, computer.card.as_ref()), expected_low);
+
+    let picked = pick(&old, &computer, Some("low")).unwrap();
+    assert_eq!(picked.reason, Reason::Chosen);
+    assert_eq!(frames(picked.preset, computer.card.as_ref()), expected_low);
+
+    let picked_high = pick(&old, &computer, Some("high")).unwrap();
+    assert_eq!(picked_high.preset.id, "high");
+    assert_eq!(
+        frames(picked_high.preset, computer.card.as_ref()),
+        Some(Frames {
+            frames: 62.25,
+            card: "AMD Radeon RX 7900 XTX".to_owned(),
+            machine: "RX 7900 XTX, Ryzen 9 7900X".to_owned(),
+            measured: true,
+        })
+    );
+
+    let changes = BTreeMap::from([
+        ("LARP_FRAME_RATE".to_owned(), "30".to_owned()),
+        ("LARP_RESOLUTION".to_owned(), "1280x720".to_owned()),
+        ("LARP_DLSS_PATH".to_owned(), "C:\\x.dll".to_owned()),
+    ]);
+    let started = Launch::new(Some(picked.preset), &computer, &changes);
+    assert_eq!(started.value("LARP_RESOLUTION"), Some("1280x720"));
+    assert_eq!(frames(picked.preset, computer.card.as_ref()), expected_low);
+
+    let mut low_new = preset(
+        "low",
+        0,
+        None,
+        json!([{ "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" }]),
+    );
+    low_new["measured"] = json!([measured(53.75, "RX 7900 XTX, Ryzen 9 7900X, night-2")]);
+    let mut high_new = preset(
+        "high",
+        0,
+        None,
+        json!([{ "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" }]),
+    );
+    high_new["measured"] = json!([measured(62.25, "RX 7900 XTX, Ryzen 9 7900X")]);
+    let new = list(json!([low_new, high_new]), json!([]));
+    let picked = pick(&new, &computer, Some("low")).unwrap();
+    assert_eq!(
+        frames(picked.preset, computer.card.as_ref()),
+        Some(Frames {
+            frames: 53.75,
+            card: "AMD Radeon RX 7900 XTX".to_owned(),
+            machine: "RX 7900 XTX, Ryzen 9 7900X, night-2".to_owned(),
+            measured: true,
+        })
+    );
 }
