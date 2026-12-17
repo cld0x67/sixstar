@@ -30,12 +30,12 @@ const ROUTE: &str = "sixstar-route.txt";
 /// larp presses the gamepad's buttons as the file it names says. No setting of the table can name
 /// it: only [`Start::follow`] sets it.
 const INPUT_SCRIPT: &str = "LARP_INPUT_SCRIPT";
-/// The folder of NVIDIA's own shader cache, below larp's caches.
-const NVIDIA_SHADER_CACHE: &str = "gl-shader-cache";
 /// What the release's `bin/` holds besides `larp.exe`.
 const SHADER_REPLACE: &str = "shader-replace";
 const FSR: &str = "fsr";
 const FSR_LOADER: &str = "amd_fidelityfx_loader_dx12.dll";
+const DLSS: &str = "dlss";
+const DLSS_UPSCALER: &str = "nvngx_dlss.dll";
 /// What larp's `run.sh` reads in a Proton to know that `PROTON_FSR4_UPGRADE` works there.
 const FSR4_SWITCH: &[u8] = b"PROTON_FSR4_UPGRADE";
 const FSR4_PROVIDER: &str = "files/lib/wine/x86_64-windows/amdxc64.dll";
@@ -353,8 +353,16 @@ fn about_card(
             variables.set("__GL_SHADER_DISK_CACHE_SIZE", NVIDIA_CACHE_SIZE);
             variables.set(
                 "__GL_SHADER_DISK_CACHE_PATH",
-                ready.caches.join(NVIDIA_SHADER_CACHE),
+                ready.caches.join(setup::NVIDIA_SHADER_CACHE),
             );
+            // The release's own DLSS, never the driver's files: with the driver's older
+            // `nvngx_dlssg.dll` beside the release's DLSS, frame generation went off (larp commit
+            // `151f886c`). A link, which can lead out of what the sandbox shows, or a file that
+            // does not open names no folder.
+            let dlss = larp_bin.join(DLSS);
+            if readable_file(&dlss.join(DLSS_UPSCALER)) {
+                variables.set("LARP_DLSS_PATH", windows(&dlss)?);
+            }
         }
         Maker::Intel | Maker::Other => {}
     }
@@ -373,6 +381,11 @@ fn storage_workers(processors: usize) -> String {
 fn knows_fsr4(proton: &Path) -> bool {
     holds(&proton.join("proton"), FSR4_SWITCH)
         && holds(&proton.join(FSR4_PROVIDER), FSR4_PROVIDER_MARK)
+}
+
+/// A file of its own, no link, that opens.
+fn readable_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_file()) && fs::File::open(path).is_ok()
 }
 
 fn holds(file: &Path, piece: &[u8]) -> bool {

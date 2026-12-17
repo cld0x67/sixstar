@@ -310,7 +310,12 @@ impl Fixture {
     }
 
     fn larp(&self, version: &str) -> Package {
-        let entries = [
+        self.larp_carrying(version, Vec::new())
+    }
+
+    /// larp's release with `more` beside what every release of the fixture holds.
+    fn larp_carrying(&self, version: &str, more: Vec<Entry>) -> Package {
+        let mut entries = vec![
             file("Larp/options.ini", b"[larp]\n", 0o644),
             file(
                 "Larp/bin/larp.exe",
@@ -320,6 +325,7 @@ impl Fixture {
             file("Larp/bin/D3D12/D3D12Core.dll", b"shadows vkd3d", 0o644),
             file("Larp/bin/shader-replace/a.dxil", b"shader", 0o644),
         ];
+        entries.extend(more);
         self.package("larp", version, Kind::Zip, zip(&entries))
     }
 
@@ -669,6 +675,78 @@ fn a_finished_setup_changes_nothing_needs_no_network_and_takes_under_a_second() 
             .any(|event| matches!(event, Event::Preparing { .. })),
         "{events:?}"
     );
+}
+
+/// The release's `bin/dlss` comes into larp's folder as a link, as the rest of its `bin/` does,
+/// beside no file of the driver's and no folder in the home; a second setup changes nothing and
+/// needs no network.
+#[test]
+fn a_release_s_dlss_is_linked_with_the_rest_and_nothing_else_is_made() {
+    let mut fixture = Fixture::new("dlss");
+    let mut files = fixture.files();
+    files.larp = fixture.larp_carrying(
+        "v1",
+        vec![
+            file("Larp/bin/dlss/nvngx_dlss.dll", b"upscaler", 0o644),
+            file("Larp/bin/dlss/nvngx_dlssd.dll", b"denoiser", 0o644),
+            file("Larp/bin/dlss/nvngx_dlssg.dll", b"frames", 0o644),
+        ],
+    );
+    // Where larp's own script keeps a person's DLSS: the setup leaves it as it is.
+    let own = fixture.home.join(".local/share/larp/dlss");
+    fs::create_dir_all(&own).expect("make the person's folder");
+    fs::write(own.join("nvngx_dlss.dll"), b"the person's").expect("write the person's DLL");
+    let home = snapshot(&fixture.home);
+
+    let ready = fixture.prepare(&files, &mut Vec::new()).expect("the setup");
+    let tools = fixture.data.join("tools");
+    let release = tools.join("larp/v1/files/Larp");
+    let larp = tools.join(".setup/larp/v1+3.4.22");
+    let link = |target: PathBuf| format!("link {}", target.display());
+    assert_eq!(
+        kinds(&larp),
+        BTreeMap::from([
+            ("bin".to_owned(), "folder".to_owned()),
+            (
+                "bin/SDL3.dll".to_owned(),
+                link(tools.join("sdl3/3.4.22/files/SDL3.dll"))
+            ),
+            ("bin/dlss".to_owned(), link(release.join("bin/dlss"))),
+            (
+                "bin/larp.exe".to_owned(),
+                link(release.join("bin/larp.exe"))
+            ),
+            (
+                "bin/shader-replace".to_owned(),
+                link(release.join("bin/shader-replace"))
+            ),
+            ("options.ini".to_owned(), link(release.join("options.ini"))),
+        ])
+    );
+    assert_eq!(
+        fs::read(larp.join("bin/dlss/nvngx_dlss.dll")).expect("read DLSS through the link"),
+        b"upscaler"
+    );
+    assert_eq!(snapshot(&fixture.home), home);
+
+    let before = snapshot(&fixture.data);
+    fixture.server = Server::start(|_, _, _| Ok(()));
+    let offline = Conduct {
+        fetch: fetch::Conduct::through(closed_door()),
+        ..fixture.conduct()
+    };
+    let second = prepare_with(
+        &offline,
+        &fixture.data,
+        &files,
+        &fixture.host(),
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the second setup");
+    assert_eq!(second, ready);
+    assert_eq!(snapshot(&fixture.data), before);
+    assert_eq!(snapshot(&fixture.home), home);
 }
 
 /// Runs a setup on a thread of its own and cancels it once `when` is reported. Gives the result

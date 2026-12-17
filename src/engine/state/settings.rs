@@ -350,7 +350,7 @@ impl Profile {
     expecting = "the Proton choice is incomplete"
 )]
 pub enum Proton {
-    /// The build the launcher was tested with.
+    /// The build the signed list names, which the launcher downloads itself.
     Tested {
         /// Fields a newer launcher wrote inside the choice; this one keeps them as they are.
         #[serde(flatten)]

@@ -19,9 +19,9 @@ fn with_no_check_the_start_uses_the_built_in_list() {
     let larp = using.larp.map(|larp| larp.version);
     // The built-in list names no larp for macOS.
     #[cfg(target_os = "macos")]
-    let expected: (Option<&str>, &str) = (None, "GE-Proton11-17");
+    let expected: (Option<&str>, &str) = (None, "GE-Proton11-19");
     #[cfg(not(target_os = "macos"))]
-    let expected: (Option<&str>, &str) = (Some("v1.3.1"), "GE-Proton11-17");
+    let expected: (Option<&str>, &str) = (Some("v1.3.1"), "GE-Proton11-19");
     assert_eq!((larp.as_deref(), using.proton.version.as_str()), expected);
     assert_eq!(using.before, Before::default());
     assert_eq!(updates.offers(), []);

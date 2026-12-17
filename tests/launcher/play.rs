@@ -56,10 +56,10 @@ const DATA_FOLDER_FILE: &str = "The data folder is a file, not a folder. Choose 
 const DATA_FOLDER_UNOPENED: &str = "Sixstar can't open its data folder. Check that its drive is \
                                     plugged in, or choose another one in More settings.";
 /// What an empty data folder needs for the built-in list's files, downloaded and unpacked:
-/// 919731090 B of downloads (910235455 B of five archives and the 9495635 B cabinet), five times
-/// the five archives' 910235455 B unpacked, and the shader compiler's 4753904 B taken out of its
+/// 919963378 B of downloads (910467743 B of five archives and the 9495635 B cabinet), five times
+/// the five archives' 910467743 B unpacked, and the shader compiler's 4753904 B taken out of its
 /// cabinet.
-const SPACE_FOR_THE_FIRST_START: u64 = 919_731_090 + 5 * 910_235_455 + 4_753_904;
+const SPACE_FOR_THE_FIRST_START: u64 = 919_963_378 + 5 * 910_467_743 + 4_753_904;
 
 /// larp's lines as its log holds them, after `tests/watch/larp.rs`.
 const QUEUED_200: &str = "2026-12-13T09:00:00.000000Z  INFO larp_gpu::pipeline::make: pipelines: \
@@ -1233,7 +1233,7 @@ fn the_check_asks_again_for_the_card_the_report_names() {
     );
     assert_eq!(
         asked[1].to_download,
-        5_475_662_269 - 6 * 134_542_175 + 6 * 200_000_000
+        5_477_055_997 - 6 * 134_542_175 + 6 * 200_000_000
     );
 }
 
@@ -1260,7 +1260,7 @@ fn the_check_asks_again_for_another_proton_choice() {
     let asked = check.wait_asked(2);
     assert_eq!(
         asked[1].to_download,
-        before[0].to_download - 6 * 598_770_705
+        before[0].to_download - 6 * 599_002_993
     );
 }
 

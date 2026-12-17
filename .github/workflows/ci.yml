@@ -133,22 +133,34 @@ jobs:
             pulseaudio-utils \
             util-linux \
             wireplumber
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu 26.04 as it comes, before any setting changes: AppArmor's
+          # rule is on and bwrap-userns-restrict is loaded, which lets bwrap
+          # make its first namespace and denies a nested one; the sandbox
+          # check runs one inside the other, as Proton's container does.
+          [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1 ]
+          test -f /etc/apparmor.d/bwrap-userns-restrict
+          sudo grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles
+          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true
+          if bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid \
+            bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true; then
+            echo "a nested bwrap ran on Ubuntu as it comes" >&2
+            exit 1
           fi
+          # The README's steps for Ubuntu 26.04 let the nested bwrap through.
+          sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid \
+            bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true
+          # Only now: with the rule off, the unload alone lets the nested bwrap
+          # through, whatever the README's profile does. The suite also makes
+          # user namespaces without bwrap.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
             sudo sysctl -w kernel.unprivileged_userns_clone=1
           fi
-          # Ubuntu 26.04 loads bwrap-userns-restrict, which lets bwrap make its
-          # first namespace but denies a nested bwrap; the sandbox check runs
-          # one inside the other, as Proton's container does. Unload it for
-          # this job.
-          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
-            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true
-          fi
           unshare --user --map-root-user true
-          bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid \
-            bwrap --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid true
       # Ubuntu 26.04 ships minisign 0.12, which lacks the -E Ed25519 flag the
       # signing tests pass. Take the 2.0.1 release binary, checked by its hash.
       - name: minisign 2.0.1

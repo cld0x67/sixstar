@@ -15,7 +15,7 @@ fn program_carries_a_list_and_trusts_no_key_of_a_test() {
     let mut lists = Lists::open(folder.path());
     assert!(lists.refused_at_start().is_none());
     assert_eq!(lists.current().left_out, []);
-    assert_eq!(lists.current().proton.version, "GE-Proton11-17");
+    assert_eq!(lists.current().proton.version, "GE-Proton11-19");
     let text = list(11).to_string();
     let refused = lists.accept(text.as_bytes(), &Key::new().sign(text.as_bytes()));
     assert!(matches!(refused, Err(Refused::ForeignKey)), "{refused:?}");

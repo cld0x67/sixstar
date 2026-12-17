@@ -47,6 +47,7 @@ impl Desk {
                 data_folder: at.join("not/made/yet"),
                 to_download: 0,
                 for_shaders: 0,
+                hdr: false,
             },
             computer,
             folder,
@@ -122,6 +123,21 @@ impl Desk {
         let device = format!("sys/bus/pci/devices/{address}");
         self.write(&format!("{device}/class"), &format!("{class}\n"));
         self.write(&format!("{device}/vendor"), &format!("{vendor}\n"));
+    }
+
+    /// NVIDIA's device nodes, its modules and its kernel mode setting, all in place.
+    pub(crate) fn nvidia_hardware(&self) {
+        for node in [
+            "dev/nvidiactl",
+            "dev/nvidia0",
+            "dev/nvidia-uvm",
+            "dev/nvidia-modeset",
+            "dev/dri/renderD128",
+        ] {
+            self.write(node, "");
+        }
+        fs::create_dir_all(self.path().join("sys/module/nvidia_uvm")).unwrap();
+        self.write("sys/module/nvidia_drm/parameters/modeset", "Y\n");
     }
 
     /// Says in shell what the drivers do when they are asked.

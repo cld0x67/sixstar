@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use sixstar::engine::find::Character;
@@ -1301,4 +1303,187 @@ fn built_in_presets_and_fixes_start_with_the_same_variables_as_before() {
             "{id}"
         );
     }
+}
+
+/// What an NVIDIA start adds over [`common`] with no preset, in the fixture's paths.
+fn nvidia(fixture: &Fixture) -> BTreeMap<String, String> {
+    let cache = fixture.path("data/game/cache/gl-shader-cache");
+    with(
+        common(fixture),
+        &[
+            ("PROTON_FORCE_NVAPI", "1"),
+            ("__GL_SHADER_DISK_CACHE", "1"),
+            ("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "0"),
+            ("__GL_SHADER_DISK_CACHE_SIZE", "4026531840"),
+            (
+                "__GL_SHADER_DISK_CACHE_PATH",
+                cache.to_str().expect("Unicode"),
+            ),
+            (
+                "DXVK_FILTER_DEVICE_UUID",
+                "0102030405060708090a0b0c0d0e0f10",
+            ),
+        ],
+    )
+}
+
+/// Lays out larp's release with DLSS's three files, and links its `bin/dlss` into the prepared
+/// larp folder, as the setup does.
+fn release_dlss(fixture: &Fixture) {
+    let release = fixture.path("data/tools/larp/1/files/Larp/bin/dlss");
+    fs::create_dir_all(&release).expect("make the release's folder");
+    for name in ["nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll"] {
+        fs::write(release.join(name), "MZ").expect("write a DLL");
+    }
+    symlink(&release, fixture.path("data/tools/.setup/larp/1/bin/dlss")).expect("link bin/dlss");
+}
+
+#[test]
+fn nvidia_start_names_the_release_s_dlss_folder_only_where_its_upscaler_is() {
+    let fixture = Fixture::new();
+    let nvidia_card = card(Maker::Nvidia, DriverId::Nvidia);
+    let preset = [
+        setting("LARP_UPSCALER", "dlss"),
+        setting("--console", "series-s"),
+    ];
+    let without = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &preset)
+        .expect("a start");
+    let expected_without = with(nvidia(&fixture), &[("LARP_UPSCALER", "dlss")]);
+    assert_eq!(variables(&without), expected_without);
+    assert!(!without.to_string().contains("LARP_DLSS_PATH"), "{without}");
+
+    release_dlss(&fixture);
+    let dlss = fixture.path("data/tools/.setup/larp/1/bin/dlss");
+    let start = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &preset)
+        .expect("a start");
+    let expected = with(expected_without, &[("LARP_DLSS_PATH", &win(&dlss))]);
+    assert_eq!(variables(&start), expected);
+    assert_eq!(start.larp_arguments, without.larp_arguments);
+    assert!(
+        start
+            .to_string()
+            .contains(&format!("\n  LARP_DLSS_PATH={}\n", win(&dlss))),
+        "{start}"
+    );
+    // The game reads it from the tools, which it may never write.
+    let Isolation::Sandbox(fence) = &start.isolation else {
+        panic!("the sandbox is on: {:?}", start.isolation);
+    };
+    assert_eq!(fence.read_only[0], fixture.path("data/tools"));
+    assert!(dlss.starts_with(&fence.read_only[0]));
+    assert!(!dlss.starts_with(&fence.game));
+    assert!(
+        fence
+            .extra
+            .iter()
+            .all(|folder| !dlss.starts_with(&folder.path))
+    );
+
+    // Other cards, and a start without a known card, are as they were.
+    let amd = fixture
+        .plan(&sound_off(), Some(&card(Maker::Amd, DriverId::Radv)), &[])
+        .expect("a start");
+    assert_eq!(variables(&amd).get("LARP_DLSS_PATH"), None);
+    let intel = fixture
+        .plan(&sound_off(), Some(&card(Maker::Intel, DriverId::Anv)), &[])
+        .expect("a start");
+    assert_eq!(variables(&intel).get("LARP_DLSS_PATH"), None);
+    let unknown = fixture.plan(&sound_off(), None, &[]).expect("a start");
+    assert_eq!(variables(&unknown), common(&fixture));
+}
+
+/// larp would not read a link out of the sandbox's tools, nor a file it may not open: the start
+/// names no DLSS folder for either, and is made all the same.
+#[test]
+fn a_dlss_upscaler_that_is_a_link_or_cannot_be_read_names_no_dlss_folder() {
+    let fixture = Fixture::new();
+    let nvidia_card = card(Maker::Nvidia, DriverId::Nvidia);
+    let dlss = fixture.path("data/tools/.setup/larp/1/bin/dlss");
+    fs::create_dir_all(&dlss).expect("make bin/dlss");
+    let upscaler = dlss.join("nvngx_dlss.dll");
+    fs::write(fixture.path("home/nvngx_dlss.dll"), "MZ").expect("write a DLL elsewhere");
+    symlink(fixture.path("home/nvngx_dlss.dll"), &upscaler).expect("link the DLL");
+    let linked = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &[])
+        .expect("a start");
+    assert_eq!(variables(&linked), nvidia(&fixture));
+
+    fs::remove_file(&upscaler).expect("take the link away");
+    fs::create_dir_all(&upscaler).expect("make a folder of its name");
+    let folder = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &[])
+        .expect("a start");
+    assert_eq!(variables(&folder), nvidia(&fixture));
+
+    fs::remove_dir(&upscaler).expect("take the folder away");
+    fs::write(&upscaler, "MZ").expect("write the DLL");
+    let opens = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &[])
+        .expect("a start");
+    assert_eq!(
+        variables(&opens).get("LARP_DLSS_PATH"),
+        Some(&win(&dlss)),
+        "the control: a file of its own that opens"
+    );
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: a root user cannot be refused a permission");
+        return;
+    }
+    fs::set_permissions(&upscaler, fs::Permissions::from_mode(0o000)).expect("lock the DLL");
+    let locked = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &[])
+        .expect("a start");
+    assert_eq!(variables(&locked), nvidia(&fixture));
+}
+
+#[test]
+fn hdr_reaches_an_nvidia_start() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.hdr = true;
+    let start = fixture
+        .plan(&settings, Some(&card(Maker::Nvidia, DriverId::Nvidia)), &[])
+        .expect("a start");
+    let expected = with(
+        nvidia(&fixture),
+        &[
+            ("PROTON_ENABLE_HDR", "1"),
+            ("DXVK_HDR", "1"),
+            ("LARP_HDR", "1"),
+        ],
+    );
+    assert_eq!(variables(&start), expected);
+}
+
+/// NVIDIA's clothing workaround is off until the person, a preset or a fix sets it.
+#[test]
+fn clothing_workaround_reaches_the_start_only_when_set() {
+    let fixture = Fixture::new();
+    let nvidia_card = card(Maker::Nvidia, DriverId::Nvidia);
+    let plain = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &[])
+        .expect("a start");
+    assert_eq!(variables(&plain), nvidia(&fixture));
+
+    let workaround = [("VKD3D_DISABLE_EXTENSIONS", "VK_NV_raw_access_chains")];
+    let preset = [setting(
+        "VKD3D_DISABLE_EXTENSIONS",
+        "VK_NV_raw_access_chains",
+    )];
+    let by_preset = fixture
+        .plan(&sound_off(), Some(&nvidia_card), &preset)
+        .expect("a start");
+    assert_eq!(variables(&by_preset), with(nvidia(&fixture), &workaround));
+
+    let mut settings = sound_off();
+    settings.extra_variables.insert(
+        "VKD3D_DISABLE_EXTENSIONS".to_owned(),
+        "VK_NV_raw_access_chains".to_owned(),
+    );
+    let by_person = fixture
+        .plan(&settings, Some(&nvidia_card), &[])
+        .expect("a start");
+    assert_eq!(variables(&by_person), with(nvidia(&fixture), &workaround));
 }

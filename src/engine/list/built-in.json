@@ -92,12 +92,12 @@
   "builds": [],
   "mods": [],
   "proton": {
-    "version": "GE-Proton11-17",
+    "version": "GE-Proton11-19",
     "files": [
       {
-        "addresses": ["https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz"],
-        "size": 598770705,
-        "sha256": "2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78",
+        "addresses": ["https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-19/GE-Proton11-19-x86_64.tar.gz"],
+        "size": 599002993,
+        "sha256": "84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f",
         "kind": "tar.gz"
       }
     ]
@@ -225,7 +225,7 @@
         { "name": "LARP_TEXTURE_DETAIL", "value": "full", "source": "larp" },
         { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "maker": "nvidia", "families": ["rtx40", "rtx50"] } },
         { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
-        { "name": "LARP_FRAME_GENERATOR", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_FRAME_GENERATOR", "value": "dlss", "source": "larp", "when": { "maker": "nvidia", "families": ["rtx40", "rtx50"] } },
         { "name": "LARP_FRAME_GENERATOR", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
         { "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" },
         { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
@@ -250,7 +250,7 @@
         { "name": "LARP_TEXTURE_DETAIL", "value": "full", "source": "larp" },
         { "name": "LARP_FRAME_GENERATION", "value": "2x", "source": "larp", "when": { "maker": "nvidia", "families": ["rtx40", "rtx50"] } },
         { "name": "LARP_FRAME_GENERATION", "value": "off", "source": "larp" },
-        { "name": "LARP_FRAME_GENERATOR", "value": "dlss", "source": "larp", "when": { "maker": "nvidia" } },
+        { "name": "LARP_FRAME_GENERATOR", "value": "dlss", "source": "larp", "when": { "maker": "nvidia", "families": ["rtx40", "rtx50"] } },
         { "name": "LARP_FRAME_GENERATOR", "value": "fsr", "source": "larp", "when": { "maker": "amd" } },
         { "name": "LARP_FRAME_RATE", "value": "60", "source": "larp" },
         { "name": "LARP_REFLEX", "value": "boost", "source": "larp", "when": { "maker": "nvidia" } },
@@ -394,7 +394,7 @@
         "maker": "nvidia"
       },
       "cause": "The shader compiler of this Proton crashed on NVIDIA's driver.",
-      "step": "Use GE-Proton 11-17, the Proton Sixstar was tested with."
+      "step": "PLACEHOLDER(copy) Use GE-Proton 11-19."
     },
     {
       "id": "nvidia-proton-first-frame",
@@ -406,7 +406,7 @@
         "maker": "nvidia"
       },
       "cause": "This Proton never showed the game's first picture.",
-      "step": "Use GE-Proton 11-17, the Proton Sixstar was tested with."
+      "step": "PLACEHOLDER(copy) Use GE-Proton 11-19."
     },
     {
       "id": "radeon-rx-9000-mesa",

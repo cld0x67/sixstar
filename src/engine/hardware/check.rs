@@ -7,7 +7,9 @@ use super::cards::{Card, Feature, Maker};
 #[cfg(target_os = "linux")]
 use super::cards::{CardsError, DriverId, Kind, cards, pick};
 #[cfg(target_os = "linux")]
-use super::system::{self, Computer, Facts, Installed, Thing, Version};
+use super::system::{self, Computer, Facts, Installed, NvidiaDevices, Thing, Version};
+#[cfg(target_os = "linux")]
+use crate::engine::{sandbox, setup};
 
 const GIB: u64 = 1 << 30;
 
@@ -60,6 +62,14 @@ const OLDEST_NVIDIA: ([u32; 3], &str) = ([595, 0, 0], "595");
 /// the cards that have them.
 #[cfg(target_os = "linux")]
 const FIRST_ABLE_ANV: ([u32; 3], &str) = ([25, 2, 0], "Mesa 25.2");
+/// The first NVIDIA driver after 595.58, 595.99, 610.57 and 615.78, on which larp's players reported
+/// crashes and hangs of the game (larp's issues, read 2026-12-11).
+#[cfg(target_os = "linux")]
+const ADVISED_NVIDIA: ([u32; 3], &str) = ([620, 73, 4], "620.73.04");
+/// NVIDIA's driver stops indexing its shader cache past this size, and the game stalls again
+/// (larp's `docs/linux.md`).
+#[cfg(target_os = "linux")]
+const NVIDIA_CACHE_INDEXED: u64 = 4 * GIB;
 
 /// An amount the way it is written on the box, and the least a computer of that size reports.
 struct Amount {
@@ -82,6 +92,9 @@ pub struct Needs {
     /// its shader heap only then.
     #[cfg(windows)]
     pub larp: Option<PathBuf>,
+    /// The Proton page's HDR switch.
+    #[cfg(target_os = "linux")]
+    pub hdr: bool,
 }
 
 /// Whether the game runs in the sandbox, and what a trial of it said.
@@ -97,6 +110,23 @@ pub enum Sandbox {
     NamespacesForbidden {
         message: String,
     },
+}
+
+#[cfg(target_os = "linux")]
+impl Sandbox {
+    /// What a trial of the sandbox, [`sandbox::check`], said.
+    #[must_use]
+    pub fn tried(trial: Result<(), sandbox::Error>) -> Self {
+        match trial {
+            Ok(()) => Self::Works,
+            Err(sandbox::Error::BubblewrapMissing) => Self::BubblewrapMissing,
+            Err(sandbox::Error::NamespacesForbidden { message }) => {
+                Self::NamespacesForbidden { message }
+            }
+            // The start names what fails; the check cannot say more than that nobody tried.
+            Err(_) => Self::Untried,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +229,19 @@ pub enum Problem {
         needed: u64,
         missing: u64,
     },
+    /// NVIDIA's kernel mode setting is off, which the sandbox's Wayland window on its card needs.
+    NvidiaModesetOff,
+    /// A device node of NVIDIA's driver that the sandbox gives the game is missing, also after
+    /// `nvidia-modprobe` was asked to make it. `node` is its path, `/dev/dri/renderD*` for a render
+    /// node of any number.
+    NvidiaDeviceMissing {
+        node: PathBuf,
+    },
+    /// This user may not read and write a device node of NVIDIA's driver: neither as its owner, nor
+    /// in its group, nor as anyone.
+    NvidiaDeviceLocked {
+        node: PathBuf,
+    },
 
     /// Nobody could ask the drivers, and that is not the drivers' fault.
     CardsUnknown {
@@ -240,6 +283,19 @@ pub enum Problem {
     NoDesktopPortal {
         package: Option<&'static str>,
     },
+    /// NVIDIA's driver is at least the one vkd3d-proton asks for and older than `wanted`, the first
+    /// after the builds on which the game crashed and hung more often.
+    FaultyNvidiaDriver {
+        found: String,
+        wanted: &'static str,
+    },
+    /// NVIDIA's own shader cache in `folder` holds `size` bytes, more than its index covers.
+    FullNvidiaShaderCache {
+        folder: PathBuf,
+        size: u64,
+    },
+    /// HDR is on for an NVIDIA card, where nobody has tried it.
+    HdrOnNvidia,
 
     /// Microsoft's Visual C++ 2015-2022 runtime files that `larp.exe` loads, missing both beside it
     /// and in Windows' own folder.
@@ -311,6 +367,9 @@ impl Problem {
             | Self::PlainPulseAudio { .. }
             | Self::NamespacesForbidden { .. }
             | Self::TooLittleSpace { .. }
+            | Self::NvidiaModesetOff
+            | Self::NvidiaDeviceMissing { .. }
+            | Self::NvidiaDeviceLocked { .. }
             | Self::NoVisualCppRuntime { .. }
             | Self::IncompleteLarp { .. } => true,
             Self::CardsUnknown { .. }
@@ -322,6 +381,9 @@ impl Problem {
             | Self::LowSpaceForShaders { .. }
             | Self::NoNtsync { .. }
             | Self::NoDesktopPortal { .. }
+            | Self::FaultyNvidiaDriver { .. }
+            | Self::FullNvidiaShaderCache { .. }
+            | Self::HdrOnNvidia
             | Self::CapabilitiesUnknown { .. }
             | Self::SmallShaderHeap { .. }
             | Self::NotHighPerformance { .. }
@@ -349,7 +411,18 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         Some(error) => vec![asking_failed(error, &facts)],
         None => about_cards(card.as_ref(), &cards, &facts),
     };
-    problems.extend(about_system(needs, &facts));
+    // NVIDIA's own driver alone opens these nodes, and only in the sandbox can it not make them.
+    let nvidia = card
+        .as_ref()
+        .filter(|card| card.driver.id == DriverId::Nvidia && needs.sandbox != Sandbox::Off)
+        .map(|_| system::nvidia_devices(computer));
+    problems.extend(about_system(needs, &facts, nvidia));
+    if card
+        .as_ref()
+        .is_some_and(|card| card.maker == Maker::Nvidia)
+    {
+        problems.extend(about_nvidia(needs));
+    }
     // Stable: what blocks stays in its order, and so does the advice.
     problems.sort_by_key(|problem| !problem.blocks());
     Report {
@@ -472,6 +545,7 @@ fn judge(card: &Card) -> Vec<Problem> {
     }
     problems.extend(too_little_video_memory(card));
     problems.extend(old_driver.map(Problem::OldGraphicsDriver));
+    problems.extend(faulty_nvidia_driver(card));
     if card.missing.is_empty() && !card.full_ray_tracing {
         problems.push(Problem::PartialRayTracing {
             card: card.name.clone(),
@@ -550,11 +624,40 @@ fn old_driver(card: &Card) -> Option<OldDriver> {
     })
 }
 
+/// A driver below vkd3d-proton's floor is [`old_driver`]'s, and a card that lacks a feature does
+/// not start the game on this driver, so the crashes of a running game are no advice for it.
 #[cfg(target_os = "linux")]
-fn about_system(needs: &Needs, facts: &Facts) -> Vec<Problem> {
+fn faulty_nvidia_driver(card: &Card) -> Option<Problem> {
+    let (advised, wanted) = ADVISED_NVIDIA;
+    let faulty = OLDEST_NVIDIA.0..advised;
+    let applies = card.driver.id == DriverId::Nvidia && card.missing.is_empty();
+    (applies && faulty.contains(&card.driver.number)).then(|| Problem::FaultyNvidiaDriver {
+        found: card.driver.version.clone(),
+        wanted,
+    })
+}
+
+/// Advice for an NVIDIA card whatever its driver: what the start sets for NVIDIA's own shader cache
+/// and for HDR.
+#[cfg(target_os = "linux")]
+fn about_nvidia(needs: &Needs) -> Vec<Problem> {
+    let folder = setup::nvidia_shader_cache(&needs.data_folder);
+    let size = system::size_of(&folder);
+    let mut problems = Vec::new();
+    if size > NVIDIA_CACHE_INDEXED {
+        problems.push(Problem::FullNvidiaShaderCache { folder, size });
+    }
+    if needs.hdr {
+        problems.push(Problem::HdrOnNvidia);
+    }
+    problems
+}
+
+#[cfg(target_os = "linux")]
+fn about_system(needs: &Needs, facts: &Facts, nvidia: Option<NvidiaDevices>) -> Vec<Problem> {
     let mut problems: Vec<Problem> = about_memory(facts.memory).into_iter().collect();
     if needs.sandbox != Sandbox::Off {
-        problems.extend(about_sandbox(&needs.sandbox, facts));
+        problems.extend(about_sandbox(&needs.sandbox, facts, nvidia));
     }
     problems.extend(match &facts.python {
         Installed::Absent => Some(Problem::MissingProgram {
@@ -577,9 +680,9 @@ fn about_system(needs: &Needs, facts: &Facts) -> Vec<Problem> {
     problems
 }
 
-/// What only the sandbox needs.
+/// What only the sandbox needs. `nvidia` is there when the game runs on NVIDIA's own driver.
 #[cfg(target_os = "linux")]
-fn about_sandbox(sandbox: &Sandbox, facts: &Facts) -> Vec<Problem> {
+fn about_sandbox(sandbox: &Sandbox, facts: &Facts, nvidia: Option<NvidiaDevices>) -> Vec<Problem> {
     let mut problems = Vec::new();
     if facts.wayland.is_none() {
         problems.push(Problem::NoWaylandSession);
@@ -594,6 +697,23 @@ fn about_sandbox(sandbox: &Sandbox, facts: &Facts) -> Vec<Problem> {
             rule: facts.namespace_rule,
         }),
         Sandbox::Off | Sandbox::Works | Sandbox::Untried => {}
+    }
+    if let Some(nvidia) = nvidia {
+        if !nvidia.modeset {
+            problems.push(Problem::NvidiaModesetOff);
+        }
+        problems.extend(
+            nvidia
+                .missing
+                .into_iter()
+                .map(|node| Problem::NvidiaDeviceMissing { node }),
+        );
+        problems.extend(
+            nvidia
+                .locked
+                .into_iter()
+                .map(|node| Problem::NvidiaDeviceLocked { node }),
+        );
     }
     // Before PulseAudio: installing pipewire-pulse cannot help a PipeWire too old for the sandbox.
     if let Installed::There(version) = &facts.pipewire {

@@ -266,7 +266,6 @@ fn presets_set_what_the_research_gives_for_each_card() {
                 "LARP_UPSCALER_SCALE=quality (larp)",
                 "LARP_TEXTURE_DETAIL=full (larp)",
                 "LARP_FRAME_GENERATION=off (larp)",
-                "LARP_FRAME_GENERATOR=dlss (larp)",
                 "LARP_FRAME_RATE=60 (larp)",
                 "LARP_REFLEX=boost (larp)",
                 "LARP_DISPLAY_MODE=borderless (larp)",
@@ -396,9 +395,9 @@ fn files_are_the_measured_ones() {
     let components = [
         (
             &list.proton,
-            "GE-Proton11-17",
+            "GE-Proton11-19",
             vec![
-                "598770705 2ea856b78585da26858095001c2f41daae4b418c024d26aa752e7b260fe94c78 tar.gz https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-17/GE-Proton11-17-x86_64.tar.gz",
+                "599002993 84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f tar.gz https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-19/GE-Proton11-19-x86_64.tar.gz",
             ],
         ),
         (
@@ -885,7 +884,7 @@ fn fixes_for_the_game_files_say_the_game_files() {
 }
 
 #[test]
-fn proton_steps_name_the_tested_proton() {
+fn proton_steps_name_the_list_s_proton() {
     let list = built_in();
     let steps: Vec<(&str, &Remedy)> = list
         .fixes
@@ -893,15 +892,35 @@ fn proton_steps_name_the_tested_proton() {
         .filter(|fix| fix.id.contains("proton"))
         .map(|fix| (fix.id.as_str(), &fix.remedy))
         .collect();
-    let tested =
-        Remedy::Step("Use GE-Proton 11-17, the Proton Sixstar was tested with.".to_owned());
+    // No game has started on it here, so no step calls it tested.
+    let listed = Remedy::Step("PLACEHOLDER(copy) Use GE-Proton 11-19.".to_owned());
     assert_eq!(
         steps,
         [
-            ("nvidia-proton-compiler", &tested),
-            ("nvidia-proton-first-frame", &tested),
+            ("nvidia-proton-compiler", &listed),
+            ("nvidia-proton-first-frame", &listed),
         ]
     );
+}
+
+/// NVIDIA's clothing workaround is the person's to turn on, and the list carries no shader-heap
+/// setting for Linux.
+#[test]
+fn no_preset_or_fix_of_the_list_sets_an_nvidia_workaround() {
+    let list = built_in();
+    let workarounds: Vec<&str> = list
+        .presets
+        .iter()
+        .flat_map(|preset| preset.settings.iter().map(|choice| choice.setting.name()))
+        .chain(list.fixes.iter().filter_map(|fix| match &fix.remedy {
+            Remedy::Setting(setting) => Some(setting.name()),
+            Remedy::Step(_) => None,
+        }))
+        .filter(|name| ["VKD3D_DISABLE_EXTENSIONS", "DXVK_NVAPI_DRS_SETTINGS"].contains(name))
+        .collect();
+    assert_eq!(workarounds, Vec::<&str>::new());
+    assert!(!BUILT_IN.contains("VKD3D_DISABLE_EXTENSIONS"));
+    assert!(!BUILT_IN.contains("DXVK_NVAPI_DRS_SETTINGS"));
 }
 
 #[test]
@@ -939,11 +958,14 @@ fn no_sentence_of_the_list_carries_the_mark() {
             "radeon-rx-9000-mesa",
         ]
     );
+    // Only the two Proton steps wait for their words.
     let marked: Vec<&str> = BUILT_IN
         .lines()
         .filter(|line| line.contains("PLACEHOLDER(copy)"))
+        .map(str::trim)
         .collect();
-    assert_eq!(marked, Vec::<&str>::new());
+    let step = r#""step": "PLACEHOLDER(copy) Use GE-Proton 11-19.""#;
+    assert_eq!(marked, [step, step]);
 }
 
 #[test]

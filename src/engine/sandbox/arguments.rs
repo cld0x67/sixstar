@@ -70,6 +70,10 @@ const CONFIGURATION: [&str; 40] = [
 /// What of `/sys` the graphics drivers and Wine need besides the cards themselves: the processors
 /// and memory, and the links that lead from a device node to its card.
 const HARDWARE: [&str; 4] = ["bus/pci", "class/drm", "dev/char", "devices/system"];
+/// The kernel's modules of NVIDIA's driver, `nvidia` and those named after it, in `/sys/module`:
+/// umu's runtime, Steam's container, reads the driver's version there to find its libraries.
+const NVIDIA_MODULES: &str = "module";
+const NVIDIA: &[u8] = b"nvidia";
 
 /// Runs inside the sandbox before the game. It makes `HOME` there, where a link that an earlier
 /// game left in its folder leads nowhere, then says so on its standard input, a socket, and waits
@@ -103,7 +107,7 @@ pub(super) fn add(
     // Nothing may be mounted over a part of `/proc`: the kernel then refuses Proton's container
     // a `/proc` of its own (measured 2026-12-10 on Linux 7.3.8).
     layout.command.args(["--proc", "/proc"]);
-    layout.devices(&sandbox.controllers)?;
+    layout.devices(Path::new("/dev"), &sandbox.controllers)?;
     for folder in ["/dev/shm", "/run", "/tmp", "/var/tmp"] {
         layout.command.args(["--tmpfs", folder]);
     }
@@ -229,11 +233,16 @@ impl Layout<'_> {
         for card in cards(sys)? {
             self.same(&card)?;
         }
+        let modules = sys.join(NVIDIA_MODULES);
+        for name in names(&modules)? {
+            if name.as_bytes().starts_with(NVIDIA) {
+                self.same(&modules.join(name))?;
+            }
+        }
         Ok(())
     }
 
-    fn devices(&mut self, controllers: &[InputNode]) -> io::Result<()> {
-        let dev = Path::new("/dev");
+    fn devices(&mut self, dev: &Path, controllers: &[InputNode]) -> io::Result<()> {
         self.command.arg("--dev").arg(dev);
         for node in graphics_nodes(dev)? {
             self.bind("--dev-bind", &node, &node);
@@ -409,6 +418,94 @@ mod tests {
             platform,
         ]);
         assert_eq!(cards(&sys).unwrap(), expected);
+    }
+
+    /// A computer with NVIDIA's card, its modules and its persistence daemon's socket, and devices
+    /// and modules of others, in folders of the test's own.
+    #[test]
+    fn nvidia_gets_its_nodes_and_modules_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(root.path()).unwrap();
+        for folder in [
+            "sys/bus/pci/devices",
+            "sys/class/drm",
+            "sys/class/net",
+            "sys/dev/char",
+            "sys/devices/system",
+            "sys/module/amdgpu",
+            "sys/module/nvidia/parameters",
+            "sys/module/nvidia_drm/parameters",
+            "sys/module/nvidia_modeset",
+            "sys/module/nvidia_uvm",
+            "sys/module/snd_hda_intel",
+            "dev/dri",
+            "dev/input",
+            "dev/nvidia-caps",
+            "dev/snd",
+            "run/nvidia-persistenced",
+        ] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for (file, text) in [
+            ("sys/module/nvidia/version", "620.85.02\n"),
+            ("sys/module/nvidia_drm/parameters/modeset", "Y\n"),
+            ("dev/hidraw0", ""),
+            ("dev/kmsg", ""),
+            ("dev/ntsync", ""),
+            ("dev/nvidia-modeset", ""),
+            ("dev/nvidia-uvm", ""),
+            ("dev/nvidia-uvm-tools", ""),
+            ("dev/nvidia0", ""),
+            ("dev/nvidiactl", ""),
+            ("dev/uinput", ""),
+            ("run/nvidia-persistenced/socket", ""),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let mut command = Command::new("bwrap");
+        let mut layout = Layout {
+            command: &mut command,
+            files: Vec::new(),
+        };
+        layout.hardware(&root.join("sys")).unwrap();
+        layout.devices(&root.join("dev"), &[]).unwrap();
+
+        let arguments: Vec<String> = command
+            .get_args()
+            .map(|argument| {
+                argument
+                    .to_str()
+                    .unwrap()
+                    .replace(root.to_str().unwrap(), "")
+            })
+            .collect();
+        let mut expected = Vec::new();
+        for shown in [
+            "/sys/bus/pci",
+            "/sys/class/drm",
+            "/sys/dev/char",
+            "/sys/devices/system",
+            "/sys/module/nvidia",
+            "/sys/module/nvidia_drm",
+            "/sys/module/nvidia_modeset",
+            "/sys/module/nvidia_uvm",
+        ] {
+            expected.extend(["--ro-bind", shown, shown]);
+        }
+        expected.extend(["--dev", "/dev"]);
+        for node in [
+            "/dev/dri",
+            "/dev/ntsync",
+            "/dev/nvidia-caps",
+            "/dev/nvidia-modeset",
+            "/dev/nvidia-uvm",
+            "/dev/nvidia-uvm-tools",
+            "/dev/nvidia0",
+            "/dev/nvidiactl",
+        ] {
+            expected.extend(["--dev-bind", node, node]);
+        }
+        assert_eq!(arguments, expected);
     }
 
     #[test]

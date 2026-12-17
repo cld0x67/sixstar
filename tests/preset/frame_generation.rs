@@ -139,7 +139,6 @@ fn amd_frame_generation_is_off_in_high_and_very_high() {
                 "LARP_UPSCALER_SCALE=quality (larp)",
                 "LARP_TEXTURE_DETAIL=full (larp)",
                 "LARP_FRAME_GENERATION=off (larp)",
-                "LARP_FRAME_GENERATOR=dlss (larp)",
                 "LARP_FRAME_RATE=60 (larp)",
                 "LARP_REFLEX=boost (larp)",
                 "LARP_DISPLAY_MODE=borderless (larp)",
@@ -454,5 +453,87 @@ fn person_turns_frame_generation_on_for_amd_in_high_and_very_high() {
         (3840, 2160),
         &very_high,
         &very_high_on,
+    );
+}
+
+/// DLSS frame generation needs an RTX 40 card or newer, and larp never replaces a generator it was
+/// told to use: below RTX 40 the preset names none, so larp takes one that works.
+#[test]
+fn person_turns_frame_generation_on_below_rtx_40_without_dlss_as_the_generator() {
+    let high = |generation: &'static str| {
+        [
+            "--console=series-s (larp)",
+            "LARP_RESOLUTION=2560x1440 (larp)",
+            "LARP_UPSCALER=dlss (larp)",
+            "LARP_UPSCALER_SCALE=quality (larp)",
+            "LARP_TEXTURE_DETAIL=full (larp)",
+            generation,
+            "LARP_FRAME_RATE=60 (larp)",
+            "LARP_REFLEX=boost (larp)",
+            "LARP_DISPLAY_MODE=borderless (larp)",
+        ]
+    };
+    for (name, mib) in [
+        ("NVIDIA GeForce RTX 2080 Ti", 11264),
+        ("NVIDIA GeForce RTX 3080", 10240),
+    ] {
+        turns_on(
+            "high",
+            card(name, Some(CardMaker::Nvidia), Some(mib)),
+            (2560, 1440),
+            &high("LARP_FRAME_GENERATION=off (larp)"),
+            &high("LARP_FRAME_GENERATION=2x (person)"),
+        );
+    }
+    let very_high = |generation: &'static str| {
+        [
+            "--console=series-x (larp)",
+            "LARP_RESOLUTION=2560x1440 (larp)",
+            "LARP_UPSCALER=dlss (larp)",
+            "LARP_UPSCALER_SCALE=quality (larp)",
+            "LARP_TEXTURE_DETAIL=full (larp)",
+            generation,
+            "LARP_FRAME_RATE=60 (larp)",
+            "LARP_REFLEX=boost (larp)",
+            "LARP_DISPLAY_MODE=borderless (larp)",
+        ]
+    };
+    turns_on(
+        "very-high",
+        card(
+            "NVIDIA GeForce RTX 3090",
+            Some(CardMaker::Nvidia),
+            Some(24576),
+        ),
+        (2560, 1440),
+        &very_high("LARP_FRAME_GENERATION=off (larp)"),
+        &very_high("LARP_FRAME_GENERATION=2x (person)"),
+    );
+
+    // From RTX 40 on, DLSS stays the generator.
+    let rtx_40 = |generation: &'static str| {
+        [
+            "--console=series-s (larp)",
+            "LARP_RESOLUTION=2560x1440 (larp)",
+            "LARP_UPSCALER=dlss (larp)",
+            "LARP_UPSCALER_SCALE=quality (larp)",
+            "LARP_TEXTURE_DETAIL=full (larp)",
+            generation,
+            "LARP_FRAME_GENERATOR=dlss (larp)",
+            "LARP_FRAME_RATE=60 (larp)",
+            "LARP_REFLEX=boost (larp)",
+            "LARP_DISPLAY_MODE=borderless (larp)",
+        ]
+    };
+    turns_on(
+        "high",
+        card(
+            "NVIDIA GeForce RTX 4070",
+            Some(CardMaker::Nvidia),
+            Some(12282),
+        ),
+        (2560, 1440),
+        &rtx_40("LARP_FRAME_GENERATION=2x (larp)"),
+        &rtx_40("LARP_FRAME_GENERATION=2x (person)"),
     );
 }

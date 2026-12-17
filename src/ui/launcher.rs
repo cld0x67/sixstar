@@ -1016,7 +1016,11 @@ impl Worker {
         let sender = self.sender.clone();
         // The card of the last check picks larp's release, whose size the space is judged on.
         let card = self.known_card.clone();
-        let (updates, proton) = (self.updates.clone(), self.more.proton.clone());
+        let (updates, proton, hdr) = (
+            self.updates.clone(),
+            self.more.proton.clone(),
+            self.more.hdr,
+        );
         self.spawn("check", move || {
             let files = updates
                 .as_ref()
@@ -1029,6 +1033,7 @@ impl Worker {
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
+                hdr,
             };
             let report = ask(&needs);
             // The card this check found picks larp's release, so a larp that differs by card

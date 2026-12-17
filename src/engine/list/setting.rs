@@ -345,6 +345,14 @@ pub static ALLOWED: &[Allowed] = &[
          else",
     ),
     variable(
+        "VKD3D_DISABLE_EXTENSIONS",
+        // The one value larp's docs give, against clothes stretched into spikes on NVIDIA's
+        // driver; another would hide an extension nobody checked.
+        Values::OneOf(&["VK_NV_raw_access_chains"]),
+        "hides one Vulkan extension of NVIDIA's from vkd3d-proton, which then draws without it, \
+         and changes nothing else",
+    ),
+    variable(
         "WINEDEBUG",
         Values::Pathless,
         "sets which Wine debug channels write to the run log and changes nothing else",
