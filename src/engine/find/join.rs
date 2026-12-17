@@ -6,7 +6,8 @@
 //!
 //! The game can write in the joined folder and beside it. Nothing in there is
 //! followed, and only a link is ever removed: one whose name and target both
-//! stand in the record of the links made here. That record lies beside the
+//! stand in the record of the links made here, or on Windows the empty folder
+//! of a junction cut short under a name the record holds. That record lies beside the
 //! joined folder, under its name with `.links` added, and is written before the
 //! links change, so a call that was cut short is completed by the next one.
 //!
@@ -165,8 +166,10 @@ pub fn join(originals: &Originals<'_>, folder: &Path) -> Result<Joined, JoinErro
 
 /// Everything here that knows how this system links a file or folder.
 mod link {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::{fs, io};
+
+    use super::Place;
 
     /// Makes a link, unless something lies in its place already.
     #[cfg(unix)]
@@ -174,16 +177,106 @@ mod link {
         std::os::unix::fs::symlink(original, link)
     }
 
-    /// A symlink needs a privilege Windows gives no normal program; the launcher tells the person
-    /// to give it or the joined folder cannot be made.
+    /// Makes a link that needs no privilege where Windows has one: a junction for a folder, a
+    /// second name for a file. A symlink, which only an administrator or Developer Mode may make,
+    /// stands for a file on another drive than the joined folder, and for a link to a file the game
+    /// folder holds, whose target a second name would read from the joined folder.
     #[cfg(windows)]
     pub(super) fn make(original: &Path, link: &Path) -> io::Result<()> {
-        std::os::windows::fs::symlink_dir(original, link)
+        use std::os::windows::fs::{FileTypeExt, symlink_file};
+
+        let kind = fs::symlink_metadata(original)?.file_type();
+        if kind.is_dir() || kind.is_symlink_dir() {
+            junction::create(original, link)
+        } else if kind.is_symlink() {
+            symlink_file(original, link)
+        } else {
+            match fs::hard_link(original, link) {
+                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                    symlink_file(original, link)
+                }
+                made => made,
+            }
+        }
     }
 
     /// Removes a link and leaves what it leads to.
+    #[cfg(unix)]
     pub(super) fn remove(link: &Path) -> io::Result<()> {
         fs::remove_file(link)
+    }
+
+    /// A junction, a folder's symlink and the empty folder of a junction cut short go as folders:
+    /// removing a folder never takes one that holds anything.
+    #[cfg(windows)]
+    pub(super) fn remove(link: &Path) -> io::Result<()> {
+        use std::os::windows::fs::FileTypeExt;
+
+        let kind = fs::symlink_metadata(link)?.file_type();
+        if kind.is_dir() || kind.is_symlink_dir() {
+            fs::remove_dir(link)
+        } else {
+            fs::remove_file(link)
+        }
+    }
+
+    /// The target a link names, spelled as an original is.
+    #[cfg(unix)]
+    pub(super) fn target(named: PathBuf) -> PathBuf {
+        named
+    }
+
+    /// A junction and a symlink to a full path name it with `\\?\` in front.
+    #[cfg(windows)]
+    pub(super) fn target(named: PathBuf) -> PathBuf {
+        crate::engine::state::without_verbatim(named)
+    }
+
+    /// What lies at `path` when it is no symlink: on Unix never a link made here.
+    #[cfg(unix)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the Windows body reads the place, and the caller keeps this one shape"
+    )]
+    pub(super) fn other(
+        _path: &Path,
+        _metadata: &fs::Metadata,
+        _leads_to: &[&Path],
+    ) -> io::Result<Place> {
+        Ok(Place::Other)
+    }
+
+    /// A file that is one of `leads_to` under a second name is the link made to it here. An empty
+    /// folder is a junction cut short between making its folder and pointing it.
+    ///
+    /// An original counts only where it lies outside the joined folder once its links are
+    /// followed: the record can name a file in there, and removing a second name then leaves the
+    /// file under the first.
+    #[cfg(windows)]
+    pub(super) fn other(
+        path: &Path,
+        metadata: &fs::Metadata,
+        leads_to: &[&Path],
+    ) -> io::Result<Place> {
+        use super::super::{identity, resolve};
+
+        if metadata.is_dir() {
+            let is_empty = fs::read_dir(path)?.next().is_none();
+            return Ok(if is_empty {
+                Place::Unfinished
+            } else {
+                Place::Other
+            });
+        }
+        let own = identity(path)?;
+        let folder = path.parent().unwrap_or(path);
+        Ok(leads_to
+            .iter()
+            .find(|original| {
+                resolve(original).is_ok_and(|real| !real.starts_with(folder))
+                    && identity(original).is_ok_and(|identity| identity == own)
+            })
+            .map_or(Place::Other, |original| Place::Link(original.to_path_buf())))
     }
 }
 
@@ -298,10 +391,18 @@ impl<'a> Plan<'a> {
         for (name, original) in links {
             let path = folder.join(name);
             let targets = recorded.get(name);
-            match Place::look_at(&path)? {
+            let leads_to: Vec<&Path> = std::iter::once(original.as_path())
+                .chain(targets.into_iter().flatten().map(PathBuf::as_path))
+                .collect();
+            match Place::look_at(&path, &leads_to)? {
                 Place::Vacant => plan.missing.push((path, original)),
                 Place::Link(target) if target == *original => {}
                 Place::Link(target) if targets.is_some_and(|made| made.contains(&target)) => {
+                    plan.stale.push(path.clone());
+                    plan.missing.push((path, original));
+                }
+                #[cfg(windows)]
+                Place::Unfinished if targets.is_some() => {
                     plan.stale.push(path.clone());
                     plan.missing.push((path, original));
                 }
@@ -311,6 +412,8 @@ impl<'a> Plan<'a> {
                     plan.kept.push(path);
                 }
                 Place::Link(_) | Place::Other => in_the_way.push(path),
+                #[cfg(windows)]
+                Place::Unfinished => in_the_way.push(path),
             }
             plan.record
                 .insert(name.clone(), BTreeSet::from([original.clone()]));
@@ -323,9 +426,12 @@ impl<'a> Plan<'a> {
                 continue;
             }
             let path = folder.join(name);
-            match Place::look_at(&path)? {
+            let leads_to: Vec<&Path> = targets.iter().map(PathBuf::as_path).collect();
+            match Place::look_at(&path, &leads_to)? {
                 Place::Vacant => {}
                 Place::Link(target) if targets.contains(&target) => plan.stale.push(path),
+                #[cfg(windows)]
+                Place::Unfinished => plan.stale.push(path),
                 // The game's own version stays known as one, for when its
                 // original is wanted again.
                 Place::Link(_) | Place::Other => {
@@ -342,14 +448,20 @@ enum Place {
     Vacant,
     /// A link, and the target it names.
     Link(PathBuf),
+    /// The empty folder a junction leaves when it is cut short before it points anywhere.
+    #[cfg(windows)]
+    Unfinished,
     Other,
 }
 
 impl Place {
-    fn look_at(path: &Path) -> Result<Self, JoinError> {
+    /// Looks at the place of a link to one of `leads_to`.
+    fn look_at(path: &Path, leads_to: &[&Path]) -> Result<Self, JoinError> {
         match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_symlink() => fs::read_link(path).map(Self::Link),
-            Ok(_) => Ok(Self::Other),
+            Ok(metadata) if metadata.is_symlink() => {
+                fs::read_link(path).map(|target| Self::Link(link::target(target)))
+            }
+            Ok(metadata) => link::other(path, &metadata, leads_to),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Vacant),
             Err(error) => Err(error),
         }
@@ -368,6 +480,8 @@ fn without_links(folder: &Path) -> Result<PathBuf, JoinError> {
     for step in parent.ancestors() {
         match fs::canonicalize(step) {
             Ok(step_real) => {
+                #[cfg(windows)]
+                let step_real = crate::engine::state::without_verbatim(step_real);
                 real = full
                     .strip_prefix(step)
                     .map_or(real, |rest| step_real.join(rest));

@@ -14,6 +14,8 @@
 //!
 //! Only the picked path's own links are resolved: a link met during a search is
 //! never followed, so no link can lead a search out of the folders it searches.
+//! A file whose bytes a cloud drive keeps elsewhere is named and never read, and
+//! a search from a drive's root in macOS's `/Volumes` stays on that drive.
 //!
 //! Several matches are never decided between. Every match carries where it was
 //! found, an answer names the names it looked for and the folders it searched
@@ -438,12 +440,12 @@ pub fn folder_from_exe(picked: &Path, cancel: &Cancel) -> Result<ExeAnswer, Stop
 
     let mut near = vec![(own_folder.to_path_buf(), FolderPlace::ExeFolder)];
     near.extend(hunt.folders_in(own_folder, FolderPlace::InSubfolder)?);
-    if let Some(above) = own_folder.parent() {
+    if let Some(above) = folder_above(own_folder) {
         near.push((above.to_path_buf(), FolderPlace::Above));
         let mut beside = hunt.folders_in(above, FolderPlace::Beside)?;
         beside.retain(|(folder, _)| folder != own_folder);
         near.append(&mut beside);
-        if let Some(higher) = above.parent() {
+        if let Some(higher) = folder_above(above) {
             near.push((higher.to_path_buf(), FolderPlace::AboveTwoLevels));
         }
     }
@@ -481,6 +483,9 @@ pub fn folder_from_exe(picked: &Path, cancel: &Cancel) -> Result<ExeAnswer, Stop
         looked_in,
         ..
     } = hunt;
+    for folder in &mut found {
+        folder.path = search.as_listed(&folder.path);
+    }
     found.sort_by(|left, right| (left.place, &left.path).cmp(&(right.place, &right.path)));
     let found = search.distinct(found, |folder| &folder.path)?;
     let looked_in = search.distinct(looked_in, PathBuf::as_path)?;
@@ -532,9 +537,13 @@ pub(crate) fn characters(path: &Path) -> Result<(), Refused> {
     }
 }
 
-/// Resolves the picked path, following links in the pick itself.
+/// Resolves the picked path, following links in the pick itself. On Windows the path is spelled as
+/// the person sees it, without the `\\?\` that `canonicalize` puts in front.
 fn resolve(picked: &Path) -> Result<PathBuf, Stop> {
-    fs::canonicalize(picked).map_err(|_| Stop::Missing(picked.to_path_buf()))
+    let resolved = fs::canonicalize(picked).map_err(|_| Stop::Missing(picked.to_path_buf()))?;
+    #[cfg(windows)]
+    let resolved = super::state::without_verbatim(resolved);
+    Ok(resolved)
 }
 
 fn unreadable(picked: &Path, error: &io::Error) -> Stop {
@@ -707,18 +716,67 @@ impl<'a> Search<'a> {
         }
         Ok(kept)
     }
+
+    /// The path spelled as its folder's entries spell it. On a drive that ignores case, or on
+    /// macOS also the composed and decomposed forms of a letter, a look at a name as the config
+    /// spells it finds the file under the config's spelling.
+    fn as_listed(&self, path: &Path) -> PathBuf {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return path.to_path_buf();
+        };
+        let Some(listing) = self.listings.get(folder) else {
+            return path.to_path_buf();
+        };
+        let entries = listing.entries.iter().map(|entry| entry.path.as_path());
+        if entries.clone().any(|entry| entry.file_name() == Some(name)) {
+            return path.to_path_buf();
+        }
+        // Two names alike are two files on a drive that tells case apart.
+        let Ok(own) = identity(path) else {
+            return path.to_path_buf();
+        };
+        entries
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .is_some_and(|entry| same_name(entry, name))
+            })
+            .find(|entry| identity(entry).is_ok_and(|identity| identity == own))
+            .unwrap_or(path)
+            .to_path_buf()
+    }
 }
 
-/// What the file is, so that two names of one file count once: on Unix the device and inode of
-/// the link itself, on Windows the volume serial number and the file index.
+/// The folder above, unless that is where the system keeps its drives: macOS mounts every drive in
+/// `/Volumes`, and a search from the root of one never looks at the others.
+fn folder_above(folder: &Path) -> Option<&Path> {
+    folder
+        .parent()
+        .filter(|parent| !(cfg!(target_os = "macos") && *parent == Path::new("/Volumes")))
+}
+
+/// What the file is, so that two names of one file count once: of the link itself, on Unix the
+/// device and inode, on Windows the volume serial number and the file index.
 #[cfg(unix)]
 fn identity(path: &Path) -> io::Result<(u64, u64)> {
     fs::symlink_metadata(path).map(|metadata| (metadata.dev(), metadata.ino()))
 }
 
+/// The file is opened for no access, as `symlink_metadata` opens it: a cloud drive is not asked
+/// for its bytes, and a file this user may not read has an identity too.
 #[cfg(windows)]
-fn identity(path: &Path) -> io::Result<same_file::Handle> {
-    same_file::Handle::from_path(path)
+fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// Lets a folder be opened.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(path)?;
+    let information = winapi_util::file::information(&file)?;
+    Ok((information.volume_serial_number(), information.file_index()))
 }
 
 /// Looks for the game folder one level below a picked folder without a config.
@@ -785,7 +843,7 @@ fn search_exe(
 ) -> Result<ExeLook, Stop> {
     let mut hunt = ExeHunt::new(search, &wanted);
     hunt.look_at_exact(game_folder, ExePlace::InFolder)?;
-    if let Some(outer) = game_folder.parent() {
+    if let Some(outer) = folder_above(game_folder) {
         hunt.look_at_exact(outer, ExePlace::LooseBesideFolder)?;
     }
     // Of folders lying side by side, the exes spelled the way the config spells
@@ -796,12 +854,16 @@ fn search_exe(
     let inside = hunt.look_through(&inside, ExePlace::InSubfolder)?;
     hunt.look_through(&inside, ExePlace::InSubfolderTwoLevels)?;
 
-    if let Some(outer) = game_folder.parent() {
+    if let Some(outer) = folder_above(game_folder) {
         let beside = hunt.look_through(&[outer.to_path_buf()], ExePlace::LooseBesideFolder)?;
         let listing = hunt.search.list(outer)?;
         let is_one_place =
             how == GameFolderHow::Below || was_unpacked_into(outer, &listing, game_folder);
-        let above = if is_one_place { outer.parent() } else { None };
+        let above = if is_one_place {
+            folder_above(outer)
+        } else {
+            None
+        };
         if let Some(above) = above {
             hunt.look_at_exact(above, ExePlace::LooseBesideOuterFolder)?;
         }
@@ -823,6 +885,9 @@ fn search_exe(
         looked_in,
         ..
     } = hunt;
+    for exe in &mut found {
+        exe.path = search.as_listed(&exe.path);
+    }
     found.sort_by(|left, right| (left.place, &left.path).cmp(&(right.place, &right.path)));
     Ok(ExeLook {
         found: search.distinct(found, |exe| &exe.path)?,
@@ -835,10 +900,10 @@ fn search_exe(
 /// A search for the exes one config names.
 struct ExeHunt<'h, 'c> {
     search: &'h mut Search<'c>,
-    /// The names that count anywhere, in lower case.
+    /// The names that count anywhere, [`folded`].
     anywhere: HashSet<String>,
-    /// The names that came with a path and count only below the game folder, in
-    /// lower case: that path must never widen the search.
+    /// The names that came with a path and count only below the game folder,
+    /// [`folded`]: that path must never widen the search.
     below_only: HashSet<String>,
     wanted: &'h [String],
     visited: HashSet<PathBuf>,
@@ -850,16 +915,16 @@ impl<'h, 'c> ExeHunt<'h, 'c> {
     fn new(search: &'h mut Search<'c>, wanted: &'h [String]) -> Self {
         let (below_only, anywhere): (Vec<_>, Vec<_>) =
             wanted.iter().partition(|name| holds_path(name));
-        let lower = |names: Vec<&String>| {
+        let fold = |names: Vec<&String>| {
             names
                 .into_iter()
-                .map(|name| base_name(name).to_lowercase())
+                .map(|name| folded(base_name(name)))
                 .collect()
         };
         Self {
             search,
-            anywhere: lower(anywhere),
-            below_only: lower(below_only),
+            anywhere: fold(anywhere),
+            below_only: fold(below_only),
             wanted,
             visited: HashSet::new(),
             found: Vec::new(),
@@ -871,7 +936,7 @@ impl<'h, 'c> ExeHunt<'h, 'c> {
         let Some(name) = path.file_name().and_then(OsStr::to_str) else {
             return false;
         };
-        let name = name.to_lowercase();
+        let name = folded(name);
         self.anywhere.contains(&name)
             || (place.is_below_game_folder() && self.below_only.contains(&name))
     }
@@ -1025,7 +1090,19 @@ fn same_name(left: &OsStr, right: &OsStr) -> bool {
         || left
             .to_str()
             .zip(right.to_str())
-            .is_some_and(|(left, right)| left.to_lowercase() == right.to_lowercase())
+            .is_some_and(|(left, right)| folded(left) == folded(right))
+}
+
+/// A name as names are compared here: in lower case, and on macOS composed, because a macOS drive
+/// finds a letter stored decomposed under its composed form.
+fn folded(name: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use unicode_normalization::UnicodeNormalization as _;
+        name.to_lowercase().nfc().collect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    name.to_lowercase()
 }
 
 /// The file name part of a config name, which may be a Windows or POSIX path.
@@ -1054,7 +1131,8 @@ enum FileKind {
 }
 
 /// Looks at a path, reading no more than its first two bytes. Only a regular
-/// file is opened: opening a pipe would wait for its other end.
+/// file whose bytes are on this computer is opened: opening a pipe would wait
+/// for its other end, and reading a cloud file would download it.
 fn file_kind(path: &Path) -> io::Result<FileKind> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.is_dir() {
@@ -1066,6 +1144,9 @@ fn file_kind(path: &Path) -> io::Result<FileKind> {
     if metadata.len() == 0 {
         return Ok(FileKind::Empty);
     }
+    if is_offline(&metadata) {
+        return Err(offline());
+    }
     let mut head = [0_u8; 2];
     match File::open(path)?.read_exact(&mut head) {
         Ok(()) if head == MZ => Ok(FileKind::Program),
@@ -1073,4 +1154,30 @@ fn file_kind(path: &Path) -> io::Result<FileKind> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(FileKind::Other),
         Err(error) => Err(error),
     }
+}
+
+/// Whether the system keeps the file's bytes elsewhere, so that reading them asks a cloud drive
+/// or an archive for them first.
+#[cfg(windows)]
+fn is_offline(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    metadata.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+#[cfg(unix)]
+fn is_offline(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
+/// What a file whose bytes lie elsewhere answers in place of being read: reading would wait for
+/// them to come.
+fn offline() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "the file's bytes are not on this computer",
+    )
 }

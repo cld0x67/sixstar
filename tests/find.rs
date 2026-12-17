@@ -1,16 +1,18 @@
 //! The search's tests build their own small folders: no real game's files are
 //! touched, and every game's exe here is `game.exe`.
 //!
-//! The suite's helpers lean on Unix links, modes and names; its porting to Windows and macOS is
-//! row P2's (P2-h), where each case an OS cannot represent gains its own form.
+//! A case a system cannot hold, such as a name only Unix allows, is skipped on
+//! that system by its test, with the reason.
 
-#![cfg(target_os = "linux")]
-
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -68,7 +70,7 @@ impl Sandbox {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&top).expect("create the sandbox folder");
-        let top = fs::canonicalize(top).expect("resolve the sandbox folder");
+        let top = plain(fs::canonicalize(top).expect("resolve the sandbox folder"));
         let root = top.join("around/root");
         fs::create_dir_all(&root).expect("create the root folder");
         fs::write(root.join("readme.txt"), b"text").expect("write the root's file");
@@ -109,20 +111,78 @@ impl Drop for Sandbox {
     }
 }
 
+/// A full path as the search gives it back: on Windows without the `\\?\` that
+/// `canonicalize` puts in front, under which `/` would part no names.
+fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+/// Makes a link to a file or folder. Windows links a folder, or a target not
+/// there, with a junction, which needs no privilege; a file's symlink needs one.
+fn make_link(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("make a link");
+    #[cfg(windows)]
+    {
+        // A target is written in Windows' own separators.
+        let target = target.as_ref();
+        let target = target.to_str().map_or_else(
+            || target.to_path_buf(),
+            |text| PathBuf::from(text.replace('/', "\\")),
+        );
+        if target.is_file() {
+            std::os::windows::fs::symlink_file(target, link).expect("make a link");
+        } else {
+            junction::create(target, link).expect("make a junction");
+        }
+    }
+}
+
+/// A name that is no Unicode text: Unix bytes that are not UTF-8, or Windows
+/// UTF-16 with a lone surrogate.
+fn not_unicode(unix: &[u8], windows: &[u16]) -> OsString {
+    #[cfg(unix)]
+    {
+        let _ = windows;
+        OsString::from_vec(unix.to_vec())
+    }
+    #[cfg(windows)]
+    {
+        let _ = unix;
+        OsString::from_wide(windows)
+    }
+}
+
 /// A folder mode `000`, restored when the test ends.
 struct Locked {
     path: PathBuf,
 }
 
 impl Locked {
+    #[cfg(unix)]
     fn new(path: PathBuf) -> Self {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("lock a folder");
         Self { path }
+    }
+
+    /// The tests that lock are skipped on Windows, which takes a read right away
+    /// only through an access list that std cannot set.
+    #[cfg(windows)]
+    fn new(path: PathBuf) -> Self {
+        let locked = Self { path };
+        panic!("{} cannot be locked on Windows", locked.path.display())
     }
 }
 
 impl Drop for Locked {
     fn drop(&mut self) {
+        #[cfg(unix)]
         fs::set_permissions(&self.path, fs::Permissions::from_mode(0o700))
             .expect("unlock a folder");
     }
@@ -375,6 +435,10 @@ fn a_non_ascii_name_matches_ignoring_case() {
 }
 
 #[test]
+#[cfg_attr(
+    any(windows, target_os = "macos"),
+    ignore = "names that differ only in case are one name on this system's drive"
+)]
 fn a_non_mz_file_a_folder_and_an_empty_file_are_no_exes() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("game");
@@ -415,6 +479,10 @@ fn two_names_for_one_file_count_once() {
 }
 
 #[test]
+#[cfg_attr(
+    any(windows, target_os = "macos"),
+    ignore = "names that differ only in case are one name on this system's drive"
+)]
 fn two_directory_names_for_one_file_count_once() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("game");
@@ -429,6 +497,26 @@ fn two_directory_names_for_one_file_count_once() {
         look.found,
         vec![FoundExe {
             path: other_name,
+            place: ExePlace::InFolder
+        }]
+    );
+}
+
+#[test]
+fn a_second_name_of_the_exe_in_another_folder_counts_once() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("picked/game");
+    sandbox.config(&game, &[("game.exe", false)]);
+    let exe = sandbox.file(game.join("game.exe"), EXE);
+    let second = sandbox.dir("picked/side").join("game.exe");
+    fs::hard_link(&exe, &second).expect("make a hard link");
+
+    let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+    let (_, _, look, _) = settled(answer);
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: exe,
             place: ExePlace::InFolder
         }]
     );
@@ -952,8 +1040,8 @@ fn a_link_out_of_the_searched_folders_is_not_followed() {
     let outside_exe = sandbox.file(outside.join("game.exe"), EXE);
     let game = sandbox.dir("picked/game");
     sandbox.config(&game, &[("game.exe", false)]);
-    symlink(&outside, game.join("linked")).expect("make a link");
-    symlink(&outside_exe, sandbox.root().join("picked/game.exe")).expect("make a link");
+    make_link(&outside, game.join("linked"));
+    make_link(&outside_exe, sandbox.root().join("picked/game.exe"));
 
     let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
     let (_, _, look, _) = settled(answer);
@@ -967,21 +1055,19 @@ fn a_config_that_is_a_link_is_not_followed() {
     let outside = sandbox.dir("outside");
     sandbox.config(&outside, &[("game.exe", false)]);
     let game = sandbox.dir("game");
-    symlink(
+    make_link(
         outside.join("MicrosoftGame.Config"),
         game.join("MicrosoftGame.Config"),
-    )
-    .expect("make a link");
+    );
     let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
     assert_eq!(no_game_folder(answer), Vec::new());
 
     let outer = sandbox.dir("outer");
     let below = sandbox.dir("outer/below");
-    symlink(
+    make_link(
         outside.join("MicrosoftGame.Config"),
         below.join("MicrosoftGame.Config"),
-    )
-    .expect("make a link");
+    );
     let answer = exe_from_folder(&outer, &Cancel::new()).expect("a folder search");
     assert_eq!(no_game_folder(answer), Vec::new());
 }
@@ -993,7 +1079,7 @@ fn a_picked_folder_that_is_a_link_is_followed() {
     sandbox.config(&real, &[("game.exe", false)]);
     let exe = sandbox.file(real.join("game.exe"), EXE);
     let link = sandbox.root().join("link");
-    symlink(&real, &link).expect("make a link");
+    make_link(&real, &link);
 
     let answer = exe_from_folder(&link, &Cancel::new()).expect("a folder search");
     let (folder, how, look, _) = settled(answer);
@@ -1015,7 +1101,7 @@ fn a_picked_exe_that_is_a_link_is_followed() {
     sandbox.config(&real, &[("game.exe", false)]);
     let exe = sandbox.file(real.join("game.exe"), EXE);
     let link = sandbox.root().join("picked.exe");
-    symlink(&exe, &link).expect("make a link");
+    make_link(&exe, &link);
 
     let answer = folder_from_exe(&link, &Cancel::new()).expect("an exe search");
     assert_eq!(answer.exe, exe);
@@ -1029,6 +1115,10 @@ fn a_picked_exe_that_is_a_link_is_followed() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes a read right away only through an access list, which std cannot set"
+)]
 fn an_unreadable_folder_is_skipped_and_named() {
     if is_root() {
         eprintln!("skipped: a root user cannot be refused a permission");
@@ -1062,6 +1152,10 @@ fn an_unreadable_folder_is_skipped_and_named() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes a read right away only through an access list, which std cannot set"
+)]
 fn an_unreadable_folder_around_a_picked_exe_is_skipped_and_named() {
     if is_root() {
         eprintln!("skipped: a root user cannot be refused a permission");
@@ -1096,6 +1190,10 @@ fn an_unreadable_folder_around_a_picked_exe_is_skipped_and_named() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes a read right away only through an access list, which std cannot set"
+)]
 fn a_matching_exe_that_may_not_be_read_is_named() {
     if is_root() {
         eprintln!("skipped: a root user cannot be refused a permission");
@@ -1126,6 +1224,10 @@ fn a_matching_exe_that_may_not_be_read_is_named() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes a read right away only through an access list, which std cannot set"
+)]
 fn a_pick_that_may_not_be_read_says_so() {
     if is_root() {
         eprintln!("skipped: a root user cannot be refused a permission");
@@ -1181,6 +1283,7 @@ fn a_stopped_search_answers_cancelled() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "Windows makes no named pipe inside a folder")]
 fn a_named_pipe_is_never_opened() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("game");
@@ -1199,6 +1302,7 @@ fn a_named_pipe_is_never_opened() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "a Windows name cannot hold a double quote")]
 fn spaces_and_non_ascii_letters_work() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("Gäme Földer");
@@ -1225,12 +1329,50 @@ fn spaces_and_non_ascii_letters_work() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "Linux and macOS refuse a percent sign, which the Wine start cannot pass on"
+)]
+fn a_windows_path_with_the_letters_cmd_reads_comes_back_exactly() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("100% & ^(Gäme)! Földer");
+    sandbox.config(&game, &[("game.exe", false)]);
+    let exe = sandbox.file(game.join("%PATH% & co/game.exe"), EXE);
+
+    let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+    let (folder, _, look, problems) = settled(answer);
+    assert_eq!(folder, game);
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: exe.clone(),
+            place: ExePlace::InSubfolder
+        }]
+    );
+    assert_eq!(problems, Vec::new());
+
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    assert_eq!(answer.exe, exe);
+    assert_eq!(
+        answer.found,
+        vec![FoundFolder {
+            path: game,
+            place: FolderPlace::Above
+        }]
+    );
+}
+
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "a macOS drive refuses a name that is not UTF-8"
+)]
 fn a_path_that_is_not_utf8_works() {
     let sandbox = Sandbox::new();
-    let name = Path::new(OsStr::from_bytes(b"g\xFFme"));
+    let name = not_unicode(b"g\xFFme", &[0x67, 0xD800, 0x6D, 0x65]);
     let game = sandbox.dir(name);
     sandbox.config(&game, &[("game.exe", false)]);
-    let sub = game.join(Path::new(OsStr::from_bytes(b"sub-\xFE")));
+    let sub = game.join(not_unicode(b"sub-\xFE", &[0x73, 0x75, 0x62, 0x2D, 0xDC00]));
     let exe = sandbox.file(sub.join("game.exe"), EXE);
 
     let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
@@ -1246,6 +1388,7 @@ fn a_path_that_is_not_utf8_works() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "a Windows name cannot hold a double quote")]
 fn a_picked_path_with_a_double_quote_is_refused() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("quo\"te");
@@ -1264,6 +1407,10 @@ fn a_picked_path_with_a_double_quote_is_refused() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows start hands larp the path as wide argv, which passes a percent sign on"
+)]
 fn a_picked_path_with_a_percent_sign_is_refused() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("per%cent");
@@ -1278,6 +1425,7 @@ fn a_picked_path_with_a_percent_sign_is_refused() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "a Windows name cannot hold a line break")]
 fn a_picked_path_with_a_line_break_is_refused() {
     let sandbox = Sandbox::new();
     let game = sandbox.dir("line\nbreak");
@@ -1297,11 +1445,15 @@ fn a_picked_path_with_a_line_break_is_refused() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the Windows start hands larp the path as wide argv, which passes a percent sign on"
+)]
 fn a_link_whose_target_holds_a_refused_character_is_refused() {
     let sandbox = Sandbox::new();
     let target = sandbox.dir("per%cent");
     let link = sandbox.root().join("link");
-    symlink(&target, &link).expect("make a link");
+    make_link(&target, &link);
 
     let stopped = exe_from_folder(&link, &Cancel::new()).expect_err("a refused target");
     let Stop::Refused(refusal) = stopped else {
@@ -1312,7 +1464,7 @@ fn a_link_whose_target_holds_a_refused_character_is_refused() {
 
     let exe_target = sandbox.file("per%cent/game.exe", EXE);
     let exe_link = sandbox.root().join("game-link.exe");
-    symlink(&exe_target, &exe_link).expect("make a link");
+    make_link(&exe_target, &exe_link);
     let stopped = folder_from_exe(&exe_link, &Cancel::new()).expect_err("a refused target");
     let Stop::Refused(refusal) = stopped else {
         panic!("expected a refusal, got {stopped:?}");
@@ -1532,7 +1684,7 @@ fn an_unpacked_folder_that_is_a_link_is_not_followed() {
     sandbox.config(&outside, &[("game.exe", false)]);
     let exe = sandbox.file("area/patch/game.exe", EXE);
     let unpacked = sandbox.dir("area/unpacked");
-    symlink(&outside, unpacked.join("unpacked")).expect("make a link");
+    make_link(&outside, unpacked.join("unpacked"));
 
     let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
     assert_eq!(answer.found, Vec::new());
@@ -1805,6 +1957,8 @@ fn a_crowded_folder_above_does_not_lose_the_game_folder() {
 
 /// Builds `picked/exe/game.exe` with 3,000 folders beside its own, each with a
 /// config of 1 MB, which takes a search many times longer than half a second.
+/// A file takes at most 1,024 names on Windows, so every 1,000 folders share
+/// one copy.
 fn slow_folders(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     let exe = sandbox.file("picked/exe/game.exe", EXE);
     let mut xml = b"<Game>".to_vec();
@@ -1812,10 +1966,12 @@ fn slow_folders(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
     xml.extend_from_slice(
         b"<ExecutableList><Executable Name=\"game.exe\"/></ExecutableList></Game>",
     );
-    let config = sandbox.file("config", &xml);
-    for index in 0..3_000 {
-        let folder = sandbox.dir(format!("picked/{index:04}"));
-        fs::hard_link(&config, folder.join("MicrosoftGame.Config")).expect("share the config");
+    for copy in 0..3 {
+        let config = sandbox.file(format!("config-{copy}"), &xml);
+        for index in copy * 1_000..(copy + 1) * 1_000 {
+            let folder = sandbox.dir(format!("picked/{index:04}"));
+            fs::hard_link(&config, folder.join("MicrosoftGame.Config")).expect("share the config");
+        }
     }
     (sandbox.dir("picked"), exe)
 }
@@ -1870,16 +2026,24 @@ fn a_pick_that_is_no_program_gives_its_own_reason() {
     let empty = sandbox.file(game.join("two/game.exe"), b"");
     let text = sandbox.file(game.join("three/game.exe"), b"no program");
     let short = sandbox.file(game.join("four/game.exe"), b"M");
-    let pipe = sandbox.dir(game.join("five")).join("game.exe");
-    named_pipe(&pipe);
 
-    let cases = [
+    #[cfg_attr(
+        windows,
+        expect(unused_mut, reason = "only Unix adds the named pipe's case")
+    )]
+    let mut cases = vec![
         (folder.clone(), Stop::ExeIsFolder(folder)),
         (empty.clone(), Stop::ExeIsEmpty(empty)),
         (text.clone(), Stop::NotAProgram(text)),
         (short.clone(), Stop::NotAProgram(short)),
-        (pipe.clone(), Stop::NotAProgram(pipe)),
     ];
+    // Windows makes no named pipe inside a folder.
+    #[cfg(unix)]
+    {
+        let pipe = sandbox.dir(game.join("five")).join("game.exe");
+        named_pipe(&pipe);
+        cases.push((pipe.clone(), Stop::NotAProgram(pipe)));
+    }
     for (picked, reason) in cases {
         let answer = within(move || folder_from_exe(&picked, &Cancel::new()));
         assert_eq!(answer, Err(reason));
@@ -1902,6 +2066,10 @@ fn a_file_picked_as_the_game_folder_gives_its_own_reason() {
 const MOUNTED: &str = "SIXSTAR_FIND_MOUNTED";
 
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux lets a plain user mount a folder a second time"
+)]
 fn one_folder_under_two_names_comes_back_once() {
     const ITSELF: &str = "one_folder_under_two_names_comes_back_once";
     if let Some(area) = std::env::var_os(MOUNTED).map(PathBuf::from) {
@@ -2180,4 +2348,224 @@ fn a_config_of_nothing_but_attributes_or_names_is_read_in_time() {
             }]
         );
     }
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "only Windows spells one path with either slash and in any case"
+)]
+fn a_windows_pick_comes_back_spelled_as_the_folder_is() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("Game Folder");
+    sandbox.config(&game, &[("game.exe", false)]);
+    let exe = sandbox.file(game.join("Game.exe"), EXE);
+    let text = |path: &Path| path.to_str().expect("a test path is text").to_owned();
+    // The sandbox's folders were made in these letters, the rest of the path
+    // comes from `canonicalize`.
+    let stored = |path: &Path| PathBuf::from(text(path).replace('/', "\\"));
+    let typed = |path: &Path| PathBuf::from(text(path).replace('\\', "/").to_lowercase());
+
+    let answer = exe_from_folder(&typed(&game), &Cancel::new()).expect("a folder search");
+    let (folder, _, look, _) = settled(answer);
+    assert_eq!(folder.as_os_str(), stored(&game).as_os_str());
+    let found: Vec<_> = look.found.iter().map(|exe| exe.path.as_os_str()).collect();
+    assert_eq!(found, vec![stored(&exe).as_os_str()]);
+
+    let answer = folder_from_exe(&typed(&exe), &Cancel::new()).expect("an exe search");
+    assert_eq!(answer.exe.as_os_str(), stored(&exe).as_os_str());
+    let found: Vec<_> = answer
+        .found
+        .iter()
+        .map(|game| game.path.as_os_str())
+        .collect();
+    assert_eq!(found, vec![stored(&game).as_os_str()]);
+}
+
+/// Marks a file offline, as a cloud drive marks one whose bytes it keeps.
+fn mark_offline(path: &Path) {
+    let status = Command::new("attrib")
+        .arg("+O")
+        .arg(path)
+        .status()
+        .expect("run attrib");
+    assert!(status.success(), "attrib failed");
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "only Windows marks a file offline")]
+fn a_file_windows_keeps_offline_is_skipped_and_named() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("picked/game");
+    sandbox.config(&game, &[("game.exe", false)]);
+    let exe = sandbox.file(game.join("game.exe"), EXE);
+    mark_offline(&exe);
+    let offline = std::io::ErrorKind::WouldBlock;
+
+    let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+    let (_, _, look, _) = settled(answer);
+    assert_eq!(look.found, Vec::new());
+    assert_eq!(
+        look.problems,
+        vec![Problem {
+            path: exe.clone(),
+            kind: ProblemKind::Exe(offline)
+        }]
+    );
+    assert_eq!(
+        folder_from_exe(&exe, &Cancel::new()),
+        Err(Stop::Unreadable {
+            path: exe,
+            kind: offline
+        })
+    );
+
+    let side = sandbox.dir("other/side");
+    mark_offline(&sandbox.config(&side, &[("game.exe", false)]));
+    let exe = sandbox.file("other/bin/game.exe", EXE);
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    assert_eq!(answer.found, Vec::new());
+    assert_eq!(
+        answer.problems,
+        vec![Problem {
+            path: side,
+            kind: ProblemKind::Config(ConfigProblem::Unreadable(offline))
+        }]
+    );
+}
+
+#[test]
+fn a_name_stored_decomposed_matches_its_composed_form_on_macos_alone() {
+    let sandbox = Sandbox::new();
+    let game = sandbox.dir("game");
+    sandbox.config(&game, &[("caf\u{e9}.exe", false)]);
+    let exe = sandbox.file(game.join("cafe\u{301}.exe"), EXE);
+
+    let answer = exe_from_folder(&game, &Cancel::new()).expect("a folder search");
+    let (_, _, look, _) = settled(answer);
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            look.found,
+            vec![FoundExe {
+                path: exe,
+                place: ExePlace::InFolder
+            }]
+        );
+        assert_eq!(
+            answer.found,
+            vec![FoundFolder {
+                path: game,
+                place: FolderPlace::ExeFolder
+            }]
+        );
+    } else {
+        assert_eq!(look.found, Vec::new());
+        assert_eq!(answer.found, Vec::new());
+    }
+}
+
+#[test]
+fn a_drive_root_picked_as_the_game_folder_is_searched() {
+    let sandbox = Sandbox::new();
+    let root = sandbox
+        .root()
+        .ancestors()
+        .last()
+        .expect("a full path has a root");
+    let answer = exe_from_folder(root, &Cancel::new()).expect("a folder search");
+    no_game_folder(answer);
+}
+
+/// A disk image of the test's own, attached in `/Volumes` and detached when
+/// the test ends.
+struct Drive {
+    volume: PathBuf,
+}
+
+impl Drive {
+    fn attach(sandbox: &Sandbox) -> Self {
+        let name = format!(
+            "sixstar-find-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let image = sandbox.top.join(format!("{name}.dmg"));
+        let made = Command::new("hdiutil")
+            .args([
+                "create", "-size", "8m", "-fs", "HFS+", "-layout", "NONE", "-volname",
+            ])
+            .arg(&name)
+            .arg(&image)
+            .status()
+            .expect("run hdiutil create");
+        assert!(made.success(), "hdiutil create failed");
+        let attached = Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-noverify", "-noautoopen"])
+            .arg(&image)
+            .status()
+            .expect("run hdiutil attach");
+        assert!(attached.success(), "hdiutil attach failed");
+        let volume = Path::new("/Volumes").join(name);
+        assert!(volume.is_dir(), "{} is not there", volume.display());
+        Self { volume }
+    }
+}
+
+impl Drop for Drive {
+    fn drop(&mut self) {
+        let detached = Command::new("hdiutil")
+            .args(["detach", "-force"])
+            .arg(&self.volume)
+            .status();
+        if !detached.is_ok_and(|status| status.success()) {
+            eprintln!("{} was not detached", self.volume.display());
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "only macOS mounts every drive in /Volumes"
+)]
+fn a_game_at_a_drives_root_in_volumes_is_searched_on_that_drive_alone() {
+    let sandbox = Sandbox::new();
+    let drive = Drive::attach(&sandbox);
+    let volume = &drive.volume;
+    sandbox.config(volume, &[("game.exe", false)]);
+    let exe = sandbox.file(volume.join("game.exe"), EXE);
+    let off_the_drive = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+        paths
+            .into_iter()
+            .filter(|path| !path.starts_with(volume))
+            .collect()
+    };
+
+    let answer = exe_from_folder(volume, &Cancel::new()).expect("a folder search");
+    let (folder, _, look, problems) = settled(answer);
+    assert_eq!(&folder, volume);
+    assert_eq!(
+        look.found,
+        vec![FoundExe {
+            path: exe.clone(),
+            place: ExePlace::InFolder
+        }]
+    );
+    let read = look.problems.into_iter().chain(problems);
+    let mut searched = look.looked_in;
+    searched.extend(read.map(|problem| problem.path));
+    assert_eq!(off_the_drive(searched), Vec::<PathBuf>::new());
+
+    let answer = folder_from_exe(&exe, &Cancel::new()).expect("an exe search");
+    assert_eq!(
+        answer.found,
+        vec![FoundFolder {
+            path: volume.clone(),
+            place: FolderPlace::ExeFolder
+        }]
+    );
+    let mut searched = answer.looked_in;
+    searched.extend(answer.problems.into_iter().map(|problem| problem.path));
+    assert_eq!(off_the_drive(searched), Vec::<PathBuf>::new());
 }
