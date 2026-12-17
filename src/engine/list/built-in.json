@@ -89,6 +89,8 @@
       "test_build": false
     }
   ],
+  "builds": [],
+  "mods": [],
   "proton": {
     "version": "GE-Proton11-17",
     "files": [

@@ -203,6 +203,51 @@ fix 1 (frame-generation) is left out: the setting LARP_FRAME_RATE does not take 
 }
 
 #[test]
+fn a_draft_whose_build_or_mod_would_be_left_out_is_refused_with_the_reasons() {
+    let home = Scratch::new("offer-left-out");
+    let server = Server::new();
+    serve(&server);
+    let mut draft_value = draft();
+    draft_value["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast build",
+        "line": "A larp fork made for speed.",
+        "repository": "http://github.com/maker/fast",
+        "systems": ["linux"],
+    }]);
+    draft_value["mods"] = json!([{
+        "id": "trainer",
+        "name": "Trainer",
+        "line": "Spawns cars and changes the weather.",
+        "licence": "GPL-3.0-or-later",
+        "files": [{
+            "addresses": [format!("https://files.example{PROTON_PATH}")],
+            "kind": "zip",
+            "installed": ["trainer.asi"],
+        }],
+    }]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+
+    let failure = run_with(&options(&draft_path, &out), &local)
+        .expect_err("a build and a mod left out")
+        .to_string();
+    let (build, curated) = failure
+        .split_once("\nmod 1 (trainer) is left out: ")
+        .expect("the mod's reason on a line of its own");
+    assert_eq!(
+        build,
+        "the launcher of today would leave entries out:\n\
+build 1 (fast) is left out: the repository \"http://github.com/maker/fast\" is not an https address like https://host/owner/name"
+    );
+    let missing = "it does not have the form this launcher reads: missing field `credits`";
+    assert!(curated.starts_with(missing), "{curated}");
+    assert_eq!(server.requests(), Vec::<(String, String)>::new());
+    assert!(!out.join("sixstar.json").exists());
+}
+
+#[test]
 fn a_list_before_that_cannot_be_read_is_refused_before_any_download() {
     let home = Scratch::new("before");
     let server = Server::new();

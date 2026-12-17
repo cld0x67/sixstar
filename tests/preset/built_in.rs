@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::time::Instant;
 
+use serde_json::{Value, json};
 use sixstar::engine::list::{CardMaker, File, Kind, List, Lists, Remedy, Source, System};
 use sixstar::engine::preset::{By, Card, Launch, Run, fix, pick};
 use sixstar::engine::watch::{Ended, LAST_LINES, Watch};
@@ -901,6 +902,16 @@ fn proton_steps_name_the_tested_proton() {
             ("nvidia-proton-first-frame", &tested),
         ]
     );
+}
+
+#[test]
+fn built_in_list_holds_no_build() {
+    let list = built_in();
+    assert_eq!(list.builds, []);
+    assert_eq!(list.mods, []);
+    let raw: Value = serde_json::from_str(BUILT_IN).unwrap();
+    assert_eq!(raw["builds"], json!([]));
+    assert_eq!(raw["mods"], json!([]));
 }
 
 #[test]

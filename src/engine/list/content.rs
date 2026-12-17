@@ -5,6 +5,7 @@
 //! counts, Proton, umu, the two libraries, one larp) refuses the whole list, because the last one
 //! still works; so does a sort with more entries than reading is worth.
 
+use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
 use minisign_verify::PublicKey;
@@ -21,6 +22,10 @@ const FORMAT: u64 = 1;
 /// Past this many entries of one sort, reading them costs more memory than any real list is worth.
 const MAX_ENTRIES: usize = 256;
 const MAX_ADDRESS: usize = 2048;
+/// A mod's file lies at its maker's host and a mirror or two.
+const MAX_ADDRESSES: usize = 16;
+/// For a whole path inside a mod's file: the longest single name most file systems take.
+const MAX_PATH: usize = 255;
 const MAX_FILE: u64 = 10_000_000_000;
 const MAX_NAME: usize = 64;
 const MAX_SENTENCE: usize = 300;
@@ -45,6 +50,10 @@ pub struct List {
     pub d3dcompiler: Component,
     pub presets: Vec<Preset>,
     pub fixes: Vec<Fix>,
+    /// Empty in a list written before builds were offered.
+    pub builds: Vec<Build>,
+    /// The curated mods; empty in a list written before mods were offered.
+    pub mods: Vec<Mod>,
     /// Every entry that is missing above, and why.
     pub left_out: Vec<LeftOut>,
     next_key: Option<Key>,
@@ -128,6 +137,14 @@ impl List {
             old.id == new.id
         })
         .map_err(|why| Refused::Broken { part: "fix", why })?;
+        let builds = entries("build", &raw.builds, &mut left_out, build, |old, new| {
+            old.id == new.id
+        })
+        .map_err(|why| Refused::Broken { part: "build", why })?;
+        let mods = entries("mod", &raw.mods, &mut left_out, curated, |old, new| {
+            old.id == new.id
+        })
+        .map_err(|why| Refused::Broken { part: "mod", why })?;
         Ok(Self {
             serial: raw.serial,
             date: raw.date,
@@ -140,6 +157,8 @@ impl List {
             d3dcompiler: component("d3dcompiler", raw.d3dcompiler)?,
             presets,
             fixes,
+            builds,
+            mods,
             left_out,
             next_key,
         })
@@ -448,6 +467,58 @@ pub struct Crash {
     pub larp: Vec<String>,
 }
 
+/// A build offered beside larp's official release. Its maker's newest release decides its files,
+/// so the list pins no size or SHA-256 for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    pub id: String,
+    pub name: String,
+    /// The line under the name.
+    pub line: String,
+    /// The repository whose newest release gives the build, as `https://<host>/<owner>/<name>`.
+    pub repository: String,
+    /// At least one.
+    pub systems: Vec<System>,
+    /// Only cards of these makers get it; empty means every card.
+    pub makers: Vec<CardMaker>,
+    /// Cards of these makers do not get it; empty whenever `makers` is not.
+    pub not_makers: Vec<CardMaker>,
+}
+
+impl Build {
+    /// Whether the build is offered on `system` for a card of `maker`, `None` being a maker no
+    /// list names.
+    pub fn is_for(&self, system: System, maker: Option<CardMaker>) -> bool {
+        self.systems.contains(&system)
+            && (self.makers.is_empty() || maker.is_some_and(|maker| self.makers.contains(&maker)))
+            && !maker.is_some_and(|maker| self.not_makers.contains(&maker))
+    }
+}
+
+/// A mod of the curated list, downloaded from its maker's releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mod {
+    pub id: String,
+    pub name: String,
+    /// The line under the name.
+    pub line: String,
+    /// As its maker names it.
+    pub licence: String,
+    /// One line on who made it.
+    pub credits: String,
+    /// At least one; no two install the same path.
+    pub files: Vec<ModFile>,
+}
+
+/// One download of a mod and what of it is installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModFile {
+    pub file: File,
+    /// The paths inside an archive, or the one name a plain file is installed under: at least
+    /// one, each relative, without `.` or `..`, and no character Windows refuses in a file name.
+    pub installed: Vec<String>,
+}
+
 /// An entry of the list that does not count.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -520,6 +591,22 @@ pub enum Fault {
     TwoRemedies,
     #[error("an entry before it is for the same")]
     Twice,
+    #[error("the repository \"{0}\" is not an https address like https://host/owner/name")]
+    Repository(String),
+    #[error("it is for no system")]
+    NoSystem,
+    #[error("it names both the card makers it is for and the ones it is not for")]
+    Makers,
+    #[error("a file has {count} addresses, more than {limit}")]
+    Addresses { count: usize, limit: usize },
+    #[error("a file installs nothing")]
+    NothingInstalled,
+    #[error("\"{0}\" is not a plain path inside its file")]
+    Installed(String),
+    #[error("a plain file is installed under more than one name or in a subfolder")]
+    PlainInstalled,
+    #[error("\"{0}\" is installed twice")]
+    InstalledTwice(String),
 }
 
 #[derive(Deserialize)]
@@ -549,6 +636,10 @@ struct RawList<'a> {
     presets: Vec<&'a RawValue>,
     #[serde(borrow)]
     fixes: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    builds: Vec<&'a RawValue>,
+    #[serde(borrow, default)]
+    mods: Vec<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -631,6 +722,44 @@ struct RawFix {
     cause: String,
     setting: Option<RawSetting>,
     step: Option<String>,
+}
+
+/// A field this launcher does not know leaves the build out: a newer field may narrow where the
+/// build is offered, and a size or SHA-256 would claim a check that is never made.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBuild {
+    id: String,
+    name: String,
+    line: String,
+    repository: String,
+    systems: Vec<System>,
+    #[serde(default)]
+    makers: Vec<CardMaker>,
+    #[serde(default)]
+    not_makers: Vec<CardMaker>,
+}
+
+/// Like a build, a mod with a field this launcher does not know is left out.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMod {
+    id: String,
+    name: String,
+    line: String,
+    licence: String,
+    credits: String,
+    files: Vec<RawModFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModFile {
+    addresses: Vec<String>,
+    size: u64,
+    sha256: String,
+    kind: Kind,
+    installed: Vec<String>,
 }
 
 /// Reads every entry of one sort and leaves out the ones that break a rule or repeat another.
@@ -760,6 +889,28 @@ fn is_address(text: &str) -> bool {
         && path.bytes().all(in_path)
 }
 
+/// A repository's own page on a forge, the form a release lookup can name: nothing after its
+/// owner and name.
+fn is_repository(text: &str) -> bool {
+    is_address(text)
+        && text
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(_, path)| path.split_once('/'))
+            .is_some_and(|(owner, name)| is_word(owner) && is_word(name))
+}
+
+/// A path inside a download, as it is installed below a folder of the launcher's own.
+fn is_inside(path: &str) -> bool {
+    let refused = |character: char| is_hidden(character) || "\\:*?\"<>|".contains(character);
+    path.len() <= MAX_PATH
+        && path.split('/').all(|name| {
+            !matches!(name, "" | "." | "..")
+                && !name.ends_with(['.', ' '])
+                && !name.chars().any(refused)
+        })
+}
+
 fn sha256(text: &str) -> Option<[u8; 32]> {
     let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
         return None;
@@ -868,6 +1019,86 @@ fn crash(mut crash: Crash) -> Result<Crash, Fault> {
         .transpose()?;
     crash.larp = words("version", crash.larp)?;
     Ok(crash)
+}
+
+fn build(entry: &str) -> Result<Build, Fault> {
+    let raw: RawBuild = shape(entry)?;
+    if !is_repository(&raw.repository) {
+        return Err(Fault::Repository(excerpt(&raw.repository)));
+    }
+    if raw.systems.is_empty() {
+        return Err(Fault::NoSystem);
+    }
+    if !raw.makers.is_empty() && !raw.not_makers.is_empty() {
+        return Err(Fault::Makers);
+    }
+    Ok(Build {
+        id: word("id", raw.id)?,
+        name: text("name", raw.name, MAX_NAME)?,
+        line: text("line under the name", raw.line, MAX_SENTENCE)?,
+        repository: raw.repository,
+        systems: raw.systems,
+        makers: raw.makers,
+        not_makers: raw.not_makers,
+    })
+}
+
+fn curated(entry: &str) -> Result<Mod, Fault> {
+    let raw: RawMod = shape(entry)?;
+    if raw.files.is_empty() {
+        return Err(Fault::NoFile);
+    }
+    let files: Vec<ModFile> = raw
+        .files
+        .into_iter()
+        .map(mod_file)
+        .collect::<Result<_, _>>()?;
+    // Windows and macOS do not tell names apart by case.
+    let mut seen = HashSet::new();
+    if let Some(twice) = files
+        .iter()
+        .flat_map(|file| &file.installed)
+        .find(|path| !seen.insert(path.to_ascii_lowercase()))
+    {
+        return Err(Fault::InstalledTwice(excerpt(twice)));
+    }
+    Ok(Mod {
+        id: word("id", raw.id)?,
+        name: text("name", raw.name, MAX_NAME)?,
+        line: text("line under the name", raw.line, MAX_SENTENCE)?,
+        licence: text("licence", raw.licence, MAX_NAME)?,
+        credits: text("credits line", raw.credits, MAX_SENTENCE)?,
+        files,
+    })
+}
+
+fn mod_file(raw: RawModFile) -> Result<ModFile, Fault> {
+    if raw.addresses.len() > MAX_ADDRESSES {
+        return Err(Fault::Addresses {
+            count: raw.addresses.len(),
+            limit: MAX_ADDRESSES,
+        });
+    }
+    let file = file(RawFile {
+        addresses: raw.addresses,
+        size: raw.size,
+        sha256: raw.sha256,
+        kind: raw.kind,
+    })?;
+    if raw.installed.is_empty() {
+        return Err(Fault::NothingInstalled);
+    }
+    if let Some(bad) = raw.installed.iter().find(|path| !is_inside(path)) {
+        return Err(Fault::Installed(excerpt(bad)));
+    }
+    let one_name = matches!(raw.installed.as_slice(), [name] if !name.contains('/'));
+    if file.kind == Kind::Plain && !one_name {
+        return Err(Fault::PlainInstalled);
+    }
+    Ok(ModFile {
+        file,
+        installed: raw.installed,
+    })
 }
 
 pub(super) fn public_key(part: &'static str, text: &str) -> Result<Key, Refused> {

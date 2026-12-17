@@ -567,6 +567,104 @@ fn changed_fields_and_orders_are_reported() {
 }
 
 #[test]
+fn builds_and_mods_are_reported_with_their_fields() {
+    let zip_address = "https://files.example/files/trainer.zip";
+    let dll_address = "https://files.example/files/trainer.dll";
+    let (zip_sha, dll_sha) = ("aa".repeat(32), "bb".repeat(32));
+    let build = |id: &str, name: &str, line: &str, systems: Value| {
+        json!({
+            "id": id,
+            "name": name,
+            "line": line,
+            "repository": format!("https://github.com/maker/{id}"),
+            "systems": systems,
+        })
+    };
+    let mut fast = build("fast", "Fast build", "Made for speed.", json!(["linux"]));
+    fast["not_makers"] = json!(["amd"]);
+    let slow = build("slow", "Slow build", "Slower.", json!(["windows"]));
+    let mut zip = file_value(zip_address, 11, &zip_sha, "zip");
+    zip["installed"] = json!(["Trainer/trainer.asi"]);
+    let trainer = json!({
+        "id": "trainer",
+        "name": "Trainer",
+        "line": "Spawns cars.",
+        "licence": "MIT",
+        "credits": "Old credits.",
+        "files": [zip],
+    });
+    let mut old = measured_before();
+    old["builds"] = json!([fast, slow]);
+    old["mods"] = json!([trainer]);
+
+    let mut new = old.clone();
+    new["serial"] = json!(5);
+    let fast = &mut new["builds"][0];
+    fast["repository"] = json!("https://git.forge.example/maker/fast");
+    fast["makers"] = json!(["amd"]);
+    fast.as_object_mut().unwrap().remove("not_makers");
+    let everyone = build(
+        "everyone",
+        "Everyone's build",
+        "For every card.",
+        json!(["linux", "windows", "macos"]),
+    );
+    new["builds"] = json!([new["builds"][0], everyone]);
+    let trainer = &mut new["mods"][0];
+    trainer["licence"] = json!("GPL-3.0-or-later");
+    trainer["credits"] = json!("Made by the trainer's makers.");
+    trainer["files"][0]["installed"] = json!(["Trainer/trainer.asi", "Trainer/trainer.ini"]);
+    let mut dll = file_value(dll_address, 22, &dll_sha, "plain");
+    dll["installed"] = json!(["menu.dll"]);
+    new["mods"].as_array_mut().unwrap().push(json!({
+        "id": "menu",
+        "name": "Menu",
+        "line": "Opens a menu in the game.",
+        "licence": "MIT",
+        "credits": "Thanks to the menu's makers.",
+        "files": [dll],
+    }));
+
+    let zip_text = file_text(zip_address, 11, &zip_sha, "zip");
+    let dll_text = file_text(dll_address, 22, &dll_sha, "plain");
+    let old_files = format!("[{zip_text} installed [\"Trainer/trainer.asi\"]]");
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "build fast repository: https://github.com/maker/fast -> https://git.forge.example/maker/fast".to_owned(),
+            "build fast makers: [] -> [amd]".to_owned(),
+            "build fast not_makers: [amd] -> []".to_owned(),
+            "build slow: removed (name \"Slow build\", line \"Slower.\", repository https://github.com/maker/slow, systems [windows], makers [], not_makers [])".to_owned(),
+            "build everyone: added (name \"Everyone's build\", line \"For every card.\", repository https://github.com/maker/everyone, systems [linux, windows, macos], makers [], not_makers [])".to_owned(),
+            "mod trainer licence: \"MIT\" -> \"GPL-3.0-or-later\"".to_owned(),
+            "mod trainer credits: \"Old credits.\" -> \"Made by the trainer's makers.\"".to_owned(),
+            format!(
+                "mod trainer files: {old_files} -> [{zip_text} installed [\"Trainer/trainer.asi\", \"Trainer/trainer.ini\"]]"
+            ),
+            format!(
+                "mod menu: added (name \"Menu\", line \"Opens a menu in the game.\", licence \"MIT\", credits \"Thanks to the menu's makers.\", files [{dll_text} installed [\"menu.dll\"]])"
+            ),
+        ]
+    );
+
+    let mut turned = old.clone();
+    turned["serial"] = json!(5);
+    turned["builds"] = json!([old["builds"][1], old["builds"][0]]);
+    turned["mods"] = json!([]);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&turned), ""),
+        [
+            "serial: 4 -> 5".to_owned(),
+            "build order: [fast, slow] -> [slow, fast]".to_owned(),
+            format!(
+                "mod trainer: removed (name \"Trainer\", line \"Spawns cars.\", licence \"MIT\", credits \"Old credits.\", files {old_files})"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn an_existing_temporary_file_is_left_alone() {
     let home = Scratch::new("temp-file");
     let out = home.path().join("out");

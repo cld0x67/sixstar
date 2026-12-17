@@ -128,6 +128,7 @@ enum Part {
     Launcher,
     Larp,
     Component(&'static str),
+    Mod,
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +381,7 @@ fn read_list(text: &str) -> Result<List, Refused> {
     Lists::open_from(Path::new(NOWHERE), READ_KEY, text).map(|lists| lists.current().clone())
 }
 
+/// A build names no file: its maker's newest release decides them, so none is measured here.
 fn file_pointers(root: &Value) -> Vec<(String, Part)> {
     let mut found = Vec::new();
     let Some(object) = root.as_object() else {
@@ -412,6 +414,18 @@ fn file_pointers(root: &Value) -> Vec<(String, Part)> {
             for (index, item) in files.iter().enumerate() {
                 if item.is_object() {
                     found.push((format!("/{name}/files/{index}"), Part::Component(name)));
+                }
+            }
+        }
+    }
+    if let Some(mods) = object.get("mods").and_then(Value::as_array) {
+        for (place, entry) in mods.iter().enumerate() {
+            let Some(files) = entry.get("files").and_then(Value::as_array) else {
+                continue;
+            };
+            for (index, item) in files.iter().enumerate() {
+                if item.is_object() {
+                    found.push((format!("/mods/{place}/files/{index}"), Part::Mod));
                 }
             }
         }
@@ -532,6 +546,7 @@ fn part_label(part: Part) -> &'static str {
         Part::Launcher => "the launcher file",
         Part::Larp => "a larp file",
         Part::Component(name) => name,
+        Part::Mod => "a mod file",
     }
 }
 

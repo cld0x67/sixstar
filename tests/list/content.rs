@@ -4,11 +4,12 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 use sixstar::engine::list::{
-    CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher, LauncherFile,
-    Measurement, Preset, Recompile, Refused, Remedy, Setting, Size, Source, System, When,
+    Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher,
+    LauncherFile, Measurement, Mod, ModFile, Preset, Recompile, Refused, Remedy, Setting, Size,
+    Source, System, When,
 };
 
-use crate::bench::{Bench, file, fix, larp, list, preset};
+use crate::bench::{Bench, build, curated, file, fix, larp, list, preset};
 
 #[test]
 fn every_field_comes_back_as_written() {
@@ -1081,5 +1082,845 @@ fn impossible_need_or_measurement_leaves_its_preset_out_alone() {
         );
         assert_eq!(read.presets.len(), 1);
         assert_eq!(read.presets[0].id, "balanced");
+    }
+}
+
+/// `00112233445566778899aabbccddeeffFFEEDDCCBBAA99887766554433221100`, the SHA-256 `file` writes.
+const SUM: [u8; 32] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00,
+];
+
+#[test]
+fn builds_and_mods_come_back_as_written() {
+    let mut amd = build("fast-amd");
+    amd["name"] = "Fast build for AMD".into();
+    amd["line"] = "The fast build, made for Radeon cards.".into();
+    amd["repository"] = "https://git.forge.example/other.maker/Fast-AMD".into();
+    amd["systems"] = json!(["windows"]);
+    amd["makers"] = json!(["amd", "intel"]);
+    amd.as_object_mut().unwrap().remove("not_makers");
+    let mut everyone = build("everyone");
+    everyone["systems"] = json!(["macos", "linux"]);
+    everyone.as_object_mut().unwrap().remove("not_makers");
+    let mut two_files = curated("trainer");
+    two_files["files"].as_array_mut().unwrap().push(json!({
+        "addresses": ["https://one.example/menu.dll"],
+        "size": 10_000_000_000_u64,
+        "sha256": "ff".repeat(32),
+        "kind": "plain",
+        "installed": ["menu.dll"],
+    }));
+    let mut menu = curated("menu");
+    menu["name"] = "Menu".into();
+    menu["line"] = "Opens a menu in the game.".into();
+    menu["licence"] = "MIT OR Apache-2.0".into();
+    menu["credits"] = "Thanks to the menu's makers and testers.".into();
+    menu["files"][0]["kind"] = "tar.zst".into();
+    menu["files"][0]["size"] = 1.into();
+    menu["files"][0]["installed"] = json!(["menu v2 (beta)/menu.asi"]);
+    let mut full = list(11);
+    full["builds"] = json!([build("fast"), amd, everyone]);
+    full["mods"] = json!([two_files, menu]);
+    let read = Bench::read(&full);
+
+    let text = str::to_owned;
+    let zip = |size, kind| File {
+        addresses: vec![
+            text("https://one.example/trainer.zip"),
+            text("https://two.example/trainer.zip?raw=1"),
+        ],
+        size,
+        sha256: SUM,
+        kind,
+    };
+    assert_eq!(read.left_out, []);
+    assert_eq!(
+        read.builds,
+        [
+            Build {
+                id: text("fast"),
+                name: text("Fast build"),
+                line: text("A larp fork made for speed."),
+                repository: text("https://forge.example/maker/fast"),
+                systems: vec![System::Linux, System::Windows],
+                makers: vec![],
+                not_makers: vec![CardMaker::Amd],
+            },
+            Build {
+                id: text("fast-amd"),
+                name: text("Fast build for AMD"),
+                line: text("The fast build, made for Radeon cards."),
+                repository: text("https://git.forge.example/other.maker/Fast-AMD"),
+                systems: vec![System::Windows],
+                makers: vec![CardMaker::Amd, CardMaker::Intel],
+                not_makers: vec![],
+            },
+            Build {
+                id: text("everyone"),
+                name: text("Fast build"),
+                line: text("A larp fork made for speed."),
+                repository: text("https://forge.example/maker/fast"),
+                systems: vec![System::MacOs, System::Linux],
+                makers: vec![],
+                not_makers: vec![],
+            },
+        ]
+    );
+    assert_eq!(
+        read.mods,
+        [
+            Mod {
+                id: text("trainer"),
+                name: text("Trainer"),
+                line: text("Spawns cars and changes the weather."),
+                licence: text("GPL-3.0-or-later"),
+                credits: text("Made by the trainer's makers."),
+                files: vec![
+                    ModFile {
+                        file: zip(1234, Kind::Zip),
+                        installed: vec![text("Trainer/trainer.asi"), text("Trainer/trainer.ini")],
+                    },
+                    ModFile {
+                        file: File {
+                            addresses: vec![text("https://one.example/menu.dll")],
+                            size: 10_000_000_000,
+                            sha256: [0xff; 32],
+                            kind: Kind::Plain,
+                        },
+                        installed: vec![text("menu.dll")],
+                    },
+                ],
+            },
+            Mod {
+                id: text("menu"),
+                name: text("Menu"),
+                line: text("Opens a menu in the game."),
+                licence: text("MIT OR Apache-2.0"),
+                credits: text("Thanks to the menu's makers and testers."),
+                files: vec![ModFile {
+                    file: zip(1, Kind::TarZst),
+                    installed: vec![text("menu v2 (beta)/menu.asi")],
+                }],
+            },
+        ]
+    );
+}
+
+#[test]
+fn builds_are_offered_by_their_systems_and_card_makers() {
+    let entry = |id: &str, systems: &[&str], makers: &[&str], not_makers: &[&str]| {
+        let mut entry = json!({
+            "id": id,
+            "name": format!("Build {id}"),
+            "line": "A build of the test's own.",
+            "repository": format!("https://example.org/maker/{id}"),
+            "systems": systems,
+        });
+        if !makers.is_empty() {
+            entry["makers"] = json!(makers);
+        }
+        if !not_makers.is_empty() {
+            entry["not_makers"] = json!(not_makers);
+        }
+        entry
+    };
+    let mut full = list(11);
+    full["builds"] = json!([
+        entry("fast", &["linux", "windows"], &[], &["amd"]),
+        entry("windows-only", &["windows"], &[], &["amd"]),
+        entry("mac-only", &["macos"], &["nvidia", "intel"], &[]),
+        entry("everyone", &["linux", "macos"], &[], &[]),
+    ]);
+    let read = Bench::read(&full);
+    assert_eq!(read.left_out, []);
+    let offered = |system, maker| {
+        read.builds
+            .iter()
+            .filter(|build| build.is_for(system, maker))
+            .map(|build| build.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(System::Linux, Some(CardMaker::Amd)), ["everyone"]);
+    assert_eq!(
+        offered(System::Linux, Some(CardMaker::Nvidia)),
+        ["fast", "everyone"]
+    );
+    assert_eq!(offered(System::Linux, None), ["fast", "everyone"]);
+    assert_eq!(
+        offered(System::Windows, Some(CardMaker::Amd)),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        offered(System::Windows, Some(CardMaker::Nvidia)),
+        ["fast", "windows-only"]
+    );
+    assert_eq!(
+        offered(System::MacOs, Some(CardMaker::Nvidia)),
+        ["mac-only", "everyone"]
+    );
+    assert_eq!(
+        offered(System::MacOs, Some(CardMaker::Intel)),
+        ["mac-only", "everyone"]
+    );
+    assert_eq!(offered(System::MacOs, Some(CardMaker::Amd)), ["everyone"]);
+    assert_eq!(offered(System::MacOs, Some(CardMaker::Apple)), ["everyone"]);
+    assert_eq!(offered(System::MacOs, None), ["everyone"]);
+}
+
+#[test]
+fn list_written_before_builds_and_mods_counts_with_an_empty_offer() {
+    let read = Bench::read(&list(11));
+    assert_eq!(read.serial, 11);
+    assert_eq!(
+        (read.builds, read.mods, read.left_out),
+        (vec![], vec![], vec![])
+    );
+}
+
+/// Changes the field at `path` of a build or mod entry, `None` removing it, puts the entry before
+/// a good one and returns why the entry is left out.
+fn offer_left_out(sort: &str, entry: &Value, path: &str, value: Option<Value>) -> Option<String> {
+    let (part, good) = match sort {
+        "builds" => ("build", build("good")),
+        _ => ("mod", curated("good")),
+    };
+    let mut entry = entry.clone();
+    let (parent, field) = path.rsplit_once('/').unwrap();
+    let fields = entry.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+    if let Some(value) = value {
+        fields.insert(field.to_owned(), value);
+    } else {
+        fields.remove(field);
+    }
+    let mut changed = list(11);
+    changed[sort] = json!([entry, good]);
+    let read = Bench::read(&changed);
+    let kept: Vec<&str> = match sort {
+        "builds" => read.builds.iter().map(|kept| kept.id.as_str()).collect(),
+        _ => read.mods.iter().map(|kept| kept.id.as_str()).collect(),
+    };
+    assert_eq!(kept.last(), Some(&"good"), "{sort} {path}");
+    assert!(read.left_out.len() < 2, "{:?}", read.left_out);
+    read.left_out.first().map(|left| {
+        assert_eq!((left.part, left.place), (part, Some(1)), "{sort} {path}");
+        left.why.to_string()
+    })
+}
+
+/// A plain mod file that installs `installed`.
+fn plain(installed: &[&str]) -> Value {
+    let mut plain = file("trainer.dll", "plain");
+    plain["installed"] = json!(installed);
+    plain
+}
+
+#[test]
+fn broken_build_or_mod_costs_itself_alone() {
+    let build = build("other");
+    let curated = curated("other");
+    let mut makers_only = build.clone();
+    makers_only.as_object_mut().unwrap().remove("not_makers");
+    let word = |field: &str, text: &str| format!("the {field} \"{text}\" is not a plain word");
+    let repository = |text: &str| {
+        format!("the repository \"{text}\" is not an https address like https://host/owner/name")
+    };
+    let inside = |shown: &str| format!("\"{shown}\" is not a plain path inside its file");
+    let one_name = "a plain file is installed under more than one name or in a subfolder";
+    let mut second_zip = file("other.zip", "zip");
+    second_zip["installed"] = json!(["Trainer/trainer.asi"]);
+    let mut exact: Vec<(&str, &Value, &str, Value, String)> = vec![
+        ("builds", &build, "/id", json!("../up"), word("id", "../up")),
+        ("builds", &build, "/id", json!("a b"), word("id", "a b")),
+        (
+            "builds",
+            &build,
+            "/name",
+            json!(""),
+            "the name is empty".into(),
+        ),
+        (
+            "builds",
+            &build,
+            "/name",
+            json!("x".repeat(65)),
+            "the name has 65 characters, more than 64".into(),
+        ),
+        (
+            "builds",
+            &build,
+            "/line",
+            json!("  "),
+            "the line under the name is empty".into(),
+        ),
+        (
+            "builds",
+            &build,
+            "/line",
+            json!("x".repeat(301)),
+            "the line under the name has 301 characters, more than 300".into(),
+        ),
+        (
+            "builds",
+            &build,
+            "/systems",
+            json!([]),
+            "it is for no system".into(),
+        ),
+        (
+            "builds",
+            &build,
+            "/makers",
+            json!(["nvidia"]),
+            "it names both the card makers it is for and the ones it is not for".into(),
+        ),
+        ("mods", &curated, "/id", json!(""), word("id", "")),
+        (
+            "mods",
+            &curated,
+            "/name",
+            json!(""),
+            "the name is empty".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/line",
+            json!(""),
+            "the line under the name is empty".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/licence",
+            json!(""),
+            "the licence is empty".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/licence",
+            json!("x".repeat(65)),
+            "the licence has 65 characters, more than 64".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/credits",
+            json!(" "),
+            "the credits line is empty".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/credits",
+            json!("x".repeat(301)),
+            "the credits line has 301 characters, more than 300".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files",
+            json!([]),
+            "it has no file".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/addresses",
+            json!([]),
+            "a file has no address".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/addresses",
+            json!(["http://one.example/trainer.zip"]),
+            "the address \"http://one.example/trainer.zip\" is not a plain https address".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/size",
+            json!(0),
+            "a file of 0 bytes is not between 1 byte and 10 GB".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/size",
+            json!(10_000_000_001_u64),
+            "a file of 10000000001 bytes is not between 1 byte and 10 GB".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/sha256",
+            json!("0".repeat(63)),
+            format!("\"{}\" is not a SHA-256", "0".repeat(63)),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/addresses",
+            json!(vec!["https://one.example/trainer.zip"; 17]),
+            "a file has 17 addresses, more than 16".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/installed",
+            json!([]),
+            "a file installs nothing".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files",
+            json!([plain(&["a.dll", "b.dll"])]),
+            one_name.into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files",
+            json!([plain(&["dir/a.dll"])]),
+            one_name.into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/installed",
+            json!(["a.asi", "A.ASI"]),
+            "\"A.ASI\" is installed twice".into(),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files",
+            json!([curated["files"][0], plain(&["trainer.dll"]), second_zip]),
+            "\"Trainer/trainer.asi\" is installed twice".into(),
+        ),
+    ];
+    for text in [
+        "http://forge.example/maker/fast",
+        "https://forge.example/maker",
+        "https://forge.example/maker/fast/releases",
+        "https://forge.example/maker/fast/",
+        "https://forge.example/maker/fast?tab=releases",
+        "https://user@forge.example/maker/fast",
+        "https://forge.example:8443/maker/fast",
+        "https://forge.example/../fast",
+        "https://forge.example//fast",
+        "",
+    ] {
+        exact.push((
+            "builds",
+            &build,
+            "/repository",
+            json!(text),
+            repository(text),
+        ));
+    }
+    let (long, long_shown) = ("a".repeat(256), format!("{}...", "a".repeat(120)));
+    let replaced = "x\u{fffd}.asi";
+    for (path, shown) in [
+        ("../x.asi", "../x.asi"),
+        ("/x.asi", "/x.asi"),
+        ("a\\b.asi", "a\\b.asi"),
+        ("C:/x.asi", "C:/x.asi"),
+        ("a//b.asi", "a//b.asi"),
+        ("x.asi.", "x.asi."),
+        ("x.asi ", "x.asi "),
+        ("Trainer/", "Trainer/"),
+        (".", "."),
+        ("a/./b.asi", "a/./b.asi"),
+        ("a/../b.asi", "a/../b.asi"),
+        ("x*.asi", "x*.asi"),
+        ("x?.asi", "x?.asi"),
+        ("x<.asi", "x<.asi"),
+        ("x|.asi", "x|.asi"),
+        ("x\".asi", "x\".asi"),
+        ("x\u{202e}.asi", replaced),
+        ("x\u{7}.asi", replaced),
+        ("x\u{0}.asi", replaced),
+        (long.as_str(), long_shown.as_str()),
+    ] {
+        exact.push((
+            "mods",
+            &curated,
+            "/files/0/installed",
+            json!([path]),
+            inside(shown),
+        ));
+    }
+    for (sort, entry, path, value, reason) in exact {
+        assert_eq!(
+            offer_left_out(sort, entry, path, Some(value.clone())),
+            Some(reason),
+            "{sort} {path} {value}"
+        );
+    }
+
+    let shape = |what: &str, name: &str| {
+        format!("it does not have the form this launcher reads: {what} `{name}`")
+    };
+    let (missing, unknown, variant) = ("missing field", "unknown field", "unknown variant");
+    let mut shaped: Vec<(&str, &Value, String, Option<Value>, String)> = vec![
+        (
+            "builds",
+            &build,
+            "/systems".into(),
+            Some(json!(["beos"])),
+            shape(variant, "beos"),
+        ),
+        (
+            "builds",
+            &build,
+            "/not_makers".into(),
+            Some(json!(["beos"])),
+            shape(variant, "beos"),
+        ),
+        (
+            "builds",
+            &makers_only,
+            "/makers".into(),
+            Some(json!(["beos"])),
+            shape(variant, "beos"),
+        ),
+        (
+            "builds",
+            &build,
+            "/size".into(),
+            Some(json!(1234)),
+            shape(unknown, "size"),
+        ),
+        (
+            "builds",
+            &build,
+            "/sha256".into(),
+            Some(json!("00".repeat(32))),
+            shape(unknown, "sha256"),
+        ),
+        (
+            "builds",
+            &build,
+            "/zz_new".into(),
+            Some(json!(1)),
+            shape(unknown, "zz_new"),
+        ),
+        (
+            "builds",
+            &build,
+            "/maker".into(),
+            Some(json!(["amd"])),
+            shape(unknown, "maker"),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/kind".into(),
+            Some(json!("rar")),
+            shape(variant, "rar"),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/zz_new".into(),
+            Some(json!(1)),
+            shape(unknown, "zz_new"),
+        ),
+        (
+            "mods",
+            &curated,
+            "/zz_new".into(),
+            Some(json!(1)),
+            shape(unknown, "zz_new"),
+        ),
+    ];
+    for field in ["id", "name", "line", "repository", "systems"] {
+        shaped.push((
+            "builds",
+            &build,
+            format!("/{field}"),
+            None,
+            shape(missing, field),
+        ));
+    }
+    for field in ["id", "name", "line", "licence", "credits", "files"] {
+        shaped.push((
+            "mods",
+            &curated,
+            format!("/{field}"),
+            None,
+            shape(missing, field),
+        ));
+    }
+    for field in ["addresses", "size", "sha256", "kind", "installed"] {
+        let path = format!("/files/0/{field}");
+        shaped.push(("mods", &curated, path, None, shape(missing, field)));
+    }
+    for (sort, entry, path, value, start) in shaped {
+        let reason = offer_left_out(sort, entry, &path, value.clone()).unwrap_or_default();
+        assert!(
+            reason.starts_with(&start),
+            "{sort} {path} {value:?}: {reason}"
+        );
+    }
+
+    let mut every_maker = build.clone();
+    every_maker.as_object_mut().unwrap().remove("not_makers");
+    for (sort, entry, path, value) in [
+        ("builds", &makers_only, "/makers", json!(["amd"])),
+        ("builds", &build, "/not_makers", json!([])),
+        ("builds", &every_maker, "/systems", json!(["macos"])),
+        (
+            "builds",
+            &build,
+            "/repository",
+            json!("https://forge.example/maker/fast.git"),
+        ),
+        ("builds", &build, "/name", json!("x".repeat(64))),
+        ("mods", &curated, "/files", json!([plain(&["trainer.dll"])])),
+        (
+            "mods",
+            &curated,
+            "/files/0/addresses",
+            json!(vec!["https://one.example/trainer.zip"; 16]),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/installed",
+            json!(["sub dir/x-y_z+(1).dll", "Trainer/.config/x.ini"]),
+        ),
+        (
+            "mods",
+            &curated,
+            "/files/0/installed",
+            json!(["a".repeat(255)]),
+        ),
+        ("mods", &curated, "/files/0/size", json!(10_000_000_000_u64)),
+        ("mods", &curated, "/credits", json!("x".repeat(300))),
+    ] {
+        assert_eq!(
+            offer_left_out(sort, entry, path, Some(value.clone())),
+            None,
+            "the control: {sort} {path} {value}"
+        );
+    }
+}
+
+#[test]
+fn second_build_or_mod_with_an_id_is_left_out() {
+    let mut twice = list(11);
+    let mut second = build("fast");
+    second["repository"] = "https://forge.example/thief/fast".into();
+    twice["builds"] = json!([build("fast"), build("slow"), second]);
+    let mut second = curated("trainer");
+    second["licence"] = "MIT".into();
+    twice["mods"] = json!([curated("trainer"), second]);
+    let read = Bench::read(&twice);
+    let left_out: Vec<_> = read.left_out.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        left_out,
+        [
+            "build 3 (fast) is left out: an entry before it is for the same",
+            "mod 2 (trainer) is left out: an entry before it is for the same",
+        ]
+    );
+    let builds: Vec<_> = read
+        .builds
+        .iter()
+        .map(|kept| (kept.id.as_str(), kept.repository.as_str()))
+        .collect();
+    let maker = "https://forge.example/maker/fast";
+    assert_eq!(builds, [("fast", maker), ("slow", maker)]);
+    let mods: Vec<_> = read
+        .mods
+        .iter()
+        .map(|kept| (kept.id.as_str(), kept.licence.as_str()))
+        .collect();
+    assert_eq!(mods, [("trainer", "GPL-3.0-or-later")]);
+}
+
+#[test]
+fn list_whose_builds_and_mods_are_all_broken_still_counts() {
+    let mut broken = list(11);
+    let mut sized = build("fast");
+    sized["size"] = 1234.into();
+    let mut unlicensed = curated("trainer");
+    unlicensed.as_object_mut().unwrap().remove("licence");
+    broken["builds"] = json!([sized]);
+    broken["mods"] = json!([unlicensed]);
+    let read = Bench::read(&broken);
+    let left: Vec<_> = read
+        .left_out
+        .iter()
+        .map(|left| (left.part, left.place, left.id.as_deref()))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("build", Some(1), Some("fast")),
+            ("mod", Some(1), Some("trainer"))
+        ]
+    );
+    assert_eq!(
+        (read.serial, read.builds.len(), read.mods.len()),
+        (11, 0, 0)
+    );
+    assert_eq!(
+        (read.larp.len(), read.presets.len(), read.fixes.len()),
+        (1, 1, 1)
+    );
+
+    broken["proton"]["files"] = json!([]);
+    assert_eq!(
+        Bench::refuse(&broken),
+        "the proton entry of the list cannot be used: it has no file"
+    );
+}
+
+#[test]
+fn crowd_of_builds_or_mods_is_refused_whole() {
+    let entry = build as fn(&str) -> Value;
+    for (sort, part, entry) in [("builds", "build", entry), ("mods", "mod", curated)] {
+        let mut crowd = list(11);
+        crowd[sort] = vec![0; 257].into();
+        assert_eq!(
+            Bench::refuse(&crowd),
+            format!(
+                "the {part} entry of the list cannot be used: it has 257 entries, more than 256"
+            )
+        );
+        let mut full = list(11);
+        full[sort] = (0..256).map(|n| entry(&format!("e{n}"))).collect();
+        let read = Bench::read(&full);
+        assert_eq!(read.left_out, [], "{sort}");
+        assert_eq!(read.builds.len() + read.mods.len(), 256, "{sort}");
+    }
+}
+
+#[test]
+fn hostile_build_and_mod_text_and_addresses_cost_their_entry_alone() {
+    let build = build("other");
+    let curated = curated("other");
+    let bidi = format!("safe{}", char::from_u32(0x202e).unwrap());
+    for hidden in [bidi.as_str(), "one\u{7}", "one\ntwo"] {
+        for (sort, entry, path, field) in [
+            ("builds", &build, "/name", "name"),
+            ("builds", &build, "/line", "line under the name"),
+            ("mods", &curated, "/name", "name"),
+            ("mods", &curated, "/line", "line under the name"),
+            ("mods", &curated, "/licence", "licence"),
+            ("mods", &curated, "/credits", "credits line"),
+        ] {
+            assert_eq!(
+                offer_left_out(sort, entry, path, Some(hidden.into())),
+                Some(format!("the {field} has a character that cannot be shown")),
+                "{sort} {path} {hidden:?}"
+            );
+        }
+    }
+
+    let addresses = |count: usize| -> Vec<String> {
+        (0..count)
+            .map(|n| format!("https://mirror{n}.example/trainer.zip"))
+            .collect()
+    };
+    let path = "/files/0/addresses";
+    assert_eq!(
+        offer_left_out("mods", &curated, path, Some(json!(addresses(1000)))),
+        Some("a file has 1000 addresses, more than 16".to_owned())
+    );
+    assert_eq!(
+        offer_left_out("mods", &curated, path, Some(json!(addresses(16)))),
+        None
+    );
+    // "https://one.example/" is 20 characters, "https://forge.example/maker/" 28.
+    let address = |length: usize| format!("https://one.example/{}", "a".repeat(length - 20));
+    let shown = format!("{}...", &address(2049)[..120]);
+    assert_eq!(
+        offer_left_out("mods", &curated, path, Some(json!([address(2049)]))),
+        Some(format!(
+            "the address \"{shown}\" is not a plain https address"
+        ))
+    );
+    assert_eq!(
+        offer_left_out("mods", &curated, path, Some(json!([address(2048)]))),
+        None
+    );
+    let repository =
+        |length: usize| format!("https://forge.example/maker/{}", "a".repeat(length - 28));
+    let shown = format!("{}...", &repository(2049)[..120]);
+    let path = "/repository";
+    assert_eq!(
+        offer_left_out("builds", &build, path, Some(repository(2049).into())),
+        Some(format!(
+            "the repository \"{shown}\" is not an https address like https://host/owner/name"
+        ))
+    );
+    assert_eq!(
+        offer_left_out("builds", &build, path, Some(repository(2048).into())),
+        None
+    );
+}
+
+/// The list's own limit of 1 MiB holds the reading: memory itself is not measured here.
+#[test]
+fn megabyte_of_big_builds_and_mods_ends_in_reasons() {
+    let mut big = list(11);
+    big["builds"] = (0..225)
+        .map(|n| {
+            let mut entry = build(&format!("b{n}"));
+            entry["name"] = "x".repeat(2000).into();
+            entry
+        })
+        .collect();
+    big["mods"] = (0..225)
+        .map(|n| {
+            let mut entry = curated(&format!("m{n}"));
+            entry["credits"] = "y".repeat(2000).into();
+            entry
+        })
+        .collect();
+    let size = big.to_string().len();
+    assert!((1_000_000..=1 << 20).contains(&size), "{size}");
+    let read = Bench::read(&big);
+    assert_eq!(
+        (read.builds.len(), read.mods.len(), read.left_out.len()),
+        (0, 0, 450)
+    );
+    let reasons: Vec<String> = [0, 224, 225, 449]
+        .iter()
+        .map(|&place| read.left_out[place].to_string())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "build 1 (b0) is left out: the name has 2000 characters, more than 64",
+            "build 225 (b224) is left out: the name has 2000 characters, more than 64",
+            "mod 1 (m0) is left out: the credits line has 2000 characters, more than 300",
+            "mod 225 (m224) is left out: the credits line has 2000 characters, more than 300",
+        ]
+    );
+
+    let deep = format!("{}{}", "[".repeat(200_000), "]".repeat(200_000));
+    for (sort, part) in [("builds", "build"), ("mods", "mod")] {
+        let mut entry = list(11);
+        entry[sort] = json!(["HERE"]);
+        let text = entry.to_string().replace("\"HERE\"", &deep);
+        let mut bench = Bench::new();
+        let signature = bench.key.sign(text.as_bytes());
+        bench.lists.accept(text.as_bytes(), &signature).unwrap();
+        let left: Vec<_> = bench
+            .lists
+            .current()
+            .left_out
+            .iter()
+            .map(|left| (left.part, left.place, left.id.clone()))
+            .collect();
+        assert_eq!(left, [(part, Some(1), None)], "{sort}");
     }
 }
