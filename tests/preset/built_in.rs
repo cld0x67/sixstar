@@ -908,7 +908,6 @@ fn proton_steps_name_the_tested_proton() {
 fn three_builds_from_the_repositories_the_research_read() {
     let list = built_in();
     let text = str::to_owned;
-    let both = vec![System::Linux, System::Windows];
     assert_eq!(
         list.builds,
         [
@@ -917,7 +916,7 @@ fn three_builds_from_the_repositories_the_research_read() {
                 name: text("PLACEHOLDER(copy) Vodka"),
                 line: text("PLACEHOLDER(copy) A larp fork made for speed."),
                 repository: text("https://github.com/skuza-oss/vodka"),
-                systems: both.clone(),
+                systems: vec![System::Linux],
                 makers: vec![],
                 not_makers: vec![CardMaker::Amd],
             },
@@ -926,7 +925,7 @@ fn three_builds_from_the_repositories_the_research_read() {
                 name: text("PLACEHOLDER(copy) Vodka-RDNA"),
                 line: text("PLACEHOLDER(copy) Vodka, made for AMD Radeon cards."),
                 repository: text("https://github.com/VGLALALA/vodka-rdna"),
-                systems: both.clone(),
+                systems: vec![System::Linux],
                 makers: vec![CardMaker::Amd],
                 not_makers: vec![],
             },
@@ -935,7 +934,7 @@ fn three_builds_from_the_repositories_the_research_read() {
                 name: text("PLACEHOLDER(copy) Gimzzy"),
                 line: text("PLACEHOLDER(copy) A larp build with many extra settings."),
                 repository: text("https://git.gtahub.st/gimzzy/GimzzyLarp"),
-                systems: both,
+                systems: vec![System::Linux],
                 makers: vec![],
                 not_makers: vec![],
             },
@@ -947,21 +946,29 @@ fn three_builds_from_the_repositories_the_research_read() {
         let offered = builds.filter(|build| build.is_for(system, maker));
         offered.map(|build| build.id.as_str()).collect::<Vec<_>>()
     };
-    for system in [System::Linux, System::Windows] {
-        let amd = offered(system, Some(CardMaker::Amd));
-        assert_eq!(amd, ["vodka-rdna", "gimzzy"], "{system:?}");
-        for maker in [
-            Some(CardMaker::Nvidia),
-            Some(CardMaker::Intel),
-            Some(CardMaker::Apple),
-            None,
-        ] {
-            let other = offered(system, maker);
-            assert_eq!(other, ["vodka", "gimzzy"], "{system:?} {maker:?}");
-        }
+    let amd = offered(System::Linux, Some(CardMaker::Amd));
+    assert_eq!(amd, ["vodka-rdna", "gimzzy"]);
+    for maker in [
+        Some(CardMaker::Nvidia),
+        Some(CardMaker::Intel),
+        Some(CardMaker::Apple),
+        None,
+    ] {
+        let other = offered(System::Linux, maker);
+        assert_eq!(other, ["vodka", "gimzzy"], "{maker:?}");
     }
-    let mac = offered(System::MacOs, Some(CardMaker::Apple));
-    assert_eq!(mac, Vec::<&str>::new());
+    for maker in [
+        Some(CardMaker::Amd),
+        Some(CardMaker::Nvidia),
+        Some(CardMaker::Intel),
+        Some(CardMaker::Apple),
+        None,
+    ] {
+        let windows = offered(System::Windows, maker);
+        assert_eq!(windows, Vec::<&str>::new(), "{maker:?}");
+        let mac = offered(System::MacOs, maker);
+        assert_eq!(mac, Vec::<&str>::new(), "{maker:?}");
+    }
 }
 
 /// The program names no maker's repository outside the built-in list, so that a newer list moves

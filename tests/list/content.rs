@@ -1270,7 +1270,7 @@ fn broken_build_or_mod_costs_itself_alone() {
     second_zip["installed"] = json!(["Trainer/trainer.asi"]);
     let mut exact: Vec<(&str, &Value, &str, Value, String)> = vec![
         ("builds", &build, "/id", json!("../up"), word("id", "../up")),
-        ("builds", &build, "/id", json!("a_b"), word("id", "a_b")),
+        ("builds", &build, "/id", json!("a b"), word("id", "a b")),
         (
             "builds",
             &build,

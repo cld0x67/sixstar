@@ -95,7 +95,7 @@
       "name": "PLACEHOLDER(copy) Vodka",
       "line": "PLACEHOLDER(copy) A larp fork made for speed.",
       "repository": "https://github.com/skuza-oss/vodka",
-      "systems": ["linux", "windows"],
+      "systems": ["linux"],
       "not_makers": ["amd"]
     },
     {
@@ -103,7 +103,7 @@
       "name": "PLACEHOLDER(copy) Vodka-RDNA",
       "line": "PLACEHOLDER(copy) Vodka, made for AMD Radeon cards.",
       "repository": "https://github.com/VGLALALA/vodka-rdna",
-      "systems": ["linux", "windows"],
+      "systems": ["linux"],
       "makers": ["amd"]
     },
     {
@@ -111,7 +111,7 @@
       "name": "PLACEHOLDER(copy) Gimzzy",
       "line": "PLACEHOLDER(copy) A larp build with many extra settings.",
       "repository": "https://git.gtahub.st/gimzzy/GimzzyLarp",
-      "systems": ["linux", "windows"]
+      "systems": ["linux"]
     }
   ],
   "mods": [],
