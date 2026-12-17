@@ -77,10 +77,9 @@ rustix = { version = "1.1.6", features = ["event", "fs", "net", "pipe", "process
 # A macOS drive finds a name stored decomposed under its composed form, so the search compares
 # names composed.
 unicode-normalization = "0.1.26"
-
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-# The system's own window to choose the game's folder or exe in, without `unsafe` here. Linux asks
-# the desktop portal over the session bus instead.
+# macOS's open panel, without `unsafe` here. Windows asks the Shell through `src/windows.rs`,
+# which tells a window that failed to open from one the person closed; Linux asks the desktop
+# portal over the session bus.
 rfd = { version = "0.18", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

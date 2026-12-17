@@ -70,10 +70,15 @@ impl AppWindow {
                 .filter(|_| sandboxed)
                 .map(words::untested_card),
         ));
-        view.set_elevation(match screen.elevate {
-            Elevate::None => Elevation::None,
-            Elevate::Offered => Elevation::Offered,
-            Elevate::Running => Elevation::Running,
+        let missing = missing_file(screen);
+        view.set_elevation(if missing.is_some() {
+            Elevation::None
+        } else {
+            match screen.elevate {
+                Elevate::None => Elevation::None,
+                Elevate::Offered => Elevation::Offered,
+                Elevate::Running => Elevation::Running,
+            }
         });
 
         view.set_folder(slot_view(
@@ -83,7 +88,6 @@ impl AppWindow {
         ));
         view.set_exe(slot_view(&screen.exe, Which::Exe, &view.get_exe().matches));
 
-        let missing = missing_file(screen);
         view.set_play_text(play_text(&screen.stage).into());
         view.set_running(matches!(screen.stage, Stage::Running(_)));
         view.set_play_enabled(match &screen.stage {

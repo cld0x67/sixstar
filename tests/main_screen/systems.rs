@@ -9,6 +9,7 @@ use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{Elevate, Event, Origin, Platform, Screen, Section, Stage, UntestedCard};
 
 use crate::common::screens::{self, SIZES, filled};
+use crate::common::tree::DrawnText;
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
@@ -89,11 +90,11 @@ fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u
 /// there without a sandbox (B15, with the system's name), and that nobody played it there.
 #[test]
 fn windows_and_macos_say_permanently_that_the_game_runs_without_a_sandbox() {
+    let opened = Opened::new(&on(Platform::Windows, screens::empty()), SIZES[0]);
     for (platform, line, untested) in [
         (Platform::Windows, NO_SANDBOX_WINDOWS, UNTESTED_WINDOWS),
         (Platform::MacOs, NO_SANDBOX_MACOS, UNTESTED_MACOS),
     ] {
-        let opened = Opened::new(&on(platform, screens::empty()), SIZES[0]);
         for (state, screen) in states(platform) {
             opened.display(&screen);
             for size in SIZES {
@@ -146,6 +147,7 @@ fn linux_marks_an_untested_card_in_every_state() {
         for size in SIZES {
             let what = format!("{state} at {}x{}", size.0, size.1);
             assert_permanent(&opened, UNTESTED_NVIDIA, &what, size);
+            opened.assert_tidy_in_view(&what);
         }
     }
 
@@ -159,11 +161,12 @@ fn linux_marks_an_untested_card_in_every_state() {
 /// section's sandbox switch, its red line and the extra folders; Linux keeps them.
 #[test]
 fn windows_and_macos_leave_out_the_sandboxs_parts() {
+    let opened = Opened::new(&on(Platform::Linux, screens::empty()), SIZES[0]);
     for platform in [Platform::Windows, Platform::MacOs, Platform::Linux] {
         let kept = platform == Platform::Linux;
         let mut play = on(platform, screens::found());
         play.more.advanced.sandbox_off = true;
-        let opened = Opened::new(&play, SIZES[0]);
+        opened.display(&play);
         let names = |opened: &Opened| -> Vec<String> {
             opened.nodes().into_iter().map(|node| node.name).collect()
         };
@@ -206,6 +209,16 @@ fn windows_and_macos_leave_out_the_sandboxs_parts() {
             (kept, kept, true),
             "{platform:?} on Folders: {:?}",
             opened.words()
+        );
+
+        let mut updates = screens::settings(Section::Updates);
+        updates.more.updates.proton = kept.then(|| "9.0".to_owned());
+        opened.display(&on(platform, updates));
+        assert_eq!(
+            names(&opened).iter().any(|name| name == "Proton"),
+            kept,
+            "{platform:?} on Updates: {:?}",
+            names(&opened)
         );
     }
 }
@@ -259,6 +272,7 @@ fn pictures() -> PathBuf {
 fn pictures_of_the_windows_and_macos_window_hold_their_layout() {
     let dir = pictures();
     let long_folder = r"D:\Spiele\Eine sehr lange Reihe von Ordnern\die immer tiefer geht\bis hier";
+    let opened = Opened::new(&on(Platform::Windows, screens::empty()), SIZES[0]);
     for platform in [Platform::Windows, Platform::MacOs] {
         let long = Screen {
             folder: filled(long_folder, Origin::Chosen),
@@ -270,9 +284,11 @@ fn pictures_of_the_windows_and_macos_window_hold_their_layout() {
             exe: filled(r"C:\Jeux\Été\Ünïcödé\jeu.exe", Origin::FoundInside),
             ..screens::found()
         };
+        let mut updates = screens::settings(Section::Updates);
+        updates.more.updates.proton = None;
         let pages = [
             ("folders", screens::settings(Section::Folders)),
-            ("updates", screens::settings(Section::Updates)),
+            ("updates", updates),
         ];
         let shown: Vec<(&str, Screen)> = states(platform)
             .into_iter()
@@ -281,7 +297,6 @@ fn pictures_of_the_windows_and_macos_window_hold_their_layout() {
             .map(|(state, screen)| (state, on(platform, screen)))
             .collect();
         let system = format!("{platform:?}").to_lowercase();
-        let opened = Opened::new(&on(platform, screens::empty()), SIZES[0]);
         for (state, screen) in shown {
             opened.display(&screen);
             for (width, height) in SIZES {
@@ -292,7 +307,10 @@ fn pictures_of_the_windows_and_macos_window_hold_their_layout() {
                 opened.settle();
                 let picture = opened.headless.picture(width, height);
                 picture.write(&dir.join(format!("{system}-{state}-{width}x{height}.ppm")));
-                opened.assert_tidy_in_view(&what);
+                // A shortened path elides the start of its field on purpose, as paths.rs pins.
+                opened.assert_tidy_in_view_cutting(&what, |text: &DrawnText| {
+                    state == "long-path" && text.text.starts_with(r"D:\Spiele")
+                });
                 let texts = opened.texts();
                 for (index, text) in texts.iter().enumerate() {
                     let contrast = lowest_contrast(&opened, &picture, &texts, index);
