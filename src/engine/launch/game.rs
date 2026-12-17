@@ -30,7 +30,7 @@ use crate::engine::sandbox::{
 };
 use crate::engine::setup::Host;
 use crate::engine::update::Updates;
-use crate::engine::watch::{Ended, Ending, Status, Watch};
+use crate::engine::watch::{About, Ended, Ending, Person, Status, Watch};
 
 /// Names the processes of a game started without the sandbox, which can leave the process group
 /// it was started in. Only the launcher's start sets it.
@@ -95,6 +95,15 @@ pub struct Outcome {
     /// Why the launcher stopped a sandboxed game on its own: a device took the place of a pad the
     /// game was given. The verdict is then [`crate::engine::watch::Verdict::Stopped`].
     pub breach: Option<Breach>,
+}
+
+impl Outcome {
+    /// The versions, the card, the verdict and the last lines for the report a person copies,
+    /// naming the controller watch where it stopped the game.
+    #[must_use]
+    pub fn report(&self, about: &About<'_>, person: &Person) -> String {
+        self.ending.report(about, person, self.breach.is_some())
+    }
 }
 
 #[derive(Debug)]

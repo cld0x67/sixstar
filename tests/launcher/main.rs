@@ -14,5 +14,11 @@ mod more;
 mod play;
 mod search;
 mod settings;
+#[path = "../sandbox/trees.rs"]
+#[expect(
+    dead_code,
+    reason = "the sandbox tests' device trees, of which the launcher's tests use a part"
+)]
+mod trees;
 
 pub(crate) use harness::{CONFIG, EXE, FakeCheck, Home, Run, Setup};

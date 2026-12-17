@@ -77,7 +77,7 @@ the last lines of the log:
         version = env!("CARGO_PKG_VERSION"),
         presenting = lines[0].plain,
     );
-    assert_eq!(ending.report(&about, &zebra()), wanted);
+    assert_eq!(ending.report(&about, &zebra(), false), wanted);
 }
 
 #[test]
@@ -127,8 +127,28 @@ fn the_report_names_each_verdict_and_a_missing_card() {
              unknown\n{tail}",
             env!("CARGO_PKG_VERSION")
         );
-        assert_eq!(watch.end(ended).report(&about, &zebra()), wanted);
+        assert_eq!(watch.end(ended).report(&about, &zebra(), false), wanted);
     }
+}
+
+#[test]
+fn a_stop_by_the_controller_watch_is_not_the_persons() {
+    let (_folder, log) = log();
+    let watch = Watch::new(log, Instant::now());
+    let about = About {
+        larp: "v1.3.0",
+        proton: "GE-Proton10-25",
+        card: None,
+    };
+    let wanted = format!(
+        "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
+         unknown\nverdict: stopped by Sixstar's controller watch\nthe last lines of the log:\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(
+        watch.end(Ended::Stopped).report(&about, &zebra(), true),
+        wanted
+    );
 }
 
 #[test]
@@ -155,7 +175,7 @@ fn names_the_system_does_not_give_take_nothing_out() {
     );
     let report = watch
         .end(Ended::ByItself { code: None })
-        .report(&about, &nobody);
+        .report(&about, &nobody, false);
     assert_eq!(report, wanted);
 }
 

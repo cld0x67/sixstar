@@ -10,10 +10,18 @@ use tempfile::TempDir;
 
 pub(crate) struct Trees {
     pub(crate) root: PathBuf,
-    _folder: TempDir,
+    /// Owns the folder of [`Self::new`]; `None` for trees at a folder of the caller's.
+    folder: Option<TempDir>,
     pub(crate) dev: PathBuf,
     pub(crate) udev: PathBuf,
     pub(crate) sys: PathBuf,
+}
+
+impl Drop for Trees {
+    fn drop(&mut self) {
+        // The temp folder of `new` goes with the trees made in it.
+        drop(self.folder.take());
+    }
 }
 
 impl Trees {
@@ -23,12 +31,19 @@ impl Trees {
             .tempdir()
             .unwrap();
         let root = fs::canonicalize(folder.path()).unwrap();
+        let mut trees = Self::under(root);
+        trees.folder = Some(folder);
+        trees
+    }
+
+    /// Trees under `root`, which stays the caller's.
+    pub(crate) fn under(root: PathBuf) -> Self {
         let trees = Self {
             dev: root.join("dev"),
             udev: root.join("udev/data"),
             sys: root.join("sys"),
             root,
-            _folder: folder,
+            folder: None,
         };
         for folder in [
             trees.dev.join("input"),

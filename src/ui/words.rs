@@ -1105,10 +1105,6 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
 /// The line after a game the launcher stopped because a device took the place of a controller the
 /// game was given.
 #[cfg(target_os = "linux")]
-#[expect(
-    dead_code,
-    reason = "the window shows it once its game job hands the outcome's breach to the game page"
-)]
 pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
     match breach {
         sandbox::Breach::Taken { .. } => {
@@ -1125,10 +1121,6 @@ pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
 /// Beside Play while a game runs without the controllers plugged in, because they could not be
 /// watched.
 #[cfg(target_os = "linux")]
-#[expect(
-    dead_code,
-    reason = "the window shows it once its game job hands the game's withheld pads to the game page"
-)]
 pub(crate) const PADS_UNWATCHED: &str =
     "PLACEHOLDER(copy) The game started without controllers because they couldn't be watched.";
 
@@ -1663,6 +1655,30 @@ mod tests {
             [0, 41, 99]
         );
         assert_eq!(share_percent(100, 100), 100);
+    }
+
+    /// SB4-a and SB4-c: why the watch stopped the game, and that it ran without controllers.
+    #[test]
+    fn the_watch_stop_and_the_unwatched_pads_have_their_sentences() {
+        assert_eq!(
+            [
+                breach(&sandbox::Breach::Taken {
+                    node: PathBuf::from("/dev/input/event20"),
+                }),
+                breach(&sandbox::Breach::Lost),
+            ],
+            [
+                "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or other new \
+                 device took a controller's place.",
+                "PLACEHOLDER(copy) The game was stopped because its controllers could no longer be \
+                 watched.",
+            ]
+        );
+        assert_eq!(
+            PADS_UNWATCHED,
+            "PLACEHOLDER(copy) The game started without controllers because they couldn't be \
+             watched."
+        );
     }
 
     #[test]

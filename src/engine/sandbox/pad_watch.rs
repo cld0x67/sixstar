@@ -79,6 +79,13 @@ struct Watched {
     inotify: OwnedFd,
     input: i32,
     udev: i32,
+    /// The parents of the two watched folders, and the names of their entries: a folder whose
+    /// child the sandbox has bound stays alive after `rmdir`, so its own watch sees no
+    /// `DELETE_SELF`; the parent's `DELETE` or `MOVED_FROM` names the entry going.
+    input_parent: i32,
+    udev_parent: i32,
+    input_name: OsString,
+    udev_name: OsString,
     devices: Devices,
     quit: PipeReader,
 }
@@ -122,12 +129,30 @@ impl PadWatch {
             WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO | gone,
         )
         .map_err(io::Error::from)?;
+        let udev_name = devices
+            .udev
+            .file_name()
+            .ok_or_else(|| io::Error::other("the udev data folder has no name"))?
+            .to_owned();
+        let udev_parent = devices
+            .udev
+            .parent()
+            .ok_or_else(|| io::Error::other("the udev data folder has no parent"))?;
+        let entry_gone = WatchFlags::DELETE | WatchFlags::MOVED_FROM | gone;
+        let input_parent =
+            inotify::add_watch(&inotify, &devices.dev, entry_gone).map_err(io::Error::from)?;
+        let udev_parent =
+            inotify::add_watch(&inotify, udev_parent, entry_gone).map_err(io::Error::from)?;
         let (quit_reader, quit) = io::pipe()?;
         let (guard, guarded) = mpsc::sync_channel(1);
         let watched = Watched {
             inotify,
             input,
             udev,
+            input_parent,
+            udev_parent,
+            input_name: OsString::from("input"),
+            udev_name,
             devices: devices.clone(),
             quit: quit_reader,
         };
@@ -262,6 +287,13 @@ impl Watched {
                 continue;
             };
             let name = OsStr::from_bytes(name.to_bytes());
+            let entry_gone = flags.intersects(ReadFlags::DELETE | ReadFlags::MOVED_FROM);
+            if entry_gone
+                && ((event.wd() == self.input_parent && name == self.input_name.as_os_str())
+                    || (event.wd() == self.udev_parent && name == self.udev_name.as_os_str()))
+            {
+                return Err(Breach::Lost);
+            }
             if event.wd() == self.input && !flags.contains(ReadFlags::ISDIR) {
                 newcomers.push(Newcomer {
                     name: name.to_owned(),

@@ -77,13 +77,16 @@ impl Person {
 
 impl Ending {
     /// The versions, the card, the verdict and the last lines, as text to paste into a report.
+    /// `watch_stopped` says that the launcher's controller watch stopped a stopped game, not the
+    /// person.
     #[must_use]
-    pub fn report(&self, about: &About<'_>, person: &Person) -> String {
+    pub fn report(&self, about: &About<'_>, person: &Person, watch_stopped: bool) -> String {
         let card = about.card.map_or_else(
             || "unknown".to_owned(),
             |card| format!("{}, driver {} {}", card.name, card.driver, card.version),
         );
         let verdict = match &self.verdict {
+            Verdict::Stopped if watch_stopped => "stopped by Sixstar's controller watch".to_owned(),
             Verdict::Stopped => "stopped by the person".to_owned(),
             Verdict::Ended => "ended by itself without an error".to_owned(),
             Verdict::Crashed(crash) => crashed(crash),

@@ -176,11 +176,21 @@ fn move_udevs_folder(trees: &Trees) {
     fs::rename(&trees.udev, trees.root.join("udev/moved")).unwrap();
 }
 
+fn remove_udevs_folder(trees: &Trees) {
+    // An entry held open keeps the folder alive after `rmdir`, as the sandbox's bound node does
+    // for `<dev>/input`.
+    let entry = fs::File::open(trees.udev.join("c13:80")).unwrap();
+    fs::remove_file(trees.udev.join("c13:80")).unwrap();
+    fs::remove_dir(&trees.udev).unwrap();
+    drop(entry);
+}
+
 #[test]
 fn losing_sight_of_the_input_devices_stops_the_game() {
     let cases = [
         ("the node folder goes", remove_the_node_folder as fn(&Trees)),
         ("udev's folder moves", move_udevs_folder),
+        ("udev's folder goes", remove_udevs_folder),
     ];
     for (case, lose) in cases {
         let trees = Trees::new();
