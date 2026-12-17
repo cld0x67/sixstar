@@ -135,6 +135,41 @@ fn play_and_print_start_name_what_is_missing_and_start_nothing() {
     assert_eq!(fixture.log_text(), "");
 }
 
+/// B3-b and B3-c: a chosen build that the list in use does not name is refused by `--play` and
+/// `print-start` with its id, and nothing starts in its place; with larp's official release
+/// chosen, `print-start` prints larp's start.
+#[test]
+fn play_and_print_start_refuse_a_chosen_build_they_cannot_start_and_start_no_other() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let mut settings = sandbox_off_settings(&fixture);
+    settings.build = Some("fast".to_owned());
+    fixture.write_settings(&settings);
+    for arguments in [["--play"].as_slice(), ["print-start"].as_slice()] {
+        let (code, printed, said) = run_with(&fixture, arguments, &[]);
+        assert_eq!(
+            (code, printed.as_str(), said.as_str()),
+            (
+                Some(2),
+                "",
+                "sixstar: the build fast chosen to start is not installed\n"
+            ),
+            "{arguments:?}"
+        );
+    }
+    assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
+    assert_eq!(fixture.log_text(), "");
+
+    settings.build = None;
+    fixture.write_settings(&settings);
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        printed.starts_with("program: ") && printed.contains("larp.exe"),
+        "{printed}"
+    );
+}
+
 /// A data folder without the files of the signed list: all of them, 919963378 bytes, are still to
 /// download, and neither command downloads.
 #[test]

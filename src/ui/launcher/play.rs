@@ -210,7 +210,12 @@ impl Job {
         })?;
         // As `--play` does: what started is what the person keeps. When the folder cannot keep it,
         // the list in use names the next start, as when the time of a check cannot be saved.
-        if let Err(unsaved) = self.updates.started() {
+        let kept = if self.files.build.is_some() {
+            self.updates.started_build()
+        } else {
+            self.updates.started()
+        };
+        if let Err(unsaved) = kept {
             (self.log)(&format!("keeping the versions that started: {unsaved}"));
         }
         self.tell(Told::Started(Started {

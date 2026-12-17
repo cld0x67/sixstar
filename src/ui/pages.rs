@@ -1,5 +1,5 @@
-//! Puts the place in front, Settings and Logs into the markup, and turns what the markup reports
-//! there and in the rail into [`Event`]s.
+//! Puts the place in front, the builds, Settings and Logs into the markup, and turns what the
+//! markup reports there and in the rail into [`Event`]s.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -9,11 +9,12 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
-    AppWindow, FolderView, PageView, ProfileSettingView, RunView, SectionView, SettingsView,
-    SpotView,
+    AppWindow, BuildCardView, BuildsView, FolderView, PageView, ProfileSettingView, RunView,
+    SectionView, SettingsView, SpotView,
 };
 use crate::ui::screen::{
-    Event, LogLines, LogText, Logs, More, Page, ProtonSwitch, Screen, Section, Spot, Variable,
+    BuildCard, BuildSource, BuildWork, Builds, Event, LogLines, LogText, Logs, More, Page,
+    Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -32,9 +33,93 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         }
         Page::Logs => view.set_page(PageView::Logs),
     }
+    show_builds(&window.global::<BuildsView<'_>>(), &screen.builds);
     show_more(&view, &screen.more);
     show_unsaved(&view, screen);
     show_logs(&view, &screen.logs, SystemTime::now());
+}
+
+/// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
+/// at a time: while one is under way, no other can be asked for.
+fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
+    let busy = builds.cards.iter().any(|card| {
+        matches!(
+            card.work,
+            Some(BuildWork::Installing(_) | BuildWork::Removing)
+        )
+    });
+    let changeable = builds.unavailable.is_none() && !busy;
+    replace(
+        &view.get_cards(),
+        builds
+            .cards
+            .iter()
+            .map(|card| build_card(card, changeable))
+            .collect(),
+        |model| view.set_cards(model),
+    );
+    let chosen = builds.chosen.min(builds.cards.len().saturating_sub(1));
+    view.set_chosen(i32::try_from(chosen).unwrap_or(0));
+    view.set_sheet(builds.sheet);
+    view.set_unavailable(text(builds.unavailable.as_deref()));
+    view.set_checking(builds.checking);
+}
+
+fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
+    let (name, line) = match card.source {
+        BuildSource::Official => (words::OFFICIAL_BUILD, words::OFFICIAL_LINE),
+        BuildSource::Maker | BuildSource::Unlisted => (card.name.as_str(), card.line.as_str()),
+    };
+    // larp's official release says nothing until its version is known.
+    let state = match (card.source, &card.version) {
+        (BuildSource::Official, None) => String::new(),
+        _ => words::build_state(card.version.as_deref(), card.installed),
+    };
+    let detail = match &card.offer {
+        Some(offer) if card.installed => words::build_state_with_offer(&state, &offer.version),
+        Some(offer) => words::build_state(Some(&offer.version), false),
+        None => state.clone(),
+    };
+    let installing = matches!(
+        card.work,
+        Some(BuildWork::Installing(_) | BuildWork::Removing)
+    );
+    let install = match (card.source, &card.offer, card.installed) {
+        (BuildSource::Maker, _, _) if installing => None,
+        (BuildSource::Maker, Some(offer), installed) => Some((installed, Some(offer.size))),
+        (BuildSource::Maker, None, false) => Some((false, None)),
+        (BuildSource::Maker, None, true) | (BuildSource::Official | BuildSource::Unlisted, ..) => {
+            None
+        }
+    };
+    let progress = match card.work {
+        Some(BuildWork::Installing(Progress::Active { done, total })) if total > 0 => {
+            f32::from(words::share_percent(done, total)) / 100.0
+        }
+        _ => -1.0,
+    };
+    BuildCardView {
+        name: printable(name).into(),
+        line: printable(line).into(),
+        state: printable(&state).into(),
+        detail: printable(&detail).into(),
+        can_choose: card.can_start(),
+        install: install.map_or_else(SharedString::new, |(update, size)| {
+            words::build_install(update, size).into()
+        }),
+        install_name: install.map_or_else(SharedString::new, |(update, _)| {
+            printable(&words::build_install_name(update, name)).into()
+        }),
+        ask_first: card.ask_first,
+        removable: card.source == BuildSource::Maker && card.installed && !installing,
+        changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
+        work: card
+            .work
+            .map_or_else(SharedString::new, |work| words::build_work(work).into()),
+        progress,
+        can_cancel: matches!(card.work, Some(BuildWork::Installing(_))),
+        problem: text(card.problem.as_deref()),
+    }
 }
 
 /// Puts the sentence of a change that could not be saved beside its control.
@@ -286,6 +371,23 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
             }
         }
     };
+
+    let builds = window.global::<BuildsView<'_>>();
+    builds.on_choose(index(Event::ChooseBuild));
+    builds.on_install({
+        let report = Rc::clone(report);
+        move |index, warned| {
+            if let Ok(index) = usize::try_from(index) {
+                report(Event::InstallBuild(index, warned));
+            }
+        }
+    });
+    builds.on_remove(index(Event::RemoveBuild));
+    builds.on_check(with(|| Event::CheckBuilds));
+    builds.on_cancel(with(|| Event::CancelBuild));
+    builds.on_open_sheet(with(|| Event::OpenBuildSheet));
+    builds.on_close_sheet(with(|| Event::CloseBuildSheet));
+    builds.on_manage(with(|| Event::OpenBuilds));
 
     view.on_back(with(|| Event::Back));
     view.on_open_builds(with(|| Event::OpenBuilds));

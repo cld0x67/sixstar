@@ -64,10 +64,14 @@ const STEAM_TOOLS: [&str; 2] = [
 /// How the folder of each GE-Proton release is named.
 const GE_PROTON: &str = "GE-Proton";
 
-/// What the start needs, in [`fetch`]'s terms: [`Files::for_start`] reads it from the signed list.
+/// What the start needs, in [`fetch`]'s terms: [`Files::for_start`] reads it from the signed list,
+/// and [`Files::choose_build`] puts the build the person chose in larp's place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
     pub larp: Package,
+    /// The installed build from its maker's release that starts in place of larp's official
+    /// release, which is then neither fetched nor started; `None` starts larp's own.
+    pub build: Option<builds::Installed>,
     pub proton: Proton,
     pub umu: Package,
     /// `SDL3.dll`, through which larp reads controllers other than Xbox ones.
@@ -98,6 +102,8 @@ pub struct Host {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Larp,
+    /// The build from its maker's release that starts in larp's place.
+    Build,
     Proton,
     Umu,
     ControllerSupport,
@@ -112,6 +118,7 @@ impl fmt::Display for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Larp => "larp",
+            Self::Build => "the chosen build",
             Self::Proton => "Proton",
             Self::Umu => "umu",
             Self::ControllerSupport => "SDL3.dll",
@@ -512,6 +519,17 @@ pub(crate) fn prepare_with(
             },
         })
         .collect();
+    // In larp's place, and installed already.
+    if let Some(build) = &files.build {
+        plan.insert(
+            0,
+            Planned {
+                part: Part::Build,
+                version: build.version.clone(),
+                download: 0,
+            },
+        );
+    }
     if let Proton::Installed(path) = &files.proton {
         let name = path.file_name().unwrap_or(path.as_os_str());
         plan.insert(
@@ -539,7 +557,10 @@ pub(crate) fn prepare_with(
         missing: plan.iter().map(|planned| planned.download).sum(),
     };
     // In the order of `downloads`.
-    let larp_files = fetcher.fetch(Part::Larp, &files.larp)?;
+    let starts = match &files.build {
+        None => Starts::Larp(fetcher.fetch(Part::Larp, &files.larp)?),
+        Some(build) => Starts::Build(build),
+    };
     let proton = match &files.proton {
         Proton::Download(package) => {
             let proton = proton_root(&fetcher.fetch(Part::Proton, package)?)?;
@@ -558,14 +579,23 @@ pub(crate) fn prepare_with(
     }
 
     let setup = data_folder.join(SETUP);
-    let larp_name = format!("{}+{}", files.larp.version, files.sdl3.version);
-    let larp_exe = larp::prepare(
-        &setup.join(LARP_FOLDERS),
-        &larp_name,
-        &larp_files,
-        &sdl3_files,
-    )?;
-    report(Event::Done { part: Part::Larp });
+    let (started, larp_exe) = match starts {
+        Starts::Larp(larp_files) => {
+            let larp_name = format!("{}+{}", files.larp.version, files.sdl3.version);
+            let larp_exe = larp::prepare(
+                &setup.join(LARP_FOLDERS),
+                &larp_name,
+                &larp_files,
+                &sdl3_files,
+            )?;
+            (Part::Larp, larp_exe)
+        }
+        Starts::Build(build) => (
+            Part::Build,
+            prepare_build_in(data_folder, build, &sdl3_files)?,
+        ),
+    };
+    report(Event::Done { part: started });
     let umu_run = umu_files.join("umu/umu-run");
     if !umu_run.is_file() {
         return Err(SetupError::Incomplete {
@@ -671,19 +701,29 @@ fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = 
         .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
-/// The packages to fetch, in the order of the work: the small ones first.
+/// The packages to fetch, in the order of the work: the small ones first. A chosen build leaves
+/// larp's official release out.
 fn downloads(files: &Files) -> Vec<(Part, &Package)> {
-    let mut downloads = vec![
-        (Part::Larp, &files.larp),
-        (Part::Umu, &files.umu),
-        (Part::ControllerSupport, &files.sdl3),
-        (Part::ShaderCompiler, &files.shader_compiler),
-        (Part::ProtonRuntime, &files.runtime),
-    ];
-    if let Proton::Download(package) = &files.proton {
-        downloads.insert(1, (Part::Proton, package));
-    }
-    downloads
+    let larp = files.build.is_none().then_some((Part::Larp, &files.larp));
+    let proton = match &files.proton {
+        Proton::Download(package) => Some((Part::Proton, package)),
+        Proton::Installed(_) => None,
+    };
+    larp.into_iter()
+        .chain(proton)
+        .chain([
+            (Part::Umu, &files.umu),
+            (Part::ControllerSupport, &files.sdl3),
+            (Part::ShaderCompiler, &files.shader_compiler),
+            (Part::ProtonRuntime, &files.runtime),
+        ])
+        .collect()
+}
+
+/// What the game starts through: larp's official release, fetched into these files, or a build.
+enum Starts<'a> {
+    Larp(PathBuf),
+    Build(&'a builds::Installed),
 }
 
 /// The SHA-256 of the shader compiler itself, wherever the package keeps it.

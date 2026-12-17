@@ -16,6 +16,8 @@ use std::path::Path;
 use std::time::SystemTime;
 
 #[cfg(target_os = "linux")]
+use crate::engine::builds::{InstallError, LookupError};
+#[cfg(target_os = "linux")]
 use crate::engine::fetch::FetchError;
 #[cfg(target_os = "linux")]
 use crate::engine::find::join::JoinError;
@@ -31,7 +33,7 @@ use crate::engine::state::LogError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, launch, sandbox};
-use crate::ui::screen::{Ending, Source, Which};
+use crate::ui::screen::{BuildWork, Ending, Progress, Source, Which};
 
 /// For whatever has no sentence of its own: the launcher's own fault.
 pub(crate) const FAULT: &str = "Sixstar ran into a fault of its own, so the game wasn't started. \
@@ -796,6 +798,7 @@ pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
 pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
 
 /// The window's name of a part of the setup with its version, as the Getting ready list names it.
+/// The chosen build's step takes its name from the list: [`build_step`].
 #[cfg(target_os = "linux")]
 pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
     use setup::Part;
@@ -803,7 +806,8 @@ pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
         Part::Larp => format!("larp {version}"),
         Part::Proton => format!("Proton {version}"),
         Part::Umu => format!("umu {version}"),
-        Part::ControllerSupport
+        Part::Build
+        | Part::ControllerSupport
         | Part::ShaderCompiler
         | Part::ProtonRuntime
         | Part::WindowsFolder => part_label(part).to_owned(),
@@ -816,6 +820,8 @@ fn part_label(part: setup::Part) -> &'static str {
     use setup::Part;
     match part {
         Part::Larp => "larp",
+        // PLACEHOLDER(copy): the step of a build whose name nobody knows.
+        Part::Build => "Build",
         Part::Proton => "Proton",
         Part::Umu => "umu",
         Part::ControllerSupport => "Controller support",
@@ -824,6 +830,246 @@ fn part_label(part: setup::Part) -> &'static str {
         Part::WindowsFolder => "Windows folder",
     }
 }
+
+/// The Getting ready list's step of the build that starts in larp's place: its name as the signed
+/// list words it, and its installed version.
+#[cfg(target_os = "linux")]
+pub(crate) fn build_step(name: &str, version: &str) -> String {
+    match (name.is_empty(), version.is_empty()) {
+        (true, _) => part_label(setup::Part::Build).to_owned(),
+        (false, true) => name.to_owned(),
+        (false, false) => format!("{name} {version}"),
+    }
+}
+
+/// The name of larp's official release on its card, beside the builds the signed list names.
+// PLACEHOLDER(copy): the name of larp's own release on its card.
+pub(crate) const OFFICIAL_BUILD: &str = "larp (official)";
+// PLACEHOLDER(copy): the line under the name of larp's own release on the Builds page.
+pub(crate) const OFFICIAL_LINE: &str = "Checked against Sixstar's signed list.";
+// PLACEHOLDER(copy): a build's state on its card, without a version.
+pub(crate) const NOT_INSTALLED: &str = "Not installed";
+
+/// A build's version and whether it is on the computer, as its card says them.
+pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
+    // PLACEHOLDER(copy): a build's state on its card.
+    let state = if installed {
+        "Installed"
+    } else {
+        NOT_INSTALLED
+    };
+    match version {
+        Some(version) => format!("{version} · {state}"),
+        None if installed => state.to_owned(),
+        None => NOT_INSTALLED.to_owned(),
+    }
+}
+
+/// The same with the newer release its maker offers, on the Builds page.
+pub(crate) fn build_state_with_offer(state: &str, offer: &str) -> String {
+    // PLACEHOLDER(copy): a build's state with the newer release on offer.
+    format!("{state} · {offer} available")
+}
+
+/// INSTALL or UPDATE of a build's release with the size it downloads, when its size is known.
+pub(crate) fn build_install(update: bool, size: Option<u64>) -> String {
+    // PLACEHOLDER(copy): the button that installs or updates a build.
+    let action = if update { "UPDATE" } else { "INSTALL" };
+    match size {
+        Some(size) => format!("{action} {}", size_of_download(size)),
+        None => action.to_owned(),
+    }
+}
+
+/// What a screen reader calls INSTALL or UPDATE of the build `name`.
+pub(crate) fn build_install_name(update: bool, name: &str) -> String {
+    // PLACEHOLDER(copy): what a screen reader calls the button that installs or updates a build.
+    if update {
+        format!("Update {name}")
+    } else {
+        format!("Install {name}")
+    }
+}
+
+/// What a build's install or removal is doing, under its card.
+pub(crate) fn build_work(work: BuildWork) -> String {
+    // PLACEHOLDER(copy): what an install or a removal of a build is doing.
+    match work {
+        BuildWork::LookingUp => "Checking for updates…".to_owned(),
+        BuildWork::Installing(Progress::Active { done, total }) if total > 0 => {
+            format!("Downloading: {}%", share_percent(done, total))
+        }
+        BuildWork::Installing(Progress::Active { done, .. } | Progress::Reconnecting { done }) => {
+            format!("Downloading: {}", amount(done))
+        }
+        BuildWork::Installing(Progress::Checking) => "Checking…".to_owned(),
+        BuildWork::Installing(Progress::Unpacking | Progress::Preparing | Progress::Done) => {
+            "Unpacking…".to_owned()
+        }
+        BuildWork::Installing(Progress::Waiting) => "Starting the download…".to_owned(),
+        BuildWork::Removing => "Removing…".to_owned(),
+    }
+}
+
+/// The size a download takes: never less than it is.
+fn size_of_download(bytes: u64) -> String {
+    size(bytes, Round::Up)
+}
+
+// PLACEHOLDER(copy): why builds can't be installed, updated, removed or checked while the game
+// runs.
+#[cfg(target_os = "linux")]
+pub(crate) const BUILDS_WHILE_PLAYING: &str = "Builds can't change while the game is running.";
+// PLACEHOLDER(copy): the same while Play gets the game ready, or a reset or winecfg runs.
+#[cfg(target_os = "linux")]
+pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
+    "Builds can't change while the game is getting ready.";
+// PLACEHOLDER(copy): beside Play while a build is installed or removed.
+#[cfg(target_os = "linux")]
+pub(crate) const BUILD_WORK_UNDERWAY: &str =
+    "A build is being installed or removed. Press Play once it's done.";
+// PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
+#[cfg(target_os = "linux")]
+pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
+// PLACEHOLDER(copy): a build's look-up, install or removal failed on a fault of Sixstar's own.
+#[cfg(target_os = "linux")]
+pub(crate) const BUILD_FAULT: &str =
+    "Sixstar ran into a fault of its own. Open Logs, and send the report from there.";
+
+/// Play refused: the chosen build is not installed, or its files are gone.
+#[cfg(target_os = "linux")]
+pub(crate) fn build_not_installed(name: &str) -> String {
+    // PLACEHOLDER(copy): Play refused because the chosen build isn't installed.
+    format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
+}
+
+/// The host of an address, for a sentence that names where a download comes from.
+#[cfg(target_os = "linux")]
+fn host_of(address: &str) -> Option<String> {
+    let address = reqwest::Url::parse(address).ok()?;
+    address.host_str().map(str::to_owned)
+}
+
+/// Why the look-up of the build `name` found nothing to offer, under its card. A release refused
+/// for its downloads names itself and its build as the engine read them.
+#[cfg(target_os = "linux")]
+pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
+    // PLACEHOLDER(copy): a build's look-up failed.
+    let from = |address: &str, sentence: fn(&str) -> String| {
+        host_of(address).map_or_else(|| BUILD_FAULT.to_owned(), |host| sentence(&host))
+    };
+    match error {
+        LookupError::NoArchive { build, version, .. } => {
+            format!("{build} {version} has no download to install.")
+        }
+        LookupError::SeveralArchives { build, version, .. } => format!(
+            "{build} {version} has more than one download, and none is marked as the one to \
+             install."
+        ),
+        LookupError::NoConnection { address, .. } => from(address, |host| {
+            format!("{host} is unreachable. Check your network.")
+        }),
+        LookupError::Status { address, .. }
+        | LookupError::Slow { address, .. }
+        | LookupError::Unreadable { address, .. } => from(address, |host| {
+            format!("{host} didn't answer properly. Try again later.")
+        }),
+        LookupError::NoRelease { .. } => format!("{name} has no release to install yet."),
+        LookupError::Cancelled
+        | LookupError::Repository { .. }
+        | LookupError::BadVersion { .. } => BUILD_FAULT.to_owned(),
+    }
+}
+
+/// Why the install of the build `name` failed, under its card; the version before stays.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
+    // PLACEHOLDER(copy): a build's install or update failed.
+    let full =
+        || format!("The drive filled up while getting {name}. Free some space, then try again.");
+    match error {
+        InstallError::Busy => BUILD_BUSY.to_owned(),
+        InstallError::Fetch {
+            version, source, ..
+        } => match source.as_ref() {
+            FetchError::NoConnection { address, .. } => host_of(address).map_or_else(
+                || BUILD_FAULT.to_owned(),
+                |host| format!("{host} is unreachable. Check your network."),
+            ),
+            FetchError::Cut { .. } => {
+                format!("The download of {name} broke off. Install it again to go on.")
+            }
+            FetchError::Status { address, .. } => host_of(address).map_or_else(
+                || BUILD_FAULT.to_owned(),
+                |host| format!("{host} won't send {name} right now. Try again later."),
+            ),
+            FetchError::NoSpace { missing, .. } => format!(
+                "{name} needs {} more space. Free some space, then try again.",
+                size_of_download(*missing)
+            ),
+            FetchError::DiskFull { .. } => full(),
+            FetchError::File { source, .. }
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) =>
+            {
+                full()
+            }
+            FetchError::Archive { .. } => format!("{name} {version} can't be unpacked."),
+            FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+            FetchError::Cancelled
+            | FetchError::Busy { .. }
+            | FetchError::WrongSize { .. }
+            | FetchError::WrongSha256 { .. }
+            | FetchError::NotHttps { .. }
+            | FetchError::BadName { .. }
+            | FetchError::NoAddress { .. } => BUILD_FAULT.to_owned(),
+        },
+        InstallError::NoExecutable {
+            version,
+            executable,
+            ..
+        } => format!("{name} {version} has no {executable}."),
+        InstallError::TwoExecutables {
+            version,
+            executable,
+            ..
+        } => format!("{name} {version} holds {executable} twice."),
+        InstallError::DiskFull { .. } => full(),
+        InstallError::File { source, .. }
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+            ) =>
+        {
+            full()
+        }
+        InstallError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+        InstallError::Cancelled | InstallError::BadId { .. } => BUILD_FAULT.to_owned(),
+    }
+}
+
+/// Why the removal of the build `name` failed, under its card.
+#[cfg(target_os = "linux")]
+pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
+    // PLACEHOLDER(copy): a build's removal failed.
+    match error {
+        InstallError::Busy => BUILD_BUSY.to_owned(),
+        InstallError::DiskFull { .. } | InstallError::File { .. } => {
+            format!("{name} couldn't be removed completely. Try again.")
+        }
+        InstallError::Cancelled
+        | InstallError::BadId { .. }
+        | InstallError::Fetch { .. }
+        | InstallError::NoExecutable { .. }
+        | InstallError::TwoExecutables { .. } => BUILD_FAULT.to_owned(),
+    }
+}
+
+// PLACEHOLDER(copy): another install or removal of a build holds the data folder.
+#[cfg(target_os = "linux")]
+const BUILD_BUSY: &str = "Another build is being installed or removed. Try again once it's done.";
 
 /// G0, above the Getting ready list of a first start; `left` once a rate is known.
 pub(crate) fn first_start(total: u64, left: Option<std::time::Duration>) -> String {
@@ -1250,7 +1496,8 @@ fn sound_error(error: &audio::Error) -> String {
     }
 }
 
-/// U20 for a list without a larp for this card's maker; X1 for a list this launcher cannot use.
+/// U20 for a list without a larp for this card's maker; the chosen build that cannot start, by its
+/// name where the list in use still names it; X1 for a list this launcher cannot use.
 #[cfg(target_os = "linux")]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
@@ -1258,6 +1505,16 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             "larp has no release for {} cards on this system yet.",
             maker_name(maker)
         ),
+        (
+            setup::FilesError::BuildNotInstalled {
+                name: Some(name), ..
+            },
+            _,
+        ) => build_not_installed(name),
+        // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
+        (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
+            format!("{id} is no longer offered. Pick another build.")
+        }
         _ => FAULT.to_owned(),
     }
 }

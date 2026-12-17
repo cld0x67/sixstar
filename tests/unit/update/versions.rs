@@ -176,6 +176,41 @@ fn a_yes_takes_the_new_version_and_the_old_one_stays_until_the_new_one_started()
     assert_eq!(bench.updates.offers(), [launcher]);
 }
 
+/// B3-d: a start of a build from its maker's release keeps the Proton it started with, and leaves
+/// larp's new version beside the old one, since larp did not start; larp's own start takes it.
+#[test]
+fn a_start_of_another_build_keeps_its_proton_and_leaves_larps_new_version_beside_the_old() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    bench.updates.say_yes(Part::Larp).unwrap();
+    bench.updates.say_yes(Part::Proton).unwrap();
+    assert_eq!(
+        versions(&bench.updates.for_start()),
+        (
+            Some("v1.4.0"),
+            "GE-Proton11-18",
+            Some("v1.3.1"),
+            Some("GE-Proton11-17")
+        )
+    );
+
+    bench.updates.started_build().unwrap();
+    let after_build = (Some("v1.4.0"), "GE-Proton11-18", Some("v1.3.1"), None);
+    assert_eq!(versions(&bench.updates.for_start()), after_build);
+    bench.restart(&[gone()], false, DAY);
+    assert_eq!(versions(&bench.updates.for_start()), after_build);
+
+    bench.updates.started().unwrap();
+    assert_eq!(
+        versions(&bench.updates.for_start()),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None)
+    );
+}
+
 /// A kept list naming GE-Proton11-17 and a newer one naming GE-Proton11-19: the start keeps 11-17,
 /// also after a restart, until the person takes the offer, which names both and the new size.
 #[test]

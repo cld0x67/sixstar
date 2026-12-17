@@ -10,14 +10,9 @@ use crate::opened::Opened;
 /// stands between the word mark and the places.
 const RAIL: [&str; 6] = ["SIXSTAR", "Play", "Builds", "Mods", "Saves", "Settings"];
 const TITLE: &str = "PLAY";
-/// The build Play starts, at the top of the right column. Its button waits for the other builds.
-const BUILD: [&str; 5] = [
-    "PLAY STARTS",
-    "NOT BUILT",
-    "CHANGE",
-    "larp (official)",
-    "PLAY STARTS",
-];
+/// The builds at the top of the right column: larp's official release alone, before its version
+/// is known.
+const BUILD: [&str; 3] = ["BUILD", "CHANGE", "larp (official)"];
 const SWITCHES: [&str; 7] = [
     "THE GAME MAY USE",
     "Sound",
@@ -524,10 +519,7 @@ fn download_progress_counts_in_percent_and_never_looks_finished_early() {
                 words.get(head().len() + FOUND_SLOTS.len() + 1),
                 row.and_then(|row| words.get(row + 1))
             ),
-            (
-                Some(&status),
-                Some(&percent.unwrap_or("PLAY STARTS").to_owned())
-            ),
+            (Some(&status), Some(&percent.unwrap_or("BUILD").to_owned())),
             "{done} of {total}: {words:?}"
         );
     }

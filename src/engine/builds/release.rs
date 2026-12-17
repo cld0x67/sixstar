@@ -111,14 +111,20 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
         });
     }
     let (asset, archive) = package(&release).map_err(|names| {
-        let (repository, version) = (repository.clone(), release.tag_name.clone());
+        let (build, repository, version) = (
+            build.name.clone(),
+            repository.clone(),
+            release.tag_name.clone(),
+        );
         if names.is_empty() {
             LookupError::NoArchive {
+                build,
                 repository,
                 version,
             }
         } else {
             LookupError::SeveralArchives {
+                build,
                 repository,
                 version,
                 names,

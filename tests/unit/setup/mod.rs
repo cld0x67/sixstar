@@ -334,6 +334,7 @@ impl Fixture {
     fn files(&self) -> Files {
         Files {
             larp: self.larp("v1"),
+            build: None,
             proton: Proton::Download(self.proton("GE-Proton1")),
             umu: self.package(
                 "umu",

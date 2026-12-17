@@ -236,6 +236,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
     ];
     let right = [
         "Change build",
+        "larp (official)",
         "Sound",
         "Controller",
         "Microphone",
@@ -471,26 +472,14 @@ fn waiting(opened: &Opened) -> Vec<Node> {
 fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str>)> {
     let settings = |section| screens::settings(section);
     vec![
-        (
-            "play",
-            screens::found(),
-            vec!["Change build", "Open graphics"],
-        ),
+        ("play", screens::found(), vec!["Open graphics"]),
         (
             "play-after-a-crash",
             screens::crash(),
-            vec![
-                "Apply fix and start",
-                "Copy report",
-                "Change build",
-                "Open graphics",
-            ],
+            vec!["Apply fix and start", "Copy report", "Open graphics"],
         ),
-        (
-            "builds",
-            on(Page::Builds, screens::found()),
-            vec!["Check for updates of the builds"],
-        ),
+        // The build cards, the sheet and the Builds page work.
+        ("builds", on(Page::Builds, screens::found()), vec![]),
         ("mods", on(Page::Mods, screens::found()), vec![]),
         (
             "saves",
@@ -580,8 +569,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .count();
             let cards = usize::from(matches!(
                 place,
-                "builds"
-                    | "mods"
+                "mods"
                     | "saves"
                     | "graphics"
                     | "sources"
@@ -621,16 +609,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
 fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
     let settings = |section| screens::settings(section);
     // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 9] = [
-        (
-            on(Page::Builds, screens::found()),
-            "BUILDS",
-            &[
-                "Choose what Play starts.",
-                "No builds to show yet.",
-                "Removing a build keeps your saves.",
-            ],
-        ),
+    let places: [(Screen, &str, &[&str]); 8] = [
         (
             on(Page::Mods, screens::found()),
             "MODS",

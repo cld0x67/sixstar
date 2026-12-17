@@ -14,8 +14,8 @@ pub(super) struct Request {
     pub(super) all: String,
 }
 
-pub(super) struct Server {
-    pub(super) door: SocketAddr,
+pub(crate) struct Server {
+    pub(crate) door: SocketAddr,
     requests: Arc<Mutex<Vec<Request>>>,
 }
 
@@ -53,12 +53,12 @@ impl Server {
     }
 
     /// A server that gives this file and knows how to go on in the middle of it.
-    pub(super) fn of(file: &[u8]) -> Self {
+    pub(crate) fn of(file: &[u8]) -> Self {
         let file = file.to_vec();
         Self::start(move |_, request, stream| send_file(stream, request, &file, "\"v1\"", None))
     }
 
-    pub(super) fn address(&self, path: &str) -> String {
+    pub(crate) fn address(&self, path: &str) -> String {
         format!("http://{}/{path}", self.door)
     }
 

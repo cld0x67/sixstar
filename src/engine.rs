@@ -24,7 +24,7 @@ pub mod state;
 
 #[cfg(test)]
 #[path = "../tests/unit/fetch/server.rs"]
-/// The local HTTP server of the tests that download.
-mod test_server;
+/// The local HTTP server of the tests that download, the window's among them.
+pub(crate) mod test_server;
 pub mod update;
 pub mod watch;

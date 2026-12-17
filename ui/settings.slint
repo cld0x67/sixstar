@@ -4,6 +4,7 @@ import {
     SelectedBar, SwitchBox, TextButton
 } from "controls.slint";
 import { MainView } from "main-page.slint";
+import { BuildsView } from "builds.slint";
 import {
     AddToSteamSection, GraphicsSection, KeyBindingsSection, ReleaseNotesSection, SourcesSection,
     StorageSection
@@ -1595,6 +1596,37 @@ export component Questions inherits Rectangle {
             Question.asking = Asking.nothing;
             if (risky) {
                 MainView.stop-and-close();
+            }
+        }
+    }
+
+    if Question.asking == Asking.install-build: QuestionBox {
+        // PLACEHOLDER(copy): the warning before a build from its maker's release is installed,
+        // and its two buttons.
+        text: "Sixstar doesn't check " + Question.build-name + ": it comes straight from its maker. Install it?";
+        safe-text: "CANCEL";
+        safe-name: "Cancel";
+        risky-text: "INSTALL";
+        risky-name: "Install";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                BuildsView.install(Question.build, true);
+            }
+        }
+    }
+
+    if Question.asking == Asking.remove-build: QuestionBox {
+        // PLACEHOLDER(copy): the question before a build is removed, and its two buttons.
+        text: "Remove " + Question.build-name + "? Your saves and the other builds stay.";
+        safe-text: "CANCEL";
+        safe-name: "Cancel";
+        risky-text: "REMOVE";
+        risky-name: "Remove";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                BuildsView.remove(Question.build);
             }
         }
     }

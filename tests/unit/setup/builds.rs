@@ -111,3 +111,104 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
     );
     assert!(!data.join("tools/.setup/builds/other").exists());
 }
+
+/// B3-d and B3-c: with a build chosen, the setup names that build in larp's place, fetches the
+/// shared parts and never larp's release, and the start's executable is the build's in its
+/// folder of links; the game's folders are the ones larp's start uses.
+#[test]
+fn a_chosen_build_is_made_ready_in_larps_place_and_larps_release_is_not_fetched() {
+    let fixture = Fixture::new("chosen-build");
+    let release = fixture.data.join("tools/build-fast/v1/files");
+    write_all(
+        &release,
+        &[("fast.exe", "fast"), ("shader-replace/a.dxil", "shader")],
+    );
+    let files = Files {
+        build: Some(installed("fast", "v1", &release, "fast.exe")),
+        ..fixture.files()
+    };
+    let mut events = Vec::new();
+    let ready = fixture.prepare(&files, &mut events).expect("the setup");
+
+    let Proton::Download(proton) = &files.proton else {
+        unreachable!("the fixture downloads its Proton")
+    };
+    let planned = |part, version: &str, download| Planned {
+        part,
+        version: version.to_owned(),
+        download,
+    };
+    assert_eq!(
+        events.first(),
+        Some(&Event::Plan(vec![
+            planned(Part::Build, "v1", 0),
+            planned(Part::Proton, &proton.version, proton.size),
+            planned(Part::Umu, &files.umu.version, files.umu.size),
+            planned(
+                Part::ControllerSupport,
+                &files.sdl3.version,
+                files.sdl3.size
+            ),
+            planned(
+                Part::ShaderCompiler,
+                &files.shader_compiler.version,
+                files.shader_compiler.size
+            ),
+            planned(
+                Part::ProtonRuntime,
+                &files.runtime.version,
+                files.runtime.size
+            ),
+            planned(Part::WindowsFolder, "", 0),
+        ]))
+    );
+    assert_eq!(
+        parts_done(&events),
+        [
+            Part::Proton,
+            Part::Build,
+            Part::Umu,
+            Part::ControllerSupport,
+            Part::ShaderCompiler,
+            Part::ProtonRuntime,
+            Part::WindowsFolder
+        ]
+    );
+    assert_eq!(
+        fixture.requests_for("/larp-v1"),
+        [],
+        "larp's release was asked for"
+    );
+    assert!(!fixture.data.join("tools/larp").exists());
+    assert!(!fixture.data.join("tools/.setup/larp").exists());
+
+    let tools = fixture.data.join("tools");
+    let folder = tools.join(".setup/builds/fast/v1");
+    assert_eq!(ready.larp_exe, folder.join("fast.exe"));
+    assert_eq!(
+        fs::read(&ready.larp_exe).expect("the build's executable"),
+        b"fast"
+    );
+    assert_eq!(
+        fs::read_link(folder.join("shader-replace")).expect("the shaders' link"),
+        release.join("shader-replace")
+    );
+    assert_eq!(
+        fs::read_link(folder.join("SDL3.dll")).expect("SDL3.dll beside the executable"),
+        tools.join("sdl3/3.4.22/files/SDL3.dll")
+    );
+    assert_eq!(
+        ready,
+        Ready {
+            game: fixture.data.join("game"),
+            read_only: vec![tools.clone()],
+            larp_exe: folder.join("fast.exe"),
+            proton: tools.join("proton/GE-Proton1/files/GE-Proton1"),
+            umu_run: tools.join("umu/1.4.4/files/umu/umu-run"),
+            umu_folders: fixture.data.join("game/umu"),
+            prefix: fixture.data.join("game/prefix"),
+            saves: fixture.data.join("game/data"),
+            caches: fixture.data.join("game/cache"),
+        }
+    );
+}

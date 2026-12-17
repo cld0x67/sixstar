@@ -2,7 +2,8 @@ import { Size, Theme } from "theme.slint";
 import { Asking, PageTitle, Question, RailRow } from "controls.slint";
 import { MainPage, MainView, Unfolding, WholePath } from "main-page.slint";
 import { PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
-import { BuildsPage, ModsPage, SavesPage } from "coming.slint";
+import { ModsPage, SavesPage } from "coming.slint";
+import { BuildsPage } from "builds.slint";
 import { Ground } from "art.slint";
 import { Opening, StarRow, StarShape, Stars } from "stars.slint";
 
@@ -10,6 +11,7 @@ export {
     MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
 } from "main-page.slint";
 export { Asking, Question } from "controls.slint";
+export { BuildCardView, BuildsView } from "builds.slint";
 export {
     FolderView, PageView, ProfileSettingView, RunView, SectionView, SettingsView, SpotView
 } from "settings.slint";
@@ -259,13 +261,16 @@ export component AppWindow inherits Window {
                 gap: root.gap;
                 right-width: root.right-width;
                 bottom-edge: root.bottom-edge;
-                larp-version: SettingsView.larp-version;
             }
 
-            if root.page == PageView.builds && !root.asking: BuildsPage {
+            // Kept while hidden, so that a question's answer gives the keyboard back to what
+            // asked it.
+            BuildsPage {
+                visible: root.page == PageView.builds && !root.asking;
                 top: root.top;
                 left-x: root.left-x;
                 right-end: root.right-end;
+                bottom-edge: root.bottom-edge;
             }
 
             if root.page == PageView.mods && !root.asking: ModsPage {

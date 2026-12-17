@@ -83,10 +83,13 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, reset, close }
+export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build }
 
 export global Question {
     in-out property <Asking> asking;
+    /// The card of the Builds page whose build a question is about, and that build's name.
+    in-out property <int> build;
+    in-out property <string> build-name;
 }
 
 /// How the last control was pressed. What that opened or closed hands the keyboard on with a ring

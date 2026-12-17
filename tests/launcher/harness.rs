@@ -13,17 +13,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use sixstar::engine::builds::{InstallError, LookupError, Release};
+use sixstar::engine::fetch::{self, Progress};
 use sixstar::engine::find;
 use sixstar::engine::hardware::{
     Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report, Sandbox,
 };
 use sixstar::engine::launch;
-use sixstar::engine::list::Lists;
+use sixstar::engine::list::{Build, Lists};
 use sixstar::engine::setup::SetupError;
-use sixstar::engine::state::{Folders, Settings};
+use sixstar::engine::state::{DataFolder, Folders, Settings};
 use sixstar::engine::update::Updates;
 use sixstar::ui::{
-    Event, Launcher, Parts, Portal, Prepare, ResetWindowsFolder, Screen, StartGame, Winecfg,
+    Event, InstallBuild, Launcher, LookUp, Parts, Portal, Prepare, ResetWindowsFolder, Screen,
+    StartGame, Winecfg,
 };
 
 /// Long enough for a search over a few test folders under any load.
@@ -202,6 +205,8 @@ pub(crate) struct Setup {
     pub(crate) start: StartGame,
     /// The test's own, to watch what the launcher tells it; else one that never asks a host.
     pub(crate) updates: Option<Arc<Updates>>,
+    pub(crate) look_up: Arc<LookUp>,
+    pub(crate) install_build: Arc<InstallBuild>,
 }
 
 impl Default for Setup {
@@ -217,6 +222,18 @@ impl Default for Setup {
             winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
             start: |_, _, _| Err(launch::StartError::AlreadyRunning),
             updates: None,
+            look_up: Arc::new(
+                |_: &Build, _: &fetch::Cancel| -> Result<Release, LookupError> {
+                    Err(LookupError::Cancelled)
+                },
+            ),
+            install_build: Arc::new(
+                |_: &DataFolder,
+                 _: &Build,
+                 _: &Release,
+                 _: &fetch::Cancel,
+                 _: &mut dyn FnMut(Progress)| Err(InstallError::Cancelled),
+            ),
         }
     }
 }
@@ -277,6 +294,8 @@ impl Run {
             winecfg: setup.winecfg,
             start: setup.start,
             updates: Some(updates),
+            look_up: setup.look_up,
+            install_build: setup.install_build,
         };
         let launcher = Launcher::start(parts, move |screen| {
             drop(sender.send(screen));
