@@ -13,7 +13,7 @@ use serde_json::value::RawValue;
 
 use super::Refused;
 use super::setting::Setting;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::hardware::{Card, Maker};
 
 /// The only format this launcher reads.
@@ -303,7 +303,7 @@ pub enum CardMaker {
     Apple,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl CardMaker {
     /// The maker of the computer's card as a list names it; `None` for one no list names.
     pub fn of(card: &Card) -> Option<Self> {

@@ -1,25 +1,35 @@
 //! The graphics cards, as a process of their own was told by the drivers.
 
 use std::cmp::Reverse;
-use std::io::{self, Read};
+use std::io;
+#[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::sync::mpsc;
+#[cfg(target_os = "linux")]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
 use super::{ASK, vulkan};
 
 /// How long the drivers get. A laptop's sleeping card takes a few seconds to wake up.
-const PATIENCE: Duration = Duration::from_secs(8);
+pub(super) const PATIENCE: Duration = Duration::from_secs(8);
 /// How long the answer may take to come out of the pipe once the process has ended.
-const REST: Duration = Duration::from_secs(1);
-const LONGEST_ANSWER: u64 = 1024 * 1024;
+pub(super) const REST: Duration = Duration::from_secs(1);
+pub(super) const LONGEST_ANSWER: u64 = 1024 * 1024;
 
 /// For the process that asks the drivers. A layer of another program would be asked too and may
 /// hide a card, and the drivers would make folders for shaders in the person's home.
+#[cfg(target_os = "linux")]
 const QUIET: [(&str, &str); 3] = [
     ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
     ("MESA_SHADER_CACHE_DISABLE", "true"),
@@ -182,6 +192,7 @@ pub fn pick(cards: &[Card]) -> Option<&Card> {
 /// # Errors
 ///
 /// [`CardsError`] says whether a driver is to blame.
+#[cfg(target_os = "linux")]
 pub fn cards(launcher: &Path) -> Result<Vec<Card>, CardsError> {
     let start = Instant::now();
     let mut child = Command::new(launcher)
@@ -223,6 +234,7 @@ pub fn cards(launcher: &Path) -> Result<Vec<Card>, CardsError> {
 
 /// Ends a process beside the caller: a driver may hold it inside the kernel, where not even a kill
 /// ends it at once.
+#[cfg(target_os = "linux")]
 pub(super) fn abandon(mut child: Child) {
     thread::spawn(move || {
         child.kill()?;

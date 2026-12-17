@@ -2,7 +2,7 @@
 //! a person or computer gets into it. The systems whose start is not built yet print their
 //! untested mark in `main` instead.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 use std::env;
 use std::fmt::Write;
@@ -15,11 +15,19 @@ use sixstar::engine::hardware::{
 
 pub(crate) fn report() -> String {
     let needs = Needs {
-        sandbox: Sandbox::Untried,
+        // Windows has no sandbox.
+        sandbox: if cfg!(windows) {
+            Sandbox::Off
+        } else {
+            Sandbox::Untried
+        },
         // The launcher's own folder lies in there unless the person moved it.
         data_folder: env::home_dir().unwrap_or_else(|| PathBuf::from("/")),
         to_download: 0,
         for_shaders: hardware::SHADER_SPACE,
+        // larp's own folder is the window's and `--play`'s to name.
+        #[cfg(windows)]
+        larp: None,
     };
     text(&hardware::check(&Computer::this(), &needs))
 }
@@ -31,7 +39,14 @@ fn text(report: &Report) -> String {
         lines.push("  none".to_owned());
     }
     for card in &report.cards {
-        lines.extend(about_card(card, report.card.as_ref() == Some(card)));
+        let unknown = report.problems.iter().any(
+            |problem| matches!(problem, Problem::CapabilitiesUnknown { card: name } if *name == card.name),
+        );
+        lines.extend(about_card(
+            card,
+            report.card.as_ref() == Some(card),
+            unknown,
+        ));
     }
     let (blocking, advice): (Vec<_>, Vec<_>) =
         report.problems.iter().partition(|problem| problem.blocks());
@@ -46,12 +61,14 @@ fn text(report: &Report) -> String {
                 .map(|problem| format!("  {}", sentence(problem))),
         );
     }
+    #[cfg(target_os = "linux")]
     lines.push("not tried here: bubblewrap and its namespaces".to_owned());
     lines.push(String::new());
     lines.join("\n")
 }
 
-fn about_card(card: &Card, picked: bool) -> Vec<String> {
+/// `unknown`: Windows could not answer what larp asks of the card.
+fn about_card(card: &Card, picked: bool, unknown: bool) -> Vec<String> {
     let mark = if picked { " (the game runs here)" } else { "" };
     let kind = match card.kind {
         Kind::Own => "own card",
@@ -59,14 +76,17 @@ fn about_card(card: &Card, picked: bool) -> Vec<String> {
         Kind::Other => "other",
         Kind::Software => "software",
     };
-    let rays = if card.full_ray_tracing { "yes" } else { "no" };
-    let missing = if card.missing.is_empty() {
-        "nothing".to_owned()
-    } else {
-        features(&card.missing)
+    let rays = match (unknown, card.full_ray_tracing) {
+        (true, _) => "unknown",
+        (false, true) => "yes",
+        (false, false) => "no",
     };
-    let pins: Vec<_> = card.pin().into_iter().map(|(name, _)| name).collect();
-    vec![
+    let missing = match (unknown, card.missing.is_empty()) {
+        (true, true) => "unknown".to_owned(),
+        (false, true) => "nothing".to_owned(),
+        (_, false) => features(&card.missing),
+    };
+    let mut lines = vec![
         format!("  {}{mark}", card.name),
         format!(
             "    {}, {kind}, {}",
@@ -76,8 +96,13 @@ fn about_card(card: &Card, picked: bool) -> Vec<String> {
         format!("    driver: {} {}", card.driver.name, card.driver.version),
         format!("    missing for larp: {missing}"),
         format!("    full ray tracing: {rays}"),
-        format!("    pinned by: {}", pins.join(", ")),
-    ]
+    ];
+    // What keeps the game on one card under Proton; Windows routes it by its own settings.
+    if cfg!(target_os = "linux") {
+        let pins: Vec<_> = card.pin().into_iter().map(|(name, _)| name).collect();
+        lines.push(format!("    pinned by: {}", pins.join(", ")));
+    }
+    lines
 }
 
 pub(crate) fn sentence(problem: &Problem) -> String {
@@ -206,6 +231,45 @@ pub(crate) fn sentence(problem: &Problem) -> String {
                 brought_by(*package)
             )
         }
+        Problem::NoVisualCppRuntime { missing } => format!(
+            "the Visual C++ 2015-2022 runtime is missing: {}",
+            missing.join(", ")
+        ),
+        Problem::IncompleteLarp { missing } => format!("larp's folder has no {missing}"),
+        Problem::CapabilitiesUnknown { card } => {
+            format!("Windows could not say what {card} can do; larp checks when it starts")
+        }
+        Problem::SmallShaderHeap {
+            found,
+            wanted,
+            larp,
+        } => {
+            let fix = if larp.is_some() {
+                format!("; larp's nv-profile --mb {wanted} raises it, as administrator")
+            } else {
+                "; another program's profile holds it".to_owned()
+            };
+            format!("NVIDIA's shader heap is {found} MiB, {wanted} MiB are recommended{fix}")
+        }
+        // The path names the person's folders.
+        Problem::NotHighPerformance { .. } => {
+            "larp.exe is not set to High performance in Windows' Graphics settings".to_owned()
+        }
+        Problem::PageFileOff => "Windows has no page file".to_owned(),
+        Problem::SmallPageFile { maximum, wanted } => format!(
+            "the page file grows to {}, {} are recommended",
+            gigabytes(*maximum),
+            gigabytes(*wanted)
+        ),
+        Problem::PageFileDriveFull { free, wanted } => format!(
+            "the page file's drive has {} free, {} are recommended",
+            gigabytes(*free),
+            gigabytes(*wanted)
+        ),
+        Problem::GpuSchedulingOff => "hardware-accelerated GPU scheduling is off".to_owned(),
+        Problem::OldDriverForDlss { found, wanted } => format!(
+            "the NVIDIA driver is {found}, {wanted} or newer brings DLSS 4 frame generation"
+        ),
     }
 }
 

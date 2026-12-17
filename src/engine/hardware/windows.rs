@@ -1,0 +1,965 @@
+//! Everything the check reads from Windows, and the Windows check itself. `linux.rs` beside this
+//! file holds the same names for Linux.
+//!
+//! The cards are asked in a process of their own, this program started a second time with
+//! [`ASK`], inside a job that ends with the launcher: a driver that crashes or hangs takes only that
+//! process with it. That process sends what DXGI and Direct3D 12 answered as it is, and this one
+//! judges it. Untested on Windows: it asks what larp itself asks before it starts.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::os::windows::io::AsHandle;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::ASK;
+use super::cards::{
+    Card, CardsError, Driver, DriverId, Feature, Kind, LONGEST_ANSWER, Maker, PATIENCE, REST, pick,
+};
+use super::check::{self, Needs, Problem, Report};
+use crate::windows::{self as system, Command, Hive, Job};
+
+/// Starts the line with the answer.
+const MARK: &str = "sixstar-cards ";
+
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+/// The first build of Windows whose own Direct3D 12 knows shader model 6.6. Windows 10's stops at
+/// 6.5, and larp brings a newer one of its own, which no other program can ask.
+const FIRST_FULL_RUNTIME: u32 = 22_000;
+/// `D3D_SHADER_MODEL_6_6`.
+const SHADER_MODEL_6_6: i32 = 0x66;
+/// `D3D12_MESH_SHADER_TIER_1`.
+const MESH_SHADERS: i32 = 10;
+/// `D3D12_RAYTRACING_TIER_1_0`, without which larp stops, and `_1_1`, without which places with
+/// indirect light stay dark.
+const RAY_TRACING: i32 = 10;
+const FULL_RAY_TRACING: i32 = 11;
+/// A card that Direct3D does not say shares the processor's memory counts as one of its own from
+/// this much memory on.
+const OWN_CARD_MEMORY: u64 = GIB;
+
+/// The files of Microsoft's Visual C++ 2015-2022 runtime that `larp.exe` loads.
+const VISUAL_CPP: [&str; 3] = ["MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"];
+const BIN: &str = "bin";
+const LARP_EXE: &str = "bin\\larp.exe";
+/// What Play needs of larp's package besides the runtime, with whether each is a folder.
+const PACKAGE: [(&str, bool); 5] = [
+    (LARP_EXE, false),
+    ("bin\\shader-replace", true),
+    ("bin\\D3D12\\D3D12Core.dll", false),
+    ("bin\\dlss", true),
+    ("bin\\fsr", true),
+];
+
+/// The driver's own shader heap, below which larp warns on every card.
+const HEAP_FLOOR: u32 = 1024;
+/// larp's heap for cards of 12 GB and more.
+const LARGE_HEAP: u32 = 2048;
+/// The least a card sold with 12 GB reports; one of 11 GB reports 11 GiB.
+const LARGE_HEAP_FROM: u64 = 11 * GIB + GIB / 2;
+/// How `larp.exe nv-profile` says that no profile sets the heap.
+const DRIVER_HEAP: &str = "not set (the driver's 512 MiB)";
+const DRIVER_HEAP_MIB: u32 = 512;
+const NV_PROFILE_PATIENCE: Duration = Duration::from_secs(5);
+/// How long a person has for Windows' prompt and larp for its change.
+const ELEVATED_PATIENCE: Duration = Duration::from_mins(2);
+
+/// The first NVIDIA driver with DLSS 4 frame generation, and fewer driver resets.
+const DLSS_DRIVER: ([u32; 3], &str) = ([572, 16, 0], "572.16");
+
+const GPU_PREFERENCES: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+const HIGH_PERFORMANCE: &str = "GpuPreference=2";
+const MEMORY_MANAGEMENT: &str =
+    r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+const GRAPHICS_DRIVERS: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
+const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+/// `HwSchMode` with hardware-accelerated GPU scheduling off.
+const SCHEDULING_OFF: u32 = 1;
+/// larp's commit is the computer's memory and the card's; the page file holds what the memory
+/// does not, and never less than the second size.
+const COMMIT: u64 = 36 * GIB;
+const LEAST_PAGE_FILE: u64 = 16 * GIB;
+/// What a page file that Windows sizes needs free on its drive.
+const PAGE_FILE_ROOM: u64 = 20 * GIB;
+
+/// The computer to look at.
+#[derive(Debug, Clone)]
+pub struct Computer {
+    /// This program, which is started a second time to ask the graphics drivers.
+    pub launcher: PathBuf,
+    /// What the check reads of Windows itself; `None` reads this computer's at each check.
+    pub facts: Option<Facts>,
+}
+
+impl Computer {
+    /// The one this program runs on.
+    #[must_use]
+    pub fn this() -> Self {
+        Self {
+            // A program that cannot name its own file starts nothing, and the check says so.
+            launcher: env::current_exe().unwrap_or_default(),
+            facts: None,
+        }
+    }
+}
+
+/// What the check reads of Windows itself. `None` is a value nobody could read, which sends
+/// nobody away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// The computer's memory (RAM) in bytes.
+    pub memory: Option<u64>,
+    /// Bytes the person can still write where the data folder lies.
+    pub space: Option<u64>,
+    /// Windows' `System32`, where an installed Visual C++ runtime lies.
+    pub system_folder: Option<PathBuf>,
+    /// The values of Windows' Graphics settings (`UserGpuPreferences`), under the exact path of the
+    /// program each is for.
+    pub gpu_preferences: BTreeMap<PathBuf, String>,
+    pub page_file: Option<PageFile>,
+    /// `HwSchMode`: 2 with hardware-accelerated GPU scheduling on, 1 off.
+    pub gpu_scheduling: Option<u32>,
+}
+
+/// How Windows keeps its page file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageFile {
+    Off,
+    /// Sizes the person set: the most the page files may grow to together, in bytes.
+    Fixed {
+        maximum: u64,
+    },
+    /// Windows sizes it; `free` is the bytes free on its drive.
+    SystemManaged {
+        free: Option<u64>,
+    },
+}
+
+/// How a program started with administrator rights ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Elevated {
+    /// It ran, and ended with this exit code.
+    Ended(u32),
+    /// The person said no to Windows' prompt.
+    Declined,
+}
+
+/// The shader heap after [`raise_shader_heap`], as larp reads it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Raised {
+    /// At least 1024 MiB: the advice is gone.
+    Cleared {
+        found: u32,
+    },
+    StillSmall {
+        found: u32,
+    },
+}
+
+/// Why the shader heap was not raised. `command` is what a person runs in a terminal opened as
+/// administrator to raise it by hand.
+#[derive(Debug, thiserror::Error)]
+pub enum HeapError {
+    #[error("larp sets the shader heap to 1024 or 2048 MiB, not {mebibytes}")]
+    Size { mebibytes: u32 },
+    #[error("the administrator prompt was declined; as administrator run {command}")]
+    Declined { command: String },
+    #[error("cannot run {command} as administrator: {source}")]
+    Elevation { command: String, source: io::Error },
+    #[error("larp's nv-profile named no shader heap after {command}")]
+    Unread { command: String },
+}
+
+/// What came back for one card, judged.
+#[derive(Debug, Clone)]
+struct Asked {
+    card: Card,
+    /// Windows could not answer one of the questions larp asks.
+    unknown: bool,
+    /// DirectX ray tracing tier 1.0 for sure.
+    partial: bool,
+}
+
+/// What the asking process sends.
+#[derive(Debug, Serialize, Deserialize)]
+enum Answer {
+    Adapters(Seen),
+    Refused(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Seen {
+    /// Windows' build number.
+    build: Option<u32>,
+    adapters: Vec<SeenAdapter>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SeenAdapter {
+    name: String,
+    vendor: u32,
+    video_memory: u64,
+    software: bool,
+    remote: bool,
+    driver: Option<[u16; 4]>,
+    unified_memory: Option<bool>,
+    barycentrics: Option<bool>,
+    mesh_shader_tier: Option<i32>,
+    shader_model: Option<i32>,
+    ray_tracing_tier: Option<i32>,
+}
+
+impl From<system::Adapter> for SeenAdapter {
+    fn from(adapter: system::Adapter) -> Self {
+        let system::Adapter {
+            name,
+            vendor,
+            video_memory,
+            software,
+            remote,
+            driver,
+            unified_memory,
+            barycentrics,
+            mesh_shader_tier,
+            shader_model,
+            ray_tracing_tier,
+        } = adapter;
+        Self {
+            name,
+            vendor,
+            video_memory,
+            software,
+            remote,
+            driver,
+            unified_memory,
+            barycentrics,
+            mesh_shader_tier,
+            shader_model,
+            ray_tracing_tier,
+        }
+    }
+}
+
+/// Asks DXGI and Direct3D 12 in this process and returns what the check reads. A broken driver
+/// can end the process or never return, so only the program started for it calls this; the job it
+/// runs in ends it with the launcher.
+#[must_use]
+pub fn answer() -> String {
+    let answer = match system::adapters() {
+        Ok(adapters) => Answer::Adapters(Seen {
+            build: build(),
+            adapters: adapters.into_iter().map(SeenAdapter::from).collect(),
+        }),
+        Err(error) => Answer::Refused(error.to_string()),
+    };
+    let json = serde_json::to_string(&answer).expect("plain data always has a JSON form");
+    format!("\n{MARK}{json}\n")
+}
+
+/// Asks the graphics drivers for every card larp could run on. `launcher` is this program,
+/// started a second time with [`ASK`].
+///
+/// Blocks, for 9 s at the most.
+///
+/// # Errors
+///
+/// [`CardsError`] says whether a driver is to blame.
+pub fn cards(launcher: &Path) -> Result<Vec<Card>, CardsError> {
+    Ok(ask(launcher)?.into_iter().map(|asked| asked.card).collect())
+}
+
+/// Asks the graphics drivers and looks at Windows. Blocks for as long as [`cards`] does and for
+/// larp's `nv-profile` after it, so it belongs on a thread other than the window's.
+#[must_use]
+pub fn check(computer: &Computer, needs: &Needs) -> Report {
+    let facts = computer.facts.clone().unwrap_or_else(|| Facts::read(needs));
+    let (asked, mut problems) = match ask(&computer.launcher) {
+        Ok(asked) => (asked, Vec::new()),
+        Err(error) => (Vec::new(), vec![asking_failed(error)]),
+    };
+    let cards: Vec<Card> = asked.iter().map(|asked| asked.card.clone()).collect();
+    let card = pick(&cards).cloned();
+    let picked = card
+        .as_ref()
+        .and_then(|card| asked.iter().find(|asked| asked.card == *card));
+    let no_card = problems.is_empty() && picked.is_none();
+    match picked {
+        Some(picked) => problems.extend(judge(picked)),
+        None if no_card => problems.push(Problem::NoGraphicsCard),
+        None => {}
+    }
+    problems.extend(check::about_memory(facts.memory));
+    problems.extend(check::about_space(facts.space, needs));
+    problems.extend(about_larp(needs, &facts, card.as_ref(), cards.len()));
+    problems.extend(about_windows(&facts, card.as_ref()));
+    if no_card {
+        problems.retain(|problem| !problem.blocks() || *problem == Problem::NoGraphicsCard);
+    }
+    // Stable: what blocks stays in its order, and so does the advice.
+    problems.sort_by_key(|problem| !problem.blocks());
+    Report {
+        cards,
+        card,
+        wayland: None,
+        memory: facts.memory,
+        problems,
+    }
+}
+
+/// Raises NVIDIA's shader heap for `larp` to `mebibytes` with larp's own `nv-profile --mb`, which
+/// needs administrator rights: `elevate` runs it so, as [`elevate`] does through Windows' prompt.
+/// Then larp's `nv-profile` reads the heap again.
+///
+/// # Errors
+///
+/// [`HeapError`], with the command that raises it by hand where one would.
+pub fn raise_shader_heap(
+    larp: &Path,
+    mebibytes: u32,
+    elevate: impl FnOnce(&Path, &[&str]) -> io::Result<Elevated>,
+) -> Result<Raised, HeapError> {
+    if ![HEAP_FLOOR, LARGE_HEAP].contains(&mebibytes) {
+        return Err(HeapError::Size { mebibytes });
+    }
+    let size = mebibytes.to_string();
+    let arguments = ["nv-profile", "--mb", size.as_str()];
+    let command = format!("\"{}\" {}", larp.display(), arguments.join(" "));
+    match elevate(larp, &arguments) {
+        Ok(Elevated::Ended(_)) => {}
+        Ok(Elevated::Declined) => return Err(HeapError::Declined { command }),
+        Err(source) => return Err(HeapError::Elevation { command, source }),
+    }
+    let Some(Heap { found, .. }) = shader_heap(larp) else {
+        return Err(HeapError::Unread { command });
+    };
+    Ok(if found >= HEAP_FLOOR {
+        Raised::Cleared { found }
+    } else {
+        Raised::StillSmall { found }
+    })
+}
+
+/// Runs `program` with `arguments` after Windows' prompt for administrator rights, and waits two
+/// minutes at most for it to end. Each argument is one word without quotes.
+///
+/// # Errors
+///
+/// When an argument is not one word, Windows cannot run the program, or it still runs after two
+/// minutes.
+pub fn elevate(program: &Path, arguments: &[&str]) -> io::Result<Elevated> {
+    let one_word =
+        |argument: &&str| !argument.is_empty() && !argument.contains(char::is_whitespace);
+    if !arguments.iter().all(one_word) || arguments.iter().any(|argument| argument.contains('"')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not one word each: {arguments:?}"),
+        ));
+    }
+    let parameters = arguments.join(" ");
+    Ok(
+        match system::run_elevated(program, OsStr::new(&parameters), ELEVATED_PATIENCE)? {
+            system::Elevated::Ended(code) => Elevated::Ended(code),
+            system::Elevated::Declined => Elevated::Declined,
+        },
+    )
+}
+
+impl Facts {
+    /// This computer's, for `needs`.
+    fn read(needs: &Needs) -> Self {
+        let mut gpu_preferences = BTreeMap::new();
+        if let Some(larp) = unpacked(needs).map(|larp| larp.join(LARP_EXE))
+            && let Ok(Some(value)) =
+                system::registry_text(Hive::CurrentUser, GPU_PREFERENCES, larp.as_os_str())
+        {
+            gpu_preferences.insert(larp, value.to_string_lossy().into_owned());
+        }
+        Self {
+            memory: system::memory(),
+            space: space(&needs.data_folder),
+            system_folder: system::system_folder(),
+            gpu_preferences,
+            page_file: page_file(),
+            gpu_scheduling: system::registry_number(
+                Hive::LocalMachine,
+                GRAPHICS_DRIVERS,
+                OsStr::new("HwSchMode"),
+            )
+            .ok()
+            .flatten(),
+        }
+    }
+}
+
+fn build() -> Option<u32> {
+    let text = system::registry_text(
+        Hive::LocalMachine,
+        CURRENT_VERSION,
+        OsStr::new("CurrentBuildNumber"),
+    )
+    .ok()??;
+    text.to_str()?.trim().parse().ok()
+}
+
+fn ask(launcher: &Path) -> Result<Vec<Asked>, CardsError> {
+    let (code, output) = run_reading(launcher, &[OsString::from(ASK)], PATIENCE)?;
+    if code != 0 {
+        return Err(CardsError::Crashed {
+            status: exit_status(code),
+        });
+    }
+    read(&output?)
+}
+
+fn read(output: &[u8]) -> Result<Vec<Asked>, CardsError> {
+    let text = String::from_utf8_lossy(output);
+    let json = text
+        .lines()
+        .find_map(|line| line.strip_prefix(MARK))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "there is no answer"))?;
+    match serde_json::from_str(json).map_err(io::Error::from)? {
+        Answer::Adapters(seen) => Ok(judge_answers(&seen)),
+        Answer::Refused(reason) => Err(CardsError::Refused { reason }),
+    }
+}
+
+/// Starts `program` in a job of its own and reads what it prints, for `patience` at the most. The
+/// job ends with the call, and with it whatever the program left running.
+fn run_reading(
+    program: &Path,
+    arguments: &[OsString],
+    patience: Duration,
+) -> Result<(u32, io::Result<Vec<u8>>), CardsError> {
+    let start = Instant::now();
+    let job = Job::new()?;
+    let (reader, writer) = io::pipe()?;
+    let input = File::open("NUL")?;
+    let errors = OpenOptions::new().write(true).open("NUL")?;
+    let process = job.start(&Command {
+        program,
+        arguments,
+        environment: None,
+        folder: None,
+        input: input.as_handle(),
+        output: writer.as_handle(),
+        errors: errors.as_handle(),
+    })?;
+    drop(writer);
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = reader.take(LONGEST_ANSWER).read_to_end(&mut bytes);
+        // Nobody waits for it any more when the program was too slow.
+        drop(sender.send(read.map(|_| bytes)));
+    });
+    while !process.has_ended() {
+        if start.elapsed() >= patience {
+            // Dropping the job ends the process, however long a driver holds it.
+            return Err(CardsError::Hung { after: patience });
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let code = process.exit_code()?;
+    let output = receiver
+        .recv_timeout(REST)
+        .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))
+        .and_then(|read| read);
+    Ok((code, output))
+}
+
+/// An exit code as Rust writes a Windows one: a status of Windows in hex.
+fn exit_status(code: u32) -> String {
+    if code & 0x8000_0000 == 0 {
+        format!("exit code: {code}")
+    } else {
+        format!("exit code: {code:#x}")
+    }
+}
+
+/// The adapters larp could use, as cards: no software or remote adapter, and none without memory
+/// of a maker other than AMD, NVIDIA or Intel.
+fn judge_answers(seen: &Seen) -> Vec<Asked> {
+    let old_runtime = seen.build.is_none_or(|build| build < FIRST_FULL_RUNTIME);
+    seen.adapters
+        .iter()
+        .filter(|adapter| {
+            let nobody =
+                adapter.video_memory == 0 && Maker::of_vendor(adapter.vendor) == Maker::Other;
+            !adapter.software && !adapter.remote && !nobody
+        })
+        .map(|adapter| asked(adapter, old_runtime))
+        .collect()
+}
+
+fn asked(adapter: &SeenAdapter, old_runtime: bool) -> Asked {
+    let maker = Maker::of_vendor(adapter.vendor);
+    let answer = |value: Option<i32>| value.filter(|_| !old_runtime);
+    let barycentrics = adapter.barycentrics.filter(|_| !old_runtime);
+    let mut missing = Vec::new();
+    let mut unknown = false;
+    match barycentrics {
+        Some(false) => missing.push(Feature::Barycentrics),
+        Some(true) => {}
+        None => unknown = true,
+    }
+    match answer(adapter.mesh_shader_tier) {
+        Some(tier) if tier < MESH_SHADERS => missing.push(Feature::MeshShaders),
+        Some(_) => {}
+        None => unknown = true,
+    }
+    match answer(adapter.shader_model) {
+        Some(model) if model < SHADER_MODEL_6_6 => missing.push(Feature::ShaderModel66),
+        Some(_) => {}
+        None => unknown = true,
+    }
+    let tier = answer(adapter.ray_tracing_tier);
+    match tier {
+        Some(tier) if tier < RAY_TRACING => missing.push(Feature::RayTracing),
+        Some(_) => {}
+        None => unknown = true,
+    }
+    let own = adapter
+        .unified_memory
+        .map_or(adapter.video_memory >= OWN_CARD_MEMORY, |shares| !shares);
+    let kind = if own { Kind::Own } else { Kind::BuiltIn };
+    Asked {
+        card: Card {
+            name: adapter.name.clone(),
+            maker,
+            kind,
+            video_memory: adapter.video_memory,
+            driver: driver(maker, adapter.driver),
+            missing,
+            full_ray_tracing: tier.is_some_and(|tier| tier >= FULL_RAY_TRACING),
+            uuid: None,
+        },
+        unknown,
+        partial: tier.is_some_and(|tier| (RAY_TRACING..FULL_RAY_TRACING).contains(&tier)),
+    }
+}
+
+/// The driver in its maker's words: NVIDIA's number is `(build % 10) * 10000 + revision` of the
+/// user-mode driver's version, written with two places after the point.
+fn driver(maker: Maker, version: Option<[u16; 4]>) -> Driver {
+    let (id, name) = match maker {
+        Maker::Nvidia => (DriverId::Nvidia, "NVIDIA"),
+        Maker::Amd => (DriverId::Other, "AMD"),
+        Maker::Intel => (DriverId::Other, "Intel"),
+        Maker::Other => (DriverId::Other, "other"),
+    };
+    let (version, number) = match (maker, version) {
+        (Maker::Nvidia, Some([_, _, build, revision])) => {
+            let number = u32::from(build % 10) * 10_000 + u32::from(revision);
+            let (major, minor) = (number / 100, number % 100);
+            (format!("{major}.{minor:02}"), [major, minor, 0])
+        }
+        (_, Some([a, b, c, d])) => (
+            format!("{a}.{b}.{c}.{d}"),
+            [u32::from(a), u32::from(b), u32::from(c)],
+        ),
+        (_, None) => (String::new(), [0; 3]),
+    };
+    Driver {
+        id,
+        name: name.to_owned(),
+        version,
+        number,
+    }
+}
+
+fn asking_failed(error: CardsError) -> Problem {
+    let reason = error.to_string();
+    match error {
+        CardsError::Crashed { status } => Problem::GraphicsDriverCrashed { status },
+        CardsError::Hung { after } => Problem::GraphicsDriverHung { after },
+        CardsError::Refused { reason } => Problem::GraphicsDriverRefused { reason },
+        CardsError::NoVulkanLoader | CardsError::Ask(_) => Problem::CardsUnknown { reason },
+    }
+}
+
+/// What the card itself makes of the start. There is no driver floor: larp names none on Windows.
+fn judge(asked: &Asked) -> Vec<Problem> {
+    let card = &asked.card;
+    let mut problems = Vec::new();
+    if !card.missing.is_empty() {
+        problems.push(Problem::CardLacks {
+            card: card.name.clone(),
+            features: card.missing.clone(),
+            old_driver: None,
+        });
+    }
+    problems.extend(check::too_little_video_memory(card));
+    if card.missing.is_empty() && asked.partial {
+        problems.push(Problem::PartialRayTracing {
+            card: card.name.clone(),
+        });
+    }
+    problems.extend(check::low_video_memory(card));
+    if asked.unknown {
+        problems.push(Problem::CapabilitiesUnknown {
+            card: card.name.clone(),
+        });
+    }
+    problems
+}
+
+/// The larp folder of `needs`, once a release is unpacked there.
+fn unpacked(needs: &Needs) -> Option<&Path> {
+    needs.larp.as_deref().filter(|larp| larp.is_dir())
+}
+
+/// What larp's unpacked package makes of the start: nothing before it is unpacked, so the first
+/// Play, which brings it, stays open.
+fn about_larp(needs: &Needs, facts: &Facts, card: Option<&Card>, adapters: usize) -> Vec<Problem> {
+    let Some(larp) = unpacked(needs) else {
+        return Vec::new();
+    };
+    let mut problems = Vec::new();
+    let bin = larp.join(BIN);
+    let missing: Vec<&'static str> = VISUAL_CPP
+        .into_iter()
+        .filter(|name| {
+            let installed = facts
+                .system_folder
+                .as_ref()
+                .is_some_and(|folder| folder.join(name).is_file());
+            !bin.join(name).is_file() && !installed
+        })
+        .collect();
+    if !missing.is_empty() {
+        problems.push(Problem::NoVisualCppRuntime { missing });
+    }
+    let absent = PACKAGE.into_iter().find(|(path, folder)| {
+        let path = larp.join(path);
+        if *folder {
+            !path.is_dir()
+        } else {
+            !path.is_file()
+        }
+    });
+    if let Some((missing, _)) = absent {
+        problems.push(Problem::IncompleteLarp { missing });
+    }
+    let exe = larp.join(LARP_EXE);
+    if let Some(card) = card.filter(|card| card.maker == Maker::Nvidia)
+        && exe.is_file()
+        && let Some(heap) = shader_heap(&exe)
+        && heap.found < HEAP_FLOOR
+    {
+        let wanted = if card.video_memory >= LARGE_HEAP_FROM {
+            LARGE_HEAP
+        } else {
+            HEAP_FLOOR
+        };
+        problems.push(Problem::SmallShaderHeap {
+            found: heap.found,
+            wanted,
+            larp: heap.ours.then(|| exe.clone()),
+        });
+    }
+    let high_performance = facts.gpu_preferences.get(&exe).is_some_and(|value| {
+        value
+            .split(';')
+            .any(|setting| setting.trim() == HIGH_PERFORMANCE)
+    });
+    if adapters > 1 && !high_performance {
+        problems.push(Problem::NotHighPerformance { larp: exe });
+    }
+    problems
+}
+
+/// What Windows' own settings make of the start.
+fn about_windows(facts: &Facts, card: Option<&Card>) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    // Without the memory's size the least page file still counts.
+    let wanted = COMMIT
+        .saturating_sub(facts.memory.unwrap_or(COMMIT))
+        .max(LEAST_PAGE_FILE);
+    match facts.page_file {
+        Some(PageFile::Off) => problems.push(Problem::PageFileOff),
+        Some(PageFile::Fixed { maximum }) if maximum < wanted => {
+            problems.push(Problem::SmallPageFile { maximum, wanted });
+        }
+        Some(PageFile::SystemManaged { free: Some(free) }) if free < PAGE_FILE_ROOM => {
+            problems.push(Problem::PageFileDriveFull {
+                free,
+                wanted: PAGE_FILE_ROOM,
+            });
+        }
+        Some(_) | None => {}
+    }
+    let Some(card) = card.filter(|card| card.maker == Maker::Nvidia) else {
+        return problems;
+    };
+    if facts.gpu_scheduling == Some(SCHEDULING_OFF) {
+        problems.push(Problem::GpuSchedulingOff);
+    }
+    let (oldest, wanted) = DLSS_DRIVER;
+    if !card.driver.version.is_empty() && card.driver.number < oldest {
+        problems.push(Problem::OldDriverForDlss {
+            found: card.driver.version.clone(),
+            wanted,
+        });
+    }
+    problems
+}
+
+/// The shader heap larp's `nv-profile` names, and whether larp's own profile holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Heap {
+    found: u32,
+    ours: bool,
+}
+
+/// Asks `larp`'s `nv-profile`, without administrator rights; `None` where it fails or names no
+/// heap.
+fn shader_heap(larp: &Path) -> Option<Heap> {
+    let (code, output) =
+        run_reading(larp, &[OsString::from("nv-profile")], NV_PROFILE_PATIENCE).ok()?;
+    if code != 0 {
+        return None;
+    }
+    read_heap(&String::from_utf8_lossy(&output.ok()?))
+}
+
+/// The first line that names the heap: `shader heap N MiB`, or the driver's own heap. A label
+/// before it that is a full path rather than `larp.exe` names a profile other than larp's own.
+fn read_heap(text: &str) -> Option<Heap> {
+    for line in text.lines() {
+        let (label, found) = if let Some((label, _)) = line.split_once(DRIVER_HEAP) {
+            (label, DRIVER_HEAP_MIB)
+        } else if let Some((label, rest)) = line.split_once("shader heap ") {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let unit = rest.strip_prefix(digits.as_str()).unwrap_or_default();
+            let Ok(found) = digits.parse() else {
+                continue;
+            };
+            if !unit.trim_start().starts_with("MiB") {
+                continue;
+            }
+            (label, found)
+        } else {
+            continue;
+        };
+        return Some(Heap {
+            found,
+            ours: !label.contains(['\\', '/']),
+        });
+    }
+    None
+}
+
+/// The bytes free where `folder` lies, or would lie.
+fn space(folder: &Path) -> Option<u64> {
+    folder
+        .ancestors()
+        .find_map(|folder| fs4::available_space(folder).ok())
+}
+
+/// How `PagingFiles` keeps the page files: one line each, `<path> <initial MB> <largest MB>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Paging {
+    Off,
+    Fixed {
+        maximum: u64,
+    },
+    /// `drive` is the drive's letter with its colon; `None` lets Windows choose it.
+    Managed {
+        drive: Option<String>,
+    },
+}
+
+fn page_file() -> Option<PageFile> {
+    let lines = system::registry_texts(
+        Hive::LocalMachine,
+        MEMORY_MANAGEMENT,
+        OsStr::new("PagingFiles"),
+    )
+    .ok()??;
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| line.to_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    Some(match read_paging(&lines)? {
+        Paging::Off => PageFile::Off,
+        Paging::Fixed { maximum } => PageFile::Fixed { maximum },
+        Paging::Managed { drive } => {
+            let drive = drive.or_else(|| env::var("SystemDrive").ok());
+            PageFile::SystemManaged {
+                free: drive.and_then(|drive| fs4::available_space(format!("{drive}\\")).ok()),
+            }
+        }
+    })
+}
+
+/// No line has no page file; `0 0` or no sizes has Windows size it, and a path on `?:` has Windows
+/// choose its drive too. A line of another form is not read.
+fn read_paging(lines: &[String]) -> Option<Paging> {
+    let mut maximum = 0_u64;
+    for line in lines {
+        let mut words = line.split_whitespace();
+        let Some(path) = words.next() else {
+            continue;
+        };
+        let sizes: Vec<&str> = words.collect();
+        let managed = match sizes.as_slice() {
+            [] => true,
+            [initial, largest] => {
+                let initial: u64 = initial.parse().ok()?;
+                let largest: u64 = largest.parse().ok()?;
+                maximum = maximum.saturating_add(largest.saturating_mul(MIB));
+                initial == 0 && largest == 0
+            }
+            _ => return None,
+        };
+        if managed {
+            let letter = path.get(..2).filter(|drive| {
+                let mut characters = drive.chars();
+                characters
+                    .next()
+                    .is_some_and(|letter| letter.is_ascii_alphabetic())
+                    && characters.next() == Some(':')
+            });
+            return Some(Paging::Managed {
+                drive: letter.map(str::to_owned),
+            });
+        }
+    }
+    let any = lines.iter().any(|line| !line.trim().is_empty());
+    Some(if any {
+        Paging::Fixed { maximum }
+    } else {
+        Paging::Off
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn page_files_read_as_windows_keeps_them() {
+        let cases = [
+            (lines(&[]), Some(Paging::Off)),
+            (lines(&[""]), Some(Paging::Off)),
+            (
+                lines(&["C:\\pagefile.sys 0 0"]),
+                Some(Paging::Managed {
+                    drive: Some("C:".to_owned()),
+                }),
+            ),
+            (
+                lines(&["D:\\pagefile.sys"]),
+                Some(Paging::Managed {
+                    drive: Some("D:".to_owned()),
+                }),
+            ),
+            (
+                lines(&["?:\\pagefile.sys"]),
+                Some(Paging::Managed { drive: None }),
+            ),
+            (
+                lines(&["C:\\pagefile.sys 4096 8192"]),
+                Some(Paging::Fixed {
+                    maximum: 8_589_934_592,
+                }),
+            ),
+            (
+                lines(&["C:\\pagefile.sys 1024 2048", "D:\\pagefile.sys 1024 4096"]),
+                Some(Paging::Fixed {
+                    maximum: 6_442_450_944,
+                }),
+            ),
+            (
+                lines(&["C:\\pagefile.sys 1024 2048", "D:\\pagefile.sys 0 0"]),
+                Some(Paging::Managed {
+                    drive: Some("D:".to_owned()),
+                }),
+            ),
+            (lines(&["C:\\pagefile.sys 1024"]), None),
+            (lines(&["C:\\pagefile.sys big 2048"]), None),
+        ];
+        for (given, expected) in cases {
+            assert_eq!(read_paging(&given), expected, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn the_heap_is_read_from_larps_own_line_and_a_full_path_names_another_profile() {
+        let cases = [
+            (
+                "profile Larp (shader heap)\nlarp.exe: shader heap 2048 MiB\n",
+                Some(Heap {
+                    found: 2048,
+                    ours: true,
+                }),
+            ),
+            (
+                "larp.exe: not set (the driver's 512 MiB)\n",
+                Some(Heap {
+                    found: 512,
+                    ours: true,
+                }),
+            ),
+            (
+                "C:\\Games\\larp\\bin\\larp.exe: shader heap 512 MiB\n",
+                Some(Heap {
+                    found: 512,
+                    ours: false,
+                }),
+            ),
+            ("shader heap unknown\n", None),
+            ("shader heap 1024 KiB\n", None),
+            ("", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(read_heap(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn nvidias_number_is_taken_from_the_user_mode_drivers_version() {
+        let cases = [
+            (
+                Maker::Nvidia,
+                Some([32, 0, 15, 7216]),
+                "572.16",
+                [572, 16, 0],
+            ),
+            (
+                Maker::Nvidia,
+                Some([31, 0, 16, 1205]),
+                "612.05",
+                [612, 5, 0],
+            ),
+            (
+                Maker::Amd,
+                Some([31, 0, 24027, 1012]),
+                "31.0.24027.1012",
+                [31, 0, 24027],
+            ),
+            (Maker::Intel, None, "", [0, 0, 0]),
+        ];
+        for (maker, version, words, number) in cases {
+            let found = driver(maker, version);
+            assert_eq!(
+                (found.version.as_str(), found.number),
+                (words, number),
+                "{version:?}"
+            );
+        }
+    }
+}

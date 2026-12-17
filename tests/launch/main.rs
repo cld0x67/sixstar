@@ -1,26 +1,38 @@
 //! Drives `engine::launch`: what larp is started with, and starts of a stand-in for umu in the
-//! sandbox and without it. The tests named `real_*` start Proton, so they run only by name.
+//! sandbox and without it. The tests named `real_*` start Proton, so they run only by name. On
+//! Windows a stand-in for `larp.exe` is started in its job.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(target_os = "linux")]
 mod awake;
+#[cfg(target_os = "linux")]
 mod bench;
+#[cfg(target_os = "linux")]
 #[path = "../audio/computer.rs"]
 #[expect(
     dead_code,
     reason = "the sound tests' computer, of which these tests use a part"
 )]
 mod computer;
+#[cfg(target_os = "linux")]
 mod fixture;
+#[cfg(target_os = "linux")]
 mod plan;
+#[cfg(target_os = "linux")]
 mod play;
+#[cfg(target_os = "linux")]
 mod real;
+#[cfg(target_os = "linux")]
 #[path = "../audio/recording.rs"]
 #[expect(
     dead_code,
     reason = "the sound tests' recorder, of which these tests use a part"
 )]
 mod recording;
+#[cfg(target_os = "linux")]
 mod signals;
+#[cfg(target_os = "linux")]
 mod sound;
+#[cfg(target_os = "linux")]
 mod start;
+#[cfg(windows)]
+mod windows;

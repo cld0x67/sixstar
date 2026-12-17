@@ -4,16 +4,20 @@
 pub mod audio;
 pub mod fetch;
 pub mod find;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod hardware;
 pub mod host_environment;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod launch;
 pub mod list;
 pub mod preset;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 #[cfg(target_os = "linux")]
+pub mod setup;
+/// larp's official Windows package and `SDL3.dll`, under the same name as Linux's setup.
+#[cfg(windows)]
+#[path = "engine/setup/windows.rs"]
 pub mod setup;
 pub mod state;
 

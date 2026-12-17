@@ -1,0 +1,620 @@
+//! The Windows start: what `larp.exe` is started with, and starts of the probe, a stand-in for it,
+//! in the job that holds the game. No test starts larp or a game.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sixstar::engine::hardware;
+use sixstar::engine::launch::{self, Game, Inputs, Outcome, PlanError, Start, StartError};
+use sixstar::engine::list::{CardMaker, Larp, Lists, Setting, System};
+use sixstar::engine::setup::Ready;
+use sixstar::engine::state::Settings;
+use sixstar::engine::watch::{Crash, Verdict};
+use tempfile::TempDir;
+
+const PROBE: &str = "tests/launch/windows_probe.rs";
+/// The folder of a fixture that a launcher started by a test reads.
+const ROOT: &str = "SIXSTAR_TEST_ROOT";
+
+/// The probe, built once for the host under a name its source decides.
+fn probe() -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(PROBE);
+    let text = fs::read(&source).expect("read the probe's source");
+    let key = text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-{key:016x}.exe"));
+    if !built.is_file() {
+        let fresh = built.with_file_name(format!("probe-{key:016x}-{}.exe", process::id()));
+        let status = Command::new("rustc")
+            .args(["--edition", "2024", "-o"])
+            .arg(&fresh)
+            .arg(&source)
+            .status()
+            .expect("start rustc");
+        assert!(status.success(), "rustc: {status}");
+        // Another test may have built the same program meanwhile.
+        if fs::rename(&fresh, &built).is_err() {
+            assert!(built.is_file(), "the probe is nowhere");
+        }
+    }
+    built
+}
+
+/// A data folder with a finished setup whose `larp.exe` is the probe, and a game folder.
+struct Fixture {
+    root: PathBuf,
+    ready: Ready,
+    data: PathBuf,
+    log: PathBuf,
+    _folder: Option<TempDir>,
+}
+
+impl Fixture {
+    fn new(larp_name: &str) -> Self {
+        let folder = TempDir::with_prefix("person-").expect("a folder for the test");
+        let root = fs::canonicalize(folder.path()).expect("the folder exists");
+        let fixture = Self {
+            _folder: Some(folder),
+            ..Self::at(root, larp_name)
+        };
+        fs::create_dir_all(fixture.ready.larp.join("bin")).expect("make bin");
+        for part in ["shader-replace", "dlss", "fsr"] {
+            fs::create_dir_all(fixture.ready.larp.join("bin").join(part)).expect("make a part");
+        }
+        fs::copy(probe(), &fixture.ready.larp_exe).expect("place the probe");
+        fs::create_dir_all(fixture.log.parent().expect("the logs' folder")).expect("make logs");
+        fs::create_dir_all(fixture.root.join("Game")).expect("make the game's folder");
+        fixture
+    }
+
+    /// The fixture another process of the test made, which that process removes.
+    fn at(root: PathBuf, larp_name: &str) -> Self {
+        let larp = root.join(larp_name);
+        let data = root.join("data");
+        Self {
+            ready: Ready {
+                larp_exe: larp.join("bin").join("larp.exe"),
+                larp,
+                maker: CardMaker::Nvidia,
+                saves: data.join("game").join("data"),
+                caches: data.join("game").join("cache").join("larp"),
+            },
+            log: data.join("logs").join("run.log"),
+            data,
+            root,
+            _folder: None,
+        }
+    }
+
+    /// The game's exe, whose name says how the probe ends.
+    fn game(&self, name: &str) -> PathBuf {
+        let exe = self.root.join("Game").join(name);
+        fs::write(&exe, "MZ").expect("write the game's exe");
+        exe
+    }
+
+    fn plan(
+        &self,
+        settings: &Settings,
+        preset: &[Setting],
+        exe: &Path,
+    ) -> Result<Start, PlanError> {
+        launch::plan(&Inputs {
+            settings,
+            preset,
+            ready: &self.ready,
+            exe,
+            data_folder: &self.data,
+            log: &self.log,
+        })
+    }
+
+    fn start(&self, name: &str) -> Game {
+        let start = self
+            .plan(&Settings::default(), &[], &self.game(name))
+            .expect("the start");
+        launch::start(&start).expect("the game starts")
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// The ids the probes printed, in order.
+    fn ids(&self) -> Vec<String> {
+        self.log()
+            .lines()
+            .filter_map(|line| line.strip_prefix("probe pid "))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().expect("a Unicode path").to_owned()
+}
+
+/// The start larp's Windows package gets for this fixture, with `more` set besides.
+fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
+    let bin = fixture.ready.larp.join("bin");
+    let mut variables: BTreeMap<OsString, OsString> = [
+        ("LARP_CACHE_DIR", text(&fixture.ready.caches)),
+        ("LARP_DATA_DIR", text(&fixture.ready.saves)),
+        ("LARP_DLSS_PATH", text(&bin.join("dlss"))),
+        ("LARP_DS_TRIGGERS", "1".to_owned()),
+        ("LARP_FRAME_RATE", "30".to_owned()),
+        ("LARP_FSR_PATH", text(&bin.join("fsr"))),
+        ("LARP_PROMPTS", "auto".to_owned()),
+        ("LARP_SHADER_REPLACE", text(&bin.join("shader-replace"))),
+        ("LARP_TRAINER", "1".to_owned()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.into(), value.into()))
+    .collect();
+    for (name, value) in more {
+        variables.insert((*name).into(), (*value).into());
+    }
+    Start {
+        program: bin.join("larp.exe"),
+        arguments: vec![
+            "run".into(),
+            exe.into(),
+            "--execute".into(),
+            "--console".into(),
+            "series-s".into(),
+        ],
+        folder: fixture.ready.larp.clone(),
+        variables,
+        log: fixture.log.clone(),
+        data_folder: fixture.data.clone(),
+    }
+}
+
+fn preset() -> Vec<Setting> {
+    vec![
+        Setting::new("--console", "series-s").expect("on the table"),
+        Setting::new("LARP_FRAME_RATE", "30").expect("on the table"),
+    ]
+}
+
+/// Whether Windows lists a process of this id.
+fn is_alive(id: &str) -> bool {
+    let output = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {id}"), "/NH", "/FO", "CSV"])
+        .output()
+        .expect("start tasklist");
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{id}\""))
+}
+
+/// Looks again and again, for `within` at the most.
+fn wait_until(what: &str, within: Duration, mut holds: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !holds() {
+        assert!(start.elapsed() < within, "never: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The game's end, within `within`; a game still running then is stopped and the test fails.
+fn end_of(game: Game, within: Duration) -> Outcome {
+    let start = Instant::now();
+    while !game.has_ended() {
+        if start.elapsed() > within {
+            drop(game.stop());
+            panic!("the game still runs after {within:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    game.wait()
+}
+
+#[test]
+fn the_start_is_larps_own_for_each_maker() {
+    let fixture = Fixture::new("larp");
+    let exe = fixture.game("game.exe");
+    let mut ready = fixture.ready.clone();
+    for (maker, more) in [
+        (CardMaker::Nvidia, [].as_slice()),
+        (CardMaker::Amd, [].as_slice()),
+        // The Arc package's launcher asks the driver for its crash reports.
+        (CardMaker::Intel, [("LARP_D3D12_DRED", "1")].as_slice()),
+    ] {
+        ready.maker = maker;
+        let start = launch::plan(&Inputs {
+            settings: &Settings::default(),
+            preset: &preset(),
+            ready: &ready,
+            exe: &exe,
+            data_folder: &fixture.data,
+            log: &fixture.log,
+        })
+        .expect("the start");
+        assert_eq!(start, expected(&fixture, &exe, more), "{maker:?}");
+    }
+
+    // A card of a maker no list names, on a list that gives every maker on Windows one file: the
+    // release is that list's first, and its start is that maker's.
+    let config = fixture.root.join("config");
+    fs::create_dir_all(&config).expect("make the config folder");
+    let mut list = Lists::open(&config).current().clone();
+    let shared = list
+        .larp
+        .iter()
+        .find(|larp| larp.system == System::Windows)
+        .map(|larp| larp.file.clone())
+        .expect("a Windows larp");
+    for larp in list
+        .larp
+        .iter_mut()
+        .filter(|larp| larp.system == System::Windows)
+    {
+        larp.file = shared.clone();
+    }
+    let chosen = Larp::for_card(&list.larp, System::Windows, None).expect("the shared release");
+    ready.maker = chosen.maker;
+    let start = launch::plan(&Inputs {
+        settings: &Settings::default(),
+        preset: &preset(),
+        ready: &ready,
+        exe: &exe,
+        data_folder: &fixture.data,
+        log: &fixture.log,
+    })
+    .expect("the start");
+    assert_eq!(start, expected(&fixture, &exe, &[]));
+}
+
+#[test]
+fn a_package_without_its_model_folders_names_none_of_them() {
+    let fixture = Fixture::new("larp");
+    for part in ["shader-replace", "dlss", "fsr"] {
+        fs::remove_dir(fixture.ready.larp.join("bin").join(part)).expect("take a part away");
+    }
+    let exe = fixture.game("game.exe");
+    let start = fixture
+        .plan(&Settings::default(), &preset(), &exe)
+        .expect("the start");
+    let mut expected = expected(&fixture, &exe, &[]);
+    for name in ["LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_SHADER_REPLACE"] {
+        expected.variables.remove(&OsString::from(name));
+    }
+    assert_eq!(start, expected);
+}
+
+/// larp's own launcher reads these; the start never does.
+#[test]
+fn the_start_reads_none_of_larps_own_launcher_files() {
+    let fixture = Fixture::new("larp");
+    let exe = fixture.game("game.exe");
+    let before = fixture
+        .plan(&Settings::default(), &preset(), &exe)
+        .expect("the start");
+    let larp = &fixture.ready.larp;
+    for (file, text) in [
+        ("options.ini", "frame_rate = 40\nstream_budget = 2500\n"),
+        ("user.env", "LARP_FSR_FG_VERSION=4\n"),
+        ("user.ps1", "$env:LARP_UPSCALER = 'off'\n"),
+        ("game-dir.txt", "D:\\Elsewhere\n"),
+        ("bin\\launch.ps1", "Write-Host launch\n"),
+    ] {
+        fs::write(larp.join(file), text).expect("write a file of larp's launcher");
+    }
+    let after = fixture
+        .plan(&Settings::default(), &preset(), &exe)
+        .expect("the start");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_variable_the_table_refuses_and_a_relative_exe_are_refused() {
+    let fixture = Fixture::new("larp");
+    let mut settings = Settings::default();
+    settings
+        .extra_variables
+        .insert("LARP_ALLOW_NO_RT".to_owned(), "1".to_owned());
+    let refused = fixture.plan(&settings, &[], &fixture.game("game.exe"));
+    assert!(matches!(refused, Err(PlanError::Setting(_))), "{refused:?}");
+    // A variable of the person's that the table allows wins over the preset's.
+    let mut settings = Settings::default();
+    settings
+        .extra_variables
+        .insert("LARP_FRAME_RATE".to_owned(), "40".to_owned());
+    let exe = fixture.game("game.exe");
+    let start = fixture.plan(&settings, &preset(), &exe).expect("the start");
+    let mut expected = expected(&fixture, &exe, &[]);
+    expected
+        .variables
+        .insert("LARP_FRAME_RATE".into(), "40".into());
+    assert_eq!(start, expected);
+    let relative = fixture.plan(&Settings::default(), &[], Path::new("Game\\game.exe"));
+    assert!(
+        matches!(&relative, Err(PlanError::NotAbsolute { path }) if path == Path::new("Game\\game.exe")),
+        "{relative:?}"
+    );
+}
+
+#[test]
+fn print_start_shows_the_windows_start() {
+    let fixture = Fixture::new("larp");
+    let exe = fixture.game("game.exe");
+    let start = fixture
+        .plan(&Settings::default(), &preset(), &exe)
+        .expect("the start");
+    let larp = text(&fixture.ready.larp);
+    let expected = format!(
+        "program: {larp}\\bin\\larp.exe\n\
+         arguments:\n  run\n  {exe}\n  --execute\n  --console\n  series-s\n\
+         folder: {larp}\n\
+         variables, over the launcher's own without its LARP_*:\n\
+         \x20 LARP_CACHE_DIR={caches}\n\
+         \x20 LARP_DATA_DIR={saves}\n\
+         \x20 LARP_DLSS_PATH={larp}\\bin\\dlss\n\
+         \x20 LARP_DS_TRIGGERS=1\n\
+         \x20 LARP_FRAME_RATE=30\n\
+         \x20 LARP_FSR_PATH={larp}\\bin\\fsr\n\
+         \x20 LARP_PROMPTS=auto\n\
+         \x20 LARP_SHADER_REPLACE={larp}\\bin\\shader-replace\n\
+         \x20 LARP_TRAINER=1\n\
+         log: {log}\n\
+         sandbox: none on Windows\n",
+        exe = text(&exe),
+        caches = text(&fixture.ready.caches),
+        saves = text(&fixture.ready.saves),
+        log = text(&fixture.log),
+    );
+    assert_eq!(start.to_string(), expected);
+}
+
+/// Paths with spaces, letters beyond ASCII and the characters `cmd` would read reach larp exactly,
+/// and no `LARP_*` of the launcher's own does.
+#[test]
+#[ignore = "the launcher with variables of its own that the next test starts"]
+fn launcher_with_larp_variables_of_its_own() {
+    let fixture = Fixture::at(
+        PathBuf::from(env::var_os(ROOT).expect("only a test starts this")),
+        "Größe & (Test) ^!%",
+    );
+    let exe = fixture.root.join("Game").join("My Game & Co (x) ^!%.exe");
+    let start = fixture
+        .plan(&Settings::default(), &[], &exe)
+        .expect("the start");
+    let game = launch::start(&start).expect("the game starts");
+    assert_eq!(
+        end_of(game, Duration::from_secs(30)).ending.verdict,
+        Verdict::Ended
+    );
+}
+
+#[test]
+fn paths_reach_larp_exactly_and_the_launchers_own_larp_variables_do_not() {
+    let fixture = Fixture::new("Größe & (Test) ^!%");
+    let exe = fixture.game("My Game & Co (x) ^!%.exe");
+    let status = Command::new(env::current_exe().expect("the test knows its own file"))
+        .args([
+            "--exact",
+            "windows::launcher_with_larp_variables_of_its_own",
+            "--ignored",
+        ])
+        .env(ROOT, &fixture.root)
+        .env("LARP_LEFTOVER", "1")
+        .env("larp_frame_rate", "144")
+        .status()
+        .expect("start the launcher");
+    assert!(status.success(), "{status}");
+    let larp = text(&fixture.ready.larp);
+    let said: Vec<String> = fixture
+        .log()
+        .lines()
+        .take_while(|line| *line != "probe started")
+        .map(str::to_owned)
+        .collect();
+    let expected = [
+        "argument run".to_owned(),
+        format!("argument {}", text(&exe)),
+        "argument --execute".to_owned(),
+        format!("variable LARP_CACHE_DIR={}", text(&fixture.ready.caches)),
+        format!("variable LARP_DATA_DIR={}", text(&fixture.ready.saves)),
+        format!("variable LARP_DLSS_PATH={larp}\\bin\\dlss"),
+        "variable LARP_DS_TRIGGERS=1".to_owned(),
+        "variable LARP_FRAME_RATE=60".to_owned(),
+        format!("variable LARP_FSR_PATH={larp}\\bin\\fsr"),
+        "variable LARP_PROMPTS=auto".to_owned(),
+        format!("variable LARP_SHADER_REPLACE={larp}\\bin\\shader-replace"),
+        "variable LARP_TRAINER=1".to_owned(),
+    ];
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn the_game_lasts_until_its_job_is_empty_and_the_last_code_counts() {
+    for (name, verdict) in [
+        ("game exit-0.exe", Verdict::Ended),
+        (
+            "game exit-3.exe",
+            Verdict::Crashed(Crash {
+                code: Some(3),
+                line: None,
+                known: None,
+            }),
+        ),
+        // The first probe starts a second one and ends with 0, as larp's restart does.
+        ("game child-exit-0.exe", Verdict::Ended),
+        (
+            "game child-exit-7.exe",
+            Verdict::Crashed(Crash {
+                code: Some(7),
+                line: None,
+                known: None,
+            }),
+        ),
+    ] {
+        let fixture = Fixture::new("larp");
+        let game = fixture.start(name);
+        let outcome = end_of(game, Duration::from_secs(30));
+        assert_eq!(outcome.ending.verdict, verdict, "{name}");
+        let probes = if name.contains("child-") { 2 } else { 1 };
+        assert_eq!(fixture.ids().len(), probes, "{name}: {}", fixture.log());
+    }
+}
+
+#[test]
+fn stop_ends_the_game_and_the_larp_it_started_within_5_s() {
+    let fixture = Fixture::new("larp");
+    let game = fixture.start("game child-sleep.exe");
+    wait_until("both probes run", Duration::from_secs(10), || {
+        fixture.ids().len() == 2
+    });
+    let ids = fixture.ids();
+    wait_until("the first probe has ended", Duration::from_secs(10), || {
+        !is_alive(&ids[0])
+    });
+    assert!(!game.has_ended(), "the game ended with its first probe");
+    let asked = Instant::now();
+    game.stop().expect("stop the game");
+    let outcome = end_of(game, Duration::from_secs(5));
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(outcome.ending.verdict, Verdict::Stopped);
+    wait_until("the second probe is gone", Duration::from_secs(5), || {
+        !is_alive(&ids[1])
+    });
+}
+
+#[test]
+#[ignore = "the launcher that the next test starts and kills"]
+fn launcher_playing_until_killed() {
+    let fixture = Fixture::at(
+        PathBuf::from(env::var_os(ROOT).expect("only a test starts this")),
+        "larp",
+    );
+    let exe = fixture.root.join("Game").join("game sleep.exe");
+    let start = fixture
+        .plan(&Settings::default(), &[], &exe)
+        .expect("the start");
+    let game = launch::start(&start).expect("the game starts");
+    // The test that started this kills it long before.
+    drop(end_of(game, Duration::from_secs(120)));
+}
+
+#[test]
+fn a_killed_launcher_ends_its_game() {
+    let fixture = Fixture::new("larp");
+    fixture.game("game sleep.exe");
+    let mut launcher = Command::new(env::current_exe().expect("the test knows its own file"))
+        .args([
+            "--exact",
+            "windows::launcher_playing_until_killed",
+            "--ignored",
+        ])
+        .env(ROOT, &fixture.root)
+        .spawn()
+        .expect("start the launcher");
+    wait_until("the game runs", Duration::from_secs(10), || {
+        fixture.ids().len() == 1
+    });
+    let id = fixture.ids().remove(0);
+    launcher.kill().expect("kill the launcher");
+    launcher.wait().expect("the launcher ends");
+    wait_until("the game is gone", Duration::from_secs(5), || {
+        !is_alive(&id)
+    });
+}
+
+#[test]
+fn a_second_start_is_refused_and_the_lock_holds_while_the_game_runs() {
+    let fixture = Fixture::new("larp");
+    let game = fixture.start("game sleep.exe");
+    assert!(launch::is_running(&fixture.data).expect("read the lock"));
+    let second = fixture
+        .plan(&Settings::default(), &[], &fixture.game("game.exe"))
+        .expect("the start");
+    assert!(matches!(
+        launch::start(&second),
+        Err(StartError::AlreadyRunning)
+    ));
+    game.stop().expect("stop the game");
+    assert_eq!(
+        end_of(game, Duration::from_secs(5)).ending.verdict,
+        Verdict::Stopped
+    );
+    assert!(!launch::is_running(&fixture.data).expect("read the lock"));
+}
+
+#[test]
+fn play_while_a_game_runs_is_refused_with_that_reason() {
+    let folder = TempDir::with_prefix("person-").expect("a folder for the test");
+    let root = fs::canonicalize(folder.path()).expect("the folder exists");
+    let mut fixture = Fixture::new("larp");
+    // The data folder `--play` finds without settings.
+    fixture.data = root.join("Local").join("sixstar");
+    fs::create_dir_all(&fixture.data).expect("make the data folder");
+    let game = fixture.start("game sleep.exe");
+    let output = Command::new(env!("CARGO_BIN_EXE_sixstar"))
+        .arg("--play")
+        .env("APPDATA", root.join("Roaming"))
+        .env("LOCALAPPDATA", root.join("Local"))
+        .env("USERPROFILE", root.join("zebra"))
+        .output()
+        .expect("start the program");
+    game.stop().expect("stop the game");
+    drop(end_of(game, Duration::from_secs(5)));
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        ),
+        (
+            Some(2),
+            "sixstar: the game is already running: stop it first\n".to_owned()
+        )
+    );
+}
+
+/// A check whose asking process ends while the game runs is not held open by the game.
+#[test]
+fn a_check_that_ends_while_the_game_runs_is_not_held_open() {
+    let fixture = Fixture::new("larp");
+    let asker = fixture.ready.larp_exe.clone();
+    let asked = Instant::now();
+    let check = thread::spawn(move || hardware::cards(&asker));
+    thread::sleep(Duration::from_millis(500));
+    let game = fixture.start("game sleep.exe");
+    let cards = check.join().expect("the check's thread");
+    let took = asked.elapsed();
+    assert!(!game.has_ended(), "the game ended");
+    game.stop().expect("stop the game");
+    drop(end_of(game, Duration::from_secs(5)));
+    assert_eq!(cards.expect("the cards"), Vec::new());
+    assert!(took < Duration::from_secs(6), "{took:?}");
+}
+
+#[test]
+fn the_run_log_is_copied_where_larps_tools_look_without_writing_the_release() {
+    let fixture = Fixture::new("larp");
+    let logs = fixture.ready.larp.join("logs");
+    fs::create_dir_all(&logs).expect("make larp's logs");
+    let release = fixture.root.join("release play.log");
+    fs::write(&release, "the release's own").expect("write the release's file");
+    fs::hard_link(&release, logs.join("play.log")).expect("link it into larp's folder");
+    let game = fixture.start("game.exe");
+    let outcome = end_of(game, Duration::from_secs(30));
+    let copy = logs.join("play.log");
+    assert_eq!(outcome.larp_log.as_deref(), Some(copy.as_path()));
+    let run = fs::read_to_string(&fixture.log).expect("read the run log");
+    assert!(run.contains("probe started\n"), "{run}");
+    assert_eq!(fs::read_to_string(&copy).expect("read the copy"), run);
+    assert_eq!(
+        fs::read_to_string(&release).expect("read the release's file"),
+        "the release's own"
+    );
+}

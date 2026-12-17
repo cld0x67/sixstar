@@ -5,6 +5,8 @@ mod fixes;
 mod frame_generation;
 mod launching;
 mod picking;
+#[cfg(windows)]
+mod windows;
 
 use std::path::PathBuf;
 use std::process;

@@ -134,7 +134,7 @@ fn bench_switches_reach_no_other_start() {
             "{args:?}"
         );
     }
-    // The bench exists where the start it drives exists; elsewhere the start is not built yet.
+    // The bench exists on Linux alone, the one system whose start it drives.
     #[cfg(target_os = "linux")]
     {
         let no_route = "\

@@ -1,0 +1,501 @@
+//! The start on Windows: `larp.exe` itself, as larp documents its direct start, with the variables
+//! the launcher of larp's Windows package sets, in a job that ends with the launcher. There is no
+//! sandbox on Windows. Untested on Windows.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::io::AsHandle;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Instant;
+
+use super::lock::GameLock;
+use crate::engine::list::{CardMaker, Fault, Place, Setting};
+use crate::engine::setup::Ready;
+use crate::engine::state::Settings;
+use crate::engine::update::Updates;
+use crate::engine::watch::{self, Ended, Ending, Status, Watch};
+use crate::windows::{Command, Job, Message, Process};
+
+/// What larp's package holds in `bin\` besides `larp.exe`, each named to larp by its variable.
+const BIN: &str = "bin";
+const BESIDE_LARP: [(&str, &str); 3] = [
+    ("LARP_SHADER_REPLACE", "shader-replace"),
+    ("LARP_DLSS_PATH", "dlss"),
+    ("LARP_FSR_PATH", "fsr"),
+];
+/// larp's own launcher removes every variable of the launcher's with this beginning first.
+const LARP_PREFIX: &[u8] = b"LARP_";
+/// Where larp's `startup-report` and `zip-logs` look for the last run's log, below the larp folder.
+const LARP_LOGS: &str = "logs";
+const LARP_LOG: &str = "play.log";
+
+/// What the start is made from.
+#[derive(Debug, Clone, Copy)]
+pub struct Inputs<'a> {
+    pub settings: &'a Settings,
+    /// The preset's settings and the person's single changes, as plain values: of two with one
+    /// name, the later one counts.
+    pub preset: &'a [Setting],
+    pub ready: &'a Ready,
+    /// The game's exe as larp gets it, a full path.
+    pub exe: &'a Path,
+    /// The data folder, whose lock keeps a second game of it from starting.
+    pub data_folder: &'a Path,
+    /// The run log, which larp's output goes into.
+    pub log: &'a Path,
+}
+
+/// Everything larp is started with: one value, built without starting anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// `<larp>\bin\larp.exe`.
+    pub program: PathBuf,
+    /// Each argument as larp gets it.
+    pub arguments: Vec<OsString>,
+    /// The larp folder, which holds `bin\`.
+    pub folder: PathBuf,
+    /// What the start sets over the launcher's own environment, from which every `LARP_*` is
+    /// removed first.
+    pub variables: BTreeMap<OsString, OsString>,
+    pub log: PathBuf,
+    pub data_folder: PathBuf,
+}
+
+/// Why the start cannot be made.
+#[derive(Debug, thiserror::Error)]
+pub enum PlanError {
+    #[error("larp needs the game's exe as a full path, not {}", path.display())]
+    NotAbsolute { path: PathBuf },
+    /// A variable of the person's that the table of settings does not allow.
+    #[error("the setting is refused: {0}")]
+    Setting(Fault),
+}
+
+/// Why the game was not started. Nothing of it runs after any of these.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("a game of this data folder runs already")]
+    AlreadyRunning,
+    #[error("cannot use {}: {source}", path.display())]
+    File { path: PathBuf, source: io::Error },
+    #[error("larp could not be started: {0}")]
+    Start(io::Error),
+}
+
+/// A game that was started. It runs until it ends by itself or [`Self::stop`] ends it, and ends
+/// with the launcher.
+#[derive(Debug)]
+pub struct Game {
+    inner: Arc<Inner>,
+    watch: Watch,
+    log: PathBuf,
+    larp: PathBuf,
+    _lock: GameLock,
+}
+
+/// Stops a game from another thread.
+#[derive(Debug, Clone)]
+pub struct Stopper(Arc<Inner>);
+
+/// How a game ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub ending: Ending,
+    /// The run log, which holds all larp wrote.
+    pub log: PathBuf,
+    /// The copy of the run log where larp's own tools look for it, when it could be made.
+    pub larp_log: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    job: Job,
+    stopped: AtomicBool,
+    run: Mutex<Run>,
+    changed: Condvar,
+}
+
+/// Whether the job still holds a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Running,
+    /// The job is empty; `code` is its last process's exit code, where Windows said it.
+    Empty {
+        code: Option<i32>,
+    },
+}
+
+/// Builds what larp is started with. Looks at the larp folder, and writes nothing.
+///
+/// # Errors
+///
+/// A [`PlanError`] when the exe is no full path or a setting of the person is refused.
+pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
+    let Inputs {
+        settings,
+        preset,
+        ready,
+        exe,
+        data_folder,
+        log,
+    } = *inputs;
+    if !exe.is_absolute() {
+        return Err(PlanError::NotAbsolute {
+            path: exe.to_owned(),
+        });
+    }
+    let mut variables = BTreeMap::new();
+    let mut set = |name: &str, value: &OsStr| {
+        variables.insert(OsString::from(name), value.to_owned());
+    };
+    set("LARP_CACHE_DIR", ready.caches.as_os_str());
+    set("LARP_DATA_DIR", ready.saves.as_os_str());
+    set("LARP_FRAME_RATE", OsStr::new("60"));
+    let bin = ready.larp.join(BIN);
+    for (name, folder) in BESIDE_LARP {
+        let folder = bin.join(folder);
+        if folder.is_dir() {
+            set(name, folder.as_os_str());
+        }
+    }
+    set("LARP_DS_TRIGGERS", OsStr::new("1"));
+    set("LARP_PROMPTS", OsStr::new("auto"));
+    set("LARP_TRAINER", OsStr::new("1"));
+    // The Intel Arc package's own launcher asks the driver for its crash reports.
+    if ready.maker == CardMaker::Intel {
+        set("LARP_D3D12_DRED", OsStr::new("1"));
+    }
+    let mut larp_arguments: Vec<(String, String)> = Vec::new();
+    let mut take = |setting: &Setting| match setting.allowed().place {
+        Place::Variable => {
+            variables.insert(setting.name().into(), setting.value().into());
+        }
+        Place::Argument => {
+            match larp_arguments
+                .iter_mut()
+                .find(|(known, _)| known == setting.name())
+            {
+                Some((_, old)) => setting.value().clone_into(old),
+                None => {
+                    larp_arguments.push((setting.name().to_owned(), setting.value().to_owned()))
+                }
+            }
+        }
+    };
+    for setting in preset {
+        // The Proton page's switches decide these names on Linux; Windows has no such page.
+        if !setting.switch_decided() {
+            take(setting);
+        }
+    }
+    for (name, value) in &settings.extra_variables {
+        take(&Setting::new(name, value).map_err(PlanError::Setting)?);
+    }
+    let mut arguments: Vec<OsString> = vec!["run".into(), exe.into(), "--execute".into()];
+    arguments.extend(
+        larp_arguments
+            .into_iter()
+            .flat_map(<[String; 2]>::from)
+            .map(OsString::from),
+    );
+    Ok(Start {
+        program: ready.larp_exe.clone(),
+        arguments,
+        folder: ready.larp.clone(),
+        variables,
+        log: log.to_owned(),
+        data_folder: data_folder.to_owned(),
+    })
+}
+
+/// Starts the game as `start` says: `larp.exe` directly, without a console window, in a job that
+/// holds every process it starts from its first instruction on. Its output and errors go into the
+/// run log; it inherits no handle of the launcher's but those three.
+///
+/// # Errors
+///
+/// A [`StartError`]; the game has not started then, and nothing of it runs.
+pub fn start(start: &Start) -> Result<Game, StartError> {
+    let file = |path: &Path| {
+        let path = path.to_owned();
+        move |source| StartError::File { path, source }
+    };
+    let lock = GameLock::take(&start.data_folder)
+        .map_err(file(&start.data_folder))?
+        .ok_or(StartError::AlreadyRunning)?;
+    for name in ["LARP_CACHE_DIR", "LARP_DATA_DIR"] {
+        if let Some(folder) = start.variables.get(OsStr::new(name)) {
+            let folder = Path::new(folder);
+            fs::create_dir_all(folder).map_err(file(folder))?;
+        }
+    }
+    let log = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&start.log)
+        .map_err(file(&start.log))?;
+    let errors = log.try_clone().map_err(file(&start.log))?;
+    let input = File::open("NUL").map_err(StartError::Start)?;
+    let environment = environment(env::vars_os(), &start.variables);
+    let job = Job::new().map_err(StartError::Start)?;
+    let started = Instant::now();
+    let root = job
+        .start(&Command {
+            program: &start.program,
+            arguments: &start.arguments,
+            environment: Some(&environment),
+            folder: Some(&start.folder),
+            input: input.as_handle(),
+            output: log.as_handle(),
+            errors: errors.as_handle(),
+        })
+        .map_err(StartError::Start)?;
+    let inner = Arc::new(Inner {
+        job,
+        stopped: AtomicBool::new(false),
+        run: Mutex::new(Run::Running),
+        changed: Condvar::new(),
+    });
+    let follower = Arc::clone(&inner);
+    let followed = thread::Builder::new()
+        .name("game".to_owned())
+        .spawn(move || follow(&follower, root));
+    if let Err(error) = followed {
+        // Nobody would learn of its end.
+        if let Err(_ending_anyway) = inner.job.terminate() {}
+        return Err(StartError::Start(error));
+    }
+    Ok(Game {
+        inner,
+        watch: Watch::new(start.log.clone(), started),
+        log: start.log.clone(),
+        larp: start.folder.clone(),
+        _lock: lock,
+    })
+}
+
+impl Start {
+    /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as the
+    /// ones the person has: the versions last played.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`].
+    pub fn start_for_person(&self, updates: &Updates) -> Result<Game, StartError> {
+        let game = start(self)?;
+        // When the folder cannot keep it, nothing is recorded and the list in use names the next
+        // start, as when the time of a check cannot be saved.
+        if let Err(_unsaved) = updates.started() {}
+        Ok(game)
+    }
+}
+
+impl Game {
+    /// What the log said so far. Asked every [`watch::INTERVAL`], it knows what larp writes within
+    /// a second.
+    pub fn status(&mut self) -> Status {
+        let processor_time = self.inner.job.processor_time().unwrap_or_default();
+        self.watch.poll(Instant::now(), processor_time)
+    }
+
+    /// Whether the job is empty: the game, a `larp.exe` it started in its place, and what they
+    /// left behind have all ended. [`Self::wait`] then returns at once.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        *lock(&self.inner.run) != Run::Running
+    }
+
+    /// Ends the game and everything in its job.
+    ///
+    /// # Errors
+    ///
+    /// When Windows refuses to end it.
+    pub fn stop(&self) -> io::Result<()> {
+        self.inner.stop()
+    }
+
+    /// Stops the game from another thread.
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        Stopper(Arc::clone(&self.inner))
+    }
+
+    /// Waits until the job is empty, judges the run, and copies its log to where larp's own tools
+    /// look for it.
+    #[must_use]
+    pub fn wait(self) -> Outcome {
+        let code = self.inner.wait();
+        let ended = if self.inner.stopped.load(Ordering::SeqCst) {
+            Ended::Stopped
+        } else {
+            Ended::ByItself { code }
+        };
+        let ending = self.watch.end(ended);
+        let larp_log = mirror(&self.log, &self.larp);
+        Outcome {
+            ending,
+            log: self.log,
+            larp_log,
+        }
+    }
+}
+
+impl Stopper {
+    /// As [`Game::stop`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Game::stop`].
+    pub fn stop(&self) -> io::Result<()> {
+        self.0.stop()
+    }
+}
+
+impl Inner {
+    /// The mark goes first: a game that ends of the stop must already count as stopped. A stop
+    /// Windows refuses takes the mark back.
+    fn stop(&self) -> io::Result<()> {
+        self.stopped.store(true, Ordering::SeqCst);
+        let stopped = self.job.terminate();
+        if stopped.is_err() {
+            self.stopped.store(false, Ordering::SeqCst);
+        }
+        stopped
+    }
+
+    fn wait(&self) -> Option<i32> {
+        let mut run = lock(&self.run);
+        loop {
+            if let Run::Empty { code } = *run {
+                return code;
+            }
+            run = self
+                .changed
+                .wait(run)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Follows the job until it is empty, and keeps the exit code of the process that ended last: a
+/// larp that started a new `larp.exe` and ended, as its restart does, leaves the new one's code.
+fn follow(inner: &Inner, root: Process) {
+    let mut processes = vec![root];
+    loop {
+        match inner.job.next(watch::INTERVAL) {
+            Ok(Some(Message::Started(id))) => {
+                // One that ended at once is gone already; the job counts it all the same.
+                if !processes.iter().any(|process| process.id() == id)
+                    && let Ok(process) = Process::open(id)
+                {
+                    processes.push(process);
+                }
+                continue;
+            }
+            Ok(Some(Message::Other)) => continue,
+            Ok(Some(Message::Empty) | None) => {}
+            Err(_) => thread::sleep(watch::INTERVAL),
+        }
+        // Windows may drop a message of the port; the count of the job's processes decides.
+        if inner.job.active_processes().is_ok_and(|active| active == 0) {
+            break;
+        }
+    }
+    *lock(&inner.run) = Run::Empty {
+        code: last_exit_code(&processes),
+    };
+    inner.changed.notify_all();
+}
+
+/// The exit code of the process that ended last, as larp documents its codes: signed.
+fn last_exit_code(processes: &[Process]) -> Option<i32> {
+    processes
+        .iter()
+        .enumerate()
+        .filter_map(|(order, process)| {
+            let ended = process.exit_time().ok()?;
+            let code = process.exit_code().ok()?;
+            Some(((ended, order), code))
+        })
+        .max_by_key(|(when, _)| *when)
+        .map(|(_, code)| i32::from_ne_bytes(code.to_ne_bytes()))
+}
+
+/// The launcher's own environment without its `LARP_*` and without what the start sets, then what
+/// the start sets. Windows takes names without regard to case.
+fn environment(
+    own: impl IntoIterator<Item = (OsString, OsString)>,
+    variables: &BTreeMap<OsString, OsString>,
+) -> Vec<(OsString, OsString)> {
+    let same = |a: &OsStr, b: &OsStr| {
+        a.as_encoded_bytes()
+            .eq_ignore_ascii_case(b.as_encoded_bytes())
+    };
+    let mut all: Vec<(OsString, OsString)> = own
+        .into_iter()
+        .filter(|(name, _)| {
+            let larps = name
+                .as_encoded_bytes()
+                .get(..LARP_PREFIX.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(LARP_PREFIX));
+            !larps && !variables.keys().any(|set| same(set, name))
+        })
+        .collect();
+    all.extend(
+        variables
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    all
+}
+
+/// Copies the run log to `<larp>\logs\play.log`, where larp's `startup-report` and `zip-logs`
+/// look. The copy is a file of its own: a link to the release's file would write into the
+/// release.
+fn mirror(log: &Path, larp: &Path) -> Option<PathBuf> {
+    if !larp.is_dir() {
+        return None;
+    }
+    let logs = larp.join(LARP_LOGS);
+    fs::create_dir_all(&logs).ok()?;
+    let copy = logs.join(LARP_LOG);
+    match fs::remove_file(&copy) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
+        Ok(()) | Err(_) => {}
+    }
+    fs::copy(log, &copy).ok()?;
+    Some(copy)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl fmt::Display for Start {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "program: {}", self.program.display())?;
+        writeln!(f, "arguments:")?;
+        for argument in &self.arguments {
+            writeln!(f, "  {}", argument.to_string_lossy())?;
+        }
+        writeln!(f, "folder: {}", self.folder.display())?;
+        writeln!(f, "variables, over the launcher's own without its LARP_*:")?;
+        for (name, value) in &self.variables {
+            writeln!(
+                f,
+                "  {}={}",
+                name.to_string_lossy(),
+                value.to_string_lossy()
+            )?;
+        }
+        writeln!(f, "log: {}", self.log.display())?;
+        writeln!(f, "sandbox: none on Windows")
+    }
+}
