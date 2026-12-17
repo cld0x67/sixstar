@@ -8,7 +8,7 @@ use i_slint_core::accessibility::{
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Flickable, FocusReason,
-    ImageItem, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
+    ImageItem, Opacity, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
 };
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use slint::{Brush, ComponentHandle, Image};
@@ -70,6 +70,16 @@ impl Edges {
             && self.right + 0.1 >= other.right
             && self.bottom + 0.1 >= other.bottom
     }
+
+    /// These edges moved `by` toward the middle on every side.
+    fn inset(self, by: f32) -> Self {
+        Self {
+            left: self.left + by,
+            top: self.top + by,
+            right: self.right - by,
+            bottom: self.bottom - by,
+        }
+    }
 }
 
 /// One node a screen reader can stand on.
@@ -80,6 +90,8 @@ pub(crate) struct Node {
     pub(crate) description: String,
     pub(crate) value: String,
     pub(crate) checked: Option<bool>,
+    /// Whether it is the open one of its list, for a place of the rail.
+    pub(crate) selected: Option<bool>,
     pub(crate) enabled: bool,
     pub(crate) edges: Edges,
 }
@@ -96,6 +108,7 @@ impl Node {
             description: property(AccessibleStringProperty::Description).unwrap_or_default(),
             value: property(AccessibleStringProperty::Value).unwrap_or_default(),
             checked: property(AccessibleStringProperty::Checked).map(|value| value == "true"),
+            selected: property(AccessibleStringProperty::ItemSelected).map(|value| value == "true"),
             enabled: property(AccessibleStringProperty::Enabled)
                 .is_none_or(|value| value == "true"),
             edges: Edges::of(item),
@@ -108,6 +121,11 @@ impl Node {
             AccessibleRole::Button | AccessibleRole::Switch | AccessibleRole::RadioButton
         )
     }
+
+    /// A row of the rail, which opens a place of the window.
+    pub(crate) fn is_place(&self) -> bool {
+        self.role == AccessibleRole::Tab
+    }
 }
 
 /// One text on the screen.
@@ -115,6 +133,8 @@ impl Node {
 pub(crate) struct DrawnText {
     pub(crate) text: String,
     pub(crate) color: Rgb,
+    /// The size of its letters in logical pixels; 0 where the text takes the window's own.
+    pub(crate) size: f32,
     pub(crate) edges: Edges,
     /// The part of `edges` that the letters reach.
     pub(crate) ink: Edges,
@@ -153,11 +173,20 @@ pub(crate) fn clear_focus(window: &impl ComponentHandle) {
 
 /// Presses the control of this name the way a screen reader does.
 pub(crate) fn invoke(window: &impl ComponentHandle, name: &str) {
+    invoke_one(window, name, Node::is_control);
+}
+
+/// Presses the rail's row of this place the way a screen reader does.
+pub(crate) fn invoke_place(window: &impl ComponentHandle, name: &str) {
+    invoke_one(window, name, Node::is_place);
+}
+
+fn invoke_one(window: &impl ComponentHandle, name: &str, wanted: fn(&Node) -> bool) {
     let items = visible_items(window);
     let mut named = items.iter().filter(|item| {
         item.is_accessible() && {
             let node = Node::of(item);
-            node.is_control() && node.name == name
+            wanted(&node) && node.name == name
         }
     });
     named
@@ -210,26 +239,120 @@ pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
 pub(crate) fn drawn_over(window: &impl ComponentHandle, text: &DrawnText) -> Vec<Edges> {
     let adapter = WindowInner::from_pub(window.window()).window_adapter();
     let items = visible_items(window);
-    let at = items
-        .iter()
-        .position(|item| {
-            drawn_text(item, &adapter)
-                .is_some_and(|drawn| drawn.text == text.text && drawn.edges == text.edges)
-        })
-        .unwrap_or_else(|| panic!("{text:?}: not drawn"));
+    let at = drawn_at(&items, &adapter, text);
     items[at + 1..]
         .iter()
         .filter(|item| {
-            paints(item)
-                || item.downcast::<ImageItem>().is_some()
-                || drawn_text(item, &adapter).is_some_and(|drawn| !drawn.text.is_empty())
+            !faded_out(item)
+                && (paints(item)
+                    || item.downcast::<ImageItem>().is_some()
+                    || drawn_text(item, &adapter).is_some_and(|drawn| !drawn.text.is_empty()))
         })
         .map(Edges::of)
         .filter(|edges| edges.overlaps(text.edges))
         .collect()
 }
 
+/// What a painted shape covers: its whole box where it has a fill, only the band of its border
+/// where it has none.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Paint {
+    edges: Edges,
+    /// The width of its border, for a shape without a fill.
+    border_only: Option<f32>,
+}
+
+impl Paint {
+    /// Whether the shape paints on some of the pixel whose top left corner is at `x` and `y`.
+    pub(crate) fn covers(&self, x: f32, y: f32) -> bool {
+        let outer = self.edges;
+        let reaches = |edges: Edges| {
+            edges.left < x + 1.0 && x < edges.right && edges.top < y + 1.0 && y < edges.bottom
+        };
+        if !reaches(outer) {
+            return false;
+        }
+        self.border_only.is_none_or(|border| {
+            let inner = outer.inset(border);
+            // The pixel lies wholly in the hole the border goes around.
+            !(inner.left <= x
+                && x + 1.0 <= inner.right
+                && inner.top <= y
+                && y + 1.0 <= inner.bottom)
+        })
+    }
+}
+
+/// Every painted shape that reaches into `area` and none of `text`'s letters, whether the window
+/// draws it before or after the text: a bar, a line or a ring that stands beside the text, not
+/// behind it.
+pub(crate) fn painted_beside(
+    window: &impl ComponentHandle,
+    text: &DrawnText,
+    area: Edges,
+) -> Vec<Paint> {
+    visible_items(window)
+        .iter()
+        .filter(|item| paints(item))
+        .map(|item| Paint {
+            edges: Edges::of(item),
+            border_only: (!has_fill(item)).then(|| border_width(item)),
+        })
+        .filter(|paint| {
+            let edges = paint.edges;
+            edges.left < area.right
+                && area.left < edges.right
+                && edges.top < area.bottom
+                && area.top < edges.bottom
+                && !edges.overlaps(text.ink)
+        })
+        .collect()
+}
+
+/// The fill inside its border that the window draws last before `text` and that holds all of the
+/// text's line: what the text stands on, such as a button's bar or a chip. A text that stands on
+/// the page has none.
+pub(crate) fn backing(window: &impl ComponentHandle, text: &DrawnText) -> Option<Edges> {
+    let adapter = WindowInner::from_pub(window.window()).window_adapter();
+    let items = visible_items(window);
+    let at = drawn_at(&items, &adapter, text);
+    items[..at]
+        .iter()
+        .rev()
+        .filter(|item| paints(item) && has_fill(item))
+        .map(|item| Edges::of(item).inset(border_width(item)))
+        .find(|fill| fill.contains(text.ink))
+}
+
+/// Where `text` stands among `items`, which the window draws in their order.
+fn drawn_at(items: &[ItemRc], adapter: &Rc<dyn WindowAdapter>, text: &DrawnText) -> usize {
+    items
+        .iter()
+        .position(|item| {
+            drawn_text(item, adapter)
+                .is_some_and(|drawn| drawn.text == text.text && drawn.edges == text.edges)
+        })
+        .unwrap_or_else(|| panic!("{text:?}: not drawn"))
+}
+
+/// A shape inside an `opacity: 0` layer paints nothing.
+fn faded_out(item: &ItemRc) -> bool {
+    let mut ancestor = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(parent) = ancestor {
+        if let Some(opacity) = parent.downcast::<Opacity>()
+            && opacity.as_pin_ref().opacity() <= 0.0
+        {
+            return true;
+        }
+        ancestor = parent.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
 fn paints(item: &ItemRc) -> bool {
+    if faded_out(item) {
+        return false;
+    }
     let paints = |background: Brush, border: f32, border_color: Brush| {
         !background.is_transparent() || border > 0.0 && !border_color.is_transparent()
     };
@@ -246,6 +369,46 @@ fn paints(item: &ItemRc) -> bool {
         let border = rectangle.border_width().get();
         paints(rectangle.background(), border, rectangle.border_color())
     })
+}
+
+/// A painting shape with a background of its own, not only a border.
+fn has_fill(item: &ItemRc) -> bool {
+    if let Some(rectangle) = item.downcast::<Rectangle>() {
+        return !rectangle.as_pin_ref().background().is_transparent();
+    }
+    if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+        return !rectangle.as_pin_ref().background().is_transparent();
+    }
+    item.downcast::<BorderRectangle>()
+        .is_some_and(|rectangle| !rectangle.as_pin_ref().background().is_transparent())
+}
+
+/// The width of a shape's border in logical pixels; 0 for one without a border.
+fn border_width(item: &ItemRc) -> f32 {
+    if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+        return rectangle.as_pin_ref().border_width().get();
+    }
+    item.downcast::<BorderRectangle>()
+        .map_or(0.0, |rectangle| rectangle.as_pin_ref().border_width().get())
+}
+
+/// The width of every border the window draws, in logical pixels.
+pub(crate) fn borders(window: &impl ComponentHandle) -> Vec<(Edges, f32)> {
+    visible_items(window)
+        .iter()
+        .filter(|item| !faded_out(item))
+        .filter_map(|item| {
+            let color = if let Some(rectangle) = item.downcast::<BasicBorderRectangle>() {
+                rectangle.as_pin_ref().border_color()
+            } else {
+                item.downcast::<BorderRectangle>()?
+                    .as_pin_ref()
+                    .border_color()
+            };
+            let width = border_width(item);
+            (width > 0.0 && !color.is_transparent()).then(|| (Edges::of(item), width))
+        })
+        .collect()
 }
 
 /// The part of the window that the items around `item` that cut off their children leave it.
@@ -268,15 +431,17 @@ fn room_of(item: &ItemRc) -> Option<Edges> {
 }
 
 fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnText> {
-    let (text, brush, wrap, alignment) = if let Some(text) = item.downcast::<ComplexText>() {
+    let (text, brush, wrap, alignment, size) = if let Some(text) = item.downcast::<ComplexText>() {
         let text = text.as_pin_ref();
         let alignment = text.horizontal_alignment();
-        (text.text(), text.color(), text.wrap(), alignment)
+        let size = text.font_size().get();
+        (text.text(), text.color(), text.wrap(), alignment, size)
     } else {
         let text = item.downcast::<SimpleText>()?;
         let text = text.as_pin_ref();
         let alignment = text.horizontal_alignment();
-        (text.text(), text.color(), TextWrap::NoWrap, alignment)
+        let size = text.font_size().get();
+        (text.text(), text.color(), TextWrap::NoWrap, alignment, size)
     };
     let Brush::SolidColor(color) = brush else {
         panic!("{text}: not in one colour");
@@ -293,7 +458,9 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     };
     let width = edges.right - edges.left;
     let wanted_width = wanted(Orientation::Horizontal, -1.0);
-    let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 0.5
+    // The layout reports a text's height rounded up to a whole pixel, so a box as high as the
+    // text's own line can read up to one pixel short of it.
+    let is_cut = wanted(Orientation::Vertical, width) > edges.bottom - edges.top + 1.0
         || wrap == TextWrap::NoWrap && wanted_width > width + 0.5;
     let unused = (width - wanted_width).max(0.0);
     let unused_left = match alignment {
@@ -305,6 +472,7 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
     Some(DrawnText {
         text: text.to_string(),
         color: [color.red(), color.green(), color.blue()],
+        size,
         edges,
         ink: Edges {
             left: edges.left + unused_left,

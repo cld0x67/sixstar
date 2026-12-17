@@ -29,6 +29,8 @@ const FILE: &str = "settings.json";
 const TEMP_FILE: &str = "settings.json.tmp";
 const KEPT_SUFFIX: &str = ".unreadable";
 const VERSION: u32 = 1;
+/// The interface as designed, in percent.
+const INTERFACE_SIZE: u16 = 100;
 
 /// One save at a time in this process, so two threads never share the temporary file.
 static SAVE: Mutex<()> = Mutex::new(());
@@ -80,6 +82,10 @@ pub struct Settings {
     pub extra_variables: BTreeMap<String, String>,
     /// Whether the launcher looks for updates once a day.
     pub daily_update_check: bool,
+    /// How large the window draws its whole interface, in percent of its design.
+    pub interface_size: u16,
+    /// Whether the window opens maximized.
+    pub start_maximized: bool,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -114,6 +120,8 @@ impl Default for Settings {
             ntsync: true,
             extra_variables: BTreeMap::new(),
             daily_update_check: true,
+            interface_size: INTERFACE_SIZE,
+            start_maximized: false,
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),
@@ -215,6 +223,8 @@ impl Settings {
             }
             Section::Updates => self.daily_update_check = true,
             Section::Advanced => self.sandbox_off = false,
+            Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
+            Section::StartMaximized => self.start_maximized = false,
         }
     }
 
@@ -413,6 +423,10 @@ pub enum Section {
     Updates,
     /// The switch that runs the game without the sandbox.
     Advanced,
+    /// How large the window draws its interface.
+    InterfaceSize,
+    /// Whether the window opens maximized.
+    StartMaximized,
 }
 
 /// What a load found: the settings, and why the file could not be read when it could not.

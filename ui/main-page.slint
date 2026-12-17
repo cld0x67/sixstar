@@ -1,9 +1,9 @@
-import { Theme } from "theme.slint";
+import { Size, Theme } from "theme.slint";
 import {
     ArrowButton, Control, FittedText, Hairline, Heading, Motion, PlayBar, StepDot, SwitchRow,
-    TextButton
+    TextButton, Unbuilt, UnbuiltMark
 } from "controls.slint";
-import { Air } from "pool-float.slint";
+import { Stars } from "stars.slint";
 
 /// A path cut into the pieces its short form is put together from.
 export struct PathView {
@@ -21,7 +21,7 @@ export struct MatchView {
 }
 
 /// A shortened path that is asked to be read whole, and where its short form stands.
-struct Unfolding {
+export struct Unfolding {
     /// Holds nothing while nobody asks.
     path: string,
     note: string,
@@ -94,7 +94,13 @@ export global MainView {
     in property <float> progress;
     in property <[string]> log;
 
-    in property <Air> pool-float;
+    /// The filled part of each of the six stars, 0 to 1.
+    in property <[float]> stars;
+    /// All six are full.
+    in property <bool> stars-ready;
+    /// What a screen reader says for the stars: their name and how many are full.
+    in property <string> stars-name;
+    in property <string> stars-value;
 
     callback choose-folder();
     callback choose-exe();
@@ -110,13 +116,11 @@ export global MainView {
     callback pick-profile(index: int);
     callback copy-report();
     callback open-full-log();
-    callback open-logs();
-    callback open-settings();
 }
 
 component Line inherits Text {
-    height: 19px;
-    font-size: 14px;
+    height: 19 * Size.px;
+    font-size: 14 * Size.px;
     line-height-factor: 19 / 16.8;
 }
 
@@ -125,9 +129,9 @@ component PathLine inherits Rectangle {
     in property <PathView> path;
     in property <color> text-color: Theme.body;
     out property <bool> shortened: whole.preferred-width > self.width;
-    private property <bool> name-fits: name.preferred-width + 40px <= self.width;
+    private property <bool> name-fits: name.preferred-width + 40 * Size.px <= self.width;
 
-    height: 19px;
+    height: 19 * Size.px;
     accessible-role: text;
     accessible-label: root.path.whole;
 
@@ -170,14 +174,14 @@ component MatchRow inherits Control {
     in property <length> path-y;
     out property <bool> shortened: path.shortened;
 
-    height: 46px;
+    height: 46 * Size.px;
     // Inside the row, which the list's box cuts off at its edges.
-    ring-gap: 1px;
-    ring-radius: 3px;
-    ring-x: 3px;
-    ring-y: 3px;
-    ring-width: self.width - 6px;
-    ring-height: self.height - 6px;
+    ring-gap: 1 * Size.px;
+    ring-radius: 3 * Size.px;
+    ring-x: 3 * Size.px;
+    ring-y: 3 * Size.px;
+    ring-width: self.width - 6 * Size.px;
+    ring-height: self.height - 6 * Size.px;
     accessible-description: root.match.note;
 
     Rectangle {
@@ -196,7 +200,7 @@ component MatchRow inherits Control {
 
     Line {
         x: root.inset;
-        y: 24px;
+        y: 24 * Size.px;
         width: parent.width - 2 * self.x;
         text: root.match.note;
         color: Theme.body;
@@ -214,10 +218,10 @@ component MatchRow inherits Control {
 component MatchList inherits Rectangle {
     in property <[MatchView]> matches;
     in property <int> rows-shown;
-    private property <length> row-height: 46px;
-    private property <length> inset: 12px;
+    private property <length> row-height: 46 * Size.px;
+    private property <length> inset: 12 * Size.px;
     private property <bool> overflows: self.matches.length > self.rows-shown;
-    private property <length> bar-room: self.overflows ? 10px : 0px;
+    private property <length> bar-room: self.overflows ? 10 * Size.px : 0px;
     private property <length> hidden-height: max(0px, flick.content-height - flick.height);
     private property <int> first-in-view: ceil(-flick.content-y / root.row-height);
     private property <int> last-in-view:
@@ -257,7 +261,7 @@ component MatchList inherits Rectangle {
 
     /// Without a line of how it was found, the path takes the middle of its row.
     pure function path-y(note: string) -> length {
-        note == "" ? (root.row-height - 19px) / 2 : 5px
+        note == "" ? (root.row-height - 19 * Size.px) / 2 : 5 * Size.px
     }
 
     height: self.matches.length == 0 ? 0px
@@ -343,11 +347,11 @@ component MatchList inherits Rectangle {
     }
 
     if root.overflows: Rectangle {
-        x: flick.x + flick.width + 3px;
+        x: flick.x + flick.width + 3 * Size.px;
         y: flick.y + flick.height * (-flick.content-y) / flick.content-height;
-        width: 4px;
+        width: 4 * Size.px;
         height: flick.height * flick.height / flick.content-height;
-        border-radius: 2px;
+        border-radius: 2 * Size.px;
         background: Theme.white.with-alpha(46%);
     }
 
@@ -386,7 +390,6 @@ component SlotRow inherits Rectangle {
     in property <string> change-name;
     in property <string> type-name;
     in property <SlotView> slot;
-    in property <bool> short;
     out property <Unfolding> unfolding: {
         path: self.filled && path.shortened && (field.has-hover || button.has-ring)
             ? self.slot.path.whole : "",
@@ -403,7 +406,7 @@ component SlotRow inherits Rectangle {
         keep-bottom: lines.y + room.y + room.height,
     };
     /// What a long sentence needs beyond the row's usual height.
-    out property <length> needed-height: lines.preferred-height + (self.short ? 5px : 8px);
+    out property <length> needed-height: lines.preferred-height + Size.at(5, 8);
     private property <bool> filled: self.slot.path.whole != "";
     /// The pointer is on the field, or the keyboard on its button.
     private property <bool> lit: field.has-hover || button.has-ring;
@@ -411,35 +414,35 @@ component SlotRow inherits Rectangle {
     private property <bool> typing-focus;
     /// The padding inside the field around its path. The field starts on the column with the
     /// slot's name and note, and its path ends where the line column did, so the field keeps the
-    /// button a fixed gap at both sizes.
-    private property <length> inset: 8px;
+    /// button a fixed gap at every size.
+    private property <length> inset: 8 * Size.px;
 
     callback choose();
     callback typed(text: string);
 
     lines := VerticalLayout {
         x: 0;
-        y: floor((parent.height - self.height) / 2px - 1) * 1px;
-        width: button.x - 20px;
+        y: floor((parent.height - self.height) / (2 * Size.px) - 1) * Size.px;
+        width: button.x - 20 * Size.px;
         height: self.preferred-height;
 
         Text {
-            height: root.short ? 21px : 23px;
+            height: Size.at(21, 23);
             text: root.title;
             color: Theme.white;
-            font-size: root.short ? 17px : 19px;
+            font-size: Size.at(17, 19);
             font-weight: 600;
             vertical-alignment: center;
         }
 
         Rectangle {
-            height: root.short ? 2px : 3px;
+            height: Size.at(2, 3);
         }
 
         // The field's place in the column; its box starts on the column with the name and the
         // note, reaching `inset` past the line column on the right so the path keeps its padding.
         room := Rectangle {
-            height: root.short ? 26px : 30px;
+            height: Size.at(26, 30);
 
             // The pointer anywhere on the field is on its path; a click chooses another.
             field := TouchArea {
@@ -453,18 +456,18 @@ component SlotRow inherits Rectangle {
 
                 // Darker than the page while it holds a path, fainter while it waits for one.
                 Rectangle {
-                    border-width: 1px;
-                    border-radius: 3px;
+                    border-width: Size.edge;
+                    border-radius: 3 * Size.px;
                     border-color: root.slot.is-problem
                         ? (root.lit ? Theme.error.mix(Theme.white, 0.55) : Theme.error)
                         : root.slot.typing && root.typing-focus ? Theme.white
-                        : root.lit ? Theme.white.with-alpha(50%)
-                        : Theme.white.with-alpha(root.filled ? 26% : 16%);
-                    background: field.pressed ? Theme.ink.with-alpha(56%)
+                        : root.lit ? Theme.white.with-alpha(56%)
+                        : Theme.white.with-alpha(root.filled ? 30% : 20%);
+                    background: field.pressed ? Theme.field.mix(Theme.white, 0.86)
                         : root.slot.is-problem
-                            ? Theme.ink.mix(Theme.error, root.lit ? 0.70 : 0.84).with-alpha(root.lit ? 36% : 46%)
-                        : root.lit ? Theme.ink.with-alpha(root.filled ? 32% : 18%)
-                        : Theme.ink.with-alpha(root.filled ? 42% : 24%);
+                            ? Theme.field.mix(Theme.error, root.lit ? 0.70 : 0.84)
+                        : (root.lit ? Theme.field.mix(Theme.white, 0.93) : Theme.field)
+                            .with-alpha(root.filled ? 100% : 70%);
 
                     animate border-color, background {
                         duration: Motion.duration;
@@ -474,7 +477,7 @@ component SlotRow inherits Rectangle {
 
                 path := PathLine {
                     x: root.inset;
-                    y: round((parent.height - self.height) / 2px) * 1px;
+                    y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
                     width: parent.width - 2 * root.inset;
                     visible: root.filled;
                     path: root.slot.path;
@@ -488,8 +491,8 @@ component SlotRow inherits Rectangle {
                     height: path.height;
                     text: root.slot.note;
                     color: Theme.body;
-                    full-size: 14px;
-                    least-size: 12px;
+                    full-size: 14 * Size.px;
+                    least-size: 12 * Size.px;
                 }
 
                 if root.slot.typing: TextInput {
@@ -497,7 +500,7 @@ component SlotRow inherits Rectangle {
                     width: path.width;
                     height: parent.height;
                     color: Theme.white;
-                    font-size: 14px;
+                    font-size: 14 * Size.px;
                     vertical-alignment: center;
                     single-line: true;
                     accessible-label: root.type-name;
@@ -515,7 +518,7 @@ component SlotRow inherits Rectangle {
         }
 
         Rectangle {
-            height: root.short ? 2px : 3px;
+            height: Size.at(2, 3);
         }
 
         Text {
@@ -523,8 +526,10 @@ component SlotRow inherits Rectangle {
             // that the field does not move once a path fills it.
             text: root.slot.empty ? "" : root.slot.note;
             color: root.slot.is-problem ? Theme.error : Theme.body;
-            font-size: 14px;
-            line-height-factor: (root.short ? 17 : 19) / 16.8;
+            font-size: 14 * Size.px;
+            // A line of 17 in the smallest window and of 19 from the measured one up; the face's
+            // own line is 1.2 times its size.
+            line-height-factor: Size.at(17, 19) / (self.font-size * 1.2);
             wrap: word-wrap;
         }
     }
@@ -532,7 +537,7 @@ component SlotRow inherits Rectangle {
     button := TextButton {
         x: parent.width - self.width;
         // Its word on the field's middle.
-        y: lines.y + room.y + round((room.height - 22px) / 2px) * 1px;
+        y: lines.y + room.y + round((room.height - 22 * Size.px) / (2 * Size.px)) * Size.px;
         text: root.filled ? "CHANGE" : root.choose-text;
         name: root.filled ? root.change-name : root.choose-name;
         activated => {
@@ -546,10 +551,10 @@ component SlotRow inherits Rectangle {
 }
 
 component ProfilePicker inherits Rectangle {
-    private property <length> arrow-size: 36px;
+    private property <length> arrow-size: Size.at(30, 36);
     private property <int> count: MainView.profiles.length;
 
-    height: reason.y + reason.height + (self.count > 1 ? 4px + 24px : 0px);
+    height: reason.y + reason.height + (self.count > 1 ? 4 * Size.px + 24 * Size.px : 0px);
 
     if root.count > 1: ArrowButton {
         x: 0;
@@ -563,17 +568,27 @@ component ProfilePicker inherits Rectangle {
         }
     }
 
-    FittedText {
-        x: root.arrow-size + 12px;
+    // A name too long for one line at its full size gets smaller, and then a second line.
+    name := Text {
+        x: root.arrow-size + 12 * Size.px;
         y: 0;
         width: parent.width - 2 * self.x;
-        height: root.arrow-size;
+        height: max(root.arrow-size, self.preferred-height);
         text: MainView.profiles[MainView.profile];
         color: Theme.white;
-        full-size: 21px;
-        least-size: 15px;
+        font-size: name-at-full.preferred-width > self.width ? Size.at(14, 15) : Size.at(19, 21);
         font-weight: 500;
+        wrap: word-wrap;
         horizontal-alignment: center;
+        vertical-alignment: center;
+
+        name-at-full := Text {
+            visible: false;
+            text: parent.text;
+            font-size: Size.at(19, 21);
+            font-weight: 500;
+            accessible-role: none;
+        }
     }
 
     if root.count > 1: ArrowButton {
@@ -589,19 +604,20 @@ component ProfilePicker inherits Rectangle {
 
     reason := FittedText {
         x: 0;
-        y: root.arrow-size + 5px;
+        y: name.height + 5 * Size.px;
         width: parent.width;
-        height: 19px;
+        height: self.preferred-height;
         text: MainView.profile-reason;
         color: Theme.body;
-        full-size: 14px;
-        least-size: 12px;
+        full-size: Size.at(13, 14);
+        least-size: Size.at(11, 12);
+        wrap: word-wrap;
     }
 
     if root.count > 1: HorizontalLayout {
-        y: reason.y + reason.height + 4px;
+        y: reason.y + reason.height + 4 * Size.px;
         width: self.preferred-width;
-        height: 24px;
+        height: 24 * Size.px;
         accessible-role: radio-group;
         accessible-label: "Picture";
 
@@ -618,50 +634,62 @@ component ProfilePicker inherits Rectangle {
 component StepLine inherits Rectangle {
     in property <StepView> step;
 
-    height: 21px;
     accessible-role: text;
     accessible-label: root.step.name;
     accessible-value: root.step.amount;
 
     Rectangle {
         x: 0;
-        width: 6px;
-        height: 6px;
-        border-radius: 3px;
-        border-width: root.step.state == StepState.waiting ? 1px : 0px;
+        width: 6 * Size.px;
+        height: 6 * Size.px;
+        border-radius: 3 * Size.px;
+        border-width: root.step.state == StepState.waiting ? Size.edge : 0px;
         border-color: Theme.muted;
         background: root.step.state == StepState.done ? Theme.pink
             : root.step.state == StepState.active ? Theme.white : Theme.white.with-alpha(0%);
     }
 
+    // As high as the row, which is lower where the page has less room: a letter needs 17.
     Line {
-        x: 15px;
-        width: amount.x - self.x - 12px;
+        x: 15 * Size.px;
+        width: amount.x - self.x - 12 * Size.px;
+        height: root.height;
         text: root.step.name;
         color: root.step.state == StepState.active ? Theme.white : Theme.body;
         font-weight: root.step.state == StepState.active ? 500 : 400;
         overflow: elide;
+        vertical-alignment: center;
         accessible-role: none;
     }
 
     amount := Line {
         x: parent.width - self.width;
+        height: root.height;
+        vertical-alignment: center;
         text: root.step.amount;
         color: root.step.state == StepState.active ? Theme.white : Theme.body;
         accessible-role: none;
     }
 }
 
+/// What is fetched and built before the start, under the line beside Play. Its lines move closer
+/// together where the page has less room for them.
 component GettingPanel inherits Rectangle {
-    height: self.preferred-height;
-    preferred-height: list.y + list.height + 8px + 4px;
+    /// The room from its top down to what lies under it.
+    in property <length> room;
+    private property <length> least-line: 17 * Size.px;
+    private property <length> line: clamp(
+        (self.room - list.y - 12 * Size.px) / max(1, MainView.steps.length),
+        self.least-line, 21 * Size.px);
+
+    height: list.y + MainView.steps.length * self.line + 8 * Size.px + 4 * Size.px;
 
     Heading {
         x: 0;
         y: 0;
-        height: 22px; // As high as the button's text, for one line across the panel.
+        height: 22 * Size.px; // As high as the button's text, for one line across the panel.
         text: "GETTING READY";
-        font-size: 14px;
+        font-size: 14 * Size.px;
     }
 
     TextButton {
@@ -676,30 +704,32 @@ component GettingPanel inherits Rectangle {
 
     about := Text {
         x: 0;
-        y: 26px;
+        y: 26 * Size.px;
         width: parent.width;
-        height: MainView.getting-about == "" ? 0px : self.preferred-height + 6px;
+        height: MainView.getting-about == "" ? 0px : self.preferred-height + 6 * Size.px;
         text: MainView.getting-about;
         color: Theme.body;
-        font-size: 14px;
+        font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
         wrap: word-wrap;
         vertical-alignment: top;
     }
 
-    list := VerticalLayout {
+    list := Rectangle {
         x: 0;
         y: about.y + about.height;
-        height: self.preferred-height;
+        height: MainView.steps.length * root.line;
 
-        for step in MainView.steps: StepLine {
+        for step[index] in MainView.steps: StepLine {
+            y: index * root.line;
+            height: root.line;
             step: step;
         }
     }
 
     Rectangle {
         y: parent.height - self.height;
-        height: 4px;
+        height: 4 * Size.px;
         background: Theme.white.with-alpha(18%);
         accessible-role: progress-indicator;
         accessible-label: MainView.status;
@@ -715,60 +745,140 @@ component GettingPanel inherits Rectangle {
     }
 }
 
-component CrashPanel inherits Rectangle {
-    height: self.preferred-height;
-    preferred-height: copy.y + copy.height;
+/// A button that is one filled bar, for the one thing a panel offers first.
+component FilledButton inherits Control {
+    in property <string> text;
+    private property <length> mark-room: self.not-built ? mark.width + 8 * Size.px : 0px;
 
-    box := Rectangle {
+    width: bar.width + self.mark-room;
+    height: 24 * Size.px;
+    ring-width: bar.width;
+
+    bar := Rectangle {
         x: 0;
-        y: 0;
-        height: 122px;
-        background: Theme.ink.with-alpha(46%);
-        border-width: 1px;
-        border-color: Theme.white.with-alpha(14%);
+        width: label.preferred-width + 24 * Size.px;
+        background: root.pressed ? Theme.error : Theme.pink;
 
-        VerticalLayout {
-            x: 12px;
-            y: 10px;
-            width: parent.width - 2 * self.x;
-            height: self.preferred-height;
+        animate background { duration: Motion.duration; easing: Motion.easing; }
 
-            for line in MainView.log: Text {
-                height: 17px;
-                text: line;
-                color: Theme.body;
-                font-family: Theme.log-font;
-                font-size: 14px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
+        label := Text {
+            text: root.text;
+            color: Theme.ink;
+            font-family: Theme.display-font;
+            font-size: 14 * Size.px;
+            font-weight: 500;
+            letter-spacing: 0.09 * self.font-size;
+            accessible-role: none;
         }
     }
 
-    copy := TextButton {
+    mark := UnbuiltMark {
+        visible: root.not-built;
+        x: parent.width - self.width;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+/// After the game died: the last lines of its log, and what to do with them. The box shows as
+/// many of the lines as the page has room for, the last ones first.
+component CrashPanel inherits Rectangle {
+    /// The room from its top down to what lies under it.
+    in property <length> room;
+    private property <length> pad: Size.at(8, 10);
+    private property <length> line-pad: 4 * Size.px;
+    private property <length> line: 17 * Size.px;
+    /// The buttons stand in one row where the panel is wide enough for both.
+    private property <bool> one-row: fix.width + 18 * Size.px + copy.width <= self.width - 2 * self.pad - 3 * Size.px;
+    private property <length> buttons-height: self.one-row ? 24 * Size.px : 52 * Size.px;
+    /// What the panel takes beside the box of lines.
+    private property <length> around: 2 * self.pad + 24 * Size.px + 6 * Size.px + 8 * Size.px + self.buttons-height;
+    private property <int> rows: clamp(
+        floor((self.room - self.around - 2 * self.line-pad) / self.line), 1, max(1, MainView.log.length));
+
+    height: self.around + box.height;
+    background: Theme.card.with-alpha(86%);
+    border-width: Size.edge;
+    border-color: Theme.white.with-alpha(14%);
+
+    // The edge that marks the panel as the page's news.
+    Rectangle {
         x: 0;
-        y: box.height + 8px;
-        text: "COPY REPORT";
-        name: "Copy report";
-        activated => {
-            MainView.copy-report();
-        }
+        width: 3 * Size.px;
+        background: Theme.pink;
+    }
+
+    Heading {
+        x: root.pad + 3 * Size.px;
+        y: root.pad;
+        height: 22 * Size.px;
+        // PLACEHOLDER(copy): the heading of the panel after a crash.
+        text: "THE GAME STOPPED";
+        font-size: 14 * Size.px;
     }
 
     TextButton {
-        x: copy.width + 22px;
-        y: copy.y;
+        x: parent.width - root.pad - self.width;
+        y: root.pad;
         text: "OPEN FULL LOG";
         name: "Open full log";
         activated => {
             MainView.open-full-log();
         }
     }
+
+    box := Rectangle {
+        x: root.pad + 3 * Size.px;
+        y: root.pad + 24 * Size.px + 6 * Size.px;
+        width: parent.width - self.x - root.pad;
+        height: root.rows * root.line + 2 * root.line-pad;
+        background: Theme.field;
+        border-width: Size.edge;
+        border-color: Theme.white.with-alpha(14%);
+
+        for line[index] in MainView.log: Text {
+            /// Its place among the lines the box shows; below 0, it is one of those left out.
+            property <int> place: index - (MainView.log.length - root.rows);
+            x: 10 * Size.px;
+            y: root.line-pad + self.place * root.line;
+            width: parent.width - 2 * self.x;
+            height: root.line;
+            visible: self.place >= 0;
+            text: line;
+            color: Theme.body;
+            font-family: Theme.log-font;
+            font-size: 14 * Size.px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+
+    fix := FilledButton {
+        x: box.x;
+        y: box.y + box.height + 8 * Size.px;
+        // PLACEHOLDER(copy): the button that applies a known fix and starts the game again.
+        text: "APPLY FIX AND START";
+        name: "Apply fix and start";
+        not-built: true;
+    }
+
+    copy := TextButton {
+        x: root.one-row ? fix.x + fix.width + 18 * Size.px : box.x;
+        y: root.one-row ? fix.y : fix.y + 28 * Size.px;
+        text: "COPY REPORT";
+        name: "Copy report";
+        // Its report is still to come: the press is told on, and nothing takes it up yet.
+        marked: true;
+        mark-after: true;
+        accessible-description: Unbuilt.reason;
+        activated => {
+            MainView.copy-report();
+        }
+    }
 }
 
 /// A path and its note, unfolded over the short form: the first letter stays where it was, unless
 /// the window ends below before the box does. Then the box moves up as far as it needs.
-component WholePath inherits Rectangle {
+export component WholePath inherits Rectangle {
     in property <Unfolding> unfolding;
     /// The part of the window, from top to bottom, that the box stays in.
     in property <length> room-top;
@@ -776,18 +886,18 @@ component WholePath inherits Rectangle {
     /// The path breaks only between its names where that still fits below its first letter, and
     /// anywhere else, so that a longer one keeps its place or at least shows whole.
     private property <bool> names-fit:
-        self.unfolding.y + names.preferred-height + note.height + 6px <= self.room-bottom;
+        self.unfolding.y + names.preferred-height + note.height + 6 * Size.px <= self.room-bottom;
 
     x: self.unfolding.x - self.unfolding.pad-x;
     width: self.unfolding.width + 2 * self.unfolding.pad-x;
-    height: min(path.y + path.preferred-height + note.height + 6px,
+    height: min(path.y + path.preferred-height + note.height + 6 * Size.px,
         self.room-bottom - self.room-top);
     y: max(self.room-top,
         min(self.unfolding.y - self.unfolding.pad-y, self.room-bottom - self.height));
     background: Theme.arrow;
-    border-width: self.unfolding.ring ? 2px : 1px;
+    border-width: self.unfolding.ring ? 2 * Size.px : Size.edge;
     border-color: self.unfolding.ring ? Theme.white : Theme.white.with-alpha(30%);
-    border-radius: self.unfolding.ring ? 3px : 2px;
+    border-radius: self.unfolding.ring ? 3 * Size.px : 2 * Size.px;
 
     // Keep clicks off the controls it covers, and leave the pointer to the short form: the box
     // goes away when the pointer leaves that.
@@ -808,7 +918,7 @@ component WholePath inherits Rectangle {
         height: note.y - self.y;
         text: root.unfolding.path;
         color: Theme.white;
-        font-size: 14px;
+        font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
         wrap: root.names-fit ? TextWrap.word-wrap : TextWrap.char-wrap;
         overflow: elide;
@@ -820,7 +930,7 @@ component WholePath inherits Rectangle {
         visible: false;
         width: root.unfolding.width;
         text: root.unfolding.path;
-        font-size: 14px;
+        font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
         wrap: word-wrap;
         accessible-role: none;
@@ -828,38 +938,95 @@ component WholePath inherits Rectangle {
 
     note := Text {
         x: path.x;
-        y: parent.height - 6px - self.height;
+        y: parent.height - 6 * Size.px - self.height;
         width: root.unfolding.width;
         height: self.preferred-height;
         text: root.unfolding.note;
         color: Theme.body;
-        font-size: 14px;
+        font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
         wrap: word-wrap;
         accessible-role: none;
     }
 }
 
+/// The build Play starts, as a card. The other builds, and the way to change to one, are still to
+/// come.
+component BuildCard inherits Rectangle {
+    in property <string> version;
+
+    height: Size.at(42, 46);
+    background: Theme.card.with-alpha(86%);
+    border-width: Size.edge;
+    border-color: Theme.pink.with-alpha(70%);
+    border-radius: 2 * Size.px;
+
+    Rectangle {
+        x: 0;
+        width: 3 * Size.px;
+        background: Theme.pink;
+    }
+
+    VerticalLayout {
+        x: 12 * Size.px;
+        width: parent.width - self.x - tag.width - 20 * Size.px;
+        alignment: center;
+        spacing: 1 * Size.px;
+
+        Text {
+            // PLACEHOLDER(copy): the name of larp's own release on its card.
+            text: "larp (official)";
+            color: Theme.white;
+            font-size: Size.at(14, 15);
+            font-weight: 600;
+            overflow: elide;
+        }
+
+        if root.version != "": Text {
+            text: root.version;
+            color: Theme.body;
+            font-size: Size.at(11, 12);
+            overflow: elide;
+        }
+    }
+
+    tag := Text {
+        x: parent.width - self.width - 10 * Size.px;
+        // PLACEHOLDER(copy): the mark on the card of the build Play starts.
+        text: "PLAY STARTS";
+        color: Theme.error;
+        font-family: Theme.display-font;
+        font-size: 11 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+    }
+}
+
+/// Play: the two slots, Play and what it says on the left; the build, what the game may use and
+/// the picture on the right.
 export component MainPage inherits Rectangle {
-    in property <bool> short;
     in property <length> top;
-    in property <length> left-edge;
-    in property <length> right-edge;
-    in property <length> bottom-edge;
+    in property <length> left-x;
     in property <length> left-width;
     in property <length> gap;
+    in property <length> right-width;
+    in property <length> bottom-edge;
+    /// The launcher's own version of larp, on the build's card.
+    in property <string> larp-version;
+    /// Where the six stars rest: the bottom left of the left column.
+    out property <length> stars-x: self.left-x;
+    out property <length> stars-y: self.height - self.bottom-edge - Stars.size;
 
-    // From 680 down to 600 high the rows give up their room little by little, down to what their
-    // lines need: the panel under Play needs it there.
-    private property <float> room: clamp((self.height - 600px) / 80px, 0, 1);
-    private property <length> slot-height: 73px + self.room * 19px;
-    private property <length> right-x: self.left-edge + self.left-width + self.gap;
-    private property <length> right-width: self.width - self.right-edge - self.right-x;
-    private property <bool> panel-under-play: self.height < 680px;
+    private property <length> slot-height: Size.at(73, 90);
+    private property <length> right-x: self.left-x + self.left-width + self.gap;
+    /// Down to here a panel may reach: clear of the stars and of the last one's glow.
+    private property <length> panel-bottom: self.stars-y - Stars.glow-reach - 4 * Size.px;
+    private property <length> panel-top: status.y + status.height + Size.at(8, 10);
+    private property <length> panel-room: self.panel-bottom - self.panel-top;
 
     folder := SlotRow {
-        x: root.left-edge;
-        y: root.top + 17px + root.room * 11px;
+        x: root.left-x;
+        y: root.top + Size.at(6, 14);
         width: root.left-width;
         height: max(root.slot-height, self.needed-height);
         title: "Game folder";
@@ -869,7 +1036,6 @@ export component MainPage inherits Rectangle {
         //the name a screen reader says for the box to type the folder in.
         type-name: "Game folder path";
         slot: MainView.folder;
-        short: root.short;
         choose => {
             MainView.choose-folder();
         }
@@ -879,18 +1045,18 @@ export component MainPage inherits Rectangle {
     }
 
     folder-matches := MatchList {
-        x: root.left-edge;
-        y: folder.y + folder.height + (self.matches.length > 0 ? 6px : 0px);
+        x: root.left-x;
+        y: folder.y + folder.height + (self.matches.length > 0 ? 6 * Size.px : 0px);
         width: root.left-width;
         matches: MainView.folder.matches;
-        rows-shown: root.short ? 2 : 3;
+        rows-shown: Size.short ? 2 : 3;
         picked(index) => {
             MainView.pick-match(0, index);
         }
     }
 
     exe := SlotRow {
-        x: root.left-edge;
+        x: root.left-x;
         y: folder-matches.y + folder-matches.height;
         width: root.left-width;
         height: max(root.slot-height, self.needed-height);
@@ -901,7 +1067,6 @@ export component MainPage inherits Rectangle {
         //the name a screen reader says for the box to type the exe in.
         type-name: "Game exe path";
         slot: MainView.exe;
-        short: root.short;
         choose => {
             MainView.choose-exe();
         }
@@ -911,24 +1076,23 @@ export component MainPage inherits Rectangle {
     }
 
     exe-matches := MatchList {
-        x: root.left-edge;
-        y: exe.y + exe.height + (self.matches.length > 0 ? 6px : 0px);
+        x: root.left-x;
+        y: exe.y + exe.height + (self.matches.length > 0 ? 6 * Size.px : 0px);
         width: root.left-width;
         matches: MainView.exe.matches;
-        rows-shown: root.short ? 2 : 3;
+        rows-shown: Size.short ? 2 : 3;
         picked(index) => {
             MainView.pick-match(1, index);
         }
     }
 
     play := PlayBar {
-        x: root.left-edge;
-        y: exe-matches.y + exe-matches.height + 12px + root.room * 12px;
+        x: root.left-x;
+        y: exe-matches.y + exe-matches.height + Size.at(12, 17);
         width: root.left-width;
-        height: 58px + root.room * 20px;
+        height: Size.at(52, 66);
         text: MainView.play-text;
         name: MainView.play-text;
-        short: root.short;
         enabled: MainView.play-enabled;
         activated => {
             if (MainView.running) {
@@ -940,51 +1104,80 @@ export component MainPage inherits Rectangle {
     }
 
     status := Text {
-        x: root.left-edge;
-        y: play.y + play.height + 7px + root.room * 8px;
+        x: root.left-x;
+        y: play.y + play.height + Size.at(7, 10);
         width: root.left-width;
         // A panel below has room for two lines above it, whatever the status says.
-        height: min(self.preferred-height, MainView.panel != Panel.none && root.panel-under-play
-            ? 2 * 22px : root.height - root.bottom-edge - self.y);
+        height: min(self.preferred-height, MainView.panel != Panel.none
+            ? 2 * self.line : root.panel-bottom - self.y);
         text: MainView.status;
         color: MainView.status-is-problem ? Theme.error : Theme.body;
-        font-size: 15px;
-        line-height-factor: 22 / 18;
+        font-size: 15 * Size.px;
+        line-height-factor: self.line / (self.font-size * 1.2);
         wrap: word-wrap;
         overflow: elide;
         // Read out when it changes, but not for every bit of a download.
         accessible-live-region: MainView.panel == Panel.getting
             ? AccessibleLiveness.off : AccessibleLiveness.polite;
+        /// One line of it.
+        property <length> line: 22 * Size.px;
     }
 
-    if MainView.panel == Panel.getting && root.panel-under-play: GettingPanel {
-        x: root.left-edge;
-        y: status.y + status.height + 10px;
+    // A panel shows only where it has room above the stars: a list of paths to pick from can take
+    // that room, and the pick comes first.
+    if MainView.panel == Panel.getting && root.panel-room >= 100 * Size.px: GettingPanel {
+        x: root.left-x;
+        y: root.panel-top;
         width: root.left-width;
+        room: root.panel-room;
     }
 
-    if MainView.panel == Panel.crash && root.panel-under-play: CrashPanel {
-        x: root.left-edge;
-        y: status.y + status.height + 10px;
+    if MainView.panel == Panel.crash && root.panel-room >= 100 * Size.px: CrashPanel {
+        x: root.left-x;
+        y: root.panel-top;
         width: root.left-width;
+        room: root.panel-room;
+    }
+
+    starts := Heading {
+        x: root.right-x;
+        y: root.top + Size.at(6, 14);
+        // PLACEHOLDER(copy): the heading over the build Play starts.
+        text: "PLAY STARTS";
+    }
+
+    TextButton {
+        x: root.right-x + root.right-width - self.width;
+        y: starts.y;
+        // PLACEHOLDER(copy): the button that opens the list of builds to change to.
+        text: "CHANGE";
+        name: "Change build";
+        not-built: true;
+    }
+
+    card := BuildCard {
+        x: root.right-x;
+        y: starts.y + starts.height + 4 * Size.px;
+        width: root.right-width;
+        version: root.larp-version;
     }
 
     may-use := Heading {
         x: root.right-x;
-        y: root.top + 12px - root.room * 8px;
+        y: card.y + card.height + Size.at(8, 16);
         text: "THE GAME MAY USE";
     }
 
     Hairline {
         x: root.right-x;
-        y: may-use.y + may-use.height + 4px;
+        y: may-use.y + may-use.height + 4 * Size.px;
         width: root.right-width;
         strength: 26%;
     }
 
     switches := VerticalLayout {
         x: root.right-x;
-        y: may-use.y + may-use.height + 5px;
+        y: may-use.y + may-use.height + 5 * Size.px;
         width: root.right-width;
         height: self.preferred-height;
 
@@ -1002,13 +1195,13 @@ export component MainPage inherits Rectangle {
     picture := Heading {
         visible: MainView.profiles.length > 0;
         x: root.right-x;
-        y: switches.y + switches.height + 10px;
+        y: switches.y + switches.height + 10 * Size.px;
         text: "GRAPHICS";
     }
 
     if MainView.profiles.length > 0: Hairline {
         x: root.right-x;
-        y: picture.y + picture.height + 4px;
+        y: picture.y + picture.height + 4 * Size.px;
         width: root.right-width;
         strength: 26%;
     }
@@ -1016,61 +1209,25 @@ export component MainPage inherits Rectangle {
     profile := ProfilePicker {
         visible: MainView.profiles.length > 0;
         x: root.right-x;
-        y: picture.y + picture.height + 12px;
+        y: picture.y + picture.height + 12 * Size.px;
         width: root.right-width;
     }
 
-    if MainView.panel != Panel.none && !root.panel-under-play: Hairline {
+    TextButton {
+        visible: MainView.profiles.length > 0;
         x: root.right-x;
-        y: profile.y + profile.height + 2px;
-        width: root.right-width;
+        y: profile.y + profile.height + Size.at(2, 8);
+        // PLACEHOLDER(copy): the button that opens the Graphics page from the preset.
+        text: "OPEN GRAPHICS";
+        name: "Open graphics";
+        not-built: true;
+        mark-after: true;
     }
 
-    if MainView.panel == Panel.getting && !root.panel-under-play: GettingPanel {
-        x: root.right-x;
-        y: profile.y + profile.height + 10px;
-        width: root.right-width;
-    }
-
-    if MainView.panel == Panel.crash && !root.panel-under-play: CrashPanel {
-        x: root.right-x;
-        y: profile.y + profile.height + 8px;
-        width: root.right-width;
-    }
-
-    HorizontalLayout {
-        x: parent.width - root.right-edge - self.width;
-        y: parent.height - root.bottom-edge - self.height;
-        width: self.preferred-width;
-        height: self.preferred-height;
-        spacing: 31px;
-
-        TextButton {
-            text: "LOGS";
-            name: "Logs";
-            activated => {
-                MainView.open-logs();
-            }
-        }
-
-        TextButton {
-            text: "MORE SETTINGS";
-            name: "More settings";
-            activated => {
-                MainView.open-settings();
-            }
-        }
-    }
-
-    // Last, so that nothing lies on top of it, and outside the lists, whose boxes would cut it off.
-    if root.unfolding.path != "": WholePath {
-        unfolding: root.unfolding;
-        room-top: root.top;
-        room-bottom: root.height - root.bottom-edge;
-    }
-
+    // Above the page's own parts; the window draws it over the stars too, outside the lists whose
+    // boxes would cut it off.
     /// The path to read whole: the pointer's before the keyboard's.
-    private property <Unfolding> unfolding: root.first(
+    out property <Unfolding> unfolding: root.first(
         root.first(root.placed(folder.unfolding, folder.x, folder.y),
             root.placed(exe.unfolding, exe.x, exe.y)),
         root.first(root.placed(folder-matches.unfolding, folder-matches.x, folder-matches.y),

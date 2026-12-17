@@ -235,6 +235,8 @@ fn all_changed(root: &Path) -> Settings {
         .extra_variables
         .insert("VARIABLE".to_owned(), "value".to_owned());
     settings.daily_update_check = false;
+    settings.interface_size = 125;
+    settings.start_maximized = true;
     settings
 }
 
@@ -806,6 +808,8 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
         Section::Proton,
         Section::Updates,
         Section::Advanced,
+        Section::InterfaceSize,
+        Section::StartMaximized,
     ] {
         let mut settings = changed.clone();
         settings.reset(section);
@@ -832,6 +836,8 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
             }
             Section::Updates => expected.daily_update_check = true,
             Section::Advanced => expected.sandbox_off = false,
+            Section::InterfaceSize => expected.interface_size = 100,
+            Section::StartMaximized => expected.start_maximized = false,
         }
         assert_eq!(settings, expected, "{section:?}");
     }

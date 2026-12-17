@@ -18,7 +18,20 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    pub(crate) fn new(screen: &Screen, (width, height): (u16, u16)) -> Self {
+    /// The window once it has opened: the stars rest in their corner and the page is drawn.
+    pub(crate) fn new(screen: &Screen, size: (u16, u16)) -> Self {
+        let opened = Self::opening(screen, size);
+        // A click while the window opens only ends the opening. What stands over the page until
+        // then is made when the window is first looked at, and goes when it is looked at again.
+        opened.nodes();
+        opened.headless.click((1.0, 1.0));
+        opened.nodes();
+        opened.settle();
+        opened
+    }
+
+    /// The window as it starts: its stars are about to pop in, and nothing else is drawn yet.
+    pub(crate) fn opening(screen: &Screen, (width, height): (u16, u16)) -> Self {
         let headless = HeadlessWindow::install();
         let window = AppWindow::new().expect("create the window");
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -73,6 +86,23 @@ impl Opened {
         only(self.controls(), name, |node| &node.name)
     }
 
+    /// The rows of the rail, top to bottom.
+    pub(crate) fn places(&self) -> Vec<Node> {
+        let mut nodes = self.nodes();
+        nodes.retain(Node::is_place);
+        nodes
+    }
+
+    /// The row of the rail that opens the place of this name.
+    pub(crate) fn place(&self, name: &str) -> Node {
+        only(self.places(), name, |node| &node.name)
+    }
+
+    /// Clicks the rail's row of this place.
+    pub(crate) fn go_to(&self, name: &str) {
+        self.headless.click(self.place(name).edges.centre());
+    }
+
     /// The box to type in that a screen reader calls `name`.
     pub(crate) fn field(&self, name: &str) -> Node {
         let mut fields = self.nodes();
@@ -85,19 +115,78 @@ impl Opened {
         tree::focused(&self.window).map(|node| node.name)
     }
 
+    /// The control or the rail's row the keyboard is on, with where it stands.
+    pub(crate) fn focused_node(&self) -> Option<Node> {
+        tree::focused(&self.window)
+    }
+
+    /// The six stars, as a screen reader finds them: one progress indicator.
+    pub(crate) fn stars(&self) -> Node {
+        let mut stars = self.nodes();
+        stars.retain(|node| {
+            node.role == AccessibleRole::ProgressIndicator && node.name == "Readiness"
+        });
+        assert_eq!(stars.len(), 1, "not exactly one row of stars: {stars:?}");
+        stars.remove(0)
+    }
+
+    /// The starts of the game that Logs lists: the rows after the last part of Settings in its
+    /// list, which is Logs itself.
+    pub(crate) fn starts(&self) -> Vec<Node> {
+        self.controls()
+            .into_iter()
+            .filter(|node| node.role == AccessibleRole::RadioButton)
+            .skip_while(|node| node.name != "Logs")
+            .skip(1)
+            .collect()
+    }
+
+    /// Presses the rail's row of this place the way a screen reader does.
+    pub(crate) fn invoke_place(&self, name: &str) {
+        tree::invoke_place(&self.window, name);
+    }
+
     pub(crate) fn clear_focus(&self) {
         tree::clear_focus(&self.window);
     }
 
-    /// Presses Tab until the keyboard is on this control.
+    /// Whether the keyboard is on a row of the rail.
+    pub(crate) fn focus_is_in_rail(&self) -> bool {
+        tree::focused(&self.window).is_some_and(|node| node.is_place())
+    }
+
+    /// Presses Tab until the keyboard is on this control. The rail's rows come first and are
+    /// passed: one of them has the name of Play's bar.
     pub(crate) fn tab_to(&self, name: &str) {
-        for _ in self.controls() {
+        for _ in self.places().into_iter().chain(self.controls()) {
             self.headless.press(Key::Tab);
-            if self.focused().as_deref() == Some(name) {
+            if !self.focus_is_in_rail() && self.focused().as_deref() == Some(name) {
                 return;
             }
         }
         panic!("Tab never reaches {name}");
+    }
+
+    /// Presses Tab until the keyboard is on the rail's row of this place.
+    pub(crate) fn tab_to_place(&self, name: &str) {
+        for _ in self.places().into_iter().chain(self.controls()) {
+            self.headless.press(Key::Tab);
+            if self.focus_is_in_rail() && self.focused().as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("Tab never reaches {name} in the rail");
+    }
+
+    /// Presses Tab until the keyboard has left the rail, and names the control it is on then.
+    pub(crate) fn tab_past_rail(&self) -> Option<String> {
+        for _ in 0..=self.places().len() {
+            self.headless.press(Key::Tab);
+            if !self.focus_is_in_rail() {
+                break;
+            }
+        }
+        self.focused()
     }
 
     pub(crate) fn invoke(&self, name: &str) {
@@ -139,6 +228,7 @@ impl Opened {
         let window = self.window.window();
         let size = window.size().to_logical(window.scale_factor());
         let mut controls = self.controls();
+        controls.extend(self.places());
         let mut texts = self.texts();
         for text in &texts {
             assert!(!text.is_cut, "{what}: cut: {text:?}");

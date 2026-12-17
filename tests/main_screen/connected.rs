@@ -183,8 +183,9 @@ fn each_step_is_drawn_tidy_and_readable_at_both_sizes() {
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{step}-{width}x{height}.ppm")));
             opened.assert_tidy(&format!("{step} at {width}x{height}"));
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(
                     contrast >= 4.5,
                     "{step} at {width}x{height}: {contrast:.2} for {text:?}"
@@ -681,8 +682,11 @@ fn a_typed_path_is_handed_over_with_enter() {
     let opened = Opened::new(typing, SIZES[1]);
     opened.settle();
     opened.clear_focus();
-    opened.headless.press(Key::Tab);
-    assert_eq!(opened.focused().as_deref(), Some("Game folder path"));
+    assert_eq!(
+        opened.tab_past_rail().as_deref(),
+        Some("Game folder path"),
+        "the first stop after the rail"
+    );
     let field: Vec<_> = opened
         .nodes()
         .into_iter()

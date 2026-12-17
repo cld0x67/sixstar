@@ -14,12 +14,17 @@ pub struct Screen {
     /// What the sandbox lets the game use.
     pub allowed: BTreeSet<Access>,
     pub picture: Picture,
-    /// The page in front; the others keep what they show.
+    /// How far the computer is from the first game, which the six stars show.
+    pub ready: Readiness,
+    /// The place in front; the others keep what they show.
     pub page: Page,
     pub more: More,
     pub logs: Logs,
     /// The window closes: the person asked for it while the game ran, and the game has ended.
     pub close: bool,
+    /// The window takes the whole screen: the person asked for that at each start, and this is
+    /// the first screen of one.
+    pub maximize: bool,
 }
 
 impl Default for Screen {
@@ -31,37 +36,78 @@ impl Default for Screen {
             stage: Stage::default(),
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
             picture: Picture::default(),
+            ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
             logs: Logs::default(),
             close: false,
+            maximize: false,
         }
     }
 }
 
+/// What the six stars show beside the two slots: the system check, and how much of what the
+/// first Play gets is on the computer already.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Readiness {
+    /// The system check has answered and found nothing that stops the game.
+    pub checked: bool,
+    /// The bytes on the computer of every part the first Play gets, one being downloaded counting
+    /// the bytes it holds.
+    pub have: u64,
+    /// The bytes of all those parts; 0 until they are known.
+    pub total: u64,
+}
+
+/// A place of the window. Logs stands among the parts of Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
+    /// Play.
     #[default]
     Main,
+    Builds,
+    Mods,
+    Saves,
     Settings(Section),
     Logs,
 }
 
-/// A part of More settings.
+/// A part of Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
+    Graphics,
     Proton,
     Folders,
     Updates,
+    Sources,
     Advanced,
+    Storage,
+    KeyBindings,
+    ReleaseNotes,
+    AddToSteam,
+    InterfaceSize,
+    StartMaximized,
 }
 
 impl Section {
     /// In the order the window lists them.
-    pub const ALL: [Self; 4] = [Self::Proton, Self::Folders, Self::Updates, Self::Advanced];
+    pub const ALL: [Self; 12] = [
+        Self::Graphics,
+        Self::Proton,
+        Self::Folders,
+        Self::Updates,
+        Self::Sources,
+        Self::Advanced,
+        Self::Storage,
+        Self::KeyBindings,
+        Self::ReleaseNotes,
+        Self::AddToSteam,
+        Self::InterfaceSize,
+        Self::StartMaximized,
+    ];
 }
 
-/// What More settings shows. Each section's `changed` says that it holds other values than the
+/// What Settings shows. Each section's `changed` says that it holds other values than the
 /// recommended ones.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct More {
@@ -69,11 +115,12 @@ pub struct More {
     pub folders: FolderSettings,
     pub updates: UpdateSettings,
     pub advanced: AdvancedSettings,
+    pub window: WindowSettings,
     /// The control whose last change could not be saved, which says so beside it.
     pub unsaved: Option<Spot>,
 }
 
-/// A control of More settings.
+/// A control of Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
     ProtonVersion,
@@ -85,8 +132,51 @@ pub enum Spot {
     Writable(usize),
     DailyCheck,
     Sandbox,
+    InterfaceSize,
+    StartMaximized,
     /// The section's "Back to recommended".
     Recommended(Section),
+}
+
+/// How the window itself is drawn and opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSettings {
+    /// Index into [`INTERFACE_SIZES`] of the size the person keeps. The window draws the largest
+    /// one its display has room for where that is smaller.
+    pub interface_size: usize,
+    pub start_maximized: bool,
+    /// The interface size is another than the recommended one.
+    pub size_changed: bool,
+    /// Start maximized is another than recommended.
+    pub maximized_changed: bool,
+}
+
+impl Default for WindowSettings {
+    /// As designed: 100 percent, and the window at its own size.
+    fn default() -> Self {
+        Self {
+            interface_size: RECOMMENDED_INTERFACE_SIZE,
+            start_maximized: false,
+            size_changed: false,
+            maximized_changed: false,
+        }
+    }
+}
+
+/// The sizes the whole interface can be drawn at, in percent of its design.
+pub const INTERFACE_SIZES: [u16; 6] = [75, 90, 100, 110, 125, 150];
+/// Where 100 percent stands in [`INTERFACE_SIZES`].
+const RECOMMENDED_INTERFACE_SIZE: usize = 2;
+
+/// The index into [`INTERFACE_SIZES`] of the size nearest to `percent`: a settings file can hold
+/// any number.
+#[cfg(target_os = "linux")]
+pub(crate) fn interface_size_near(percent: u16) -> usize {
+    INTERFACE_SIZES
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, size)| size.abs_diff(percent))
+        .map_or(RECOMMENDED_INTERFACE_SIZE, |(index, _)| index)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -526,9 +616,13 @@ pub enum Event {
     PickProfile(usize),
     CopyReport,
     OpenFullLog,
+    OpenBuilds,
+    OpenMods,
+    OpenSaves,
     OpenLogs,
+    /// To Settings, on the part it showed last.
     OpenSettings,
-    /// From More settings or Logs to the main screen.
+    /// From any other place to Play.
     Back,
     ShowSection(Section),
     /// "Back to recommended" of a section.
@@ -554,6 +648,9 @@ pub enum Event {
     PickProfileSetting(usize, usize),
     /// `true` only after the person confirmed it.
     SandboxOff(bool),
+    /// Index into [`INTERFACE_SIZES`].
+    InterfaceSize(usize),
+    StartMaximized(bool),
     /// Index into [`Logs::runs`].
     PickLog(usize),
 }

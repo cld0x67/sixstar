@@ -3,7 +3,7 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use sixstar::ui::{Event, Match, Origin, Screen, Slot, Which};
+use sixstar::ui::{Event, Match, Origin, Readiness, Screen, Slot, Which};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES, filled};
@@ -174,7 +174,7 @@ fn whole_path_shows_under_the_pointer_and_for_the_keyboard() {
         assert!(!is_shown(), "still shown after the pointer left");
 
         opened.clear_focus();
-        opened.headless.press(Key::Tab);
+        opened.tab_to("Change game folder");
         assert!(!is_shown(), "shown for the other row");
         opened.headless.press(Key::Tab);
         assert!(is_shown(), "not shown for the keyboard");
@@ -226,6 +226,39 @@ fn whole_path_with_no_room_below_its_row_moves_up_instead_of_losing_its_end() {
         // At the small size the window ends before the box would.
         if (width, height) == SIZES[1] {
             assert!(whole.edges.top < start.edges.top, "{what}: {whole:?}");
+        }
+    }
+}
+
+/// The whole path is read over the stars at the page's bottom, which never paint across it.
+#[test]
+fn whole_path_reads_over_the_stars() {
+    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(34));
+    let mut screen = with_exe(&path);
+    screen.ready = Readiness {
+        checked: true,
+        have: 100,
+        total: 100,
+    };
+    let opened = Opened::new(&screen, (760, 560));
+    let [start, _] = path_texts(&opened).try_into().expect("two texts");
+    opened.headless.point_at(start.edges.centre());
+    opened.settle();
+    let whole = opened.text(&path);
+    let box_of_path = box_of(&opened, &whole);
+    let stars = opened.stars().edges;
+    assert!(
+        box_of_path.overlaps(stars),
+        "the path's box {box_of_path:?} does not reach the stars {stars:?}"
+    );
+    let picture = opened.headless.picture(760, 560);
+    for y in box_of_path.top as usize..(box_of_path.bottom as usize).min(stars.bottom as usize) {
+        for x in box_of_path.left as usize..box_of_path.right as usize {
+            assert_ne!(
+                picture.pixel(x, y),
+                [0xFD, 0x8A, 0xB4],
+                "a filled star is drawn over the whole path at {x},{y}"
+            );
         }
     }
 }

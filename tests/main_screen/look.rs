@@ -6,7 +6,7 @@ use i_slint_core::{MotionPreference, context};
 use sixstar::ui::{Access, Screen, Stage};
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::DrawnText;
+use crate::common::tree::{self, DrawnText, Edges};
 use crate::common::{Picture, Rgb};
 use crate::opened::Opened;
 
@@ -37,13 +37,71 @@ fn contrast_knows_the_published_values() {
     assert_eq!(rounded([0x77; 3], [255; 3]), 4.48);
 }
 
-/// The lowest contrast of a text against the pixels around it: no letter reaches those, and the
-/// page and the bars run on evenly behind the text, so the brightest of them is among these.
-pub(crate) fn lowest_contrast(picture: &Picture, text: &DrawnText) -> f64 {
-    picture
-        .around(text.ink)
-        .map(|behind| contrast(text.color, behind))
-        .fold(f64::INFINITY, f64::min)
+/// The lowest contrast of `texts[index]` against the pixels around it: no letter reaches those,
+/// and the page and the bars run on evenly behind the text, so the brightest of them is among
+/// these. The rows above and below stand one pixel clear of the box, which round letters and
+/// their smoothed edges reach past where the box hugs their line. A text on a fill of its own,
+/// such as a button's bar or a chip, is read against that fill alone: where the fill ends closer
+/// than the ring, the ring keeps to its edge, as what lies around the fill is not behind the text.
+/// A ring pixel is left out when another text's letters stand on it, or when a shape that reaches
+/// none of this text's letters paints it, as a bar, a line or a ring beside the text does:
+/// neither is what lies behind it.
+pub(crate) fn lowest_contrast(
+    opened: &Opened,
+    picture: &Picture,
+    texts: &[DrawnText],
+    index: usize,
+) -> f64 {
+    let text = &texts[index];
+    let edges = text.ink;
+    let (left, right) = (edges.left.floor() as usize - 1, edges.right.ceil() as usize);
+    let (top, bottom) = (
+        (edges.top.floor() as usize).saturating_sub(2),
+        (edges.bottom.ceil() as usize + 1).min(picture.height - 1),
+    );
+    let (left, top, right, bottom) =
+        tree::backing(&opened.window, text).map_or((left, top, right, bottom), |fill| {
+            (
+                left.max(fill.left.ceil() as usize),
+                top.max(fill.top.ceil() as usize),
+                right.min(fill.right.floor() as usize - 1),
+                bottom.min(fill.bottom.floor() as usize - 1),
+            )
+        });
+    let ring = Edges {
+        left: left as f32,
+        top: top as f32,
+        right: right as f32 + 1.0,
+        bottom: bottom as f32 + 1.0,
+    };
+    let beside = tree::painted_beside(&opened.window, text, ring);
+    let rows = (top..=bottom).flat_map(move |y| [(left, y), (right, y)]);
+    let columns = (left..=right).flat_map(move |x| [(x, top), (x, bottom)]);
+    let inside = |&(x, y): &(usize, usize)| {
+        let (x, y) = (x as f32, y as f32);
+        texts.iter().enumerate().any(|(other, drawn)| {
+            other != index
+                && drawn.ink.left <= x
+                && x < drawn.ink.right
+                && drawn.ink.top <= y
+                && y < drawn.ink.bottom
+        })
+    };
+    let covered =
+        |&(x, y): &(usize, usize)| beside.iter().any(|shape| shape.covers(x as f32, y as f32));
+    let mut lowest = f64::INFINITY;
+    for pixel in rows.chain(columns) {
+        if inside(&pixel) || covered(&pixel) {
+            continue;
+        }
+        lowest = lowest.min(contrast(text.color, picture.pixel(pixel.0, pixel.1)));
+    }
+    assert!(
+        lowest.is_finite(),
+        "{}: every pixel around the text is covered by other things",
+        text.text
+    );
+    lowest
 }
 
 #[test]
@@ -54,8 +112,9 @@ fn every_text_stands_out_from_what_is_behind_it() {
         for (width, height) in SIZES {
             opened.headless.point_at((1.0, 1.0));
             let picture = opened.headless.picture(width, height);
-            for text in opened.texts() {
-                let contrast = lowest_contrast(&picture, &text);
+            let texts = opened.texts();
+            for (index, text) in texts.iter().enumerate() {
+                let contrast = lowest_contrast(&opened, &picture, &texts, index);
                 assert!(
                     contrast >= 4.5,
                     "{state} at {width}x{height}: {contrast:.2} for {text:?}"
@@ -67,8 +126,9 @@ fn every_text_stands_out_from_what_is_behind_it() {
                 opened.headless.point_at(control.edges.centre());
                 opened.settle();
                 let picture = opened.headless.picture(width, height);
-                for text in opened.texts() {
-                    let contrast = lowest_contrast(&picture, &text);
+                let texts = opened.texts();
+                for (index, text) in texts.iter().enumerate() {
+                    let contrast = lowest_contrast(&opened, &picture, &texts, index);
                     assert!(
                         contrast >= 4.5 || !control.edges.contains(text.edges),
                         "{state} at {width}x{height}, pointer on {}: {contrast:.2} for {text:?}",
@@ -80,21 +140,50 @@ fn every_text_stands_out_from_what_is_behind_it() {
     }
 }
 
+/// A text on a fill of its own is read against that fill: the crash panel's first button has its
+/// dark words on a pink bar that ends a pixel and a half above and below their line, and the panel
+/// around the bar is as dark as the words.
+#[test]
+fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
+    let ink_on_pink = contrast([0x24, 0x24, 0x30], [0xFD, 0x8A, 0xB4]);
+    let opened = Opened::new(&screens::crash(), SIZES[0]);
+    for (width, height) in [(760, 560), (1000, 680), (2560, 1440)] {
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        let texts = opened.texts();
+        let index = texts
+            .iter()
+            .position(|text| text.text == "APPLY FIX AND START")
+            .expect("the crash panel's first button");
+        let measured = lowest_contrast(&opened, &picture, &texts, index);
+        assert!(
+            (measured - ink_on_pink).abs() < 0.01,
+            "{width}x{height}: {measured:.2}, where the ink on the pink is {ink_on_pink:.2}"
+        );
+    }
+}
+
 #[test]
 fn button_under_the_pointer_turns_pink() {
-    let opened = Opened::new(&screens::found(), SIZES[0]);
-    assert_eq!(opened.text("LOGS").color, [0xF9, 0xF9, 0xF9]);
+    // The one text button of Play whose word no other one shares stands in the panel after a crash.
+    let opened = Opened::new(&screens::crash(), SIZES[0]);
+    assert_eq!(opened.text("OPEN FULL LOG").color, [0xF9, 0xF9, 0xF9]);
     opened
         .headless
-        .point_at(opened.control("Logs").edges.centre());
+        .point_at(opened.control("Open full log").edges.centre());
     opened.settle();
-    assert_eq!(opened.text("LOGS").color, [0xFE, 0xC4, 0xD7]);
+    assert_eq!(opened.text("OPEN FULL LOG").color, [0xFE, 0xC4, 0xD7]);
 }
 
 #[test]
 fn line_under_the_title_shrinks_with_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
-    for ((width, height), line, left, length) in [(SIZES[0], 84, 46, 340), (SIZES[1], 61, 28, 280)]
+    // The title stands 24 under the window's top at 34, and 20 under it at 28: its line is the last
+    // two rows of 1.37 times its size, from the column's left edge.
+    for ((width, height), line, left, length) in
+        [(SIZES[0], 69, 216, 340), (SIZES[1], 56, 168, 280)]
     {
         let picture = opened.headless.picture(width, height);
         let above_page = |x: usize| {
@@ -119,9 +208,10 @@ fn text_without_room_ends_in_dots_and_never_in_half_a_letter() {
         });
         opened.headless.picture(width, height)
     };
-    // The box has room for 40 of the log's letters, which are all equally wide.
+    // The box has room for 46 of the log's letters, which are all equally wide: 395 wide, and a
+    // letter of 14 takes 8.43.
     let cut = log("0123456789".repeat(10));
-    let dotted = log("0123456789".repeat(4)[..39].to_owned() + "\u{2026}");
+    let dotted = log("0123456789".repeat(5)[..45].to_owned() + "\u{2026}");
     assert_eq!(cut.difference(&dotted), None);
 }
 
@@ -218,8 +308,8 @@ fn scaled_pictures_are_sharp_and_smooth() {
         let at = |logical: f32| (logical * scale) as usize;
 
         // Through the upright of the title's first letter: one half-tone at most on each side.
-        let letter: Vec<u8> = (at(44.0)..at(54.0))
-            .map(|x| picture.pixel(x, at(50.0))[1])
+        let letter: Vec<u8> = (at(214.0)..at(224.0))
+            .map(|x| picture.pixel(x, at(36.0))[1])
             .collect();
         let white = letter.iter().filter(|&&green| green >= 0xF0).count();
         let half = letter
@@ -229,8 +319,8 @@ fn scaled_pictures_are_sharp_and_smooth() {
         assert!(white >= at(4.0) && half <= 2, "scale {scale}: {letter:?}");
 
         // Along the bar of Play, below its label: ever darker, never in a visible step.
-        let bar: Vec<u8> = (at(50.0)..at(524.0))
-            .map(|x| picture.pixel(x, at(392.0))[1])
+        let bar: Vec<u8> = (at(220.0)..at(652.0))
+            .map(|x| picture.pixel(x, at(342.0))[1])
             .collect();
         assert!(
             bar.array_windows()
@@ -245,9 +335,11 @@ fn scaled_pictures_are_sharp_and_smooth() {
                 .filter(|&y| picture.pixel(at(x), y)[0] > behind + 12)
                 .count()
         };
-        let slots = [(300.0, 204.0), (300.0, 296.0)].map(thickness);
-        let switches = [(640.0, 170.0), (640.0, 223.0), (640.0, 276.0)].map(thickness);
+        // Each slot's line is the last row of its 90, from 85 down; a switch row's the last of its
+        // 53, from 204 down, and the last of the three rows has none.
+        let slots = [(330.0, 175.0), (330.0, 265.0)].map(thickness);
+        let switches = [(700.0, 257.0), (700.0, 310.0)].map(thickness);
         let whole = scale.round() as usize;
-        assert_eq!((slots, switches), ([whole; 2], [whole; 3]), "scale {scale}");
+        assert_eq!((slots, switches), ([whole; 2], [whole; 2]), "scale {scale}");
     }
 }
