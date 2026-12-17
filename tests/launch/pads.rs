@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{major, minor};
 use sixstar::engine::launch::{self, Isolation, Start};
-use sixstar::engine::sandbox::{self, Breach, InputNode, PadWatch};
+use sixstar::engine::sandbox::{self, Breach, InputNode, PadWatch, SteamLists};
 use sixstar::engine::watch::{About, Person, Verdict};
 
 use crate::fixture::{Fixture, wait_until};
@@ -131,7 +131,8 @@ fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     let class = trees.sys.join("class/input");
     fs::set_permissions(&class, fs::Permissions::from_mode(0o100)).unwrap();
     let refused = PadWatch::begin(&trees.devices());
-    let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    let chosen =
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent);
     let fixture = Fixture::new();
     fixture.umu(
         "if [ -e /dev/input ]; then echo 'pads: shown'; else echo 'pads: none'; fi; \

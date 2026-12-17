@@ -1,10 +1,11 @@
 //! The system check runs at every start and whenever the window comes back to the front, and the
 //! first thing that stops the game stands beside Play (C1-d).
 
-use sixstar::engine::hardware::{Maker, NamespaceRule, Problem, Sandbox};
+use sixstar::engine::hardware::{Maker, NamespaceRule, Problem, SOUND_PROGRAMS, Sandbox};
 use sixstar::engine::state::Settings;
 use sixstar::ui::Stage;
 
+use crate::desk::Desk;
 use crate::{FakeCheck, Home, Run};
 
 fn checked(stage: &Stage) -> bool {
@@ -66,6 +67,36 @@ fn the_first_blocking_problem_stands_beside_play_and_advice_lets_play() {
         screen.stage,
         Stage::Advised(
             "The game runs faster on Linux 6.14 or newer. Install your system's updates to get it."
+                .to_owned()
+        )
+    );
+}
+
+/// Inside Flatpak Steam's sandbox its own sentence stands beside Play, and not the Wayland
+/// session's or a missing program's, though the session and the sound programs are gone too.
+#[test]
+fn a_flatpak_sandbox_is_named_beside_play_before_what_the_sandbox_lacks() {
+    let mut desk = Desk::new();
+    desk.write(
+        ".flatpak-info",
+        "[Application]\nname=com.valvesoftware.Steam\n",
+    );
+    desk.computer.wayland_display = None;
+    for program in SOUND_PROGRAMS {
+        desk.remove(&format!("usr/bin/{program}"));
+    }
+    let problems = desk.problems();
+    assert_eq!(problems, [Problem::FlatpakSandbox { steam: true }]);
+
+    let home = Home::new("flatpak");
+    let check = FakeCheck::finding(problems);
+    let mut run = Run::start(&home, &check);
+    let screen = run.until("the check answered", |screen| checked(&screen.stage));
+    assert_eq!(
+        screen.stage,
+        Stage::Blocked(
+            "Sixstar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
+             Sixstar outside Flatpak."
                 .to_owned()
         )
     );

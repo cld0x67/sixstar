@@ -21,7 +21,7 @@ export enum SectionView {
 /// A control of Settings.
 export enum SpotView {
     none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
-    daily, sandbox, interface-size, start-maximized, recommended
+    daily, sandbox, real-sound-server, interface-size, start-maximized, recommended
 }
 
 /// A folder the game may reach beside its own.
@@ -50,6 +50,9 @@ export global SettingsView {
     in property <PageView> page;
     in property <SectionView> section;
     in property <bool> sandbox-off;
+    /// The game runs in a sandbox here, whose real sound server option is shown.
+    in property <bool> real-sound-server-offered;
+    in property <bool> real-sound-server;
 
     in property <[string]> builds;
     in property <int> build;
@@ -136,6 +139,7 @@ export global SettingsView {
     callback daily-check(on: bool);
     callback pick-profile-setting(index: int, choice: int);
     callback sandbox-off-asked(off: bool);
+    callback real-sound-server-asked(on: bool);
     callback pick-interface-size(index: int);
     callback start-maximized-switched(on: bool);
     callback pick-log(index: int);
@@ -1004,7 +1008,7 @@ component AdvancedSection inherits VerticalLayout {
         problem: SettingsView.under("", SpotView.sandbox);
         least-height: Size.at(47, 60);
         controls-width: 56 * Size.px;
-        last: SettingsView.profile-settings.length == 0;
+        last: !SettingsView.real-sound-server-offered && SettingsView.profile-settings.length == 0;
 
         Switch {
             x: parent.width - self.width;
@@ -1023,6 +1027,39 @@ component AdvancedSection inherits VerticalLayout {
                     SettingsView.sandbox-off-asked(false);
                 } else {
                     Question.asking = Asking.sandbox-off;
+                }
+            }
+        }
+    }
+
+    // While it is on, no line says so: the question before it is the only warning.
+    if SettingsView.real-sound-server-offered: Row {
+        // PLACEHOLDER(copy): the real sound server's switch, its line, and what a screen reader
+        // calls the switch.
+        label: "Real sound server";
+        line: "The game uses your desktop's sound server in place of the sandbox's own.";
+        problem: SettingsView.under("", SpotView.real-sound-server);
+        least-height: Size.at(47, 60);
+        controls-width: 56 * Size.px;
+        last: SettingsView.profile-settings.length == 0;
+
+        Switch {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            name: "Real sound server";
+            on: SettingsView.real-sound-server;
+            property <bool> asking: Question.asking == Asking.real-sound-server;
+            // The answer gives the keyboard back here.
+            changed asking => {
+                if (!self.asking) {
+                    self.take-focus();
+                }
+            }
+            activated => {
+                if (SettingsView.real-sound-server) {
+                    SettingsView.real-sound-server-asked(false);
+                } else {
+                    Question.asking = Asking.real-sound-server;
                 }
             }
         }
@@ -1567,6 +1604,21 @@ export component Questions inherits Rectangle {
             Question.asking = Asking.nothing;
             if (risky) {
                 SettingsView.sandbox-off-asked(true);
+            }
+        }
+    }
+
+    if Question.asking == Asking.real-sound-server: QuestionBox {
+        // PLACEHOLDER(copy): the question before the real sound server goes on, and its answers.
+        text: "Turn on the real sound server? The game can then record from your microphone and see your audio devices.";
+        safe-text: "CANCEL";
+        safe-name: "Cancel";
+        risky-text: "TURN IT ON";
+        risky-name: "Turn it on";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.real-sound-server-asked(true);
             }
         }
     }

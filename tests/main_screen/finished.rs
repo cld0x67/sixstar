@@ -471,12 +471,20 @@ fn changes() -> Vec<Change> {
     refused_build.more.proton.builds[1].refused = Some("Not usable on this card.".into());
     let mut recommended = advanced.clone();
     recommended.more.advanced.changed = false;
+    let mut real_sound_server = advanced.clone();
+    real_sound_server.more.advanced.real_sound_server = Some(true);
     changes.extend([
         Change::flip(
             "proton: a switch turned off",
             proton.clone(),
             raw_input_off,
             "Wayland driver: raw mouse input",
+        ),
+        Change::flip(
+            "advanced: the real sound server turned on",
+            advanced.clone(),
+            real_sound_server,
+            "Real sound server",
         ),
         Change::new(
             "proton: menu row under the pointer",
@@ -1028,7 +1036,13 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
         ),
         (
             screens::settings(Section::Advanced),
-            ["Sandbox", "Next LARP_UPSCALER", "Back to recommended"].as_slice(),
+            [
+                "Sandbox",
+                "Real sound server",
+                "Next LARP_UPSCALER",
+                "Back to recommended",
+            ]
+            .as_slice(),
         ),
         // Logs is a part of Settings now: its row in their list, and its starts below.
         (logs.clone(), ["Storage"].as_slice()),

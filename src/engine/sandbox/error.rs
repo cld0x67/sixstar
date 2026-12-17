@@ -24,6 +24,8 @@ pub enum Error {
     Variable(OsString),
     #[error("{0} is no Wayland socket")]
     NoWaylandSocket(PathBuf),
+    #[error("{0} is no socket of the desktop's sound server")]
+    NoSoundSocket(PathBuf),
     #[error("the game's output cannot go to a terminal: the game could type into it")]
     OutputIsATerminal,
     /// Gamepad nodes reach the game only when the watch that chose them guards them.

@@ -166,6 +166,7 @@ pub(crate) fn settings(section: Section) -> Screen {
             },
             advanced: AdvancedSettings {
                 sandbox_off: false,
+                real_sound_server: Some(false),
                 profile: vec![
                     setting("LARP_UPSCALER", &["off", "dlss", "fsr"], 2, Source::Larp),
                     setting("LARP_FRAME_RATE", &["30", "40", "60"], 2, Source::Measured),

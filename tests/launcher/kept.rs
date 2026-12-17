@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use sixstar::engine::find::{self, Cancel, FolderAnswer, Stop};
 use sixstar::engine::state::{Settings, State};
-use sixstar::ui::{Access, Event, Origin, Screen, Slot, Stage, Which};
+use sixstar::ui::{Access, Event, Origin, Screen, Section, Slot, Stage, Which};
 
 use crate::{FakeCheck, Home, Run, Setup};
 
@@ -86,6 +86,33 @@ fn paths_switches_and_the_data_folder_come_back_at_the_next_start() {
         screen.allowed,
         BTreeSet::from([Access::Controller, Access::Network])
     );
+}
+
+/// The real sound server is saved once confirmed, comes back at the next start, and goes off with
+/// Advanced's Back to recommended.
+#[test]
+fn the_real_sound_server_comes_back_at_the_next_start() {
+    let home = Home::new("kept-sound-server");
+    {
+        let (mut run, screen) = start_once_free(&home);
+        assert_eq!(screen.more.advanced.real_sound_server, Some(false));
+        assert!(!screen.more.advanced.changed);
+        run.handle(Event::RealSoundServer(true));
+        let on = run.until("turned on", |screen| {
+            screen.more.advanced.real_sound_server == Some(true)
+        });
+        assert!(on.more.advanced.changed);
+    }
+    assert!(home.settings().real_sound_server);
+
+    let (mut run, screen) = start_once_free(&home);
+    assert_eq!(screen.more.advanced.real_sound_server, Some(true));
+    run.handle(Event::Recommended(Section::Advanced));
+    let off = run.until("back to recommended", |screen| {
+        screen.more.advanced.real_sound_server == Some(false)
+    });
+    assert!(!off.more.advanced.changed);
+    assert!(!home.settings().real_sound_server);
 }
 
 #[test]

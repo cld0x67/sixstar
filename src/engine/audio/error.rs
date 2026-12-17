@@ -16,6 +16,9 @@ pub enum Error {
     NoAnswer,
     #[error("the game's sound could not be set up: {0}")]
     Setup(#[from] io::Error),
+    /// The real sound server is on, and the session names neither of its sockets.
+    #[error("the desktop's sound server has no socket where the session names one")]
+    NoDesktopServer,
 }
 
 /// A program of the host that runs inside the sandbox.

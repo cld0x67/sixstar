@@ -15,14 +15,15 @@ mod input_id;
 mod pad_watch;
 mod running;
 
-use std::ffi::OsString;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal};
 use std::os::fd::{OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use connection::{NotRestricted, WindowConnection};
-pub use controllers::{Devices, InputNode, VirtualPad, select as select_controllers};
+pub use controllers::{Devices, InputNode, SteamLists, VirtualPad, select as select_controllers};
 pub use error::Error;
 pub use folders::check_extra;
 pub use pad_watch::{Breach, PadWatch, WatchError};
@@ -65,6 +66,9 @@ pub struct Sandbox {
     /// The socket of the person's Wayland session. A program that opens no window, such as one
     /// that prepares the game's Windows folder, gets none.
     pub wayland: Option<PathBuf>,
+    /// The desktop's own sound server, for a program that reaches it in place of a sound system
+    /// the sandbox runs itself; `None` shows none of it.
+    pub sound_server: Option<SoundServer>,
     /// Variables for the game. One that is not on the sandbox's list is refused.
     pub environment: Vec<(OsString, OsString)>,
     pub program: PathBuf,
@@ -75,6 +79,16 @@ pub struct Sandbox {
 pub struct ExtraFolder {
     pub path: PathBuf,
     pub writable: bool,
+}
+
+/// The sockets of the desktop's own sound server: each one shown alone, where the desktop's
+/// programs look for it inside, and nothing else of the folder it lies in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundServer {
+    /// PipeWire's socket.
+    pub pipewire: Option<PathBuf>,
+    /// The PulseAudio socket, which PipeWire also provides.
+    pub pulse: Option<PathBuf>,
 }
 
 impl Sandbox {
@@ -89,10 +103,10 @@ impl Sandbox {
     ///
     /// # Errors
     ///
-    /// The gamepad nodes, the folders, variables and `output` are judged first, then [`check`]
-    /// runs. After any error nothing of the game has run and nothing on the disk has changed. A
-    /// description with gamepad nodes starts only through [`Self::start_watched`]: here it is
-    /// [`Error::Unwatched`].
+    /// The gamepad nodes, the folders, variables, the sound server's sockets and `output` are
+    /// judged first, then [`check`] runs. After any error nothing of the game has run and nothing
+    /// on the disk has changed. A description with gamepad nodes starts only through
+    /// [`Self::start_watched`]: here it is [`Error::Unwatched`].
     pub fn start(&self, output: impl Into<OwnedFd>) -> Result<Running, Error> {
         self.start_with(output, Vec::new())
     }
@@ -145,6 +159,38 @@ impl Sandbox {
         if output.is_terminal() {
             return Err(Error::OutputIsATerminal);
         }
+        let judged = self.judge()?;
+        let bubblewrap = usable_bubblewrap()?;
+        let restricted = judged.wayland.as_deref().map(connection::restrict);
+        let socket = match (&restricted, &judged.wayland) {
+            (Some(Ok(restricted)), _) => Some(restricted.socket.as_ref()),
+            (_, wayland) => wayland.as_deref(),
+        };
+        let mut command = helper(bubblewrap);
+        judged
+            .add(&mut command, self, socket, descriptors)
+            .map_err(Error::Start)?;
+        command.stdout(output);
+        Running::start(command, restricted, watch)
+    }
+
+    /// What [`Self::start`] gives bubblewrap, with the Wayland socket the description names where
+    /// a start may give a restricted connection's socket in its place. Starts nothing.
+    ///
+    /// # Errors
+    ///
+    /// What [`Self::start`] finds wrong with the description before it tries the sandbox.
+    pub fn bubblewrap_arguments(&self) -> Result<Vec<OsString>, Error> {
+        let judged = self.judge()?;
+        let mut command = helper(Path::new(BUBBLEWRAP[0]));
+        judged
+            .add(&mut command, self, judged.wayland.as_deref(), Vec::new())
+            .map_err(Error::Start)?;
+        Ok(command.get_args().map(OsStr::to_owned).collect())
+    }
+
+    /// The paths of the description without links, each judged as the sandbox takes it.
+    fn judge(&self) -> Result<Judged, Error> {
         let wayland = self
             .wayland
             .as_deref()
@@ -152,24 +198,52 @@ impl Sandbox {
             .transpose()?;
         let mounts = folders::resolve(self, wayland.as_deref())?;
         let environment = environment::build(self)?;
-        let bubblewrap = usable_bubblewrap()?;
-        let restricted = wayland.as_deref().map(connection::restrict);
-        let socket = match (&restricted, &wayland) {
-            (Some(Ok(restricted)), _) => Some(restricted.socket.as_ref()),
-            (_, wayland) => wayland.as_deref(),
-        };
-        let mut command = helper(bubblewrap);
+        let sound_server = self
+            .sound_server
+            .as_ref()
+            .map(|server| -> Result<SoundServer, Error> {
+                let socket = |path: Option<&Path>| path.map(folders::sound_socket).transpose();
+                Ok(SoundServer {
+                    pipewire: socket(server.pipewire.as_deref())?,
+                    pulse: socket(server.pulse.as_deref())?,
+                })
+            })
+            .transpose()?;
+        Ok(Judged {
+            wayland,
+            mounts,
+            environment,
+            sound_server,
+        })
+    }
+}
+
+/// A description's paths without links, which bubblewrap is given.
+struct Judged {
+    wayland: Option<PathBuf>,
+    mounts: Vec<folders::Mount>,
+    environment: BTreeMap<OsString, OsString>,
+    sound_server: Option<SoundServer>,
+}
+
+impl Judged {
+    /// Adds what bubblewrap is given, with `wayland` as the game's window socket.
+    fn add(
+        &self,
+        command: &mut Command,
+        sandbox: &Sandbox,
+        wayland: Option<&Path>,
+        descriptors: Vec<(RawFd, OwnedFd)>,
+    ) -> io::Result<()> {
         arguments::add(
-            &mut command,
-            self,
-            socket,
-            &mounts,
-            &environment,
+            command,
+            sandbox,
+            wayland,
+            self.sound_server.as_ref(),
+            &self.mounts,
+            &self.environment,
             descriptors,
         )
-        .map_err(Error::Start)?;
-        command.stdout(output);
-        Running::start(command, restricted, watch)
     }
 }
 

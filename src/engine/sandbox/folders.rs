@@ -69,12 +69,20 @@ impl Mount {
 /// The session's socket without links.
 pub(super) fn wayland_socket(wayland: &Path) -> Result<PathBuf, Error> {
     refuse_unclear(wayland)?;
+    socket(wayland).ok_or_else(|| Error::NoWaylandSocket(wayland.to_path_buf()))
+}
+
+/// A socket of the desktop's sound server without links: a file of any other kind is refused,
+/// so that no folder of the host is shown in its place.
+pub(super) fn sound_socket(path: &Path) -> Result<PathBuf, Error> {
+    refuse_unclear(path)?;
+    socket(path).ok_or_else(|| Error::NoSoundSocket(path.to_path_buf()))
+}
+
+fn socket(path: &Path) -> Option<PathBuf> {
     let is_socket =
         |path: &PathBuf| fs::metadata(path).is_ok_and(|found| found.file_type().is_socket());
-    fs::canonicalize(wayland)
-        .ok()
-        .filter(is_socket)
-        .ok_or_else(|| Error::NoWaylandSocket(wayland.to_path_buf()))
+    fs::canonicalize(path).ok().filter(is_socket)
 }
 
 /// Every mount of the description, a folder before what lies in it. `wayland` is the socket
@@ -268,6 +276,7 @@ mod tests {
             extra: Vec::new(),
             controllers: Vec::new(),
             wayland: None,
+            sound_server: None,
             environment: Vec::new(),
             program: PathBuf::from("/usr/bin/true"),
             arguments: Vec::new(),
@@ -363,6 +372,68 @@ mod tests {
             .map(|verdict| verdict.map_err(|e| e.to_string()))
             .collect();
         assert_eq!(before, [at_the_start]);
+    }
+
+    /// A sound server's socket goes in alone: a folder, a file or a link to one in its place is
+    /// refused before bubblewrap is given anything, and a link to a socket leads to it.
+    #[test]
+    fn a_sound_server_socket_that_is_no_socket_is_refused() {
+        let made = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(made.path()).unwrap();
+        let sandbox = layout(&root, true);
+        let socket = root.join("run/pulse-native");
+        let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::write(root.join("run/cookie"), [7; 256]).unwrap();
+        std::os::unix::fs::symlink(&sandbox.person_home, root.join("run/home-link")).unwrap();
+        std::os::unix::fs::symlink(&socket, root.join("run/socket-link")).unwrap();
+        let with = |pulse: PathBuf| Sandbox {
+            sound_server: Some(super::super::SoundServer {
+                pipewire: None,
+                pulse: Some(pulse),
+            }),
+            ..sandbox.clone()
+        };
+        let verdict = |pulse: PathBuf| {
+            with(pulse)
+                .bubblewrap_arguments()
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        for refused in [
+            sandbox.person_home.clone(),
+            root.join("run/cookie"),
+            root.join("run/home-link"),
+            root.join("run/gone"),
+        ] {
+            assert_eq!(
+                verdict(refused.clone()),
+                Err(format!(
+                    "{} is no socket of the desktop's sound server",
+                    refused.display()
+                ))
+            );
+        }
+        assert_eq!(
+            verdict("run/pulse-native".into()),
+            Err("run/pulse-native is not a full path".to_owned())
+        );
+        let arguments: Vec<String> = with(root.join("run/socket-link"))
+            .bubblewrap_arguments()
+            .unwrap()
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        let inside = format!(
+            "/run/user/{}/pulse/native",
+            rustix::process::getuid().as_raw()
+        );
+        let host = socket.to_string_lossy();
+        assert!(
+            arguments
+                .windows(3)
+                .any(|bind| bind == ["--ro-bind", &*host, inside.as_str()]),
+            "{arguments:?}"
+        );
     }
 
     #[test]

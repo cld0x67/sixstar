@@ -12,11 +12,16 @@ use std::process::Command;
 use command_fds::{CommandFdExt, FdMapping};
 
 use super::folders::Mount;
-use super::{InputNode, Sandbox, VirtualPad, names};
+use super::{InputNode, Sandbox, SoundServer, VirtualPad, names};
 
 /// The host name and the user name inside.
 const HOST: &str = "sandbox";
 const USER: &str = "player";
+
+/// Where in the runtime folder the desktop's programs look for the sound server's sockets when the
+/// session names no other place: PipeWire's and PulseAudio's.
+const PIPEWIRE_SOCKET: &str = "pipewire-0";
+const PULSE_SOCKET: &str = "pulse/native";
 
 /// The links or folders beside `/usr` that programs and their loader are found through.
 const PROGRAMS: [&str; 6] = ["bin", "lib", "lib32", "lib64", "libx32", "sbin"];
@@ -88,6 +93,7 @@ pub(super) fn add(
     command: &mut Command,
     sandbox: &Sandbox,
     wayland: Option<&Path>,
+    sound_server: Option<&SoundServer>,
     mounts: &[Mount],
     environment: &BTreeMap<OsString, OsString>,
     descriptors: Vec<(RawFd, OwnedFd)>,
@@ -115,6 +121,9 @@ pub(super) fn add(
     layout.command.arg(&runtime);
     if let Some(wayland) = wayland {
         layout.bind("--ro-bind", wayland, &runtime.join("wayland-0"));
+    }
+    if let Some(server) = sound_server {
+        layout.sound_server(server, &runtime);
     }
     layout.folders(mounts);
     layout.command.args(["--remount-ro", "/"]);
@@ -270,6 +279,17 @@ impl Layout<'_> {
             self.bind("--symlink", &pad.target, &pad.link);
         }
         Ok(())
+    }
+
+    /// Each socket of the desktop's sound server alone, where the desktop's programs look for it in
+    /// `runtime`: the folders around them hold the session's other sockets.
+    fn sound_server(&mut self, server: &SoundServer, runtime: &Path) {
+        if let Some(pipewire) = &server.pipewire {
+            self.bind("--ro-bind", pipewire, &runtime.join(PIPEWIRE_SOCKET));
+        }
+        if let Some(pulse) = &server.pulse {
+            self.bind("--ro-bind", pulse, &runtime.join(PULSE_SOCKET));
+        }
     }
 
     fn folders(&mut self, mounts: &[Mount]) {
@@ -506,6 +526,52 @@ mod tests {
             expected.extend(["--dev-bind", node, node]);
         }
         assert_eq!(arguments, expected);
+    }
+
+    /// Each socket alone where the desktop's programs look for it in the runtime folder, and
+    /// nothing without one.
+    #[test]
+    fn the_sound_servers_sockets_are_bound_alone_where_programs_look() {
+        let pipewire = Path::new("/run/user/7/pipewire-0");
+        let pulse = Path::new("/run/user/7/pulse/native");
+        let runtime = Path::new("/run/user/1000");
+        for (server, expected) in [
+            (
+                SoundServer {
+                    pipewire: Some(pipewire.to_owned()),
+                    pulse: Some(pulse.to_owned()),
+                },
+                vec![
+                    "--ro-bind",
+                    "/run/user/7/pipewire-0",
+                    "/run/user/1000/pipewire-0",
+                    "--ro-bind",
+                    "/run/user/7/pulse/native",
+                    "/run/user/1000/pulse/native",
+                ],
+            ),
+            (
+                SoundServer {
+                    pipewire: None,
+                    pulse: Some(pulse.to_owned()),
+                },
+                vec![
+                    "--ro-bind",
+                    "/run/user/7/pulse/native",
+                    "/run/user/1000/pulse/native",
+                ],
+            ),
+            (SoundServer::default(), vec![]),
+        ] {
+            let mut command = Command::new("bwrap");
+            let mut layout = Layout {
+                command: &mut command,
+                files: Vec::new(),
+            };
+            layout.sound_server(&server, runtime);
+            let arguments: Vec<&OsStr> = command.get_args().collect();
+            assert_eq!(arguments, expected, "{server:?}");
+        }
     }
 
     #[test]

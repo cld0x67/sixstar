@@ -54,7 +54,8 @@ pub struct Settings {
     /// The chosen data folder; `None` uses the default under `$XDG_DATA_HOME`.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
     pub data_folder: Option<PathBuf>,
-    /// Whether the game gets sound, through the launcher's own output.
+    /// Whether the game gets sound, through the launcher's own output or, with
+    /// [`Self::real_sound_server`], the desktop's sound server.
     pub sound: bool,
     /// Whether the game sees the marked controllers.
     pub controllers: bool,
@@ -66,6 +67,9 @@ pub struct Settings {
     pub extra_folders: Vec<ExtraFolder>,
     /// Whether the game runs without the sandbox at all.
     pub sandbox_off: bool,
+    /// Whether a sandboxed game with sound on reaches the desktop's own sound server in place of
+    /// the sandbox's.
+    pub real_sound_server: bool,
     /// The chosen picture profile.
     pub profile: Profile,
     /// The profile's single switches the person changed by hand.
@@ -112,6 +116,7 @@ impl Default for Settings {
             microphone: false,
             extra_folders: Vec::new(),
             sandbox_off: false,
+            real_sound_server: false,
             profile: Profile::automatic(),
             profile_switches: BTreeMap::new(),
             proton: Proton::tested(),
@@ -222,7 +227,10 @@ impl Settings {
                 self.extra_variables.clear();
             }
             Section::Updates => self.daily_update_check = true,
-            Section::Advanced => self.sandbox_off = false,
+            Section::Advanced => {
+                self.sandbox_off = false;
+                self.real_sound_server = false;
+            }
             Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
             Section::StartMaximized => self.start_maximized = false,
         }

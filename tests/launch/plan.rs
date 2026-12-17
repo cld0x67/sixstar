@@ -246,6 +246,7 @@ fn start_runs_umu_with_the_batch_file_and_the_sandbox_as_set() {
         Isolation::Sandbox(Fence {
             sound: true,
             microphone: false,
+            real_sound_server: false,
             controllers: Some(Devices {
                 dev: PathBuf::from("/dev"),
                 udev: PathBuf::from("/run/udev/data"),
@@ -316,6 +317,46 @@ fn switches_the_sandbox_cannot_give_yet_are_named_and_never_given() {
     assert_eq!(start.withheld, []);
     assert_eq!(microphone(&start), Some(false));
     assert_eq!(controllers(&start), Some(false));
+}
+
+/// The real sound server reaches a sandboxed start with sound alone. Without the sandbox or
+/// without sound the start is the one it is with the option off, and its print names the option.
+#[test]
+fn the_real_sound_server_reaches_only_a_sandboxed_start_with_sound() {
+    let fixture = Fixture::new();
+    let plan = |settings: &Settings| fixture.plan(settings, None, &[]).expect("a start");
+    let off = Settings::default();
+    let mut on = off.clone();
+    on.real_sound_server = true;
+    let (start_off, start_on) = (plan(&off), plan(&on));
+    let mut expected = start_off.clone();
+    let Isolation::Sandbox(fence) = &mut expected.isolation else {
+        panic!("no sandbox: {start_off:?}");
+    };
+    assert!(!fence.real_sound_server);
+    fence.real_sound_server = true;
+    assert_eq!(start_on, expected);
+    let (shown_off, shown_on) = (format!("{start_off}"), format!("{start_on}"));
+    assert!(
+        shown_off.contains("\nsandbox: on, sound on, microphone off\n"),
+        "{shown_off}"
+    );
+    assert_eq!(
+        shown_on,
+        shown_off.replace(
+            "\nsandbox: on, sound on, microphone off\n",
+            "\nsandbox: on, sound on, microphone off, real sound server\n"
+        )
+    );
+
+    let (mut silent_off, mut silent_on) = (off.clone(), on.clone());
+    silent_off.sound = false;
+    silent_on.sound = false;
+    assert_eq!(plan(&silent_on), plan(&silent_off), "sound off");
+    let (mut plain_off, mut plain_on) = (off, on);
+    plain_off.sandbox_off = true;
+    plain_on.sandbox_off = true;
+    assert_eq!(plan(&plain_on), plan(&plain_off), "sandbox off");
 }
 
 /// Whether the sandbox lets the game hear the desktop's microphone.

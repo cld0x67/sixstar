@@ -115,6 +115,7 @@ impl Fixture {
             extra: Vec::new(),
             controllers: Vec::new(),
             wayland: Some(self.path("run/wayland-7")),
+            sound_server: None,
             environment: vec![(QUESTIONS.into(), questions.join("\n").into())],
             program: probe,
             arguments: probe::START.map(Into::into).to_vec(),

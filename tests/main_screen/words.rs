@@ -532,3 +532,39 @@ fn download_progress_counts_in_percent_and_never_looks_finished_early() {
         );
     }
 }
+
+/// The sentence of a Flatpak sandbox stands under the disabled Play in the error colour, fits at
+/// both sizes, and a screen reader reads it there.
+#[test]
+fn a_flatpak_sandbox_is_named_beside_play_for_eyes_and_screen_readers() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for sentence in [FLATPAK_STEAM, FLATPAK] {
+        let screen = Screen {
+            stage: Stage::Blocked(sentence.into()),
+            ..screens::found()
+        };
+        opened.display(&screen);
+        for (width, height) in SIZES {
+            opened.headless.resize(width, height);
+            assert_eq!(
+                opened.text(sentence).color,
+                [0xFE, 0xC4, 0xD7],
+                "{width}x{height}"
+            );
+            opened.assert_tidy(&format!("{sentence} at {width}x{height}"));
+        }
+        let nodes = opened.nodes();
+        assert!(
+            nodes.iter().any(|node| {
+                node.role == i_slint_core::items::AccessibleRole::Text && node.name == sentence
+            }),
+            "{nodes:?}"
+        );
+        assert!(!opened.control("Play").enabled);
+    }
+}
+
+const FLATPAK_STEAM: &str = "Sixstar runs inside Flatpak Steam's sandbox, where it can't build its \
+                             own: start Sixstar outside Flatpak.";
+const FLATPAK: &str = "Sixstar runs inside a Flatpak sandbox, where it can't build its own: start \
+                       Sixstar outside Flatpak.";

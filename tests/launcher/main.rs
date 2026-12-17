@@ -8,6 +8,12 @@
 
 mod check;
 mod chooser;
+#[path = "../hardware/desk.rs"]
+#[expect(
+    dead_code,
+    reason = "the system check's computer in a folder, of which the launcher's tests use a part"
+)]
+mod desk;
 mod harness;
 mod kept;
 mod more;

@@ -189,6 +189,15 @@ pub(crate) fn problem(problem: &Problem) -> String {
                                       Wayland session on the login screen, and log in again. Or \
                                       turn the sandbox off in More settings, Advanced."
             .to_owned(),
+        // PLACEHOLDER(copy): the two sentences below.
+        Problem::FlatpakSandbox { steam: true } => "Sixstar runs inside Flatpak Steam's sandbox, \
+                                                    where it can't build its own: start Sixstar \
+                                                    outside Flatpak."
+            .to_owned(),
+        Problem::FlatpakSandbox { steam: false } => "Sixstar runs inside a Flatpak sandbox, where \
+                                                     it can't build its own: start Sixstar \
+                                                     outside Flatpak."
+            .to_owned(),
         Problem::MissingProgram { program, package } => missing_program(program, *package),
         Problem::OldProgram {
             program: PYTHON,
@@ -733,6 +742,7 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
         | Error::NamespacesForbidden { .. }
         | Error::Variable(_)
         | Error::NoWaylandSocket(_)
+        | Error::NoSoundSocket(_)
         | Error::OutputIsATerminal
         | Error::Unwatched
         | Error::Setup { .. }
@@ -1193,6 +1203,8 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
         Error::NoWaylandSocket(_) => "Sixstar can't find your Wayland session's window \
                                       connection. Log out and in again, then press Play."
             .to_owned(),
+        // The sound server went between finding its socket and the sandbox's start.
+        Error::NoSoundSocket(_) => NO_DESKTOP_SOUND_SERVER.to_owned(),
         Error::Setup { .. } => "The sandbox couldn't be set up, so the game wasn't started. Open \
                                 Logs to see why."
             .to_owned(),
@@ -1247,8 +1259,15 @@ fn sound_error(error: &audio::Error) -> String {
         audio::Error::NoAnswer => "The game's sound didn't answer in time, so Sixstar stopped the \
                                    start. Press Play to try again."
             .to_owned(),
+        audio::Error::NoDesktopServer => NO_DESKTOP_SOUND_SERVER.to_owned(),
     }
 }
+
+/// Beside Play when the real sound server is on and the desktop's sound server has no socket.
+// PLACEHOLDER(copy): the sentence below.
+#[cfg(target_os = "linux")]
+const NO_DESKTOP_SOUND_SERVER: &str = "Your desktop's sound server can't be found. Start it, or \
+                                       turn off Real sound server in More settings, Advanced.";
 
 /// U20 for a list without a larp for this card's maker; X1 for a list this launcher cannot use.
 #[cfg(target_os = "linux")]
@@ -1682,6 +1701,20 @@ mod tests {
                     .to_owned(),
             ),
             (
+                sound(audio::Error::NoDesktopServer),
+                "Your desktop's sound server can't be found. Start it, or turn off Real sound \
+                 server in More settings, Advanced."
+                    .to_owned(),
+            ),
+            (
+                sandboxed(sandbox::Error::NoSoundSocket(PathBuf::from(
+                    "/run/user/1000/pulse/native",
+                ))),
+                "Your desktop's sound server can't be found. Start it, or turn off Real sound \
+                 server in More settings, Advanced."
+                    .to_owned(),
+            ),
+            (
                 launch::StartError::Start(std::io::ErrorKind::NotFound.into()),
                 FAULT.to_owned(),
             ),
@@ -1986,6 +2019,16 @@ mod tests {
                 "The sandbox needs a Wayland session. Log out, choose a Wayland session on the \
                  login screen, and log in again. Or turn the sandbox off in More settings, \
                  Advanced.",
+            ),
+            (
+                Problem::FlatpakSandbox { steam: true },
+                "Sixstar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
+                 Sixstar outside Flatpak.",
+            ),
+            (
+                Problem::FlatpakSandbox { steam: false },
+                "Sixstar runs inside a Flatpak sandbox, where it can't build its own: start \
+                 Sixstar outside Flatpak.",
             ),
             (
                 Problem::MissingProgram {

@@ -196,6 +196,7 @@ impl Ready {
             extra: Vec::new(),
             controllers: Vec::new(),
             wayland: None,
+            sound_server: None,
             environment: self.environment(),
             program: self.umu_run.clone(),
             arguments,

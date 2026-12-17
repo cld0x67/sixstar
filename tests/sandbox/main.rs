@@ -27,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
-use sixstar::engine::sandbox::{self, Devices, PadWatch, Running, Sandbox};
+use sixstar::engine::sandbox::{self, Devices, PadWatch, Running, Sandbox, SteamLists};
 
 use fixture::{
     Fixture, GIVEN, KEY, LEAVE, Launcher, SOCKETS, answer_at, be_the_launcher, extra, outside,
@@ -328,7 +328,7 @@ fn only_the_graphics_devices_of_the_host_are_there() {
     // As the launcher chooses: under a watch where the host lets one begin.
     let (watch, chosen) = match PadWatch::begin(&Devices::host()) {
         Ok(mut watch) => {
-            let chosen = watch.select();
+            let chosen = watch.select(SteamLists::Absent);
             (Some(watch), chosen)
         }
         Err(_) => (
@@ -337,6 +337,7 @@ fn only_the_graphics_devices_of_the_host_are_there() {
                 Path::new("/dev"),
                 Path::new("/run/udev/data"),
                 Path::new("/sys"),
+                SteamLists::Absent,
             ),
         ),
     };

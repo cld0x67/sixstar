@@ -50,6 +50,7 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
         Some(Spot::DailyCheck) => (SpotView::Daily, 0),
         Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
+        Some(Spot::RealSoundServer) => (SpotView::RealSoundServer, 0),
         Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
         Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
         // Every section has one: the one of the section in front.
@@ -137,6 +138,8 @@ fn show_more(view: &SettingsView<'_>, more: &More) {
 
     let advanced = &more.advanced;
     view.set_sandbox_off(advanced.sandbox_off);
+    view.set_real_sound_server_offered(advanced.real_sound_server.is_some());
+    view.set_real_sound_server(advanced.real_sound_server == Some(true));
     replace(
         &view.get_profile_settings(),
         advanced
@@ -341,6 +344,10 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_sandbox_off_asked({
         let report = Rc::clone(report);
         move |off| report(Event::SandboxOff(off))
+    });
+    view.on_real_sound_server_asked({
+        let report = Rc::clone(report);
+        move |on| report(Event::RealSoundServer(on))
     });
     view.on_pick_profile_setting({
         let report = Rc::clone(report);

@@ -353,6 +353,7 @@ impl FolderInputs {
                 .collect(),
             controllers: Vec::new(),
             wayland: self.wayland.clone(),
+            sound_server: None,
             // The folders are judged alone: nothing runs.
             environment: Vec::new(),
             program: PathBuf::new(),
@@ -968,6 +969,7 @@ impl Worker {
         settings.data_folder.clone_from(&more.data_folder);
         settings.extra_folders.clone_from(&more.extra_folders);
         settings.sandbox_off = more.sandbox_off;
+        settings.real_sound_server = more.real_sound_server;
         settings.profile_switches.clone_from(&more.profile_switches);
         settings.proton.clone_from(&more.proton);
         settings
@@ -1187,6 +1189,10 @@ impl Worker {
             Event::SandboxOff(off) => {
                 self.more.sandbox_off = off;
                 self.changed(Spot::Sandbox);
+            }
+            Event::RealSoundServer(on) => {
+                self.more.real_sound_server = on;
+                self.changed(Spot::RealSoundServer);
             }
             Event::Play => self.begin(Kind::Game),
             Event::ResetWindowsFolder => self.begin(Kind::Reset),
@@ -1937,6 +1943,7 @@ impl Worker {
             },
             advanced: shown::AdvancedSettings {
                 sandbox_off: settings.sandbox_off,
+                real_sound_server: Some(settings.real_sound_server),
                 // The picture profile's settings come with the presets.
                 profile: Vec::new(),
                 changed: !recommended(Part::Advanced),

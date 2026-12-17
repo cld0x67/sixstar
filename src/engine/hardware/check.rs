@@ -203,6 +203,11 @@ pub enum Problem {
         needed: u64,
     },
     NoWaylandSession,
+    /// The launcher runs inside a Flatpak sandbox, which lets no program make the sandbox's
+    /// namespaces inside it; `steam` says whether it is Flathub's Steam.
+    FlatpakSandbox {
+        steam: bool,
+    },
     MissingProgram {
         program: &'static str,
         package: Option<&'static str>,
@@ -362,6 +367,7 @@ impl Problem {
             | Self::TooLittleVideoMemory { .. }
             | Self::TooLittleMemory { .. }
             | Self::NoWaylandSession
+            | Self::FlatpakSandbox { .. }
             | Self::MissingProgram { .. }
             | Self::OldProgram { .. }
             | Self::PlainPulseAudio { .. }
@@ -414,7 +420,11 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
     // NVIDIA's own driver alone opens these nodes, and only in the sandbox can it not make them.
     let nvidia = card
         .as_ref()
-        .filter(|card| card.driver.id == DriverId::Nvidia && needs.sandbox != Sandbox::Off)
+        .filter(|card| {
+            card.driver.id == DriverId::Nvidia
+                && needs.sandbox != Sandbox::Off
+                && facts.flatpak.is_none()
+        })
         .map(|_| system::nvidia_devices(computer));
     problems.extend(about_system(needs, &facts, nvidia));
     if card
@@ -425,6 +435,16 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
     }
     // Stable: what blocks stays in its order, and so does the advice.
     problems.sort_by_key(|problem| !problem.blocks());
+    // Flatpak lets no sandbox start inside its own, with the sandbox switch off too, as setup makes
+    // the game's first Windows folder in one: no other fix helps first.
+    if let Some(flatpak) = facts.flatpak {
+        problems.insert(
+            0,
+            Problem::FlatpakSandbox {
+                steam: flatpak.steam,
+            },
+        );
+    }
     Report {
         cards,
         card,
@@ -656,7 +676,8 @@ fn about_nvidia(needs: &Needs) -> Vec<Problem> {
 #[cfg(target_os = "linux")]
 fn about_system(needs: &Needs, facts: &Facts, nvidia: Option<NvidiaDevices>) -> Vec<Problem> {
     let mut problems: Vec<Problem> = about_memory(facts.memory).into_iter().collect();
-    if needs.sandbox != Sandbox::Off {
+    // Inside Flatpak what the sandbox needs cannot help: its own problem stands for all of it.
+    if needs.sandbox != Sandbox::Off && facts.flatpak.is_none() {
         problems.extend(about_sandbox(&needs.sandbox, facts, nvidia));
     }
     problems.extend(match &facts.python {
