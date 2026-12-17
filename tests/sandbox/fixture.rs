@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::io::{FdFlags, fcntl_setfd};
-use sixstar::engine::sandbox::{Error, ExtraFolder, Running, Sandbox};
+use sixstar::engine::sandbox::{Error, ExtraFolder, PadWatch, Running, Sandbox};
 use tempfile::TempDir;
 
 use crate::probe::{self, GREETING, NESTED_QUESTIONS, QUESTIONS, SECRET};
@@ -125,9 +125,31 @@ impl Fixture {
         sandbox.start(File::create(self.path("output")).expect("make the output file"))
     }
 
+    /// Starts a description whose gamepad nodes `watch` chose.
+    pub(crate) fn start_watched(
+        &self,
+        sandbox: &Sandbox,
+        watch: PadWatch,
+    ) -> Result<Running, Error> {
+        sandbox.start_watched(
+            File::create(self.path("output")).expect("make the output file"),
+            Vec::new(),
+            watch,
+        )
+    }
+
     /// Runs a description to its end and returns everything it printed.
     pub(crate) fn run(&self, sandbox: &Sandbox) -> Vec<u8> {
-        let running = self.start(sandbox).unwrap_or_else(|error| {
+        self.run_started(self.start(sandbox))
+    }
+
+    /// [`Self::run`] for a description whose gamepad nodes `watch` chose.
+    pub(crate) fn run_watched(&self, sandbox: &Sandbox, watch: PadWatch) -> Vec<u8> {
+        self.run_started(self.start_watched(sandbox, watch))
+    }
+
+    fn run_started(&self, started: Result<Running, Error>) -> Vec<u8> {
+        let running = started.unwrap_or_else(|error| {
             panic!("the sandbox cannot run here, so this test proves nothing: {error}")
         });
         wait_until("the program ends", || running.try_wait().is_some());

@@ -1,144 +1,14 @@
 //! Which input nodes the Controllers switch gives the game, on fake trees and in the sandbox.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use sixstar::engine::sandbox::{self, InputNode, Sandbox, VirtualPad};
-use tempfile::TempDir;
 
 use crate::fixture::{self, Fixture, wait_until};
 use crate::probe;
-
-/// A fake `/dev`, udev data folder and `/sys` of the test's own.
-struct Trees {
-    root: PathBuf,
-    _folder: TempDir,
-    dev: PathBuf,
-    udev: PathBuf,
-    sys: PathBuf,
-}
-
-impl Trees {
-    fn new() -> Self {
-        let folder = tempfile::Builder::new()
-            .prefix("devices-")
-            .tempdir()
-            .unwrap();
-        let root = fs::canonicalize(folder.path()).unwrap();
-        let trees = Self {
-            dev: root.join("dev"),
-            udev: root.join("udev/data"),
-            sys: root.join("sys"),
-            root,
-            _folder: folder,
-        };
-        for folder in [
-            trees.dev.join("input"),
-            trees.udev.clone(),
-            trees.sys.join("class/input"),
-        ] {
-            fs::create_dir_all(folder).unwrap();
-        }
-        trees
-    }
-
-    /// Writes the udev marks of a device number.
-    fn marked(&self, minor: u32, marks: &[&str]) {
-        let mut entry = String::from("I:1\n");
-        for mark in marks {
-            writeln!(entry, "E:{mark}").unwrap();
-        }
-        fs::write(self.udev.join(format!("c13:{minor}")), entry).unwrap();
-    }
-
-    /// An event node with its device number and udev marks, or no marks file when `marks` is
-    /// `None`.
-    fn event(&self, name: &str, minor: u32, marks: Option<&[&str]>) -> PathBuf {
-        let host = self.dev.join("input").join(name);
-        fs::write(&host, format!("bytes of {name}")).unwrap();
-        let sys = self.sys.join("class/input").join(name);
-        fs::create_dir_all(&sys).unwrap();
-        fs::write(sys.join("dev"), format!("13:{minor}\n")).unwrap();
-        if let Some(marks) = marks {
-            self.marked(minor, marks);
-        }
-        host
-    }
-
-    /// An event node of a virtual input device, under `devices/virtual/input`, with its class
-    /// entry as a link to the event's folder.
-    fn virtual_pad(&self, event: &str, input: &str, minor: u32, marks: &[&str]) -> PathBuf {
-        let host = self.dev.join("input").join(event);
-        fs::write(&host, format!("bytes of {event}")).unwrap();
-        let folder = self.sys.join("devices/virtual/input").join(input);
-        let event_folder = folder.join(event);
-        fs::create_dir_all(&event_folder).unwrap();
-        fs::write(event_folder.join("dev"), format!("13:{minor}\n")).unwrap();
-        fs::write(event_folder.join("name"), format!("{input}\n")).unwrap();
-        symlink(format!("../../{input}"), event_folder.join("device")).unwrap();
-        symlink(
-            format!("../../devices/virtual/input/{input}/{event}"),
-            self.sys.join("class/input").join(event),
-        )
-        .unwrap();
-        self.marked(minor, marks);
-        host
-    }
-
-    /// Gives the event node the sysfs device its `device` link names, without a hidraw node.
-    fn device(&self, event: &str) {
-        let link = self.sys.join("class/input").join(event).join("device");
-        if link.symlink_metadata().is_ok() {
-            return;
-        }
-        let target = self
-            .sys
-            .join("devices")
-            .join(event)
-            .join("input")
-            .join(format!("input_{event}"));
-        fs::create_dir_all(&target).unwrap();
-        symlink(
-            format!("../../../devices/{event}/input/input_{event}"),
-            &link,
-        )
-        .unwrap();
-    }
-
-    /// Hangs another event node from the sysfs device of `owner`.
-    fn share(&self, event: &str, owner: &str) {
-        let target = self
-            .sys
-            .join("devices")
-            .join(owner)
-            .join("input")
-            .join(format!("input_{event}"));
-        fs::create_dir_all(&target).unwrap();
-        symlink(
-            format!("../../../devices/{owner}/input/input_{event}"),
-            self.sys.join("class/input").join(event).join("device"),
-        )
-        .unwrap();
-    }
-
-    /// A hidraw sysfs entry for the event node's HID device, and its node under `dev` when
-    /// `mode` is `Some`.
-    fn hidraw(&self, event: &str, hidraw: &str, mode: Option<u32>) -> PathBuf {
-        self.device(event);
-        let folder = self.sys.join("devices").join(event).join("hidraw");
-        fs::create_dir_all(&folder).unwrap();
-        fs::create_dir_all(folder.join(hidraw)).unwrap();
-        fs::create_dir_all(folder.join("not-a-node")).unwrap();
-        let host = self.dev.join(hidraw);
-        if let Some(mode) = mode {
-            fs::write(&host, format!("bytes of {hidraw}")).unwrap();
-            fs::set_permissions(&host, fs::Permissions::from_mode(mode)).unwrap();
-        }
-        host
-    }
-}
+use crate::trees::Trees;
 
 #[test]
 fn only_the_event_nodes_udev_marks_as_joysticks_are_chosen() {
@@ -494,7 +364,7 @@ fn a_sandbox_shows_only_the_chosen_gamepad_nodes() {
     fs::create_dir_all(&by_id).unwrap();
     fs::write(by_id.join("entry"), "link").unwrap();
 
-    let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    let (watch, chosen) = trees.watched();
     assert_eq!(
         chosen,
         [InputNode {
@@ -521,7 +391,7 @@ fn a_sandbox_shows_only_the_chosen_gamepad_nodes() {
     ];
     let on = sandbox_with(&fixture, chosen.clone(), &asked);
     assert_eq!(
-        probe::answers(&fixture::text(fixture.run(&on))),
+        probe::answers(&fixture::text(fixture.run_watched(&on, watch))),
         format!(
             "list /dev/input = event20\n\
              list /dev = {}\n\
@@ -567,7 +437,7 @@ fn a_virtual_pad_shows_its_sys_entries_read_only() {
     trees.device("event41");
     trees.virtual_pad("event42", "input42", 102, &["ID_INPUT_KEYBOARD=1"]);
     trees.virtual_pad("event43", "input43", 103, &joystick);
-    let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    let (watch, chosen) = trees.watched();
     assert_eq!(
         chosen,
         [
@@ -616,7 +486,7 @@ fn a_virtual_pad_shows_its_sys_entries_read_only() {
     ];
     let sandbox = sandbox_with(&fixture, chosen.clone(), &asked);
     assert_eq!(
-        probe::answers(&fixture::text(fixture.run(&sandbox))),
+        probe::answers(&fixture::text(fixture.run_watched(&sandbox, watch))),
         "list /dev/input = event40 event41 event43\n\
          list /sys/class/input = event40 event43\n\
          list /sys/devices/virtual/input = input40 input43\n\
@@ -647,8 +517,9 @@ fn a_virtual_pad_shows_its_sys_entries_read_only() {
         "list /sys/devices/virtual".to_owned(),
     ];
     let sandbox = sandbox_with(&fixture, only_real, &asked);
+    let (watch, _) = trees.watched();
     assert_eq!(
-        probe::answers(&fixture::text(fixture.run(&sandbox))),
+        probe::answers(&fixture::text(fixture.run_watched(&sandbox, watch))),
         "list /sys/class/input = No such file or directory\n\
          list /sys/devices/virtual = No such file or directory"
     );
@@ -661,7 +532,7 @@ fn a_virtual_pad_gone_before_the_sandbox_starts_is_skipped() {
     let pad = trees.virtual_pad("event40", "input40", 100, &joystick);
     trees.event("event41", 101, Some(&joystick));
     trees.device("event41");
-    let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    let (watch, chosen) = trees.watched();
     assert_eq!(
         chosen,
         [
@@ -696,7 +567,7 @@ fn a_virtual_pad_gone_before_the_sandbox_starts_is_skipped() {
     ];
     let sandbox = sandbox_with(&fixture, chosen, &asked);
     assert_eq!(
-        probe::answers(&fixture::text(fixture.run(&sandbox))),
+        probe::answers(&fixture::text(fixture.run_watched(&sandbox, watch))),
         "list /dev/input = event41\n\
          list /sys/class/input = No such file or directory\n\
          list /sys/devices/virtual = No such file or directory"
@@ -709,7 +580,7 @@ fn a_node_gone_before_the_sandbox_starts_is_skipped() {
     let joystick = ["ID_INPUT_JOYSTICK=1"];
     trees.event("event20", 80, Some(&joystick));
     trees.event("event21", 81, Some(&joystick));
-    let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    let (watch, chosen) = trees.watched();
     assert_eq!(
         chosen,
         [
@@ -739,7 +610,7 @@ fn a_node_gone_before_the_sandbox_starts_is_skipped() {
     ];
     let sandbox = sandbox_with(&fixture, chosen, &asked);
     assert_eq!(
-        probe::answers(&fixture::text(fixture.run(&sandbox))),
+        probe::answers(&fixture::text(fixture.run_watched(&sandbox, watch))),
         "list /dev/input = event20\n\
          read /dev/input/event21 = No such file or directory\n\
          open /dev/input/event21 = No such file or directory\n\
@@ -753,7 +624,7 @@ fn a_pad_added_after_the_start_is_not_seen_inside() {
     let trees = Trees::new();
     let joystick = ["ID_INPUT_JOYSTICK=1"];
     trees.event("event20", 80, Some(&joystick));
-    let chosen = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    let (watch, chosen) = trees.watched();
     assert_eq!(
         chosen,
         [InputNode {
@@ -772,7 +643,7 @@ fn a_pad_added_after_the_start_is_not_seen_inside() {
         "list /sys/class/input".to_owned(),
     ];
     let sandbox = sandbox_with(&fixture, chosen, &asked);
-    let running = fixture.start(&sandbox).unwrap();
+    let running = fixture.start_watched(&sandbox, watch).unwrap();
 
     trees.virtual_pad("event21", "input21", 81, &joystick);
     assert_eq!(

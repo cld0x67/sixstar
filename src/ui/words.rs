@@ -635,6 +635,7 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
         | Error::Variable(_)
         | Error::NoWaylandSocket(_)
         | Error::OutputIsATerminal
+        | Error::Unwatched
         | Error::Setup { .. }
         | Error::Start(_) => FAULT.to_owned(),
     }
@@ -1096,9 +1097,40 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
         | Error::NotAFullPath(_)
         | Error::Missing(_)
         | Error::Unreadable { .. }
-        | Error::OutputIsATerminal => FAULT.to_owned(),
+        | Error::OutputIsATerminal
+        | Error::Unwatched => FAULT.to_owned(),
     }
 }
+
+/// The line after a game the launcher stopped because a device took the place of a controller the
+/// game was given.
+#[cfg(target_os = "linux")]
+#[expect(
+    dead_code,
+    reason = "the window shows it once its game job hands the outcome's breach to the game page"
+)]
+pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
+    match breach {
+        sandbox::Breach::Taken { .. } => {
+            "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or other new device \
+             took a controller's place."
+        }
+        sandbox::Breach::Lost => {
+            "PLACEHOLDER(copy) The game was stopped because its controllers could no longer be \
+             watched."
+        }
+    }
+}
+
+/// Beside Play while a game runs without the controllers plugged in, because they could not be
+/// watched.
+#[cfg(target_os = "linux")]
+#[expect(
+    dead_code,
+    reason = "the window shows it once its game job hands the game's withheld pads to the game page"
+)]
+pub(crate) const PADS_UNWATCHED: &str =
+    "PLACEHOLDER(copy) The game started without controllers because they couldn't be watched.";
 
 /// A1 to A4.
 #[cfg(target_os = "linux")]

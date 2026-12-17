@@ -29,6 +29,8 @@ use sixstar::engine::list::{CardMaker, List, Lists, Setting};
 #[cfg(target_os = "linux")]
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
+use sixstar::engine::sandbox::Breach;
+#[cfg(target_os = "linux")]
 use sixstar::engine::setup::{self, Event, Files, Host, Ready};
 #[cfg(target_os = "linux")]
 use sixstar::engine::state::{DataFolder, Folders, Profile, RunLog, Settings, StartError, State};
@@ -262,6 +264,9 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
         launch::start(start, &desktop, told)
     }
     .map_err(|error| error.to_string())?;
+    if let Some(error) = game.pads_withheld() {
+        say(&format!("the game gets no controllers this time: {error}"));
+    }
     match launch::stop_on_signals(game.stopper()) {
         Ok(signals) => Ok((game, signals)),
         Err(error) => {
@@ -423,7 +428,17 @@ pub(crate) fn news(before: &Status, now: &Status) -> Option<String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn ending(outcome: &Outcome) -> String {
     let mut text = match &outcome.ending.verdict {
-        Verdict::Stopped => "the game was stopped".to_owned(),
+        Verdict::Stopped => match &outcome.breach {
+            Some(Breach::Taken { node }) => format!(
+                "the game was stopped: {} took the device number of a controller it was given and \
+                 is not marked as a controller",
+                node.display()
+            ),
+            Some(Breach::Lost) => {
+                "the game was stopped: its controllers could no longer be watched".to_owned()
+            }
+            None => "the game was stopped".to_owned(),
+        },
         Verdict::Ended => "the game ended normally".to_owned(),
         Verdict::Crashed(crash) => {
             let mut text = "the game crashed".to_owned();
@@ -459,9 +474,12 @@ pub(crate) fn say(line: &str) {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::path::PathBuf;
+
     use sixstar::engine::hardware::{Driver, DriverId, Kind, Maker};
+    use sixstar::engine::launch::KeptAwake;
     use sixstar::engine::list::{Choice, Preset, Size, Source, When};
-    use sixstar::engine::watch::Crash;
+    use sixstar::engine::watch::{Crash, Ending};
 
     use super::*;
 
@@ -742,5 +760,36 @@ mod tests {
             exit_code(&crash, Some(15)),
         ];
         assert_eq!(codes, [0, 0, 143, 130, 129, 1, 1, 1]);
+    }
+
+    #[test]
+    fn ending_says_why_the_launcher_stopped_the_game_itself() {
+        let stopped = |breach| Outcome {
+            ending: Ending {
+                verdict: Verdict::Stopped,
+                last_lines: Vec::new(),
+            },
+            log: PathBuf::from("/data/logs/sixstar-run-000001.log"),
+            kept_awake: KeptAwake::Nobody,
+            breach,
+        };
+        let taken = Breach::Taken {
+            node: PathBuf::from("/dev/input/event20"),
+        };
+        assert_eq!(
+            [
+                ending(&stopped(Some(taken))),
+                ending(&stopped(Some(Breach::Lost))),
+                ending(&stopped(None)),
+            ],
+            [
+                "the game was stopped: /dev/input/event20 took the device number of a controller \
+                 it was given and is not marked as a controller; its log is \
+                 /data/logs/sixstar-run-000001.log",
+                "the game was stopped: its controllers could no longer be watched; its log is \
+                 /data/logs/sixstar-run-000001.log",
+                "the game was stopped; its log is /data/logs/sixstar-run-000001.log",
+            ]
+        );
     }
 }

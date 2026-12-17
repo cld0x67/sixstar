@@ -1,0 +1,194 @@
+//! A fake `/dev`, udev data folder and `/sys` of a test's own, where input devices come and go.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+
+use sixstar::engine::sandbox::{Devices, InputNode, PadWatch};
+use tempfile::TempDir;
+
+pub(crate) struct Trees {
+    pub(crate) root: PathBuf,
+    _folder: TempDir,
+    pub(crate) dev: PathBuf,
+    pub(crate) udev: PathBuf,
+    pub(crate) sys: PathBuf,
+}
+
+impl Trees {
+    pub(crate) fn new() -> Self {
+        let folder = tempfile::Builder::new()
+            .prefix("devices-")
+            .tempdir()
+            .unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let trees = Self {
+            dev: root.join("dev"),
+            udev: root.join("udev/data"),
+            sys: root.join("sys"),
+            root,
+            _folder: folder,
+        };
+        for folder in [
+            trees.dev.join("input"),
+            trees.udev.clone(),
+            trees.sys.join("class/input"),
+        ] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        trees
+    }
+
+    pub(crate) fn devices(&self) -> Devices {
+        Devices {
+            dev: self.dev.clone(),
+            udev: self.udev.clone(),
+            sys: self.sys.clone(),
+        }
+    }
+
+    /// The pads chosen as the launcher chooses them: under a watch that began first.
+    pub(crate) fn watched(&self) -> (PadWatch, Vec<InputNode>) {
+        let mut watch = PadWatch::begin(&self.devices()).unwrap();
+        let chosen = watch.select();
+        (watch, chosen)
+    }
+
+    /// Writes the udev marks of a device number.
+    pub(crate) fn marked(&self, minor: u32, marks: &[&str]) {
+        self.entry(minor, 1, marks);
+    }
+
+    /// Writes udev's entry for a device number, whose device udev first saw at `initialized`.
+    pub(crate) fn entry(&self, minor: u32, initialized: u32, marks: &[&str]) {
+        let mut entry = format!("I:{initialized}\n");
+        for mark in marks {
+            writeln!(entry, "E:{mark}").unwrap();
+        }
+        fs::write(self.udev.join(format!("c13:{minor}")), entry).unwrap();
+    }
+
+    /// An event node with its device number and udev marks, or no marks file when `marks` is
+    /// `None`.
+    pub(crate) fn event(&self, name: &str, minor: u32, marks: Option<&[&str]>) -> PathBuf {
+        let host = self.dev.join("input").join(name);
+        fs::write(&host, format!("bytes of {name}")).unwrap();
+        let sys = self.sys.join("class/input").join(name);
+        fs::create_dir_all(&sys).unwrap();
+        fs::write(sys.join("dev"), format!("13:{minor}\n")).unwrap();
+        if let Some(marks) = marks {
+            self.marked(minor, marks);
+        }
+        host
+    }
+
+    /// The event node `event` of a device that arrives: its `/sys` entries first, under the
+    /// device folder `devices/<device>` with its vendor and product, then its node, as the kernel
+    /// makes them. udev's entry comes after, by [`Self::entry`].
+    pub(crate) fn arrive(
+        &self,
+        event: &str,
+        minor: u32,
+        device: &str,
+        (vendor, product): (&str, &str),
+    ) -> PathBuf {
+        let folder = self.sys.join("devices").join(device);
+        fs::create_dir_all(folder.join("id")).unwrap();
+        fs::write(folder.join("id/vendor"), format!("{vendor}\n")).unwrap();
+        fs::write(folder.join("id/product"), format!("{product}\n")).unwrap();
+        let class = self.sys.join("class/input").join(event);
+        fs::create_dir_all(&class).unwrap();
+        fs::write(class.join("dev"), format!("13:{minor}\n")).unwrap();
+        symlink(format!("../../../devices/{device}"), class.join("device")).unwrap();
+        let host = self.dev.join("input").join(event);
+        fs::write(&host, format!("bytes of {event}")).unwrap();
+        host
+    }
+
+    /// The device of `event` leaves: the kernel takes its node and its `/sys` entry, udev its
+    /// entry.
+    pub(crate) fn leave(&self, event: &str, minor: u32) {
+        fs::remove_file(self.dev.join("input").join(event)).unwrap();
+        fs::remove_dir_all(self.sys.join("class/input").join(event)).unwrap();
+        fs::remove_file(self.udev.join(format!("c13:{minor}"))).unwrap();
+    }
+
+    /// An event node of a virtual input device, under `devices/virtual/input`, with its class
+    /// entry as a link to the event's folder.
+    pub(crate) fn virtual_pad(
+        &self,
+        event: &str,
+        input: &str,
+        minor: u32,
+        marks: &[&str],
+    ) -> PathBuf {
+        let host = self.dev.join("input").join(event);
+        fs::write(&host, format!("bytes of {event}")).unwrap();
+        let folder = self.sys.join("devices/virtual/input").join(input);
+        let event_folder = folder.join(event);
+        fs::create_dir_all(&event_folder).unwrap();
+        fs::write(event_folder.join("dev"), format!("13:{minor}\n")).unwrap();
+        fs::write(event_folder.join("name"), format!("{input}\n")).unwrap();
+        symlink(format!("../../{input}"), event_folder.join("device")).unwrap();
+        symlink(
+            format!("../../devices/virtual/input/{input}/{event}"),
+            self.sys.join("class/input").join(event),
+        )
+        .unwrap();
+        self.marked(minor, marks);
+        host
+    }
+
+    /// Gives the event node the sysfs device its `device` link names, without a hidraw node.
+    pub(crate) fn device(&self, event: &str) {
+        let link = self.sys.join("class/input").join(event).join("device");
+        if link.symlink_metadata().is_ok() {
+            return;
+        }
+        let target = self
+            .sys
+            .join("devices")
+            .join(event)
+            .join("input")
+            .join(format!("input_{event}"));
+        fs::create_dir_all(&target).unwrap();
+        symlink(
+            format!("../../../devices/{event}/input/input_{event}"),
+            &link,
+        )
+        .unwrap();
+    }
+
+    /// Hangs another event node from the sysfs device of `owner`.
+    pub(crate) fn share(&self, event: &str, owner: &str) {
+        let target = self
+            .sys
+            .join("devices")
+            .join(owner)
+            .join("input")
+            .join(format!("input_{event}"));
+        fs::create_dir_all(&target).unwrap();
+        symlink(
+            format!("../../../devices/{owner}/input/input_{event}"),
+            self.sys.join("class/input").join(event).join("device"),
+        )
+        .unwrap();
+    }
+
+    /// A hidraw sysfs entry for the event node's HID device, and its node under `dev` when
+    /// `mode` is `Some`.
+    pub(crate) fn hidraw(&self, event: &str, hidraw: &str, mode: Option<u32>) -> PathBuf {
+        self.device(event);
+        let folder = self.sys.join("devices").join(event).join("hidraw");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder.join(hidraw)).unwrap();
+        fs::create_dir_all(folder.join("not-a-node")).unwrap();
+        let host = self.dev.join(hidraw);
+        if let Some(mode) = mode {
+            fs::write(&host, format!("bytes of {hidraw}")).unwrap();
+            fs::set_permissions(&host, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        host
+    }
+}

@@ -12,6 +12,7 @@ mod bench;
 )]
 mod computer;
 mod fixture;
+mod pads;
 mod plan;
 mod play;
 mod real;
@@ -24,3 +25,9 @@ mod recording;
 mod signals;
 mod sound;
 mod start;
+#[path = "../sandbox/trees.rs"]
+#[expect(
+    dead_code,
+    reason = "the sandbox tests' device trees, of which these tests use a part"
+)]
+mod trees;

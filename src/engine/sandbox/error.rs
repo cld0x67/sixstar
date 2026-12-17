@@ -26,6 +26,9 @@ pub enum Error {
     NoWaylandSocket(PathBuf),
     #[error("the game's output cannot go to a terminal: the game could type into it")]
     OutputIsATerminal,
+    /// Gamepad nodes reach the game only when the watch that chose them guards them.
+    #[error("gamepad nodes cannot be given without the watch that chose them")]
+    Unwatched,
     /// Bubblewrap, or the step inside it before the game, gave up.
     #[error("the sandbox could not be set up: {message}")]
     Setup { message: String },
