@@ -15,8 +15,9 @@ use serde_json::Value;
 
 use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as FetchStep};
-use sixstar::engine::launch::{self, Desktop, Game, Start};
+use sixstar::engine::launch::{self, Desktop, Game, Isolation, Start};
 use sixstar::engine::list::Lists;
+use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
     Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
 };
@@ -24,6 +25,7 @@ use sixstar::engine::state::{DataFolder, Settings};
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
 
+use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
 const R15: &str = "The game is already running. Stop it first.";
@@ -36,6 +38,15 @@ const B12: &str = "Your desktop can't limit the game's window, so the game could
                    clipboard or record the screen.";
 const B16: &str = "Plug in your controller before you press Play: the game won't see one plugged \
                    in later.";
+const BREACH_TAKEN: &str = "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or \
+                            other new device took a controller's place.";
+const PADS_UNWATCHED: &str = "PLACEHOLDER(copy) The game started without controllers because \
+                              they couldn't be watched.";
+const JOYSTICK: [&str; 1] = ["ID_INPUT_JOYSTICK=1"];
+const PAD: &str = "pci0000:00/usb1/1-2/1-2:1.0/input/input20";
+const PAD_ID: (&str, &str) = ("045e", "02ea");
+const KEYBOARD_DEVICE: &str = "pci0000:00/usb1/1-3/1-3:1.0/input/input31";
+const KEYBOARD_ID: (&str, &str) = ("046d", "c31c");
 const R21: &str = "This version of Sixstar can't give the game the network yet.";
 const D3: &str = "Sixstar keeps its files apart from the game's, so the data folder can't be in \
                   or around the game folder. Choose another data folder in More settings.";
@@ -260,6 +271,31 @@ fn started(
         return launch::start(start, desktop, |_| {});
     }
     launch::start(start, desktop, told)
+}
+
+/// The device trees a start takes its pads from, in the person's home.
+fn devices_in(home: &Path) -> Devices {
+    let root = home.join("devices");
+    Devices {
+        dev: root.join("dev"),
+        udev: root.join("udev/data"),
+        sys: root.join("sys"),
+    }
+}
+
+/// Starts as `started` does, with the pads from the fake device trees in the person's home.
+fn started_with_trees(
+    start: &Start,
+    desktop: &Desktop,
+    told: Box<dyn FnMut(Reach) + Send>,
+) -> Result<Game, launch::StartError> {
+    let mut start = start.clone();
+    if let Isolation::Sandbox(fence) = &mut start.isolation
+        && fence.controllers.is_some()
+    {
+        fence.controllers = Some(devices_in(&desktop.host.person_home));
+    }
+    started(&start, desktop, told)
 }
 
 /// A reset that lays the Windows folder out anew, or waits for `go` when `setup.txt` says `wait`.
@@ -1034,6 +1070,92 @@ fn running_in_the_sandbox_says_what_holds_under_the_line() {
     );
     run.handle(Event::Stop);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
+}
+
+/// SB4-a: after the watch stopped the game, the window says why in place of R8.
+#[test]
+fn a_stop_by_the_controller_watch_says_why_in_the_window() {
+    let home = Home::new("play-watch-stop");
+    let mut settings = picked(&home);
+    settings.sandbox_off = false;
+    settings.controllers = true;
+    settings.microphone = false;
+    keep(&home, &settings);
+    let trees = Trees::under(home.root.join("devices"));
+    trees.arrive("event20", 80, PAD, PAD_ID, Kind::Pad);
+    trees.entry(80, 1001, &JOYSTICK);
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let check = FakeCheck {
+        wayland: Some(wayland(&home)),
+        ..FakeCheck::default()
+    };
+    let mut run = Run::start_with(
+        &home,
+        &check,
+        Parts {
+            start: started_with_trees,
+            ..parts()
+        },
+    );
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = running(&mut run, Phase::Starting);
+    assert_eq!(
+        shown.stage,
+        Stage::Running(Running {
+            phase: Phase::Starting,
+            lines: vec![B12.to_owned(), B16.to_owned()],
+        })
+    );
+    trees.leave("event20", 80);
+    trees.arrive("event20", 80, KEYBOARD_DEVICE, KEYBOARD_ID, Kind::Keyboard);
+    let shown = run.until("stopped by the watch", |screen| {
+        screen.stage == Stage::Advised(BREACH_TAKEN.to_owned())
+    });
+    assert_eq!(shown.stage, Stage::Advised(BREACH_TAKEN.to_owned()));
+}
+
+/// SB4-c: while the watch cannot begin, the game runs without pads and the window says so in
+/// place of B16.
+#[test]
+fn pads_withheld_because_the_watch_cannot_begin_are_said_in_the_window() {
+    let home = Home::new("play-pads-unwatched");
+    let mut settings = picked(&home);
+    settings.sandbox_off = false;
+    settings.controllers = true;
+    settings.microphone = false;
+    keep(&home, &settings);
+    let trees = Trees::under(home.root.join("devices"));
+    trees.arrive("event20", 80, PAD, PAD_ID, Kind::Pad);
+    trees.entry(80, 1001, &JOYSTICK);
+    let class = trees.sys.join("class/input");
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o100)).unwrap();
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let check = FakeCheck {
+        wayland: Some(wayland(&home)),
+        ..FakeCheck::default()
+    };
+    let mut run = Run::start_with(
+        &home,
+        &check,
+        Parts {
+            start: started_with_trees,
+            ..parts()
+        },
+    );
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = running(&mut run, Phase::Starting);
+    assert_eq!(
+        shown.stage,
+        Stage::Running(Running {
+            phase: Phase::Starting,
+            lines: vec![B12.to_owned(), PADS_UNWATCHED.to_owned()],
+        })
+    );
+    run.handle(Event::Stop);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    fs::set_permissions(&class, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// C3-m: once the system check names the card, the update check picks larp for its maker.

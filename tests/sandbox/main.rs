@@ -10,7 +10,9 @@ mod compositor;
 mod connection;
 mod controllers;
 mod fixture;
+mod pad_watch;
 mod probe;
+mod trees;
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -25,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
-use sixstar::engine::sandbox::{self, Running, Sandbox};
+use sixstar::engine::sandbox::{self, Devices, PadWatch, Running, Sandbox};
 
 use fixture::{
     Fixture, GIVEN, KEY, LEAVE, Launcher, SOCKETS, answer_at, be_the_launcher, extra, outside,
@@ -323,11 +325,21 @@ fn only_the_graphics_devices_of_the_host_are_there() {
         .filter(|name| *name == "dri" || *name == "ntsync" || name.starts_with("nvidia"))
         .cloned()
         .collect();
-    let chosen = sandbox::select_controllers(
-        Path::new("/dev"),
-        Path::new("/run/udev/data"),
-        Path::new("/sys"),
-    );
+    // As the launcher chooses: under a watch where the host lets one begin.
+    let (watch, chosen) = match PadWatch::begin(&Devices::host()) {
+        Ok(mut watch) => {
+            let chosen = watch.select();
+            (Some(watch), chosen)
+        }
+        Err(_) => (
+            None,
+            sandbox::select_controllers(
+                Path::new("/dev"),
+                Path::new("/run/udev/data"),
+                Path::new("/sys"),
+            ),
+        ),
+    };
     let keyboard_or_mouse = controllers::host_keyboard_or_mouse();
     for event in &keyboard_or_mouse {
         let inside = PathBuf::from(format!("/dev/input/{event}"));
@@ -382,10 +394,11 @@ fn only_the_graphics_devices_of_the_host_are_there() {
     }
     let mut sandbox = fixture.sandbox(&asked);
     sandbox.controllers = chosen;
-    assert_eq!(
-        probe::answers(&fixture::text(fixture.run(&sandbox))),
-        answers.join("\n")
-    );
+    let output = match watch {
+        Some(watch) => fixture.run_watched(&sandbox, watch),
+        None => fixture.run(&sandbox),
+    };
+    assert_eq!(probe::answers(&fixture::text(output)), answers.join("\n"));
 
     let control = fixture.outside(&asked);
     let seen = control.lines().next().unwrap();

@@ -1,7 +1,34 @@
 //! Chooses the input nodes of a gamepad that the game may reach.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+
+use super::input_id::{self, Description};
+
+/// Where a computer keeps its device nodes, udev's marks for them and the kernel's account of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Devices {
+    /// The device nodes, `/dev`.
+    pub dev: PathBuf,
+    /// udev's data folder, `/run/udev/data`.
+    pub udev: PathBuf,
+    /// The kernel's account, `/sys`.
+    pub sys: PathBuf,
+}
+
+impl Devices {
+    /// This computer's own.
+    #[must_use]
+    pub fn host() -> Self {
+        Self {
+            dev: PathBuf::from("/dev"),
+            udev: PathBuf::from("/run/udev/data"),
+            sys: PathBuf::from("/sys"),
+        }
+    }
+}
 
 /// One input node the game gets: its path on the host and its path inside the sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,25 +53,79 @@ pub struct VirtualPad {
     pub target: PathBuf,
 }
 
+/// A chosen pad: its node, its device number and the kernel's description of its device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Pad {
+    pub(super) node: InputNode,
+    pub(super) number: Number,
+    pub(super) description: Option<Description>,
+}
+
+/// A character device's number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Number {
+    major: u32,
+    minor: u32,
+}
+
 /// The event nodes under `dev` that udev marks as a joystick and neither as a keyboard nor as a
 /// mouse, each alone: no raw `hidraw` node is ever chosen.
 pub fn select(dev: &Path, udev: &Path, sys: &Path) -> Vec<InputNode> {
+    pads(dev, udev, sys)
+        .into_iter()
+        .map(|pad| pad.node)
+        .collect()
+}
+
+/// [`select`], with each node's device number and kernel description.
+pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
     let input = dev.join("input");
-    let mut nodes = Vec::new();
+    let mut pads = Vec::new();
     for name in super::names(&input).unwrap_or_default() {
         let Some(event) = name.to_str().filter(|name| numbered("event", name)) else {
             continue;
         };
-        if !marked_joystick(udev, sys, event) {
+        // A missing or unreadable device number, entry or database does not mark the node.
+        let Some(number) = Number::of(sys, OsStr::new(event)) else {
+            continue;
+        };
+        let Ok(entry) = number.entry(udev) else {
+            continue;
+        };
+        if !gamepad_alone(&entry) {
             continue;
         }
         let Some(mut node) = chosen(dev, input.join(event)) else {
             continue;
         };
         node.sysfs = virtual_pad(sys, event);
-        nodes.push(node);
+        let description =
+            input_id::describe(&sys.join("class/input").join(event).join("device")).ok();
+        pads.push(Pad {
+            node,
+            number,
+            description,
+        });
     }
-    nodes
+    pads
+}
+
+impl Number {
+    /// The number of the input node `name`, as `<sys>/class/input/<name>/dev` gives it.
+    pub(super) fn of(sys: &Path, name: &OsStr) -> Option<Self> {
+        let number = fs::read_to_string(sys.join("class/input").join(name).join("dev")).ok()?;
+        let (major, minor) = number.trim().split_once(':')?;
+        Some(Self {
+            major: major.parse().ok()?,
+            minor: minor.parse().ok()?,
+        })
+    }
+
+    /// udev's entry for the device with this number.
+    pub(super) fn entry(self, udev: &Path) -> io::Result<String> {
+        let Self { major, minor } = self;
+        fs::read_to_string(udev.join(format!("c{major}:{minor}")))
+    }
 }
 
 /// Whether `name` is `eventN`, with a number of digits after the word.
@@ -54,21 +135,8 @@ fn numbered(prefix: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the udev database marks the event node as a joystick and neither as a keyboard nor as
-/// a mouse. A missing or unreadable device number, entry or database does not mark it.
-fn marked_joystick(udev: &Path, sys: &Path, event: &str) -> bool {
-    let Ok(number) = fs::read_to_string(sys.join("class/input").join(event).join("dev")) else {
-        return false;
-    };
-    let Some((major, minor)) = number.trim().split_once(':') else {
-        return false;
-    };
-    let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else {
-        return false;
-    };
-    let Ok(entry) = fs::read_to_string(udev.join(format!("c{major}:{minor}"))) else {
-        return false;
-    };
+/// Whether a udev entry marks its device as a joystick and neither as a keyboard nor as a mouse.
+pub(super) fn gamepad_alone(entry: &str) -> bool {
     let marked = |property: &str| {
         entry.lines().any(|line| {
             line.strip_prefix("E:")

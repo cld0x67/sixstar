@@ -1532,7 +1532,10 @@ impl Worker {
             }
             Told::Ended(outcome) => {
                 self.after = Some(match outcome.ending.verdict {
-                    Verdict::Stopped => Stage::Stopped,
+                    Verdict::Stopped => match &outcome.breach {
+                        Some(breach) => Stage::Advised(words::breach(breach).to_owned()),
+                        None => Stage::Stopped,
+                    },
                     Verdict::Ended => Stage::Closed,
                     Verdict::Crashed(_) => Stage::Crashed(outcome.ending.last_lines),
                 });
@@ -2542,6 +2545,9 @@ fn job_stage(job: &Underway) -> Stage {
             }
             if started.fenced_controllers {
                 lines.push(words::PLUG_IN_FIRST.to_owned());
+            }
+            if started.pads_unwatched {
+                lines.push(words::PADS_UNWATCHED.to_owned());
             }
             lines.extend(
                 started

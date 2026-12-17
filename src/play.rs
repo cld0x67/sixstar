@@ -40,7 +40,7 @@ use sixstar::engine::list::{CardMaker, List, Setting};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
-use sixstar::engine::sandbox;
+use sixstar::engine::sandbox::{self, Breach};
 #[cfg(target_os = "linux")]
 use sixstar::engine::setup::{self, Event, Files, Host, Ready};
 #[cfg(target_os = "linux")]
@@ -298,6 +298,9 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
         launch::start(start, &desktop, told)
     }
     .map_err(|error| error.to_string())?;
+    if let Some(error) = game.pads_withheld() {
+        say(&format!("the game gets no controllers this time: {error}"));
+    }
     match launch::stop_on_signals(game.stopper()) {
         Ok(signals) => Ok((game, signals)),
         Err(error) => {
@@ -459,7 +462,7 @@ pub(crate) fn news(before: &Status, now: &Status) -> Option<String> {
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn ending(outcome: &Outcome) -> String {
     let mut text = match &outcome.ending.verdict {
-        Verdict::Stopped => "the game was stopped".to_owned(),
+        Verdict::Stopped => stopped(outcome),
         Verdict::Ended => "the game ended normally".to_owned(),
         Verdict::Crashed(crash) => {
             let mut text = "the game crashed".to_owned();
@@ -474,6 +477,28 @@ pub(crate) fn ending(outcome: &Outcome) -> String {
     };
     write!(text, "; its log is {}", outcome.log.display()).expect("a string takes every text");
     text
+}
+
+/// Why a stopped game stopped: on Linux the controller watch may have stopped it.
+#[cfg(target_os = "linux")]
+fn stopped(outcome: &Outcome) -> String {
+    match &outcome.breach {
+        Some(Breach::Taken { node }) => format!(
+            "the game was stopped: {} took the device number of a controller it was given and is \
+             not marked as a controller",
+            node.display()
+        ),
+        Some(Breach::Lost) => {
+            "the game was stopped: its controllers could no longer be watched".to_owned()
+        }
+        None => "the game was stopped".to_owned(),
+    }
+}
+
+/// Why a stopped game stopped: Windows runs no controller watch.
+#[cfg(windows)]
+fn stopped(_outcome: &Outcome) -> String {
+    "the game was stopped".to_owned()
 }
 
 /// 0 after a game that ended normally, 128 and the signal's number after a stop by a signal, 1
@@ -498,8 +523,9 @@ mod tests {
     use std::path::PathBuf;
 
     use sixstar::engine::hardware::{Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
+    use sixstar::engine::launch::KeptAwake;
     use sixstar::engine::list::{Choice, Preset, Size, Source, When};
-    use sixstar::engine::watch::Crash;
+    use sixstar::engine::watch::{Crash, Ending};
 
     use super::*;
 
@@ -848,5 +874,36 @@ mod tests {
         .expect("advice alone lets the game start");
         assert_eq!(passed.problems, [Problem::HdrOnNvidia]);
         assert_eq!(asked, Some((Sandbox::Off, true, PathBuf::from("/data"))));
+    }
+
+    #[test]
+    fn ending_says_why_the_launcher_stopped_the_game_itself() {
+        let stopped = |breach| Outcome {
+            ending: Ending {
+                verdict: Verdict::Stopped,
+                last_lines: Vec::new(),
+            },
+            log: PathBuf::from("/data/logs/sixstar-run-000001.log"),
+            kept_awake: KeptAwake::Nobody,
+            breach,
+        };
+        let taken = Breach::Taken {
+            node: PathBuf::from("/dev/input/event20"),
+        };
+        assert_eq!(
+            [
+                ending(&stopped(Some(taken))),
+                ending(&stopped(Some(Breach::Lost))),
+                ending(&stopped(None)),
+            ],
+            [
+                "the game was stopped: /dev/input/event20 took the device number of a controller \
+                 it was given and is not marked as a controller; its log is \
+                 /data/logs/sixstar-run-000001.log",
+                "the game was stopped: its controllers could no longer be watched; its log is \
+                 /data/logs/sixstar-run-000001.log",
+                "the game was stopped; its log is /data/logs/sixstar-run-000001.log",
+            ]
+        );
     }
 }

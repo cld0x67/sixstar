@@ -11,7 +11,7 @@ use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
 use crate::engine::list::{Fault, Place, Setting};
-use crate::engine::sandbox::ExtraFolder;
+use crate::engine::sandbox::{Devices, ExtraFolder};
 use crate::engine::setup::{self, Ready};
 use crate::engine::state::Settings;
 
@@ -112,8 +112,9 @@ pub struct Fence {
     pub sound: bool,
     /// Whether the game hears the desktop's default input. It has a sound input either way.
     pub microphone: bool,
-    /// Whether the game sees the input nodes udev marks as a gamepad.
-    pub controllers: bool,
+    /// The computer whose input nodes udev marks as a gamepad the game sees, or `None` when it sees
+    /// none.
+    pub controllers: Option<Devices>,
     pub wayland: PathBuf,
     /// The one folder the game always may write.
     pub game: PathBuf,
@@ -262,7 +263,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         Isolation::Sandbox(Fence {
             sound: settings.sound,
             microphone: settings.microphone,
-            controllers: settings.controllers,
+            controllers: settings.controllers.then(Devices::host),
             wayland: inputs
                 .wayland
                 .ok_or(PlanError::NoWaylandSession)?
