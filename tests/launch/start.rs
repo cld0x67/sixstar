@@ -343,10 +343,12 @@ fn every_variable_of_the_table_of_settings_reaches_a_sandboxed_game() {
     settings.sound = false;
     let mut expected = String::new();
     let mut echo = String::new();
+    let mut names = Vec::new();
     for allowed in sixstar::engine::list::ALLOWED {
         if allowed.place != sixstar::engine::list::Place::Variable {
             continue;
         }
+        names.push(allowed.name);
         let value = match allowed.values {
             sixstar::engine::list::Values::OneOf(values) => values[0].to_owned(),
             sixstar::engine::list::Values::Whole { least, .. } => least.to_string(),
@@ -358,11 +360,135 @@ fn every_variable_of_the_table_of_settings_reaches_a_sandboxed_game() {
         write!(echo, "printenv {} || echo missing; ", allowed.name).expect("a string takes it");
         writeln!(expected, "{value}").expect("a string takes it");
     }
+    names.sort_unstable();
+    let mut closed = [
+        "LARP_RESOLUTION",
+        "LARP_UPSCALER",
+        "LARP_UPSCALER_SCALE",
+        "LARP_SHARPENING",
+        "LARP_TEXTURE_DETAIL",
+        "LARP_DLSS_PRESET",
+        "LARP_FRAME_GENERATION",
+        "LARP_FRAME_GENERATOR",
+        "LARP_FRAME_RATE",
+        "LARP_REFLEX",
+        "LARP_DISPLAY_MODE",
+        "LARP_HDR",
+        "LARP_HDR_MAX_NITS",
+        "LARP_HDR_PAPER_WHITE",
+        "LARP_PRELOAD_THREADS",
+        "LARP_KEEP_DRAWN_PIPELINES",
+        "LARP_KEEP_WORLD_LOAD",
+        "LARP_PIPELINE_WAIT_MS",
+        "LARP_PIPELINE_BLOBS",
+        "LARP_KEPT_MIPS_MB",
+        "LARP_AMD_GLASS_PREPASS",
+        "LARP_GUARD_HOT",
+        "LARP_WAIT_SPIN_US",
+        "LARP_TITLE_WATCHDOG",
+        "RADV_DEBUG",
+        "RADV_EXPERIMENTAL",
+        "radv_disable_dcc_stores",
+        "PROTON_NO_NTSYNC",
+        "PROTON_ENABLE_HDR",
+        "PROTON_FORCE_HDR",
+        "PROTON_NO_WM_DECORATION",
+        "WAYLANDDRV_RAWINPUT",
+        "PROTON_LOG",
+        "PROTON_FSR4_INDICATOR",
+        "PROTON_DLSS_INDICATOR",
+        "DXVK_HUD",
+        "DXVK_LOG_LEVEL",
+        "DXVK_DEBUG",
+        "VKD3D_DEBUG",
+        "VKD3D_SHADER_DEBUG",
+        "VKD3D_DISABLE_EXTENSIONS",
+        "WINEDEBUG",
+    ];
+    closed.sort_unstable();
+    assert_eq!(names, closed);
     fixture.umu(&echo);
     let start = fixture.plan(&settings, None, &[]).expect("a start");
     let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
     assert_eq!(fixture.log_text(), expected);
+}
+
+#[test]
+fn file_only_settings_and_default_sentinels_never_reach_a_sandboxed_game() {
+    let fixture = Fixture::new();
+    fixture.umu("env | sort");
+    let mut settings = Settings::default();
+    settings.sound = false;
+    for (name, value) in [
+        ("gamma", "15"),
+        ("style", "new"),
+        ("LARP_RESOLUTION", "default"),
+        ("PROTON_LOG", "1"),
+    ] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let preset = [
+        Setting::new("gamma", "15").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "default").expect("on the table"),
+        Setting::new("LARP_FRAME_GENERATION", "default").expect("on the table"),
+        Setting::new("--console", "series-s").expect("on the table"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    assert_eq!(start.larp_arguments, ["--console", "series-s"]);
+    assert!(
+        !start.batch_text.contains("default"),
+        "{}",
+        start.batch_text
+    );
+    for (name, value) in &start.variables {
+        for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
+            assert_ne!(name.to_str(), Some(hidden), "{name:?}");
+        }
+        assert_ne!(value.to_str(), Some("default"), "{name:?}");
+    }
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let game = environment(&fixture.log_text());
+    for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
+        assert_eq!(game.get(hidden), None, "{hidden}");
+    }
+    assert_eq!(game.get("PROTON_LOG").map(String::as_str), Some("1"));
+    assert_eq!(game.get("LARP_FRAME_RATE").map(String::as_str), Some("60"));
+    assert!(game.values().all(|value| value.as_str() != "default"));
+}
+
+#[test]
+fn literal_default_on_debug_variables_reaches_a_sandboxed_game() {
+    let fixture = Fixture::new();
+    fixture.umu("env | sort");
+    let mut settings = Settings::default();
+    settings.sound = false;
+    settings
+        .extra_variables
+        .insert("DXVK_HUD".to_owned(), "default".to_owned());
+    settings
+        .extra_variables
+        .insert("WINEDEBUG".to_owned(), "default".to_owned());
+    let preset = [
+        Setting::new("PROTON_LOG", "default").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "default").expect("on the table"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let game = environment(&fixture.log_text());
+    for name in ["PROTON_LOG", "DXVK_HUD", "WINEDEBUG"] {
+        assert_eq!(
+            game.get(name).map(String::as_str),
+            Some("default"),
+            "{name}"
+        );
+    }
+    assert_eq!(game.get("LARP_RESOLUTION"), None);
 }
 
 #[test]

@@ -593,7 +593,7 @@ fn a_card_budget_larp_does_not_take_refuses_the_bench_before_anything_starts() {
     fs::write(&route, "# idle\n20s press A\n").expect("write the route");
     let route = route.to_str().expect("Unicode").to_owned();
     let before = config(&fixture);
-    for budget in ["0", "05", "abc", "1_048_577"] {
+    for budget in ["0", "05", "abc", "1_048_577", "default"] {
         let (code, stdout, said) = run_with(
             &fixture,
             &["bench", "--route", &route, "--card-budget", budget],
