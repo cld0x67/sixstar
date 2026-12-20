@@ -30,14 +30,16 @@ fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
     }
 }
 
-/// The report's largest detected display and online threads are the preset's input: an 8 GB card
-/// chosen Very High needs 8594 MiB at 3840x2160 and warns there, while at 1920x1080 it needs 7006
-/// and does not warn; a missing display or thread count stays absent for the window's fallback.
+/// The report's largest detected display and online threads are the preset's input: a 24 GB card
+/// chosen Very High plans automatic 4K on a reported 4K display and is not short of its 8594 MiB
+/// need; an 8 GB card on the same display plans 1440p and is not short of its 7519 MiB need,
+/// while an explicit 4K override on that card needs 8594 and warns; a missing display or thread
+/// count stays absent for the window's fallback.
 #[test]
 fn the_reported_display_and_threads_are_the_presets_own() {
     let list = built_in();
     let described = report(
-        Some(card("AMD Radeon RX 6600", Maker::Amd, 8192)),
+        Some(card("AMD Radeon RX 6600", Maker::Amd, 24_576)),
         Some(64 * GIB),
         Some(24),
         Some((3840, 2160)),
@@ -54,8 +56,24 @@ fn the_reported_display_and_threads_are_the_presets_own() {
     let picked = pick(&list, &computer, Some("very-high")).unwrap();
     let launch = Launch::new(Some(picked.preset), &computer, &BTreeMap::new());
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("3840x2160"));
+    assert_eq!(short(&computer, picked.preset, &launch), None);
+
+    let eight = Computer::of(&report(
+        Some(card("AMD Radeon RX 6600", Maker::Amd, 8192)),
+        Some(64 * GIB),
+        Some(24),
+        Some((3840, 2160)),
+    ));
+    let picked = pick(&list, &eight, Some("very-high")).unwrap();
+    let launch = Launch::new(Some(picked.preset), &eight, &BTreeMap::new());
+    assert_eq!(launch.value("LARP_RESOLUTION"), Some("2560x1440"));
+    assert_eq!(short(&eight, picked.preset, &launch), None);
+
+    let override_4k = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "3840x2160".to_owned())]);
+    let launch = Launch::new(Some(picked.preset), &eight, &override_4k);
+    assert_eq!(launch.value("LARP_RESOLUTION"), Some("3840x2160"));
     assert_eq!(
-        short(&computer, picked.preset, &launch),
+        short(&eight, picked.preset, &launch),
         Some(Short {
             card: "AMD Radeon RX 6600".to_owned(),
             found: 8192 << 20,
@@ -66,6 +84,7 @@ fn the_reported_display_and_threads_are_the_presets_own() {
             needed: 8594
         })
     );
+
     let small = Computer::of(&report(
         Some(card("AMD Radeon RX 6600", Maker::Amd, 8192)),
         Some(64 * GIB),
@@ -76,6 +95,7 @@ fn the_reported_display_and_threads_are_the_presets_own() {
     let launch = Launch::new(Some(picked.preset), &small, &BTreeMap::new());
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("1920x1080"));
     assert_eq!(short(&small, picked.preset, &launch), None);
+
     let bare = Computer::of(&report(
         Some(card("AMD Radeon RX 6600", Maker::Amd, 8192)),
         Some(64 * GIB),

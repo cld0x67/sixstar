@@ -309,7 +309,7 @@ impl Job {
 }
 
 /// What the preset is picked for: the computer the report describes, with the window's display
-/// and threads where the report has neither. The check's largest detected display and online
+/// and threads for each fact the report lacks. The check's largest detected display and online
 /// threads count whenever it reported them, so the window, Play, `--play` and `print-start` use
 /// the same values.
 pub(super) fn preset_computer(

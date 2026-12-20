@@ -3133,8 +3133,9 @@ mod tests {
             (Some(window_display), Some(12))
         );
 
-        // The warning and Play use the reported 4K and 24: a chosen Very High on an 8 GB card
-        // needs 8594 MiB at 4K, not at the window's 1080p.
+        // Very High with the reported 4K display and 24 threads: 24576 MiB keeps automatic 4K,
+        // while 8192 MiB selects 1440p without a shortage. The warning follows the launch's
+        // effective output: automatic 1440p on a smaller card, or an explicit 4K override.
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let (folders, settings) = home_folders(root);
@@ -3156,13 +3157,39 @@ mod tests {
             display,
             problems: Vec::new(),
         };
-        worker.report = Some(report(8594, Some(four_k)));
-        assert_eq!(worker.stage(), Stage::Ready, "at the 4K need");
-        worker.report = Some(report(8593, Some(four_k)));
-        assert!(
-            matches!(worker.stage(), Stage::Advised(_)),
-            "one MiB below the 4K need"
+        worker.report = Some(report(24_576, Some(four_k)));
+        assert_eq!(worker.stage(), Stage::Ready, "automatic 4K at 24 GB");
+        worker.report = Some(report(8192, Some(four_k)));
+        assert_eq!(worker.stage(), Stage::Ready, "automatic 1440p at 8 GB");
+        worker.report = Some(report(7519, Some(four_k)));
+        assert_eq!(worker.stage(), Stage::Ready, "at the 1440p need");
+        worker.report = Some(report(7518, Some(four_k)));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "Your AMD Radeon RX 6600 has 7.3\u{a0}GB of video memory, less than the \
+                 recommended 7.4\u{a0}GB. The game may run poorly or not at all."
+                    .to_owned()
+            ),
+            "one MiB below the 1440p need"
         );
+        worker.more.profile_switches = std::collections::BTreeMap::from([(
+            "LARP_RESOLUTION".to_owned(),
+            "3840x2160".to_owned(),
+        )]);
+        worker.report = Some(report(8594, Some(four_k)));
+        assert_eq!(worker.stage(), Stage::Ready, "at the explicit 4K need");
+        worker.report = Some(report(8593, Some(four_k)));
+        assert_eq!(
+            worker.stage(),
+            Stage::Advised(
+                "Your AMD Radeon RX 6600 has 8.3\u{a0}GB of video memory, less than the \
+                 recommended 8.4\u{a0}GB. The game may run poorly or not at all."
+                    .to_owned()
+            ),
+            "one MiB below the explicit 4K need"
+        );
+        worker.more.profile_switches.clear();
         worker.report = Some(report(8192, None));
         assert_eq!(worker.stage(), Stage::Ready, "the window's 1080p fallback");
         let switches = std::collections::BTreeMap::new();
@@ -3180,7 +3207,6 @@ mod tests {
         });
         assert_eq!(id, "very-high");
         assert_eq!(resolution.as_deref(), Some("3840x2160"));
-        assert_eq!(computer.threads, Some(24));
     }
 
     fn home_folders(root: &Path) -> (Folders, Settings) {
