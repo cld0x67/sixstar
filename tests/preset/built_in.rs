@@ -892,8 +892,7 @@ fn proton_steps_name_the_list_s_proton() {
         .filter(|fix| fix.id.contains("proton"))
         .map(|fix| (fix.id.as_str(), &fix.remedy))
         .collect();
-    // No game has started on it here, so no step calls it tested.
-    let listed = Remedy::Step("PLACEHOLDER(copy) Use GE-Proton 11-19.".to_owned());
+    let listed = Remedy::Step(format!("Use {}.", list.proton.version));
     assert_eq!(
         steps,
         [
@@ -958,14 +957,7 @@ fn no_sentence_of_the_list_carries_the_mark() {
             "radeon-rx-9000-mesa",
         ]
     );
-    // Only the two Proton steps wait for their words.
-    let marked: Vec<&str> = BUILT_IN
-        .lines()
-        .filter(|line| line.contains("PLACEHOLDER(copy)"))
-        .map(str::trim)
-        .collect();
-    let step = r#""step": "PLACEHOLDER(copy) Use GE-Proton 11-19.""#;
-    assert_eq!(marked, [step, step]);
+    assert!(!BUILT_IN.contains("PLACEHOLDER(copy)"));
 }
 
 #[test]
