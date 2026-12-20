@@ -458,6 +458,7 @@ fn desktop_file_and_icon_carry_the_application_id() {
     let mut size = [0, 0, 1, 0].repeat(2);
     size.splice(0..0, *b"IHDR");
     assert_eq!(icon[12..24], size, "256 x 256 pixels");
+    assert!(icon == fs::read(repository().join("assets/icon-256.png")).expect("256 px export"));
 }
 
 /// The AppImage that `packaging/build-linux.sh` made, and its archive unpacked into `folder`.

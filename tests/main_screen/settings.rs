@@ -125,7 +125,6 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "FOLDERS",
                 "Data folder",
                 "/mnt/games/sixstar",
-                "CHANGE",
                 "Extra folders",
                 "ADD FOLDER",
                 "/mnt/games/screenshots",
@@ -264,8 +263,23 @@ fn settings_shows_each_section_beside_its_list_on_plays_ground_at_both_sizes() {
         for ((width, height), ground) in SIZES.into_iter().zip(on_play) {
             let picture = opened.headless.picture(width, height);
             picture.write(&dir.join(format!("{}-{width}x{height}.ppm", name(section))));
+            let mut shown = opened.texts();
+            if section == Section::Folders {
+                let field = opened.control("Change data folder").edges;
+                let index = shown
+                    .iter()
+                    .position(|text| text.text == "/mnt/games/sixstar")
+                    .expect("the active path");
+                let note = shown.remove(index + 1);
+                assert!(field.contains(shown[index].edges));
+                assert!(note.edges.top >= field.bottom && !note.is_clipped);
+                assert_eq!(note.edges.left, field.left);
+            }
             assert_eq!(
-                opened.words(),
+                shown
+                    .iter()
+                    .map(|text| text.text.as_str())
+                    .collect::<Vec<_>>(),
                 [&HEAD[..], &words].concat(),
                 "{section:?} at {width}x{height}"
             );
@@ -427,7 +441,7 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
             opened.settle();
             let with = opened.headless.picture(width, height);
             let drawn =
-                assert_ring_whole(with.difference(&without), opened.control(name).edges, &what);
+                assert_ring_whole(with.difference(&without), ring_target(&opened, name), &what);
             // The top of a round ring is white in its middle only.
             let (middle, _) = drawn.centre();
             let top: Vec<_> = (middle as usize - 3..=middle as usize + 3)
@@ -435,6 +449,15 @@ fn ring_goes_around_each_settings_control_the_keyboard_is_on() {
                 .collect();
             assert!(top.contains(&WHITE), "{what}: {top:?}");
         }
+    }
+}
+
+fn ring_target(opened: &Opened, name: &str) -> Edges {
+    let control = opened.control(name);
+    if control.role == AccessibleRole::Switch {
+        crate::finished::switch_box(opened, name)
+    } else {
+        control.edges
     }
 }
 
@@ -771,7 +794,7 @@ fn answered_question_gives_the_keyboard_back_to_what_asked_it() {
         assert_eq!(opened.focused().as_deref(), Some(asker), "{what}");
         assert_ring_whole(
             opened.headless.picture(width, height).difference(&without),
-            opened.control(asker).edges,
+            ring_target(&opened, asker),
             &what,
         );
         // Escape goes on from there and leaves the page.
@@ -1348,8 +1371,7 @@ fn every_settings_text_stands_out_from_what_is_behind_it() {
     }
 }
 
-#[test]
-fn long_values_break_no_layout() {
+pub(crate) fn long_folders() -> Screen {
     let long = format!("/mnt/{}/games", "\u{e9}t\u{e9}".repeat(130));
     let mut screen = screens::settings(Section::Folders);
     screen.more.folders.data_folder = Some(long.clone().into());
@@ -1359,6 +1381,12 @@ fn long_values_break_no_layout() {
     );
     screen.more.folders.extra[0].path = long.into();
     screen.more.folders.extra[0].problem = Some("/mnt/x not found.".into());
+    screen
+}
+
+#[test]
+fn long_values_break_no_layout() {
+    let screen = long_folders();
     // The longest value the table of settings has, and a long name of an installed Proton.
     let mut advanced = screens::settings(Section::Advanced);
     advanced.more.advanced.profile[0].choices[2] = "ultra performance".to_owned();

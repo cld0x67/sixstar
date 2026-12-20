@@ -19,6 +19,7 @@ mod paths;
 mod picture;
 mod places;
 mod playing;
+mod polish;
 mod settings;
 mod sizes;
 mod stars;

@@ -15,14 +15,13 @@ use crate::common::{Picture, Rgb};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-/// The sizes a window is checked at: the smallest one, the measured one, two between that and the
-/// largest, and the largest, which is the full screen of such a display.
-const WINDOWS: [(u16, u16); 5] = [
+const WINDOWS: [(u16, u16); 6] = [
     (760, 560),
     (1000, 680),
     (1280, 800),
     (1920, 1080),
     (2560, 1440),
+    (3840, 2160),
 ];
 /// The three windows the design is measured at, with where the rail ends, the left column's
 /// start and width, and the right column's start and end.
@@ -44,7 +43,7 @@ fn on(page: Page, screen: Screen) -> Screen {
 }
 
 /// Every place and part of the window, each in a state that fills it.
-fn every_place() -> Vec<(String, Screen)> {
+pub(crate) fn every_place() -> Vec<(String, Screen)> {
     let play = screens::all()
         .into_iter()
         .map(|(state, screen)| (format!("play-{state}"), screen));
@@ -319,19 +318,30 @@ fn count(picture: &Picture, columns: std::ops::Range<usize>, wanted: fn(Rgb) -> 
         .count()
 }
 
-/// W13-j: the ground is drawn in the window's own shapes: the skyline along the bottom at every
-/// size, and the sunset beside the columns once a large window leaves room there.
+pub(crate) fn assert_only_rail_mark(opened: &Opened, place: &str) {
+    let images = tree::images(&opened.window);
+    let [(area, image)] = images.as_slice() else {
+        panic!("{place}: expected one picture in the rail: {images:?}");
+    };
+    let name = opened.text("SIXSTAR").edges;
+    assert!(area.right < name.left && area.top < name.bottom && name.top < area.bottom);
+    let icon = slint::Image::load_from_path(Path::new("assets/icon.svg")).expect("icon");
+    let bitmap = image.to_rgba8().expect("rail mark");
+    assert_eq!(
+        bitmap.as_bytes(),
+        icon.to_rgba8().expect("icon pixels").as_bytes()
+    );
+    opened.headless.click(area.centre());
+    assert_eq!(opened.events(), [], "{place}: the mark is a button");
+}
+
 #[test]
-fn the_ground_shows_the_skyline_and_at_full_screen_the_sunset_beside_the_columns() {
+fn the_skyline_and_palms_span_the_whole_page_at_every_size() {
     let dir = pictures();
     let opened = Opened::new(&screens::found(), (1000, 680));
     for (place, screen) in every_place() {
         opened.display(&screen);
-        let images = tree::images(&opened.window);
-        assert!(
-            images.is_empty(),
-            "{place}: a picture file in the window: {images:?}"
-        );
+        assert_only_rail_mark(&opened, &place);
     }
     opened.display(&screens::found());
     for (width, height) in WINDOWS {
@@ -353,25 +363,18 @@ fn the_ground_shows_the_skyline_and_at_full_screen_the_sunset_beside_the_columns
             u32::from(sky[0]) > u32::from(street[0]) + 30,
             "{what}: the page at {sky:?} over the street"
         );
-        // The sunset stands beside the columns, where a window is large enough to leave room.
-        let columns_end = sound.right as usize;
-        let beside = columns_end..usize::from(width);
-        assert_eq!(
-            count(&picture, 0..columns_end, is_sun) + count(&picture, 0..columns_end, is_rim),
-            0,
-            "{what}: the sunset behind the columns"
+        let page = play.left as usize..picture.width;
+        assert_eq!(count(&picture, 0..picture.width, is_sun), 0, "{what}");
+        assert_eq!(count(&picture, 0..picture.width, is_rim), 0, "{what}");
+        assert!(
+            count(&picture, page.clone(), |rgb| rgb == [47, 29, 60]) > 100,
+            "{what}: palms"
         );
-        let (sun, rim) = (
-            count(&picture, beside.clone(), is_sun),
-            count(&picture, beside, is_rim),
-        );
-        if width >= 1920 {
-            assert!(
-                sun > 2000 && rim > 100,
-                "{what}: {sun} of the sun, {rim} of the rim"
-            );
-        } else {
-            assert_eq!((sun, rim), (0, 0), "{what}: a sunset in the window");
+        let quarter = page.len() / 4;
+        for part in 0..4 {
+            let left = page.start + quarter * part;
+            let roofs = count(&picture, left..left + quarter, |rgb| rgb == [57, 37, 72]);
+            assert!(roofs > 100, "{what}: no skyline in quarter {part}");
         }
     }
 }

@@ -32,30 +32,24 @@ const PROFILE: [&str; 5] = [
     "NOT BUILT",
     "OPEN GRAPHICS",
 ];
-const FOUND_SLOTS: [&str; 7] = [
+const FOUND_SLOTS: [&str; 5] = [
     "Game folder",
     "/mnt/games/my-game",
-    "CHANGE",
     "Game exe",
     "/mnt/games/my-game-exe/game.exe",
     "Auto-detected.",
-    "CHANGE",
 ];
-const STUCK_SLOTS: [&str; 6] = [
+const STUCK_SLOTS: [&str; 4] = [
     "Game folder",
     "/mnt/games/my-game",
-    "CHANGE",
     "Game exe",
     "No exe found.",
-    "CHOOSE EXE",
 ];
-const EMPTY_SLOTS: [&str; 6] = [
+const EMPTY_SLOTS: [&str; 4] = [
     "Game folder",
     "The folder with game files (~208GB).",
-    "CHOOSE FOLDER",
     "Game exe",
     "The game executable (game_scarlett_master.exe).",
-    "CHOOSE EXE",
 ];
 const GETTING: [&str; 9] = [
     "GETTING READY",
@@ -250,14 +244,11 @@ fn status_names_the_one_missing_thing() {
         };
         assert_eq!(opened.text(sentence).color, colour, "{missing}");
         for (slot, choose) in [
-            (&screen.folder, "CHOOSE FOLDER"),
-            (&screen.exe, "CHOOSE EXE"),
+            (&screen.folder, "Choose folder"),
+            (&screen.exe, "Choose exe"),
         ] {
             if slot.path().is_none() {
-                assert!(
-                    opened.words().iter().any(|text| text == choose),
-                    "{missing}: {choose}"
-                );
+                assert!(opened.control(choose).enabled, "{missing}: {choose}");
             }
         }
     }
@@ -350,10 +341,19 @@ fn slots_say_how_each_path_was_found() {
             exe: slot.clone(),
             ..Screen::default()
         });
-        let said: Vec<String> = opened.words();
-        let said: Vec<&String> = said
+        let words = opened.words();
+        let said: Vec<_> = words
             .iter()
-            .filter(|text| notes.contains(&text.as_str()))
+            .map(String::as_str)
+            .filter(|text| {
+                matches!(
+                    *text,
+                    "Auto-detected."
+                        | "Chosen by you."
+                        | "No game folder detected."
+                        | "No exe found."
+                )
+            })
             .collect();
         assert_eq!(said, notes, "{slot:?}");
         opened.assert_tidy(&format!("{slot:?}"));
