@@ -434,6 +434,37 @@ fn skipped_draws_and_late_readiness_land_on_the_reduced_motion_page() {
     }
 }
 
+#[test]
+fn the_first_resting_draw_needs_no_window_update() {
+    for skip in [false, true] {
+        thread::spawn(move || {
+            let opened = Opened::opening(&screens::found(), SIZES[0]);
+            opened.headless.picture(1000, 680);
+            opened.headless.advance(at(148));
+            let aperture = opened.headless.picture(1000, 680);
+            assert_ne!(aperture.pixel(500, 340), DARK);
+            assert_eq!(aperture.pixel(10, 10), DARK);
+            opened.window.display(&screens::found());
+            if skip {
+                opened.headless.press(Key::Space);
+            } else {
+                opened
+                    .headless
+                    .advance(at(173).checked_sub(at(148)).unwrap());
+            }
+            let landed = opened.headless.picture(1000, 680);
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+            assert_eq!(
+                landed.difference(&settled(&screens::found(), SIZES[0])),
+                None
+            );
+            assert_eq!(opened.events(), []);
+        })
+        .join()
+        .expect("land with a pending page change");
+    }
+}
+
 /// W5-b: a click while the window opens ends the opening in its end picture, and nothing gets it.
 #[test]
 fn a_click_during_the_opening_only_ends_it() {

@@ -94,7 +94,7 @@ export component AppWindow inherits Window {
     preferred-height: 680px * Size.interface;
     min-width: Size.smallest-width * Size.interface;
     min-height: Size.smallest-height * Size.interface;
-    background: self.show-page ? Theme.plum-page(self.width, self.height) : #1F1F2B;
+    background: #1F1F2B;
     default-font-family: Theme.text-font;
 
     // Starts the opening once the window runs. The clock is read before it starts: a value that
@@ -109,6 +109,14 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Page and opening layers fill the window, but must not size it. Otherwise dropping
+    // a conditional layer on the last draw queues a window properties update.
+    Rectangle {
+        x: 0;
+        visible: root.show-page;
+        background: Theme.plum-page(self.width, self.height);
+    }
+
     Ground {
         x: root.rail-width;
         width: root.width - self.x;
@@ -117,6 +125,7 @@ export component AppWindow inherits Window {
 
     // Escape leads back to Play. It reaches here from the control the keyboard is on.
     FocusScope {
+        x: 0;
         enabled: false;
         visible: root.show-page;
         key-pressed(event) => {
@@ -326,6 +335,7 @@ export component AppWindow inherits Window {
     }
 
     if !root.opened && !root.capturing: Rectangle {
+        x: 0;
         // Resolve fine detail at the actual display resolution as the lens comes into focus.
         if root.phase > 178: Image {
             width: parent.width;
@@ -370,6 +380,7 @@ export component AppWindow inherits Window {
 
     // While the window opens, a click or a key only ends the opening.
     if !root.opened: TouchArea {
+        x: 0;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) { root.finish(); }
         }
@@ -377,6 +388,7 @@ export component AppWindow inherits Window {
     }
 
     if !root.opened: FocusScope {
+        x: 0;
         init => {
             self.focus();
         }

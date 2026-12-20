@@ -38,7 +38,8 @@ export component Ground inherits Rectangle {
     Rectangle {
         y: root.height - 82 * root.unit;
         height: 2 * Size.px;
-        background: @linear-gradient(90deg, Theme.pink.with-alpha(0%) 42%, Theme.pink.with-alpha(30%) 72%);
+        // Keep the horizon at the tone of the lit roofs even across gaps in the skyline.
+        background: @linear-gradient(90deg, #74436800 42%, #744368 72%);
     }
 
     for palm in [

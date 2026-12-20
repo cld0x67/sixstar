@@ -306,11 +306,13 @@ export component PathField inherits Control {
     @children
 
     Chevron {
-        x: root.width - 18 * Size.px + (root.lit ? 2 * Size.px : 0px);
+        // Only the hover step eases. The field edge can move past the text in one resize.
+        private property <float> step: root.lit ? 2 : 0;
+        x: root.width - (18 - self.step) * Size.px;
         width: 6 * Size.px;
         height: 11 * Size.px;
         stroke: root.lit ? Theme.error : Theme.body;
-        animate x, stroke { duration: Motion.duration; easing: Motion.easing; }
+        animate step, stroke { duration: Motion.duration; easing: Motion.easing; }
     }
 }
 
