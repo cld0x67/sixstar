@@ -47,6 +47,25 @@ impl Files {
         })
     }
 
+    /// What [`super::prepare`] brings for a start that may start a build of its own: larp's
+    /// official release for `card` and `proton`, or the build `build` names in larp's place, as
+    /// the list in use names it and as it is installed in `data_folder`. Reads the build's record
+    /// there, and asks no host.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError::BuildNotInstalled`] where `build` names a build the list in use names no more
+    /// or whose version in use is not whole: the start never falls back to another build.
+    pub fn for_start_chosen(
+        updates: &Updates,
+        card: Option<&Card>,
+        proton: &state::Proton,
+        data_folder: &Path,
+        build: Option<&str>,
+    ) -> Result<Self, FilesError> {
+        Self::for_start(updates, card, proton)?.choose_build(updates, data_folder, build)
+    }
+
     /// Puts the build of this id in larp's place, as the list in use names it and as it is
     /// installed in `data_folder`; `None` keeps larp's official release. Reads the build's record
     /// there, and asks no host.

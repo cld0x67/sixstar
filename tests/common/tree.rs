@@ -176,6 +176,22 @@ pub(crate) fn invoke(window: &impl ComponentHandle, name: &str) {
     invoke_one(window, name, Node::is_control);
 }
 
+/// Presses the `index`th control of this name, from 0 in reading order, as a screen reader does.
+pub(crate) fn invoke_nth(window: &impl ComponentHandle, name: &str, index: usize) {
+    let items = visible_items(window);
+    let item = items
+        .iter()
+        .filter(|item| {
+            item.is_accessible() && {
+                let node = Node::of(item);
+                Node::is_control(&node) && node.name == name
+            }
+        })
+        .nth(index)
+        .unwrap_or_else(|| panic!("no control {index} of this name: {name}"));
+    item.accessible_action(&AccessibilityAction::Default);
+}
+
 /// Presses the rail's row of this place the way a screen reader does.
 pub(crate) fn invoke_place(window: &impl ComponentHandle, name: &str) {
     invoke_one(window, name, Node::is_place);

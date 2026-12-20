@@ -1,5 +1,5 @@
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Access, Event, Screen, Slot, Stage};
+use sixstar::ui::{Access, BuildRef, Event, Screen, Slot, Stage};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
@@ -16,7 +16,7 @@ pub(crate) const RAIL: [(&str, Event); 5] = [
 ];
 const RIGHT_COLUMN: [(&str, Event); 10] = [
     ("Change build", Event::OpenBuildSheet),
-    ("larp (official)", Event::ChooseBuild(0)),
+    ("larp (official)", Event::ChooseBuild(BuildRef::Official)),
     ("Sound", Event::Allow(Access::Sound, false)),
     ("Controller", Event::Allow(Access::Controller, false)),
     ("Microphone", Event::Allow(Access::Microphone, true)),

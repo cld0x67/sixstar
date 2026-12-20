@@ -936,3 +936,98 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
         })
     );
 }
+
+/// B3G-d: the one selection seam the window and the command line share takes the saved build's
+/// installed files in larp's place with no card, and refuses what it cannot start by name.
+#[test]
+fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
+    use crate::engine::builds::{self, Release};
+    use crate::engine::fetch::{Archive, Conduct};
+    use crate::engine::test_server::Server;
+
+    let folder = Scratch::new("files-start-chosen");
+    let data = folder.0.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast",
+        "line": "A build of the test's own.",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "systems": ["linux"],
+    }]);
+    let updates = updates(&folder.0, &list.to_string(), None);
+    let official = Files::for_start_chosen(&updates, None, &state::Proton::tested(), &data, None)
+        .expect("larp's files without a card");
+    assert_eq!(official.build, None);
+    assert_eq!(
+        Files::for_start_chosen(
+            &updates,
+            None,
+            &state::Proton::tested(),
+            &data,
+            Some("fast"),
+        ),
+        Err(FilesError::BuildNotInstalled {
+            id: "fast".to_owned(),
+            name: Some("Fast".to_owned()),
+        })
+    );
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    archive
+        .start_file("bin/run.exe", zip::write::SimpleFileOptions::default())
+        .expect("pack the executable");
+    archive.write_all(b"run").expect("write the executable");
+    let archive = archive.finish().expect("end the archive").into_inner();
+    let server = Server::of(&archive);
+    let release = Release {
+        version: "v1".to_owned(),
+        published: 100,
+        asset: "fast.zip".to_owned(),
+        size: archive.len() as u64,
+        address: server.address("fast.zip"),
+        archive: Archive::Zip,
+    };
+    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
+    builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &release,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("install Fast");
+    let chosen = Files::for_start_chosen(
+        &updates,
+        None,
+        &state::Proton::tested(),
+        &data,
+        Some("fast"),
+    )
+    .expect("Fast in larp's place without a card");
+    assert_eq!(
+        chosen.build,
+        Some(builds::Installed {
+            id: "fast".to_owned(),
+            version: "v1".to_owned(),
+            published: 100,
+            root: data.join("tools/build-fast/v1/files"),
+            executable: PathBuf::from("bin/run.exe"),
+        })
+    );
+    assert_eq!(
+        Files::for_start_chosen(
+            &updates,
+            None,
+            &state::Proton::tested(),
+            &data,
+            Some("gone"),
+        ),
+        Err(FilesError::BuildNotInstalled {
+            id: "gone".to_owned(),
+            name: None,
+        })
+    );
+}

@@ -87,9 +87,11 @@ export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-b
 
 export global Question {
     in-out property <Asking> asking;
-    /// The card of the Builds page whose build a question is about, and that build's name.
-    in-out property <int> build;
+    /// The build a question is about: its identity, its name, and the consent its card showed.
+    in-out property <bool> build-official;
+    in-out property <string> build-id;
     in-out property <string> build-name;
+    in-out property <string> build-consent;
 }
 
 /// How the last control was pressed. What that opened or closed hands the keyboard on with a ring

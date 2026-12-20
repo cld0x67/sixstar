@@ -193,6 +193,11 @@ impl Opened {
         tree::invoke(&self.window, name);
     }
 
+    /// Presses the `index`th control of this name the way a screen reader does.
+    pub(crate) fn invoke_nth(&self, name: &str, index: usize) {
+        tree::invoke_nth(&self.window, name, index);
+    }
+
     pub(crate) fn text(&self, text: &str) -> DrawnText {
         only(self.texts(), text, |drawn| &drawn.text)
     }

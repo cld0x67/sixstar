@@ -786,7 +786,7 @@ impl Worker {
                 Message::Job(number, told) => self.told(number, told),
                 Message::BuildsSeen(look, seen) => self.builds_seen(look, seen),
                 Message::LookedUp(check, id, repository, answer) => {
-                    self.looked_up(check, id, repository, answer);
+                    self.looked_up(check, id, &repository, answer);
                 }
                 Message::BuildsChecked(check) => self.builds_checked(check),
                 Message::BuildWorked(number, worked) => self.build_worked(number, worked),
@@ -1289,9 +1289,11 @@ impl Worker {
                     job.cancel.cancel();
                 }
             }
-            Event::ChooseBuild(index) => self.choose_build(index),
-            Event::InstallBuild(index, warned) => self.install_build(index, warned),
-            Event::RemoveBuild(index) => self.remove_build(index),
+            Event::ChooseBuild(build) => self.choose_build(build),
+            Event::InstallBuild(build, consent, warned) => {
+                self.install_build(&build, &consent, warned);
+            }
+            Event::RemoveBuild(build, consent) => self.remove_build(&build, &consent),
             Event::CheckBuilds => self.check_builds(),
             Event::CancelBuild => self.cancel_build(),
             Event::OpenBuildSheet => self.open_build_sheet(),
@@ -1437,17 +1439,20 @@ impl Worker {
             updates.game_started();
         }
         let chosen = settings.build.as_deref();
-        let files =
-            Files::for_start(&updates, card, &settings.proton).and_then(|files| match kind {
-                Kind::Game => files.choose_build(&updates, data.path(), chosen),
-                // The tools start no build: a chosen one that is gone leaves them larp's own.
-                Kind::Reset | Kind::Winecfg => {
+        let files = match kind {
+            Kind::Game => {
+                Files::for_start_chosen(&updates, card, &settings.proton, data.path(), chosen)
+            }
+            // The tools start no build: a chosen one that is gone leaves them larp's own.
+            Kind::Reset | Kind::Winecfg => {
+                Files::for_start(&updates, card, &settings.proton).map(|files| {
                     let official = files.clone();
-                    Ok(files
+                    files
                         .choose_build(&updates, data.path(), chosen)
-                        .unwrap_or(official))
-                }
-            });
+                        .unwrap_or(official)
+                })
+            }
+        };
         let files = match files {
             Ok(files) => files,
             Err(error) => {
