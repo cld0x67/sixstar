@@ -106,7 +106,7 @@ pub enum FilesError {
     OtherCabinet { version: String },
     /// The settings name a kind of Proton choice that only a newer launcher knows.
     #[error(
-        "the Proton chosen in Sixstar's window is of a kind this version does not know ({kind:?}): \
+        "the Proton chosen in SixStar's window is of a kind this version does not know ({kind:?}): \
          choose it again there"
     )]
     UnknownProton { kind: String },

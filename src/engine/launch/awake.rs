@@ -18,7 +18,7 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 const PATIENCE: Duration = Duration::from_secs(5);
 /// The portal's flags for "suspend" and "idle".
 const SLEEP_AND_IDLE: u32 = 4 | 8;
-const APPLICATION: &str = "Sixstar";
+const APPLICATION: &str = "SixStar";
 const REASON: &str = "The game is running";
 
 /// Who answered the request.

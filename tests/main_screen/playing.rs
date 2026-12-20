@@ -20,7 +20,7 @@ const B12: &str = "Your desktop can't restrict the game's window, so the game ca
                    clipboard or record the screen.";
 const R21: &str = "Can't give the game the network in this version yet.";
 const R20_TITLE: &str = "The game is still running.";
-const R20: &str = "Closing Sixstar will stop the game. Unsaved progress may be lost!";
+const R20: &str = "Closing SixStar will stop the game. Unsaved progress may be lost!";
 
 fn pictures() -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("playing");

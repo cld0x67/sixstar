@@ -171,7 +171,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     if bench.is_some()
         && let Some(unreadable) = &loaded.unreadable
     {
-        return Err(format!("{unreadable}; open Sixstar's window once first"));
+        return Err(format!("{unreadable}; open SixStar's window once first"));
     }
     let lists = Lists::open(&folders.config);
     if let Some(id) = bench.and_then(|changes| changes.preset.as_deref()) {
@@ -237,7 +237,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     }
     .map_err(|error| match error {
         StartError::GameNotChosen => {
-            "choose the game's folder and exe in Sixstar's window first".to_owned()
+            "choose the game's folder and exe in SixStar's window first".to_owned()
         }
         error => error.to_string(),
     })?;
@@ -369,7 +369,7 @@ fn ready_without_downloads(data: &DataFolder, files: &Files, host: &Host) -> Res
 #[cfg(any(target_os = "linux", windows))]
 fn not_set_up(missing: u64) -> String {
     format!(
-        "the game is not set up: {} MB are still to download; press Play once in Sixstar's window",
+        "the game is not set up: {} MB are still to download; press Play once in SixStar's window",
         missing.div_ceil(1_000_000)
     )
 }
@@ -378,7 +378,7 @@ fn not_set_up(missing: u64) -> String {
 #[cfg(target_os = "linux")]
 fn joined(settings: &Settings, ready: &Ready) -> Result<join::Joined, String> {
     let (Some(game_folder), Some(exe)) = (&settings.game_folder, &settings.game_exe) else {
-        return Err("choose the game's folder and exe in Sixstar's window first".to_owned());
+        return Err("choose the game's folder and exe in SixStar's window first".to_owned());
     };
     let exe_name = exe
         .file_name()

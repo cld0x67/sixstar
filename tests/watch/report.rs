@@ -27,7 +27,7 @@ fn card() -> Card {
     }
 }
 
-const BEST_EFFORT: &str = "Sixstar's report of a game. The user name, the host name and the home \
+const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
                            folder are taken out where they were found; that is best effort, so read \
                            it before you share it.";
 
@@ -142,7 +142,7 @@ fn a_stop_by_the_controller_watch_is_not_the_persons() {
     };
     let wanted = format!(
         "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
-         unknown\nverdict: stopped by Sixstar's controller watch\nthe last lines of the log:\n",
+         unknown\nverdict: stopped by SixStar's controller watch\nthe last lines of the log:\n",
         env!("CARGO_PKG_VERSION")
     );
     assert_eq!(

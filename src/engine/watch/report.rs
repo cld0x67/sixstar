@@ -5,7 +5,7 @@ use std::path::{Component, PathBuf};
 
 use super::{Crash, Ending, Verdict};
 
-const BEST_EFFORT: &str = "Sixstar's report of a game. The user name, the host name and the home \
+const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
                            folder are taken out where they were found; that is best effort, so read \
                            it before you share it.";
 const HOME: &str = "~";
@@ -86,7 +86,7 @@ impl Ending {
             |card| format!("{}, driver {} {}", card.name, card.driver, card.version),
         );
         let verdict = match &self.verdict {
-            Verdict::Stopped if watch_stopped => "stopped by Sixstar's controller watch".to_owned(),
+            Verdict::Stopped if watch_stopped => "stopped by SixStar's controller watch".to_owned(),
             Verdict::Stopped => "stopped by the person".to_owned(),
             Verdict::Ended => "ended by itself without an error".to_owned(),
             Verdict::Crashed(crash) => crashed(crash),

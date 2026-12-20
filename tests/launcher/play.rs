@@ -48,7 +48,7 @@ const KEYBOARD_ID: (&str, &str) = ("046d", "c31c");
 const R21: &str = "Can't give the game the network in this version yet.";
 const D3: &str = "The data folder can't be in or around the game folder. Choose a different one \
                   in More settings.";
-const J5: &str = "The game files are inside Sixstar's data folder. Move the game somewhere else, \
+const J5: &str = "The game files are inside SixStar's data folder. Move the game somewhere else, \
                   or choose a different data folder in More settings.";
 const D12: &str = "Can't write the game's log. Free some space, or choose a different data folder \
                    in More settings.";

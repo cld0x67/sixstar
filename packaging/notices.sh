@@ -80,14 +80,14 @@ crates() {
 
 {
     cat <<-TEXT
-		Sixstar is licensed under GPL-3.0-only: see LICENSE beside this file.
+		SixStar is licensed under GPL-3.0-only: see LICENSE beside this file.
 		It is made with Slint (https://slint.dev), used under GPL-3.0-only.
 
 		The program holds the fonts and the crates below. It also holds Rust's standard library,
 		whose licences stand in RUST-STANDARD-LIBRARY.html beside this file.
 
 		Where the source of this program lies:
-		- Sixstar, at the commit it is built from:
+		- SixStar, at the commit it is built from:
 		  https://github.com/cld0x67/sixstar/tree/$commit
 		- each crate below, at the version named: https://crates.io/crates/<name>/<version>
 

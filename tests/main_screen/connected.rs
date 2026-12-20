@@ -235,7 +235,7 @@ fn the_steps_say_their_sentences() {
     );
     assert_eq!(
         stage("second-launcher"),
-        Stage::Blocked("Another Sixstar window is already open.".to_owned())
+        Stage::Blocked("Another SixStar window is already open.".to_owned())
     );
 }
 

@@ -66,7 +66,7 @@ fn sandbox_off_settings(fixture: &Fixture) -> Settings {
 }
 
 /// The launcher's environment for a Wayland desktop of the test's own, with three variables on no
-/// list of Sixstar's.
+/// list of SixStar's.
 fn launcher_environment(fixture: &Fixture) -> Vec<(String, String)> {
     let home = fixture.path("home");
     let runtime = fixture.path("run");
@@ -152,7 +152,7 @@ fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing()
             (
                 Some(2),
                 "sixstar: the game is not set up: 920 MB are still to download; press Play once \
-                 in Sixstar's window\n"
+                 in SixStar's window\n"
             ),
             "{arguments:?}"
         );
@@ -426,7 +426,7 @@ fn bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use() {
                 "120",
             ],
             "sixstar: the game is not set up: 920 MB are still to download; press Play once in \
-             Sixstar's window\n"
+             SixStar's window\n"
                 .to_owned(),
         ),
         (
@@ -457,7 +457,7 @@ fn bench_changes_none_of_the_persons_settings_and_refuses_what_it_cannot_use() {
     assert_eq!(code, Some(2), "{said}");
     assert!(
         said.starts_with("sixstar: the settings file does not hold settings: ")
-            && said.ends_with("; open Sixstar's window once first\n"),
+            && said.ends_with("; open SixStar's window once first\n"),
         "{said}"
     );
     assert_eq!(config(&fixture), before);
@@ -672,7 +672,7 @@ fn play_records_the_start_once_the_game_has_started_and_print_start_and_bench_ne
     assert!(!benching.path("home/.config/sixstar/updates.json").exists());
 }
 
-/// Without the sandbox the game gets the desktop's variables and Sixstar's own settings, never
+/// Without the sandbox the game gets the desktop's variables and SixStar's own settings, never
 /// the launcher's other variables: a switch means the same with and without the sandbox.
 #[test]
 fn play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launchers() {
@@ -752,7 +752,7 @@ fn play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launche
 
 /// The bench's two sides, with the sandbox and without it, get the same variables apart from the
 /// sandbox's own and the desktop's, and neither gets a variable of the launcher's that is on no
-/// list of Sixstar's.
+/// list of SixStar's.
 #[test]
 fn bench_with_and_without_the_sandbox_differs_only_by_the_sandbox() {
     let fixture = Fixture::new();

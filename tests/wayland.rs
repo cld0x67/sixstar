@@ -37,7 +37,7 @@ fn window_names_itself_to_the_compositor() {
     });
 
     let mut missing = vec![
-        r#".set_title("Sixstar")"#,
+        r#".set_title("SixStar")"#,
         r#".set_app_id("io.github.uwuclxdy.sixstar")"#,
         ".set_min_size(760, 560)",
         // The first frame the compositor is asked to show.

@@ -224,7 +224,7 @@ fn window_asks_for_its_title_and_sizes() {
     window.show().expect("show the window");
 
     let expected = Request {
-        title: "Sixstar".into(),
+        title: "SixStar".into(),
         preferred: LogicalSize::new(1000.0, 680.0),
         minimum: Some(LogicalSize::new(760.0, 560.0)),
     };

@@ -344,7 +344,7 @@
         "log": ["larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x3e42541"]
       },
       "cause": "A file the game's pictures need is missing from the game's files.",
-      "step": "Copy the game's files again from a complete copy, and pick that folder in Sixstar."
+      "step": "Copy the game's files again from a complete copy, and pick that folder in SixStar."
     },
     {
       "id": "files-not-beside-exe",

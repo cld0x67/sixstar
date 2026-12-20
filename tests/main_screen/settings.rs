@@ -153,7 +153,7 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
             Section::Updates,
             vec![
                 "UPDATES",
-                "Sixstar",
+                "SixStar",
                 "0.1.0",
                 "larp",
                 "1.3.0",

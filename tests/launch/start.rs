@@ -228,7 +228,7 @@ fn sandbox_off(fixture: &Fixture) -> launch::Start {
 }
 
 /// An environment entry every process of this fixture's game carries, which no other process has:
-/// its prefix folder, on the list Sixstar's own variables are.
+/// its prefix folder, on the list SixStar's own variables are.
 fn game_entry(fixture: &Fixture) -> String {
     format!("WINEPREFIX={}", fixture.path("data/game/prefix").display())
 }
@@ -579,7 +579,7 @@ fn a_start_without_sandbox_gets_the_desktops_and_the_starts_variables_alone() {
         ("LANG", "de_DE.UTF-8"),
         ("LC_TIME", "de_DE.UTF-8"),
         ("TZ", ":Europe/Berlin"),
-        // None of these is on a list of Sixstar's.
+        // None of these is on a list of SixStar's.
         ("PROTON_ENABLE_HDR", "0"),
         (
             "VK_ICD_FILENAMES",

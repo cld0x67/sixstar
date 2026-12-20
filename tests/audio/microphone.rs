@@ -163,7 +163,7 @@ fn recording_stream_is_named_sixstar_and_lives_only_with_the_game() {
             });
             assert_eq!(
                 streams,
-                [r#"application.name = "Sixstar", media.name = "Sixstar""#]
+                [r#"application.name = "SixStar", media.name = "SixStar""#]
             );
             assert_eq!(launcher.word(), "over");
             let ends = crate::happens_within(SOON, || recording_streams().is_empty());

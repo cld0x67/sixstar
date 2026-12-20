@@ -18,7 +18,7 @@ mkdir -p -m 0700 "$own" "$XDG_RUNTIME_DIR/pulse"
 export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
 
 # The session manager makes the output with the highest priority the default one.
-output='node.name = sixstar node.description = Sixstar audio.position = [ FL FR ]
+output='node.name = sixstar node.description = SixStar audio.position = [ FL FR ]
     priority.session = 2000'
 tunnel=
 silence=

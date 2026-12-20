@@ -307,7 +307,7 @@ fn version_numbers(path: &Path) -> Vec<u64> {
 /// # Errors
 ///
 /// [`SetupError::ProtonGone`] where it holds no Proton, [`SetupError::OtherRuntime`] where it
-/// needs a runtime Sixstar does not bring.
+/// needs a runtime SixStar does not bring.
 pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
     runtime::required(path).map(|_| ())
 }

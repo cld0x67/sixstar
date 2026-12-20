@@ -912,7 +912,7 @@ component UpdatesSection inherits VerticalLayout {
 
     //the names beside the versions.
     for version in [
-        { name: "Sixstar", value: SettingsView.launcher-version },
+        { name: "SixStar", value: SettingsView.launcher-version },
         { name: "larp", value: SettingsView.larp-version },
         { name: "Proton", value: SettingsView.proton-version },
     ]: Row {
@@ -1606,7 +1606,7 @@ export component Questions inherits Rectangle {
 
     if Question.asking == Asking.close: QuestionBox {
         title: "The game is still running.";
-        text: "Closing Sixstar will stop the game. Unsaved progress may be lost!";
+        text: "Closing SixStar will stop the game. Unsaved progress may be lost!";
         safe-text: "KEEP PLAYING";
         safe-name: "Keep playing";
         risky-text: "STOP AND CLOSE";
