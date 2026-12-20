@@ -230,6 +230,38 @@ fn a_card_below_the_need_at_the_output_size_is_short_at_it_is_not() {
             needed: 4701
         })
     );
+    // Picked Very Low at 720p, at its 4701 MiB need: one MiB below is short, at it is not.
+    assert_eq!(
+        check(None, Some(4700), Some((1920, 1080)), none),
+        (
+            Reason::Card {
+                name: "AMD Radeon RX 6600".to_owned(),
+                video_memory: 4700_u64 << 20
+            },
+            (
+                "very-low".to_owned(),
+                Some(Short {
+                    card: "AMD Radeon RX 6600".to_owned(),
+                    found: 4700 << 20,
+                    output: Size {
+                        width: 1280,
+                        height: 720
+                    },
+                    needed: 4701
+                })
+            )
+        )
+    );
+    assert_eq!(
+        check(None, Some(4701), Some((1920, 1080)), none),
+        (
+            Reason::Card {
+                name: "AMD Radeon RX 6600".to_owned(),
+                video_memory: 4701_u64 << 20
+            },
+            ("very-low".to_owned(), None)
+        )
+    );
     // The need follows the output size: High on a 1440p display needs more than on 1080p.
     assert_eq!(
         check(Some("high"), Some(4884), Some((2560, 1440)), none).1,

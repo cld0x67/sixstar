@@ -139,8 +139,7 @@ pub fn bench(
     let mut lines = Lines::new(game.log.clone());
     let mut measure = Measure::default();
     let mut world_at: Option<Instant> = None;
-    let mut cut = None;
-    let mut used = Used::default();
+    let mut sampling = Sampling::default();
     while !game.has_ended() {
         let status = game.status();
         told(Told::Status(&status));
@@ -151,7 +150,7 @@ pub fn bench(
             told(Told::World(now.saturating_duration_since(started)));
         }
         if measure.in_the_world() {
-            used.look(now, game.usage());
+            sampling.look(now, game.usage());
         }
         let due = match world_at {
             Some(at) => timing
@@ -161,13 +160,11 @@ pub fn bench(
             None => (now.saturating_duration_since(started) >= timing.limit)
                 .then_some(Cut::NeverInTheWorld),
         };
-        if cut.is_none()
+        if sampling.cut.is_none()
             && let Some(due) = due
+            && let Err(error) = sampling.stop(due, game.stop())
         {
-            match game.stop() {
-                Ok(()) => cut = Some(due),
-                Err(error) => told(Told::NotStopped(&error)),
-            }
+            told(Told::NotStopped(&error));
         }
         thread::sleep(watch::INTERVAL);
     }
@@ -177,9 +174,34 @@ pub fn bench(
     Benched {
         outcome,
         world_after: world_at.map(|at| at.saturating_duration_since(started)),
-        cut,
+        cut: sampling.cut,
         summary: measure.summary(),
-        usage: used.usage(threads),
+        usage: sampling.used.usage(threads),
+    }
+}
+
+/// The figures the bench takes while the game is in the world. A Stop the game accepted ends
+/// them: teardown can leave no process of the game to read, and a look with none would replace
+/// the valid processor time with none.
+#[derive(Debug, Default)]
+struct Sampling {
+    used: Used,
+    /// Why the bench stopped the game itself, set once the game accepted the Stop.
+    cut: Option<Cut>,
+}
+
+impl Sampling {
+    fn look(&mut self, now: Instant, usage: processes::Usage) {
+        if self.cut.is_none() {
+            self.used.look(now, usage);
+        }
+    }
+
+    fn stop(&mut self, due: Cut, answer: io::Result<()>) -> io::Result<()> {
+        if answer.is_ok() {
+            self.cut = Some(due);
+        }
+        answer
     }
 }
 
@@ -438,10 +460,18 @@ fn days_since_1970(year: i32, month: i32, day: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::time::{Duration, Instant};
 
     use super::super::processes;
-    use super::Used;
+    use super::{Cut, Sampling, Usage, Used};
+
+    fn look(seconds: u64, resident: Option<u64>) -> processes::Usage {
+        processes::Usage {
+            processor_time: Duration::from_secs(seconds),
+            resident,
+        }
+    }
 
     /// A look whose processes could not be read says nothing about memory, never 0, and one that
     /// could keeps the most it saw.
@@ -458,5 +488,74 @@ mod tests {
         used.look(now, look(Some(64 << 20)));
         used.look(now, look(None));
         assert_eq!(used.usage(Some(4)).ram, Some(64));
+    }
+
+    /// Two looks in the world followed by a successful Stop keep their load and peak through
+    /// teardown, where the game's processes are gone: no look after the Stop counts.
+    #[test]
+    fn a_look_after_a_successful_stop_keeps_the_in_world_figures() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut two = Sampling::default();
+        two.look(at(0), look(1, Some(100 << 20)));
+        two.look(at(1), look(2, Some(80 << 20)));
+        let mut teardown = Sampling::default();
+        teardown.look(at(0), look(1, Some(100 << 20)));
+        teardown.look(at(1), look(2, Some(80 << 20)));
+        teardown
+            .stop(Cut::Measured, Ok(()))
+            .expect("the Stop was accepted");
+        teardown.look(at(2), look(0, None));
+        assert_eq!(teardown.cut, Some(Cut::Measured));
+        assert_eq!(
+            teardown.used.usage(Some(2)),
+            Usage {
+                ram: Some(100),
+                processor_load: Some(50.0),
+            }
+        );
+        assert_eq!(teardown.used.usage(Some(2)), two.used.usage(Some(2)));
+    }
+
+    /// A refused Stop leaves the measurement open, so later looks count.
+    #[test]
+    fn a_refused_stop_keeps_taking_looks() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut sampling = Sampling::default();
+        sampling.look(at(0), look(1, Some(100 << 20)));
+        sampling.look(at(1), look(2, Some(80 << 20)));
+        let error = sampling
+            .stop(Cut::Measured, Err(io::Error::other("refused")))
+            .expect_err("the refused Stop is reported");
+        assert_eq!(error.to_string(), "refused");
+        assert_eq!(sampling.cut, None);
+        sampling.look(at(2), look(4, Some(90 << 20)));
+        sampling
+            .stop(Cut::Measured, Ok(()))
+            .expect("the later Stop was accepted");
+        sampling.look(at(3), look(0, None));
+        assert_eq!(sampling.cut, Some(Cut::Measured));
+        assert_eq!(
+            sampling.used.usage(Some(2)),
+            Usage {
+                ram: Some(100),
+                processor_load: Some(75.0),
+            }
+        );
+    }
+
+    /// One look in the world has no span to divide processor time by, so it claims no load.
+    #[test]
+    fn a_single_look_never_claims_a_load() {
+        let mut sampling = Sampling::default();
+        sampling.look(Instant::now(), look(1, Some(100 << 20)));
+        assert_eq!(
+            sampling.used.usage(Some(2)),
+            Usage {
+                ram: Some(100),
+                processor_load: None,
+            }
+        );
     }
 }

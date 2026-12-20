@@ -66,8 +66,8 @@ pub fn run(parts: Parts) -> Result<(), Error> {
         let weak = window.as_weak();
         move |shown, event| {
             if matches!(event, WindowEvent::Focused(true)) {
-                // The display the window is on now, which the preset of the next start is picked
-                // for.
+                // The display the window is on now, the preset's fallback where the check
+                // reports none.
                 let display = shown
                     .with_winit_window(|window| {
                         window.current_monitor().map(|monitor| monitor.size())

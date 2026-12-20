@@ -1902,6 +1902,7 @@ fn a_judgement_that_keeps_the_settings_claims_the_folder_and_leaves_its_bytes() 
     let mut settings = with_game(&root, Settings::default());
     settings.data_folder = Some(chosen.clone());
     let folders = folders_holding(&root, &settings);
+    drop(open_judged(&folders).expect("record the chosen folder on a normal start"));
     let file = folders.config.join("settings.json");
     let before = fs::read(&file).expect("read the settings file");
     let mut state = open_retrying(&folders).expect("open");
@@ -1917,6 +1918,142 @@ fn a_judgement_that_keeps_the_settings_claims_the_folder_and_leaves_its_bytes() 
         fs::read(&file).expect("read the settings file again"),
         before
     );
+}
+
+/// A bench judgement refuses a chosen folder normal play never recorded, before claiming or
+/// writing into it: a new, an empty and a populated folder, one holding a lock file too, stay as
+/// they were and the settings file stays byte for byte.
+#[test]
+fn a_bench_judgement_refuses_a_chosen_folder_normal_play_never_used() {
+    type Files = Option<Vec<(&'static str, &'static str)>>;
+    let cases: [(&str, Files); 3] = [
+        ("new", None),
+        ("empty", Some(Vec::new())),
+        (
+            "populated",
+            Some(vec![
+                ("notes.txt", "a person's file"),
+                ("instance.lock", ""),
+            ]),
+        ),
+    ];
+    for (name, files) in cases {
+        let root = scratch(&format!("keeping-refused-{name}"));
+        let chosen = root.join("chosen");
+        if let Some(files) = files {
+            fs::create_dir_all(&chosen).expect("make the chosen folder");
+            for (file, content) in files {
+                fs::write(chosen.join(file), content).expect("write a file in the chosen folder");
+            }
+        }
+        let mut settings = with_game(&root, Settings::default());
+        settings.data_folder = Some(chosen.clone());
+        let folders = folders_holding(&root, &settings);
+        let file = folders.config.join("settings.json");
+        let before = fs::read(&file).expect("read the settings file");
+        let before_tree = chosen.exists().then(|| tree(&chosen));
+        let mut state = open_retrying(&folders).expect("open");
+        let error = state
+            .judge_keeping_settings()
+            .expect_err("an unrecorded chosen folder is refused");
+        assert!(
+            matches!(&error, StartError::NotUsed { path } if path == &chosen),
+            "{name}: {error:?}"
+        );
+        assert!(!state.is_claimed(), "{name}");
+        assert_eq!(
+            chosen.exists().then(|| tree(&chosen)),
+            before_tree,
+            "{name}"
+        );
+        assert_eq!(
+            fs::read(&file).expect("read the settings file again"),
+            before,
+            "{name}"
+        );
+    }
+}
+
+/// A bench judgement claims a chosen folder normal play recorded, one recorded before a switch
+/// and back, and the default folder without a record, leaving the settings file byte for byte.
+#[test]
+fn a_bench_judgement_accepts_a_recorded_or_default_folder() {
+    let root = scratch("keeping-recorded");
+    let first = root.join("first");
+    let second = root.join("second");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(first.clone());
+    let folders = folders_holding(&root, &settings);
+    drop(open_judged(&folders).expect("record the first folder on a normal start"));
+    let mut settings = Settings::load(&folders.config).settings;
+    settings.data_folder = Some(second);
+    settings
+        .save(&folders.config)
+        .expect("choose the second folder");
+    drop(open_judged(&folders).expect("record the second folder on a normal start"));
+    let mut settings = Settings::load(&folders.config).settings;
+    settings.data_folder = Some(first.clone());
+    settings
+        .save(&folders.config)
+        .expect("choose the first folder again");
+    let file = folders.config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings file");
+    let mut state = open_retrying(&folders).expect("open");
+    let data = state
+        .judge_keeping_settings()
+        .expect("a folder used before a switch back is recorded");
+    assert_eq!(data.path(), first);
+    assert!(state.is_claimed());
+    assert_eq!(entries(&first), ["instance.lock"]);
+    drop(data);
+    drop(state);
+    assert_eq!(
+        fs::read(&file).expect("read the settings file again"),
+        before
+    );
+
+    let root = scratch("keeping-default");
+    let folders = folders_with_game(&root, Settings::default());
+    let file = folders.config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings file");
+    let mut state = open_retrying(&folders).expect("open");
+    let data = state
+        .judge_keeping_settings()
+        .expect("the default folder needs no record");
+    assert_eq!(data.path(), folders.data);
+    assert!(state.is_claimed());
+    assert_eq!(entries(&folders.data), ["instance.lock"]);
+    drop(data);
+    drop(state);
+    assert_eq!(
+        fs::read(&file).expect("read the settings file again"),
+        before
+    );
+}
+
+/// A bench judgement of a chosen folder normal play recorded, once it is gone, keeps the existing
+/// missing-drive refusal instead of the prior-use refusal and makes nothing anew.
+#[test]
+fn a_bench_judgement_of_a_recorded_folder_that_is_gone_keeps_the_missing_drive_refusal() {
+    let root = scratch("keeping-gone");
+    let chosen = root.join("chosen");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    drop(open_judged(&folders).expect("record the chosen folder"));
+    let mut state = open_retrying(&folders).expect("open");
+    fs::remove_dir_all(&chosen).expect("take the folder away");
+    let error = state
+        .judge_keeping_settings()
+        .expect_err("a recorded folder that is gone is refused");
+    match error {
+        StartError::DataFolder(DataFolderError::Io { path, source }) => {
+            assert_eq!(path, chosen);
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        }
+        other => panic!("expected the missing-drive refusal, got {other:?}"),
+    }
+    assert!(!chosen.exists(), "the data folder was made anew");
 }
 
 /// A save before the claim records no data folder as used: one never claimed may be made later.

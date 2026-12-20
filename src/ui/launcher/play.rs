@@ -308,16 +308,18 @@ impl Job {
     }
 }
 
-/// What the preset is picked for: the computer the report describes, with the display the window
-/// is on and the threads it runs with where the window knows them.
+/// What the preset is picked for: the computer the report describes, with the window's display
+/// and threads where the report has neither. The check's largest detected display and online
+/// threads count whenever it reported them, so the window, Play, `--play` and `print-start` use
+/// the same values.
 pub(super) fn preset_computer(
     report: Option<&Report>,
     display: Option<Size>,
     threads: Option<u32>,
 ) -> preset::Computer {
     let mut computer = report.map_or_else(preset::Computer::default, preset::Computer::of);
-    computer.display = display.or(computer.display);
-    computer.threads = threads.or(computer.threads);
+    computer.display = computer.display.or(display);
+    computer.threads = computer.threads.or(threads);
     computer
 }
 

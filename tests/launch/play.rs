@@ -11,10 +11,10 @@ use serde_json::Value;
 use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
 use sixstar::engine::setup::{self, Files};
-use sixstar::engine::state::{Proton, Settings};
+use sixstar::engine::state::Proton;
 use sixstar::engine::update::Updates;
 
-use crate::fixture::{BUILT_IN, Fixture, environment, win};
+use crate::fixture::{BUILT_IN, Fixture, copy_into, environment, sandbox_off_settings, tree, win};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_sixstar");
 
@@ -52,17 +52,6 @@ fn run_with(
         String::from_utf8(output.stdout).expect("UTF-8 on stdout"),
         String::from_utf8(output.stderr).expect("UTF-8 on stderr"),
     )
-}
-
-/// The settings of a person who picked the fixture's game folder and exe, with the sandbox off so
-/// no Wayland session is needed.
-fn sandbox_off_settings(fixture: &Fixture) -> Settings {
-    let mut settings = Settings::default();
-    settings.game_folder = Some(fixture.path("disk/Game Folder"));
-    settings.game_exe = Some(fixture.path("disk/Game Folder/game.exe"));
-    settings.sandbox_off = true;
-    settings.sound = false;
-    settings
 }
 
 /// The launcher's environment for a Wayland desktop of the test's own, with three variables on no
@@ -170,47 +159,6 @@ fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing()
     }
     assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
     assert_eq!(fixture.log_text(), "");
-}
-
-/// Every entry below `root`, with its kind and size, so that any change in the tree shows.
-fn tree(root: &Path) -> Vec<(std::path::PathBuf, bool, u64)> {
-    let mut found = Vec::new();
-    let mut folders = vec![root.to_owned()];
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry.expect("an entry");
-            let metadata = fs::symlink_metadata(entry.path()).expect("the entry's metadata");
-            if metadata.is_dir() {
-                folders.push(entry.path());
-            }
-            let size = if metadata.is_dir() { 0 } else { metadata.len() };
-            found.push((entry.path(), metadata.is_dir(), size));
-        }
-    }
-    found.sort();
-    found
-}
-
-/// Copies every entry of `from` into `to`, keeping file modes.
-fn copy_into(from: &Path, to: &Path) {
-    fs::create_dir_all(to).expect("make the copy's folder");
-    for entry in fs::read_dir(from).expect("read the source folder") {
-        let entry = entry.expect("an entry");
-        let kind = entry.file_type().expect("the entry's kind");
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_into(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).expect("copy a file");
-            let mode = fs::metadata(entry.path())
-                .expect("the source's mode")
-                .permissions();
-            fs::set_permissions(&target, mode).expect("keep the mode");
-        }
-    }
 }
 
 /// The files of the built-in list as `--play` reads them.
@@ -395,6 +343,103 @@ fn config(fixture: &Fixture) -> Vec<(String, Vec<u8>)> {
         .collect();
     files.sort();
     files
+}
+
+/// The benchmark uses a custom data folder only after normal play has recorded it: a new, an
+/// empty and an unrecorded populated folder (one with a lock file too) are refused for lack of
+/// prior use before a graphics or missing-download refusal, before anything is claimed or written
+/// there, and the settings file stays byte for byte.
+#[test]
+fn bench_refuses_a_chosen_data_folder_normal_play_never_used() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode");
+    let new = fixture.path("custom-new");
+    let empty = fixture.path("custom-empty");
+    let populated = fixture.path("custom-populated");
+    let mut settings = sandbox_off_settings(&fixture);
+    let not_used = |path: &Path| {
+        format!(
+            "sixstar: the data folder {} has not been used for normal play: use the folder for \
+             normal play first\n",
+            path.display()
+        )
+    };
+
+    settings.data_folder = Some(new.clone());
+    fixture.write_settings(&settings);
+    let before = config(&fixture);
+    let (code, stdout, said) =
+        run_with(&fixture, &["bench", "--route", route, "--sandbox-off"], &[]);
+    assert_eq!((code, stdout), (Some(2), String::new()), "{said}");
+    assert_eq!(said, not_used(&new));
+    assert_eq!(config(&fixture), before);
+    assert!(!new.exists(), "the benchmark made a new chosen data folder");
+
+    fs::create_dir_all(&empty).expect("make the empty folder");
+    settings.data_folder = Some(empty.clone());
+    fixture.write_settings(&settings);
+    let before = config(&fixture);
+    let (code, stdout, said) =
+        run_with(&fixture, &["bench", "--route", route, "--sandbox-off"], &[]);
+    assert_eq!((code, stdout), (Some(2), String::new()), "{said}");
+    assert_eq!(said, not_used(&empty));
+    assert_eq!(config(&fixture), before);
+    assert!(
+        fs::read_dir(&empty)
+            .expect("list the empty folder")
+            .next()
+            .is_none(),
+        "{:?}",
+        tree(&empty)
+    );
+
+    copy_into(&fixture.data(), &populated);
+    fs::write(populated.join("instance.lock"), "").expect("leave a lock file in the copy");
+    settings.data_folder = Some(populated.clone());
+    fixture.write_settings(&settings);
+    let before = config(&fixture);
+    let before_tree = tree(&populated);
+    let (code, stdout, said) =
+        run_with(&fixture, &["bench", "--route", route, "--sandbox-off"], &[]);
+    assert_eq!((code, stdout), (Some(2), String::new()), "{said}");
+    assert_eq!(said, not_used(&populated));
+    assert_eq!(config(&fixture), before);
+    assert_eq!(tree(&populated), before_tree);
+}
+
+/// A chosen folder normal play recorded: once it is gone, the benchmark keeps the existing
+/// missing-drive refusal before the prior-use refusal and the graphics or missing-download checks,
+/// prints nothing and makes nothing anew; the settings file stays as it was.
+#[test]
+fn bench_refuses_a_recorded_data_folder_that_is_gone_with_the_missing_drive_reason() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let chosen = fixture.path("custom-used");
+    copy_into(&fixture.data(), &chosen);
+    let mut settings = sandbox_off_settings(&fixture);
+    settings.data_folder = Some(chosen.clone());
+    fixture.record_used_folder(&settings);
+    fs::remove_dir_all(&chosen).expect("take the folder away");
+    let route = fixture.path("route.txt");
+    fs::write(&route, "# idle\n20s press A\n").expect("write the route");
+    let route = route.to_str().expect("Unicode");
+    let before = config(&fixture);
+    let (code, stdout, said) =
+        run_with(&fixture, &["bench", "--route", route, "--sandbox-off"], &[]);
+    assert_eq!((code, stdout), (Some(2), String::new()), "{said}");
+    assert_eq!(
+        said,
+        format!(
+            "sixstar: cannot use the data folder {}: the data folder used before is empty or \
+             gone: its drive may not be there\n",
+            chosen.display()
+        )
+    );
+    assert_eq!(config(&fixture), before);
+    assert!(!chosen.exists(), "the benchmark made the gone folder anew");
 }
 
 /// The bench's own changes stay in memory: the preset and the sandbox switch reach the start that

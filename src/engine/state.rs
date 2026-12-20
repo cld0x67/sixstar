@@ -158,12 +158,33 @@ impl State {
 
     /// Judges the data folder and claims it as [`Self::judge`] does, without writing its used
     /// record into the settings file: a bench run leaves the person's settings as they were.
+    /// A chosen data folder must already be recorded there as used by normal play; the default
+    /// folder is claimed without one.
     ///
     /// # Errors
     ///
-    /// As [`Self::judge`], except that the settings file is not recorded and cannot be unrecorded.
+    /// As [`Self::judge`], except that a chosen data folder the settings do not record as used
+    /// gives [`StartError::NotUsed`], and the settings file is not recorded and cannot be
+    /// unrecorded.
     pub fn judge_keeping_settings(&mut self) -> Result<DataFolder, StartError> {
         self.judge_with_links(|source, second| fs::hard_link(source, second), false)
+    }
+
+    /// Refuses a chosen data folder normal play has not recorded as used, which a bench run may
+    /// not claim: the bench keeps the settings file as it was and so cannot add the record that
+    /// the missing-drive refusal later reads. The default folder needs no record.
+    ///
+    /// # Errors
+    ///
+    /// [`StartError::NotUsed`] when the person chose a data folder the settings do not record as
+    /// used.
+    pub fn check_bench_folder(&self) -> Result<(), StartError> {
+        if self.settings.data_folder.is_some() && !self.settings.has_used(&self.data) {
+            return Err(StartError::NotUsed {
+                path: self.data.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn judge_with_links(
@@ -180,6 +201,9 @@ impl State {
         check_game(&self.data, Some(game_folder), Some(game_exe))?;
         check_folder(&self.data)?;
         refuse_gone(&self.settings, &self.data)?;
+        if !record {
+            self.check_bench_folder()?;
+        }
         let claim = match &self.data_claim {
             Some(claim) => Arc::clone(claim),
             None => {
@@ -322,6 +346,13 @@ pub enum StartError {
     /// The settings file could not name the data folder as used, so it is not claimed.
     #[error("the data folder is not used: {0}")]
     Unrecorded(#[source] SaveError),
+    /// A bench run's chosen data folder that normal play has never recorded: the bench keeps the
+    /// settings file as it was and does not claim a folder it cannot record.
+    #[error(
+        "the data folder {} has not been used for normal play: use the folder for normal play first",
+        path.display()
+    )]
+    NotUsed { path: PathBuf },
 }
 
 /// Refuses a resolved folder that would put the settings within the game's reach.

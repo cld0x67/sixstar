@@ -6,13 +6,21 @@
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/launch/fixture.rs"]
+#[expect(
+    dead_code,
+    reason = "the launch tests' fixture, of which these tests use a part"
+)]
+mod fixture;
+
 #[cfg(target_os = "linux")]
 use std::env;
 #[cfg(any(target_os = "linux", windows))]
 use std::fmt::Write as _;
 use std::io::{self, Write};
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(any(target_os = "linux", windows))]
 use std::thread;
@@ -166,6 +174,22 @@ fn run(play: bool) -> Result<u8, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, String> {
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
+    plan_with(play, bench, folders, env::home_dir(), |needs| {
+        hardware::check(&Computer::this(), needs)
+    })
+}
+
+/// [`plan`] on `folders` and the person's home folder, with `ask` standing in for the system
+/// check of the computer: `plan` passes the real check, and a test passes the report of a
+/// computer of its own.
+#[cfg(target_os = "linux")]
+fn plan_with(
+    play: bool,
+    bench: Option<&Changes>,
+    folders: Folders,
+    person_home: Option<PathBuf>,
+    ask: impl FnOnce(&Needs) -> Report,
+) -> Result<Planned, String> {
     let loaded = Settings::load(&folders.config);
     // Opening the settings moves an unreadable file aside, which no bench may do.
     if bench.is_some()
@@ -194,6 +218,11 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         return Err("the game is already running: stop it first".to_owned());
     }
     let mut state = State::open(folders.clone()).map_err(|error| error.to_string())?;
+    if bench.is_some() {
+        state
+            .check_bench_folder()
+            .map_err(|error| error.to_string())?;
+    }
     let mut settings = state.settings().clone();
     if let Some(changes) = bench {
         changes.apply(&mut settings);
@@ -203,12 +232,12 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         &settings,
         state.data_folder(),
         || Sandbox::tried(sandbox::check()),
-        |needs| hardware::check(&Computer::this(), needs),
+        ask,
     )?;
     let computer = preset::Computer::of(&report);
 
     let host = Host {
-        person_home: env::home_dir().ok_or("there is no home folder")?,
+        person_home: person_home.ok_or("there is no home folder")?,
         config: folders.config,
     };
     let card = report.card.as_ref();
@@ -228,8 +257,8 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     if missing > 0 {
         return Err(not_set_up(missing));
     }
-    // Everything below writes into the data folder only through this judgement of it. A bench run
-    // leaves the settings file as it was.
+    // Everything below writes into the data folder only through this judgement of it. A bench
+    // run leaves the settings file as it was and refuses a chosen folder normal play has not used.
     let data = if bench.is_some() {
         state.judge_keeping_settings()
     } else {
@@ -554,6 +583,7 @@ mod tests {
     use sixstar::engine::list::{Choice, Preset, Size, Source, When};
     use sixstar::engine::watch::{Crash, Ending};
 
+    use super::fixture::{Fixture, copy_into, sandbox_off_settings, tree};
     use super::*;
 
     fn built_in() -> List {
@@ -693,11 +723,12 @@ mod tests {
             .collect()
     }
 
-    /// A card of 24 GB on a display of `size`, checked on a computer of 64 GiB and 24 threads.
-    fn found(size: Option<(u32, u32)>, with_card: bool) -> preset::Computer {
+    /// The check's report of a computer of the test's own: a 24 GB card on a display of `size`,
+    /// 64 GiB of RAM and 24 threads.
+    fn found_report(size: Option<(u32, u32)>, with_card: bool) -> Report {
         let card =
             with_card.then(|| card("AMD Radeon RX 7900 XTX (RADV NAVI31)", Maker::Amd, 24_576));
-        preset::Computer::of(&Report {
+        Report {
             cards: card.iter().cloned().collect(),
             card,
             wayland: None,
@@ -705,7 +736,23 @@ mod tests {
             threads: Some(24),
             display: size.map(|(width, height)| Size { width, height }),
             problems: Vec::new(),
-        })
+        }
+    }
+
+    /// A card of 24 GB on a display of `size`, checked on a computer of 64 GiB and 24 threads.
+    fn found(size: Option<(u32, u32)>, with_card: bool) -> preset::Computer {
+        preset::Computer::of(&found_report(size, with_card))
+    }
+
+    /// Plans a bench start for `fixture` with the supplied check of its computer.
+    fn plan_bench(fixture: &Fixture) -> Result<Planned, String> {
+        plan_with(
+            true,
+            Some(&Changes::default()),
+            fixture.folders(),
+            Some(fixture.path("home")),
+            |_| found_report(Some((3840, 2160)), true),
+        )
     }
 
     /// The computer the check described picks as the window does: a 24 GB card gets Very High at
@@ -1023,5 +1070,145 @@ mod tests {
                 "the game was stopped; its log is /data/logs/sixstar-run-000001.log",
             ]
         );
+    }
+
+    /// The benchmark's planning accepts the default data folder and a chosen folder normal play
+    /// recorded, one used before a switch back, with the supplied check: the planned start is for
+    /// the reported card and display, the chosen folder is claimed and prepares its log, and the
+    /// settings file stays byte for byte.
+    #[test]
+    fn bench_planning_accepts_a_recorded_or_default_folder_with_a_supplied_check() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let settings = sandbox_off_settings(&fixture);
+        fixture.write_settings(&settings);
+        let file = fixture.path("home/.config/sixstar/settings.json");
+        let before = std::fs::read(&file).expect("read the settings file");
+        let planned = plan_bench(&fixture).expect("the default folder needs no record");
+        let expected = preset::Computer::of(&found_report(Some((3840, 2160)), true));
+        assert_eq!(planned.computer, expected);
+        assert_eq!(planned.preset.as_deref(), Some("very-high"));
+        assert_eq!(planned.start.data_folder, fixture.data());
+        assert!(planned.start.log.exists(), "{:?}", planned.start.log);
+        assert!(fixture.data().join("instance.lock").exists());
+        assert_eq!(
+            std::fs::read(&file).expect("read the settings file again"),
+            before
+        );
+        drop(planned);
+
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let first = fixture.path("custom-first");
+        let second = fixture.path("custom-second");
+        copy_into(&fixture.data(), &first);
+        copy_into(&fixture.data(), &second);
+        let template = tree(&fixture.data());
+        let mut settings = sandbox_off_settings(&fixture);
+        settings.data_folder = Some(first.clone());
+        fixture.record_used_folder(&settings);
+        let mut next = Settings::load(&fixture.path("home/.config/sixstar")).settings;
+        next.data_folder = Some(second);
+        fixture.record_used_folder(&next);
+        let mut back = Settings::load(&fixture.path("home/.config/sixstar")).settings;
+        back.data_folder = Some(first.clone());
+        fixture.write_settings(&back);
+        let file = fixture.path("home/.config/sixstar/settings.json");
+        let before = std::fs::read(&file).expect("read the settings file");
+        let planned = plan_bench(&fixture).expect("a folder used before a switch back counts");
+        assert_eq!(planned.computer, expected);
+        assert_eq!(planned.start.data_folder, first);
+        assert!(
+            planned.start.log.starts_with(&first),
+            "{:?}",
+            planned.start.log
+        );
+        assert!(planned.start.log.exists(), "{:?}", planned.start.log);
+        assert!(first.join("instance.lock").exists());
+        assert_eq!(
+            std::fs::read(&file).expect("read the settings file again"),
+            before
+        );
+        assert_eq!(
+            tree(&fixture.data()),
+            template,
+            "the default folder was touched"
+        );
+    }
+
+    /// An unrecorded chosen folder with its files ready and a check that reports no problem is
+    /// refused for lack of prior use before the check runs or anything is claimed or written
+    /// there, and the settings file stays byte for byte.
+    #[test]
+    fn bench_planning_refuses_an_unrecorded_chosen_folder_with_a_supplied_check() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let chosen = fixture.path("unrecorded");
+        copy_into(&fixture.data(), &chosen);
+        let mut settings = sandbox_off_settings(&fixture);
+        settings.data_folder = Some(chosen.clone());
+        fixture.write_settings(&settings);
+        let file = fixture.path("home/.config/sixstar/settings.json");
+        let before = std::fs::read(&file).expect("read the settings file");
+        let before_tree = tree(&chosen);
+        let mut asked = false;
+        let error = plan_with(
+            true,
+            Some(&Changes::default()),
+            fixture.folders(),
+            Some(fixture.path("home")),
+            |_| {
+                asked = true;
+                found_report(Some((3840, 2160)), true)
+            },
+        )
+        .err()
+        .expect("an unrecorded chosen folder is refused");
+        assert!(!asked, "the check ran before the prior-use refusal");
+        assert_eq!(
+            error,
+            format!(
+                "the data folder {} has not been used for normal play: use the folder for normal \
+                 play first",
+                chosen.display()
+            )
+        );
+        assert_eq!(
+            std::fs::read(&file).expect("read the settings file again"),
+            before
+        );
+        assert_eq!(tree(&chosen), before_tree);
+    }
+
+    /// A chosen folder normal play recorded, once it is gone, keeps the missing-drive refusal in
+    /// planning with a supplied check, and the settings file stays as it was.
+    #[test]
+    fn bench_planning_keeps_the_missing_drive_refusal_for_a_gone_recorded_folder() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let chosen = fixture.path("recorded-gone");
+        copy_into(&fixture.data(), &chosen);
+        let mut settings = sandbox_off_settings(&fixture);
+        settings.data_folder = Some(chosen.clone());
+        fixture.record_used_folder(&settings);
+        std::fs::remove_dir_all(&chosen).expect("take the folder away");
+        let file = fixture.path("home/.config/sixstar/settings.json");
+        let before = std::fs::read(&file).expect("read the settings file");
+        let error = plan_bench(&fixture)
+            .err()
+            .expect("a recorded folder that is gone is refused");
+        assert_eq!(
+            error,
+            format!(
+                "cannot use the data folder {}: the data folder used before is empty or gone: \
+                 its drive may not be there",
+                chosen.display()
+            )
+        );
+        assert_eq!(
+            std::fs::read(&file).expect("read the settings file again"),
+            before
+        );
+        assert!(!chosen.exists(), "the data folder was made anew");
     }
 }

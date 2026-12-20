@@ -521,8 +521,11 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
         ) => format!("The data folder can't be in or around the game folder. {choose}"),
         // J5.
         StartError::DataFolder(Data::ContainsGameExe { .. }) => GAME_IN_DATA_FOLDER.to_owned(),
-        // No row of window-sentences covers a data folder in the place of the game exe itself: rare.
-        StartError::DataFolder(Data::InsideGameExe { .. }) => FAULT.to_owned(),
+        // No row of window-sentences covers a data folder in the place of the game exe itself:
+        // rare. The benchmark's own refusal never reaches the window.
+        StartError::DataFolder(Data::InsideGameExe { .. }) | StartError::NotUsed { .. } => {
+            FAULT.to_owned()
+        }
         StartError::DataFolder(Data::OverlapsConfigFolder { .. }) => {
             format!("The data folder can't overlap Sixstar's settings folder. {choose}")
         }

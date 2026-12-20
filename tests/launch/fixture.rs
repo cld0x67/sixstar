@@ -18,7 +18,7 @@ use sixstar::engine::hardware::Card;
 use sixstar::engine::launch::{self, Desktop, Inputs, Start};
 use sixstar::engine::list::Setting;
 use sixstar::engine::setup::{Host, Ready};
-use sixstar::engine::state::Settings;
+use sixstar::engine::state::{Folders, Settings, StartError, State};
 use tempfile::TempDir;
 
 pub(crate) const PROCESSORS: usize = 24;
@@ -252,6 +252,46 @@ impl Fixture {
         fs::remove_file(latest).expect("remove the run log");
     }
 
+    /// The launcher's two folders for this fixture.
+    pub(crate) fn folders(&self) -> Folders {
+        Folders {
+            config: self.path("home/.config/sixstar"),
+            data: self.data(),
+        }
+    }
+
+    /// Records `settings.data_folder` as used by the same normal-play judgement the launcher
+    /// makes: writes `settings` first and releases the claim before returning.
+    pub(crate) fn record_used_folder(&self, settings: &Settings) {
+        self.write_settings(settings);
+        let folders = self.folders();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut state = loop {
+            match State::open(folders.clone()) {
+                Err(StartError::ConfigInUse { .. } | StartError::DataInUse { .. })
+                    if Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                other => break other.expect("open the folders"),
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match state.judge() {
+                Err(StartError::DataInUse { .. }) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                other => {
+                    let data = other.expect("record the chosen folder");
+                    drop(data);
+                    break;
+                }
+            }
+        }
+        drop(state);
+    }
+
     /// Writes the person's settings file for the program to read.
     pub(crate) fn write_settings(&self, settings: &Settings) {
         let folder = self.path("home/.config/sixstar");
@@ -409,6 +449,59 @@ impl Fixture {
             && error.kind() != std::io::ErrorKind::NotFound
         {
             panic!("clear the joined folder: {error}");
+        }
+    }
+}
+
+/// The settings of a person who picked the fixture's game folder and exe, with the sandbox off so
+/// no Wayland session is needed.
+pub(crate) fn sandbox_off_settings(fixture: &Fixture) -> Settings {
+    let mut settings = Settings::default();
+    settings.game_folder = Some(fixture.path("disk/Game Folder"));
+    settings.game_exe = Some(fixture.path("disk/Game Folder/game.exe"));
+    settings.sandbox_off = true;
+    settings.sound = false;
+    settings
+}
+
+/// Every entry below `root`, with whether it is a folder and its size in bytes, so that any
+/// change in the tree shows.
+pub(crate) fn tree(root: &Path) -> Vec<(PathBuf, bool, u64)> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry.expect("an entry");
+            let metadata = fs::symlink_metadata(entry.path()).expect("the entry's metadata");
+            if metadata.is_dir() {
+                folders.push(entry.path());
+            }
+            let size = if metadata.is_dir() { 0 } else { metadata.len() };
+            found.push((entry.path(), metadata.is_dir(), size));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Copies every entry of `from` into `to`, keeping file modes.
+pub(crate) fn copy_into(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("make the copy's folder");
+    for entry in fs::read_dir(from).expect("read the source folder") {
+        let entry = entry.expect("an entry");
+        let kind = entry.file_type().expect("the entry's kind");
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_into(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy a file");
+            let mode = fs::metadata(entry.path())
+                .expect("the source's mode")
+                .permissions();
+            fs::set_permissions(&target, mode).expect("keep the mode");
         }
     }
 }

@@ -220,7 +220,8 @@ impl Launcher {
         self.send(Message::Front);
     }
 
-    /// The window is shown on a display of this size in pixels, which the preset is picked for.
+    /// The window is shown on a display of this size in pixels: the preset's fallback where the
+    /// check reports no display.
     pub fn shown_on(&self, width: u32, height: u32) {
         self.send(Message::Display(Size { width, height }));
     }
@@ -876,7 +877,8 @@ impl Worker {
                     | StartError::ConfigInUse { .. }
                     | StartError::DataInUse { .. }
                     | StartError::GameNotChosen
-                    | StartError::Unrecorded(_) => {
+                    | StartError::Unrecorded(_)
+                    | StartError::NotUsed { .. } => {
                         self.data_folder_problem = None;
                         Unopened::Other(sentence)
                     }
@@ -2990,6 +2992,10 @@ mod tests {
             )
         );
         assert_eq!(worker.stage_before_play(), None, "the line stops nothing");
+        worker.report = Some(report(4700));
+        assert!(matches!(worker.stage(), Stage::Advised(_)));
+        worker.report = Some(report(4701));
+        assert_eq!(worker.stage(), Stage::Ready);
         // A card whose memory the check could not read says nothing, also as last known.
         worker.report = Some(report(0));
         assert_eq!(worker.stage(), Stage::Ready);
@@ -3073,6 +3079,108 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    /// The check's largest display and online threads count wherever it reported them; the
+    /// window's display and threads count only for each fact the report lacks. The warning and
+    /// Play use the same computer `--play` and `print-start` build from the report.
+    #[test]
+    fn the_checks_display_and_threads_count_over_the_windows_fallback() {
+        let four_k = Size {
+            width: 3840,
+            height: 2160,
+        };
+        let window_display = Size {
+            width: 1920,
+            height: 1080,
+        };
+        let full = Report {
+            cards: vec![amd(24_576)],
+            card: Some(amd(24_576)),
+            wayland: None,
+            memory: Some(64 << 30),
+            threads: Some(24),
+            display: Some(four_k),
+            problems: Vec::new(),
+        };
+        let computer = play::preset_computer(Some(&full), Some(window_display), Some(12));
+        assert_eq!(computer, preset::Computer::of(&full));
+        assert_eq!(computer.display, Some(four_k));
+        assert_eq!(computer.threads, Some(24));
+        let no_display = Report {
+            display: None,
+            ..full.clone()
+        };
+        let fallback_display =
+            play::preset_computer(Some(&no_display), Some(window_display), Some(12));
+        assert_eq!(
+            (fallback_display.display, fallback_display.threads),
+            (Some(window_display), Some(24))
+        );
+        let no_threads = Report {
+            threads: None,
+            ..full
+        };
+        let fallback_threads =
+            play::preset_computer(Some(&no_threads), Some(window_display), Some(12));
+        assert_eq!(
+            (fallback_threads.display, fallback_threads.threads),
+            (Some(four_k), Some(12))
+        );
+        let bare = play::preset_computer(None, Some(window_display), Some(12));
+        assert_eq!(
+            (bare.display, bare.threads),
+            (Some(window_display), Some(12))
+        );
+
+        // The warning and Play use the reported 4K and 24: a chosen Very High on an 8 GB card
+        // needs 8594 MiB at 4K, not at the window's 1080p.
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, settings) = home_folders(root);
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let mut worker = Worker::new(
+            parts_on(root, folders, Arc::clone(&updates)),
+            Box::new(|_| {}),
+            mpsc::channel().0,
+        );
+        worker.open_state();
+        worker.display = Some(window_display);
+        worker.more.profile = Profile::named("very-high".to_owned());
+        let report = |shown: u64, display: Option<Size>| Report {
+            cards: vec![amd(shown)],
+            card: Some(amd(shown)),
+            wayland: None,
+            memory: None,
+            threads: Some(24),
+            display,
+            problems: Vec::new(),
+        };
+        worker.report = Some(report(8594, Some(four_k)));
+        assert_eq!(worker.stage(), Stage::Ready, "at the 4K need");
+        worker.report = Some(report(8593, Some(four_k)));
+        assert!(
+            matches!(worker.stage(), Stage::Advised(_)),
+            "one MiB below the 4K need"
+        );
+        worker.report = Some(report(8192, None));
+        assert_eq!(worker.stage(), Stage::Ready, "the window's 1080p fallback");
+        let switches = std::collections::BTreeMap::new();
+        let (id, resolution) = updates.with_lists(|lists| {
+            let (picked, launch) = play::pick_and_launch(
+                lists.current(),
+                &computer,
+                &Profile::named("very-high".to_owned()),
+                &switches,
+            );
+            (
+                picked.expect("a preset").preset.id.clone(),
+                launch.value("LARP_RESOLUTION").map(str::to_owned),
+            )
+        });
+        assert_eq!(id, "very-high");
+        assert_eq!(resolution.as_deref(), Some("3840x2160"));
+        assert_eq!(computer.threads, Some(24));
     }
 
     fn home_folders(root: &Path) -> (Folders, Settings) {
