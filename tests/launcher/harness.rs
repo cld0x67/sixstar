@@ -18,7 +18,7 @@ use sixstar::engine::hardware::{
     Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report, Sandbox,
 };
 use sixstar::engine::launch;
-use sixstar::engine::list::Lists;
+use sixstar::engine::list::{Lists, Size};
 use sixstar::engine::setup::SetupError;
 use sixstar::engine::state::{Folders, Settings};
 use sixstar::engine::update::Updates;
@@ -116,6 +116,10 @@ pub(crate) struct FakeCheck {
     pub(crate) wayland: Option<PathBuf>,
     /// The card the game runs on, which it reports.
     pub(crate) card: Arc<Mutex<Option<Card>>>,
+    /// The display the check reports.
+    pub(crate) display: Option<Size>,
+    /// The processors' threads the check reports.
+    pub(crate) threads: Option<u32>,
 }
 
 impl Default for FakeCheck {
@@ -127,6 +131,8 @@ impl Default for FakeCheck {
             told: Arc::new(Condvar::new()),
             wayland: None,
             card: Arc::default(),
+            display: None,
+            threads: None,
         }
     }
 }
@@ -257,8 +263,8 @@ impl Run {
                         card: check.card.lock().expect("the card").clone(),
                         wayland: check.wayland.clone(),
                         memory: None,
-                        threads: None,
-                        display: None,
+                        threads: check.threads,
+                        display: check.display,
                         problems: check.problems.lock().expect("the problems").clone(),
                     }
                 })

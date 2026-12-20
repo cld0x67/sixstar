@@ -3,6 +3,7 @@
 //! umu is a script of the test's: the stand-in for larp. What the setup and the stand-in do lies in
 //! the person's home of the test, `setup.txt` and `stand-in.sh`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -16,12 +17,12 @@ use serde_json::Value;
 use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as FetchStep};
 use sixstar::engine::launch::{self, Desktop, Game, Isolation, Start};
-use sixstar::engine::list::Lists;
+use sixstar::engine::list::{Lists, Size};
 use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
     Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
 };
-use sixstar::engine::state::{DataFolder, Settings};
+use sixstar::engine::state::{DataFolder, Profile, Settings};
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
 
@@ -588,6 +589,316 @@ fn play_starts_the_game_and_stop_ends_it() {
     run.handle(Event::Stop);
     running(&mut run, Phase::Stopping);
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
+}
+
+type Pairs = &'static [(&'static str, &'static str)];
+type ResolutionCase = (
+    &'static str,
+    u64,
+    Pairs,
+    Pairs,
+    Pairs,
+    &'static str,
+    Option<&'static str>,
+);
+
+fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+/// The warning and Play both follow the effective resolution after the last writer the start
+/// uses: the preset's, then profile switches, then Wayland driver options, then extra variables.
+/// Each case checks the screen beside Play and the resolution the started stand-in receives.
+#[test]
+fn play_and_its_warning_use_the_final_output() {
+    let short_1440 = "Your A graphics card has 7.3\u{a0}GB of video memory, less than the \
+                      recommended 7.4\u{a0}GB. The game may run poorly or not at all.";
+    let short_4k = "Your A graphics card has 8.3\u{a0}GB of video memory, less than the \
+                    recommended 8.4\u{a0}GB. The game may run poorly or not at all.";
+    let cases: [ResolutionCase; 21] = [
+        ("automatic-4k", 24_576, &[], &[], &[], "3840x2160", None),
+        ("automatic-1440", 8192, &[], &[], &[], "2560x1440", None),
+        (
+            "automatic-short-1440",
+            7518,
+            &[],
+            &[],
+            &[],
+            "2560x1440",
+            Some(short_1440),
+        ),
+        (
+            "automatic-exact-1440",
+            7519,
+            &[],
+            &[],
+            &[],
+            "2560x1440",
+            None,
+        ),
+        (
+            "profile-4k-short",
+            8593,
+            &[("LARP_RESOLUTION", "3840x2160")],
+            &[],
+            &[],
+            "3840x2160",
+            Some(short_4k),
+        ),
+        (
+            "profile-4k-exact",
+            8594,
+            &[("LARP_RESOLUTION", "3840x2160")],
+            &[],
+            &[],
+            "3840x2160",
+            None,
+        ),
+        (
+            "profile-1080-enough",
+            7518,
+            &[("LARP_RESOLUTION", "1920x1080")],
+            &[],
+            &[],
+            "1920x1080",
+            None,
+        ),
+        (
+            "wayland-4k-short",
+            8593,
+            &[],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            &[],
+            "3840x2160",
+            Some(short_4k),
+        ),
+        (
+            "wayland-4k-exact",
+            8594,
+            &[],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            &[],
+            "3840x2160",
+            None,
+        ),
+        (
+            "wayland-1080-enough",
+            7518,
+            &[],
+            &[("LARP_RESOLUTION", "1920x1080")],
+            &[],
+            "1920x1080",
+            None,
+        ),
+        (
+            "extra-4k-short",
+            8593,
+            &[],
+            &[],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            "3840x2160",
+            Some(short_4k),
+        ),
+        (
+            "extra-4k-exact",
+            8594,
+            &[],
+            &[],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            "3840x2160",
+            None,
+        ),
+        (
+            "extra-1080-enough",
+            7518,
+            &[],
+            &[],
+            &[("LARP_RESOLUTION", "1920x1080")],
+            "1920x1080",
+            None,
+        ),
+        (
+            "wayland-4k-extra-1080",
+            7518,
+            &[],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            &[("LARP_RESOLUTION", "1920x1080")],
+            "1920x1080",
+            None,
+        ),
+        (
+            "wayland-1080-extra-4k",
+            8593,
+            &[],
+            &[("LARP_RESOLUTION", "1920x1080")],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            "3840x2160",
+            Some(short_4k),
+        ),
+        (
+            "profile-4k-extra-1080",
+            7518,
+            &[("LARP_RESOLUTION", "3840x2160")],
+            &[],
+            &[("LARP_RESOLUTION", "1920x1080")],
+            "1920x1080",
+            None,
+        ),
+        (
+            "profile-1080-extra-4k",
+            8593,
+            &[("LARP_RESOLUTION", "1920x1080")],
+            &[],
+            &[("LARP_RESOLUTION", "3840x2160")],
+            "3840x2160",
+            Some(short_4k),
+        ),
+        (
+            "same-size-short",
+            7518,
+            &[],
+            &[],
+            &[("LARP_RESOLUTION", "2560x1440")],
+            "2560x1440",
+            Some(short_1440),
+        ),
+        (
+            "same-size-exact",
+            7519,
+            &[],
+            &[],
+            &[("LARP_RESOLUTION", "2560x1440")],
+            "2560x1440",
+            None,
+        ),
+        (
+            "invalid-profile-switch",
+            7518,
+            &[("LARP_RESOLUTION", "1x1")],
+            &[],
+            &[],
+            "2560x1440",
+            Some(short_1440),
+        ),
+        (
+            "no-need-size",
+            8192,
+            &[],
+            &[],
+            &[("LARP_RESOLUTION", "3440x1440")],
+            "3440x1440",
+            None,
+        ),
+    ];
+    for (
+        label,
+        mib,
+        profile_switches,
+        wayland_driver_options,
+        extra_variables,
+        resolution,
+        warning,
+    ) in cases
+    {
+        let home = Home::new(label);
+        let mut settings = picked(&home);
+        settings.profile = Profile::named("very-high".to_owned());
+        settings.profile_switches = map(profile_switches);
+        settings.wayland_driver_options = map(wayland_driver_options);
+        settings.extra_variables = map(extra_variables);
+        keep(&home, &settings);
+        say(
+            &home,
+            "stand-in.sh",
+            "env | sort\necho '[larp exited with code 0]'",
+        );
+        let check = FakeCheck {
+            display: Some(Size {
+                width: 3840,
+                height: 2160,
+            }),
+            threads: Some(24),
+            ..FakeCheck::default()
+        };
+        let mut card = crate::harness::card(sixstar::engine::hardware::Maker::Amd);
+        card.video_memory = mib << 20;
+        *check.card.lock().expect("the card") = Some(card);
+        let mut run = Run::start_with(&home, &check, parts());
+        run.launcher.shown_on(1920, 1080);
+        let screen = run.until("the check finished", |screen| {
+            matches!(screen.stage, Stage::Ready | Stage::Advised(_))
+        });
+        match warning {
+            Some(sentence) => {
+                assert_eq!(screen.stage, Stage::Advised(sentence.to_owned()), "{label}");
+            }
+            None => assert_eq!(screen.stage, Stage::Ready, "{label}"),
+        }
+        run.handle(Event::Play);
+        run.until("closed normally", |screen| screen.stage == Stage::Closed);
+        let log = run_log(&home);
+        let values: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("LARP_RESOLUTION="))
+            .collect();
+        assert_eq!(values, [resolution], "{label}: {log}");
+    }
+}
+
+/// A stored resolution the settings table refuses is left out of the warning and refused at the
+/// start: no game starts and no resolution reaches an environment.
+#[test]
+fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_refused_at_start() {
+    let short = "Your A graphics card has 7.3\u{a0}GB of video memory, less than the recommended \
+                 7.4\u{a0}GB. The game may run poorly or not at all.";
+    for (label, wayland) in [("extra", false), ("wayland", true)] {
+        let home = Home::new(&format!("play-invalid-resolution-{label}"));
+        let mut settings = picked(&home);
+        settings.profile = Profile::named("very-high".to_owned());
+        if wayland {
+            settings
+                .wayland_driver_options
+                .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
+        } else {
+            settings
+                .extra_variables
+                .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
+        }
+        keep(&home, &settings);
+        say(
+            &home,
+            "stand-in.sh",
+            "env | sort\necho '[larp exited with code 0]'",
+        );
+        let check = FakeCheck {
+            display: Some(Size {
+                width: 3840,
+                height: 2160,
+            }),
+            threads: Some(24),
+            ..FakeCheck::default()
+        };
+        let mut card = crate::harness::card(sixstar::engine::hardware::Maker::Amd);
+        card.video_memory = 7518 << 20;
+        *check.card.lock().expect("the card") = Some(card);
+        let mut run = Run::start_with(&home, &check, parts());
+        run.launcher.shown_on(1920, 1080);
+        let screen = run.until("the check finished", |screen| {
+            matches!(screen.stage, Stage::Ready | Stage::Advised(_))
+        });
+        assert_eq!(screen.stage, Stage::Advised(short.to_owned()), "{label}");
+        run.handle(Event::Play);
+        run.until("refused", |screen| {
+            screen.stage == Stage::Failed(FAULT.to_owned())
+        });
+        assert!(
+            !run_log(&home).contains("LARP_RESOLUTION="),
+            "{label}: a game started with an invalid stored setting"
+        );
+    }
 }
 
 /// C3-e: a game that ends by itself says R9, one that crashes R10 with its last lines; a start

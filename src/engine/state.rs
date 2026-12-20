@@ -32,6 +32,8 @@ pub struct State {
     recovered: Option<Recovered>,
     config: PathBuf,
     data: PathBuf,
+    /// Whether `data` is the folder the person chose, fixed at open like `data` itself.
+    custom_data: bool,
     _config_claim: instance::ConfigClaim,
     /// Held from the first judgement the data folder passed on: the first write into it.
     data_claim: Option<Arc<instance::DataClaim>>,
@@ -93,6 +95,7 @@ impl State {
             source,
         })?;
         let loaded = Settings::load(&config);
+        let custom_data = loaded.settings.data_folder.is_some();
         let chosen = loaded
             .settings
             .data_folder
@@ -114,7 +117,7 @@ impl State {
             loaded.settings.game_exe.as_deref(),
         )?;
         check_folder(&data)?;
-        refuse_gone(&loaded.settings, &data)?;
+        refuse_gone(&loaded.settings, &data, custom_data)?;
         let data_claim = held
             .filter(|held| held.path == data)
             .map(|held| Arc::clone(&held.claim));
@@ -129,6 +132,7 @@ impl State {
             recovered,
             config,
             data,
+            custom_data,
             _config_claim: config_claim,
             data_claim,
         })
@@ -179,7 +183,7 @@ impl State {
     /// [`StartError::NotUsed`] when the person chose a data folder the settings do not record as
     /// used.
     pub fn check_bench_folder(&self) -> Result<(), StartError> {
-        if self.settings.data_folder.is_some() && !self.settings.has_used(&self.data) {
+        if self.custom_data && !self.settings.has_used(&self.data) {
             return Err(StartError::NotUsed {
                 path: self.data.clone(),
             });
@@ -200,7 +204,7 @@ impl State {
         check_config(&self.data, &self.config)?;
         check_game(&self.data, Some(game_folder), Some(game_exe))?;
         check_folder(&self.data)?;
-        refuse_gone(&self.settings, &self.data)?;
+        refuse_gone(&self.settings, &self.data, self.custom_data)?;
         if !record {
             self.check_bench_folder()?;
         }
@@ -465,8 +469,8 @@ fn places(path: &Path) -> Vec<PathBuf> {
 /// Refuses a chosen data folder that a launcher claimed before and that has lost its lock file: it
 /// lies on a drive that is not mounted, and made anew it would lie on the disk under the mount
 /// point, without the saves. The default folder is made anew.
-fn refuse_gone(settings: &Settings, data: &Path) -> Result<(), DataFolderError> {
-    if settings.data_folder.is_some() && settings.has_used(data) && !instance::was_claimed(data) {
+fn refuse_gone(settings: &Settings, data: &Path, custom: bool) -> Result<(), DataFolderError> {
+    if custom && settings.has_used(data) && !instance::was_claimed(data) {
         return Err(DataFolderError::Io {
             path: data.to_owned(),
             source: io::Error::new(

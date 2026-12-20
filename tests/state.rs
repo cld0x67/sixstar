@@ -2056,6 +2056,162 @@ fn a_bench_judgement_of_a_recorded_folder_that_is_gone_keeps_the_missing_drive_r
     assert!(!chosen.exists(), "the data folder was made anew");
 }
 
+/// A Folders reset in memory does not make the chosen folder opened at start the default: a
+/// direct bench claim still refuses it as never used by normal play, writes nothing and claims
+/// nothing.
+#[test]
+fn a_pending_reset_does_not_make_the_open_folder_the_default() {
+    let root = scratch("keeping-reset");
+    let chosen = root.join("chosen");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    let file = folders.config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings file");
+    let mut state = open_retrying(&folders).expect("open");
+    assert!(matches!(
+        state.check_bench_folder(),
+        Err(StartError::NotUsed { path }) if path == chosen
+    ));
+    state.settings_mut().reset(Section::Folders);
+    assert_eq!(state.data_folder(), chosen);
+    assert!(matches!(
+        state.check_bench_folder(),
+        Err(StartError::NotUsed { path }) if path == chosen
+    ));
+    let error = state
+        .judge_keeping_settings()
+        .expect_err("a never-used chosen folder stays refused after a reset");
+    assert!(
+        matches!(&error, StartError::NotUsed { path } if path == &chosen),
+        "{error:?}"
+    );
+    assert!(!state.is_claimed());
+    assert!(!chosen.exists(), "the data folder was made anew");
+    assert_eq!(
+        fs::read(&file).expect("read the settings file again"),
+        before
+    );
+}
+
+/// A Folders reset after a recorded folder was opened keeps the missing-drive refusal for a
+/// folder that vanished, makes nothing anew and saves nothing.
+#[test]
+fn a_folders_reset_after_recording_keeps_the_gone_folder_refusal() {
+    let root = scratch("keeping-reset-gone");
+    let chosen = root.join("chosen");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    drop(open_judged(&folders).expect("record the chosen folder"));
+    let file = folders.config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings file");
+    let mut state = open_retrying(&folders).expect("open");
+    state.settings_mut().reset(Section::Folders);
+    fs::remove_dir_all(&chosen).expect("take the folder away");
+    let error = state
+        .judge_keeping_settings()
+        .expect_err("a recorded folder that is gone stays refused after a reset");
+    match error {
+        StartError::DataFolder(DataFolderError::Io { path, source }) => {
+            assert_eq!(path, chosen);
+            assert_eq!(source.kind(), ErrorKind::NotFound);
+        }
+        other => panic!("expected the missing-drive refusal, got {other:?}"),
+    }
+    assert!(!state.is_claimed());
+    assert!(!chosen.exists(), "the data folder was made anew");
+    assert_eq!(
+        fs::read(&file).expect("read the settings file again"),
+        before
+    );
+}
+
+/// A default folder opened as the default stays usable by a direct bench claim after a choice
+/// change in memory: the claim follows the folder opened, not the edited setting, and writes
+/// nothing there or in the new choice.
+#[test]
+fn a_default_folder_opened_as_default_stays_usable_after_a_choice_change() {
+    let root = scratch("keeping-default-changed");
+    let folders = folders_with_game(&root, Settings::default());
+    let chosen = root.join("chosen");
+    let file = folders.config.join("settings.json");
+    let before = fs::read(&file).expect("read the settings file");
+    let mut state = open_retrying(&folders).expect("open");
+    state.settings_mut().data_folder = Some(chosen.clone());
+    let data = state
+        .judge_keeping_settings()
+        .expect("the opened default folder needs no record");
+    assert_eq!(data.path(), folders.data);
+    assert!(state.is_claimed());
+    assert_eq!(entries(&folders.data), ["instance.lock"]);
+    assert!(!chosen.exists(), "the changed choice was made");
+    drop(data);
+    drop(state);
+    assert_eq!(
+        fs::read(&file).expect("read the settings file again"),
+        before
+    );
+}
+
+/// Changing the remembered folder in memory does not redirect a direct bench claim from the
+/// folder opened: a recorded opened folder is still claimed, its new choice untouched; after a
+/// save and reopen the new unrecorded choice is refused as never used.
+#[test]
+fn a_choice_change_and_reopen_keep_the_bench_claim_on_the_opened_folder() {
+    let root = scratch("keeping-change-reopen");
+    let opened = root.join("opened");
+    let next = root.join("next");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(opened.clone());
+    let folders = folders_holding(&root, &settings);
+    drop(open_judged(&folders).expect("record the opened folder"));
+    let mut state = open_retrying(&folders).expect("open the recorded folder");
+    state.settings_mut().data_folder = Some(next.clone());
+    let data = state
+        .judge_keeping_settings()
+        .expect("the recorded folder opened is still claimed");
+    assert_eq!(data.path(), opened);
+    assert!(state.is_claimed());
+    assert!(!next.exists(), "the changed choice was made");
+    drop(data);
+    state.save().expect("save the changed choice");
+    drop(state);
+
+    let mut state = open_retrying(&folders).expect("reopen the changed choice");
+    let error = state
+        .judge_keeping_settings()
+        .expect_err("a never-used chosen folder is refused after reopen");
+    assert!(
+        matches!(&error, StartError::NotUsed { path } if path == &next),
+        "{error:?}"
+    );
+    assert!(!state.is_claimed());
+    assert!(!next.exists(), "the changed choice was made");
+}
+
+/// A saved Folders reset reopens on the default folder, which a direct bench claim takes without
+/// a record and without making the old chosen folder.
+#[test]
+fn a_saved_reset_reopens_on_the_default_folder_for_a_bench_claim() {
+    let root = scratch("keeping-reset-reopen");
+    let chosen = root.join("chosen");
+    let mut settings = with_game(&root, Settings::default());
+    settings.data_folder = Some(chosen.clone());
+    let folders = folders_holding(&root, &settings);
+    let mut state = open_retrying(&folders).expect("open the chosen folder");
+    state.settings_mut().reset(Section::Folders);
+    state.save().expect("save the reset");
+    drop(state);
+    let mut state = open_retrying(&folders).expect("reopen the default folder");
+    let data = state
+        .judge_keeping_settings()
+        .expect("the default folder opened after the reset needs no record");
+    assert_eq!(data.path(), folders.data);
+    assert!(state.is_claimed());
+    assert!(!chosen.exists(), "the old chosen folder was made");
+}
+
 /// A save before the claim records no data folder as used: one never claimed may be made later.
 #[test]
 fn a_save_before_the_claim_records_no_data_folder() {
