@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import {
     ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
-    SelectedBar, SwitchBox, TextButton
+    PathField, SelectedBar, SwitchBox, TextButton
 } from "controls.slint";
 import { MainView } from "main-page.slint";
 import {
@@ -175,7 +175,6 @@ component Row inherits Rectangle {
     in property <length> controls-width;
     in property <bool> last;
     in property <TextWrap> label-wrap: word-wrap;
-    in property <TextWrap> line-wrap: word-wrap;
     private property <length> words-width: self.width - self.controls-width;
 
     /// What its words need, and at least `least-height`.
@@ -198,7 +197,6 @@ component Row inherits Rectangle {
 
         if root.line != "": Line {
             text: root.line;
-            wrap: root.line-wrap;
         }
 
         if root.problem != "": Line {
@@ -216,17 +214,25 @@ component Row inherits Rectangle {
     }
 }
 
-/// A square switch of 40 by 22.
 component Switch inherits Control {
     in property <bool> on;
+    in property <length> trailing;
 
-    width: 40 * Size.px;
-    height: 22 * Size.px;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    ring-x: box.x;
+    ring-y: box.y;
+    ring-width: box.width;
+    ring-height: box.height;
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.on;
 
-    SwitchBox {
+    box := SwitchBox {
+        x: parent.width - self.width - root.trailing;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
         on: root.on;
         hover: root.has-hover;
         pressed: root.pressed;
@@ -720,8 +726,6 @@ component ProtonSection inherits VerticalLayout {
         controls-width: 56 * Size.px;
 
         Switch {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: toggle.name;
             on: root.is-on(index);
             activated => {
@@ -828,26 +832,38 @@ component ProtonSection inherits VerticalLayout {
 component FoldersSection inherits VerticalLayout {
     private property <length> row-height: Size.at(40, 47);
 
-    Row {
-        //the data folder's row.
-        label: "Data folder";
-        line: SettingsView.data-folder;
-        line-wrap: char-wrap;
-        problem: SettingsView.data-folder-problem;
-        least-height: Size.at(47, 60);
-        controls-width: change.width + 16 * Size.px;
+    VerticalLayout {
+        padding-top: 7 * Size.px;
+        padding-bottom: 7 * Size.px;
+        spacing: 5 * Size.px;
 
-        change := TextButton {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-            text: "CHANGE";
-            //the name a screen reader says for CHANGE.
+        Label { text: "Data folder"; }
+        change := PathField {
+            height: max(Size.at(26, 30), path.preferred-height + 10 * Size.px);
             name: "Change data folder";
-            activated => {
-                SettingsView.choose-data-folder();
+            accessible-description: SettingsView.data-folder;
+            problem: SettingsView.data-folder-problem != "";
+            empty: SettingsView.data-folder == "";
+            activated => { SettingsView.choose-data-folder(); }
+
+            path := Line {
+                x: change.inset;
+                width: change.room;
+                height: self.preferred-height;
+                text: SettingsView.data-folder;
+                color: Theme.white;
+                wrap: char-wrap;
             }
         }
+        if SettingsView.data-folder != "": Line {
+            text: "Builds and saves go here. Changing folders won’t move existing files.";
+        }
+        if SettingsView.data-folder-problem != "": Line {
+            text: SettingsView.data-folder-problem;
+            color: Theme.error;
+        }
     }
+    Hairline { strength: 18%; }
 
     Row {
         //the extra folders' row and its button.
@@ -878,12 +894,12 @@ component FoldersSection inherits VerticalLayout {
             folder.problem,
             index == SettingsView.unsaved-folder ? SpotView.writable : SpotView.none);
         least-height: Size.at(47, 60);
-        controls-width: switch.width + remove.width + 32 * Size.px;
+        controls-width: remove.width + 72 * Size.px;
         last: index == SettingsView.extra.length - 1;
 
-        switch := Switch {
-            x: remove.x - self.width - 16 * Size.px;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        Switch {
+            width: remove.x;
+            trailing: 16 * Size.px;
             //the name a screen reader says for the switch.
             name: "Writable: " + folder.path;
             on: folder.writable;
@@ -980,8 +996,6 @@ component UpdatesSection inherits VerticalLayout {
         last: true;
 
         Switch {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: "Check every day";
             on: SettingsView.daily;
             activated => {
@@ -1007,8 +1021,6 @@ component AdvancedSection inherits VerticalLayout {
         last: SettingsView.profile-settings.length == 0;
 
         Switch {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             name: "Sandbox";
             on: !SettingsView.sandbox-off;
             property <bool> asking: Question.asking == Asking.sandbox-off;
@@ -1107,8 +1119,6 @@ component StartMaximizedSection inherits VerticalLayout {
         last: true;
 
         Switch {
-            x: parent.width - self.width;
-            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             // PLACEHOLDER(copy): what a screen reader calls the switch; the part's row in the
             // list has the row's own name.
             name: "Start the window maximized";

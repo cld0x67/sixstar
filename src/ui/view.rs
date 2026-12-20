@@ -178,6 +178,7 @@ impl AppWindow {
         view.set_stars_value(stars_value(stars));
         self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
+        super::loom::display(self);
         if screen.maximize {
             self.window().set_maximized(true);
         }

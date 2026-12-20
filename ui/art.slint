@@ -12,240 +12,56 @@ component Palm inherits Path {
         : "M 104.6 340 Q 109.8 226.0 129.5 112.0 L 138.5 112.0 Q 121.8 226.0 118.6 340 Z M 134.0 112.0 Q 181.2 99.8 228.3 163.0 Q 181.2 128.1 134.0 122.0 Z M 134.0 112.0 Q 176.4 64.8 218.7 94.5 Q 176.4 93.6 134.0 122.0 Z M 134.0 112.0 Q 154.1 48.5 174.3 48.9 Q 154.1 72.5 134.0 122.0 Z M 134.0 112.0 Q 145.4 21.2 156.9 12.9 Q 145.4 52.1 134.0 122.0 Z M 134.0 112.0 Q 121.8 38.2 109.7 32.5 Q 121.8 63.7 134.0 122.0 Z M 134.0 112.0 Q 97.2 57.5 60.5 76.6 Q 97.2 85.1 134.0 122.0 Z M 134.0 112.0 Q 89.1 84.0 44.2 129.9 Q 89.1 111.7 134.0 122.0 Z M 134.0 112.0 Q 93.4 117.9 52.7 189.8 Q 93.4 142.6 134.0 122.0 Z M 134.0 112.0 Q 90.8 125.0 47.6 221.3 Q 90.8 156.3 134.0 122.0 Z M 134.0 112.0 Q 179.9 121.5 225.8 211.2 Q 179.9 151.6 134.0 122.0 Z";
 }
 
-/// The sunset a large window shows beside the columns: a banded sun over a headland and the sea.
-component Sunset inherits Rectangle {
-    /// How far the sun's rim is from its middle.
-    private property <length> sun: min(self.width * 0.33, self.height * 0.19);
-    private property <length> sun-x: self.width * 0.56;
-    private property <length> horizon: round(self.height * 0.66 / 1px) * 1px;
-    private property <length> sun-y: self.horizon - self.sun * 0.12;
-    private property <color> sea: #1B0E30;
-
-    // Its light on the sky, which fades into the page all around and ends where the columns do.
-    Rectangle {
-        x: root.sun-x - self.width / 2;
-        y: root.sun-y - self.height / 2;
-        width: min(root.sun * 5, 2 * root.sun-x);
-        height: self.width;
-        background: @radial-gradient(circle,
-            #FF9A5C75 0%, #F4508C4D 24%, #F4508C1F 46%, #F4508C00 70%);
-    }
-
-    for dot in [
-        { x: 0.956, y: 0.398, s: 1 }, { x: 0.092, y: 0.152, s: 1 }, { x: 0.736, y: 0.281, s: 1 },
-        { x: 0.252, y: 0.089, s: 1 }, { x: 0.581, y: 0.067, s: 1 }, { x: 0.638, y: 0.338, s: 2 },
-        { x: 0.949, y: 0.229, s: 1 }, { x: 0.502, y: 0.379, s: 1 }, { x: 0.364, y: 0.391, s: 1 },
-        { x: 0.424, y: 0.371, s: 1 }, { x: 0.561, y: 0.099, s: 1 }, { x: 0.177, y: 0.073, s: 2 },
-        { x: 0.510, y: 0.419, s: 2 }, { x: 0.560, y: 0.418, s: 1 }, { x: 0.797, y: 0.308, s: 1 },
-        { x: 0.790, y: 0.149, s: 1 }, { x: 0.161, y: 0.317, s: 2 }, { x: 0.739, y: 0.275, s: 1 },
-        { x: 0.490, y: 0.388, s: 2 }, { x: 0.515, y: 0.334, s: 2 }, { x: 0.883, y: 0.378, s: 1 },
-        { x: 0.351, y: 0.305, s: 2 }, { x: 0.724, y: 0.204, s: 1 }, { x: 0.941, y: 0.342, s: 1 },
-        { x: 0.877, y: 0.259, s: 1 }, { x: 0.310, y: 0.402, s: 2 },
-    ]: Rectangle {
-        x: root.width * (0.3 + 0.7 * dot.x);
-        y: root.height * dot.y;
-        width: (1 + dot.s) * Size.px;
-        height: self.width;
-        border-radius: self.width / 2;
-        background: Theme.white.with-alpha(46%);
-    }
-
-    // The sun down to the horizon, with two bands across its lowest part.
-    Rectangle {
-        x: root.sun-x - root.sun;
-        y: root.sun-y - root.sun;
-        width: 2 * root.sun;
-        height: root.horizon - self.y;
-        clip: true;
-
-        Rectangle {
-            x: 0;
-            y: 0;
-            width: 2 * root.sun;
-            height: self.width;
-            border-radius: root.sun;
-            background: @linear-gradient(180deg,
-                #FFE873 0%, #FFD45E 30%, #FFB054 52%, #FF8A64 68%, #F4508C 100%);
-        }
-
-        for band in [{ above: 0.30, thick: 0.07 }, { above: 0.13, thick: 0.05 }]: Rectangle {
-            /// Half the sun's width where the band's middle crosses it.
-            property <length> half: root.sun * sqrt(1 - pow(band.above - 0.12, 2));
-            x: root.sun - self.half;
-            y: root.horizon - parent.y - root.sun * band.above;
-            width: 2 * self.half;
-            height: root.sun * band.thick;
-            background: #F0358C;
-        }
-    }
-
-    // The headland, its far rim lit.
-    Path {
-        x: root.width * 0.12;
-        y: root.horizon - self.height + 2 * Size.px;
-        width: root.width * 0.88 + 12 * Size.px;
-        height: root.sun * 0.62;
-        viewbox-width: 1000;
-        viewbox-height: 200;
-        fit: fill;
-        fill: root.sea;
-        stroke: #2EE6F0;
-        stroke-width: 2 * Size.px;
-        stroke-line-join: round;
-        commands: "M 0 204 L 0 198 Q 110 176 200 128 Q 262 96 330 124 Q 420 164 510 120 Q 590 82 668 112 Q 760 150 842 98 Q 920 52 1010 78 L 1010 204 Z";
-    }
-
-    Rectangle {
-        y: root.horizon;
-        height: root.height - self.y;
-        background: @linear-gradient(90deg, root.sea.with-alpha(0%) 0%, root.sea 30%);
-    }
-
-    Rectangle {
-        y: root.horizon;
-        height: 2 * Size.px;
-        background: @linear-gradient(90deg, #F0358C00 4%, #F0358C 34%);
-    }
-
-    // The sun on the water.
-    for dash in [
-        { x: 0.339, y: 0.069, w: 0.187, warm: true }, { x: 0.346, y: 0.160, w: 0.177, warm: false },
-        { x: 0.441, y: 0.283, w: 0.368, warm: true }, { x: 0.230, y: 0.349, w: 0.300, warm: false },
-        { x: 0.220, y: 0.440, w: 0.188, warm: true }, { x: 0.455, y: 0.564, w: 0.376, warm: false },
-        { x: 0.275, y: 0.652, w: 0.210, warm: true }, { x: 0.499, y: 0.738, w: 0.350, warm: false },
-        { x: 0.478, y: 0.842, w: 0.183, warm: true },
-    ]: Rectangle {
-        x: root.width * (0.24 + 0.72 * dash.x);
-        y: root.horizon + (root.height - root.horizon) * dash.y;
-        width: root.width * 0.72 * dash.w;
-        height: 3 * Size.px;
-        border-radius: self.height / 2;
-        background: dash.warm ? #E8A94A9E : #F0508C8F;
-    }
-
-    // A palm in the side scene, dark against the sea.
-    Palm {
-        x: root.width * 0.74;
-        y: root.height - self.height;
-        width: root.width * 0.2;
-        height: self.width * 340 / 240;
-        other: true;
-    }
-}
-
-/// What lies on the plum page behind everything: a skyline and palms along the bottom, and in a
-/// window large enough to leave room beside the columns, a sunset there.
 export component Ground inherits Rectangle {
-    /// Where the columns end, from this box's left edge.
-    in property <length> columns-end;
-    /// The room beside the columns, and how much of the sunset it calls for: none below 160 design
-    /// pixels, all of it from 360.
-    private property <length> beside: self.width - self.columns-end;
-    private property <float> sunset: clamp((self.beside / Size.px - 160) / 200, 0, 1);
-    /// The skyline's own pixel: smaller in the smallest window.
-    private property <length> unit: Size.at(0.8, 1);
-    private property <length> street: 30 * self.unit;
-
+    // Roofs follow the width; palms keep their proportions even on an ultrawide display.
+    private property <length> unit: min(self.width / 810, self.height / 680);
     clip: true;
 
-    // Haze over the roofs.
     Rectangle {
         y: parent.height * 0.74;
         height: parent.height - self.y;
         background: @linear-gradient(180deg, Theme.pink.with-alpha(0%) 0%, Theme.pink.with-alpha(15%) 100%);
     }
 
-    for block in [
-        { x: 0, w: 72, h: 50 }, { x: 78, w: 34, h: 86 }, { x: 112, w: 74, h: 36 },
-        { x: 186, w: 56, h: 64 }, { x: 244, w: 68, h: 40 }, { x: 312, w: 46, h: 60 },
-        { x: 320, w: 30, h: 74 }, { x: 358, w: 42, h: 72 }, { x: 400, w: 42, h: 34 },
-        { x: 442, w: 46, h: 82 }, { x: 448, w: 34, h: 96 }, { x: 488, w: 54, h: 94 },
-        { x: 498, w: 34, h: 110 }, { x: 542, w: 46, h: 94 }, { x: 590, w: 52, h: 34 },
-        { x: 615, w: 2, h: 56 }, { x: 642, w: 50, h: 38 }, { x: 666, w: 2, h: 56 },
-        { x: 698, w: 76, h: 78 }, { x: 735, w: 2, h: 104 }, { x: 774, w: 52, h: 64 },
-        { x: 826, w: 64, h: 64 }, { x: 890, w: 50, h: 94 }, { x: 900, w: 30, h: 114 },
-        { x: 942, w: 34, h: 68 }, { x: 976, w: 58, h: 70 }, { x: 1036, w: 36, h: 78 },
-        { x: 1042, w: 24, h: 90 }, { x: 1072, w: 62, h: 56 }, { x: 1140, w: 50, h: 82 },
-        { x: 1196, w: 56, h: 88 }, { x: 1204, w: 40, h: 100 }, { x: 1252, w: 54, h: 66 },
-        { x: 1306, w: 54, h: 50 }, { x: 1366, w: 38, h: 52 }, { x: 1404, w: 44, h: 84 },
-        { x: 1410, w: 32, h: 102 }, { x: 1450, w: 44, h: 80 }, { x: 1460, w: 24, h: 102 },
-        { x: 1494, w: 48, h: 80 }, { x: 1542, w: 62, h: 74 }, { x: 1604, w: 74, h: 36 },
-        { x: 1678, w: 46, h: 42 }, { x: 1730, w: 42, h: 74 }, { x: 1774, w: 40, h: 44 },
-        { x: 1814, w: 36, h: 88 }, { x: 1850, w: 62, h: 92 }, { x: 1912, w: 66, h: 62 },
-        { x: 1978, w: 64, h: 50 }, { x: 1986, w: 48, h: 64 }, { x: 2042, w: 58, h: 86 },
-        { x: 2100, w: 74, h: 92 }, { x: 2174, w: 44, h: 38 }, { x: 2224, w: 68, h: 88 },
-        { x: 2292, w: 56, h: 78 },
-    ]: Rectangle {
-        x: block.x * root.unit;
-        y: root.height - root.street - block.h * root.unit;
-        width: block.w * root.unit;
-        height: root.height - self.y;
-        background: #392548;
+    Path {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width;
+        height: 140 * root.unit;
+        viewbox-width: 810;
+        viewbox-height: 140;
+        fit: fill;
+        fill: #392548;
+        commands: "M0 140 V60 H72 V110 H78 V24 H112 V74 H186 V46 H242 V70 H312 V50 H320 V36 H350 V50 H358 V38 H400 V76 H442 V28 H448 V14 H482 V28 H488 V16 H498 V0 H532 V16 H588 V76 H615 V54 H617 V76 H642 V72 H666 V54 H668 V72 H698 V32 H735 V6 H737 V32 H774 V46 H810 V140 Z";
     }
 
-    // The last light behind the roofs, toward the sunset's side.
     Rectangle {
-        y: root.height - root.street - 52 * root.unit;
+        y: root.height - 82 * root.unit;
         height: 2 * Size.px;
         background: @linear-gradient(90deg, Theme.pink.with-alpha(0%) 42%, Theme.pink.with-alpha(30%) 72%);
     }
 
-    Palm {
-        x: 150 * root.unit;
+    for palm in [
+        { x: 245, w: 190, other: false },
+        { x: 490, w: 100, other: true },
+        { x: 711, w: 150, other: true },
+    ]: Palm {
+        x: root.width * palm.x / 810 - self.width / 2;
         y: root.height - self.height;
-        width: 190 * root.unit;
+        width: palm.w * root.unit;
         height: self.width * 340 / 240;
+        other: palm.other;
     }
 
-    Palm {
-        x: root.columns-end * 0.56;
+    Path {
+        x: 0;
         y: root.height - self.height;
-        width: 100 * root.unit;
-        height: self.width * 340 / 240;
-        other: true;
-    }
-
-    Palm {
-        x: root.columns-end - 150 * root.unit;
-        y: root.height - self.height;
-        width: 150 * root.unit;
-        height: self.width * 340 / 240;
-        other: true;
-    }
-
-    for block in [
-        { x: 0, w: 102, h: 32 }, { x: 6, w: 90, h: 42 }, { x: 102, w: 108, h: 38 },
-        { x: 210, w: 86, h: 12 }, { x: 296, w: 100, h: 36 }, { x: 302, w: 88, h: 46 },
-        { x: 396, w: 60, h: 42 }, { x: 462, w: 52, h: 34 }, { x: 514, w: 80, h: 22 },
-        { x: 596, w: 54, h: 26 }, { x: 652, w: 78, h: 30 }, { x: 730, w: 44, h: 36 },
-        { x: 738, w: 28, h: 60 }, { x: 774, w: 46, h: 24 }, { x: 820, w: 44, h: 16 },
-        { x: 864, w: 68, h: 30 }, { x: 870, w: 56, h: 44 }, { x: 938, w: 46, h: 42 },
-        { x: 946, w: 30, h: 58 }, { x: 986, w: 52, h: 34 }, { x: 992, w: 40, h: 48 },
-        { x: 1038, w: 48, h: 12 }, { x: 1048, w: 28, h: 26 }, { x: 1086, w: 48, h: 16 },
-        { x: 1136, w: 74, h: 20 }, { x: 1210, w: 90, h: 42 }, { x: 1300, w: 88, h: 16 },
-        { x: 1394, w: 90, h: 38 }, { x: 1400, w: 78, h: 48 }, { x: 1486, w: 86, h: 10 },
-        { x: 1572, w: 72, h: 38 }, { x: 1578, w: 60, h: 56 }, { x: 1644, w: 56, h: 42 },
-        { x: 1700, w: 92, h: 36 }, { x: 1792, w: 52, h: 36 }, { x: 1844, w: 94, h: 42 },
-        { x: 1890, w: 2, h: 70 }, { x: 1938, w: 80, h: 20 }, { x: 2018, w: 46, h: 12 },
-        { x: 2064, w: 76, h: 20 }, { x: 2146, w: 62, h: 10 }, { x: 2154, w: 46, h: 26 },
-        { x: 2210, w: 80, h: 10 }, { x: 2290, w: 80, h: 18 },
-    ]: Rectangle {
-        x: block.x * root.unit;
-        y: root.height - 12 * root.unit - block.h * root.unit;
-        width: block.w * root.unit;
-        height: root.height - self.y;
-        background: #2B1A37;
-    }
-
-    Rectangle {
-        y: root.height - 12 * root.unit;
-        height: 12 * root.unit;
-        background: #2B1A37;
-    }
-
-    if root.sunset > 0: Sunset {
-        x: root.columns-end;
-        width: root.beside;
-        opacity: root.sunset;
+        width: root.width;
+        height: 72 * root.unit;
+        viewbox-width: 810;
+        viewbox-height: 72;
+        fit: fill;
+        fill: #2B1A37;
+        commands: "M0 72 V28 H6 V18 H96 V28 H102 V22 H210 V48 H296 V24 H302 V14 H390 V24 H396 V18 H456 V60 H462 V26 H514 V38 H594 V34 H652 V30 H730 V24 H738 V0 H766 V24 H774 V36 H810 V72 Z";
     }
 }

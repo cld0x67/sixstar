@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 mod launcher;
+mod loom;
 mod pages;
 #[cfg(target_os = "linux")]
 mod portal;
