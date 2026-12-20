@@ -201,12 +201,13 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     for setting in inputs.preset {
         // The Proton page's switches alone decide their names over a preset, a fix or a single
         // change: the page shows what runs.
-        if setting.switch_decided() {
+        if setting.switch_decided() || setting.is_default() {
             continue;
         }
         match setting.allowed().place {
             Place::Variable => variables.set(setting.name(), setting.value()),
             Place::Argument => larp_arguments.set(setting.name(), setting.value()),
+            Place::File => {}
         }
     }
     for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
@@ -223,9 +224,13 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     }
     for (name, value) in settings.launch_overrides() {
         let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
+        if setting.is_default() {
+            continue;
+        }
         match setting.allowed().place {
             Place::Variable => variables.set(setting.name(), setting.value()),
             Place::Argument => larp_arguments.set(setting.name(), setting.value()),
+            Place::File => {}
         }
     }
     // larp's `run.sh` leaves vkd3d-proton's own cache alone where larp's is off.

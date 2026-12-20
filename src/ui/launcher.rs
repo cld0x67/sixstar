@@ -1950,7 +1950,7 @@ impl Worker {
             }
             Event::AddVariable(Variable { name, value }) => {
                 // The window refuses these first; one that gets here anyway is not kept.
-                if Setting::new(&name, &value).is_ok() {
+                if Setting::for_launch(&name, &value).is_ok() {
                     self.more.extra_variables.insert(name, value);
                     self.changed(Spot::Variables);
                 }

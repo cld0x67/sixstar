@@ -7,6 +7,11 @@
 //! fault of the card with `1` (measured 2026-12-12) and takes an NVIDIA PC down with `0` (larp's
 //! own source), and `LARP_KEEP_GRAPHICS_PIPELINES` is for 64 GB of RAM and more (larp's docs) where
 //! the presets are made for 16 GB: none of them is here.
+//!
+//! The 145 F10 options larp v1.3.1 offers before the start are the table's F10 rows. Those with a
+//! checked launch name keep it and its route; the others are saved in larp's own files and never
+//! become a variable or an argument of the start. An F10 option's `default` leaves larp its own
+//! value; a `default` another row takes is an ordinary value of that row.
 
 use super::content::{Fault, excerpt};
 
@@ -23,7 +28,7 @@ impl Setting {
             .iter()
             .find(|allowed| allowed.name == name)
             .ok_or_else(|| Fault::UnknownSetting(excerpt(name)))?;
-        if !allowed.values.take(value) {
+        if !allowed.takes(value) {
             return Err(Fault::Value {
                 name: allowed.name,
                 value: excerpt(value),
@@ -43,6 +48,35 @@ impl Setting {
         &self.value
     }
 
+    /// A setting a launch consumer takes: a name with a launch route and a value of that route.
+    /// An F10 option kept in larp's files and the F10 `default` sentinel are refused; a literal
+    /// `default` another row takes stays a value.
+    ///
+    /// # Errors
+    ///
+    /// A [`Fault`] when the table does not know the name or does not take the value.
+    pub fn for_launch(name: &str, value: &str) -> Result<Self, Fault> {
+        let allowed = ALLOWED
+            .iter()
+            .find(|allowed| allowed.name == name && allowed.place != Place::File)
+            .ok_or_else(|| Fault::UnknownSetting(excerpt(name)))?;
+        let setting = Self::new(allowed.name, value)?;
+        if setting.is_default() {
+            return Err(Fault::Value {
+                name: setting.allowed.name,
+                value: excerpt(value),
+            });
+        }
+        Ok(setting)
+    }
+
+    /// Whether an F10 option holds the editor's `default`: no variable or argument of the
+    /// launcher's own, and larp's own default marker or no key in a file. A `default` another row
+    /// takes is a value of its own.
+    pub fn is_default(&self) -> bool {
+        self.allowed.f10.is_some() && self.value == "default"
+    }
+
     /// The row of the table this setting stands on.
     pub fn allowed(&self) -> &'static Allowed {
         self.allowed
@@ -50,7 +84,7 @@ impl Setting {
 
     /// Whether the Proton page's switches decide this setting's name.
     pub(crate) fn switch_decided(&self) -> bool {
-        SWITCH_DECIDED.contains(&self.name())
+        self.allowed.switch_decided()
     }
 }
 
@@ -62,6 +96,25 @@ pub struct Allowed {
     pub values: Values,
     /// Why no value of it can hurt the person's computer or files.
     pub harmless: &'static str,
+    /// Present when the row is one of larp's F10 options.
+    pub f10: Option<F10>,
+}
+
+impl Allowed {
+    /// Whether the table takes `value` for this row.
+    fn takes(&self, value: &str) -> bool {
+        if let Some(f10) = &self.f10
+            && (value == "default" || f10.choices.contains(&value))
+        {
+            return true;
+        }
+        self.values.take(value)
+    }
+
+    /// Whether the Proton page's switches decide this setting's name.
+    pub fn switch_decided(&self) -> bool {
+        SWITCH_DECIDED.contains(&self.name)
+    }
 }
 
 /// Where a setting goes when larp is started.
@@ -71,9 +124,12 @@ pub enum Place {
     Variable,
     /// A command line option of larp, its value in the argument after it.
     Argument,
+    /// Saved in one of larp's own files; never a variable or argument of the start.
+    File,
 }
 
-/// The values a setting takes, spelled exactly like this.
+/// The values a setting takes, spelled exactly like this. An F10 option also takes its own
+/// choices and `default`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Values {
     OneOf(&'static [&'static str]),
@@ -108,14 +164,197 @@ impl Values {
     }
 }
 
+/// The control larp's F10 option is edited with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    Switch,
+    Slider,
+    Picker,
+}
+
+/// larp's own value for an option when neither a preset nor the person sets one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultValue {
+    /// One of the option's own choices; `default` is not an extra choice.
+    Choice(&'static str),
+    /// A fixed value of larp's outside the choices; `default` is a choice too.
+    Own(&'static str),
+    /// Taken from the title, the display, the layer or what is ready.
+    Dynamic,
+}
+
+/// The file of larp's an F10 option is saved in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    /// `settings.ini`, under `[picture]`.
+    Picture,
+    /// `settings.ini`, under `[untested]`.
+    Untested,
+    /// `menu_style.ini`.
+    MenuStyle,
+    /// `controls.ini`.
+    Controls,
+}
+
+/// Where an F10 option sits in larp's menu: its group and its section within that group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heading {
+    DisplayOutput,
+    DisplayPicture,
+    DisplayHdr,
+    DisplayScreenEffects,
+    DisplayFieldOfView,
+    DisplayLanguage,
+    DisplayWeather,
+    DisplayMenu,
+    DisplayOther,
+    ControlsMouse,
+    ControlsCamera,
+    ControlsVehicle,
+    ControlsController,
+    ControlsClassic,
+    HudOnScreen,
+    HudPanels,
+    HudSmallPanel,
+    MemoryBudgets,
+    UpscalingUpscaler,
+    UpscalingDetail,
+    FramesFrameGeneration,
+    FramesCompatibilityMods,
+    FramesLatency,
+    FramesMotionBlur,
+    Quality,
+    Shadows,
+    Textures,
+    WaterAndVolumetrics,
+}
+
+impl Heading {
+    /// larp's name of the group the option sits in.
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::DisplayOutput
+            | Self::DisplayPicture
+            | Self::DisplayHdr
+            | Self::DisplayScreenEffects
+            | Self::DisplayFieldOfView
+            | Self::DisplayLanguage
+            | Self::DisplayWeather
+            | Self::DisplayMenu
+            | Self::DisplayOther => "Display",
+            Self::ControlsMouse
+            | Self::ControlsCamera
+            | Self::ControlsVehicle
+            | Self::ControlsController
+            | Self::ControlsClassic => "Controls",
+            Self::HudOnScreen | Self::HudPanels | Self::HudSmallPanel => "HUD and stats",
+            Self::MemoryBudgets => "Memory",
+            Self::UpscalingUpscaler | Self::UpscalingDetail => "Upscaling",
+            Self::FramesFrameGeneration
+            | Self::FramesCompatibilityMods
+            | Self::FramesLatency
+            | Self::FramesMotionBlur => "Frames",
+            Self::Quality => "Quality",
+            Self::Shadows => "Shadows",
+            Self::Textures => "Textures",
+            Self::WaterAndVolumetrics => "Water and volumetrics",
+        }
+    }
+
+    /// larp's name of the section within the group; `None` where the option has no section.
+    pub fn section(self) -> Option<&'static str> {
+        match self {
+            Self::DisplayOutput => Some("Output"),
+            Self::DisplayPicture => Some("Picture"),
+            Self::DisplayHdr => Some("HDR"),
+            Self::DisplayScreenEffects => Some("Screen effects"),
+            Self::DisplayFieldOfView => Some("Field of view"),
+            Self::DisplayLanguage => Some("Language"),
+            Self::DisplayWeather => Some("Weather"),
+            Self::DisplayMenu => Some("Menu"),
+            Self::DisplayOther => Some("Other"),
+            Self::ControlsMouse => Some("Mouse"),
+            Self::ControlsCamera => Some("Camera"),
+            Self::ControlsVehicle => Some("Vehicle"),
+            Self::ControlsController => Some("Controller"),
+            Self::HudOnScreen => Some("On-screen indicators"),
+            Self::HudPanels => Some("Performance panels"),
+            Self::HudSmallPanel => Some("Small panel"),
+            Self::MemoryBudgets => Some("Memory budgets"),
+            Self::UpscalingUpscaler => Some("Upscaler"),
+            Self::UpscalingDetail => Some("Detail"),
+            Self::FramesFrameGeneration => Some("Frame generation"),
+            Self::FramesCompatibilityMods => Some("Compatibility mods"),
+            Self::FramesLatency => Some("Latency"),
+            Self::FramesMotionBlur => Some("Motion blur"),
+            Self::ControlsClassic
+            | Self::Quality
+            | Self::Shadows
+            | Self::Textures
+            | Self::WaterAndVolumetrics => None,
+        }
+    }
+}
+
+/// One of larp's F10 options the launcher can set before the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct F10 {
+    /// larp's own key of the option in its menu and files.
+    pub key: &'static str,
+    /// larp's label of the option in its menu.
+    pub label: &'static str,
+    pub heading: Heading,
+    /// larp's F10 choices, in the order the control shows them: ascending for a slider.
+    pub choices: &'static [&'static str],
+    pub default: DefaultValue,
+    /// Whether larp marks the option as taking effect at the next start.
+    pub next_start: bool,
+    /// The file of larp's the option is saved in.
+    pub saved: Destination,
+}
+
+impl F10 {
+    /// The control larp's own values make: a switch for an on/off pair, a slider for three or
+    /// more numbers, a picker for every other choice.
+    pub fn control(&self) -> Control {
+        let on_off = self.choices.len() == 2
+            && ((self.choices[0] == "off" && self.choices[1] == "on")
+                || (self.choices[0] == "on" && self.choices[1] == "off")
+                || (self.choices[0] == "0" && self.choices[1] == "1")
+                || (self.choices[0] == "1" && self.choices[1] == "0"));
+        if on_off {
+            return Control::Switch;
+        }
+        if self.choices.len() >= 3 && self.choices.iter().all(|value| is_number(value)) {
+            return Control::Slider;
+        }
+        Control::Picker
+    }
+
+    /// Whether the control offers `default` as a choice, when larp's default is not one of them.
+    pub fn default_choice(&self) -> bool {
+        matches!(self.default, DefaultValue::Own(_) | DefaultValue::Dynamic)
+    }
+}
+
+fn is_number(value: &str) -> bool {
+    let value = value.trim_end_matches('%');
+    let value = value.strip_prefix('+').unwrap_or(value);
+    value.parse::<f64>().is_ok()
+}
+
 const SWITCH: Values = Values::OneOf(&["0", "1"]);
 const VKD3D_LEVELS: Values = Values::OneOf(&["none", "err", "info", "fixme", "warn", "trace"]);
 const PICTURE: &str = "changes how the picture is drawn and nothing else";
 const FRAMES: &str = "changes how frames are timed or generated and nothing else";
 const MEMORY: &str = "a number that caps memory the game uses";
+const MEMORY_SETTING: &str = "changes the memory the game may use and nothing else";
 const SHADERS: &str = "changes when shaders are compiled or kept in memory, never where";
 const DRIVER: &str = "switches one way the graphics driver or larp copies and lays out memory";
 const WINDOW: &str = "changes how the game's own window takes the mouse or draws its frame";
+const CONTROLS: &str =
+    "changes how the game answers the mouse, keyboard or controller and nothing else";
+const HUD: &str = "changes what the game's own HUD or performance panel shows and nothing else";
 
 /// The names the Proton page's switches decide: the start takes their values from the switches
 /// alone, never from a preset, a fix or a single change.
@@ -129,107 +368,1474 @@ const SWITCH_DECIDED: [&str; 7] = [
     "WAYLANDDRV_RAWINPUT",
 ];
 
+const CONSOLE: &[&str] = &["series-x", "series-s"];
+const RESOLUTIONS: &[&str] = &[
+    "3840x2160",
+    "5120x1440",
+    "3440x1440",
+    "3840x1200",
+    "2560x1440",
+    "1920x1080",
+    "1664x936",
+    "1280x720",
+];
+const STREAM_BUDGETS: &[&str] = &["default", "2000", "3000", "4000", "5000", "6000"];
+const CARD_BUDGETS: &[&str] = &["default", "4096", "6144", "8192", "10240", "12288"];
+const UPSCALERS: &[&str] = &["off", "dlss", "fsr"];
+const UPSCALER_MODES: &[&str] = &[
+    "native",
+    "ultra quality",
+    "quality",
+    "balanced",
+    "performance",
+    "ultra performance",
+];
+const SHARPENING: &[&str] = &[
+    "off", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1",
+];
+const TEXTURE_DETAILS: &[&str] = &["full", "1 level down", "2 levels down"];
+const FRAME_GENERATIONS: &[&str] = &["off", "2x", "3x", "4x", "5x", "6x"];
+const FRAME_GENERATORS: &[&str] = &["dlss", "fsr", "mvfg"];
+const FRAME_RATES: &[&str] = &["30", "40", "60"];
+const REFLEXES: &[&str] = &["off", "on", "boost"];
+const DISPLAY_MODES: &[&str] = &["windowed", "borderless"];
+const HDRS: &[&str] = &["off", "on"];
+const HDR_PEAK_NITS: &[&str] = &["400", "600", "800", "1000", "1500", "2000", "4000"];
+const HDR_PAPER_WHITES: &[&str] = &["80", "100", "120", "150", "203", "250", "300", "400", "500"];
+
 pub static ALLOWED: &[Allowed] = &[
-    argument(
-        "--console",
-        Values::OneOf(&["series-s", "series-x"]),
-        PICTURE,
+    Allowed {
+        name: "--console",
+        place: Place::Argument,
+        values: Values::OneOf(CONSOLE),
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "console",
+            label: "Console",
+            heading: Heading::DisplayOutput,
+            choices: CONSOLE,
+            default: DefaultValue::Choice("series-x"),
+            next_start: true,
+            saved: Destination::MenuStyle,
+        }),
+    },
+    Allowed {
+        name: "LARP_DISPLAY_MODE",
+        place: Place::Variable,
+        values: Values::OneOf(DISPLAY_MODES),
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "display_mode",
+            label: "Window mode",
+            heading: Heading::DisplayOutput,
+            choices: DISPLAY_MODES,
+            default: DefaultValue::Choice("windowed"),
+            next_start: false,
+            saved: Destination::MenuStyle,
+        }),
+    },
+    Allowed {
+        name: "LARP_RESOLUTION",
+        place: Place::Variable,
+        values: Values::OneOf(RESOLUTIONS),
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "resolution",
+            label: "Resolution",
+            heading: Heading::DisplayOutput,
+            choices: RESOLUTIONS,
+            default: DefaultValue::Dynamic,
+            next_start: true,
+            saved: Destination::Picture,
+        }),
+    },
+    Allowed {
+        name: "LARP_FRAME_RATE",
+        place: Place::Variable,
+        values: Values::Whole {
+            least: 1,
+            most: 1000,
+        },
+        harmless: FRAMES,
+        f10: Some(F10 {
+            key: "frame_rate",
+            label: "Frame-rate cap",
+            heading: Heading::DisplayOutput,
+            choices: FRAME_RATES,
+            default: DefaultValue::Dynamic,
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    option(
+        "sync_interval",
+        "Sync interval",
+        Heading::DisplayOutput,
+        &["1", "2", "3", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
     ),
-    argument("--stream-budget", BUDGET, MEMORY),
-    argument("--card-budget", BUDGET, MEMORY),
-    variable(
-        "LARP_RESOLUTION",
-        Values::OneOf(&[
-            "1280x720",
-            "1664x936",
-            "1920x1080",
-            "2560x1440",
-            "3440x1440",
-            "3840x2160",
-            "5120x1440",
-        ]),
-        PICTURE,
+    option(
+        "stretch",
+        "Stretch to the window",
+        Heading::DisplayOutput,
+        &["0", "1"],
+        DefaultValue::Choice("0"),
+        true,
+        Destination::MenuStyle,
     ),
-    variable(
-        "LARP_UPSCALER",
+    option(
+        "gamma",
+        "Gamma",
+        Heading::DisplayPicture,
+        &[
+            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+            "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29",
+            "30",
+        ],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "exposure",
+        "Exposure (EV)",
+        Heading::DisplayPicture,
+        &[
+            "-2.0", "-1.5", "-1.0", "-0.75", "-0.5", "-0.25", "0.0", "+0.25", "+0.5", "+0.75",
+            "+1.0", "+1.5", "+2.0",
+        ],
+        DefaultValue::Choice("0.0"),
+        false,
+        Destination::Picture,
+    ),
+    Allowed {
+        name: "LARP_HDR",
+        place: Place::Variable,
+        values: SWITCH,
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "hdr",
+            label: "HDR10 output",
+            heading: Heading::DisplayHdr,
+            choices: HDRS,
+            default: DefaultValue::Choice("off"),
+            next_start: true,
+            saved: Destination::Picture,
+        }),
+    },
+    Allowed {
+        name: "LARP_HDR_PAPER_WHITE",
+        place: Place::Variable,
+        values: Values::Whole {
+            least: 80,
+            most: 500,
+        },
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "hdr_paper_white",
+            label: "HDR paper white (nits)",
+            heading: Heading::DisplayHdr,
+            choices: HDR_PAPER_WHITES,
+            default: DefaultValue::Choice("150"),
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    Allowed {
+        name: "LARP_HDR_MAX_NITS",
+        place: Place::Variable,
+        values: Values::Whole {
+            least: 200,
+            most: 10_000,
+        },
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "hdr_peak_nits",
+            label: "HDR peak brightness (nits)",
+            heading: Heading::DisplayHdr,
+            choices: HDR_PEAK_NITS,
+            default: DefaultValue::Dynamic,
+            next_start: true,
+            saved: Destination::Picture,
+        }),
+    },
+    option(
+        "vignette",
+        "Vignette",
+        Heading::DisplayScreenEffects,
+        &["off", "on"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "film_grain",
+        "Film grain",
+        Heading::DisplayScreenEffects,
+        &["off", "on"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "lens_flares",
+        "Lens flares",
+        Heading::DisplayScreenEffects,
+        &["off", "on"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "fov_third_on_foot",
+        "FOV: third person, on foot",
+        Heading::DisplayFieldOfView,
+        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "fov_third_vehicle",
+        "FOV: third person, vehicle",
+        Heading::DisplayFieldOfView,
+        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "fov_first_on_foot",
+        "FOV: first person, on foot",
+        Heading::DisplayFieldOfView,
+        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "fov_first_vehicle",
+        "FOV: first person, vehicle",
+        Heading::DisplayFieldOfView,
+        &["80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "language",
+        "Language",
+        Heading::DisplayLanguage,
+        &[
+            "en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it",
+        ],
+        DefaultValue::Own("auto"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "weather_fix",
+        "Weather fix",
+        Heading::DisplayWeather,
+        &["off", "on"],
+        DefaultValue::Choice("off"),
+        true,
+        Destination::Picture,
+    ),
+    option(
+        "style",
+        "Menu style",
+        Heading::DisplayMenu,
+        &["classic", "new"],
+        DefaultValue::Choice("classic"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "see",
+        "Menu background transparency",
+        Heading::DisplayMenu,
+        &["0", "10", "20", "30", "40", "50", "60", "70", "80"],
+        DefaultValue::Choice("20"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "text",
+        "Interface text size",
+        Heading::DisplayMenu,
+        &["small", "medium", "large", "xlarge"],
+        DefaultValue::Choice("small"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "hud_placement",
+        "HUD placement",
+        Heading::DisplayOther,
+        &["centered", "screen edges"],
+        DefaultValue::Choice("centered"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "hud_scale",
+        "HUD scale",
+        Heading::DisplayOther,
+        &["50%", "75%", "100%", "125%", "150%"],
+        DefaultValue::Choice("100%"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "sensitivity",
+        "Mouse sensitivity",
+        Heading::ControlsMouse,
+        &["0.25", "0.5", "0.75", "1", "1.25", "1.5", "2", "3"],
+        DefaultValue::Choice("1"),
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "invert_y",
+        "Invert mouse Y",
+        Heading::ControlsMouse,
+        &["0", "1"],
+        DefaultValue::Choice("0"),
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "wheel_invert",
+        "Invert mouse wheel",
+        Heading::ControlsMouse,
+        &["0", "1"],
+        DefaultValue::Choice("0"),
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "first_person",
+        "First-person view",
+        Heading::ControlsCamera,
+        &["off", "on"],
+        DefaultValue::Choice("off"),
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "vehicle_auto_center",
+        "Auto-center the camera when driving",
+        Heading::ControlsCamera,
+        &["on", "auto", "off"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "keyboard_driving",
+        "Keyboard driving",
+        Heading::ControlsVehicle,
+        &["on", "off"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "controls",
+        "Input mode",
+        Heading::ControlsController,
+        &["auto", "mnk", "pad"],
+        DefaultValue::Choice("auto"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
+        "prompts",
+        "Button icons",
+        Heading::ControlsController,
+        &["auto", "xbox", "playstation", "keys"],
+        DefaultValue::Choice("auto"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
+        "ds_triggers",
+        "DualSense adaptive triggers",
+        Heading::ControlsController,
+        &["auto", "1", "0"],
+        DefaultValue::Choice("auto"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
+        "ds_trigger_strength",
+        "DualSense trigger intensity",
+        Heading::ControlsController,
+        &["strong", "medium", "weak", "off"],
+        DefaultValue::Choice("strong"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "ds_lightbar",
+        "DualSense light bar",
+        Heading::ControlsController,
+        &["dynamic", "off", "blue", "red", "amber", "magenta", "white"],
+        DefaultValue::Choice("dynamic"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "ds_haptics",
+        "DualSense USB haptics",
+        Heading::ControlsController,
+        &["auto", "1", "0"],
+        DefaultValue::Choice("auto"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "haptics_gain",
+        "DualSense haptics gain",
+        Heading::ControlsController,
+        &["0", "4", "6", "8", "10", "12", "14"],
+        DefaultValue::Choice("8"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "profile",
+        "Controls profile",
+        Heading::ControlsClassic,
+        &["classic", "modern", "custom"],
+        DefaultValue::Choice("classic"),
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "enabled",
+        "Mouse & keyboard",
+        Heading::ControlsClassic,
+        &["on", "off"],
+        DefaultValue::Choice("on"),
+        false,
+        Destination::Controls,
+    ),
+    option(
+        "advisor",
+        "Start-up advice",
+        Heading::HudOnScreen,
+        &["1", "0"],
+        DefaultValue::Choice("1"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
+        "perf_overlay",
+        "Performance panel at start (F9)",
+        Heading::HudPanels,
+        &["0", "mini", "1"],
+        DefaultValue::Choice("0"),
+        true,
+        Destination::MenuStyle,
+    ),
+    option(
+        "panel_corner",
+        "Panel corner",
+        Heading::HudPanels,
+        &["top-left", "top-right", "bottom-left", "bottom-right"],
+        DefaultValue::Choice("top-left"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "panel_scale",
+        "Panels size",
+        Heading::HudPanels,
+        &[
+            "50", "60", "70", "80", "90", "100", "110", "120", "130", "140", "150",
+        ],
+        DefaultValue::Choice("100"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "panel_opacity",
+        "Panel background",
+        Heading::HudPanels,
+        &["0", "25", "50", "75", "100"],
+        DefaultValue::Choice("50"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "panel_color",
+        "Panel colour",
+        Heading::HudPanels,
+        &[
+            "black", "plum", "graphite", "navy", "petrol", "forest", "wine", "violet", "brown",
+            "midnight",
+        ],
+        DefaultValue::Choice("black"),
+        false,
+        Destination::MenuStyle,
+    ),
+    option(
+        "panel_small_detail",
+        "Frame time and 1% low",
+        Heading::HudSmallPanel,
+        &["1", "0"],
+        DefaultValue::Choice("1"),
+        false,
+        Destination::MenuStyle,
+    ),
+    Allowed {
+        name: "--stream-budget",
+        place: Place::Argument,
+        values: BUDGET,
+        harmless: MEMORY,
+        f10: Some(F10 {
+            key: "stream_budget",
+            label: "Streaming budget",
+            heading: Heading::MemoryBudgets,
+            choices: STREAM_BUDGETS,
+            default: DefaultValue::Choice("default"),
+            next_start: true,
+            saved: Destination::MenuStyle,
+        }),
+    },
+    Allowed {
+        name: "--card-budget",
+        place: Place::Argument,
+        values: BUDGET,
+        harmless: MEMORY,
+        f10: Some(F10 {
+            key: "card_budget",
+            label: "VRAM limit",
+            heading: Heading::MemoryBudgets,
+            choices: CARD_BUDGETS,
+            default: DefaultValue::Choice("default"),
+            next_start: true,
+            saved: Destination::MenuStyle,
+        }),
+    },
+    option(
+        "nvapi_cvv",
+        "NVAPI CPU-Visible VRAM (CVV)",
+        Heading::MemoryBudgets,
+        &["off", "on"],
+        DefaultValue::Choice("off"),
+        true,
+        Destination::Picture,
+    ),
+    Allowed {
+        name: "LARP_UPSCALER",
+        place: Place::Variable,
         // `dittosr` is missing: it loads a library the launcher does not download.
-        Values::OneOf(&["off", "dlss", "fsr"]),
-        "picks between the upscalers larp ships, and names none of their files",
+        values: Values::OneOf(UPSCALERS),
+        harmless: "picks between the upscalers larp ships, and names none of their files",
+        f10: Some(F10 {
+            key: "upscaler",
+            label: "Upscaler",
+            heading: Heading::UpscalingUpscaler,
+            choices: UPSCALERS,
+            default: DefaultValue::Dynamic,
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    Allowed {
+        name: "LARP_UPSCALER_SCALE",
+        place: Place::Variable,
+        values: Values::OneOf(UPSCALER_MODES),
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "upscaler_mode",
+            label: "Upscaler mode",
+            heading: Heading::UpscalingUpscaler,
+            choices: UPSCALER_MODES,
+            default: DefaultValue::Choice("performance"),
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    option(
+        "scaling_mode",
+        "Render scale (title's)",
+        Heading::UpscalingUpscaler,
+        &[
+            "1/1", "1/2", "2/3", "3/4", "4/5", "5/6", "7/8", "9/10", "11/12", "14/15", "29/30",
+        ],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
     ),
-    variable(
-        "LARP_UPSCALER_SCALE",
-        Values::OneOf(&[
-            "native",
-            "ultra quality",
-            "quality",
-            "balanced",
-            "performance",
-            "ultra performance",
-        ]),
-        PICTURE,
+    Allowed {
+        name: "LARP_SHARPENING",
+        place: Place::Variable,
+        values: Values::OneOf(SHARPENING),
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "upscaler_sharpening",
+            label: "Upscaler sharpening",
+            heading: Heading::UpscalingUpscaler,
+            choices: SHARPENING,
+            default: DefaultValue::Choice("off"),
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    option(
+        "taa",
+        "Temporal anti-aliasing",
+        Heading::UpscalingDetail,
+        &["0", "1", "2"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
     ),
-    variable(
-        "LARP_SHARPENING",
-        Values::OneOf(&[
-            "off", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1",
-        ]),
-        PICTURE,
+    Allowed {
+        name: "LARP_TEXTURE_DETAIL",
+        place: Place::Variable,
+        values: Values::OneOf(TEXTURE_DETAILS),
+        harmless: PICTURE,
+        f10: Some(F10 {
+            key: "texture_detail",
+            label: "Texture detail",
+            heading: Heading::UpscalingDetail,
+            choices: TEXTURE_DETAILS,
+            default: DefaultValue::Choice("full"),
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    Allowed {
+        name: "LARP_FRAME_GENERATION",
+        place: Place::Variable,
+        values: Values::OneOf(FRAME_GENERATIONS),
+        harmless: FRAMES,
+        f10: Some(F10 {
+            key: "frame_generation",
+            label: "Frame generation",
+            heading: Heading::FramesFrameGeneration,
+            choices: FRAME_GENERATIONS,
+            default: DefaultValue::Choice("off"),
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    Allowed {
+        name: "LARP_FRAME_GENERATOR",
+        place: Place::Variable,
+        // `ditto` is missing for the same reason as `dittosr`.
+        values: Values::OneOf(FRAME_GENERATORS),
+        harmless: "picks between the generators larp ships, and names none of their files",
+        f10: Some(F10 {
+            key: "frame_generator",
+            label: "Frame generator",
+            heading: Heading::FramesFrameGeneration,
+            choices: FRAME_GENERATORS,
+            default: DefaultValue::Dynamic,
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    option(
+        "fg_backend",
+        "Frame generation pacing",
+        Heading::FramesFrameGeneration,
+        &["ngx", "streamline"],
+        DefaultValue::Choice("ngx"),
+        true,
+        Destination::MenuStyle,
     ),
-    variable(
-        "LARP_TEXTURE_DETAIL",
-        Values::OneOf(&["full", "1 level down", "2 levels down"]),
-        PICTURE,
+    option(
+        "mfg_unlocker",
+        "MFG Unlocker",
+        Heading::FramesCompatibilityMods,
+        &["0", "1"],
+        DefaultValue::Choice("0"),
+        true,
+        Destination::MenuStyle,
+    ),
+    Allowed {
+        name: "LARP_REFLEX",
+        place: Place::Variable,
+        values: Values::OneOf(REFLEXES),
+        harmless: FRAMES,
+        f10: Some(F10 {
+            key: "reflex",
+            label: "NVIDIA Reflex",
+            heading: Heading::FramesLatency,
+            choices: REFLEXES,
+            default: DefaultValue::Choice("on"),
+            next_start: false,
+            saved: Destination::Picture,
+        }),
+    },
+    option(
+        "motion_blur",
+        "Motion blur",
+        Heading::FramesMotionBlur,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "motion_blur_limit",
+        "Motion blur limit",
+        Heading::FramesMotionBlur,
+        &["4", "8", "12", "16", "24", "32"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "motion_blur_scale",
+        "Motion blur scale",
+        Heading::FramesMotionBlur,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Picture,
+    ),
+    option(
+        "desired_fps",
+        "Desired frame rate",
+        Heading::Quality,
+        &["30", "40", "60"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "global_illumination_quality",
+        "Global illumination quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "graphics_quality_preset",
+        "Graphics quality preset",
+        Heading::Quality,
+        &["0", "1", "2", "3"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "lighting_quality",
+        "Lighting quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "mirror_quality",
+        "Mirror quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "particle_quality",
+        "Particle quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "reflection_quality",
+        "Reflection quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "subsurface_scatter_quality",
+        "Subsurface scattering",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "tessellation",
+        "Tessellation",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "async_compute_enabled",
+        "Asynchronous compute",
+        Heading::Quality,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "alpha_transmission",
+        "Light through thin surfaces",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "bvh_quality",
+        "Ray-tracing structure quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "damage_models_enabled",
+        "Damage models",
+        Heading::Quality,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "decal_quality",
+        "Decal quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "deepsurface_quality",
+        "Deep surface quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "fur_display_quality",
+        "Fur display quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "hair_gpu_memory_budget",
+        "Hair memory budget",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "hair_simulation_quality",
+        "Hair simulation quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "lens_flares_screen_res_div_exponent",
+        "Lens flare resolution shift",
+        Heading::Quality,
+        &["0", "1", "2", "3", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "pom_quality",
+        "Parallax occlusion quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "sharpen_intensity",
+        "Sharpening strength (adv.)",
+        Heading::Quality,
+        &["0", "0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "ssro_sample_count",
+        "Screen-space samples",
+        Heading::Quality,
+        &["1", "2", "4", "8"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "transfer_queues_enabled",
+        "Transfer queues",
+        Heading::Quality,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "tree_quality",
+        "Tree quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "tree_tessellation_enabled",
+        "Tree tessellation",
+        Heading::Quality,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "imposter_quality",
+        "Imposter quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "vehicle_hd_count",
+        "High-detail vehicles",
+        Heading::Quality,
+        &["0", "1", "2", "3", "4", "6", "8"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "map_msaa",
+        "Map multisampling",
+        Heading::Quality,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "vrs_enabled",
+        "Variable-rate shading",
+        Heading::Quality,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "timecycle_quality",
+        "Time-of-day quality",
+        Heading::Quality,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "directional_shadow_quality",
+        "Sun shadow quality",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "local_shadow_quality",
+        "Local shadow quality",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "directional_screen_space_shadow_quality",
+        "Sun screen-space shadows",
+        Heading::Shadows,
+        &["0", "1", "2", "3"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "rt_directional_shadows",
+        "Ray-traced sun shadows",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "rt_local_shadows",
+        "Ray-traced local shadows",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        true,
+        Destination::Untested,
+    ),
+    option(
+        "rt_lod_light_shadows",
+        "Ray-traced distant lights",
+        Heading::Shadows,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "rt_dynamic_shadows",
+        "Ray-traced moving shadows",
+        Heading::Shadows,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "shadow_alpha_shadow_quality",
+        "See-through shadow quality",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "shadow_alpha_tinted_shadows",
+        "Tinted see-through shadows",
+        Heading::Shadows,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "shadow_grass_shadows",
+        "Grass shadows",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "shadow_long_shadows",
+        "Long shadows",
+        Heading::Shadows,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "shadow_particle_shadows",
+        "Particle shadows",
+        Heading::Shadows,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "shadow_soft_shadows",
+        "Soft shadows",
+        Heading::Shadows,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "world_height_shadow_quality",
+        "Height-map shadow quality",
+        Heading::Shadows,
+        &["0", "1", "2", "3"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_quality",
+        "Texture quality",
+        Heading::Textures,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "decoration_texture_shift",
+        "Decoration texture shift",
+        Heading::Textures,
+        &["0", "1", "2", "3"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "grass_lod",
+        "Grass detail distance",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "object_detail_distance",
+        "Object detail distance",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_all",
+        "Texture distance, all",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_high_mat",
+        "Texture distance, high mat.",
+        Heading::Textures,
+        &["0.0625", "0.125", "0.1875", "0.25", "0.375", "0.5", "1"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_medium_mat",
+        "Texture distance, medium mat.",
+        Heading::Textures,
+        &["0.125", "0.25", "0.375", "0.5", "0.75", "1", "2"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_low_mat",
+        "Texture distance, low mat.",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_buildings",
+        "Texture distance, buildings",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_objects",
+        "Texture distance, objects",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_hd_models",
+        "Texture distance, HD models",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_lone_hd",
+        "Texture distance, lone HD",
+        Heading::Textures,
+        &["0.25", "0.5", "0.75", "1", "1.5", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_distant",
+        "Texture distance, distant",
+        Heading::Textures,
+        &["0.5", "1", "1.5", "2", "3", "4", "8"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_far_1",
+        "Texture distance, far 1",
+        Heading::Textures,
+        &["1", "2", "3", "4", "6", "8", "16"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_far_2",
+        "Texture distance, far 2",
+        Heading::Textures,
+        &["2", "4", "6", "8", "12", "16", "32"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_far_3",
+        "Texture distance, far 3",
+        Heading::Textures,
+        &["4", "8", "12", "16", "24", "32", "64"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_distance_far_4",
+        "Texture distance, far 4",
+        Heading::Textures,
+        &["8", "16", "24", "32", "48", "64", "128"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "small_cull_threshold",
+        "Small object cull size",
+        Heading::Textures,
+        &["0", "0.5", "1", "2", "4"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_upgrades_a_frame",
+        "Texture upgrades a frame",
+        Heading::Textures,
+        &["1", "2", "5", "10", "20", "40"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_streaming_quality",
+        "Texture streaming quality",
+        Heading::Textures,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "people_texture_limit",
+        "People texture limit",
+        Heading::Textures,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "people_props_texture_limit",
+        "People props texture limit",
+        Heading::Textures,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "vehicle_lod_bias",
+        "Vehicle detail bias",
+        Heading::Textures,
+        &["-1", "-0.5", "0", "0.5", "1"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "vehicle_texture_limit",
+        "Vehicle texture limit",
+        Heading::Textures,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "weapon_texture_limit",
+        "Weapon texture limit",
+        Heading::Textures,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "texture_level_bias",
+        "Texture level bias",
+        Heading::Textures,
+        &["-2", "-1", "-0.5", "0", "0.5", "1"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "volumetrics_quality",
+        "Volumetrics quality",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_quality",
+        "Water quality",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "volumetrics_lighting_quality",
+        "Volumetric lighting quality",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "volumetrics_raymarch_resolution_unclamped",
+        "Volumetric full resolution",
+        Heading::WaterAndVolumetrics,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_lighting_quality",
+        "Water lighting quality",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_reflection_res_x",
+        "Water reflection width",
+        Heading::WaterAndVolumetrics,
+        &["256", "512", "1024", "2048"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_reflection_res_y",
+        "Water reflection height",
+        Heading::WaterAndVolumetrics,
+        &["128", "256", "512", "1024"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_reflection_ssr",
+        "Water screen-space reflection",
+        Heading::WaterAndVolumetrics,
+        &["off", "on"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_simulation_quality",
+        "Water simulation quality",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_surface_wave_sim_quality",
+        "Water wave simulation",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
+    ),
+    option(
+        "water_tessellation_quality",
+        "Water tessellation",
+        Heading::WaterAndVolumetrics,
+        &["low", "medium", "high", "ultra"],
+        DefaultValue::Dynamic,
+        false,
+        Destination::Untested,
     ),
     variable(
         "LARP_DLSS_PRESET",
         // NVIDIA's header marks the other letters as removed or deprecated.
         Values::OneOf(&["J", "K", "L", "M"]),
-        PICTURE,
-    ),
-    variable(
-        "LARP_FRAME_GENERATION",
-        Values::OneOf(&["off", "2x", "3x", "4x", "5x", "6x"]),
-        FRAMES,
-    ),
-    variable(
-        "LARP_FRAME_GENERATOR",
-        // `ditto` is missing for the same reason as `dittosr`.
-        Values::OneOf(&["dlss", "fsr", "mvfg"]),
-        "picks between the generators larp ships, and names none of their files",
-    ),
-    variable(
-        "LARP_FRAME_RATE",
-        Values::Whole {
-            least: 1,
-            most: 1000,
-        },
-        FRAMES,
-    ),
-    variable(
-        "LARP_REFLEX",
-        Values::OneOf(&["off", "on", "boost"]),
-        FRAMES,
-    ),
-    variable(
-        "LARP_DISPLAY_MODE",
-        Values::OneOf(&["windowed", "borderless"]),
-        PICTURE,
-    ),
-    variable("LARP_HDR", SWITCH, PICTURE),
-    variable(
-        "LARP_HDR_MAX_NITS",
-        Values::Whole {
-            least: 200,
-            most: 10_000,
-        },
-        PICTURE,
-    ),
-    variable(
-        "LARP_HDR_PAPER_WHITE",
-        Values::Whole {
-            least: 80,
-            most: 500,
-        },
         PICTURE,
     ),
     variable(
@@ -365,20 +1971,70 @@ const BUDGET: Values = Values::Whole {
     most: 1_048_576,
 };
 
+/// One F10 option saved in larp's own files: its name is larp's key.
+const fn option(
+    key: &'static str,
+    label: &'static str,
+    heading: Heading,
+    choices: &'static [&'static str],
+    default: DefaultValue,
+    next_start: bool,
+    saved: Destination,
+) -> Allowed {
+    Allowed {
+        name: key,
+        place: Place::File,
+        values: Values::OneOf(choices),
+        harmless: harmless(heading),
+        f10: Some(F10 {
+            key,
+            label,
+            heading,
+            choices,
+            default,
+            next_start,
+            saved,
+        }),
+    }
+}
+
+const fn harmless(heading: Heading) -> &'static str {
+    match heading {
+        Heading::DisplayOutput
+        | Heading::DisplayPicture
+        | Heading::DisplayHdr
+        | Heading::DisplayScreenEffects
+        | Heading::DisplayFieldOfView
+        | Heading::DisplayLanguage
+        | Heading::DisplayWeather
+        | Heading::DisplayMenu
+        | Heading::DisplayOther
+        | Heading::UpscalingUpscaler
+        | Heading::UpscalingDetail
+        | Heading::Quality
+        | Heading::Shadows
+        | Heading::Textures
+        | Heading::WaterAndVolumetrics => PICTURE,
+        Heading::ControlsMouse
+        | Heading::ControlsCamera
+        | Heading::ControlsVehicle
+        | Heading::ControlsController
+        | Heading::ControlsClassic => CONTROLS,
+        Heading::HudOnScreen | Heading::HudPanels | Heading::HudSmallPanel => HUD,
+        Heading::MemoryBudgets => MEMORY_SETTING,
+        Heading::FramesFrameGeneration
+        | Heading::FramesCompatibilityMods
+        | Heading::FramesLatency
+        | Heading::FramesMotionBlur => FRAMES,
+    }
+}
+
 const fn variable(name: &'static str, values: Values, harmless: &'static str) -> Allowed {
     Allowed {
         name,
         place: Place::Variable,
         values,
         harmless,
-    }
-}
-
-const fn argument(name: &'static str, values: Values, harmless: &'static str) -> Allowed {
-    Allowed {
-        name,
-        place: Place::Argument,
-        values,
-        harmless,
+        f10: None,
     }
 }

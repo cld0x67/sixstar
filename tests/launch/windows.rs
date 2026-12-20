@@ -348,6 +348,104 @@ fn a_variable_the_table_refuses_and_a_relative_exe_are_refused() {
 }
 
 #[test]
+fn file_only_settings_and_default_sentinels_stay_off_the_windows_start() {
+    let fixture = Fixture::new("larp");
+    let mut settings = Settings::default();
+    for (name, value) in [
+        ("gamma", "15"),
+        ("style", "new"),
+        ("LARP_RESOLUTION", "default"),
+        ("LARP_FRAME_GENERATION", "default"),
+        ("PROTON_LOG", "1"),
+    ] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let preset = [
+        Setting::new("gamma", "15").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "default").expect("on the table"),
+        Setting::new("LARP_FRAME_GENERATION", "default").expect("on the table"),
+        Setting::new("--console", "series-x").expect("on the table"),
+        Setting::new("LARP_FRAME_RATE", "75").expect("on the table"),
+    ];
+    let exe = fixture.game("game.exe");
+    let start = fixture.plan(&settings, &preset, &exe).expect("the start");
+    assert_eq!(
+        start.arguments,
+        [
+            OsString::from("run"),
+            exe.into_os_string(),
+            OsString::from("--execute"),
+            OsString::from("--console"),
+            OsString::from("series-x"),
+        ]
+    );
+    for (name, value) in [("PROTON_LOG", "1"), ("LARP_FRAME_RATE", "75")] {
+        assert_eq!(
+            start
+                .variables
+                .get(&OsString::from(name))
+                .and_then(|value| value.to_str()),
+            Some(value),
+            "{name}"
+        );
+    }
+    assert!(
+        start
+            .variables
+            .contains_key(&OsString::from("LARP_DATA_DIR"))
+    );
+    assert!(
+        start
+            .variables
+            .values()
+            .all(|value| value.to_str() != Some("default"))
+    );
+    for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
+        assert!(
+            !start.variables.contains_key(&OsString::from(hidden)),
+            "{hidden}"
+        );
+    }
+}
+
+#[test]
+fn literal_default_on_debug_variables_reaches_the_windows_start() {
+    let fixture = Fixture::new("larp");
+    let mut settings = Settings::default();
+    settings
+        .extra_variables
+        .insert("DXVK_HUD".to_owned(), "default".to_owned());
+    settings
+        .extra_variables
+        .insert("WINEDEBUG".to_owned(), "default".to_owned());
+    let preset = [
+        Setting::new("PROTON_LOG", "default").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "default").expect("on the table"),
+    ];
+    let exe = fixture.game("game.exe");
+    let start = fixture.plan(&settings, &preset, &exe).expect("the start");
+    for name in ["PROTON_LOG", "DXVK_HUD", "WINEDEBUG"] {
+        assert_eq!(
+            start
+                .variables
+                .get(&OsString::from(name))
+                .and_then(|value| value.to_str()),
+            Some("default"),
+            "{name}"
+        );
+    }
+    assert!(
+        !start
+            .variables
+            .contains_key(&OsString::from("LARP_RESOLUTION"))
+    );
+    assert!(start.arguments.iter().all(|argument| argument != "default"));
+}
+
+#[test]
 fn print_start_shows_the_windows_start() {
     let fixture = Fixture::new("larp");
     let exe = fixture.game("game.exe");

@@ -114,7 +114,7 @@ fn budget(changes: Option<&Changes>) -> Result<(), String> {
     let Some(budget) = changes.and_then(|changes| changes.card_budget.as_deref()) else {
         return Ok(());
     };
-    Setting::new(CARD_BUDGET, budget)
+    Setting::for_launch(CARD_BUDGET, budget)
         .map(drop)
         .map_err(|why| format!("the card budget cannot be used: {why}"))
 }
@@ -1583,7 +1583,7 @@ mod tests {
             ..Changes::default()
         };
         assert_eq!(budget(Some(&with("13500"))), Ok(()));
-        for refused in ["0", "05", "abc", "1_048_577", ""] {
+        for refused in ["0", "05", "abc", "1_048_577", "", "default"] {
             assert_eq!(
                 budget(Some(&with(refused))),
                 Err(format!(
