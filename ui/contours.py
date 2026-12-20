@@ -56,16 +56,20 @@ def frame():
     seed[y, x] = 1 - abs(2 * arc / distances[-1] - 1)
     progress = seed[tuple(indices)]
     face = (7.3 - distance).clip(0, 1)
-    glow = sum(weight * gaussian_filter(face, sigma * 2) for weight, sigma in
-               [(0.74, 2.8), (1.05, 7), (1.02, 18), (.94, 34)])
-    save('frame', 255 * face, 160 * glow, 255 * progress)
+    shape = Image.new('L', (1280, 1280))
+    ImageDraw.Draw(shape).polygon((640 + 2 * points).flatten().tolist(), fill=255)
+    inside = np.asarray(shape, dtype=np.float32) / 255
+    narrow = 1.65 * gaussian_filter(face, 7 * 2)
+    broad = sum(weight * gaussian_filter(face, sigma * 2) for weight, sigma in
+                [(1.49, 18), (3.65, 34)])
+    glow = narrow + (1 - 0.4 * inside) * broad
+    save('frame', 255 * face, 255 * glow, 255 * progress)
 
 
 def letter():
     face = mask('letter', (256, 256), 2 * .97 / 1.185, 640)
-    glow = sum(weight * gaussian_filter(face, sigma * 2) for weight, sigma in
-               [(1.25, 1.95), (.64, 5), (.27, 12), (.14, 19)])
-    save('letter', 255 * face, 210 * glow, 255 * gaussian_filter(face, 4))
+    glow = 0.54 * gaussian_filter(face, 12 * 2)
+    save('letter', 255 * face, 255 * glow, 255 * gaussian_filter(face, 4))
 
 
 def weave():
@@ -74,8 +78,8 @@ def weave():
     # The sign carries the open crossings through minification and magnification.
     distance -= .5 * np.sign(distance)
     glow = sum(weight * gaussian_filter(face, sigma) for weight, sigma in
-               [(.85, 4), (.55, 12), (.42, 27)])
-    save('weave', 128 + distance * 2, 210 * glow, 255 * gaussian_filter(face, 2))
+               [(.32, 4), (.89, 12), (.21, 27), (.69, 45)])
+    save('weave', 128 + distance * 2, 255 * glow, 255 * gaussian_filter(face, 2))
 
 
 if __name__ == '__main__':

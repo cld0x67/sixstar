@@ -3,6 +3,7 @@
 
 use std::cell::OnceCell;
 
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::markup::{AppWindow, Opening};
@@ -13,6 +14,8 @@ type Ink = [f32; 3];
 const DARK: Ink = [31., 31., 43.];
 const PEARL: Ink = [249., 248., 255.];
 const BLUE: Ink = [51., 113., 255.];
+// Largest surface the lens snapshots: covers 8K (8192 by 4320), about 137 MiB RGBA.
+const SNAPSHOT_PIXELS: u64 = 36_000_000;
 
 pub(super) fn display(window: &AppWindow) {
     let opening = window.global::<Opening<'_>>();
@@ -27,6 +30,30 @@ pub(super) fn display(window: &AppWindow) {
     if !opening.get_attached() {
         opening.set_attached(true);
         let weak = window.as_weak();
+        opening.on_can_open(move || {
+            let Some(window) = weak.upgrade() else {
+                return false;
+            };
+            let inner = window.window();
+            let size = inner.size();
+            let mut width = u64::from(size.width);
+            let mut height = u64::from(size.height);
+            if inner.is_maximized() || inner.is_fullscreen() {
+                // The desktop applies maximize after showing the window: judge the surface
+                // it will fill, not the preferred size it starts at.
+                let monitor = inner
+                    .with_winit_window(|shown| {
+                        shown.current_monitor().map(|monitor| monitor.size())
+                    })
+                    .flatten();
+                if let Some(monitor) = monitor {
+                    width = u64::from(monitor.width);
+                    height = u64::from(monitor.height);
+                }
+            }
+            width * height <= SNAPSHOT_PIXELS
+        });
+        let weak = window.as_weak();
         opening.on_capture(move || {
             let Some(window) = weak.upgrade() else {
                 return Image::default();
@@ -36,7 +63,7 @@ pub(super) fn display(window: &AppWindow) {
             let size = window.window().size();
             if size.width == 0
                 || size.height == 0
-                || u64::from(size.width) * u64::from(size.height) > 16_777_216
+                || u64::from(size.width) * u64::from(size.height) > SNAPSHOT_PIXELS
             {
                 return Image::default();
             }
@@ -151,9 +178,9 @@ impl Contours {
 
     fn draw(&self, frame: f32, t: f32, width: f32, height: f32, page: Option<&Page>) -> Image {
         let pose = Pose::at(t);
-        // Only the deliberately defocused part needs a full-window buffer. Bound
-        // both axes, including on wide displays and fractional scale factors.
-        let limit = if t < 154. { 1080. } else { 720. };
+        // The contours and paths keep the window's own resolution up to 4K; the
+        // defocused page lens samples on a bounded grid inside `reveal`.
+        let limit = 3840.;
         let scale = (limit / width.max(height).max(1.)).min(1.);
         let w = (width * scale).round().max(1.) as u32;
         let h = (height * scale).round().max(1.) as u32;
@@ -316,6 +343,52 @@ impl Canvas<'_> {
             let oy = (dy * 9.6).mul_add(blur, span / 2. - 50.) * sy;
             (scale * sx, scale * sy, ox, oy)
         });
+        // The page is defocused here: its twelve rays run on a bounded lens grid
+        // while the hexagon edge and ring keep the canvas's own resolution.
+        let unit = self.unit;
+        let canvas_w = self.width as f32;
+        let canvas_h = self.height as f32;
+        let lens_scale = (720. / canvas_w.max(canvas_h)).min(1.);
+        let lens_w = (canvas_w * lens_scale).round().max(1.) as u32;
+        let lens_h = (canvas_h * lens_scale).round().max(1.) as u32;
+        let lens_width = lens_w as f32;
+        let lens_height = lens_h as f32;
+        let to_lens_x = |x: f32| (x / unit + canvas_w / 2.) * lens_width / canvas_w - 0.5;
+        let to_lens_y = |y: f32| (y / unit + canvas_h / 2.) * lens_height / canvas_h - 0.5;
+        let left = to_lens_x(pose.x - bounds)
+            .floor()
+            .clamp(0., lens_width - 1.) as usize;
+        let right = to_lens_x(pose.x + bounds).ceil().clamp(0., lens_width - 1.) as usize;
+        let top = to_lens_y(pose.y - bounds)
+            .floor()
+            .clamp(0., lens_height - 1.) as usize;
+        let bottom = to_lens_y(pose.y + bounds)
+            .ceil()
+            .clamp(0., lens_height - 1.) as usize;
+        let mut lens_pixels = Map::new(lens_w, lens_h);
+        {
+            let lens = lens_pixels.make_mut_slice();
+            for row in top..=bottom {
+                let y = ((row as f32 + 0.5) * canvas_h / lens_height - canvas_h / 2.) * unit;
+                for column in left..=right {
+                    let x = ((column as f32 + 0.5) * canvas_w / lens_width - canvas_w / 2.) * unit;
+                    let mut channels = [0_u32; 3];
+                    for &(sx, sy, ox, oy) in &samples {
+                        let sample_column = (x.mul_add(sx, ox) as usize).min(w - 1);
+                        let sample_row = ((y + 50.).mul_add(sy, oy) as usize).min(h - 1);
+                        let p = source[sample_row * w + sample_column];
+                        channels[0] += u32::from(p.r);
+                        channels[1] += u32::from(p.g);
+                        channels[2] += u32::from(p.b);
+                    }
+                    let measured = channels.map(|c| (c as f32 / 12.).round() as u8);
+                    lens[row * lens_w as usize + column] =
+                        Rgb8Pixel::new(measured[0], measured[1], measured[2]);
+                }
+            }
+        }
+        let lens = lens_pixels.as_slice();
+        let lens_w = lens_w as usize;
         self.paint(pose.x, pose.y, bounds, |x, y, _| {
             let u = y.mul_add(sin, x * cos).abs();
             let v = x.mul_add(-sin, y * cos).abs();
@@ -327,20 +400,30 @@ impl Canvas<'_> {
                 opacity * (1. - ease(d, -1.7 * feather, 1.7 * feather))
             };
             let result = if mask > 0. {
-                let mut channels = [0_u32; 3];
-                for &(sx, sy, ox, oy) in &samples {
-                    let column = ((x + pose.x).mul_add(sx, ox) as usize).min(w - 1);
-                    let row = ((y + pose.y + 50.).mul_add(sy, oy) as usize).min(h - 1);
-                    let p = source[row * w + column];
-                    channels[0] += u32::from(p.r);
-                    channels[1] += u32::from(p.g);
-                    channels[2] += u32::from(p.b);
+                let fx = to_lens_x(x + pose.x).clamp(left as f32, right as f32);
+                let fy = to_lens_y(y + pose.y).clamp(top as f32, bottom as f32);
+                let x0 = fx.floor() as usize;
+                let y0 = fy.floor() as usize;
+                let x1 = (x0 + 1).min(right);
+                let y1 = (y0 + 1).min(bottom);
+                let tx = fx - x0 as f32;
+                let ty = fy - y0 as f32;
+                let tl = lens[y0 * lens_w + x0];
+                let tr = lens[y0 * lens_w + x1];
+                let bl = lens[y1 * lens_w + x0];
+                let br = lens[y1 * lens_w + x1];
+                let mut channels = [0_f32; 3];
+                for (index, value) in channels.iter_mut().enumerate() {
+                    let pick = |p: Rgb8Pixel| match index {
+                        0 => f32::from(p.r),
+                        1 => f32::from(p.g),
+                        _ => f32::from(p.b),
+                    };
+                    let upper = (pick(tr) - pick(tl)).mul_add(tx, pick(tl));
+                    let lower = (pick(br) - pick(bl)).mul_add(tx, pick(bl));
+                    *value = (lower - upper).mul_add(ty, upper);
                 }
-                mix(
-                    DARK,
-                    channels.map(|c| (c as f32 * exposure / 12.).min(255.)),
-                    mask,
-                )
+                mix(DARK, channels.map(|c| (c * exposure).min(255.)), mask)
             } else {
                 DARK
             };

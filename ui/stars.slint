@@ -12,6 +12,7 @@ export global Opening {
     in-out property <bool> animate-readiness;
     in-out property <image> page;
     in-out property <bool> needs-page: true;
+    callback can-open() -> bool;
     callback capture() -> image;
     callback release-art();
     pure callback draw(frame: float, phase: float, width: float, height: float, page: image) -> image;
