@@ -6,6 +6,7 @@ mod detected;
 mod fixes;
 mod frame_generation;
 mod frames;
+mod graphics;
 mod launching;
 mod needs;
 mod picking;

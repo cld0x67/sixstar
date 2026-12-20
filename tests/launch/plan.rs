@@ -518,6 +518,85 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
 }
 
 #[test]
+fn file_only_settings_and_default_sentinels_stay_off_the_variables_and_arguments() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    for (name, value) in [
+        ("gamma", "15"),
+        ("style", "new"),
+        ("LARP_RESOLUTION", "default"),
+        ("LARP_FRAME_GENERATION", "default"),
+        ("PROTON_LOG", "1"),
+    ] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let preset = [
+        setting("gamma", "15"),
+        setting("style", "new"),
+        setting("LARP_RESOLUTION", "default"),
+        setting("LARP_FRAME_RATE", "75"),
+        setting("LARP_FRAME_GENERATION", "default"),
+        setting("LARP_UPSCALER_SCALE", "quality"),
+        setting("--console", "series-s"),
+        setting("--stream-budget", "2400"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let expected = with(
+        common(&fixture),
+        &[
+            ("LARP_FRAME_RATE", "75"),
+            ("LARP_UPSCALER_SCALE", "quality"),
+            ("PROTON_LOG", "1"),
+        ],
+    );
+    assert_eq!(variables(&start), expected);
+    assert_eq!(
+        start.larp_arguments,
+        ["--console", "series-s", "--stream-budget", "2400"]
+    );
+    assert!(start.batch_text.contains("--execute"));
+    assert!(start.batch_text.contains("\"--console\" \"series-s\""));
+    assert!(!start.batch_text.contains("default"));
+    for (name, value) in &start.variables {
+        for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
+            assert_ne!(name.to_str(), Some(hidden), "{name:?}");
+        }
+        assert_ne!(value.to_str(), Some("default"), "{name:?}");
+    }
+}
+
+#[test]
+fn literal_default_on_debug_variables_reaches_larp_as_a_value() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings
+        .extra_variables
+        .insert("DXVK_HUD".to_owned(), "default".to_owned());
+    settings
+        .extra_variables
+        .insert("WINEDEBUG".to_owned(), "default".to_owned());
+    let preset = [
+        setting("PROTON_LOG", "default"),
+        setting("LARP_RESOLUTION", "default"),
+        setting("gamma", "15"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let expected = with(
+        common(&fixture),
+        &[
+            ("PROTON_LOG", "default"),
+            ("DXVK_HUD", "default"),
+            ("WINEDEBUG", "default"),
+        ],
+    );
+    assert_eq!(variables(&start), expected);
+    assert_eq!(start.larp_arguments, Vec::<String>::new());
+    assert!(!start.batch_text.contains("default"));
+}
+
+#[test]
 fn ntsync_switch_reaches_proton_and_a_variable_of_the_person_comes_after_it() {
     let fixture = Fixture::new();
     let ntsync = |settings: &Settings| {

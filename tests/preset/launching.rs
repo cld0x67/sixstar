@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, Fault, List, Source};
+use sixstar::engine::list::{CardMaker, Fault, List, Place, Source};
 use sixstar::engine::preset::{By, Card, Computer, Frames, Launch, Reason, Unusable, frames, pick};
 
 use crate::{card, computer, list, preset};
@@ -297,6 +297,138 @@ fn without_a_preset_only_the_person_changes_count() {
     let changes = BTreeMap::from([("LARP_REFLEX".to_owned(), "off".to_owned())]);
     let started = Launch::new(None, &computer, &changes);
     assert_eq!(set(&started), ["LARP_REFLEX=off"]);
+}
+
+#[test]
+fn file_only_and_default_settings_stay_off_the_variables_and_arguments() {
+    let list = one(json!([
+        { "name": "gamma", "value": "15", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "1920x1080", "source": "larp" },
+        { "name": "--console", "value": "series-s", "source": "larp" },
+        { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+    ]));
+    let computer = computer(None, None);
+    let started = launch(
+        &list,
+        &computer,
+        &[
+            ("LARP_FRAME_RATE", "75"),
+            ("LARP_DLSS_PATH", "C:\\x.dll"),
+            ("style", "new"),
+            ("--stream-budget", "2400"),
+        ],
+    );
+    assert_eq!(
+        set(&started),
+        [
+            "gamma=15",
+            "LARP_RESOLUTION=1920x1080",
+            "--console=series-s",
+            "LARP_FRAME_RATE=75",
+            "--stream-budget=2400",
+            "style=new",
+        ]
+    );
+    let places: Vec<(Place, By)> = started
+        .settings
+        .iter()
+        .map(|applied| (applied.setting.allowed().place, applied.by))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (Place::File, By::Preset(Source::Larp)),
+            (Place::Variable, By::Preset(Source::Larp)),
+            (Place::Argument, By::Preset(Source::Larp)),
+            (Place::Variable, By::Person),
+            (Place::Argument, By::Person),
+            (Place::File, By::Person),
+        ]
+    );
+    assert_eq!(
+        started.variables().collect::<Vec<_>>(),
+        [("LARP_RESOLUTION", "1920x1080"), ("LARP_FRAME_RATE", "75"),]
+    );
+    assert_eq!(
+        started.arguments().collect::<Vec<_>>(),
+        ["--console", "series-s", "--stream-budget", "2400",]
+    );
+    assert_eq!(
+        started.unusable,
+        [Unusable {
+            name: "LARP_DLSS_PATH".to_owned(),
+            why: Fault::UnknownSetting("LARP_DLSS_PATH".to_owned()),
+        }]
+    );
+
+    let default = launch(&list, &computer, &[("LARP_RESOLUTION", "default")]);
+    assert_eq!(
+        set(&default),
+        [
+            "gamma=15",
+            "LARP_RESOLUTION=default",
+            "--console=series-s",
+            "LARP_FRAME_RATE=30",
+        ]
+    );
+    assert_eq!(
+        default.variables().collect::<Vec<_>>(),
+        [("LARP_FRAME_RATE", "30")]
+    );
+    assert_eq!(
+        default.arguments().collect::<Vec<_>>(),
+        ["--console", "series-s"]
+    );
+    assert_eq!(default.value("LARP_RESOLUTION"), Some("default"));
+}
+
+#[test]
+fn literal_default_on_debug_variables_stays_a_value_beside_f10_defaults_left_out() {
+    let list = one(json!([
+        { "name": "PROTON_LOG", "value": "default", "source": "larp" },
+        { "name": "DXVK_HUD", "value": "default", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "default", "source": "larp" },
+        { "name": "gamma", "value": "15", "source": "larp" },
+    ]));
+    let computer = computer(None, None);
+    let started = launch(
+        &list,
+        &computer,
+        &[
+            ("WINEDEBUG", "default"),
+            ("--card-budget", "default"),
+            ("--console", "series-s"),
+            ("style", "new"),
+        ],
+    );
+    assert_eq!(
+        started.variables().collect::<Vec<_>>(),
+        [
+            ("PROTON_LOG", "default"),
+            ("DXVK_HUD", "default"),
+            ("WINEDEBUG", "default"),
+        ]
+    );
+    assert_eq!(
+        started.arguments().collect::<Vec<_>>(),
+        ["--console", "series-s"]
+    );
+    assert_eq!(started.unusable, []);
+    assert_eq!(started.value("LARP_RESOLUTION"), Some("default"));
+    assert_eq!(started.value("--card-budget"), Some("default"));
+    assert_eq!(
+        set(&started),
+        [
+            "PROTON_LOG=default",
+            "DXVK_HUD=default",
+            "LARP_RESOLUTION=default",
+            "gamma=15",
+            "--card-budget=default",
+            "--console=series-s",
+            "WINEDEBUG=default",
+            "style=new",
+        ]
+    );
 }
 
 #[test]

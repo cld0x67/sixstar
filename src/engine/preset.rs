@@ -5,6 +5,7 @@
 //! settings, apart from the list, so a new list keeps them; they win over the automatic pick.
 
 mod crash;
+mod rows;
 
 use std::collections::BTreeMap;
 
@@ -13,6 +14,7 @@ use super::hardware::Report;
 use super::list::{CardMaker, Fault, List, Place, Preset, Setting, Size, Source, When};
 
 pub use crash::{Run, fix};
+pub use rows::{Graphics, PresetValue, Row, RowValue, graphics};
 
 const MIB: u64 = 1 << 20;
 /// larp's recommender gives advice from here down and changes no setting for it.
@@ -413,7 +415,9 @@ impl Launch {
     pub fn variables(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.settings
             .iter()
-            .filter(|set| set.setting.allowed().place == Place::Variable)
+            .filter(|set| {
+                set.setting.allowed().place == Place::Variable && !set.setting.is_default()
+            })
             .map(|set| (set.setting.name(), set.setting.value()))
     }
 
@@ -421,7 +425,9 @@ impl Launch {
     pub fn arguments(&self) -> impl Iterator<Item = &str> {
         self.settings
             .iter()
-            .filter(|set| set.setting.allowed().place == Place::Argument)
+            .filter(|set| {
+                set.setting.allowed().place == Place::Argument && !set.setting.is_default()
+            })
             .flat_map(|set| [set.setting.name(), set.setting.value()])
     }
 }

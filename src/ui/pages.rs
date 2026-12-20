@@ -362,7 +362,7 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
             if name.is_empty() {
                 return;
             }
-            let (name_refused, value_refused) = match Setting::new(name, value) {
+            let (name_refused, value_refused) = match Setting::for_launch(name, value) {
                 Ok(_) => {
                     view.set_name_refused(SharedString::new());
                     view.set_value_refused(SharedString::new());

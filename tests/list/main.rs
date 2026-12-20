@@ -3,6 +3,7 @@
 
 mod bench;
 mod content;
+mod f10;
 mod keeping;
 mod release;
 mod settings;

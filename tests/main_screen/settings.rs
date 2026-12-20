@@ -1091,6 +1091,51 @@ fn variable_the_table_does_not_take_is_refused_beside_its_field() {
 }
 
 #[test]
+fn editor_only_names_and_the_default_sentinel_are_refused_by_the_variable_form() {
+    let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
+    let add = |name: &str, value: &str| {
+        opened
+            .headless
+            .click(opened.control("Add variable").edges.centre());
+        opened
+            .headless
+            .click(opened.field("Variable name").edges.centre());
+        opened.headless.type_text(name);
+        opened
+            .headless
+            .click(opened.field("Variable value").edges.centre());
+        opened.headless.type_text(value);
+        opened.headless.click(opened.control("Add").edges.centre());
+        opened.settle();
+    };
+    add("gamma", "15");
+    assert_eq!(opened.events(), []);
+    opened.text("gamma isn't an allowed variable.");
+    opened.headless.press(Key::Escape);
+
+    add("gamma", "31");
+    assert_eq!(opened.events(), []);
+    opened.text("gamma isn't an allowed variable.");
+    opened.headless.press(Key::Escape);
+
+    add("LARP_HDR", "default");
+    assert_eq!(opened.events(), []);
+    opened.text(FAULT);
+    opened
+        .headless
+        .click(opened.control("Cancel").edges.centre());
+
+    add("PROTON_LOG", "default");
+    assert_eq!(
+        opened.events(),
+        [Event::AddVariable(Variable {
+            name: "PROTON_LOG".into(),
+            value: "default".into(),
+        })]
+    );
+}
+
+#[test]
 fn refusal_goes_once_its_field_changes() {
     let opened = Opened::new(&screens::settings(Section::Proton), SIZES[0]);
     let refusals = || {

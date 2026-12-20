@@ -173,20 +173,26 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         set("LARP_D3D12_DRED", OsStr::new("1"));
     }
     let mut larp_arguments: Vec<(String, String)> = Vec::new();
-    let mut take = |setting: &Setting| match setting.allowed().place {
-        Place::Variable => {
-            variables.insert(setting.name().into(), setting.value().into());
+    let mut take = |setting: &Setting| {
+        if setting.is_default() {
+            return;
         }
-        Place::Argument => {
-            match larp_arguments
-                .iter_mut()
-                .find(|(known, _)| known == setting.name())
-            {
-                Some((_, old)) => setting.value().clone_into(old),
-                None => {
-                    larp_arguments.push((setting.name().to_owned(), setting.value().to_owned()))
+        match setting.allowed().place {
+            Place::Variable => {
+                variables.insert(setting.name().into(), setting.value().into());
+            }
+            Place::Argument => {
+                match larp_arguments
+                    .iter_mut()
+                    .find(|(known, _)| known == setting.name())
+                {
+                    Some((_, old)) => setting.value().clone_into(old),
+                    None => {
+                        larp_arguments.push((setting.name().to_owned(), setting.value().to_owned()))
+                    }
                 }
             }
+            Place::File => {}
         }
     };
     for setting in preset {

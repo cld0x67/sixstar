@@ -160,7 +160,16 @@ fn variable_the_table_does_not_take_is_not_kept() {
     let home = Home::new("refused-variable");
     let mut run = Run::start(&home, &FakeCheck::default());
     checked(&mut run);
-    for (name, value) in [("HOME", "/tmp"), ("LARP_HDR", "7"), ("LARP_HDR=1", "1")] {
+    for (name, value) in [
+        ("HOME", "/tmp"),
+        ("LARP_HDR", "7"),
+        ("LARP_HDR=1", "1"),
+        ("gamma", "15"),
+        ("style", "new"),
+        ("LARP_RESOLUTION", "default"),
+        ("LARP_HDR", "default"),
+        ("--card-budget", "default"),
+    ] {
         run.handle(Event::AddVariable(Variable {
             name: name.into(),
             value: value.into(),
@@ -173,20 +182,24 @@ fn variable_the_table_does_not_take_is_not_kept() {
     assert_eq!(shown.more.proton.variables, []);
     assert_eq!(home.settings().extra_variables, BTreeMap::new());
 
-    // Any name and value the table takes is kept.
-    for (name, value) in [("LARP_HDR", "1"), ("RADV_DEBUG", "bvh4")] {
+    // A launch name and value the table takes is kept, and a literal default on a pathless row
+    // stays a value.
+    for (name, value) in [
+        ("LARP_HDR", "1"),
+        ("PROTON_LOG", "default"),
+        ("RADV_DEBUG", "bvh4"),
+    ] {
         run.handle(Event::AddVariable(Variable {
             name: name.into(),
             value: value.into(),
         }));
     }
-    run.until("both kept", |screen| {
-        screen.more.proton.variables.len() == 2
-    });
+    run.until("all kept", |screen| screen.more.proton.variables.len() == 3);
     assert_eq!(
         home.settings().extra_variables,
         BTreeMap::from([
             ("LARP_HDR".to_owned(), "1".to_owned()),
+            ("PROTON_LOG".to_owned(), "default".to_owned()),
             ("RADV_DEBUG".to_owned(), "bvh4".to_owned()),
         ])
     );
