@@ -3,8 +3,10 @@
 //! watch that cannot begin leaves the pads out.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{major, minor};
@@ -63,33 +65,100 @@ fn with_pads_of(fixture: &Fixture, trees: &Trees) -> Start {
 }
 
 /// How many inotify watches of this process follow `folder`, from the kernel's account of each
-/// open file: `ino` and `sdev` in hexadecimal, the device as the kernel writes it.
+/// open file: `ino` and `sdev` in hexadecimal, the device as the kernel writes it. A file that
+/// goes while it is read held no watch any more; any other error fails the test instead of
+/// counting as no watch.
 fn watches_on(folder: &Path) -> usize {
-    let found = fs::metadata(folder).unwrap();
+    let found =
+        fs::metadata(folder).unwrap_or_else(|error| panic!("stat {}: {error}", folder.display()));
     let device = (u64::from(major(found.dev())) << 20) | u64::from(minor(found.dev()));
     let wanted = format!("ino:{:x} sdev:{device:x} ", found.ino());
-    fs::read_dir("/proc/self/fdinfo")
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
-        .map(|info| {
-            info.lines()
-                .filter(|line| line.starts_with("inotify ") && line.contains(&wanted))
-                .count()
-        })
-        .sum()
+    let mut watches = 0;
+    for file in fs::read_dir("/proc/self/fdinfo").expect("list this process's open files") {
+        let file = file.expect("read an entry of /proc/self/fdinfo");
+        let path = file.path();
+        let info = match fs::read_to_string(&path) {
+            Ok(info) => info,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("read {}: {error}", path.display()),
+        };
+        watches += info
+            .lines()
+            .filter(|line| line.starts_with("inotify ") && line.contains(&wanted))
+            .count();
+    }
+    watches
 }
 
-/// How many threads of this process carry the watch's name: nextest runs each test in a process
-/// of its own.
+/// The task numbers of this process's threads that carry the watch's name, from `/proc/self/task`:
+/// nextest runs each test in a process of its own. A task that goes while it is read has ended; any
+/// other error fails the test instead of counting as no task.
+fn watch_tasks() -> Vec<u32> {
+    let mut found = Vec::new();
+    for task in fs::read_dir("/proc/self/task").expect("list this process's tasks") {
+        let task = task.expect("read an entry of /proc/self/task");
+        let comm = task.path().join("comm");
+        let name = match fs::read_to_string(&comm) {
+            Ok(name) => name,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("read {}: {error}", comm.display()),
+        };
+        if name != WATCH_THREAD {
+            continue;
+        }
+        let Some(id) = task.file_name().to_str().and_then(|name| name.parse().ok()) else {
+            panic!("not a task number: {}", task.file_name().to_string_lossy());
+        };
+        found.push(id);
+    }
+    found
+}
+
+/// How many threads of this process carry the watch's name.
 fn watch_threads() -> usize {
-    fs::read_dir("/proc/self/task")
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|task| {
-            fs::read_to_string(task.path().join("comm")).is_ok_and(|name| name == WATCH_THREAD)
-        })
-        .count()
+    watch_tasks().len()
+}
+
+/// How the kernel lists a task that is still there, for the failure that names it: its number and
+/// state, or its number alone once it has gone.
+fn describe_task(id: u32) -> String {
+    let stat = format!("/proc/self/task/{id}/stat");
+    let state = match fs::read_to_string(&stat) {
+        Ok(text) => {
+            let (_, rest) = text
+                .rsplit_once(')')
+                .unwrap_or_else(|| panic!("no state in {stat}"));
+            rest.trim_start()
+                .chars()
+                .next()
+                .unwrap_or_else(|| panic!("no state in {stat}"))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return format!("{id} (gone)"),
+        Err(error) => panic!("read {stat}: {error}"),
+    };
+    format!("{id} (state {state})")
+}
+
+/// Waits until no thread of this process carries the watch's name, for 60 s at most: a joined task
+/// can stay listed for a moment, and a task that stays is a failure naming it.
+fn wait_for_the_watch_task_to_go() {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = watch_tasks();
+        if left.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the task named {} is still listed: {}",
+            WATCH_THREAD.trim_end(),
+            left.iter()
+                .map(|id| describe_task(*id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -208,6 +277,46 @@ fn with_no_pad_plugged_in_no_watch_runs() {
 }
 
 #[test]
+fn the_observer_sees_a_held_watch_and_its_task_until_it_is_dropped() {
+    let trees = Trees::new();
+    assert_eq!(
+        (
+            watches_on(&trees.dev.join("input")),
+            watches_on(&trees.sys.join("class/input")),
+            watches_on(&trees.udev),
+            watch_threads(),
+        ),
+        (0, 0, 0, 0),
+        "inert trees start with no watch and no named task"
+    );
+    let watch = PadWatch::begin(&trees.devices()).expect("a watch on the inert trees");
+    // A thread sets its own name once it runs, so the named task can be listed a moment later.
+    wait_until("the watch's task is listed", || watch_threads() == 1);
+    assert_eq!(
+        (
+            watches_on(&trees.dev.join("input")),
+            watches_on(&trees.sys.join("class/input")),
+            watches_on(&trees.udev),
+            watch_threads(),
+        ),
+        (1, 1, 0, 1),
+        "a held watch holds its file watches and its named task"
+    );
+    drop(watch);
+    assert_eq!(
+        (
+            watches_on(&trees.dev.join("input")),
+            watches_on(&trees.sys.join("class/input")),
+            watches_on(&trees.udev),
+        ),
+        (0, 0, 0),
+        "dropping the watch closes its file watches at once"
+    );
+    wait_for_the_watch_task_to_go();
+    assert_eq!(watch_threads(), 0);
+}
+
+#[test]
 fn the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file() {
     let trees = one_pad();
     let fixture = Fixture::new();
@@ -227,10 +336,12 @@ fn the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
         watches_on(&trees.dev.join("input")),
         watches_on(&trees.sys.join("class/input")),
         watches_on(&trees.udev),
-        watch_threads(),
     );
     assert_eq!(running, (1, 1, 0, 1));
-    assert_eq!(after, (0, 0, 0, 0));
+    assert_eq!(after, (0, 0, 0));
+    // A joined task can stay listed for a moment; the file watches must already be closed.
+    wait_for_the_watch_task_to_go();
+    assert_eq!(watch_threads(), 0);
     assert_eq!(outcome.ending.verdict, Verdict::Stopped);
     assert_eq!(outcome.breach, None);
     assert_eq!(
