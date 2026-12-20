@@ -55,7 +55,8 @@ impl Files {
     /// # Errors
     ///
     /// [`FilesError::BuildNotInstalled`] where `build` names a build the list in use names no more
-    /// or whose version in use is not whole: the start never falls back to another build.
+    /// or whose version in use is not whole: the start never falls back to another build; every
+    /// error [`Files::for_start`] gives also comes through.
     pub fn for_start_chosen(
         updates: &Updates,
         card: Option<&Card>,

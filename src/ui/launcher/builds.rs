@@ -103,6 +103,19 @@ struct Work {
     progress: Option<fetch::Progress>,
 }
 
+impl Work {
+    /// What a card, or the Builds page when no card can show it, shows of it.
+    fn shown(&self) -> BuildWork {
+        if self.removing {
+            BuildWork::Removing
+        } else {
+            self.progress.map_or(BuildWork::Starting, |progress| {
+                BuildWork::Installing(progress_shown(progress))
+            })
+        }
+    }
+}
+
 /// What an install or removal tells the launcher's thread.
 pub(super) enum Worked {
     /// The release the install takes, which a look-up found first.
@@ -742,6 +755,7 @@ impl Worker {
             official.is_some_and(|(_, there)| there),
         )];
         let mut ids = vec![None];
+        let mut work_shown = false;
         for build in &offered {
             let source = Source::of(build);
             let installed = seen.and_then(|seen| seen.installed.get(&build.id));
@@ -761,13 +775,8 @@ impl Worker {
                         && Source::of(&work.build) == source
                         && work.consent.target == target =>
                 {
-                    Some(if work.removing {
-                        BuildWork::Removing
-                    } else {
-                        work.progress.map_or(BuildWork::Starting, |progress| {
-                            BuildWork::Installing(progress_shown(progress))
-                        })
-                    })
+                    work_shown = true;
+                    Some(work.shown())
                 }
                 _ => self
                     .shelf
@@ -821,13 +830,24 @@ impl Worker {
             .iter()
             .position(|known| *known == self.more.build)
             .unwrap_or(0);
+        let busy = self.shelf.work.is_some();
+        let hidden_work = if busy && !work_shown {
+            self.shelf.work.as_ref().map(Work::shown)
+        } else {
+            None
+        };
+        let unavailable = self
+            .builds_unavailable()
+            .or_else(|| hidden_work.map(|_| words::BUILD_WORK_UNDERWAY.to_owned()));
         Builds {
             cards,
             consents,
             chosen,
             sheet: self.shelf.sheet,
-            unavailable: self.builds_unavailable(),
+            unavailable,
             checking: self.shelf.check.is_some(),
+            busy,
+            hidden_work,
         }
     }
 }

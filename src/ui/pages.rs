@@ -42,12 +42,13 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
 /// at a time: while one is under way, no other can be asked for.
 fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
-    let busy = builds.cards.iter().any(|card| {
+    let card_work = builds.cards.iter().any(|card| {
         matches!(
             card.work,
             Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
         )
     });
+    let busy = builds.busy || card_work;
     let changeable = builds.unavailable.is_none() && !busy;
     replace(
         &view.get_cards(),
@@ -74,6 +75,10 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
             .any(|card| card.source == BuildSource::Maker),
     );
     view.set_busy(busy);
+    view.set_can_cancel_hidden(matches!(
+        builds.hidden_work,
+        Some(BuildWork::Starting | BuildWork::Installing(_))
+    ));
 }
 
 fn build_card(card: &BuildCard, consent: &str, changeable: bool) -> BuildCardView {

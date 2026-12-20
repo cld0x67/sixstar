@@ -24,6 +24,7 @@ const ASK_REMOVE: &str = "Remove Wide? Your saves and the other builds stay.";
 const WHILE_PLAYING: &str = "Builds can't change while the game is running.";
 const ABOUT: &str = "Install, update or remove a build, and pick the one to play.";
 const NOTE: &str = "Removing a build keeps your saves.";
+const WORK_UNDERWAY: &str = "A build is being installed or removed.";
 
 /// Where CI keeps the window's pictures.
 fn pictures() -> PathBuf {
@@ -652,6 +653,56 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
         };
         assert_eq!(opened.events(), expected, "{name}");
     }
+}
+
+/// B3G-c and B3G-e: work whose build changed source or target while it ran stays busy on the
+/// Builds page and says why, and an install keeps a Cancel there.
+#[test]
+fn hidden_work_keeps_the_builds_page_busy_and_an_install_cancellable() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    let mut hidden = page();
+    hidden.builds.busy = true;
+    hidden.builds.hidden_work = Some(BuildWork::Starting);
+    hidden.builds.unavailable = Some(WORK_UNDERWAY.to_owned());
+    opened.display(&hidden);
+    assert_eq!(opened.text(WORK_UNDERWAY).color, ERROR);
+    for name in [
+        "Check for updates of the builds",
+        "Install Fast",
+        "Update Wide",
+        "Remove Wide",
+    ] {
+        assert!(!opened.control(name).enabled, "{name}");
+    }
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name.starts_with("Cancel the install of"))
+    );
+    opened
+        .headless
+        .click(opened.control("Cancel the install").edges.centre());
+    assert_eq!(opened.events(), [Event::CancelBuild]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        opened.assert_tidy_in_view(&format!("hidden install at {width}x{height}"));
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+
+    let mut removing = page();
+    removing.builds.busy = true;
+    removing.builds.hidden_work = Some(BuildWork::Removing);
+    removing.builds.unavailable = Some(WORK_UNDERWAY.to_owned());
+    opened.display(&removing);
+    assert!(!opened.control("Update Wide").enabled);
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Cancel the install")
+    );
 }
 
 /// B3-g: pictures of Play with its cards, of the open sheet and of the Builds page with

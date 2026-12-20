@@ -54,6 +54,8 @@ export global BuildsView {
     in property <bool> checkable;
     /// An install or removal is under way.
     in property <bool> busy;
+    /// An install under way that no card shows can be stopped from the Builds page.
+    in property <bool> can-cancel-hidden;
 
     callback choose(official: bool, id: string);
     /// `warned`: the person answered the warning that Sixstar does not check the build.
@@ -454,15 +456,29 @@ export component BuildsPage inherits Rectangle {
         visible: BuildsView.unavailable != "";
         x: root.left-x;
         y: about.y + max(about.height, 24 * Size.px) + Size.at(4, 6);
-        width: root.rows-width;
+        width: root.rows-width - (hidden-cancel.visible ? hidden-cancel.width + 18 * Size.px : 0px);
         height: self.visible ? self.preferred-height : 0px;
         text: BuildsView.unavailable;
         color: Theme.error;
     }
 
+    hidden-cancel := TextButton {
+        visible: BuildsView.can-cancel-hidden;
+        x: root.right-end - self.width;
+        y: unavailable.y - 3 * Size.px;
+        // PLACEHOLDER(copy): the button that stops an install whose card changed while it ran,
+        // and its name.
+        text: "CANCEL";
+        name: "Cancel the install";
+        activated => {
+            BuildsView.cancel();
+        }
+    }
+
     list := Flickable {
         x: root.left-x;
-        y: unavailable.y + unavailable.height + root.gap;
+        y: max(unavailable.y + unavailable.height,
+            (hidden-cancel.visible ? hidden-cancel.y + hidden-cancel.height : 0px)) + root.gap;
         width: root.rows-width;
         height: max(0px, min(rows.preferred-height,
             root.height - root.bottom-edge - note.height - root.gap - self.y));

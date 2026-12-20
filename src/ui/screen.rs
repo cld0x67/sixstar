@@ -86,6 +86,11 @@ pub struct Builds {
     pub unavailable: Option<String>,
     /// The makers' repositories are being asked for their newest releases.
     pub checking: bool,
+    /// An install or removal is under way, whether or not a card shows it.
+    pub busy: bool,
+    /// What an install or removal under way is doing when no card shows it because the build's
+    /// source or install target changed since it was asked for.
+    pub hidden_work: Option<BuildWork>,
 }
 
 impl Default for Builds {
@@ -98,6 +103,8 @@ impl Default for Builds {
             sheet: false,
             unavailable: None,
             checking: false,
+            busy: false,
+            hidden_work: None,
         }
     }
 }

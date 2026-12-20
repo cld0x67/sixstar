@@ -2402,6 +2402,9 @@ fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched
             .is_some()
     });
     assert_eq!(working.builds.cards[1].work, Some(BuildWork::Starting));
+    assert!(working.builds.busy);
+    assert_eq!(working.builds.hidden_work, None);
+    assert_eq!(working.builds.unavailable, None);
     reached.recv_timeout(WAIT).expect("the install ran");
     let other_data = fixture.root.path().join("other-data");
     direct.worker.change_data_folder(Some(other_data.clone()));
@@ -2409,6 +2412,12 @@ fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched
     assert_eq!(moved.builds.cards[1].work, None);
     assert!(!moved.builds.cards[1].installed);
     assert_eq!(moved.builds.cards[1].problem, None);
+    assert!(moved.builds.busy);
+    assert_eq!(moved.builds.hidden_work, Some(BuildWork::Starting));
+    assert_eq!(
+        moved.builds.unavailable.as_deref(),
+        Some("A build is being installed or removed.")
+    );
     let_go_tx.send(()).expect("let the install go");
     let after = direct.wait("the old install finished", |worker| {
         worker.shelf.work.is_none()
@@ -2416,6 +2425,9 @@ fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched
     assert_eq!(after.builds.cards[1].work, None);
     assert!(!after.builds.cards[1].installed);
     assert_eq!(after.builds.cards[1].problem, None);
+    assert!(!after.builds.busy);
+    assert_eq!(after.builds.hidden_work, None);
+    assert_eq!(after.builds.unavailable, None);
     assert!(fixture.data().join("tools/build-fast/v1").exists());
     assert!(!other_data.join("tools/build-fast").exists());
 
