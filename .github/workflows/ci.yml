@@ -283,6 +283,35 @@ jobs:
         run: |
           cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
           cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
+      - name: controller watch tests 50 times
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/dev-pad-repeat'
+        timeout-minutes: 20
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -u # An unset ref must not silently skip the tests.
+          # Actions compares strings without regard to case.
+          [[ "$GITHUB_REF" == refs/heads/dev-pad-repeat ]] || exit 0
+          command -v cargo >/dev/null || { printf 'cargo is missing\n' >&2; exit 1; }
+          tests=(
+            pads::the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
+            pads::the_observer_sees_a_held_watch_and_its_task_until_it_is_dropped
+          )
+          failures=()
+          for run in {1..50}; do
+            printf 'Run %s of 50\n' "$run"
+            # A combined filter would still match if one test disappeared.
+            for test in "${tests[@]}"; do
+              cargo nextest run --locked --release --all-targets --all-features \
+                -E "binary(=launch) and test(=$test)" --no-tests fail --no-fail-fast \
+                || failures+=("Failed run $run: $test (exit $?)")
+            done
+          done
+          if ((${#failures[@]})); then
+            printf '%s\n' "${failures[@]}" >&2
+            exit 1
+          fi
       # Every leg above is --release, where debug_assertions is off and
       # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
       # gated on it cannot run at all, so the local gate was catching regressions
