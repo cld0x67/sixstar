@@ -995,7 +995,7 @@ impl Worker {
                 Message::BuildsSeen(look, seen) => self.builds_seen(look, seen),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::LookedUp(check, id, repository, answer) => {
-                    self.looked_up(check, id, repository, answer);
+                    self.looked_up(check, id, &repository, answer);
                 }
                 #[cfg(any(target_os = "linux", windows))]
                 Message::BuildsChecked(check) => self.builds_checked(check),
@@ -1592,11 +1592,13 @@ impl Worker {
             #[cfg(windows)]
             Event::Elevate => self.elevate(),
             #[cfg(any(target_os = "linux", windows))]
-            Event::ChooseBuild(index) => self.choose_build(index),
+            Event::ChooseBuild(build) => self.choose_build(build),
             #[cfg(any(target_os = "linux", windows))]
-            Event::InstallBuild(index, warned) => self.install_build(index, warned),
+            Event::InstallBuild(build, consent, warned) => {
+                self.install_build(&build, &consent, warned);
+            }
             #[cfg(any(target_os = "linux", windows))]
-            Event::RemoveBuild(index) => self.remove_build(index),
+            Event::RemoveBuild(build, consent) => self.remove_build(&build, &consent),
             #[cfg(any(target_os = "linux", windows))]
             Event::CheckBuilds => self.check_builds(),
             #[cfg(any(target_os = "linux", windows))]
@@ -1642,7 +1644,7 @@ impl Worker {
             | Event::Elevate
             | Event::ChooseBuild(_)
             | Event::InstallBuild(..)
-            | Event::RemoveBuild(_)
+            | Event::RemoveBuild(..)
             | Event::CheckBuilds
             | Event::CancelBuild
             | Event::OpenBuildSheet
@@ -1806,17 +1808,20 @@ impl Worker {
         #[cfg(target_os = "linux")]
         let chosen = settings.build.as_deref();
         #[cfg(target_os = "linux")]
-        let files =
-            Files::for_start(&updates, card, &settings.proton).and_then(|files| match kind {
-                Kind::Game => files.choose_build(&updates, data.path(), chosen),
-                // The tools start no build: a chosen one that is gone leaves them larp's own.
-                Kind::Reset | Kind::Winecfg => {
+        let files = match kind {
+            Kind::Game => {
+                Files::for_start_chosen(&updates, card, &settings.proton, data.path(), chosen)
+            }
+            // The tools start no build: a chosen one that is gone leaves them larp's own.
+            Kind::Reset | Kind::Winecfg => {
+                Files::for_start(&updates, card, &settings.proton).map(|files| {
                     let official = files.clone();
-                    Ok(files
+                    files
                         .choose_build(&updates, data.path(), chosen)
-                        .unwrap_or(official))
-                }
-            });
+                        .unwrap_or(official)
+                })
+            }
+        };
         #[cfg(windows)]
         let files = Files::for_start(&updates, card);
         let files = match files {

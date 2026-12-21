@@ -1646,7 +1646,7 @@ export component Questions inherits Rectangle {
         answered(risky) => {
             Question.asking = Asking.nothing;
             if (risky) {
-                BuildsView.install(Question.build, true);
+                BuildsView.install(Question.build-official, Question.build-id, Question.build-consent, true);
             }
         }
     }
@@ -1661,7 +1661,7 @@ export component Questions inherits Rectangle {
         answered(risky) => {
             Question.asking = Asking.nothing;
             if (risky) {
-                BuildsView.remove(Question.build);
+                BuildsView.remove(Question.build-official, Question.build-id, Question.build-consent);
             }
         }
     }

@@ -32,7 +32,7 @@ use sixstar::engine::fetch::Cancel;
 #[cfg(target_os = "linux")]
 use sixstar::engine::find::join::{self, Originals};
 #[cfg(target_os = "linux")]
-use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
+use sixstar::engine::hardware::{self, Card, Computer, Needs, Report, Sandbox};
 #[cfg(target_os = "linux")]
 use sixstar::engine::host_environment;
 #[cfg(target_os = "linux")]
@@ -50,7 +50,7 @@ use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
 use sixstar::engine::sandbox::{self, Breach};
 #[cfg(target_os = "linux")]
-use sixstar::engine::setup::{self, Event, Files, Host, Ready};
+use sixstar::engine::setup::{self, Event, Files, FilesError, Host, Ready};
 #[cfg(target_os = "linux")]
 use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
 #[cfg(any(target_os = "linux", windows))]
@@ -171,6 +171,24 @@ fn run(play: bool) -> Result<u8, String> {
     Ok(exit_code(&outcome.ending.verdict, signals.received()))
 }
 
+/// The files `--play` and `print-start` start with: larp's official release for the card, or the
+/// build the settings saved in larp's place, as it lies whole in `data_folder`.
+#[cfg(target_os = "linux")]
+fn chosen_files(
+    updates: &Updates,
+    card: Option<&Card>,
+    settings: &Settings,
+    data_folder: &Path,
+) -> Result<Files, FilesError> {
+    Files::for_start_chosen(
+        updates,
+        card,
+        &settings.proton,
+        data_folder,
+        settings.build.as_deref(),
+    )
+}
+
 /// What larp is started with, from the settings with the bench's changes over them. Downloads
 /// nothing, and refuses a start that cannot happen.
 #[cfg(target_os = "linux")]
@@ -253,10 +271,7 @@ fn plan_with(
         |_| {},
     )
     .map_err(|error| error.to_string())?;
-    let files = Files::for_start(&updates, card, &settings.proton)
-        .and_then(|files| {
-            files.choose_build(&updates, state.data_folder(), settings.build.as_deref())
-        })
+    let files = chosen_files(&updates, card, &settings, state.data_folder())
         .map_err(|error| error.to_string())?;
     let missing = setup::still_to_download(state.data_folder(), &files);
     if missing > 0 {
@@ -1216,5 +1231,82 @@ mod tests {
             before
         );
         assert!(!chosen.exists(), "the data folder was made anew");
+    }
+
+    /// The file choice does not require a graphics card. An unavailable build is refused by name.
+    #[test]
+    fn the_saved_build_is_chosen_by_the_start_seam_without_a_graphics_card() {
+        let folder = tempfile::tempdir().expect("a test folder");
+        let config = folder.path().join("config");
+        let data = folder.path().join("data");
+        std::fs::create_dir_all(data.join("tools/build-fast/v1/files/bin"))
+            .expect("the build's files");
+        std::fs::write(data.join("tools/build-fast/v1/files/bin/run.exe"), b"run")
+            .expect("the executable");
+        std::fs::write(
+            data.join("tools/build-fast/v1/record.json"),
+            r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+        )
+        .expect("the version's record");
+        std::fs::write(
+            data.join("tools/build-fast/.installed.json"),
+            r#"{"version":"v1","published":100}"#,
+        )
+        .expect("the installed record");
+        let mut list: serde_json::Value =
+            serde_json::from_str(include_str!("engine/list/built-in.json"))
+                .expect("the built-in list");
+        list["builds"] = serde_json::json!([{
+            "id": "fast",
+            "name": "Fast",
+            "line": "A build of the test's own.",
+            "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe",
+            "systems": ["linux"],
+        }]);
+        let key = Lists::open(&config).trusted_key().to_owned();
+        let lists = Lists::open_from(&config, &key, &list.to_string()).expect("the test's list");
+        let updates =
+            Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+        let card = card("A card", Maker::Nvidia, 16_000);
+        let mut settings = Settings::default();
+        let official = chosen_files(&updates, Some(&card), &settings, &data).expect("larp's files");
+        assert_eq!(official.build, None);
+        settings.build = Some("fast".to_owned());
+        let chosen =
+            chosen_files(&updates, Some(&card), &settings, &data).expect("Fast in larp's place");
+        assert_eq!(
+            chosen.build,
+            Some(sixstar::engine::builds::Installed {
+                id: "fast".to_owned(),
+                version: "v1".to_owned(),
+                published: 100,
+                root: data.join("tools/build-fast/v1/files"),
+                executable: PathBuf::from("bin/run.exe"),
+            })
+        );
+        // No card, and so no graphics card: the saved build is still the one chosen.
+        let chosen = chosen_files(&updates, None, &settings, &data).expect("Fast without a card");
+        assert_eq!(
+            chosen.build.as_ref().map(|build| build.id.as_str()),
+            Some("fast")
+        );
+        settings.build = Some("gone".to_owned());
+        assert_eq!(
+            chosen_files(&updates, None, &settings, &data).map(|files| files.build),
+            Err(sixstar::engine::setup::FilesError::BuildNotInstalled {
+                id: "gone".to_owned(),
+                name: None,
+            })
+        );
+        settings.build = Some("fast".to_owned());
+        std::fs::remove_dir_all(data.join("tools/build-fast")).expect("remove Fast's files");
+        assert_eq!(
+            chosen_files(&updates, None, &settings, &data).map(|files| files.build),
+            Err(sixstar::engine::setup::FilesError::BuildNotInstalled {
+                id: "fast".to_owned(),
+                name: Some("Fast".to_owned()),
+            })
+        );
     }
 }

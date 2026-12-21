@@ -6,6 +6,12 @@ import { Asking, Control, Heading, Press, Question, TextButton } from "controls.
 
 /// One build as its cards show it.
 export struct BuildCardView {
+    /// The build's id in the signed list; empty for larp's official release.
+    id: string,
+    /// larp's official release, which is its own choice.
+    official: bool,
+    /// What the card showed an install or removal was asked for.
+    consent: string,
     name: string,
     line: string,
     /// Its version and whether it is installed: Play's cards and the sheet.
@@ -46,12 +52,16 @@ export global BuildsView {
     in property <bool> checking;
     /// The list offers a maker build whose repository can be asked.
     in property <bool> checkable;
+    /// An install or removal is under way.
+    in property <bool> busy;
+    /// An install under way that no card shows can be stopped from the Builds page.
+    in property <bool> can-cancel-hidden;
 
-    callback choose(index: int);
+    callback choose(official: bool, id: string);
     /// `warned`: the person answered the warning that Sixstar does not check the build.
-    callback install(index: int, warned: bool);
+    callback install(official: bool, id: string, consent: string, warned: bool);
     /// The person confirmed the removal.
-    callback remove(index: int);
+    callback remove(official: bool, id: string, consent: string);
     callback check();
     callback cancel();
     callback open-sheet();
@@ -146,16 +156,16 @@ export component PlayCards inherits Rectangle {
 
     height: max(0, self.shown) * (self.card-height + self.gap) - (self.shown > 0 ? self.gap : 0px);
 
-    for card[index] in BuildsView.cards: BuildButton {
+    for entry[index] in BuildsView.cards: BuildButton {
         property <int> slot: root.slot(index);
         visible: self.slot >= 0;
         x: 0;
         y: max(0, self.slot) * (root.card-height + root.gap);
         width: root.width;
-        card: card;
+        card: entry;
         chosen: index == BuildsView.chosen;
         activated => {
-            BuildsView.choose(index);
+            BuildsView.choose(entry.official, entry.id);
         }
     }
 
@@ -216,8 +226,8 @@ export component BuildSheet inherits Rectangle {
                 width: list.width;
                 spacing: 8 * Size.px;
 
-                for card[index] in BuildsView.cards: BuildButton {
-                    card: card;
+                for entry[index] in BuildsView.cards: BuildButton {
+                    card: entry;
                     chosen: index == BuildsView.chosen;
                     full: true;
                     // The keyboard comes to the chosen one when the sheet opens.
@@ -227,7 +237,7 @@ export component BuildSheet inherits Rectangle {
                         }
                     }
                     activated => {
-                        BuildsView.choose(index);
+                        BuildsView.choose(entry.official, entry.id);
                     }
                 }
             }
@@ -257,7 +267,6 @@ component Words inherits Text {
 /// done to it, and what can be done with it.
 component BuildRow inherits Rectangle {
     in property <BuildCardView> card;
-    in property <int> index;
     in property <bool> chosen;
     private property <bool> has-actions: root.card.work != "" || root.card.can-cancel
         || (root.card.can-choose && !root.chosen) || root.card.install != ""
@@ -355,48 +364,54 @@ component BuildRow inherits Rectangle {
                 text: "SELECT";
                 name: "Select " + root.card.name;
                 activated => {
-                    BuildsView.choose(root.index);
+                    BuildsView.choose(root.card.official, root.card.id);
                 }
             }
 
             if root.card.install != "": TextButton {
                 property <bool> asking: Question.asking == Asking.install-build
-                    && Question.build == root.index;
+                    && Question.build-official == root.card.official
+                    && Question.build-id == root.card.id;
                 text: root.card.install;
                 name: root.card.install-name;
                 enabled: root.card.changeable;
-                // The answer gives the keyboard back here.
+                // The answer gives the keyboard back here, while this card is still its build.
                 changed asking => {
-                    if (!self.asking) {
+                    if (!self.asking && Question.asking == Asking.nothing) {
                         self.take-focus();
                     }
                 }
                 activated => {
                     if (root.card.ask-first) {
-                        Question.build = root.index;
+                        Question.build-official = root.card.official;
+                        Question.build-id = root.card.id;
                         Question.build-name = root.card.name;
+                        Question.build-consent = root.card.consent;
                         Question.asking = Asking.install-build;
                     } else {
-                        BuildsView.install(root.index, false);
+                        BuildsView.install(root.card.official, root.card.id, root.card.consent, false);
                     }
                 }
             }
 
             if root.card.removable: TextButton {
                 property <bool> asking: Question.asking == Asking.remove-build
-                    && Question.build == root.index;
+                    && Question.build-official == root.card.official
+                    && Question.build-id == root.card.id;
                 // PLACEHOLDER(copy): the button that removes a build, and its name.
                 text: "REMOVE";
                 name: "Remove " + root.card.name;
                 enabled: root.card.changeable;
                 changed asking => {
-                    if (!self.asking) {
+                    if (!self.asking && Question.asking == Asking.nothing) {
                         self.take-focus();
                     }
                 }
                 activated => {
-                    Question.build = root.index;
+                    Question.build-official = root.card.official;
+                    Question.build-id = root.card.id;
                     Question.build-name = root.card.name;
+                    Question.build-consent = root.card.consent;
                     Question.asking = Asking.remove-build;
                 }
             }
@@ -431,7 +446,7 @@ export component BuildsPage inherits Rectangle {
         text: "CHECK FOR UPDATES";
         name: "Check for updates of the builds";
         enabled: BuildsView.checkable && BuildsView.unavailable == ""
-            && !BuildsView.checking;
+            && !BuildsView.checking && !BuildsView.busy;
         activated => {
             BuildsView.check();
         }
@@ -441,15 +456,29 @@ export component BuildsPage inherits Rectangle {
         visible: BuildsView.unavailable != "";
         x: root.left-x;
         y: about.y + max(about.height, 24 * Size.px) + Size.at(4, 6);
-        width: root.rows-width;
+        width: root.rows-width - (hidden-cancel.visible ? hidden-cancel.width + 18 * Size.px : 0px);
         height: self.visible ? self.preferred-height : 0px;
         text: BuildsView.unavailable;
         color: Theme.error;
     }
 
+    hidden-cancel := TextButton {
+        visible: BuildsView.can-cancel-hidden;
+        x: root.right-end - self.width;
+        y: unavailable.y - 3 * Size.px;
+        // PLACEHOLDER(copy): the button that stops an install whose card changed while it ran,
+        // and its name.
+        text: "CANCEL";
+        name: "Cancel the install";
+        activated => {
+            BuildsView.cancel();
+        }
+    }
+
     list := Flickable {
         x: root.left-x;
-        y: unavailable.y + unavailable.height + root.gap;
+        y: max(unavailable.y + unavailable.height,
+            (hidden-cancel.visible ? hidden-cancel.y + hidden-cancel.height : 0px)) + root.gap;
         width: root.rows-width;
         height: max(0px, min(rows.preferred-height,
             root.height - root.bottom-edge - note.height - root.gap - self.y));
@@ -461,7 +490,6 @@ export component BuildsPage inherits Rectangle {
 
             for card[index] in BuildsView.cards: BuildRow {
                 card: card;
-                index: index;
                 chosen: index == BuildsView.chosen;
             }
         }

@@ -13,8 +13,8 @@ use crate::markup::{
     SectionView, SettingsView, SpotView,
 };
 use crate::ui::screen::{
-    BuildCard, BuildSource, BuildWork, Builds, Event, LogLines, LogText, Logs, More, Page,
-    Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, LogLines, LogText, Logs, More,
+    Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -46,19 +46,24 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
 /// at a time: while one is under way, no other can be asked for.
 fn show_builds(view: &BuildsView<'_>, builds: &Builds, selectable: bool) {
-    let busy = builds.cards.iter().any(|card| {
+    let card_work = builds.cards.iter().any(|card| {
         matches!(
             card.work,
             Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
         )
     });
+    let busy = builds.busy || card_work;
     let changeable = builds.unavailable.is_none() && !busy;
     replace(
         &view.get_cards(),
         builds
             .cards
             .iter()
-            .map(|card| build_card(card, changeable, selectable))
+            .enumerate()
+            .map(|(index, card)| {
+                let consent = builds.consents.get(index).map_or("", String::as_str);
+                build_card(card, consent, changeable, selectable)
+            })
             .collect(),
         |model| view.set_cards(model),
     );
@@ -73,9 +78,19 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds, selectable: bool) {
             .iter()
             .any(|card| card.source == BuildSource::Maker),
     );
+    view.set_busy(busy);
+    view.set_can_cancel_hidden(matches!(
+        builds.hidden_work,
+        Some(BuildWork::Starting | BuildWork::Installing(_))
+    ));
 }
 
-fn build_card(card: &BuildCard, changeable: bool, selectable: bool) -> BuildCardView {
+fn build_card(
+    card: &BuildCard,
+    consent: &str,
+    changeable: bool,
+    selectable: bool,
+) -> BuildCardView {
     let (name, line) = match card.source {
         BuildSource::Official => (words::OFFICIAL_BUILD, words::OFFICIAL_LINE),
         BuildSource::Maker | BuildSource::Unlisted => (card.name.as_str(), card.line.as_str()),
@@ -109,6 +124,12 @@ fn build_card(card: &BuildCard, changeable: bool, selectable: bool) -> BuildCard
         _ => -1.0,
     };
     BuildCardView {
+        id: match &card.id {
+            BuildRef::Official => SharedString::new(),
+            BuildRef::Id(id) => id.as_str().into(),
+        },
+        official: card.id == BuildRef::Official,
+        consent: consent.into(),
         name: printable(name).into(),
         line: printable(line).into(),
         state: printable(&state).into(),
@@ -337,6 +358,15 @@ fn text(text: Option<&str>) -> SharedString {
     text.map_or_else(SharedString::new, |text| printable(text).into())
 }
 
+/// The build an action from the window names: larp's official release, or the build by its id.
+fn build_ref(official: bool, id: &str) -> BuildRef {
+    if official {
+        BuildRef::Official
+    } else {
+        BuildRef::Id(id.to_owned())
+    }
+}
+
 fn section_view(section: Section) -> SectionView {
     match section {
         Section::Graphics => SectionView::Graphics,
@@ -388,16 +418,29 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     };
 
     let builds = window.global::<BuildsView<'_>>();
-    builds.on_choose(index(Event::ChooseBuild));
+    builds.on_choose({
+        let report = Rc::clone(report);
+        move |official, id| report(Event::ChooseBuild(build_ref(official, &id)))
+    });
     builds.on_install({
         let report = Rc::clone(report);
-        move |index, warned| {
-            if let Ok(index) = usize::try_from(index) {
-                report(Event::InstallBuild(index, warned));
-            }
+        move |official, id, consent, warned| {
+            report(Event::InstallBuild(
+                build_ref(official, &id),
+                consent.to_string(),
+                warned,
+            ));
         }
     });
-    builds.on_remove(index(Event::RemoveBuild));
+    builds.on_remove({
+        let report = Rc::clone(report);
+        move |official, id, consent| {
+            report(Event::RemoveBuild(
+                build_ref(official, &id),
+                consent.to_string(),
+            ));
+        }
+    });
     builds.on_check(with(|| Event::CheckBuilds));
     builds.on_cancel(with(|| Event::CancelBuild));
     builds.on_open_sheet(with(|| Event::OpenBuildSheet));

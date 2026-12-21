@@ -107,11 +107,22 @@ pub struct Readiness {
     pub total: u64,
 }
 
+/// Which build an action or a question names: larp's official release, which is its own choice,
+/// or a build by the id the signed list gives it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuildRef {
+    Official,
+    Id(String),
+}
+
 /// The builds Play can start: larp's official release first, then the builds from their makers'
 /// releases that the signed list offers this computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Builds {
     pub cards: Vec<BuildCard>,
+    /// The consent token each card showed, in `cards` order: an install or removal runs only
+    /// while the build, its source and its install target are those the token was made from.
+    pub consents: Vec<String>,
     /// Index into `cards` of the build Play starts; one past the end stands for the last.
     pub chosen: usize,
     /// The build sheet stands over Play's right column.
@@ -120,6 +131,11 @@ pub struct Builds {
     pub unavailable: Option<String>,
     /// The makers' repositories are being asked for their newest releases.
     pub checking: bool,
+    /// An install or removal is under way, whether or not a card shows it.
+    pub busy: bool,
+    /// What an install or removal under way is doing when no card shows it because the build's
+    /// source or install target changed since it was asked for.
+    pub hidden_work: Option<BuildWork>,
 }
 
 impl Default for Builds {
@@ -127,10 +143,13 @@ impl Default for Builds {
     fn default() -> Self {
         Self {
             cards: vec![BuildCard::official(None, false)],
+            consents: vec![String::new()],
             chosen: 0,
             sheet: false,
             unavailable: None,
             checking: false,
+            busy: false,
+            hidden_work: None,
         }
     }
 }
@@ -138,6 +157,8 @@ impl Default for Builds {
 /// One build on its card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildCard {
+    /// Which build this is: larp's official release, or the id the signed list gives it.
+    pub id: BuildRef,
     /// As the signed list names it; empty for larp's official release, which the window names.
     pub name: String,
     /// The line under the name, as the signed list words it; empty for larp's official release.
@@ -163,6 +184,7 @@ impl BuildCard {
     #[must_use]
     pub fn official(version: Option<String>, installed: bool) -> Self {
         Self {
+            id: BuildRef::Official,
             name: String::new(),
             line: String::new(),
             source: BuildSource::Official,
@@ -814,13 +836,13 @@ pub enum Event {
     StartMaximized(bool),
     /// Index into [`Logs::runs`].
     PickLog(usize),
-    /// Index into [`Builds::cards`]: the build Play starts from now on.
-    ChooseBuild(usize),
-    /// Index into [`Builds::cards`]: INSTALL, or UPDATE of an installed build. `true` only after
-    /// the person answered the warning that Sixstar does not check the build with install.
-    InstallBuild(usize, bool),
-    /// Index into [`Builds::cards`]: the person confirmed the removal of that build.
-    RemoveBuild(usize),
+    /// The build Play starts from now on.
+    ChooseBuild(BuildRef),
+    /// The build to install or update, with the consent its card showed: `true` only after the
+    /// person answered the warning that Sixstar does not check the build with install.
+    InstallBuild(BuildRef, String, bool),
+    /// The build the person confirmed the removal of, with the consent its card showed.
+    RemoveBuild(BuildRef, String),
     /// Asks every build's repository for its newest release.
     CheckBuilds,
     /// Stops the install under way.

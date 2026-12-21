@@ -27,10 +27,10 @@ use crate::engine::setup::{self, Files, Host, Part, Planned, Ready, SetupError};
 use crate::engine::state::{DataFolder, Folders, Settings};
 use crate::engine::test_server::Server;
 use crate::engine::update::Updates;
-use crate::ui::launcher::{InstallBuild, Launcher, LookUp, Parts};
+use crate::ui::launcher::{InstallBuild, Launcher, LookUp, Message, Parts, Worker};
 use crate::ui::portal::Portal;
 use crate::ui::screen::{
-    BuildCard, BuildOffer, BuildSource, BuildWork, Event, Page, Progress, Screen, Stage,
+    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Event, Page, Progress, Screen, Stage,
     Step as Shown,
 };
 
@@ -138,17 +138,27 @@ struct Served {
 
 fn served(version: &str, published: u64) -> Served {
     let run = format!("run {version}");
-    let archive = zip_of(&[
-        ("bin/run.exe", run.as_bytes()),
-        ("bin/shader-replace/a.dxil", b"shader".as_slice()),
-    ]);
+    served_of(
+        version,
+        published,
+        &[
+            ("bin/run.exe", run.as_bytes()),
+            ("bin/shader-replace/a.dxil", b"shader".as_slice()),
+        ],
+    )
+}
+
+/// A release of a build with the files `entries` names, served from its own local server.
+fn served_of(version: &str, published: u64, entries: &[(&str, &[u8])]) -> Served {
+    let archive = zip_of(entries);
     let server = Server::of(&archive);
+    let asset = format!("build-{version}.zip");
     let release = Release {
         version: version.to_owned(),
         published,
-        asset: "fast-win64.zip".to_owned(),
+        asset: asset.clone(),
         size: archive.len() as u64,
-        address: server.address("fast-win64.zip"),
+        address: server.address(&asset),
         archive: Archive::Zip,
     };
     Served { release, server }
@@ -310,11 +320,133 @@ impl Run {
                     == Some(&BuildCard::official(Some(OFFICIAL.to_owned()), false))
         })
     }
+
+    /// The consent token the card of `id` last showed.
+    fn consent(&mut self, id: &str) -> String {
+        let screen = self.until(&format!("the card of {id}"), |screen| {
+            screen
+                .builds
+                .cards
+                .iter()
+                .any(|card| matches!(&card.id, BuildRef::Id(known) if known == id))
+        });
+        consent_for(&screen, id)
+    }
+}
+
+/// The consent token the card of `id` shows on `screen`.
+fn consent_for(screen: &Screen, id: &str) -> String {
+    let index = screen
+        .builds
+        .cards
+        .iter()
+        .position(|card| matches!(&card.id, BuildRef::Id(known) if known == id))
+        .expect("the build's card");
+    screen
+        .builds
+        .consents
+        .get(index)
+        .cloned()
+        .expect("the consent its card showed")
+}
+
+/// A worker driven on the test's own thread, so that a test can change the signed list in use
+/// between a card and the action that follows it.
+struct Direct {
+    worker: Worker,
+    messages: mpsc::Receiver<Message>,
+}
+
+impl Direct {
+    fn start(
+        fixture: &Fixture,
+        maker: Option<Maker>,
+        updates: Arc<Updates>,
+        look_up: Arc<LookUp>,
+        install_build: Arc<InstallBuild>,
+    ) -> Self {
+        let (sender, messages) = mpsc::channel();
+        let parts = parts(fixture, maker, updates, look_up, install_build);
+        let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+        worker.open_state();
+        let card = maker.map(card);
+        worker.known_card.clone_from(&card);
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        });
+        // The system check is never asked here: a choice that asks for another leaves it idle.
+        worker.check = crate::ui::launcher::CheckRun::Running;
+        let mut direct = Self { worker, messages };
+        direct.worker.look_at_builds();
+        direct.pump("the first look at the builds", |screen| {
+            screen
+                .builds
+                .cards
+                .first()
+                .is_some_and(|card| card.version.is_some())
+        });
+        direct
+    }
+
+    fn screen(&mut self) -> Screen {
+        self.worker.show();
+        self.worker.screen.clone()
+    }
+
+    /// Feeds the worker what its threads send until its screen passes `wanted`.
+    fn pump(&mut self, what: &str, wanted: impl Fn(&Screen) -> bool) -> Screen {
+        self.wait(what, |worker| wanted(&worker.screen))
+    }
+
+    /// Feeds the worker what its threads send until `done` holds for it.
+    fn wait(&mut self, what: &str, done: impl Fn(&Worker) -> bool) -> Screen {
+        let end = Instant::now() + WAIT;
+        loop {
+            self.worker.show();
+            if done(&self.worker) {
+                return self.worker.screen.clone();
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            let message = self.messages.recv_timeout(left).unwrap_or_else(|error| {
+                panic!(
+                    "{what}: no such screen ({error}); the last was {:?}",
+                    self.worker.screen
+                )
+            });
+            match message {
+                Message::BuildsSeen(look, seen) => self.worker.builds_seen(look, seen),
+                Message::LookedUp(check, id, repository, answer) => {
+                    self.worker.looked_up(check, id, &repository, answer);
+                }
+                Message::BuildsChecked(check) => self.worker.builds_checked(check),
+                Message::BuildWorked(number, worked) => self.worker.build_worked(number, worked),
+                Message::Event(event) => self.worker.event(event),
+                _ => panic!("{what}: a message this test does not feed"),
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        self.worker.event(event);
+    }
+
+    /// Changes the signed list in use, as a check that accepted a newer one would.
+    fn swap_list(&mut self, updates: Arc<Updates>) {
+        self.worker.updates = Some(Arc::clone(&updates));
+        self.worker.parts.updates = Some(updates);
+    }
 }
 
 /// A build of the list on its card, as nothing is known of it yet but the list.
-fn listed(name: &str) -> BuildCard {
+fn listed(id: &str, name: &str) -> BuildCard {
     BuildCard {
+        id: BuildRef::Id(id.to_owned()),
         name: name.to_owned(),
         line: format!("{name}, a build of the test's own."),
         source: BuildSource::Maker,
@@ -333,7 +465,7 @@ fn installed(version: &str) -> BuildCard {
         version: Some(version.to_owned()),
         installed: true,
         ask_first: false,
-        ..listed("Fast")
+        ..listed("fast", "Fast")
     }
 }
 
@@ -344,7 +476,12 @@ fn fast() -> Value {
 /// Installs Fast from `served` through the window, answering its warning, and gives the screen
 /// that shows it installed.
 fn install_fast(run: &mut Run, version: &str) -> Screen {
-    run.handle(Event::InstallBuild(1, true));
+    let consent = run.consent("fast");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
     run.until("Fast installed", |screen| {
         screen.builds.cards.get(1) == Some(&installed(version))
     })
@@ -371,15 +508,22 @@ fn the_cards_are_official_larp_then_the_builds_offered_for_the_cards_maker() {
     let cases = [
         (
             Some(Maker::Amd),
-            vec![official(), listed("Quick Red"), listed("Wide")],
+            vec![
+                official(),
+                listed("quick-red", "Quick Red"),
+                listed("wide", "Wide"),
+            ],
         ),
         (
             Some(Maker::Nvidia),
-            vec![official(), listed("Quick"), listed("Wide")],
+            vec![official(), listed("quick", "Quick"), listed("wide", "Wide")],
         ),
         // No card named: the larp release every Linux card maker shares is picked, and the
         // builds for every other maker show.
-        (None, vec![official(), listed("Quick"), listed("Wide")]),
+        (
+            None,
+            vec![official(), listed("quick", "Quick"), listed("wide", "Wide")],
+        ),
     ];
     for (maker, expected) in cases {
         let fixture = Fixture::new();
@@ -433,15 +577,20 @@ fn a_build_is_installed_after_its_warning_and_the_choice_of_it_is_kept() {
     };
     let mut run = start();
     run.until("Fast offered", |screen| {
-        screen.builds.cards.get(1) == Some(&listed("Fast"))
+        screen.builds.cards.get(1) == Some(&listed("fast", "Fast"))
     });
 
     // Unasked and unanswered, an install asks no host and writes nothing.
-    run.handle(Event::InstallBuild(1, false));
+    let consent = run.consent("fast");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        false,
+    ));
     // Not installed, it cannot be chosen.
-    run.handle(Event::ChooseBuild(1));
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     let settled = run.settled();
-    assert_eq!(settled.builds.cards.get(1), Some(&listed("Fast")));
+    assert_eq!(settled.builds.cards.get(1), Some(&listed("fast", "Fast")));
     assert_eq!(settled.builds.chosen, 0);
     assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was asked");
     assert!(!fixture.data().join("tools/build-fast").exists());
@@ -457,14 +606,14 @@ fn a_build_is_installed_after_its_warning_and_the_choice_of_it_is_kept() {
     // Installed, larp's official release is still the one Play starts.
     assert_eq!(run.settled().builds.chosen, 0);
 
-    run.handle(Event::ChooseBuild(1));
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
     assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
     // Back to larp's official release, and to Fast again.
-    run.handle(Event::ChooseBuild(0));
+    run.handle(Event::ChooseBuild(BuildRef::Official));
     run.until("larp chosen", |screen| screen.builds.chosen == 0);
     assert_eq!(fixture.settings().build, None);
-    run.handle(Event::ChooseBuild(1));
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
 
     drop(run);
@@ -490,7 +639,7 @@ fn play_with_the_chosen_builds_files_gone_is_refused_with_its_name() {
     ));
     run.ready();
     install_fast(&mut run, "v1");
-    run.handle(Event::ChooseBuild(1));
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
 
     fs::remove_dir_all(fixture.data().join("tools/build-fast")).expect("remove Fast's files");
@@ -539,7 +688,7 @@ fn play_gets_the_chosen_build_ready_in_larps_place() {
     });
     assert_eq!(fixture.prepared().as_deref(), Some("None"));
 
-    run.handle(Event::ChooseBuild(1));
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
     run.handle(Event::Play);
     let getting = run.until(
@@ -675,7 +824,12 @@ fn a_newer_release_is_offered_and_its_update_replaces_the_build_once_whole() {
     assert_eq!(asked.load(Ordering::SeqCst), 2);
 
     // Its warning was answered once: the update asks nothing, and takes the release found.
-    run.handle(Event::InstallBuild(1, false));
+    let consent = run.consent("fast");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        false,
+    ));
     run.until("Fast updated", |screen| {
         screen.builds.cards.get(1) == Some(&installed("v2"))
     });
@@ -705,7 +859,12 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     ));
     run.until("Fast offered", |screen| screen.builds.cards.len() == 3);
     install_fast(&mut run, "v1");
-    run.handle(Event::InstallBuild(2, true));
+    let consent = run.consent("wide");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        consent,
+        true,
+    ));
     run.until("Wide installed", |screen| {
         screen
             .builds
@@ -713,13 +872,14 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
             .get(2)
             .is_some_and(|card| card.installed)
     });
-    run.handle(Event::ChooseBuild(1));
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
     let saves = fixture.data().join("game/data");
     fs::create_dir_all(&saves).expect("make the saves");
     fs::write(saves.join("save-1"), b"a save").expect("write a save");
 
-    run.handle(Event::RemoveBuild(1));
+    let consent = run.consent("fast");
+    run.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), consent));
     let removed = run.until("Fast removed", |screen| {
         screen.builds.cards.get(1)
             == Some(&BuildCard {
@@ -728,7 +888,7 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
                     size: v1.release.size,
                 }),
                 ask_first: false,
-                ..listed("Fast")
+                ..listed("fast", "Fast")
             })
     });
     assert_eq!(removed.builds.chosen, 1);
@@ -776,7 +936,13 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
         waiting,
     ));
     run.ready();
-    run.handle(Event::InstallBuild(1, true));
+    let fast = run.consent("fast");
+    let wide = run.consent("wide");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fast,
+        true,
+    ));
     let underway = run.until("the download under way", |screen| {
         screen.builds.cards.get(1).and_then(|card| card.work)
             == Some(BuildWork::Installing(Progress::Active {
@@ -789,7 +955,11 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
         Stage::Blocked("A build is being installed or removed.".into())
     );
     run.handle(Event::Play);
-    run.handle(Event::InstallBuild(2, true));
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        wide,
+        true,
+    ));
     let settled = run.settled();
     assert_eq!(fixture.prepared(), None, "Play started the setup");
     assert_eq!(settled.builds.cards.get(2).and_then(|card| card.work), None);
@@ -810,7 +980,7 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
                 size: v1.release.size,
             }),
             ask_first: false,
-            ..listed("Fast")
+            ..listed("fast", "Fast")
         })
     );
     assert!(!fixture.data().join("tools/build-fast").exists());
@@ -851,6 +1021,7 @@ fn while_play_gets_ready_builds_do_not_change_and_say_why() {
         )
     });
     run.ready();
+    let consent = run.consent("fast");
     run.handle(Event::Play);
     let getting = run.until("getting ready", |screen| {
         matches!(screen.stage, Stage::Getting(_))
@@ -859,11 +1030,15 @@ fn while_play_gets_ready_builds_do_not_change_and_say_why() {
         getting.builds.unavailable.as_deref(),
         Some("Builds can't change while the game is getting ready.")
     );
-    run.handle(Event::InstallBuild(1, true));
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
     run.handle(Event::CheckBuilds);
     let settled = run.settled();
     assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was asked");
-    assert_eq!(settled.builds.cards.get(1), Some(&listed("Fast")));
+    assert_eq!(settled.builds.cards.get(1), Some(&listed("fast", "Fast")));
     assert!(!settled.builds.checking);
     assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
 
@@ -911,7 +1086,13 @@ fn an_install_looking_up_its_release_shows_the_work_and_can_be_cancelled() {
         never_installs,
     ));
     run.ready();
-    run.handle(Event::InstallBuild(1, true));
+    let fast = run.consent("fast");
+    let wide = run.consent("wide");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fast,
+        true,
+    ));
     let underway = run.until("the look-up under way", |screen| {
         screen.builds.cards.get(1).and_then(|card| card.work) == Some(BuildWork::Starting)
     });
@@ -920,8 +1101,12 @@ fn an_install_looking_up_its_release_shows_the_work_and_can_be_cancelled() {
         Stage::Blocked("A build is being installed or removed.".into())
     );
     // Another install or a removal waits for this one.
-    run.handle(Event::InstallBuild(2, true));
-    run.handle(Event::RemoveBuild(2));
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        wide.clone(),
+        true,
+    ));
+    run.handle(Event::RemoveBuild(BuildRef::Id("wide".to_owned()), wide));
     let settled = run.settled();
     assert_eq!(
         asked.load(Ordering::SeqCst),
@@ -942,7 +1127,7 @@ fn an_install_looking_up_its_release_shows_the_work_and_can_be_cancelled() {
         after.builds.cards.get(1),
         Some(&BuildCard {
             ask_first: false,
-            ..listed("Fast")
+            ..listed("fast", "Fast")
         })
     );
     assert!(!fixture.data().join("tools/build-fast").exists());
@@ -973,7 +1158,12 @@ fn a_failed_install_says_why_and_keeps_the_build_as_it_was() {
         failing,
     ));
     run.ready();
-    run.handle(Event::InstallBuild(1, true));
+    let consent = run.consent("fast");
+    run.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
     let failed = run.until("the install failed", |screen| {
         screen
             .builds
@@ -993,7 +1183,7 @@ fn a_failed_install_says_why_and_keeps_the_build_as_it_was() {
                 "The drive filled up while getting Fast. Free some space, then try again."
                     .to_owned()
             ),
-            ..listed("Fast")
+            ..listed("fast", "Fast")
         })
     );
     assert!(!fixture.data().join("tools/build-fast").exists());
@@ -1029,7 +1219,12 @@ fn the_builds_page_says_why_when_another_launcher_holds_the_folders() {
     let page = second.until("the Builds page", |screen| screen.page == Page::Builds);
     assert_eq!(page.builds.unavailable.as_deref(), Some(sentence.as_str()));
 
-    second.handle(Event::InstallBuild(1, true));
+    let consent = consent_for(&page, "fast");
+    second.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
     let settled = second.settled();
     assert_eq!(settled.builds.cards.get(1).and_then(|card| card.work), None);
     assert!(!fixture.data().join("tools/build-fast").exists());
@@ -1065,4 +1260,1263 @@ fn a_control_letter_in_a_chosen_builds_id_is_printed_plain() {
         Stage::Failed("fa\u{fffd}st is no longer offered. Pick another build.".into())
     );
     assert_eq!(fixture.settings().build.as_deref(), Some("fa\nst"));
+}
+
+type Answer = Result<Release, LookupError>;
+
+/// A look-up whose call number `gated` tells the test and waits for the answer it sends; every
+/// other call answers at once from `immediate`.
+struct Scripted {
+    look_up: Arc<LookUp>,
+    started: mpsc::Receiver<()>,
+    answer: mpsc::Sender<Answer>,
+    calls: Arc<AtomicUsize>,
+}
+
+fn scripted(gated: usize, immediate: impl Fn(usize) -> Answer + Send + Sync + 'static) -> Scripted {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (started_tx, started) = mpsc::channel();
+    let (answer, answer_rx) = mpsc::channel();
+    let started_tx = Arc::new(Mutex::new(started_tx));
+    let answer_rx = Arc::new(Mutex::new(Some(answer_rx)));
+    let seen = Arc::clone(&calls);
+    let look_up: Arc<LookUp> = Arc::new(move |_: &Build, _: &fetch::Cancel| -> Answer {
+        let call = seen.fetch_add(1, Ordering::SeqCst);
+        if call == gated {
+            let _ = started_tx.lock().expect("the started sender").send(());
+            let receiver = answer_rx
+                .lock()
+                .expect("the answer gate")
+                .take()
+                .expect("one gated call");
+            return receiver.recv().expect("the test's answer");
+        }
+        immediate(call)
+    });
+    Scripted {
+        look_up,
+        started,
+        answer,
+        calls,
+    }
+}
+
+/// A choice names the build it was made for across a refresh that reorders the cards, and
+/// a build the list dropped or that is not installed is never taken for another.
+#[test]
+fn a_choice_after_a_list_refresh_names_the_build_it_was_made_for() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let twin = |id: &str| entry(id, "Twin", &[], &[]);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[twin("one"), twin("two")]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards.len(), 3);
+    assert_eq!(screen.builds.cards[1].name, "Twin");
+    assert_eq!(screen.builds.cards[2].name, "Twin");
+    let consent_one = consent_for(&screen, "one");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("one".to_owned()),
+        consent_one,
+        true,
+    ));
+    direct.pump("one installed", |screen| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id("one".to_owned()) && card.installed)
+    });
+    let screen = direct.screen();
+    let consent_two = consent_for(&screen, "two");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("two".to_owned()),
+        consent_two,
+        true,
+    ));
+    let screen = direct.pump("two installed", |screen| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id("two".to_owned()) && card.installed)
+    });
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("one".to_owned()));
+    assert_eq!(screen.builds.cards[2].id, BuildRef::Id("two".to_owned()));
+
+    // The list now names the two builds in the other order.
+    direct.swap_list(updates(
+        &fixture.folders.config,
+        &[twin("two"), twin("one")],
+    ));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("two".to_owned()));
+    assert_eq!(screen.builds.cards[2].id, BuildRef::Id("one".to_owned()));
+    assert_eq!(screen.builds.chosen, 0);
+
+    direct.handle(Event::ChooseBuild(BuildRef::Id("one".to_owned())));
+    let screen = direct.pump("one chosen", |screen| screen.builds.chosen == 2);
+    assert_eq!(screen.builds.cards[2].id, BuildRef::Id("one".to_owned()));
+    assert_eq!(fixture.settings().build.as_deref(), Some("one"));
+
+    // The list drops "one": choosing it changes nothing, and neither does a build it never named.
+    direct.swap_list(updates(&fixture.folders.config, &[twin("two")]));
+    let screen = direct.screen();
+    assert!(screen.builds.cards.iter().any(|card| {
+        card.id == BuildRef::Id("one".to_owned()) && card.source == BuildSource::Unlisted
+    }));
+    assert_eq!(screen.builds.chosen, 2);
+    direct.handle(Event::ChooseBuild(BuildRef::Id("one".to_owned())));
+    direct.handle(Event::ChooseBuild(BuildRef::Id("ghost".to_owned())));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.chosen, 2);
+    assert_eq!(fixture.settings().build.as_deref(), Some("one"));
+
+    direct.handle(Event::ChooseBuild(BuildRef::Official));
+    let screen = direct.pump("official chosen", |screen| screen.builds.chosen == 0);
+    assert_eq!(screen.builds.cards[0].id, BuildRef::Official);
+    assert_eq!(fixture.settings().build, None);
+    direct.handle(Event::ChooseBuild(BuildRef::Id("one".to_owned())));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.chosen, 0);
+    assert_eq!(fixture.settings().build, None);
+}
+
+/// A confirmation whose build the list replaced at its place installs neither the old
+/// build nor the new one, leaves the new one's warning unanswered, and a current confirmation
+/// works.
+#[test]
+fn a_stale_consent_after_a_list_refresh_installs_nothing_and_a_fresh_one_installs() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[entry("fast", "Fast", &[], &[])]),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    let stale = consent_for(&screen, "fast");
+    assert_ne!(stale, "");
+    // The list replaces Fast with another build of the same display name at its place.
+    direct.swap_list(updates(
+        &fixture.folders.config,
+        &[entry("other", "Fast", &[], &[])],
+    ));
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        stale.clone(),
+        true,
+    ));
+    let screen = direct.screen();
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was asked");
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert_eq!(fixture.settings().build, None);
+    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!fixture.data().join("tools/build-other").exists());
+    let card = &screen.builds.cards[1];
+    assert_eq!(card.id, BuildRef::Id("other".to_owned()));
+    assert!(card.ask_first);
+    assert!(!card.installed);
+    // The old token cannot act on the new card either.
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("other".to_owned()),
+        stale,
+        true,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(direct.worker.shelf.work.is_none());
+
+    let consent = consent_for(&screen, "other");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("other".to_owned()),
+        consent,
+        true,
+    ));
+    let screen = direct.pump("Other installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed && !card.ask_first)
+    });
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["other".to_owned()])
+    );
+    assert!(fixture.data().join("tools/build-other").exists());
+    assert!(!fixture.data().join("tools/build-fast").exists());
+}
+
+/// A card-maker refresh that drops a build from the offered cards leaves a question about
+/// it unable to install or remove anything; the build now offered still works and the other
+/// build's files stay.
+#[test]
+fn a_stale_consent_after_a_card_maker_refresh_acts_on_nothing_and_a_current_one_removes_its_build()
+{
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let builds = [
+        entry("pad", "Pad", &["amd"], &[]),
+        entry("plain", "Plain", &[], &[]),
+    ];
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Amd),
+        updates(&fixture.folders.config, &builds),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards.len(), 3);
+    let consent_pad = consent_for(&screen, "pad");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("pad".to_owned()),
+        consent_pad.clone(),
+        true,
+    ));
+    direct.pump("Pad installed", |screen| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id("pad".to_owned()) && card.installed)
+    });
+    let screen = direct.screen();
+    let consent_plain = consent_for(&screen, "plain");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("plain".to_owned()),
+        consent_plain,
+        true,
+    ));
+    direct.pump("Plain installed", |screen| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id("plain".to_owned()) && card.installed)
+    });
+
+    // The card maker changes to NVIDIA: Pad is no longer offered and Plain still is.
+    direct.worker.known_card = Some(card(Maker::Nvidia));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards.len(), 2);
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("plain".to_owned()));
+    assert!(
+        !screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id("pad".to_owned()))
+    );
+    let asked_before = asked.load(Ordering::SeqCst);
+    // A question opened for Pad before the refresh cannot install or remove it now.
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("pad".to_owned()),
+        consent_pad.clone(),
+        true,
+    ));
+    direct.handle(Event::RemoveBuild(
+        BuildRef::Id("pad".to_owned()),
+        consent_pad,
+    ));
+    let screen = direct.screen();
+    assert_eq!(asked.load(Ordering::SeqCst), asked_before);
+    assert!(direct.worker.shelf.work.is_none());
+    assert!(fixture.data().join("tools/build-pad/v1").exists());
+    assert!(fixture.data().join("tools/build-plain/v1").exists());
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["pad".to_owned(), "plain".to_owned()])
+    );
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("plain".to_owned()));
+    assert!(screen.builds.cards[1].installed);
+    assert!(!screen.builds.cards[1].ask_first);
+
+    // Plain's current consent removes Plain and keeps Pad's files.
+    let consent_plain = consent_for(&screen, "plain");
+    direct.handle(Event::RemoveBuild(
+        BuildRef::Id("plain".to_owned()),
+        consent_plain,
+    ));
+    direct.pump("Plain removed", |screen| {
+        screen
+            .builds
+            .cards
+            .iter()
+            .any(|card| card.id == BuildRef::Id("plain".to_owned()) && !card.installed)
+    });
+    assert!(!fixture.data().join("tools/build-plain").exists());
+    assert!(fixture.data().join("tools/build-pad/v1").exists());
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["pad".to_owned(), "plain".to_owned()])
+    );
+}
+
+/// A stale consent after the build's source, executable or install target changed does
+/// nothing; a fresh consent from the card now shown still installs.
+#[test]
+fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() {
+    // The source changed under the same id.
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let first = entry("fast", "Fast", &[], &[]);
+    let mut moved = first.clone();
+    moved["repository"] = json!("https://forge.example/maker/fast-moved");
+    let mut moved_again = moved.clone();
+    moved_again["repository"] = json!("https://forge.example/maker/fast-again");
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[first]),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    let stale = consent_for(&screen, "fast");
+    direct.swap_list(updates(&fixture.folders.config, &[moved]));
+    // The source changed before any card was shown again.
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        stale.clone(),
+        true,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    // And after the card shows its new source.
+    let screen = direct.screen();
+    let fresh = consent_for(&screen, "fast");
+    assert_ne!(fresh, stale);
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        stale,
+        true,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(direct.worker.shelf.work.is_none());
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fresh.clone(),
+        true,
+    ));
+    let screen = direct.pump("Fast installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("fast".to_owned()));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+    // A remove consent goes stale the same way when the source changes under it.
+    direct.swap_list(updates(&fixture.folders.config, &[moved_again]));
+    direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), fresh));
+    assert!(direct.worker.shelf.work.is_none());
+    assert!(fixture.data().join("tools/build-fast/v1").exists());
+    let screen = direct.screen();
+    let fresh = consent_for(&screen, "fast");
+    direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), fresh));
+    direct.pump("Fast removed from the moved source", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| !card.installed)
+    });
+    assert!(!fixture.data().join("tools/build-fast").exists());
+    drop(direct);
+
+    // The executable changed under the same id.
+    let fixture = Fixture::new();
+    let v1 = served_of(
+        "v1",
+        100,
+        &[
+            ("bin/run.exe", b"run".as_slice()),
+            ("bin/other.exe", b"other".as_slice()),
+        ],
+    );
+    let asked = Arc::new(AtomicUsize::new(0));
+    let first = entry("fast", "Fast", &[], &[]);
+    let mut other = first.clone();
+    other["executable"] = json!("bin/other.exe");
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[first]),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    let stale = consent_for(&screen, "fast");
+    direct.swap_list(updates(&fixture.folders.config, &[other]));
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        stale.clone(),
+        true,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(direct.worker.shelf.work.is_none());
+    let screen = direct.screen();
+    let fresh = consent_for(&screen, "fast");
+    assert_ne!(fresh, stale);
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        stale,
+        true,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fresh,
+        true,
+    ));
+    let screen = direct.pump("Fast installed at its new executable", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+    assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
+    assert!(
+        fixture
+            .data()
+            .join("tools/build-fast/v1/files/bin/other.exe")
+            .exists()
+    );
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+    drop(direct);
+
+    // The install target (the data folder) changed.
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[entry("fast", "Fast", &[], &[])]),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    let stale = consent_for(&screen, "fast");
+    let other_data = fixture.root.path().join("other-data");
+    direct.worker.change_data_folder(Some(other_data.clone()));
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        stale.clone(),
+        true,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    let screen = direct.screen();
+    let fresh = consent_for(&screen, "fast");
+    assert_ne!(fresh, stale);
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fresh,
+        true,
+    ));
+    let screen = direct.pump("Fast installed in the new data folder", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+    assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
+    assert!(
+        other_data
+            .join("tools/build-fast/v1/files/bin/run.exe")
+            .exists()
+    );
+    assert!(!fixture.data().join("tools/build-fast").exists());
+}
+
+/// The warning answered once is remembered for that build alone; another build's install
+/// without its own answer does nothing.
+#[test]
+fn the_warning_is_remembered_for_that_build_alone() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(
+            &fixture.folders.config,
+            &[fast(), entry("wide", "Wide", &[], &[])],
+        ),
+        finding(&v1.release, &asked),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    let fast_consent = consent_for(&screen, "fast");
+    let wide_consent = consent_for(&screen, "wide");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        fast_consent,
+        true,
+    ));
+    let screen = direct.pump("Fast installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+    assert!(screen.builds.cards[2].ask_first);
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        wide_consent.clone(),
+        false,
+    ));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(direct.worker.shelf.work.is_none());
+    assert!(!fixture.data().join("tools/build-wide").exists());
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        wide_consent,
+        true,
+    ));
+    let screen = direct.pump("Wide installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(2)
+            .is_some_and(|card| card.installed)
+    });
+    assert!(!screen.builds.cards[2].ask_first);
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned(), "wide".to_owned()])
+    );
+    assert!(fixture.data().join("tools/build-wide").exists());
+}
+
+/// A check started before a failed install never clears its failure; a retry installs.
+#[test]
+fn a_late_check_does_not_clear_a_failed_installs_problem_and_a_retry_installs() {
+    let fixture = Fixture::new();
+    let (v1, v2) = (served("v1", 100), served("v2", 200));
+    let script = scripted(0, {
+        let v1 = v1.release.clone();
+        move |_| Ok(v1.clone())
+    });
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let real = installing(&[&v1]);
+    let install: Arc<InstallBuild> = {
+        let attempts = Arc::clone(&attempts);
+        Arc::new(
+            move |data: &DataFolder,
+                  build: &Build,
+                  release: &Release,
+                  cancel: &fetch::Cancel,
+                  progress: &mut dyn FnMut(Fetched)| {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(InstallError::DiskFull {
+                        path: std::path::PathBuf::from("data"),
+                    })
+                } else {
+                    real(data, build, release, cancel, progress)
+                }
+            },
+        )
+    };
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        Arc::clone(&script.look_up),
+        install,
+    );
+    direct.handle(Event::CheckBuilds);
+    script
+        .started
+        .recv_timeout(WAIT)
+        .expect("the check's look-up began");
+    let screen = direct.screen();
+    assert!(screen.builds.checking);
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent.clone(),
+        true,
+    ));
+    let failed = direct.pump("the install failed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.problem.is_some() && card.work.is_none())
+    });
+    assert_eq!(
+        failed.builds.cards[1].problem.as_deref(),
+        Some("The drive filled up while getting Fast. Free some space, then try again.")
+    );
+    // The check started before the install answers with a newer release: it neither clears the
+    // failure nor replaces the release the failed install found.
+    script
+        .answer
+        .send(Ok(v2.release))
+        .expect("the check's answer");
+    let after_check = direct.pump("the check answered", |screen| !screen.builds.checking);
+    assert_eq!(
+        after_check.builds.cards[1].problem.as_deref(),
+        Some("The drive filled up while getting Fast. Free some space, then try again.")
+    );
+    assert_eq!(
+        after_check.builds.cards[1]
+            .offer
+            .as_ref()
+            .map(|offer| offer.version.as_str()),
+        Some("v1")
+    );
+    assert_eq!(script.calls.load(Ordering::SeqCst), 2);
+    // The retry clears the failure and installs the release it found.
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let installed = direct.pump("Fast installed on retry", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed && card.problem.is_none())
+    });
+    assert_eq!(installed.builds.cards[1].version.as_deref(), Some("v1"));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(script.calls.load(Ordering::SeqCst), 2);
+    assert!(
+        fixture
+            .data()
+            .join("tools/build-fast/v1/files/bin/run.exe")
+            .exists()
+    );
+}
+
+/// A check that answers before an install offers its release, and the install takes that
+/// release without asking again.
+#[test]
+fn a_check_that_answers_before_an_install_offers_its_release_and_the_install_uses_it() {
+    let fixture = Fixture::new();
+    let v2 = served("v2", 200);
+    let script = scripted(0, |_| Err(LookupError::Cancelled));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        Arc::clone(&script.look_up),
+        installing(&[&v2]),
+    );
+    direct.handle(Event::CheckBuilds);
+    script
+        .started
+        .recv_timeout(WAIT)
+        .expect("the check's look-up began");
+    script
+        .answer
+        .send(Ok(v2.release))
+        .expect("the check's answer");
+    let offered = direct.pump("the release offered", |screen| {
+        !screen.builds.checking
+            && screen
+                .builds
+                .cards
+                .get(1)
+                .is_some_and(|card| card.offer.is_some())
+    });
+    assert_eq!(
+        offered.builds.cards[1]
+            .offer
+            .as_ref()
+            .map(|offer| offer.version.as_str()),
+        Some("v2")
+    );
+    let consent = consent_for(&offered, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let installed = direct.pump("Fast installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+    assert_eq!(installed.builds.cards[1].version.as_deref(), Some("v2"));
+    assert_eq!(script.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        fixture
+            .data()
+            .join("tools/build-fast/v2/files/bin/run.exe")
+            .exists()
+    );
+}
+
+/// A slow check that answers while an install runs leaves the work and its result alone,
+/// and a later check still brings the newer release.
+#[test]
+fn a_late_check_during_an_install_leaves_it_alone_and_a_later_check_applies() {
+    let fixture = Fixture::new();
+    let (v1, v2) = (served("v1", 100), served("v2", 200));
+    let script = scripted(0, {
+        let v1 = v1.release.clone();
+        let v2 = v2.release;
+        move |call| Ok(if call == 1 { v1.clone() } else { v2.clone() })
+    });
+    let real = installing(&[&v1]);
+    let (reached_tx, reached) = mpsc::channel();
+    let reached_tx = Arc::new(Mutex::new(reached_tx));
+    let (let_go_tx, let_go) = mpsc::channel::<()>();
+    let let_go = Arc::new(Mutex::new(let_go));
+    let install: Arc<InstallBuild> = Arc::new(
+        move |data: &DataFolder,
+              build: &Build,
+              release: &Release,
+              cancel: &fetch::Cancel,
+              progress: &mut dyn FnMut(Fetched)| {
+            let _ = reached_tx.lock().expect("the reached sender").send(());
+            let _ = let_go.lock().expect("the let-go gate").recv();
+            real(data, build, release, cancel, progress)
+        },
+    );
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        Arc::clone(&script.look_up),
+        install,
+    );
+    direct.handle(Event::CheckBuilds);
+    script
+        .started
+        .recv_timeout(WAIT)
+        .expect("the check's look-up began");
+    let screen = direct.screen();
+    assert!(screen.builds.checking);
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let working = direct.pump("the install started", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .and_then(|card| card.work)
+            .is_some()
+    });
+    assert_eq!(working.builds.cards[1].work, Some(BuildWork::Starting));
+    reached.recv_timeout(WAIT).expect("the install ran");
+    script
+        .answer
+        .send(Err(LookupError::NoConnection {
+            address: "https://forge.example".to_owned(),
+            detail: "down".to_owned(),
+        }))
+        .expect("the check's answer");
+    let still_working = direct.pump("the check answered during the install", |screen| {
+        !screen.builds.checking
+    });
+    assert!(still_working.builds.cards[1].work.is_some());
+    assert_eq!(still_working.builds.cards[1].problem, None);
+    assert_eq!(
+        still_working.builds.cards[1]
+            .offer
+            .as_ref()
+            .map(|offer| offer.version.as_str()),
+        Some("v1")
+    );
+    let_go_tx.send(()).expect("let the install go");
+    let installed = direct.pump("Fast installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed && card.problem.is_none())
+    });
+    assert_eq!(installed.builds.cards[1].version.as_deref(), Some("v1"));
+    // A fresh check after the install offers the newer release.
+    direct.handle(Event::CheckBuilds);
+    let offered = direct.pump("the newer release offered", |screen| {
+        !screen.builds.checking
+            && screen.builds.cards.get(1).is_some_and(|card| {
+                card.offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.version == "v2")
+            })
+    });
+    assert_eq!(offered.builds.cards[1].version.as_deref(), Some("v1"));
+}
+
+/// A slow check started before an update never replaces the update's release or its
+/// result; a later check offers the newer release.
+#[test]
+fn a_late_check_around_an_update_leaves_its_result_alone_and_a_later_check_applies() {
+    let fixture = Fixture::new();
+    let (v1, v2, v3) = (served("v1", 100), served("v2", 200), served("v3", 300));
+    let script = scripted(2, {
+        let (v1, v2, v3) = (v1.release.clone(), v2.release.clone(), v3.release.clone());
+        move |call| match call {
+            0 => Ok(v1.clone()),
+            1 => Ok(v2.clone()),
+            _ => Ok(v3.clone()),
+        }
+    });
+    let real = installing(&[&v1, &v2]);
+    let (reached_tx, reached) = mpsc::channel();
+    let reached_tx = Arc::new(Mutex::new(reached_tx));
+    let (let_go_tx, let_go) = mpsc::channel::<()>();
+    let let_go = Arc::new(Mutex::new(let_go));
+    let install: Arc<InstallBuild> = Arc::new(
+        move |data: &DataFolder,
+              build: &Build,
+              release: &Release,
+              cancel: &fetch::Cancel,
+              progress: &mut dyn FnMut(Fetched)| {
+            if release.version.as_str() == "v2" {
+                let _ = reached_tx.lock().expect("the reached sender").send(());
+                let _ = let_go.lock().expect("the let-go gate").recv();
+            }
+            real(data, build, release, cancel, progress)
+        },
+    );
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        Arc::clone(&script.look_up),
+        install,
+    );
+    let screen = direct.screen();
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent.clone(),
+        true,
+    ));
+    direct.pump("Fast v1 installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed && card.version.as_deref() == Some("v1"))
+    });
+    // A check finds the update before it starts.
+    direct.handle(Event::CheckBuilds);
+    direct.pump("the update offered", |screen| {
+        !screen.builds.checking
+            && screen.builds.cards.get(1).is_some_and(|card| {
+                card.offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.version == "v2")
+            })
+    });
+
+    direct.handle(Event::CheckBuilds);
+    script
+        .started
+        .recv_timeout(WAIT)
+        .expect("the check's look-up began");
+    let screen = direct.screen();
+    assert!(screen.builds.checking);
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        false,
+    ));
+    reached.recv_timeout(WAIT).expect("the update ran");
+    script
+        .answer
+        .send(Ok(v3.release))
+        .expect("the check's answer");
+    let working = direct.pump("the check answered during the update", |screen| {
+        !screen.builds.checking
+    });
+    assert!(working.builds.cards[1].work.is_some());
+    assert_eq!(working.builds.cards[1].problem, None);
+    assert_eq!(
+        working.builds.cards[1]
+            .offer
+            .as_ref()
+            .map(|offer| offer.version.as_str()),
+        Some("v2")
+    );
+    let_go_tx.send(()).expect("let the update go");
+    let updated = direct.pump("Fast updated", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed && card.version.as_deref() == Some("v2"))
+    });
+    assert_eq!(updated.builds.cards[1].problem, None);
+    assert!(
+        !fixture.data().join("tools/build-fast/v1").exists(),
+        "v1 stays"
+    );
+    direct.handle(Event::CheckBuilds);
+    let offered = direct.pump("the newer release offered", |screen| {
+        !screen.builds.checking
+            && screen.builds.cards.get(1).is_some_and(|card| {
+                card.offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.version == "v3")
+            })
+    });
+    assert_eq!(offered.builds.cards[1].version.as_deref(), Some("v2"));
+}
+
+/// A slow check started before a removal never paints the removed build with a release,
+/// and a later check offers the newer release.
+#[test]
+fn a_late_check_around_a_removal_leaves_it_removed_and_a_later_check_applies() {
+    let fixture = Fixture::new();
+    let (v1, v2, v3) = (served("v1", 100), served("v2", 200), served("v3", 300));
+    let script = scripted(1, {
+        let v1 = v1.release.clone();
+        let v3 = v3.release;
+        move |call| Ok(if call == 0 { v1.clone() } else { v3.clone() })
+    });
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        Arc::clone(&script.look_up),
+        installing(&[&v1]),
+    );
+    let screen = direct.screen();
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent.clone(),
+        true,
+    ));
+    direct.pump("Fast v1 installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+
+    direct.handle(Event::CheckBuilds);
+    script
+        .started
+        .recv_timeout(WAIT)
+        .expect("the check's look-up began");
+    let screen = direct.screen();
+    assert!(screen.builds.checking);
+    direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), consent));
+    let removed = direct.pump("Fast removed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| !card.installed)
+    });
+    assert!(removed.builds.checking);
+    script
+        .answer
+        .send(Ok(v2.release))
+        .expect("the check's answer");
+    let after_check = direct.pump("the check answered after the removal", |screen| {
+        !screen.builds.checking
+    });
+    let card = &after_check.builds.cards[1];
+    assert!(!card.installed);
+    assert_eq!(card.problem, None);
+    assert_eq!(
+        card.offer.as_ref().map(|offer| offer.version.as_str()),
+        Some("v1")
+    );
+    direct.handle(Event::CheckBuilds);
+    let offered = direct.pump("the newer release offered", |screen| {
+        !screen.builds.checking
+            && screen.builds.cards.get(1).is_some_and(|card| {
+                card.offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.version == "v3")
+            })
+    });
+    assert!(!offered.builds.cards[1].installed);
+}
+
+/// A check answer for an entry whose source changed never paints the changed entry, and a
+/// check on the changed entry applies as usual.
+#[test]
+fn a_check_answer_for_an_old_source_never_paints_a_changed_entry() {
+    for refusal in [false, true] {
+        let fixture = Fixture::new();
+        let v2 = served("v2", 200);
+        let release = v2.release.clone();
+        let script = scripted(0, move |_| {
+            if refusal {
+                Err(LookupError::NoConnection {
+                    address: "https://forge.example".to_owned(),
+                    detail: "down".to_owned(),
+                })
+            } else {
+                Ok(release.clone())
+            }
+        });
+        let first = entry("fast", "Fast", &[], &[]);
+        let mut moved = first.clone();
+        moved["repository"] = json!("https://forge.example/maker/fast-moved");
+        let mut direct = Direct::start(
+            &fixture,
+            Some(Maker::Nvidia),
+            updates(&fixture.folders.config, &[first]),
+            Arc::clone(&script.look_up),
+            installing(&[]),
+        );
+        direct.handle(Event::CheckBuilds);
+        script
+            .started
+            .recv_timeout(WAIT)
+            .expect("the check's look-up began");
+        // The list changes the build's repository while the old check is still in flight.
+        direct.swap_list(updates(&fixture.folders.config, &[moved]));
+        let answer = if refusal {
+            Err(LookupError::NoConnection {
+                address: "https://forge.example".to_owned(),
+                detail: "down".to_owned(),
+            })
+        } else {
+            Ok(v2.release)
+        };
+        script.answer.send(answer).expect("the check's answer");
+        let screen = direct.pump("the old check answered", |screen| !screen.builds.checking);
+        let card = &screen.builds.cards[1];
+        assert_eq!(card.id, BuildRef::Id("fast".to_owned()));
+        assert_eq!(card.offer, None, "{refusal}");
+        assert_eq!(card.problem, None, "{refusal}");
+        direct.handle(Event::CheckBuilds);
+        let screen = direct.pump("the changed entry's check answered", |screen| {
+            !screen.builds.checking
+                && screen.builds.cards.get(1).is_some_and(|card| {
+                    if refusal {
+                        card.problem.is_some()
+                    } else {
+                        card.offer.is_some()
+                    }
+                })
+        });
+        if refusal {
+            assert_eq!(
+                screen.builds.cards[1].problem.as_deref(),
+                Some("forge.example is unreachable. Check your network.")
+            );
+        } else {
+            assert_eq!(
+                screen.builds.cards[1]
+                    .offer
+                    .as_ref()
+                    .map(|offer| offer.version.as_str()),
+                Some("v2")
+            );
+        }
+    }
+}
+
+/// An install that finishes after the install target changed leaves the new target with
+/// neither the old build's files nor its status; a fresh install there works.
+#[test]
+fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let real = installing(&[&v1]);
+    let (reached_tx, reached) = mpsc::channel();
+    let reached_tx = Arc::new(Mutex::new(reached_tx));
+    let (let_go_tx, let_go) = mpsc::channel::<()>();
+    let let_go = Arc::new(Mutex::new(let_go));
+    let gated = Arc::new(AtomicBool::new(true));
+    let install: Arc<InstallBuild> = Arc::new(
+        move |data: &DataFolder,
+              build: &Build,
+              release: &Release,
+              cancel: &fetch::Cancel,
+              progress: &mut dyn FnMut(Fetched)| {
+            if release.version.as_str() == "v1" && gated.swap(false, Ordering::SeqCst) {
+                let _ = reached_tx.lock().expect("the reached sender").send(());
+                let _ = let_go.lock().expect("the let-go gate").recv();
+            }
+            real(data, build, release, cancel, progress)
+        },
+    );
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &asked),
+        install,
+    );
+    let screen = direct.screen();
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let working = direct.pump("the install started", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .and_then(|card| card.work)
+            .is_some()
+    });
+    assert_eq!(working.builds.cards[1].work, Some(BuildWork::Starting));
+    assert!(working.builds.busy);
+    assert_eq!(working.builds.hidden_work, None);
+    assert_eq!(working.builds.unavailable, None);
+    reached.recv_timeout(WAIT).expect("the install ran");
+    let other_data = fixture.root.path().join("other-data");
+    direct.worker.change_data_folder(Some(other_data.clone()));
+    let moved = direct.screen();
+    assert_eq!(moved.builds.cards[1].work, None);
+    assert!(!moved.builds.cards[1].installed);
+    assert_eq!(moved.builds.cards[1].problem, None);
+    assert!(moved.builds.busy);
+    assert_eq!(moved.builds.hidden_work, Some(BuildWork::Starting));
+    assert_eq!(
+        moved.builds.unavailable.as_deref(),
+        Some("A build is being installed or removed.")
+    );
+    let_go_tx.send(()).expect("let the install go");
+    let after = direct.wait("the old install finished", |worker| {
+        worker.shelf.work.is_none()
+    });
+    assert_eq!(after.builds.cards[1].work, None);
+    assert!(!after.builds.cards[1].installed);
+    assert_eq!(after.builds.cards[1].problem, None);
+    assert!(!after.builds.busy);
+    assert_eq!(after.builds.hidden_work, None);
+    assert_eq!(after.builds.unavailable, None);
+    assert!(fixture.data().join("tools/build-fast/v1").exists());
+    assert!(!other_data.join("tools/build-fast").exists());
+
+    // A fresh install in the new target installs there.
+    let screen = direct.screen();
+    let consent = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let installed = direct.pump("Fast installed in the new target", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.installed)
+    });
+    assert_eq!(installed.builds.cards[1].version.as_deref(), Some("v1"));
+    assert!(
+        other_data
+            .join("tools/build-fast/v1/files/bin/run.exe")
+            .exists()
+    );
+}
+
+/// An installed, chosen build plays with no look-up at all; the release found for its
+/// install stays the only one asked for.
+#[test]
+fn an_installed_build_plays_offline_without_asking_any_host() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let offline = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let look_up: Arc<LookUp> = {
+        let (release, offline, asked) =
+            (v1.release.clone(), Arc::clone(&offline), Arc::clone(&asked));
+        Arc::new(
+            move |_: &Build, _: &fetch::Cancel| -> Result<Release, LookupError> {
+                asked.fetch_add(1, Ordering::SeqCst);
+                if offline.load(Ordering::SeqCst) {
+                    Err(LookupError::NoConnection {
+                        address: "https://forge.example".to_owned(),
+                        detail: "offline".to_owned(),
+                    })
+                } else {
+                    Ok(release.clone())
+                }
+            },
+        )
+    };
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        look_up,
+        installing(&[&v1]),
+    ));
+    run.ready();
+    install_fast(&mut run, "v1");
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+    let asked_before = asked.load(Ordering::SeqCst);
+    offline.store(true, Ordering::SeqCst);
+    run.handle(Event::Play);
+    let getting = run.until("Fast's step", |screen| {
+        matches!(&screen.stage, Stage::Getting(getting) if getting.steps.iter().any(|step| step.name == "Fast v1"))
+    });
+    let Stage::Getting(getting) = getting.stage else {
+        unreachable!("the screen waited for")
+    };
+    assert_eq!(
+        getting.steps,
+        [Shown {
+            name: "Fast v1".to_owned(),
+            progress: Progress::Waiting,
+        }]
+    );
+    run.until("Play ended", |screen| {
+        matches!(screen.stage, Stage::Failed(_))
+    });
+    assert_eq!(fixture.prepared().as_deref(), Some("Some(\"fast v1\")"));
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        asked_before,
+        "a host was asked while offline"
+    );
 }

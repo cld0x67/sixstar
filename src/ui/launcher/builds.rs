@@ -4,7 +4,8 @@
 //! a time and none of them while a job of Play's or a game started elsewhere runs; Play waits for
 //! an install or removal under way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
@@ -15,10 +16,44 @@ use crate::engine::list::Build;
 use crate::engine::list::{CardMaker, System};
 use crate::engine::setup::Files;
 use crate::engine::state::DataFolder;
-use crate::ui::screen::{BuildCard, BuildOffer, BuildSource, BuildWork, Builds};
+use crate::ui::screen::{BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds};
 use crate::ui::words;
 
 use super::{Kind, Message, Unopened, Worker, deliver, progress_shown};
+
+/// What a build's release is taken from: the repository the list named and the executable inside
+/// it. A release or failure belongs to the entry it was found for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Source {
+    repository: String,
+    executable: String,
+}
+
+impl Source {
+    fn of(build: &Build) -> Self {
+        Self {
+            repository: build.repository.clone(),
+            executable: build.executable.clone(),
+        }
+    }
+}
+
+/// What a card showed an install or removal was asked for: the build's source and the data
+/// folder its files go into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Consent {
+    source: Source,
+    target: Option<PathBuf>,
+}
+
+/// Why a look-up, install or removal of a build failed, under its card; it belongs to the source
+/// and install target it happened for.
+#[derive(Clone, Debug)]
+struct Problem {
+    source: Source,
+    target: Option<PathBuf>,
+    sentence: String,
+}
 
 /// What the launcher knows of the builds beside the choice the settings keep.
 #[derive(Default)]
@@ -27,21 +62,26 @@ pub(super) struct Shelf {
     seen: Option<Seen>,
     /// Counts the looks at the data folder; only the last one's answer is taken.
     looks: u64,
-    /// The newest release each look-up found, by the build's id, with the repository it was found
-    /// in: a list that moves the build elsewhere leaves it out.
-    newest: BTreeMap<String, (String, Release)>,
+    /// The newest release each look-up found, by the build's id, with the source it was found
+    /// for: a list that changes the entry leaves it out.
+    newest: BTreeMap<String, (Source, Release)>,
     /// Why the last look-up, install or removal of a build failed, by its id.
-    problems: BTreeMap<String, String>,
-    /// The builds whose repository the check under way has still to ask, by id.
-    looking: BTreeSet<String>,
+    problems: BTreeMap<String, Problem>,
+    /// The builds the check under way has still to ask, by id, with their source and the build's
+    /// stamp when the check started.
+    looking: BTreeMap<String, (Source, u64)>,
     /// The check of the repositories under way, by its number, with its cancel.
     check: Option<(u64, Cancel)>,
     work: Option<Work>,
     /// Counts the checks, installs and removals; only the one under way is listened to.
     started: u64,
-    /// The build each card stood for when it was last shown, `None` for larp's official release:
-    /// an index the window hands in names one of them.
-    cards: Vec<Option<String>>,
+    /// Counts the changes to each build's state; a check answer older than a change to its build
+    /// is not applied.
+    stamps: BTreeMap<String, u64>,
+    /// The consent each build's card showed, by id, with its token.
+    consents: BTreeMap<String, (u64, Consent)>,
+    /// Counts the consent tokens made; a stale token never names a current card.
+    consent_next: u64,
     /// The build sheet is open over Play's right column.
     sheet: bool,
 }
@@ -54,20 +94,34 @@ pub(super) struct Seen {
     official: Option<(String, bool)>,
 }
 
-/// The install or removal under way.
+/// The install or removal under way, with the build entry and consent it was accepted for.
 struct Work {
     number: u64,
-    id: String,
+    build: Build,
+    consent: Consent,
     removing: bool,
     cancel: Cancel,
     /// How far its download is, once it began.
     progress: Option<fetch::Progress>,
 }
 
+impl Work {
+    /// What a card, or the Builds page when no card can show it, shows of it.
+    fn shown(&self) -> BuildWork {
+        if self.removing {
+            BuildWork::Removing
+        } else {
+            self.progress.map_or(BuildWork::Starting, |progress| {
+                BuildWork::Installing(progress_shown(progress))
+            })
+        }
+    }
+}
+
 /// What an install or removal tells the launcher's thread.
 pub(super) enum Worked {
-    /// The release the install takes, which a look-up found first: with its repository.
-    Found(String, Release),
+    /// The release the install takes, which a look-up found first.
+    Found(Release),
     LookupFailed(LookupError),
     Progress(fetch::Progress),
     Installed(Result<Installed, InstallError>),
@@ -102,6 +156,19 @@ impl Worker {
                     .collect()
             })
         }
+    }
+
+    /// The build the list in use offers for `id`, if it still offers it.
+    fn offered(&self, id: &str) -> Option<Build> {
+        self.offered_builds()
+            .into_iter()
+            .find(|build| build.id == id)
+    }
+
+    /// Whether the list in use still names the entry `source` was taken from.
+    fn source_matches(&self, id: &str, source: &Source) -> bool {
+        self.offered(id)
+            .is_some_and(|build| Source::of(&build) == *source)
     }
 
     /// The name the signed list gives the build of this id; its id where the list names it no
@@ -170,24 +237,83 @@ impl Worker {
             .is_some_and(|seen| seen.installed.contains_key(id))
     }
 
-    /// The id of the build from its maker's release on the card at `index`; `None` for larp's
-    /// official release and past the last card.
-    fn maker_card(&self, index: usize) -> Option<String> {
-        self.shelf.cards.get(index).cloned().flatten()
+    fn stamp(&self, id: &str) -> u64 {
+        self.shelf.stamps.get(id).copied().unwrap_or(0)
     }
 
-    /// Makes the card at `index` the build Play starts, where it can start: larp's official
-    /// release, which Play brings itself, or an installed build. The build sheet closes.
-    pub(super) fn choose_build(&mut self, index: usize) {
-        let Some(card) = self.shelf.cards.get(index).cloned() else {
-            return;
-        };
-        if card.as_deref().is_some_and(|id| !self.is_installed(id)) {
-            return;
+    fn bump_stamp(&mut self, id: &str) -> u64 {
+        let next = self.stamp(id).wrapping_add(1);
+        self.shelf.stamps.insert(id.to_owned(), next);
+        next
+    }
+
+    /// What a consent for `build` is taken from now.
+    fn consent_now(&self, build: &Build) -> Consent {
+        Consent {
+            source: Source::of(build),
+            target: self.data_folder(),
         }
+    }
+
+    /// The token the card of `build` shows and has shown while its consent is unchanged.
+    fn card_consent(&mut self, build: &Build) -> String {
+        let now = self.consent_now(build);
+        if let Some((token, stored)) = self.shelf.consents.get(&build.id)
+            && *stored == now
+        {
+            return token.to_string();
+        }
+        self.shelf.consent_next = self.shelf.consent_next.wrapping_add(1);
+        let token = self.shelf.consent_next;
+        self.shelf.consents.insert(build.id.clone(), (token, now));
+        token.to_string()
+    }
+
+    /// The build entry a consent was shown for, while it is still the build, its source and its
+    /// install target that consent names.
+    fn consented(&self, build: &BuildRef, consent: &str) -> Option<Build> {
+        let BuildRef::Id(id) = build else {
+            return None;
+        };
+        let entry = self.offered(id)?;
+        let (token, stored) = self.shelf.consents.get(id)?;
+        let now = self.consent_now(&entry);
+        (*stored == now && token.to_string() == consent).then_some(entry)
+    }
+
+    fn remember_newest(&mut self, id: &str, source: &Source, release: Release) {
+        if self.source_matches(id, source) {
+            self.shelf
+                .newest
+                .insert(id.to_owned(), (source.clone(), release));
+        }
+    }
+
+    /// Whether the list still names the build and the install target a work was accepted for.
+    fn work_current(&self, build: &Build, consent: &Consent) -> bool {
+        let source = Source::of(build);
+        self.source_matches(&build.id, &source) && self.consent_now(build) == *consent
+    }
+
+    /// Makes `build` the build Play starts, where it can start: larp's official release, which
+    /// Play brings itself, or an installed build the list in use still names. The build sheet
+    /// closes once the choice is good.
+    pub(super) fn choose_build(&mut self, build: BuildRef) {
+        let choice = match build {
+            BuildRef::Official => None,
+            BuildRef::Id(id) => {
+                let Some(entry) = self.offered(&id) else {
+                    return;
+                };
+                if !self.is_installed(&entry.id) {
+                    return;
+                }
+                Some(entry.id)
+            }
+        };
         self.shelf.sheet = false;
-        if card != self.more.build {
-            self.more.build = card;
+        if choice != self.more.build {
+            self.more.build = choice;
             self.touched = true;
             self.save();
             // What the first Play downloads changed with it.
@@ -238,7 +364,7 @@ impl Worker {
 
     /// The data folder judged against both game paths as they are now, for an install or removal
     /// to write into; else why it cannot be, under the build's card.
-    fn judged_for(&mut self, id: &str) -> Option<DataFolder> {
+    fn judged_for(&mut self, build: &Build) -> Option<DataFolder> {
         self.save();
         let judged = self.state.as_mut()?.judge();
         match judged {
@@ -246,33 +372,36 @@ impl Worker {
             Err(error) => {
                 self.log("the data folder", &error);
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
-                self.shelf.problems.insert(id.to_owned(), sentence);
+                self.shelf.problems.insert(
+                    build.id.clone(),
+                    Problem {
+                        source: Source::of(build),
+                        target: self.data_folder(),
+                        sentence,
+                    },
+                );
                 None
             }
         }
     }
 
-    /// Installs the newest release of the card's build, or updates it to that release. A build
-    /// whose warning the person has not answered with install yet is installed only with `warned`.
-    pub(super) fn install_build(&mut self, index: usize, warned: bool) {
+    /// Installs the newest release of the build, or updates it to that release, while the card's
+    /// consent still names the build, its source and its install target. A build whose warning
+    /// the person has not answered with install yet is installed only with `warned`.
+    pub(super) fn install_build(&mut self, build: &BuildRef, consent: &str, warned: bool) {
         if self.builds_unavailable().is_some() || self.shelf.work.is_some() {
             return;
         }
-        let Some(id) = self.maker_card(index) else {
+        let Some(entry) = self.consented(build, consent) else {
             return;
         };
-        let Some(build) = self
-            .offered_builds()
-            .into_iter()
-            .find(|build| build.id == id)
-        else {
-            return;
-        };
+        let id = entry.id.clone();
         // The window asks first; an install that gets here unasked does nothing.
         if !warned && !self.more.warned_builds.contains(&id) {
             return;
         }
-        let Some(data) = self.judged_for(&id) else {
+        self.bump_stamp(&id);
+        let Some(data) = self.judged_for(&entry) else {
             return;
         };
         if self.more.warned_builds.insert(id.clone()) {
@@ -280,11 +409,12 @@ impl Worker {
             self.save();
         }
         self.shelf.problems.remove(&id);
+        let source = Source::of(&entry);
         let known = self
             .shelf
             .newest
             .get(&id)
-            .filter(|(repository, _)| *repository == build.repository)
+            .filter(|(stored, _)| *stored == source)
             .map(|(_, release)| release.clone());
         let number = self.next_build_number();
         let cancel = Cancel::default();
@@ -295,13 +425,14 @@ impl Worker {
         );
         let work = {
             let cancel = cancel.clone();
+            let build = entry.clone();
             move || {
                 let tell = |worked| deliver(&sender, Message::BuildWorked(number, worked));
                 let release = match known {
                     Some(release) => release,
                     None => match look_up(&build, &cancel) {
                         Ok(release) => {
-                            tell(Worked::Found(build.repository.clone(), release.clone()));
+                            tell(Worked::Found(release.clone()));
                             release
                         }
                         Err(error) => {
@@ -318,39 +449,40 @@ impl Worker {
                 tell(Worked::Installed(installed));
             }
         };
-        self.begin_build_work(number, id, false, cancel, work);
+        let consent = self.consent_now(&entry);
+        self.begin_build_work(number, entry, consent, false, cancel, work);
     }
 
-    /// Removes the card's installed build, which the person confirmed; the choice of the build
-    /// Play starts stays.
-    pub(super) fn remove_build(&mut self, index: usize) {
+    /// Removes the installed build the person confirmed, while the card's consent still names
+    /// it, its source and its install target; the choice of the build Play starts stays.
+    pub(super) fn remove_build(&mut self, build: &BuildRef, consent: &str) {
         if self.builds_unavailable().is_some() || self.shelf.work.is_some() {
             return;
         }
-        let Some(id) = self.maker_card(index) else {
+        let Some(entry) = self.consented(build, consent) else {
             return;
         };
+        let id = entry.id.clone();
         if !self.is_installed(&id) {
             return;
         }
-        let Some(data) = self.judged_for(&id) else {
+        self.bump_stamp(&id);
+        let Some(data) = self.judged_for(&entry) else {
             return;
         };
         self.shelf.problems.remove(&id);
         let number = self.next_build_number();
         let sender = self.sender.clone();
-        let work = {
-            let id = id.clone();
-            move || {
-                let removed = builds::remove(&data, &id);
-                drop(data);
-                deliver(
-                    &sender,
-                    Message::BuildWorked(number, Worked::Removed(removed)),
-                );
-            }
+        let work = move || {
+            let removed = builds::remove(&data, &id);
+            drop(data);
+            deliver(
+                &sender,
+                Message::BuildWorked(number, Worked::Removed(removed)),
+            );
         };
-        self.begin_build_work(number, id, true, Cancel::default(), work);
+        let consent = self.consent_now(&entry);
+        self.begin_build_work(number, entry, consent, true, Cancel::default(), work);
     }
 
     fn next_build_number(&mut self) -> u64 {
@@ -361,7 +493,8 @@ impl Worker {
     fn begin_build_work(
         &mut self,
         number: u64,
-        id: String,
+        build: Build,
+        consent: Consent,
         removing: bool,
         cancel: Cancel,
         work: impl FnOnce() + Send + 'static,
@@ -371,11 +504,13 @@ impl Worker {
         } else {
             "build install"
         };
+        let (id, source, target) = (build.id.clone(), Source::of(&build), consent.target.clone());
         match thread::Builder::new().name(name.to_owned()).spawn(work) {
             Ok(_) => {
                 self.shelf.work = Some(Work {
                     number,
-                    id,
+                    build,
+                    consent,
                     removing,
                     cancel,
                     progress: None,
@@ -383,9 +518,14 @@ impl Worker {
             }
             Err(error) => {
                 self.log(&format!("the {name} thread"), &error);
-                self.shelf
-                    .problems
-                    .insert(id, words::BUILD_FAULT.to_owned());
+                self.shelf.problems.insert(
+                    id,
+                    Problem {
+                        source,
+                        target,
+                        sentence: words::BUILD_FAULT.to_owned(),
+                    },
+                );
             }
         }
     }
@@ -402,51 +542,90 @@ impl Worker {
         let Some(work) = self
             .shelf
             .work
-            .as_mut()
+            .as_ref()
             .filter(|work| work.number == number)
         else {
             return;
         };
-        let id = work.id.clone();
+        let (build, consent) = (work.build.clone(), work.consent.clone());
+        let (id, source) = (build.id.clone(), Source::of(&build));
+        let current = self.work_current(&build, &consent);
         match worked {
-            Worked::Found(repository, release) => {
-                self.shelf.newest.insert(id, (repository, release));
+            Worked::Found(release) => {
+                if current {
+                    self.remember_newest(&id, &source, release);
+                }
             }
-            Worked::Progress(progress) => work.progress = Some(progress),
+            Worked::Progress(progress) => {
+                if let Some(work) = self.shelf.work.as_mut() {
+                    work.progress = Some(progress);
+                }
+            }
             Worked::LookupFailed(error) => {
                 self.shelf.work = None;
-                self.lookup_failed(&id, &error);
+                self.bump_stamp(&id);
+                if current {
+                    self.lookup_failed(&id, &source, &error);
+                } else if !matches!(error, LookupError::Cancelled) {
+                    self.log("the look-up of a build", &error);
+                }
             }
             Worked::Installed(installed) => {
                 self.shelf.work = None;
+                self.bump_stamp(&id);
                 match installed {
                     Ok(installed) => {
-                        if let Some(seen) = &mut self.shelf.seen {
-                            seen.installed.insert(id, installed);
+                        if current {
+                            self.shelf.problems.remove(&id);
+                            if let Some(seen) = &mut self.shelf.seen {
+                                seen.installed.insert(id, installed);
+                            }
                         }
                     }
                     // The version before stays, and the card says what it said before.
                     Err(InstallError::Cancelled) => {}
                     Err(error) => {
                         self.log("the install of a build", &error);
-                        let sentence = words::install_error(&error, &self.build_name(&id));
-                        self.shelf.problems.insert(id, sentence);
+                        if current {
+                            let sentence = words::install_error(&error, &self.build_name(&id));
+                            self.shelf.problems.insert(
+                                id,
+                                Problem {
+                                    source,
+                                    target: self.data_folder(),
+                                    sentence,
+                                },
+                            );
+                        }
                     }
                 }
                 self.look_at_builds();
             }
             Worked::Removed(removed) => {
                 self.shelf.work = None;
+                self.bump_stamp(&id);
                 match removed {
                     Ok(()) => {
-                        if let Some(seen) = &mut self.shelf.seen {
-                            seen.installed.remove(&id);
+                        if current {
+                            self.shelf.problems.remove(&id);
+                            if let Some(seen) = &mut self.shelf.seen {
+                                seen.installed.remove(&id);
+                            }
                         }
                     }
                     Err(error) => {
                         self.log("the removal of a build", &error);
-                        let sentence = words::remove_error(&error, &self.build_name(&id));
-                        self.shelf.problems.insert(id, sentence);
+                        if current {
+                            let sentence = words::remove_error(&error, &self.build_name(&id));
+                            self.shelf.problems.insert(
+                                id,
+                                Problem {
+                                    source,
+                                    target: self.data_folder(),
+                                    sentence,
+                                },
+                            );
+                        }
                     }
                 }
                 self.look_at_builds();
@@ -454,27 +633,48 @@ impl Worker {
         }
     }
 
-    /// Why a look-up of the build `id` found nothing to offer, under its card; the release found
-    /// before stays.
-    fn lookup_failed(&mut self, id: &str, error: &LookupError) {
+    /// Why a look-up of the build `id` found nothing to offer, under its card while the list
+    /// still names the source it was asked for; the release found before stays.
+    fn lookup_failed(&mut self, id: &str, source: &Source, error: &LookupError) {
         if matches!(error, LookupError::Cancelled) {
             return;
         }
         self.log("the look-up of a build", error);
+        if !self.source_matches(id, source) {
+            return;
+        }
         let sentence = words::lookup_error(error, &self.build_name(id));
-        self.shelf.problems.insert(id.to_owned(), sentence);
+        self.shelf.problems.insert(
+            id.to_owned(),
+            Problem {
+                source: source.clone(),
+                target: self.data_folder(),
+                sentence,
+            },
+        );
     }
 
     /// Asks each offered build's repository for its newest release, one after the other beside the
     /// window.
     pub(super) fn check_builds(&mut self) {
-        if self.builds_unavailable().is_some() || self.shelf.check.is_some() {
+        if self.builds_unavailable().is_some()
+            || self.shelf.check.is_some()
+            || self.shelf.work.is_some()
+        {
             return;
         }
         let offered = self.offered_builds();
         if offered.is_empty() {
             return;
         }
+        let looking: BTreeMap<String, (Source, u64)> = offered
+            .iter()
+            .map(|build| {
+                let id = build.id.clone();
+                let stamp = self.stamp(&id);
+                (id, (Source::of(build), stamp))
+            })
+            .collect();
         let number = self.next_build_number();
         let cancel = Cancel::default();
         let (look_up, sender) = (Arc::clone(&self.parts.look_up), self.sender.clone());
@@ -501,9 +701,9 @@ impl Worker {
         {
             Ok(_) => {
                 self.shelf.check = Some((number, cancel));
-                self.shelf.looking = offered.into_iter().map(|build| build.id).collect();
-                for id in &self.shelf.looking {
-                    self.shelf.problems.remove(id);
+                self.shelf.looking = looking;
+                for build in &offered {
+                    self.shelf.problems.remove(&build.id);
                 }
             }
             Err(error) => self.log("the build check thread", &error),
@@ -515,19 +715,33 @@ impl Worker {
         &mut self,
         number: u64,
         id: String,
-        repository: String,
+        repository: &str,
         answer: Result<Release, LookupError>,
     ) {
         if self.shelf.check.as_ref().map(|(check, _)| *check) != Some(number) {
             return;
         }
-        self.shelf.looking.remove(&id);
+        let Some((source, baseline)) = self.shelf.looking.remove(&id) else {
+            return;
+        };
+        if source.repository.as_str() != repository {
+            return;
+        }
+        let fresh = self.stamp(&id) == baseline && self.source_matches(&id, &source);
         match answer {
             Ok(release) => {
-                self.shelf.problems.remove(&id);
-                self.shelf.newest.insert(id, (repository, release));
+                if fresh {
+                    self.shelf.problems.remove(&id);
+                    self.shelf.newest.insert(id, (source, release));
+                }
             }
-            Err(error) => self.lookup_failed(&id, &error),
+            Err(error) => {
+                if fresh {
+                    self.lookup_failed(&id, &source, &error);
+                } else if !matches!(error, LookupError::Cancelled) {
+                    self.log("the look-up of a build", &error);
+                }
+            }
         }
     }
 
@@ -549,6 +763,11 @@ impl Worker {
     /// The builds as the cards show them, and which one Play starts.
     pub(super) fn builds_shown(&mut self) -> Builds {
         let offered = self.offered_builds();
+        let target = self.data_folder();
+        let mut consents = vec![String::new()];
+        for build in &offered {
+            consents.push(self.card_consent(build));
+        }
         let seen = self.shelf.seen.as_ref();
         let official = seen.and_then(|seen| seen.official.clone());
         let mut cards = vec![BuildCard::official(
@@ -556,33 +775,40 @@ impl Worker {
             official.is_some_and(|(_, there)| there),
         )];
         let mut ids = vec![None];
+        let mut work_shown = false;
         for build in &offered {
+            let source = Source::of(build);
             let installed = seen.and_then(|seen| seen.installed.get(&build.id));
             let offer = self
                 .shelf
                 .newest
                 .get(&build.id)
-                .filter(|(repository, _)| *repository == build.repository)
+                .filter(|(stored, _)| *stored == source)
                 .and_then(|(_, release)| builds::offer(release, installed))
                 .map(|offer| BuildOffer {
                     version: offer.version,
                     size: offer.size,
                 });
             let work = match &self.shelf.work {
-                Some(work) if work.id == build.id => Some(if work.removing {
-                    BuildWork::Removing
-                } else {
-                    work.progress.map_or(BuildWork::Starting, |progress| {
-                        BuildWork::Installing(progress_shown(progress))
-                    })
-                }),
+                Some(work)
+                    if work.build.id == build.id
+                        && Source::of(&work.build) == source
+                        && work.consent.target == target =>
+                {
+                    work_shown = true;
+                    Some(work.shown())
+                }
                 _ => self
                     .shelf
                     .looking
-                    .contains(&build.id)
+                    .get(&build.id)
+                    .is_some_and(|(asked, baseline)| {
+                        *asked == source && *baseline == self.stamp(&build.id)
+                    })
                     .then_some(BuildWork::LookingUp),
             };
             cards.push(BuildCard {
+                id: BuildRef::Id(build.id.clone()),
                 name: build.name.clone(),
                 line: build.line.clone(),
                 source: BuildSource::Maker,
@@ -591,7 +817,12 @@ impl Worker {
                 offer,
                 ask_first: !self.more.warned_builds.contains(&build.id),
                 work,
-                problem: self.shelf.problems.get(&build.id).cloned(),
+                problem: self
+                    .shelf
+                    .problems
+                    .get(&build.id)
+                    .filter(|problem| problem.source == source && problem.target == target)
+                    .map(|problem| problem.sentence.clone()),
             });
             ids.push(Some(build.id.clone()));
         }
@@ -601,6 +832,7 @@ impl Worker {
             && !ids.iter().flatten().any(|known| known == id)
         {
             cards.push(BuildCard {
+                id: BuildRef::Id(id.clone()),
                 name: id.clone(),
                 line: String::new(),
                 source: BuildSource::Unlisted,
@@ -612,18 +844,30 @@ impl Worker {
                 problem: Some(words::BUILD_NOT_LISTED.to_owned()),
             });
             ids.push(Some(id.clone()));
+            consents.push(String::new());
         }
         let chosen = ids
             .iter()
             .position(|known| *known == self.more.build)
             .unwrap_or(0);
-        self.shelf.cards = ids;
+        let busy = self.shelf.work.is_some();
+        let hidden_work = if busy && !work_shown {
+            self.shelf.work.as_ref().map(Work::shown)
+        } else {
+            None
+        };
+        let unavailable = self
+            .builds_unavailable()
+            .or_else(|| hidden_work.map(|_| words::BUILD_WORK_UNDERWAY.to_owned()));
         Builds {
             cards,
+            consents,
             chosen,
             sheet: self.shelf.sheet,
-            unavailable: self.builds_unavailable(),
+            unavailable,
             checking: self.shelf.check.is_some(),
+            busy,
+            hidden_work,
         }
     }
 }

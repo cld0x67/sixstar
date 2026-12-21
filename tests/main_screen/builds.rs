@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    BuildCard, BuildOffer, BuildSource, BuildWork, Builds, Event, Page, Progress, Screen,
+    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds, Event, Page, Progress, Screen,
 };
 use slint::platform::Key;
 
@@ -24,6 +24,7 @@ const ASK_REMOVE: &str = "Remove Wide? Your saves and the other builds stay.";
 const WHILE_PLAYING: &str = "Builds can't change while the game is running.";
 const ABOUT: &str = "Install, update or remove a build, and pick the one to play.";
 const NOTE: &str = "Removing a build keeps your saves.";
+const WORK_UNDERWAY: &str = "A build is being installed or removed.";
 
 /// Where CI keeps the window's pictures.
 fn pictures(feature: &str) -> PathBuf {
@@ -36,7 +37,13 @@ fn pictures(feature: &str) -> PathBuf {
 
 /// A build of the test's own on its card.
 fn card(name: &str, version: Option<&str>, installed: bool) -> BuildCard {
+    named(&name.to_lowercase(), name, version, installed)
+}
+
+/// A build with its own id on its card; its display name may be one another build also shows.
+fn named(id: &str, name: &str, version: Option<&str>, installed: bool) -> BuildCard {
     BuildCard {
+        id: BuildRef::Id(id.to_owned()),
         name: name.to_owned(),
         line: format!("{name}, a build of the test's own."),
         source: BuildSource::Maker,
@@ -49,6 +56,11 @@ fn card(name: &str, version: Option<&str>, installed: bool) -> BuildCard {
     }
 }
 
+/// The consent token a card of `id` carries in a test's screen.
+fn consent_of(id: &str) -> String {
+    format!("{id}-consent")
+}
+
 fn v2() -> BuildOffer {
     BuildOffer {
         version: "v2".to_owned(),
@@ -57,9 +69,17 @@ fn v2() -> BuildOffer {
 }
 
 fn with_builds(cards: Vec<BuildCard>, chosen: usize) -> Screen {
+    let consents = cards
+        .iter()
+        .map(|card| match &card.id {
+            BuildRef::Official => String::new(),
+            BuildRef::Id(id) => consent_of(id),
+        })
+        .collect();
     Screen {
         builds: Builds {
             cards,
+            consents,
             chosen,
             ..Builds::default()
         },
@@ -244,8 +264,14 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
     assert_eq!(opened.control("Fast").description, "v1 · Installed");
     assert_eq!(opened.control("Wide").description, "Not installed");
     for (name, events) in [
-        ("Fast", vec![Event::ChooseBuild(1)]),
-        ("larp (official)", vec![Event::ChooseBuild(0)]),
+        (
+            "Fast",
+            vec![Event::ChooseBuild(BuildRef::Id("fast".to_owned()))],
+        ),
+        (
+            "larp (official)",
+            vec![Event::ChooseBuild(BuildRef::Official)],
+        ),
         ("Wide", vec![]),
         ("Change build", vec![Event::OpenBuildSheet]),
     ] {
@@ -266,7 +292,10 @@ fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page()
     assert!(!opened.controls().iter().any(|node| node.name == "Sound"));
     assert_eq!(opened.focused().as_deref(), Some("larp (official)"));
     for (name, events) in [
-        ("Fast", vec![Event::ChooseBuild(1)]),
+        (
+            "Fast",
+            vec![Event::ChooseBuild(BuildRef::Id("fast".to_owned()))],
+        ),
         ("Wide", vec![]),
         ("Close build sheet", vec![Event::CloseBuildSheet]),
         ("Manage builds", vec![Event::OpenBuilds]),
@@ -413,12 +442,26 @@ fn an_install_asks_first_with_cancel_focused_and_only_its_answer_installs() {
     opened
         .headless
         .click(opened.control("Install").edges.centre());
-    assert_eq!(opened.events(), [Event::InstallBuild(1, true)]);
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent_of("fast"),
+            true
+        )]
+    );
 
     opened
         .headless
         .click(opened.control("Update Wide").edges.centre());
-    assert_eq!(opened.events(), [Event::InstallBuild(2, false)]);
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("wide".to_owned()),
+            consent_of("wide"),
+            false
+        )]
+    );
     assert!(!opened.words().iter().any(|text| text == ASK_INSTALL));
 
     // Closing the window over the question asks for nothing either.
@@ -453,7 +496,13 @@ fn a_removal_asks_once_with_cancel_focused() {
     opened
         .headless
         .click(opened.control("Remove").edges.centre());
-    assert_eq!(opened.events(), [Event::RemoveBuild(2)]);
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveBuild(
+            BuildRef::Id("wide".to_owned()),
+            consent_of("wide")
+        )]
+    );
 }
 
 /// The Builds page names each build's state, its newer release and its size, says
@@ -496,7 +545,10 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     }
     for (name, event) in [
         ("Check for updates of the builds", Event::CheckBuilds),
-        ("Select Wide", Event::ChooseBuild(2)),
+        (
+            "Select Wide",
+            Event::ChooseBuild(BuildRef::Id("wide".to_owned())),
+        ),
     ] {
         opened.headless.click(opened.control(name).edges.centre());
         assert_eq!(opened.events(), [event], "{name}");
@@ -590,12 +642,62 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
         assert_eq!(control.enabled, enabled, "{name}");
         opened.headless.click(control.edges.centre());
         let expected = if enabled {
-            vec![Event::ChooseBuild(2)]
+            vec![Event::ChooseBuild(BuildRef::Id("wide".to_owned()))]
         } else {
             vec![]
         };
         assert_eq!(opened.events(), expected, "{name}");
     }
+}
+
+/// Work whose build changed source or target while it ran stays busy on the
+/// Builds page and says why, and an install keeps a Cancel there.
+#[test]
+fn hidden_work_keeps_the_builds_page_busy_and_an_install_cancellable() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    let mut hidden = page();
+    hidden.builds.busy = true;
+    hidden.builds.hidden_work = Some(BuildWork::Starting);
+    hidden.builds.unavailable = Some(WORK_UNDERWAY.to_owned());
+    opened.display(&hidden);
+    assert_eq!(opened.text(WORK_UNDERWAY).color, ERROR);
+    for name in [
+        "Check for updates of the builds",
+        "Install Fast",
+        "Update Wide",
+        "Remove Wide",
+    ] {
+        assert!(!opened.control(name).enabled, "{name}");
+    }
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name.starts_with("Cancel the install of"))
+    );
+    opened
+        .headless
+        .click(opened.control("Cancel the install").edges.centre());
+    assert_eq!(opened.events(), [Event::CancelBuild]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        opened.assert_tidy_in_view(&format!("hidden install at {width}x{height}"));
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+
+    let mut removing = page();
+    removing.builds.busy = true;
+    removing.builds.hidden_work = Some(BuildWork::Removing);
+    removing.builds.unavailable = Some(WORK_UNDERWAY.to_owned());
+    opened.display(&removing);
+    assert!(!opened.control("Update Wide").enabled);
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Cancel the install")
+    );
 }
 
 /// Pictures of Play with its cards, of the open sheet and of the Builds page with
@@ -635,4 +737,461 @@ fn pictures_of_the_cards_the_sheet_and_the_builds_page_keep_their_sizes_and_cont
             assert_eq!(waiting, marked, "{what}");
         }
     }
+}
+
+/// Play's cards, the sheet and the Builds page choose by build identity, so two builds
+/// whose display names are equal still choose their own build and larp's official release stays
+/// its own choice.
+fn twins() -> Screen {
+    with_builds(
+        vec![
+            BuildCard::official(Some("v1.3.1".to_owned()), true),
+            named("one", "Twin", Some("v1"), true),
+            named("two", "Twin", Some("v1"), true),
+        ],
+        0,
+    )
+}
+
+#[test]
+fn cards_act_by_build_identity_with_identical_display_names() {
+    let opened = Opened::new(&twins(), SIZES[0]);
+    let twins_at = |opened: &Opened| -> Vec<Node> {
+        opened
+            .controls()
+            .into_iter()
+            .filter(|node| node.name == "Twin")
+            .collect()
+    };
+    let cards = twins_at(&opened);
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert_ne!(cards[0].edges, cards[1].edges);
+    opened.headless.click(cards[0].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.headless.click(cards[1].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+    opened
+        .headless
+        .click(opened.control("larp (official)").edges.centre());
+    assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
+
+    // At 760x560 Play has room for the first two cards only: the visible twin is still its own.
+    opened.headless.resize(SIZES[1].0, SIZES[1].1);
+    opened.settle();
+    let shown = twins_at(&opened);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    opened.headless.click(shown[0].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.settle();
+
+    opened.display(&sheet(twins()));
+    let cards = twins_at(&opened);
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    opened.headless.click(cards[0].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.headless.click(cards[1].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+    opened
+        .headless
+        .click(opened.control("larp (official)").edges.centre());
+    assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
+
+    opened.display(&Screen {
+        page: Page::Builds,
+        ..twins()
+    });
+    let selects: Vec<Node> = opened
+        .controls()
+        .into_iter()
+        .filter(|node| node.name == "Select Twin")
+        .collect();
+    assert_eq!(selects.len(), 2, "{selects:?}");
+    opened.headless.click(selects[0].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.headless.click(selects[1].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+}
+
+/// A question keeps the build, its name and the consent it was opened for when the cards
+/// reorder or change, and closing it gives the keyboard back to that build alone.
+#[test]
+fn an_install_question_keeps_its_build_across_a_reordered_refresh_and_returns_focus_to_it() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    opened
+        .headless
+        .click(opened.control("Install Fast").edges.centre());
+    assert_eq!(opened.events(), []);
+    opened.text(ASK_INSTALL);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+
+    // Fast moves after Wide, and the card now carries another consent.
+    let mut refreshed = page();
+    let fast = refreshed.builds.cards.remove(1);
+    refreshed.builds.cards.push(fast);
+    refreshed.builds.consents = refreshed
+        .builds
+        .cards
+        .iter()
+        .map(|card| match &card.id {
+            BuildRef::Official => String::new(),
+            BuildRef::Id(id) => format!("{id}-refreshed"),
+        })
+        .collect();
+    opened.display(&refreshed);
+    opened.text(ASK_INSTALL);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened
+        .headless
+        .click(opened.control("Install").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent_of("fast"),
+            true
+        )]
+    );
+    assert_eq!(opened.focused().as_deref(), Some("Install Fast"));
+}
+
+/// A remove question for a build the refresh replaced still acts on that build and gives
+/// neither the replacement nor its files anything; Escape, Cancel and closing ask for nothing; a
+/// current confirmation still works.
+#[test]
+fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_other() {
+    let removable = || Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                named("fast", "Fast", Some("v1"), true),
+                named("wide", "Wide", Some("v1"), true),
+            ],
+            0,
+        )
+    };
+    let remove_fast = "Remove Fast? Your saves and the other builds stay.";
+    let opened = Opened::new(&removable(), SIZES[0]);
+    opened
+        .headless
+        .click(opened.control("Remove Fast").edges.centre());
+    assert_eq!(opened.events(), []);
+    opened.text(remove_fast);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+
+    // Fast is gone and Other stands in its old place.
+    let refreshed = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                named("other", "Other", Some("v1"), true),
+            ],
+            0,
+        )
+    };
+    opened.display(&refreshed);
+    opened.text(remove_fast);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened
+        .headless
+        .click(opened.control("Remove").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent_of("fast")
+        )]
+    );
+    let focused = opened.focused();
+    assert!(
+        !focused
+            .as_deref()
+            .is_some_and(|name| name.contains("Other")),
+        "focus came back to the replacement: {focused:?}"
+    );
+
+    opened.display(&removable());
+    opened
+        .headless
+        .click(opened.control("Remove Fast").edges.centre());
+    opened.text(remove_fast);
+    opened.headless.press(Key::Escape);
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Remove Fast"));
+
+    opened
+        .headless
+        .click(opened.control("Remove Fast").edges.centre());
+    opened
+        .headless
+        .click(opened.control("Cancel").edges.centre());
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Remove Fast"));
+
+    opened
+        .headless
+        .click(opened.control("Remove Fast").edges.centre());
+    opened
+        .headless
+        .click(opened.control("Remove").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::RemoveBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent_of("fast")
+        )]
+    );
+
+    opened
+        .headless
+        .click(opened.control("Remove Fast").edges.centre());
+    opened.text(remove_fast);
+    opened.headless.close();
+    assert_eq!(opened.events(), []);
+}
+
+/// Pictures of the open question and of the cards after a refresh, at both sizes.
+#[test]
+fn pictures_of_the_open_question_and_the_refreshed_cards() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    opened
+        .headless
+        .click(opened.control("Install Fast").edges.centre());
+    opened.text(ASK_INSTALL);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("questions").join(format!("question-open-{width}x{height}.ppm")));
+        opened.assert_tidy(&format!("the question at {width}x{height}"));
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened
+        .headless
+        .click(opened.control("Cancel").edges.centre());
+    assert_eq!(opened.events(), []);
+
+    let refreshed = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                named("other", "Other", Some("v2"), true),
+                named("fast", "Fast", Some("v1"), true),
+            ],
+            0,
+        )
+    };
+    opened.display(&refreshed);
+    assert!(opened.words().iter().any(|text| text == "v2 · Installed"));
+    for (width, height) in SIZES {
+        let what = format!("the refreshed cards at {width}x{height}");
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("post-refresh-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&what);
+    }
+}
+
+/// A pointer click, a key press and a screen reader's action each act once on the card
+/// they name, including two cards whose names are equal.
+#[test]
+fn one_press_acts_once_on_the_intended_card() {
+    let opened = Opened::new(&three(), SIZES[0]);
+    opened.headless.click(opened.control("Fast").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
+    );
+    opened.invoke("Fast");
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
+    );
+    opened.display(&three());
+    opened.clear_focus();
+    opened.tab_to("Fast");
+    opened.headless.press(Key::Space);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
+    );
+    opened.headless.repeat(Key::Space);
+    assert_eq!(opened.events(), []);
+    opened.headless.press(Key::Return);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
+    );
+    opened
+        .headless
+        .click(opened.control("larp (official)").edges.centre());
+    assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
+
+    opened.display(&sheet(three()));
+    opened.invoke("Fast");
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("fast".to_owned()))]
+    );
+    opened.invoke("Close build sheet");
+    assert_eq!(opened.events(), [Event::CloseBuildSheet]);
+
+    opened.display(&page());
+    opened.invoke("Select Wide");
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("wide".to_owned()))]
+    );
+    opened.invoke("Check for updates of the builds");
+    assert_eq!(opened.events(), [Event::CheckBuilds]);
+    opened.invoke("Install Fast");
+    assert_eq!(opened.events(), []);
+    opened.text(ASK_INSTALL);
+    opened.invoke("Install");
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent_of("fast"),
+            true
+        )]
+    );
+
+    // Two cards of one display name: pointer, keyboard and screen reader each reach their own.
+    opened.display(&twins());
+    let cards: Vec<Node> = opened
+        .controls()
+        .into_iter()
+        .filter(|node| node.name == "Twin")
+        .collect();
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    opened.headless.click(cards[0].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.headless.click(cards[1].edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+    opened.clear_focus();
+    opened.tab_to("Twin");
+    opened.headless.press(Key::Space);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.headless.press(Key::Tab);
+    let second = opened.focused_node().expect("the second Twin");
+    assert_eq!(second.name, "Twin");
+    assert!(second.edges.is_near(cards[1].edges), "{second:?} {cards:?}");
+    opened.headless.press(Key::Space);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+    opened.invoke_nth("Twin", 0);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+    opened.invoke_nth("Twin", 1);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+
+    opened.display(&Screen {
+        page: Page::Builds,
+        ..twins()
+    });
+    let selects: Vec<Node> = opened
+        .controls()
+        .into_iter()
+        .filter(|node| node.name == "Select Twin")
+        .collect();
+    assert_eq!(selects.len(), 2, "{selects:?}");
+    opened.invoke_nth("Select Twin", 1);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("two".to_owned()))]
+    );
+    opened.invoke_nth("Select Twin", 0);
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("one".to_owned()))]
+    );
+}
+
+/// A slow or failed build says so on its own card, and the other card's controls wait.
+#[test]
+fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
+    let mut screen = page();
+    screen.builds.cards[1].work = Some(BuildWork::Installing(Progress::Active {
+        done: 41,
+        total: 100,
+    }));
+    screen.builds.cards[2].problem = Some("Wide v2 has no download to install.".to_owned());
+    let opened = Opened::new(&screen, SIZES[0]);
+    let fast = opened.text("Fast");
+    let wide = opened.text("Wide");
+    let work = opened.text("Downloading: 41%");
+    let problem = opened.text("Wide v2 has no download to install.");
+    assert_eq!(problem.color, ERROR);
+    assert!(
+        work.edges.top >= fast.edges.top && work.edges.bottom <= wide.edges.top,
+        "the work is not on Fast's card: {fast:?} {work:?} {wide:?}"
+    );
+    assert!(
+        problem.edges.top >= wide.edges.top,
+        "the failure is not on Wide's card: {wide:?} {problem:?}"
+    );
+    assert!(
+        opened
+            .controls()
+            .iter()
+            .any(|node| node.name == "Cancel the install of Fast")
+    );
+    assert!(!opened.control("Check for updates of the builds").enabled);
+    assert!(!opened.control("Update Wide").enabled);
+    assert!(!opened.control("Remove Wide").enabled);
+
+    let mut slow = page();
+    slow.builds.cards[1].work = Some(BuildWork::LookingUp);
+    opened.display(&slow);
+    let fast = opened.text("Fast");
+    let wide = opened.text("Wide");
+    let checking = opened.text("Checking for updates…");
+    assert!(
+        checking.edges.top >= fast.edges.top && checking.edges.bottom <= wide.edges.top,
+        "the look-up is not on Fast's card: {fast:?} {checking:?} {wide:?}"
+    );
 }
