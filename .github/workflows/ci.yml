@@ -283,6 +283,39 @@ jobs:
         run: |
           cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
           cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
+      # Workers and the controller watch: ten release rounds on the combined branch alone.
+      - name: repeat worker and controller tests 10 times
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/dev-play-verified'
+        timeout-minutes: 20
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -u # An unset ref must not silently skip the tests.
+          # Actions compares strings without regard to case.
+          [[ "$GITHUB_REF" == refs/heads/dev-play-verified ]] || exit 0
+          command -v cargo >/dev/null || { printf 'cargo is missing\n' >&2; exit 1; }
+          failures=()
+          # Each test runs by its own full name in its own binary, ten times, so a missing one fails the step.
+          run_stress() {
+            local binary="$1" test="$2" status
+            cargo nextest run --locked --release --all-targets --all-features \
+              -E "binary(=$binary) and test(=$test)" --stress-count 10 --no-tests fail --no-fail-fast \
+              || {
+                status=$?
+                failures+=("Failed $binary: $test (exit $status)")
+              }
+          }
+          run_stress sixstar ui::launcher::tests::the_line_under_play_names_a_card_short_of_the_presets_video_memory
+          run_stress sixstar ui::launcher::tests::the_need_alone_says_a_card_lacks_video_memory_under_play
+          run_stress sixstar ui::launcher::tests::the_checks_display_and_threads_count_over_the_windows_fallback
+          run_stress sixstar ui::launcher::tests::the_shortage_warning_follows_the_launchs_last_resolution_writer
+          run_stress launch pads::the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
+          run_stress launch pads::the_observer_sees_a_held_watch_and_its_task_until_it_is_dropped
+          if ((${#failures[@]})); then
+            printf '%s\n' "${failures[@]}" >&2
+            exit 1
+          fi
       # Every leg above is --release, where debug_assertions is off and
       # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
       # gated on it cannot run at all, so the local gate was catching regressions
@@ -316,14 +349,16 @@ jobs:
           else
             echo "no doctest targets; skipping"
           fi
-      # The window tests' pictures (W13-g): cargo sets CARGO_TARGET_TMPDIR to `tmp/` inside the
+      # The window tests' pictures: cargo sets CARGO_TARGET_TMPDIR to `tmp/` inside the
       # target directory, which here is the workspace's default `target/`.
       - name: upload w13 pictures
         if: ${{ always() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@v7
         with:
           name: w13-pictures
-          path: target/tmp/w13/
+          path: |
+            target/tmp/w13/
+            target/tmp/window/
           retention-days: 3
       - name: build release binary
         run: cargo build --locked --release
