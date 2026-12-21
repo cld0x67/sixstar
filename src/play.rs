@@ -129,7 +129,7 @@ pub(crate) struct Planned {
 
 pub(crate) fn play() -> ExitCode {
     #[cfg(target_os = "linux")]
-    return finish(run(true));
+    return command(true, plan, play_to_end, io::stdout(), io::stderr());
     #[cfg(windows)]
     return finish(windows::run(true));
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -138,7 +138,7 @@ pub(crate) fn play() -> ExitCode {
 
 pub(crate) fn print_start() -> ExitCode {
     #[cfg(target_os = "linux")]
-    return finish(run(false));
+    return command(false, plan, play_to_end, io::stdout(), io::stderr());
     #[cfg(windows)]
     return finish(windows::run(false));
     #[cfg(not(any(target_os = "linux", windows)))]
@@ -146,26 +146,43 @@ pub(crate) fn print_start() -> ExitCode {
 }
 
 pub(crate) fn finish(result: Result<u8, String>) -> ExitCode {
+    finish_to(result, io::stderr())
+}
+
+fn finish_to(result: Result<u8, String>, mut stderr: impl Write) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(why) => {
             // Nobody may read it any more; the exit code says it all the same.
-            drop(writeln!(io::stderr(), "sixstar: {why}"));
+            drop(writeln!(stderr, "sixstar: {why}"));
             ExitCode::from(REFUSED)
         }
     }
 }
 
 #[cfg(target_os = "linux")]
-fn run(play: bool) -> Result<u8, String> {
-    let planned = plan(play, None)?;
-    if !play {
-        return io::stdout()
+fn command(
+    play: bool,
+    prepare: impl FnOnce(bool, Option<&Changes>) -> Result<Planned, String>,
+    launch: impl FnOnce(&Planned) -> Result<u8, String>,
+    mut stdout: impl Write,
+    stderr: impl Write,
+) -> ExitCode {
+    let result = prepare(play, None).and_then(|planned| {
+        if play {
+            return launch(&planned);
+        }
+        stdout
             .write_all(planned.start.to_string().as_bytes())
             .map(|()| 0)
-            .map_err(|error| error.to_string());
-    }
-    let (game, signals) = start(&planned)?;
+            .map_err(|error| error.to_string())
+    });
+    finish_to(result, stderr)
+}
+
+#[cfg(target_os = "linux")]
+fn play_to_end(planned: &Planned) -> Result<u8, String> {
+    let (game, signals) = start(planned)?;
     let outcome = watch_to_end(game);
     say(&ending(&outcome));
     Ok(exit_code(&outcome.ending.verdict, signals.received()))
@@ -194,20 +211,23 @@ fn chosen_files(
 #[cfg(target_os = "linux")]
 pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, String> {
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
-    plan_with(play, bench, folders, env::home_dir(), |needs| {
-        hardware::check(&Computer::this(), needs)
-    })
+    plan_with(
+        play,
+        bench,
+        folders,
+        env::home_dir(),
+        Lists::open,
+        |needs| hardware::check(&Computer::this(), needs),
+    )
 }
 
-/// [`plan`] on `folders` and the person's home folder, with `ask` standing in for the system
-/// check of the computer: `plan` passes the real check, and a test passes the report of a
-/// computer of its own.
 #[cfg(target_os = "linux")]
 fn plan_with(
     play: bool,
     bench: Option<&Changes>,
     folders: Folders,
     person_home: Option<PathBuf>,
+    open: impl FnOnce(&Path) -> Lists,
     ask: impl FnOnce(&Needs) -> Report,
 ) -> Result<Planned, String> {
     let loaded = Settings::load(&folders.config);
@@ -217,7 +237,7 @@ fn plan_with(
     {
         return Err(format!("{unreadable}; open SixStar's window once first"));
     }
-    let lists = Lists::open(&folders.config);
+    let lists = open(&folders.config);
     if let Some(id) = bench.and_then(|changes| changes.preset.as_deref()) {
         let presets = &lists.current().presets;
         if !presets.iter().any(|preset| preset.id == id) {
@@ -597,6 +617,8 @@ pub(crate) fn say(line: &str) {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::ffi::OsStr;
+    use std::fs;
     use std::path::PathBuf;
 
     use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
@@ -604,7 +626,7 @@ mod tests {
     use sixstar::engine::list::{Choice, Preset, Size, Source, When};
     use sixstar::engine::watch::{Crash, Ending};
 
-    use super::fixture::{Fixture, copy_into, sandbox_off_settings, tree};
+    use super::fixture::{Fixture, copy_into, sandbox_off_settings, tree, win};
     use super::*;
 
     fn built_in() -> List {
@@ -772,6 +794,7 @@ mod tests {
             Some(&Changes::default()),
             fixture.folders(),
             Some(fixture.path("home")),
+            Lists::open,
             |_| found_report(Some((3840, 2160)), true),
         )
     }
@@ -1208,6 +1231,7 @@ mod tests {
             Some(&Changes::default()),
             fixture.folders(),
             Some(fixture.path("home")),
+            Lists::open,
             |_| {
                 asked = true;
                 found_report(Some((3840, 2160)), true)
@@ -1263,29 +1287,25 @@ mod tests {
         assert!(!chosen.exists(), "the data folder was made anew");
     }
 
-    /// The file choice does not require a graphics card. An unavailable build is refused by name.
-    #[test]
-    fn the_saved_build_is_chosen_by_the_start_seam_without_a_graphics_card() {
-        let folder = tempfile::tempdir().expect("a test folder");
-        let config = folder.path().join("config");
-        let data = folder.path().join("data");
-        std::fs::create_dir_all(data.join("tools/build-fast/v1/files/bin"))
-            .expect("the build's files");
-        std::fs::write(data.join("tools/build-fast/v1/files/bin/run.exe"), b"run")
-            .expect("the executable");
-        std::fs::write(
-            data.join("tools/build-fast/v1/record.json"),
+    fn install_fast(data: &Path) {
+        let folder = data.join("tools/build-fast");
+        fs::create_dir_all(folder.join("v1/files/bin")).expect("the build's files");
+        fs::write(folder.join("v1/files/bin/run.exe"), b"run").expect("the executable");
+        fs::write(
+            folder.join("v1/record.json"),
             r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
         )
         .expect("the version's record");
-        std::fs::write(
-            data.join("tools/build-fast/.installed.json"),
+        fs::write(
+            folder.join(".installed.json"),
             r#"{"version":"v1","published":100}"#,
         )
         .expect("the installed record");
+    }
+
+    fn with_fast(config: &Path) -> Lists {
         let mut list: serde_json::Value =
-            serde_json::from_str(include_str!("engine/list/built-in.json"))
-                .expect("the built-in list");
+            serde_json::from_str(fixture::BUILT_IN).expect("the built-in list");
         list["builds"] = serde_json::json!([{
             "id": "fast",
             "name": "Fast",
@@ -1294,10 +1314,178 @@ mod tests {
             "executable": "bin/run.exe",
             "systems": ["linux"],
         }]);
-        let key = Lists::open(&config).trusted_key().to_owned();
-        let lists = Lists::open_from(&config, &key, &list.to_string()).expect("the test's list");
-        let updates =
-            Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+        let lists = Lists::open(config);
+        Lists::open_from(config, lists.trusted_key(), &list.to_string()).expect("the test's list")
+    }
+
+    fn command_on(
+        fixture: &Fixture,
+        play: bool,
+        open: fn(&Path) -> Lists,
+        launch: impl FnOnce(&Planned) -> Result<u8, String>,
+    ) -> (ExitCode, String, String) {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = command(
+            play,
+            |playing, bench| {
+                plan_with(
+                    playing,
+                    bench,
+                    fixture.folders(),
+                    Some(fixture.path("home")),
+                    open,
+                    |_| found_report(Some((3840, 2160)), true),
+                )
+            },
+            launch,
+            &mut stdout,
+            &mut stderr,
+        );
+        (
+            code,
+            String::from_utf8(stdout).expect("UTF-8 on stdout"),
+            String::from_utf8(stderr).expect("UTF-8 on stderr"),
+        )
+    }
+
+    #[test]
+    fn both_commands_refuse_the_saved_build_before_preparing_any_game() {
+        for play in [false, true] {
+            let fixture = Fixture::new();
+            fixture.set_up("exit 1");
+            let mut settings = sandbox_off_settings(&fixture);
+            settings.build = Some("fast".to_owned());
+            fixture.write_settings(&settings);
+            let refused = |open: fn(&Path) -> Lists, identity: &str| {
+                let before = tree(&fixture.data());
+                let (code, printed, said) = command_on(&fixture, play, open, |_| {
+                    panic!("started a game instead of refusing {identity}")
+                });
+                assert_eq!(code, ExitCode::from(2), "play={play}: {said}");
+                assert_eq!(printed, "");
+                assert_eq!(
+                    said,
+                    format!("sixstar: the build {identity} chosen to start is not installed\n")
+                );
+                assert_eq!(tree(&fixture.data()), before);
+                fixture.assert_no_start();
+            };
+            refused(Lists::open, "fast");
+            install_fast(&fixture.data());
+            refused(Lists::open, "fast");
+            fs::remove_file(fixture.path("data/tools/build-fast/v1/files/bin/run.exe"))
+                .expect("take away the listed executable");
+            refused(with_fast, "Fast");
+        }
+    }
+
+    #[test]
+    fn both_commands_use_the_prepared_executable_of_the_saved_build() {
+        const BATCH: &str = "@echo off\r\n\
+            \"%SIXSTAR_LARP%\" run \"%SIXSTAR_GAME%\" --execute \"--console\" \"series-x\" \
+            >> \"%SIXSTAR_LOG%\" 2>&1\r\n\
+            set LARP_RC=%ERRORLEVEL%\r\n\
+            echo [larp exited with code %LARP_RC%] >> \"%SIXSTAR_LOG%\"\r\n\
+            exit /b %LARP_RC%\r\n";
+        for (choice, prepared, source) in [
+            (
+                None,
+                "data/tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe",
+                "data/tools/larp/v1.3.1/files/bin/larp.exe",
+            ),
+            (
+                Some("fast"),
+                "data/tools/.setup/builds/fast/v1/bin/run.exe",
+                "data/tools/build-fast/v1/files/bin/run.exe",
+            ),
+        ] {
+            for play in [false, true] {
+                let fixture = Fixture::new();
+                fixture.set_up("exit 1");
+                install_fast(&fixture.data());
+                let mut settings = sandbox_off_settings(&fixture);
+                settings.build = choice.map(str::to_owned);
+                fixture.write_settings(&settings);
+                let program = fixture.path("data/tools/umu/1.4.4/files/umu/umu-run");
+                let batch = fixture.path("data/game/sixstar-start.cmd");
+                let executable = fixture.path(prepared);
+                let joined = fixture.path("data/game/joined/game.exe");
+                let paths = [
+                    ("SIXSTAR_LARP", win(&executable)),
+                    ("SIXSTAR_GAME", win(&joined)),
+                    ("SIXSTAR_LOG", win(&fixture.log())),
+                    ("LARP_DATA_DIR", win(&fixture.path("data/game/data"))),
+                    ("LARP_RESOLUTION", "3840x2160".to_owned()),
+                ];
+                let mut started = false;
+                let (code, printed, said) = command_on(&fixture, play, with_fast, |planned| {
+                    started = true;
+                    let start = &planned.start;
+                    assert_eq!(start.program, program);
+                    assert_eq!(start.arguments, ["cmd", "/c", "sixstar-start.cmd"]);
+                    assert_eq!(start.batch, batch);
+                    assert_eq!(start.batch_text, BATCH);
+                    assert_eq!(start.larp_arguments, ["--console", "series-x"]);
+                    for (name, value) in &paths {
+                        assert_eq!(
+                            start
+                                .variables
+                                .get(OsStr::new(name))
+                                .map(std::ffi::OsString::as_os_str),
+                            Some(OsStr::new(value)),
+                            "{name}"
+                        );
+                    }
+                    Ok(0)
+                });
+                assert_eq!(code, ExitCode::SUCCESS, "{prepared}, play={play}: {said}");
+                assert_eq!(said, "");
+                assert_eq!(started, play);
+                assert_eq!(
+                    fs::read_link(&joined).unwrap(),
+                    fixture.path("disk/Game Folder/game.exe")
+                );
+                assert_eq!(fs::read_link(&executable).unwrap(), fixture.path(source));
+                assert_eq!(
+                    fs::read_link(executable.with_file_name("SDL3.dll")).unwrap(),
+                    fixture.path("data/tools/sdl3/3.4.22/files/SDL3.dll")
+                );
+                if play {
+                    assert_eq!(printed, "");
+                } else {
+                    assert!(printed.starts_with(&format!(
+                        "program: {}\narguments: cmd /c sixstar-start.cmd\nvariables:\n",
+                        program.display()
+                    )));
+                    for (name, value) in paths {
+                        let prefix = format!("  {name}=");
+                        let values: Vec<_> = printed
+                            .lines()
+                            .filter_map(|line| line.strip_prefix(&prefix))
+                            .collect();
+                        assert_eq!(values, [value], "{name}");
+                    }
+                    let lines = BATCH.lines().collect::<Vec<_>>().join("\n  ");
+                    assert!(printed.ends_with(&format!(
+                        "batch file {}:\n  {lines}\nlog: {}\nsandbox: off\n",
+                        batch.display(),
+                        fixture.log().display()
+                    )));
+                }
+            }
+        }
+    }
+
+    /// The file choice does not require a graphics card. An unavailable build is refused by name.
+    #[test]
+    fn the_saved_build_is_chosen_by_the_start_seam_without_a_graphics_card() {
+        let folder = tempfile::tempdir().expect("a test folder");
+        let config = folder.path().join("config");
+        let data = folder.path().join("data");
+        install_fast(&data);
+        let updates = Updates::start(with_fast(&config), &config, None, false, |_| {})
+            .expect("the update thread");
         let card = card("A card", Maker::Nvidia, 16_000);
         let mut settings = Settings::default();
         let official = chosen_files(&updates, Some(&card), &settings, &data).expect("larp's files");

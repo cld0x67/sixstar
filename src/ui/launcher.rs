@@ -3144,11 +3144,7 @@ impl Worker {
                 &self.more.profile_switches,
             );
             let picked = picked?;
-            let launch = play::with_page_settings(
-                launch,
-                &self.more.wayland_driver_options,
-                &self.more.extra_variables,
-            );
+            let launch = play::with_page_settings(launch, &self.more);
             let short = preset::short(&computer, picked.preset, &launch)?;
             Some(words::short(&picked, &short))
         })
@@ -3711,7 +3707,8 @@ mod tests {
     fn the_line_under_play_names_a_card_short_of_the_presets_video_memory() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        let (folders, settings) = home_folders(root);
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
         let updates = open_updates(&folders, &settings, |_| {}).unwrap();
         let mut worker = Worker::new(
             parts_on(root, folders, updates),
@@ -3788,7 +3785,8 @@ mod tests {
     fn the_need_alone_says_a_card_lacks_video_memory_under_play() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        let (folders, settings) = home_folders(root);
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
         let updates = open_updates(&folders, &settings, |_| {}).unwrap();
         let mut worker = Worker::new(
             parts_on(root, folders, updates),
@@ -3904,7 +3902,8 @@ mod tests {
         // effective output: automatic 1440p on a smaller card, or an explicit 4K override.
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        let (folders, settings) = home_folders(root);
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
         let updates = open_updates(&folders, &settings, |_| {}).unwrap();
         let mut worker = Worker::new(
             parts_on(root, folders, Arc::clone(&updates)),

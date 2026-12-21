@@ -132,6 +132,12 @@ enum Run {
     },
 }
 
+impl Settings {
+    pub(crate) fn launch_overrides(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.extra_variables.iter()
+    }
+}
+
 /// Builds what larp is started with. Looks at the larp folder, and writes nothing.
 ///
 /// # Errors
@@ -195,7 +201,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             take(setting);
         }
     }
-    for (name, value) in &settings.extra_variables {
+    for (name, value) in settings.launch_overrides() {
         take(&Setting::new(name, value).map_err(PlanError::Setting)?);
     }
     let mut arguments: Vec<OsString> = vec!["run".into(), exe.into(), "--execute".into()];

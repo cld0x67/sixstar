@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use sixstar::engine::hardware;
 use sixstar::engine::launch::{self, Game, Inputs, Outcome, PlanError, Start, StartError};
-use sixstar::engine::list::{CardMaker, Larp, Lists, Setting, System};
+use sixstar::engine::list::{CardMaker, Fault, Larp, Lists, Setting, System};
 use sixstar::engine::setup::Ready;
 use sixstar::engine::state::Settings;
 use sixstar::engine::watch::{Crash, Verdict};
@@ -310,6 +310,33 @@ fn the_start_reads_none_of_larps_own_launcher_files() {
         .plan(&Settings::default(), &preset(), &exe)
         .expect("the start");
     assert_eq!(after, before);
+}
+
+#[test]
+fn windows_refuses_an_invalid_extra_resolution_but_ignores_wayland() {
+    let folder = tempfile::tempdir().expect("the test folder");
+    let fixture = Fixture::at(folder.path().to_owned(), "larp");
+    let exe = folder.path().join("game.exe");
+    let mut settings = Settings::default();
+    let preset = [Setting::new("LARP_RESOLUTION", "2560x1440").expect("a preset size")];
+    let before = fixture.plan(&settings, &preset, &exe).expect("the preset");
+    settings
+        .wayland_driver_options
+        .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
+    assert_eq!(fixture.plan(&settings, &preset, &exe).unwrap(), before);
+    settings
+        .extra_variables
+        .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
+    let Err(PlanError::Setting(fault)) = fixture.plan(&settings, &preset, &exe) else {
+        panic!("the invalid extra resolution must stop the start")
+    };
+    assert_eq!(
+        fault,
+        Fault::Value {
+            name: "LARP_RESOLUTION",
+            value: "1x1".to_owned()
+        }
+    );
 }
 
 #[test]

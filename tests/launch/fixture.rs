@@ -224,6 +224,29 @@ impl Fixture {
         fs::read_to_string(self.log()).unwrap_or_default()
     }
 
+    pub(crate) fn assert_no_start(&self) {
+        assert!(!launch::is_running(&self.data()).expect("ask the lock"));
+        assert_eq!(self.log_text(), "");
+        // The lock files outlive their holders, even when the game exits immediately.
+        for name in ["game.lock", "instance.lock", "game/sixstar-start.cmd"] {
+            let path = self.data().join(name);
+            assert_eq!(
+                fs::symlink_metadata(&path).expect_err("no start").kind(),
+                std::io::ErrorKind::NotFound,
+                "{}",
+                path.display()
+            );
+        }
+        let mut logs = fs::read_dir(self.path("data/logs")).expect("read the logs folder");
+        assert_eq!(
+            logs.next()
+                .transpose()
+                .expect("read a log entry")
+                .map(|entry| entry.path()),
+            None
+        );
+    }
+
     /// What the latest run log holds: the launcher numbers them one after the other.
     pub(crate) fn latest_log_text(&self) -> String {
         let latest = fs::read_dir(self.path("data/logs"))

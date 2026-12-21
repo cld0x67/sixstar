@@ -124,39 +124,44 @@ fn play_and_print_start_name_what_is_missing_and_start_nothing() {
     assert_eq!(fixture.log_text(), "");
 }
 
-/// A chosen build that the list in use does not name is refused by `--play` and
-/// `print-start` with its id, and nothing starts in its place; with larp's official release
-/// chosen, `print-start` prints larp's start.
+/// With the sandbox on and no session, the system check must refuse even before the missing
+/// build. The command tests with a supplied check reach the build choice on any graphics card.
 #[test]
 fn play_and_print_start_refuse_a_chosen_build_they_cannot_start_and_start_no_other() {
     let fixture = Fixture::new();
     fixture.set_up(PLAY_GAME);
     let mut settings = sandbox_off_settings(&fixture);
+    settings.sandbox_off = false;
     settings.build = Some("fast".to_owned());
     fixture.write_settings(&settings);
-    for arguments in [["--play"].as_slice(), ["print-start"].as_slice()] {
-        let (code, printed, said) = run_with(&fixture, arguments, &[]);
+    let before = tree(&fixture.data());
+    for argument in ["--play", "print-start"] {
+        let (code, printed, said) = run_with(&fixture, &[argument], &[]);
         assert_eq!(
-            (code, printed.as_str(), said.as_str()),
-            (
-                Some(2),
-                "",
-                "sixstar: the build fast chosen to start is not installed\n"
-            ),
-            "{arguments:?}"
+            (code, printed.as_str()),
+            (Some(2), ""),
+            "{argument}: {said}"
         );
+        let problems = said
+            .strip_prefix("sixstar: the game cannot start here: ")
+            .and_then(|line| line.strip_suffix('\n'))
+            .expect("the system check refused the start");
+        assert!(!problems.contains('\n'), "{argument}: {said}");
+        assert!(!problems.split_whitespace().any(|word| word == "fast"));
+        if fs::symlink_metadata("/.flatpak-info").is_ok() {
+            assert!(
+                problems.starts_with("run sixstar outside ") && problems.contains("Flatpak"),
+                "{argument}: {said}"
+            );
+        } else {
+            assert!(
+                problems.split("; ").any(|why| why == "no Wayland session"),
+                "{argument}: {said}"
+            );
+        }
+        assert_eq!(tree(&fixture.data()), before, "{argument}");
+        fixture.assert_no_start();
     }
-    assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
-    assert_eq!(fixture.log_text(), "");
-
-    settings.build = None;
-    fixture.write_settings(&settings);
-    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
-    assert_eq!(code, Some(0), "{said}");
-    assert!(
-        printed.starts_with("program: ") && printed.contains("larp.exe"),
-        "{printed}"
-    );
 }
 
 /// A data folder without the files of the signed list: all of them, 919963378 bytes, are still to

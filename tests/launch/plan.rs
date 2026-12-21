@@ -519,6 +519,31 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
 }
 
 #[test]
+fn an_invalid_resolution_is_refused_even_before_a_valid_override() {
+    let fixture = Fixture::new();
+    for (wayland, extra) in [("1x1", "3840x2160"), ("1920x1080", "1x1")] {
+        let mut settings = sound_off();
+        settings
+            .wayland_driver_options
+            .insert("LARP_RESOLUTION".to_owned(), wayland.to_owned());
+        settings
+            .extra_variables
+            .insert("LARP_RESOLUTION".to_owned(), extra.to_owned());
+        let preset = [setting("LARP_RESOLUTION", "2560x1440")];
+        let Err(PlanError::Setting(fault)) = fixture.plan(&settings, None, &preset) else {
+            panic!("the invalid resolution must stop the start")
+        };
+        assert_eq!(
+            fault,
+            Fault::Value {
+                name: "LARP_RESOLUTION",
+                value: "1x1".to_owned()
+            }
+        );
+    }
+}
+
+#[test]
 fn ntsync_switch_reaches_proton_and_a_variable_of_the_person_comes_after_it() {
     let fixture = Fixture::new();
     let ntsync = |settings: &Settings| {

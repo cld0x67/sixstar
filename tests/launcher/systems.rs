@@ -399,8 +399,9 @@ mod cards {
 /// heap's fix.
 #[cfg(windows)]
 mod windows {
-    use std::env;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{self, Command};
     use std::sync::OnceLock;
@@ -409,9 +410,10 @@ mod windows {
 
     use sixstar::engine::fetch::{self, Cancel};
     use sixstar::engine::hardware::{HeapError, Maker, Problem, Raised};
+    use sixstar::engine::launch;
     use sixstar::engine::list::CardMaker;
     use sixstar::engine::setup::{self, Files, Part, Planned, Ready, SetupError};
-    use sixstar::engine::state::{DataFolder, Settings};
+    use sixstar::engine::state::{DataFolder, Profile, Settings};
     use sixstar::ui::{
         Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, Running, Section, Stage,
         Step,
@@ -656,12 +658,12 @@ mod windows {
         reason = "it has the type of Windows' setup"
     )]
     fn ready_nowhere(
-        _data: &DataFolder,
+        data: &DataFolder,
         _files: &Files,
         _cancel: &Cancel,
         _told: &mut dyn FnMut(setup::Event),
     ) -> Result<Ready, SetupError> {
-        let larp = env::temp_dir().join("sixstar-larp-of-no-test");
+        let larp = data.path().join("uninstalled");
         Ok(Ready {
             larp_exe: larp.join("bin").join("larp.exe"),
             larp: larp.clone(),
@@ -669,6 +671,77 @@ mod windows {
             saves: larp.join("saves"),
             caches: larp.join("caches"),
         })
+    }
+
+    #[test]
+    fn windows_warns_for_the_started_resolution_not_the_wayland_option() {
+        const FULL: &str = "1920x1080";
+        const QHD: &str = "2560x1440";
+        const UHD: &str = "3840x2160";
+        const SHORT_QHD: Option<[&str; 2]> = Some(["7.3", "7.4"]);
+        const SHORT_UHD: Option<[&str; 2]> = Some(["8.3", "8.4"]);
+        for (mib, profile, wayland, extra, output, advice) in [
+            (8593, Some(UHD), FULL, None, UHD, SHORT_UHD),
+            (8594, Some(UHD), FULL, None, UHD, None),
+            (7518, Some(FULL), UHD, None, FULL, None),
+            (7518, None, FULL, None, QHD, SHORT_QHD),
+            (7519, None, UHD, None, QHD, None),
+            (19_999, None, FULL, None, QHD, None),
+            (20_000, None, FULL, None, UHD, None),
+            (8593, Some(FULL), QHD, Some(UHD), UHD, SHORT_UHD),
+            (8594, Some(FULL), QHD, Some(UHD), UHD, None),
+            (7518, Some(UHD), QHD, Some(FULL), FULL, None),
+            (7518, Some(FULL), UHD, Some(QHD), QHD, SHORT_QHD),
+            (7519, Some(FULL), UHD, Some(QHD), QHD, None),
+            (8593, Some(UHD), "1x1", None, UHD, SHORT_UHD),
+        ] {
+            let home = Home::new("windows-output");
+            let mut settings = Settings::default();
+            settings.daily_update_check = false;
+            settings.game_folder = Some(home.game_folder("my-game"));
+            settings.game_exe = Some(home.exe("my-game/game.exe"));
+            settings.profile = Profile::named("very-high".to_owned());
+            for (map, value) in [
+                (&mut settings.profile_switches, profile),
+                (&mut settings.wayland_driver_options, Some(wayland)),
+                (&mut settings.extra_variables, extra),
+            ] {
+                if let Some(value) = value {
+                    map.insert("LARP_RESOLUTION".to_owned(), value.to_owned());
+                }
+            }
+            settings
+                .save(&home.folders().config)
+                .expect("save the settings");
+            let setup = Setup {
+                prepare: ready_nowhere,
+                start: |start| {
+                    let value = start
+                        .variables
+                        .get(OsStr::new("LARP_RESOLUTION"))
+                        .expect("the output in the Windows start");
+                    fs::File::options()
+                        .create_new(true)
+                        .write(true)
+                        .open(start.data_folder.join("resolution"))
+                        .expect("one start")
+                        .write_all(value.as_encoded_bytes())
+                        .expect("record the output");
+                    Err(launch::StartError::AlreadyRunning)
+                },
+                ..Setup::default()
+            };
+            let check = FakeCheck::four_k(Maker::Nvidia, mib);
+            let mut run = Run::start_with(&home, &check, setup);
+            let stage = run.play_on_small_display();
+            run.until("the start answered", |screen| {
+                matches!(screen.stage, Stage::Failed(_))
+            });
+            let received = fs::read_to_string(home.folders().data.join("resolution"))
+                .expect("the start received its output");
+            assert_eq!(received, output, "{mib}: {profile:?} {wayland} {extra:?}");
+            crate::harness::assert_memory_advice(&stage, advice);
+        }
     }
 
     /// A start that Windows refuses says so with its sentence.

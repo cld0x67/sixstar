@@ -16,8 +16,9 @@ use serde_json::Value;
 
 use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as FetchStep};
+use sixstar::engine::hardware::Maker;
 use sixstar::engine::launch::{self, Desktop, Game, Isolation, Start};
-use sixstar::engine::list::{Lists, Size};
+use sixstar::engine::list::{Accepted, Lists};
 use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
     Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
@@ -591,6 +592,145 @@ fn play_starts_the_game_and_stop_ends_it() {
     run.until("stopped", |screen| screen.stage == Stage::Stopped);
 }
 
+#[path = "../list/bench.rs"]
+#[expect(
+    dead_code,
+    reason = "only the signed list fixture's key is needed here"
+)]
+mod signed;
+
+fn play_at(
+    home: &Home,
+    mib: u64,
+    settings: &Settings,
+    updates: Option<Arc<Updates>>,
+) -> (Stage, String) {
+    keep(home, settings);
+    say(
+        home,
+        "stand-in.sh",
+        "printf 'LARP_RESOLUTION=%s\\n' \"$LARP_RESOLUTION\"\necho '[larp exited with code 0]'",
+    );
+    let check = FakeCheck::four_k(Maker::Amd, mib);
+    let setup = Parts {
+        updates,
+        start: |start, desktop, told| {
+            let private = Desktop {
+                host: desktop.host.clone(),
+                environment: BTreeMap::new(),
+                session_bus: None,
+            };
+            launch::start(start, &private, told)
+        },
+        ..parts()
+    };
+    let mut run = Run::start_with(home, &check, setup);
+    let stage = run.play_on_small_display();
+    run.until("closed normally", |screen| screen.stage == Stage::Closed);
+    (stage, run_log(home))
+}
+
+fn assert_output(log: &str, resolution: &str, label: &str) {
+    let values: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("LARP_RESOLUTION="))
+        .collect();
+    assert_eq!(values, [resolution], "{label}");
+}
+
+#[test]
+fn play_and_the_warning_follow_the_last_conflicting_resolution() {
+    const FULL: &str = "1920x1080";
+    const QHD: &str = "2560x1440";
+    const UHD: &str = "3840x2160";
+    const SHORT_QHD: Option<[&str; 2]> = Some(["7.3", "7.4"]);
+    const SHORT_UHD: Option<[&str; 2]> = Some(["8.3", "8.4"]);
+    for (mib, profile, wayland, extra, output, advice) in [
+        (19_999, None, None, None, QHD, None),
+        (20_000, None, None, None, UHD, None),
+        (7518, Some(FULL), Some(QHD), None, QHD, SHORT_QHD),
+        (7519, Some(UHD), Some(QHD), None, QHD, None),
+        (8593, Some(FULL), Some(UHD), None, UHD, SHORT_UHD),
+        (8594, Some(FULL), Some(UHD), None, UHD, None),
+        (7518, Some(UHD), Some(FULL), None, FULL, None),
+        (7518, None, Some(FULL), Some(QHD), QHD, SHORT_QHD),
+        (7519, None, Some(UHD), Some(QHD), QHD, None),
+        (8593, None, Some(QHD), Some(UHD), UHD, SHORT_UHD),
+        (8594, None, Some(QHD), Some(UHD), UHD, None),
+        (7518, Some(UHD), Some(QHD), Some(FULL), FULL, None),
+        (8593, Some(QHD), Some(FULL), Some(UHD), UHD, SHORT_UHD),
+    ] {
+        let home = Home::new("output");
+        let mut settings = picked(&home);
+        settings.profile = Profile::named("very-high".to_owned());
+        for (map, value) in [
+            (&mut settings.profile_switches, profile),
+            (&mut settings.wayland_driver_options, wayland),
+            (&mut settings.extra_variables, extra),
+        ] {
+            if let Some(value) = value {
+                map.insert("LARP_RESOLUTION".to_owned(), value.to_owned());
+            }
+        }
+        let (stage, log) = play_at(&home, mib, &settings, None);
+        assert_output(
+            &log,
+            output,
+            &format!("{mib}: {profile:?} {wayland:?} {extra:?}"),
+        );
+        crate::harness::assert_memory_advice(&stage, advice);
+    }
+}
+
+#[test]
+fn an_extra_resolution_counts_when_the_signed_preset_sets_none() {
+    let key = signed::Key::new();
+    let built_in = include_str!("../../src/engine/list/built-in.json");
+    let mut list: Value = serde_json::from_str(built_in).expect("the built-in list");
+    list["serial"] = 1.into();
+    list["presets"] = serde_json::json!([{
+        "id": "custom", "name": "Custom", "line": "No fixed size.",
+        "memory_from": 0, "ram_from": 8192, "cores_from": 4,
+        "settings": [],
+        "needs": [{
+            "output": {"width": 3840, "height": 2160},
+            "video_memory": 8594, "source": "test"
+        }]
+    }]);
+    let text = list.to_string();
+    let signature = key.sign(text.as_bytes());
+    for (profile, mib, advice) in [
+        (Profile::automatic(), 8593, Some(["8.3", "8.4"])),
+        (Profile::automatic(), 8594, None),
+        (
+            Profile::named("gone".to_owned()),
+            8593,
+            Some(["8.3", "8.4"]),
+        ),
+    ] {
+        let home = Home::new("signed-output");
+        let config = home.folders().config;
+        let mut settings = picked(&home);
+        settings.profile = profile;
+        settings.extra_variables = map(&[("LARP_RESOLUTION", "3840x2160")]);
+        let mut lists = Lists::open_from(&config, &key.public, built_in).expect("the test list");
+        assert_eq!(
+            lists.accept(text.as_bytes(), &signature).unwrap(),
+            Accepted::New
+        );
+        let [preset] = lists.current().presets.as_slice() else {
+            panic!("the list must offer the test preset alone")
+        };
+        assert_eq!(preset.id, "custom");
+        assert_eq!(preset.settings, []);
+        let updates =
+            Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+        let (stage, log) = play_at(&home, mib, &settings, Some(Arc::new(updates)));
+        assert_output(&log, "3840x2160", "the accepted preset");
+        crate::harness::assert_memory_advice(&stage, advice);
+    }
+}
+
 type Pairs = &'static [(&'static str, &'static str)];
 type ResolutionCase = (
     &'static str,
@@ -809,42 +949,12 @@ fn play_and_its_warning_use_the_final_output() {
         settings.profile_switches = map(profile_switches);
         settings.wayland_driver_options = map(wayland_driver_options);
         settings.extra_variables = map(extra_variables);
-        keep(&home, &settings);
-        say(
-            &home,
-            "stand-in.sh",
-            "env | sort\necho '[larp exited with code 0]'",
-        );
-        let check = FakeCheck {
-            display: Some(Size {
-                width: 3840,
-                height: 2160,
-            }),
-            threads: Some(24),
-            ..FakeCheck::default()
-        };
-        let mut card = crate::harness::card(sixstar::engine::hardware::Maker::Amd);
-        card.video_memory = mib << 20;
-        *check.card.lock().expect("the card") = Some(card);
-        let mut run = Run::start_with(&home, &check, parts());
-        run.launcher.shown_on(1920, 1080);
-        let screen = run.until("the check finished", |screen| {
-            matches!(screen.stage, Stage::Ready | Stage::Advised(_))
-        });
+        let (stage, log) = play_at(&home, mib, &settings, None);
+        assert_output(&log, resolution, label);
         match warning {
-            Some(sentence) => {
-                assert_eq!(screen.stage, Stage::Advised(sentence.to_owned()), "{label}");
-            }
-            None => assert_eq!(screen.stage, Stage::Ready, "{label}"),
+            Some(sentence) => assert_eq!(stage, Stage::Advised(sentence.to_owned()), "{label}"),
+            None => assert_eq!(stage, Stage::Ready, "{label}"),
         }
-        run.handle(Event::Play);
-        run.until("closed normally", |screen| screen.stage == Stage::Closed);
-        let log = run_log(&home);
-        let values: Vec<_> = log
-            .lines()
-            .filter_map(|line| line.strip_prefix("LARP_RESOLUTION="))
-            .collect();
-        assert_eq!(values, [resolution], "{label}: {log}");
     }
 }
 
@@ -868,29 +978,14 @@ fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_refused_at_start(
                 .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
         }
         keep(&home, &settings);
-        say(
-            &home,
-            "stand-in.sh",
-            "env | sort\necho '[larp exited with code 0]'",
-        );
-        let check = FakeCheck {
-            display: Some(Size {
-                width: 3840,
-                height: 2160,
-            }),
-            threads: Some(24),
-            ..FakeCheck::default()
+        let check = FakeCheck::four_k(Maker::Amd, 7518);
+        let setup = Parts {
+            start: |_, _, _| panic!("a refused resolution reached the game start"),
+            ..parts()
         };
-        let mut card = crate::harness::card(sixstar::engine::hardware::Maker::Amd);
-        card.video_memory = 7518 << 20;
-        *check.card.lock().expect("the card") = Some(card);
-        let mut run = Run::start_with(&home, &check, parts());
-        run.launcher.shown_on(1920, 1080);
-        let screen = run.until("the check finished", |screen| {
-            matches!(screen.stage, Stage::Ready | Stage::Advised(_))
-        });
-        assert_eq!(screen.stage, Stage::Advised(short.to_owned()), "{label}");
-        run.handle(Event::Play);
+        let mut run = Run::start_with(&home, &check, setup);
+        let stage = run.play_on_small_display();
+        assert_eq!(stage, Stage::Advised(short.to_owned()), "{label}");
         run.until("refused", |screen| {
             screen.stage == Stage::Failed(FAULT.to_owned())
         });

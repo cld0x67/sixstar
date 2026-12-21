@@ -469,15 +469,10 @@ pub(super) fn pick_and_launch<'a>(
     (picked, launch)
 }
 
-/// The launch with the Proton page's Wayland driver options and extra variables over it, in the
-/// order the start writes them: Wayland driver options first, then extra variables, each valid
-/// value overriding the one before. A value the settings table refuses is left out.
-pub(super) fn with_page_settings(
-    mut launch: Launch,
-    wayland_driver_options: &BTreeMap<String, String>,
-    extra_variables: &BTreeMap<String, String>,
-) -> Launch {
-    for (name, value) in wayland_driver_options.iter().chain(extra_variables) {
+/// Advice uses the last valid override in the platform's launch order. The start itself refuses
+/// invalid settings instead of dropping them.
+pub(super) fn with_page_settings(mut launch: Launch, settings: &Settings) -> Launch {
+    for (name, value) in settings.launch_overrides() {
         let Ok(setting) = Setting::new(name, value) else {
             continue;
         };

@@ -39,7 +39,7 @@ use sixstar::ui::PortalError;
 use sixstar::ui::RaiseShaderHeap;
 use sixstar::ui::{Event, InstallBuild, Launcher, LookUp, Parts, Portal, Screen};
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::ui::{Prepare, StartGame};
+use sixstar::ui::{Page, Prepare, Stage, StartGame};
 #[cfg(target_os = "linux")]
 use sixstar::ui::{ResetWindowsFolder, Winecfg};
 
@@ -195,6 +195,20 @@ impl FakeCheck {
         check
     }
 
+    pub(crate) fn four_k(maker: Maker, mib: u64) -> Self {
+        let mut card = card(maker);
+        card.video_memory = mib << 20;
+        Self {
+            card: Arc::new(Mutex::new(Some(card))),
+            display: Some(Size {
+                width: 3840,
+                height: 2160,
+            }),
+            threads: Some(24),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn asked(&self) -> Vec<Needs> {
         self.asked.lock().expect("what the check was asked").clone()
     }
@@ -218,6 +232,21 @@ impl FakeCheck {
             asked = guard;
         }
         asked.clone()
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn assert_memory_advice(stage: &Stage, expected: Option<[&str; 2]>) {
+    match (stage, expected) {
+        (Stage::Ready, None) => {}
+        (Stage::Advised(line), Some(amounts)) => {
+            let shown: Vec<_> = line
+                .split_whitespace()
+                .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+                .collect();
+            assert_eq!(shown, amounts);
+        }
+        _ => panic!("expected memory advice {expected:?}, got {stage:?}"),
     }
 }
 
@@ -412,6 +441,22 @@ impl Run {
                 }
             }
         }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn play_on_small_display(&mut self) -> Stage {
+        self.launcher.shown_on(1920, 1080);
+        // A ready screen can already be queued before the worker knows the window's display.
+        self.handle(Event::OpenSettings);
+        self.until("settings", |screen| {
+            matches!(screen.page, Page::Settings(_))
+        });
+        self.handle(Event::Back);
+        let screen = self.until("Play after the check", |screen| {
+            screen.page == Page::Main && matches!(screen.stage, Stage::Ready | Stage::Advised(_))
+        });
+        self.handle(Event::Play);
+        screen.stage
     }
 
     /// The next screen shown.

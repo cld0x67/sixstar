@@ -154,6 +154,14 @@ pub enum PlanError {
     NoWaylandSession,
 }
 
+impl Settings {
+    pub(crate) fn launch_overrides(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.wayland_driver_options
+            .iter()
+            .chain(&self.extra_variables)
+    }
+}
+
 /// Builds what larp is started with. Reads a few of larp's and Proton's files, and writes nothing.
 ///
 /// # Errors
@@ -208,11 +216,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     } else {
         variables.set("PROTON_NO_NTSYNC", "1");
     }
-    for (name, value) in settings
-        .wayland_driver_options
-        .iter()
-        .chain(&settings.extra_variables)
-    {
+    for (name, value) in settings.launch_overrides() {
         let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
         match setting.allowed().place {
             Place::Variable => variables.set(setting.name(), setting.value()),
