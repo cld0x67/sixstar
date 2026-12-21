@@ -371,6 +371,52 @@ jobs:
           path: |
             target/release/sixstar
             target/release/sixstar.exe
+      - name: test build selection with a symlinked temporary folder
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/dev-play-paths'
+        shell: bash
+        run: |
+          set -euo pipefail # Stop on setup errors, but collect test failures below.
+          # Actions compares strings without regard to case.
+          [ "$GITHUB_REF" = refs/heads/dev-play-paths ] || exit 0
+          [ "$GITHUB_EVENT_NAME" = push ] || exit 0
+          [ "$RUNNER_OS" = Linux ] || exit 0
+          command -v cargo >/dev/null || { printf 'cargo is missing\n' >&2; exit 1; }
+
+          root=$(mktemp -d -p "${RUNNER_TEMP:?}")
+          trap 'rm -rf -- "${root:?}"' EXIT
+          mkdir -- "$root/real"
+          ln -s -- "$root/real" "$root/via"
+          identity() {
+            stat -c '%d:%i:%w' -- "$root/via" "$root/real"
+          }
+          original=$(identity)
+          failed=0
+          run_picker() {
+            local test="ui::launcher::builds::tests::$1" current status
+            # Check the inherited spelling in the process that will exec cargo.
+            TMPDIR="$root/via" bash -euc '
+              [[ "$TMPDIR" == "$1/via" && -L "$TMPDIR" && -d "$1/real" && ! -L "$1/real" && "$TMPDIR" -ef "$1/real" ]] || {
+                printf "Expected TMPDIR=%q -> %q, got %q.\n" "$1/via" "$1/real" "$TMPDIR" >&2
+                exit 1
+              }
+              printf "%s: TMPDIR=%q -> %q\n" "$2" "$TMPDIR" "$1/real"
+              exec cargo nextest run --locked --release --lib --all-features \
+                -E "binary(=sixstar) and test(=$2)" --no-tests fail --no-fail-fast
+            ' bash "$root" "$test" || {
+              status=$?
+              printf 'Failed %s (exit %s)\n' "$test" "$status" >&2
+              failed=1
+            }
+            current=$(identity)
+            if [[ "$current" != "$original" ]]; then
+              printf 'The temporary folder or its link changed during %s.\n' "$test" >&2
+              exit 1
+            fi
+          }
+          run_picker a_consent_taken_before_a_reorder_installs_only_its_build
+          run_picker a_consent_taken_before_a_rename_acts_and_a_changed_source_needs_a_fresh_one
+          run_picker an_install_whose_source_changes_keeps_hidden_progress_and_recovers
+          exit "$failed"
 
   deny:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
