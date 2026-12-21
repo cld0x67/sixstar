@@ -1756,6 +1756,327 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
     assert!(!fixture.data().join("tools/build-fast").exists());
 }
 
+/// The fixture's data folder as the worker resolves it, with the test root canonical.
+fn recorded_target(fixture: &Fixture) -> std::path::PathBuf {
+    let root = fs::canonicalize(fixture.root.path()).expect("the test root");
+    root.join("data")
+}
+
+/// Whether the screen names work under way.
+fn has_unavailable(screen: &Screen) -> bool {
+    screen
+        .builds
+        .unavailable
+        .as_deref()
+        .is_some_and(|sentence| !sentence.is_empty())
+}
+
+/// What a recorded look-up or install saw: the build's id and source, and for an install the
+/// data folder it wrote into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Recorded {
+    id: String,
+    repository: String,
+    executable: String,
+    target: Option<std::path::PathBuf>,
+}
+
+impl Recorded {
+    /// What a call saw of `build`, with `target` for an install.
+    fn of(build: &Build, target: Option<&Path>) -> Self {
+        Self {
+            id: build.id.clone(),
+            repository: build.repository.clone(),
+            executable: build.executable.clone(),
+            target: target.map(Path::to_path_buf),
+        }
+    }
+
+    /// What a call should see of the list entry `entry`, with `target` for an install.
+    fn from_entry(entry: &Value, target: Option<&Path>) -> Self {
+        Self {
+            id: entry["id"].as_str().expect("the build's id").to_owned(),
+            repository: entry["repository"]
+                .as_str()
+                .expect("the build's repository")
+                .to_owned(),
+            executable: entry["executable"]
+                .as_str()
+                .expect("the build's executable")
+                .to_owned(),
+            target: target.map(Path::to_path_buf),
+        }
+    }
+}
+
+/// Records every look-up and install it passes to a worker.
+struct Recording {
+    calls: Arc<Mutex<Vec<Recorded>>>,
+}
+
+impl Recording {
+    fn new() -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// A look-up that records its build and finds `release`.
+    fn look_up(&self, release: &Release) -> Arc<LookUp> {
+        let calls = Arc::clone(&self.calls);
+        let release = release.clone();
+        Arc::new(
+            move |build: &Build, _: &fetch::Cancel| -> Result<Release, LookupError> {
+                calls
+                    .lock()
+                    .expect("the call log")
+                    .push(Recorded::of(build, None));
+                Ok(release.clone())
+            },
+        )
+    }
+
+    /// An install that records its build and data folder, then runs `real`.
+    fn install(&self, real: Arc<InstallBuild>) -> Arc<InstallBuild> {
+        let calls = Arc::clone(&self.calls);
+        Arc::new(
+            move |data: &DataFolder,
+                  build: &Build,
+                  release: &Release,
+                  cancel: &fetch::Cancel,
+                  progress: &mut dyn FnMut(Fetched)| {
+                calls
+                    .lock()
+                    .expect("the call log")
+                    .push(Recorded::of(build, Some(data.path())));
+                real(data, build, release, cancel, progress)
+            },
+        )
+    }
+
+    /// A worker over `builds` recording every look-up and real install of `served`.
+    fn direct(&self, fixture: &Fixture, builds: &[Value], served: &Served) -> Direct {
+        self.direct_with(fixture, builds, served, installing(&[served]))
+    }
+
+    /// A worker over `builds` recording every look-up and install, with `install` in place of
+    /// the real one.
+    fn direct_with(
+        &self,
+        fixture: &Fixture,
+        builds: &[Value],
+        served: &Served,
+        install: Arc<InstallBuild>,
+    ) -> Direct {
+        Direct::start(
+            fixture,
+            Some(Maker::Nvidia),
+            updates(&fixture.folders.config, builds),
+            self.look_up(&served.release),
+            self.install(install),
+        )
+    }
+
+    /// The look-ups and installs seen so far, in the order they ran.
+    fn calls(&self) -> Vec<Recorded> {
+        self.calls.lock().expect("the call log").clone()
+    }
+}
+
+/// A consent taken before a pure reorder of the list still installs the build it was taken for
+/// on its same source and target, and nothing is done to another build.
+#[test]
+fn a_consent_taken_before_a_reorder_installs_only_its_build() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let recording = Recording::new();
+    let fast_build = fast();
+    let wide_build = entry("wide", "Wide", &[], &[]);
+    let mut direct = recording.direct(&fixture, &[fast_build.clone(), wide_build.clone()], &v1);
+    let screen = direct.screen();
+    assert_eq!(
+        screen
+            .builds
+            .cards
+            .iter()
+            .map(|card| card.id.clone())
+            .collect::<Vec<_>>(),
+        [
+            BuildRef::Official,
+            BuildRef::Id("fast".to_owned()),
+            BuildRef::Id("wide".to_owned()),
+        ]
+    );
+    let consent = consent_for(&screen, "fast");
+
+    // Only the order of the list changes.
+    direct.swap_list(updates(
+        &fixture.folders.config,
+        &[wide_build, fast_build.clone()],
+    ));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("wide".to_owned()));
+    assert_eq!(screen.builds.cards[2].id, BuildRef::Id("fast".to_owned()));
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let screen = direct.pump("Fast installed after the reorder", |screen| {
+        screen
+            .builds
+            .cards
+            .get(2)
+            .is_some_and(|card| card.id == BuildRef::Id("fast".to_owned()) && card.installed)
+    });
+    assert_eq!(screen.builds.cards[1], listed("wide", "Wide"));
+    assert_eq!(screen.builds.cards[2], installed("v1"));
+    let target = recorded_target(&fixture);
+    assert_eq!(
+        recording.calls(),
+        [
+            Recorded::from_entry(&fast_build, None),
+            Recorded::from_entry(&fast_build, Some(target.as_path())),
+        ]
+    );
+    assert!(
+        fixture
+            .data()
+            .join("tools/build-fast/v1/files/bin/run.exe")
+            .exists()
+    );
+    assert!(!fixture.data().join("tools/build-wide").exists());
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+}
+
+/// A consent taken before only a build's display name changes still installs that build; a
+/// changed repository makes the old consent do nothing and a fresh one installs it.
+#[test]
+fn a_consent_taken_before_a_rename_acts_and_a_changed_source_needs_a_fresh_one() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let recording = Recording::new();
+    let fast_build = fast();
+    let wide_build = entry("wide", "Wide", &[], &[]);
+    let mut direct = recording.direct(&fixture, &[fast_build.clone(), wide_build.clone()], &v1);
+    let screen = direct.screen();
+    let consent = consent_for(&screen, "fast");
+    let wide_consent = consent_for(&screen, "wide");
+    let target = recorded_target(&fixture);
+
+    // Only Fast's display name changes.
+    let mut renamed = fast_build.clone();
+    renamed["name"] = json!("Fast Renamed");
+    direct.swap_list(updates(
+        &fixture.folders.config,
+        &[renamed.clone(), wide_build.clone()],
+    ));
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards[1].id, BuildRef::Id("fast".to_owned()));
+    assert_eq!(screen.builds.cards[1].name, "Fast Renamed");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let screen = direct.pump("the renamed Fast installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(1)
+            .is_some_and(|card| card.id == BuildRef::Id("fast".to_owned()) && card.installed)
+    });
+    assert_eq!(
+        screen.builds.cards[1],
+        BuildCard {
+            name: "Fast Renamed".to_owned(),
+            ..installed("v1")
+        }
+    );
+    assert!(!screen.builds.cards[2].installed);
+    assert_eq!(
+        recording.calls(),
+        [
+            Recorded::from_entry(&fast_build, None),
+            Recorded::from_entry(&fast_build, Some(target.as_path())),
+        ]
+    );
+    assert!(
+        fixture
+            .data()
+            .join("tools/build-fast/v1/files/bin/run.exe")
+            .exists()
+    );
+    assert!(!fixture.data().join("tools/build-wide").exists());
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+
+    // Wide's repository changes under the consent taken before.
+    let mut moved = wide_build;
+    moved["repository"] = json!("https://forge.example/maker/wide-moved");
+    direct.swap_list(updates(&fixture.folders.config, &[renamed, moved.clone()]));
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        wide_consent,
+        true,
+    ));
+    assert!(direct.worker.shelf.work.is_none());
+    let screen = direct.screen();
+    assert_eq!(
+        recording.calls(),
+        [
+            Recorded::from_entry(&fast_build, None),
+            Recorded::from_entry(&fast_build, Some(target.as_path())),
+        ]
+    );
+    assert!(!screen.builds.cards[2].installed);
+    assert_eq!(screen.builds.cards[2].problem, None);
+    assert!(!fixture.data().join("tools/build-wide").exists());
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned()])
+    );
+
+    let fresh = consent_for(&screen, "wide");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("wide".to_owned()),
+        fresh,
+        true,
+    ));
+    let screen = direct.pump("moved Wide installed", |screen| {
+        screen
+            .builds
+            .cards
+            .get(2)
+            .is_some_and(|card| card.id == BuildRef::Id("wide".to_owned()) && card.installed)
+    });
+    assert_eq!(screen.builds.cards[2].version.as_deref(), Some("v1"));
+    assert_eq!(
+        recording.calls(),
+        [
+            Recorded::from_entry(&fast_build, None),
+            Recorded::from_entry(&fast_build, Some(target.as_path())),
+            Recorded::from_entry(&moved, None),
+            Recorded::from_entry(&moved, Some(target.as_path())),
+        ]
+    );
+    assert!(
+        fixture
+            .data()
+            .join("tools/build-wide/v1/files/bin/run.exe")
+            .exists()
+    );
+    assert_eq!(
+        fixture.settings().warned_builds,
+        BTreeSet::from(["fast".to_owned(), "wide".to_owned()])
+    );
+}
+
 /// The warning answered once is remembered for that build alone; another build's install
 /// without its own answer does nothing.
 #[test]
@@ -2456,6 +2777,202 @@ fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched
             .join("tools/build-fast/v1/files/bin/run.exe")
             .exists()
     );
+}
+
+/// A build whose repository or executable changes while its install runs keeps its known
+/// progress hidden, ignores the old result and error, stops when canceled, and permits current
+/// work once it ends.
+#[test]
+fn an_install_whose_source_changes_keeps_hidden_progress_and_recovers() {
+    for change in ["repository", "executable"] {
+        let fixture = Fixture::new();
+        let v1 = served_of(
+            "v1",
+            100,
+            &[
+                ("bin/run.exe", b"run".as_slice()),
+                ("bin/other.exe", b"other".as_slice()),
+            ],
+        );
+        let initial = fast();
+        let mut moved = initial.clone();
+        if change == "repository" {
+            moved["repository"] = json!("https://forge.example/maker/fast-moved");
+        } else {
+            moved["executable"] = json!("bin/other.exe");
+        }
+        let recording = Recording::new();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let started_tx = Arc::new(Mutex::new(started_tx));
+        let (progress_tx, progress_rx) = mpsc::channel::<()>();
+        let progress_rx = Arc::new(Mutex::new(Some(progress_rx)));
+        let (finish_tx, finish_rx) = mpsc::channel::<()>();
+        let finish_rx = Arc::new(Mutex::new(Some(finish_rx)));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let real = installing(&[&v1]);
+        let old_source = Recorded::from_entry(&initial, None);
+        let install: Arc<InstallBuild> = {
+            let started_tx = Arc::clone(&started_tx);
+            let progress_rx = Arc::clone(&progress_rx);
+            let finish_rx = Arc::clone(&finish_rx);
+            let cancelled = Arc::clone(&cancelled);
+            Arc::new(
+                move |data: &DataFolder,
+                      build: &Build,
+                      release: &Release,
+                      cancel: &fetch::Cancel,
+                      progress: &mut dyn FnMut(Fetched)| {
+                    if Recorded::of(build, None) == old_source {
+                        let _ = started_tx.lock().expect("the started sender").send(());
+                        let go = progress_rx
+                            .lock()
+                            .expect("the progress gate")
+                            .take()
+                            .expect("one gated progress");
+                        go.recv_timeout(WAIT).expect("the test's progress go");
+                        progress(Fetched {
+                            step: Step::Downloading,
+                            done: 41,
+                            total: 100,
+                        });
+                        let finish = finish_rx
+                            .lock()
+                            .expect("the finish gate")
+                            .take()
+                            .expect("one gated finish");
+                        finish.recv_timeout(WAIT).expect("the test's finish go");
+                        cancelled.store(cancel.is_cancelled(), Ordering::SeqCst);
+                        Err(InstallError::DiskFull {
+                            path: std::path::PathBuf::from("data"),
+                        })
+                    } else {
+                        real(data, build, release, cancel, progress)
+                    }
+                },
+            )
+        };
+        let mut direct =
+            recording.direct_with(&fixture, std::slice::from_ref(&initial), &v1, install);
+        let screen = direct.screen();
+        let consent = consent_for(&screen, "fast");
+        direct.handle(Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent,
+            true,
+        ));
+        let working = direct.pump("the install started", |screen| {
+            screen.builds.cards.get(1).and_then(|card| card.work) == Some(BuildWork::Starting)
+        });
+        assert!(working.builds.busy, "{change}");
+        assert_eq!(working.builds.hidden_work, None, "{change}");
+        assert_eq!(working.builds.unavailable, None, "{change}");
+        started_rx
+            .recv_timeout(WAIT)
+            .expect("the install reached its operation");
+        direct.pump("the old source found its release", |screen| {
+            screen
+                .builds
+                .cards
+                .get(1)
+                .is_some_and(|card| card.offer.is_some())
+        });
+        // Change only the build's source for the same id while work is under way.
+        direct.swap_list(updates(
+            &fixture.folders.config,
+            std::slice::from_ref(&moved),
+        ));
+        let hidden = direct.screen();
+        let card = &hidden.builds.cards[1];
+        assert_eq!(card.id, BuildRef::Id("fast".to_owned()), "{change}");
+        assert_eq!(card.work, None, "{change}");
+        assert!(!card.installed, "{change}");
+        assert_eq!(card.offer, None, "{change}");
+        assert_eq!(card.problem, None, "{change}");
+        assert!(hidden.builds.busy, "{change}");
+        assert_eq!(
+            hidden.builds.hidden_work,
+            Some(BuildWork::Starting),
+            "{change}"
+        );
+        assert!(has_unavailable(&hidden), "{change}");
+        progress_tx
+            .send(())
+            .expect("let the install report progress");
+        let progressed = direct.pump("the hidden install reported progress", |screen| {
+            screen.builds.hidden_work
+                == Some(BuildWork::Installing(Progress::Active {
+                    done: 41,
+                    total: 100,
+                }))
+        });
+        assert_eq!(progressed.builds.cards[1].work, None, "{change}");
+        assert_eq!(progressed.builds.cards[1].offer, None, "{change}");
+        assert_eq!(progressed.builds.cards[1].problem, None, "{change}");
+        assert!(progressed.builds.busy, "{change}");
+        assert!(has_unavailable(&progressed), "{change}");
+        direct.handle(Event::CancelBuild);
+        finish_tx.send(()).expect("let the install finish");
+        let ended = direct.wait("the hidden install ended", |worker| {
+            worker.shelf.work.is_none()
+        });
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "{change}: cancellation did not reach the install"
+        );
+        assert!(!ended.builds.busy, "{change}");
+        assert_eq!(ended.builds.hidden_work, None, "{change}");
+        assert_eq!(ended.builds.unavailable, None, "{change}");
+        assert_eq!(ended.builds.cards[1].work, None, "{change}");
+        assert_eq!(ended.builds.cards[1].problem, None, "{change}");
+        assert!(!ended.builds.cards[1].installed, "{change}");
+        assert!(
+            !fixture.data().join("tools/build-fast").exists(),
+            "{change}"
+        );
+
+        let screen = direct.screen();
+        let current = consent_for(&screen, "fast");
+        direct.handle(Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            current,
+            true,
+        ));
+        let installed = direct.pump("the moved Fast installed", |screen| {
+            screen
+                .builds
+                .cards
+                .get(1)
+                .is_some_and(|card| card.installed)
+        });
+        assert!(!installed.builds.busy, "{change}");
+        assert_eq!(installed.builds.hidden_work, None, "{change}");
+        assert_eq!(
+            installed.builds.cards[1].version.as_deref(),
+            Some("v1"),
+            "{change}"
+        );
+        assert_eq!(installed.builds.cards[1].problem, None, "{change}");
+        let target = recorded_target(&fixture);
+        assert_eq!(
+            recording.calls(),
+            [
+                Recorded::from_entry(&initial, None),
+                Recorded::from_entry(&initial, Some(target.as_path())),
+                Recorded::from_entry(&moved, None),
+                Recorded::from_entry(&moved, Some(target.as_path())),
+            ],
+            "{change}"
+        );
+        let new_executable = moved["executable"].as_str().expect("the moved executable");
+        assert!(
+            fixture
+                .data()
+                .join("tools/build-fast/v1/files")
+                .join(new_executable)
+                .exists(),
+            "{change}"
+        );
+    }
 }
 
 /// An installed, chosen build plays with no look-up at all; the release found for its

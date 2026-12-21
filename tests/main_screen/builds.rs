@@ -700,6 +700,132 @@ fn hidden_work_keeps_the_builds_page_busy_and_an_install_cancellable() {
     );
 }
 
+const BUILD_ACTIONS: [&str; 4] = [
+    "Check for updates of the builds",
+    "Install Fast",
+    "Update Wide",
+    "Remove Wide",
+];
+
+/// The Builds page with work under way that no card shows, and its sentence when one names it.
+fn busy_page(hidden_work: Option<BuildWork>, unavailable: Option<&str>) -> Screen {
+    let mut screen = page();
+    screen.builds.busy = true;
+    screen.builds.hidden_work = hidden_work;
+    screen.builds.unavailable = unavailable.map(str::to_owned);
+    screen
+}
+
+/// Hidden install progress keeps one enabled page Cancel, no card Cancel, and one click
+/// cancels once.
+#[test]
+fn hidden_install_progress_has_one_page_cancel_and_no_card_cancel() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    let hidden = busy_page(
+        Some(BuildWork::Installing(Progress::Active {
+            done: 41,
+            total: 100,
+        })),
+        Some(WORK_UNDERWAY),
+    );
+    opened.display(&hidden);
+    assert_eq!(opened.text(WORK_UNDERWAY).color, ERROR);
+    for name in BUILD_ACTIONS {
+        assert!(!opened.control(name).enabled, "{name}");
+    }
+    assert!(
+        !opened
+            .controls()
+            .iter()
+            .any(|node| node.name.starts_with("Cancel the install of"))
+    );
+    let cancel = opened.control("Cancel the install");
+    assert!(cancel.enabled);
+    opened.headless.click(cancel.edges.centre());
+    assert_eq!(opened.events(), [Event::CancelBuild]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        assert!(opened.control("Cancel the install").enabled);
+        opened.assert_tidy_in_view(&format!("hidden install progress at {width}x{height}"));
+    }
+}
+
+/// Busy alone, with no unavailable sentence and no work on a card, blocks conflicting build
+/// actions; once idle the same controls act.
+#[test]
+fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    let busy = busy_page(None, None);
+    assert!(busy.builds.cards.iter().all(|card| card.work.is_none()));
+    opened.display(&busy);
+    assert!(!opened.words().iter().any(|word| word == WORK_UNDERWAY));
+    assert!(
+        !opened
+            .controls()
+            .into_iter()
+            .any(|node| node.name == "Cancel the install")
+    );
+    for name in BUILD_ACTIONS {
+        let control = opened.control(name);
+        assert!(!control.enabled, "{name}");
+        opened.headless.click(control.edges.centre());
+        assert_eq!(opened.events(), [], "{name}");
+    }
+    let select = opened.control("Select Wide");
+    assert!(select.enabled);
+    opened.headless.click(select.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::ChooseBuild(BuildRef::Id("wide".to_owned()))]
+    );
+
+    // Once idle, the same controls work.
+    opened.display(&page());
+    assert!(!opened.words().iter().any(|word| word == WORK_UNDERWAY));
+    for name in BUILD_ACTIONS {
+        assert!(opened.control(name).enabled, "{name}");
+    }
+    opened.headless.click(
+        opened
+            .control("Check for updates of the builds")
+            .edges
+            .centre(),
+    );
+    assert_eq!(opened.events(), [Event::CheckBuilds]);
+    opened
+        .headless
+        .click(opened.control("Update Wide").edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("wide".to_owned()),
+            consent_of("wide"),
+            false
+        )]
+    );
+    opened
+        .headless
+        .click(opened.control("Install Fast").edges.centre());
+    assert_eq!(opened.events(), []);
+    opened.text(ASK_INSTALL);
+    opened
+        .headless
+        .click(opened.control("Cancel").edges.centre());
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Install Fast"));
+    opened
+        .headless
+        .click(opened.control("Remove Wide").edges.centre());
+    assert_eq!(opened.events(), []);
+    opened.text(ASK_REMOVE);
+    opened
+        .headless
+        .click(opened.control("Cancel").edges.centre());
+    assert_eq!(opened.events(), []);
+    assert_eq!(opened.focused().as_deref(), Some("Remove Wide"));
+}
+
 /// Pictures of Play with its cards, of the open sheet and of the Builds page with
 /// installed, not installed and updatable builds, at 760x560 and 1000x680: nothing overlaps or
 /// leaves the window, and every text keeps its contrast.
