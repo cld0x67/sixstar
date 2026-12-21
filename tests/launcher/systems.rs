@@ -696,7 +696,7 @@ mod windows {
     }
 
     fn larp_exe() -> PathBuf {
-        PathBuf::from(r"C:\Sixstar\tools\.setup\larp\v1.3.1+3.2\bin\larp.exe")
+        PathBuf::from(r"C:\SixStar\tools\.setup\larp\v1.3.1+3.2\bin\larp.exe")
     }
 
     fn small_heap(larp: Option<PathBuf>) -> Problem {

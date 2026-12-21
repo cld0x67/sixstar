@@ -15,7 +15,7 @@ use sixstar::ui::{Event, Page, Progress, Readiness, Screen, Section, Stage, Wind
 
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
-const ALREADY_OPEN: &str = "Another Sixstar window is already open.";
+const ALREADY_OPEN: &str = "Another SixStar window is already open.";
 /// The bytes of every part the built-in list names for a first Play: larp, Proton, umu and its
 /// runtime, `SDL3.dll` and the shader compiler's cabinet.
 const FIRST_PLAY: u64 = 919_963_378;

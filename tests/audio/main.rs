@@ -473,7 +473,7 @@ fn game_reaches_no_sound_system_but_its_own_when(hearing: bool, sinks: &str) {
         find /run /tmp -type s | sort
         tail -n +2 /proc/net/unix | grep -c @
         pactl list short sinks | cut -f 2
-        pactl list short clients | grep -c Sixstar
+        pactl list short clients | grep -c SixStar
         for number in 7 8 9; do
             if [ -e /proc/self/fd/$number ]; then echo \"descriptor $number\"; fi
         done";
@@ -676,8 +676,8 @@ fn volume_mixer_shows_one_stream_named_sixstar() {
         assert_eq!(
             names,
             [
-                r#"application.name = "Sixstar""#,
-                r#"media.name = "Sixstar""#
+                r#"application.name = "SixStar""#,
+                r#"media.name = "SixStar""#
             ]
         );
     });

@@ -193,7 +193,7 @@ fn installed_proton_is_used_where_it_lies_and_an_unknown_choice_is_refused() {
     assert_eq!(
         refused,
         Err(
-            "the Proton chosen in Sixstar's window is of a kind this version does not know \
+            "the Proton chosen in SixStar's window is of a kind this version does not know \
              (\"newer\"): choose it again there"
                 .to_owned()
         )

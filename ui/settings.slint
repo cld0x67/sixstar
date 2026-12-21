@@ -919,7 +919,7 @@ component UpdatesSection inherits VerticalLayout {
 
     //the names beside the versions.
     for version in [
-        { name: "Sixstar", value: SettingsView.launcher-version },
+        { name: "SixStar", value: SettingsView.launcher-version },
         { name: "larp", value: SettingsView.larp-version },
         { name: "Proton", value: SettingsView.proton-version },
     ]: Row {
@@ -1622,7 +1622,7 @@ export component Questions inherits Rectangle {
 
     if Question.asking == Asking.close: QuestionBox {
         title: "The game is still running.";
-        text: "Closing Sixstar will stop the game. Unsaved progress may be lost!";
+        text: "Closing SixStar will stop the game. Unsaved progress may be lost!";
         safe-text: "KEEP PLAYING";
         safe-name: "Keep playing";
         risky-text: "STOP AND CLOSE";
@@ -1638,7 +1638,7 @@ export component Questions inherits Rectangle {
     if Question.asking == Asking.install-build: QuestionBox {
         // PLACEHOLDER(copy): the warning before a build from its maker's release is installed,
         // and its two buttons.
-        text: "Sixstar doesn't check " + Question.build-name + ": it comes straight from its maker. Install it?";
+        text: "SixStar doesn't check " + Question.build-name + ": it comes straight from its maker. Install it?";
         safe-text: "CANCEL";
         safe-name: "Cancel";
         risky-text: "INSTALL";

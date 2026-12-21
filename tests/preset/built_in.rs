@@ -877,7 +877,7 @@ fn fixes_for_the_game_files_say_the_game_files() {
     assert_eq!(
         missing.remedy,
         Remedy::Step(
-            "Copy the game's files again from a complete copy, and pick that folder in Sixstar."
+            "Copy the game's files again from a complete copy, and pick that folder in SixStar."
                 .to_owned()
         )
     );

@@ -24,7 +24,7 @@ export struct BuildCardView {
     install: string,
     /// What a screen reader calls that button.
     install-name: string,
-    /// Installing it asks first whether to take a build Sixstar does not check.
+    /// Installing it asks first whether to take a build SixStar does not check.
     ask-first: bool,
     /// REMOVE stands on its card.
     removable: bool,
@@ -58,7 +58,7 @@ export global BuildsView {
     in property <bool> can-cancel-hidden;
 
     callback choose(official: bool, id: string);
-    /// `warned`: the person answered the warning that Sixstar does not check the build.
+    /// `warned`: the person answered the warning that SixStar does not check the build.
     callback install(official: bool, id: string, consent: string, warned: bool);
     /// The person confirmed the removal.
     callback remove(official: bool, id: string, consent: string);

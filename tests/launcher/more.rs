@@ -16,7 +16,7 @@ use crate::{FakeCheck, Home, Run, Setup};
 const D1: &str = "The data folder needs a full path, starting with /. Change it in More settings.";
 const D2: &str = "The data folder is a file. Choose a different one in More settings.";
 const D3: &str = "The data folder can't be in or around the game folder. Choose a different one in More settings.";
-const D4: &str = "The data folder can't overlap Sixstar's settings folder. Choose a different one \
+const D4: &str = "The data folder can't overlap SixStar's settings folder. Choose a different one \
                   in More settings.";
 const D5: &str =
     "No permission to write to the data folder. Choose a different one in More settings.";
@@ -341,7 +341,7 @@ fn a_data_folder_another_launcher_uses_is_refused_beside_the_row() {
     let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
     checked(&mut run);
     run.handle(Event::ChooseDataFolder);
-    let in_use = "Another Sixstar window is already open.";
+    let in_use = "Another SixStar window is already open.";
     let shown = run.until("refused", |screen| {
         screen.more.folders.data_folder_problem.as_deref() == Some(in_use)
     });
@@ -451,7 +451,7 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
                 "{root} would expose your whole home folder to the game. Choose a subfolder."
             )),
             Some(format!(
-                "{root}/config would expose Sixstar's settings to the game. Choose a subfolder."
+                "{root}/config would expose SixStar's settings to the game. Choose a subfolder."
             )),
             Some("/etc would expose system files to the game. Choose a subfolder.".to_owned()),
             Some(format!(
@@ -579,7 +579,7 @@ pub(crate) fn proton(folder: &Path, runtime: Option<&str>) {
     }
 }
 
-/// The runtime GE-Proton 11 asks for, which Sixstar brings, and the one older releases ask for.
+/// The runtime GE-Proton 11 asks for, which SixStar brings, and the one older releases ask for.
 pub(crate) const STEAM_RUNTIME_4: &str = "4183110";
 const STEAM_RUNTIME_3: &str = "1628350";
 

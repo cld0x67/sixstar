@@ -13,7 +13,7 @@ use sixstar::ui::{Access, Event, Origin, Screen, Slot, Stage, Which};
 
 use crate::{FakeCheck, Home, Run, Setup};
 
-const ALREADY_OPEN: &str = "Another Sixstar window is already open.";
+const ALREADY_OPEN: &str = "Another SixStar window is already open.";
 
 /// A launcher on folders that an earlier one in this test held, and its first screen after the
 /// check. The earlier one lets go of them on its own thread, and for a moment a child process that

@@ -26,7 +26,7 @@ const KEYBOARD_DEVICE: &str = "pci0000:00/usb1/1-3/1-3:1.0/input/input31";
 const KEYBOARD_ID: (&str, &str) = ("046d", "c31c");
 /// The name the watch's thread carries.
 const WATCH_THREAD: &str = "pad watch\n";
-const BEST_EFFORT: &str = "Sixstar's report of a game. The user name, the host name and the home \
+const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
                            folder are taken out where they were found; that is best effort, so read \
                            it before you share it.";
 
@@ -184,7 +184,7 @@ fn a_keyboard_that_takes_a_passed_pads_number_stops_the_game_as_stop_does_and_sa
         outcome.report(&about(), &zebra()),
         format!(
             "{BEST_EFFORT}\nlauncher: sixstar {}\nlarp: v1.3.0\nProton: GE-Proton10-25\ncard: \
-             unknown\nverdict: stopped by Sixstar's controller watch\nthe last lines of the \
+             unknown\nverdict: stopped by SixStar's controller watch\nthe last lines of the \
              log:\n",
             env!("CARGO_PKG_VERSION")
         )

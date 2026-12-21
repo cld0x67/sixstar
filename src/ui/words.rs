@@ -78,7 +78,7 @@ enum Round {
 }
 
 /// The line under Play for a card with less video memory than the preset needs at the size the
-/// game is started with. What happened to the preset follows: Sixstar picked it, or the person did.
+/// game is started with. What happened to the preset follows: SixStar picked it, or the person did.
 pub(crate) fn short(picked: &Picked<'_>, short: &Short) -> String {
     use Round::{Down, Up};
     let found = format!(
@@ -104,8 +104,8 @@ pub(crate) fn no_sandbox(platform: Platform) -> Option<String> {
     ))
 }
 
-/// The permanent mark of a system nobody played the game on through Sixstar; `None` on Linux.
-// PLACEHOLDER(copy): the mark on a system nobody played the game on through Sixstar.
+/// The permanent mark of a system nobody played the game on through SixStar; `None` on Linux.
+// PLACEHOLDER(copy): the mark on a system nobody played the game on through SixStar.
 pub(crate) fn untested_system(platform: Platform) -> Option<String> {
     system_name(platform).map(|system| format!("Untested on {system}."))
 }
@@ -241,12 +241,12 @@ pub(crate) fn problem(problem: &Problem) -> String {
             format!("The sandbox needs a Wayland session. Log in to one, {TURN_SANDBOX_OFF}")
         }
         // PLACEHOLDER(copy): the two sentences below.
-        Problem::FlatpakSandbox { steam: true } => "Sixstar runs inside Flatpak Steam's sandbox, \
-                                                    where it can't build its own: start Sixstar \
+        Problem::FlatpakSandbox { steam: true } => "SixStar runs inside Flatpak Steam's sandbox, \
+                                                    where it can't build its own: start SixStar \
                                                     outside Flatpak."
             .to_owned(),
-        Problem::FlatpakSandbox { steam: false } => "Sixstar runs inside a Flatpak sandbox, where \
-                                                     it can't build its own: start Sixstar \
+        Problem::FlatpakSandbox { steam: false } => "SixStar runs inside a Flatpak sandbox, where \
+                                                     it can't build its own: start SixStar \
                                                      outside Flatpak."
             .to_owned(),
         Problem::MissingProgram { program, package } => missing_program(program, *package),
@@ -621,7 +621,7 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
             FAULT.to_owned()
         }
         StartError::DataFolder(Data::OverlapsConfigFolder { .. }) => {
-            format!("The data folder can't overlap Sixstar's settings folder. {choose}")
+            format!("The data folder can't overlap SixStar's settings folder. {choose}")
         }
         StartError::DataFolder(Data::NotWritable { .. }) => "No permission to write to the data \
                                                               folder. Choose a different one in \
@@ -641,7 +641,7 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
             format!("Can't open the settings folder {}.", shown_path(path, home))
         }
         StartError::ConfigInUse { .. } | StartError::DataInUse { .. } => {
-            "Another Sixstar window is already open.".to_owned()
+            "Another SixStar window is already open.".to_owned()
         }
         // W1's line for the slots, which the window shows before it judges anything.
         StartError::GameNotChosen => {
@@ -653,16 +653,16 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
 }
 
 /// J5: the game's files lie inside the data folder.
-pub(crate) const GAME_IN_DATA_FOLDER: &str = "The game files are inside Sixstar's data folder. \
+pub(crate) const GAME_IN_DATA_FOLDER: &str = "The game files are inside SixStar's data folder. \
                                               Move the game somewhere else, or choose a different \
                                               data folder in More settings.";
 
 pub(crate) fn folder_error(error: &FolderError) -> String {
     match error {
         FolderError::NoHome { .. } => {
-            "Can't find your home folder. Start Sixstar from your desktop's menu.".to_owned()
+            "Can't find your home folder. Start SixStar from your desktop's menu.".to_owned()
         }
-        // PLACEHOLDER(copy): the line when Sixstar can't find its settings or data folder.
+        // PLACEHOLDER(copy): the line when SixStar can't find its settings or data folder.
         FolderError::WindowsVariable { folder, .. } | FolderError::HomeVariable { folder, .. } => {
             let what = if *folder == "config" {
                 "settings"
@@ -670,7 +670,7 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
                 folder
             };
             format!(
-                "Sixstar can't find its {what} folder. Start it from your \
+                "SixStar can't find its {what} folder. Start it from your \
                  desktop's menu."
             )
         }
@@ -685,11 +685,11 @@ pub(crate) fn recovered(recovered: &Recovered, home: Option<&Path>) -> String {
         .map(|kept| shown_path(kept, home));
     match (&recovered.reason, kept) {
         (Unreadable::Version(_), Some(kept)) => format!(
-            "Your settings are from a newer Sixstar. Using the recommended ones. Newer file kept \
+            "Your settings are from a newer SixStar. Using the recommended ones. Newer file kept \
              as {kept}."
         ),
         (Unreadable::Version(_), None) => {
-            "Your settings are from a newer Sixstar. Using the recommended ones.".to_owned()
+            "Your settings are from a newer SixStar. Using the recommended ones.".to_owned()
         }
         (Unreadable::Io(_) | Unreadable::Format(_), Some(kept)) => format!(
             "Couldn't read your settings. Using the recommended ones. Old file kept as {kept}."
@@ -731,7 +731,7 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
             let what = if protected == home {
                 "your whole home folder"
             } else if protected == config {
-                "Sixstar's settings"
+                "SixStar's settings"
             } else {
                 "system files"
             };
@@ -880,7 +880,7 @@ pub(crate) fn build_step(name: &str, version: &str) -> String {
 // PLACEHOLDER(copy): the name of larp's own release on its card.
 pub(crate) const OFFICIAL_BUILD: &str = "larp (official)";
 // PLACEHOLDER(copy): the line under the name of larp's own release on the Builds page.
-pub(crate) const OFFICIAL_LINE: &str = "Checked against Sixstar's signed list.";
+pub(crate) const OFFICIAL_LINE: &str = "Checked against SixStar's signed list.";
 // PLACEHOLDER(copy): a build's state on its card, without a version.
 pub(crate) const NOT_INSTALLED: &str = "Not installed";
 
@@ -1238,7 +1238,7 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
     };
     match error {
         FetchError::Cancelled => STOPPED.to_owned(),
-        FetchError::Busy { .. } => format!("Another Sixstar window is getting {named}."),
+        FetchError::Busy { .. } => format!("Another SixStar window is getting {named}."),
         FetchError::NoConnection { address, .. } => host(address).map_or_else(
             || FAULT.to_owned(),
             |host| format!("{host} is unreachable. Check your network."),
@@ -1372,12 +1372,12 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
         }
         // PLACEHOLDER(copy): the line when the data folder and the game's files are on different
         // drives.
-        JoinError::CrossDrive { .. } => "Sixstar's data folder is on another \
+        JoinError::CrossDrive { .. } => "SixStar's data folder is on another \
                                          drive than the game's files. Move the data folder to \
                                          the game's drive in Storage, or turn on Developer Mode."
             .to_owned(),
-        // PLACEHOLDER(copy): the line when Windows won't let Sixstar link the game's files.
-        JoinError::Symlink(_) => "Windows won't let Sixstar link the game's \
+        // PLACEHOLDER(copy): the line when Windows won't let SixStar link the game's files.
+        JoinError::Symlink(_) => "Windows won't let SixStar link the game's \
                                   files without Developer Mode or administrator rights. Turn on \
                                   Developer Mode, then press Play."
             .to_owned(),
@@ -1713,7 +1713,7 @@ mod tests {
                     name: "proton".to_owned(),
                     version: "GE-Proton11-17".to_owned(),
                 }),
-                "Another Sixstar window is getting Proton GE-Proton11-17.",
+                "Another SixStar window is getting Proton GE-Proton11-17.",
             ),
             (
                 fetched(FetchError::NoConnection {
@@ -1921,14 +1921,14 @@ mod tests {
                     folder: joined.clone(),
                     original: game.to_owned(),
                 },
-                "Sixstar's data folder is on another drive than the game's \
+                "SixStar's data folder is on another drive than the game's \
                  files. Move the data folder to the game's drive in Storage, or turn on \
                  Developer Mode."
                     .to_owned(),
             ),
             (
                 JoinError::Symlink(joined.clone()),
-                "Windows won't let Sixstar link the game's files without \
+                "Windows won't let SixStar link the game's files without \
                  Developer Mode or administrator rights. Turn on Developer Mode, then press Play."
                     .to_owned(),
             ),
@@ -2340,13 +2340,13 @@ mod tests {
             ),
             (
                 Problem::FlatpakSandbox { steam: true },
-                "Sixstar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
-                 Sixstar outside Flatpak.",
+                "SixStar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
+                 SixStar outside Flatpak.",
             ),
             (
                 Problem::FlatpakSandbox { steam: false },
-                "Sixstar runs inside a Flatpak sandbox, where it can't build its own: start \
-                 Sixstar outside Flatpak.",
+                "SixStar runs inside a Flatpak sandbox, where it can't build its own: start \
+                 SixStar outside Flatpak.",
             ),
             (
                 Problem::MissingProgram {
@@ -2623,7 +2623,7 @@ mod tests {
                 folder: "data",
                 variable: "LOCALAPPDATA"
             }),
-            "Sixstar can't find its data folder. Start it from your desktop's \
+            "SixStar can't find its data folder. Start it from your desktop's \
              menu."
         );
         assert_eq!(
@@ -2631,7 +2631,7 @@ mod tests {
                 folder: "config",
                 variable: "HOME"
             }),
-            "Sixstar can't find its settings folder. Start it from your \
+            "SixStar can't find its settings folder. Start it from your \
              desktop's menu."
         );
     }
@@ -2653,7 +2653,7 @@ mod tests {
         };
         assert_eq!(
             super::recovered(&recovered, Some(home)),
-            "Your settings are from a newer Sixstar. Using the recommended ones. Newer file kept \
+            "Your settings are from a newer SixStar. Using the recommended ones. Newer file kept \
              as ~/.config/sixstar/settings.json.unreadable."
         );
     }

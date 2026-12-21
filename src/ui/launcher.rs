@@ -3196,7 +3196,7 @@ impl Worker {
         self.build_work_underway().map(Stage::Blocked)
     }
 
-    /// macOS starts no game in this version: the steps that play it there without Sixstar stand
+    /// macOS starts no game in this version: the steps that play it there without SixStar stand
     /// beside Play.
     #[cfg(not(any(target_os = "linux", windows)))]
     #[allow(
@@ -4471,7 +4471,7 @@ mod tests {
     }
 
     /// D8, as the window says it while another launcher holds the folders.
-    const ALREADY_OPEN: &str = "Another Sixstar window is already open.";
+    const ALREADY_OPEN: &str = "Another SixStar window is already open.";
 
     /// The folders as `sixstar --play` holds them until it has said how its game ended.
     fn held_as_a_start_does(folders: &Folders) -> State {

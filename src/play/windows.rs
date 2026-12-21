@@ -19,7 +19,7 @@ use super::{ending, exit_code, not_set_up, preset, say, watch_to_end};
 
 /// The joined folder of a start without the window, below the data folder's `game` folder.
 const JOINED: &str = "game/joined";
-const CHOOSE: &str = "choose the game's folder and exe in Sixstar's window first";
+const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first";
 
 /// A start made from the settings, with the claim on the folders that a launcher holds while its
 /// game runs.

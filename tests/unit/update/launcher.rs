@@ -102,9 +102,9 @@ fn a_damaged_launcher_is_named_and_never_lands() {
 fn an_address_whose_name_is_no_plain_name_gives_the_file_a_name_of_its_own() {
     let bytes = b"the new launcher".to_vec();
     let host = Host::new();
-    host.put("Sixstar%200.2.0.AppImage", &bytes);
+    host.put("SixStar%200.2.0.AppImage", &bytes);
     let file = File {
-        addresses: vec![format!("{}Sixstar%200.2.0.AppImage", host.address())],
+        addresses: vec![format!("{}SixStar%200.2.0.AppImage", host.address())],
         size: u64::try_from(bytes.len()).unwrap(),
         sha256: sha256(&bytes),
         kind: Kind::Plain,

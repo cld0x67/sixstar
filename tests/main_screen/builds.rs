@@ -19,7 +19,7 @@ use crate::opened::Opened;
 const PINK: [u8; 3] = [0xFD, 0x8A, 0xB4];
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
 const ASK_INSTALL: &str =
-    "Sixstar doesn't check Fast: it comes straight from its maker. Install it?";
+    "SixStar doesn't check Fast: it comes straight from its maker. Install it?";
 const ASK_REMOVE: &str = "Remove Wide? Your saves and the other builds stay.";
 const WHILE_PLAYING: &str = "Builds can't change while the game is running.";
 const ABOUT: &str = "Install, update or remove a build, and pick the one to play.";
@@ -525,7 +525,7 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
             "CHECK FOR UPDATES",
             "larp (official)",
             "v1.3.1 · Installed",
-            "Checked against Sixstar's signed list.",
+            "Checked against SixStar's signed list.",
             "Fast",
             "v2 · Not installed",
             "Fast, a build of the test's own.",

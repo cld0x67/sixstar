@@ -92,8 +92,8 @@ fn a_flatpak_sandbox_is_named_beside_play_before_what_the_sandbox_lacks() {
     assert_eq!(
         screen.stage,
         Stage::Blocked(
-            "Sixstar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
-             Sixstar outside Flatpak."
+            "SixStar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
+             SixStar outside Flatpak."
                 .to_owned()
         )
     );

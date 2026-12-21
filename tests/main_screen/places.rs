@@ -503,7 +503,7 @@ fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str
         (
             "add-to-steam",
             settings(Section::AddToSteam),
-            vec!["Add Sixstar to Steam"],
+            vec!["Add SixStar to Steam"],
         ),
         // The parts whose engine is there hold no such control.
         ("proton", settings(Section::Proton), vec![]),
@@ -660,7 +660,7 @@ fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
             settings(Section::KeyBindings),
             "KEY BINDINGS",
             &[
-                "Keys and controller buttons that drive Sixstar.",
+                "Keys and controller buttons that drive SixStar.",
                 "No bindings to show yet.",
             ],
         ),
@@ -668,14 +668,14 @@ fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
             settings(Section::ReleaseNotes),
             "RELEASE NOTES",
             &[
-                "What changed in each version of Sixstar.",
+                "What changed in each version of SixStar.",
                 "No notes to show yet.",
             ],
         ),
         (
             settings(Section::AddToSteam),
             "ADD TO STEAM",
-            &["Puts Sixstar into your Steam library as a non-Steam game."],
+            &["Puts SixStar into your Steam library as a non-Steam game."],
         ),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);

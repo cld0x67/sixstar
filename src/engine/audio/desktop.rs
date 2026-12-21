@@ -21,7 +21,7 @@ use super::Way;
 use super::bridge::{CHANNELS, Frame, RATE, loudness};
 
 /// What the person reads in the volume mixer.
-const NAME: &CStr = c"Sixstar";
+const NAME: &CStr = c"SixStar";
 const APPLICATION_ID: &CStr = c"io.github.uwuclxdy.sixstar";
 
 const FRAME_BYTES: u32 = size_of::<Frame>() as u32;

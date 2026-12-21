@@ -89,7 +89,7 @@ pub struct Settings {
     /// The build Play starts, by its id in the signed list; `None` is larp's official release.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
-    /// The builds from a maker's release, by id, whose warning that Sixstar does not check them
+    /// The builds from a maker's release, by id, whose warning that SixStar does not check them
     /// the person answered with install: it is asked once per build.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub warned_builds: BTreeSet<String>,

@@ -218,7 +218,7 @@ fn screensaver_keeps_the_desktop_awake_where_there_is_no_portal() {
     let [(sender, call)] = calls.as_slice() else {
         panic!("{calls:?}");
     };
-    assert_eq!(call, "Sixstar: The game is running");
+    assert_eq!(call, "SixStar: The game is running");
     game.stop().expect("the stop");
     assert_eq!(game.wait().kept_awake, KeptAwake::ScreenSaver);
     wait_until("the request ends", || !bus.has_owner(sender));

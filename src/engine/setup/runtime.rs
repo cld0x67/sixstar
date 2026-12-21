@@ -13,7 +13,7 @@ use super::inside::Folder;
 use super::{Part, SetupError, on_disk};
 use crate::engine::fetch::Cancel;
 
-/// A runtime that Sixstar brings: the application id a Proton's `toolmanifest.vdf` asks for, umu's
+/// A runtime that SixStar brings: the application id a Proton's `toolmanifest.vdf` asks for, umu's
 /// name for it and the folder its archive holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Known {

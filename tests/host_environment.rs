@@ -40,14 +40,14 @@ fn list(paths: &[OsString]) -> OsString {
 fn what_the_runtime_sets_is_gone() {
     let inside = variables(&[
         ("APPDIR", "/tmp/appimage_extracted_1"),
-        ("APPIMAGE", "/downloads/Sixstar.AppImage"),
+        ("APPIMAGE", "/downloads/SixStar.AppImage"),
         ("APPOFFSET", "1218688"),
-        ("ARGV0", "./Sixstar.AppImage"),
+        ("ARGV0", "./SixStar.AppImage"),
         ("DESKTOPINTEGRATION", "AppImageLauncher"),
         ("OWD", "/downloads"),
-        ("REDIRECT_APPIMAGE", "/downloads/Sixstar.AppImage"),
-        ("TARGET_APPIMAGE", "/downloads/Sixstar.AppImage"),
-        ("URUNTIME", "/downloads/Sixstar.AppImage"),
+        ("REDIRECT_APPIMAGE", "/downloads/SixStar.AppImage"),
+        ("TARGET_APPIMAGE", "/downloads/SixStar.AppImage"),
+        ("URUNTIME", "/downloads/SixStar.AppImage"),
         ("URUNTIME_DIR", "/downloads"),
         ("HOME", "/person"),
         ("LANG", "C"),
@@ -130,16 +130,16 @@ fn an_app_folder_that_is_no_folder_takes_nothing_along() {
 
 #[test]
 fn portable_folders_give_way_to_the_real_ones() {
-    let image = "/downloads/Sixstar.AppImage";
+    let image = "/downloads/SixStar.AppImage";
     let inside = variables(&[
         ("APPIMAGE", image),
-        ("HOME", "/downloads/Sixstar.AppImage.home"),
+        ("HOME", "/downloads/SixStar.AppImage.home"),
         ("REAL_HOME", "/person"),
-        ("XDG_CACHE_HOME", "/downloads/Sixstar.AppImage.cache"),
+        ("XDG_CACHE_HOME", "/downloads/SixStar.AppImage.cache"),
         ("REAL_XDG_CACHE_HOME", "/person/.cache"),
-        ("XDG_CONFIG_HOME", "/downloads/Sixstar.AppImage.config"),
+        ("XDG_CONFIG_HOME", "/downloads/SixStar.AppImage.config"),
         ("REAL_XDG_CONFIG_HOME", "/person/.config"),
-        ("XDG_DATA_HOME", "/downloads/Sixstar.AppImage.share"),
+        ("XDG_DATA_HOME", "/downloads/SixStar.AppImage.share"),
         ("REAL_XDG_DATA_HOME", "/person/.local/share"),
     ]);
     let outside = variables(&[
@@ -166,8 +166,8 @@ fn current_environment_leaves_the_appimage_out() {
     let system_bin = at_os(&["usr", "bin"]);
     let inside = vec![
         ("APPDIR", at_os(&["tmp", ".mount_sixstaAbCdEf"])),
-        ("APPIMAGE", at_os(&["downloads", "Sixstar.AppImage"])),
-        ("ARGV0", OsString::from("./Sixstar.AppImage")),
+        ("APPIMAGE", at_os(&["downloads", "SixStar.AppImage"])),
+        ("ARGV0", OsString::from("./SixStar.AppImage")),
         ("OWD", at_os(&["downloads"])),
         ("PATH", list(&[mount_bin, system_bin.clone()])),
         ("HOME", OsString::from("/person")),

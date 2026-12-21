@@ -171,7 +171,7 @@ pub struct BuildCard {
     /// What INSTALL or UPDATE downloads: the newest release its maker's repository offers, where it
     /// differs from the installed one.
     pub offer: Option<BuildOffer>,
-    /// Installing or updating it asks first whether to take a build Sixstar does not check.
+    /// Installing or updating it asks first whether to take a build SixStar does not check.
     pub ask_first: bool,
     /// What is being done to it now.
     pub work: Option<BuildWork>,
@@ -839,7 +839,7 @@ pub enum Event {
     /// The build Play starts from now on.
     ChooseBuild(BuildRef),
     /// The build to install or update, with the consent its card showed: `true` only after the
-    /// person answered the warning that Sixstar does not check the build with install.
+    /// person answered the warning that SixStar does not check the build with install.
     InstallBuild(BuildRef, String, bool),
     /// The build the person confirmed the removal of, with the consent its card showed.
     RemoveBuild(BuildRef, String),

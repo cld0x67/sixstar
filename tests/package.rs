@@ -422,7 +422,7 @@ fn notice_names_the_repository_at_the_commit() {
     let (source, _) = source.split_once("\n\n").expect("a blank line after it");
     assert_eq!(
         source,
-        "- Sixstar, at the commit it is built from:\n  \
+        "- SixStar, at the commit it is built from:\n  \
          https://github.com/cld0x67/sixstar/tree/0123456789abcdef0123456789abcdef01234567\n\
          - each crate below, at the version named: https://crates.io/crates/<name>/<version>"
     );
@@ -435,7 +435,7 @@ fn desktop_file_and_icon_carry_the_application_id() {
         .join(format!("{APP_ID}.desktop"));
     let text = fs::read_to_string(desktop_file).expect("read the desktop file");
     for line in [
-        "Name=Sixstar".to_owned(),
+        "Name=SixStar".to_owned(),
         "Exec=sixstar".to_owned(),
         format!("Icon={APP_ID}"),
         format!("StartupWMClass={APP_ID}"),
