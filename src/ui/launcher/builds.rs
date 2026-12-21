@@ -10,7 +10,9 @@ use std::thread;
 
 use crate::engine::builds::{self, InstallError, Installed, LookupError, Release};
 use crate::engine::fetch::{self, Cancel};
-use crate::engine::list::{Build, CardMaker, System};
+use crate::engine::list::Build;
+#[cfg(target_os = "linux")]
+use crate::engine::list::{CardMaker, System};
 use crate::engine::setup::Files;
 use crate::engine::state::DataFolder;
 use crate::ui::screen::{BuildCard, BuildOffer, BuildSource, BuildWork, Builds};
@@ -79,19 +81,27 @@ impl Worker {
         let Some(updates) = &self.updates else {
             return Vec::new();
         };
-        let maker = self.known_card.as_ref().and_then(CardMaker::of);
-        let chosen = self.more.build.as_deref();
-        updates.with_lists(|lists| {
-            lists
-                .current()
-                .builds
-                .iter()
-                .filter(|build| {
-                    build.is_for(System::Linux, maker) || Some(build.id.as_str()) == chosen
-                })
-                .cloned()
-                .collect()
-        })
+        #[cfg(windows)]
+        {
+            let _ = updates;
+            Vec::new()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let maker = self.known_card.as_ref().and_then(CardMaker::of);
+            let chosen = self.more.build.as_deref();
+            updates.with_lists(|lists| {
+                lists
+                    .current()
+                    .builds
+                    .iter()
+                    .filter(|build| {
+                        build.is_for(System::Linux, maker) || Some(build.id.as_str()) == chosen
+                    })
+                    .cloned()
+                    .collect()
+            })
+        }
     }
 
     /// The name the signed list gives the build of this id; its id where the list names it no
@@ -111,7 +121,9 @@ impl Worker {
         let offered = self.offered_builds();
         self.shelf.looks = self.shelf.looks.wrapping_add(1);
         let (look, sender) = (self.shelf.looks, self.sender.clone());
-        let (card, proton) = (self.known_card.clone(), self.more.proton.clone());
+        let card = self.known_card.clone();
+        #[cfg(target_os = "linux")]
+        let proton = self.more.proton.clone();
         self.spawn("builds", move || {
             let installed = offered
                 .iter()
@@ -120,12 +132,18 @@ impl Worker {
                     Some((build.id.clone(), found))
                 })
                 .collect();
+            #[cfg(target_os = "linux")]
             let official = Files::for_start(&updates, card.as_ref(), &proton)
                 .ok()
                 .map(|files| {
                     let there = fetch::is_complete(&data_folder, &files.larp);
                     (files.larp.version, there)
                 });
+            #[cfg(windows)]
+            let official = Files::for_start(&updates, card.as_ref()).ok().map(|files| {
+                let there = fetch::is_complete(&data_folder, &files.larp);
+                (files.larp.version, there)
+            });
             deliver(
                 &sender,
                 Message::BuildsSeen(
@@ -201,7 +219,9 @@ impl Worker {
             return Some(sentence.clone());
         }
         match &self.job {
+            #[cfg(target_os = "linux")]
             Some(job) if job.kind == Kind::Winecfg => Some(words::WINECFG_OPEN.to_owned()),
+            #[cfg(target_os = "linux")]
             Some(job) if job.kind == Kind::Reset => Some(words::WINDOWS_FOLDER.to_owned()),
             Some(_) => Some(words::BUILDS_WHILE_SETTING_UP.to_owned()),
             None => None,
@@ -608,6 +628,6 @@ impl Worker {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "../../../tests/unit/launcher/builds.rs"]
 mod tests;

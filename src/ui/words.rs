@@ -1,40 +1,40 @@
 //! The window's sentences for what the engine reports. An engine error's own text never reaches the
 //! window: it goes to the terminal, and each value here has one sentence of its own.
-//!
-//! The sentences the Linux window shows are carried over to Windows and macOS by row P10, which
-//! uses this same set.
 
 #![cfg_attr(
-    not(target_os = "linux"),
-    expect(
+    not(any(target_os = "linux", windows)),
+    allow(
         dead_code,
-        reason = "the sentences the Linux window shows; their Windows and macOS forms are row P10's"
+        clippy::allow_attributes,
+        reason = "the sentences of the system check and the start, which macOS has not yet"
     )
 )]
 
 use std::path::Path;
 use std::time::SystemTime;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::builds::{InstallError, LookupError};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::fetch::FetchError;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::find::join::JoinError;
 use crate::engine::find::{Character, Stop};
 #[cfg(target_os = "linux")]
-use crate::engine::hardware::{
-    self, Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS,
-};
+use crate::engine::hardware;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::launch;
 use crate::engine::preset::{Picked, Reason, Short};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::LogError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
 #[cfg(target_os = "linux")]
-use crate::engine::{audio, launch, sandbox};
-use crate::ui::screen::{BuildWork, Ending, Progress, Source, Which};
+use crate::engine::{audio, sandbox};
+use crate::ui::screen::{BuildWork, Ending, Platform, Progress, Source, UntestedCard, Which};
 #[cfg(target_os = "linux")]
 use crate::ui::view::printable;
 
@@ -43,7 +43,6 @@ pub(crate) const FAULT: &str = "Internal error. Send the report from Logs.";
 pub(crate) const NOT_SAVED: &str = "Couldn't save changes.";
 /// Beside the data folder when the folder the person chose could not be written to the settings,
 /// which leave the data folder as it was.
-#[cfg(target_os = "linux")]
 pub(crate) const DATA_FOLDER_NOT_SAVED: &str = "Couldn't save the data folder.";
 
 pub(crate) const NO_GAME_FOLDER: &str = "No game files found.";
@@ -96,8 +95,62 @@ pub(crate) fn short(picked: &Picked<'_>, short: &Short) -> String {
     }
 }
 
+/// The permanent line of a system where the game runs without a sandbox; `None` on Linux,
+/// where it runs in one.
+pub(crate) fn no_sandbox(platform: Platform) -> Option<String> {
+    let system = system_name(platform)?;
+    Some(format!(
+        "On {system} the game runs without a sandbox and can reach your files."
+    ))
+}
+
+/// The permanent mark of a system nobody played the game on through Sixstar; `None` on Linux.
+// PLACEHOLDER(copy): the mark on a system nobody played the game on through Sixstar.
+pub(crate) fn untested_system(platform: Platform) -> Option<String> {
+    system_name(platform).map(|system| format!("Untested on {system}."))
+}
+
+/// The mark beside a graphics card nobody played the game with on Linux.
+// PLACEHOLDER(copy): the mark beside every detected graphics card but the tested one.
+pub(crate) fn untested_card(_card: UntestedCard) -> String {
+    "Untested on this graphics card.".to_owned()
+}
+
+fn system_name(platform: Platform) -> Option<&'static str> {
+    match platform {
+        Platform::Linux => None,
+        Platform::Windows => Some("Windows"),
+        Platform::MacOs => Some("macOS"),
+    }
+}
+
+/// In the slot whose Choose found no window of the system's to choose in: the path box stands
+/// there instead.
+#[cfg(not(target_os = "linux"))]
+// PLACEHOLDER(copy): the path box's sentence where no window of the system's to choose in opened.
+pub(crate) const CHOOSER_UNOPENED: &str = "The file window didn't open. Type the path instead.";
+
+/// Beside Play on macOS, where the game's start comes after this version.
+#[cfg(not(any(target_os = "linux", windows)))]
+// PLACEHOLDER(copy): the macOS port steps beside Play.
+pub(crate) const MAC_PORT_STEPS: &str = "Playing on macOS comes in a later \
+                                         version. Until then, a macOS port of larp runs the game \
+                                         with CrossOver Preview, Rosetta 2 and Apple's Command \
+                                         Line Tools.";
+
+/// Beside the shader-heap advice once its fix did not run or did not hold: the command that does
+/// it by hand.
+#[cfg(windows)]
+// PLACEHOLDER(copy): the command that raises the shader heap by hand.
+pub(crate) fn heap_by_hand(command: &str) -> String {
+    format!(
+        "The shader heap wasn't raised. Run this in a terminal opened as \
+         administrator: {command}"
+    )
+}
+
 /// One sentence for each thing the system check finds.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn problem(problem: &Problem) -> String {
     use Round::{Down, Up};
     match problem {
@@ -228,17 +281,20 @@ pub(crate) fn problem(problem: &Problem) -> String {
             size(*needed, Up),
             size(*missing, Up)
         ),
+        // PLACEHOLDER(copy): the sandbox's line when NVIDIA's kernel mode setting is off.
         Problem::NvidiaModesetOff => format!(
-            "PLACEHOLDER(copy) The sandbox needs NVIDIA's kernel mode setting, which is off. Add \
+            "The sandbox needs NVIDIA's kernel mode setting, which is off. Add \
              nvidia-drm.modeset=1 to the kernel's command line and restart, {TURN_SANDBOX_OFF}"
         ),
+        // PLACEHOLDER(copy): the sandbox's line when an NVIDIA device node is missing.
         Problem::NvidiaDeviceMissing { node } => format!(
-            "PLACEHOLDER(copy) The sandbox needs NVIDIA's device {}, which is missing. Restart the \
+            "The sandbox needs NVIDIA's device {}, which is missing. Restart the \
              computer, {TURN_SANDBOX_OFF}",
             node.display()
         ),
+        // PLACEHOLDER(copy): the sandbox's line when an NVIDIA device node only a group may open.
         Problem::NvidiaDeviceLocked { node } => format!(
-            "PLACEHOLDER(copy) The sandbox can't open NVIDIA's device {}, which only a group of \
+            "The sandbox can't open NVIDIA's device {}, which only a group of \
              users may open. Set the nvidia module's NVreg_DeviceFileMode to 0666 and restart, \
              {TURN_SANDBOX_OFF}",
             node.display()
@@ -305,74 +361,93 @@ pub(crate) fn problem(problem: &Problem) -> String {
         }
         Problem::NoNtsync { old_kernel: false } => "The game runs faster with ntsync.".to_owned(),
         Problem::NoDesktopPortal { package } => no_portal(*package),
+        // PLACEHOLDER(copy): the line for an NVIDIA driver the game crashes and hangs more
+        // often on.
         Problem::FaultyNvidiaDriver { found, wanted } => format!(
-            "PLACEHOLDER(copy) Your NVIDIA driver is {found}, on which the game crashes and hangs \
+            "Your NVIDIA driver is {found}, on which the game crashes and hangs \
              more often. Update to {wanted} or newer."
         ),
+        // PLACEHOLDER(copy): the line for NVIDIA's shader cache grown past 4 GB.
         Problem::FullNvidiaShaderCache { folder, size: held } => format!(
-            "PLACEHOLDER(copy) NVIDIA's shader cache in {} has grown to {}, and past 4 GB the game \
+            "NVIDIA's shader cache in {} has grown to {}, and past 4 GB the game \
              stutters again. Delete the folder; the next start builds it anew.",
             folder.display(),
             size(*held, Down)
         ),
-        Problem::HdrOnNvidia => "PLACEHOLDER(copy) HDR is untested on NVIDIA cards. Turn it on \
+        // PLACEHOLDER(copy): the line that HDR is untested on NVIDIA cards.
+        Problem::HdrOnNvidia => "HDR is untested on NVIDIA cards. Turn it on \
                                  only where your desktop shows HDR."
             .to_owned(),
+        // PLACEHOLDER(copy): the line for the missing Microsoft Visual C++ runtime.
         Problem::NoVisualCppRuntime { missing } => format!(
-            "PLACEHOLDER(copy) Microsoft's Visual C++ runtime is missing ({}). Install the \
+            "Microsoft's Visual C++ runtime is missing ({}). Install the \
              Microsoft Visual C++ 2015-2022 Redistributable (x64).",
             missing.join(", ")
         ),
+        // PLACEHOLDER(copy): the line for larp's folder missing a part of larp's package.
         Problem::IncompleteLarp { missing } => format!(
-            "PLACEHOLDER(copy) larp's folder is missing {missing}. Restore it in Windows Security \
+            "larp's folder is missing {missing}. Restore it in Windows Security \
              > Protection history."
         ),
+        // PLACEHOLDER(copy): the line when Windows couldn't say whether the card has everything
+        // the game needs.
         Problem::CapabilitiesUnknown { card } => format!(
-            "PLACEHOLDER(copy) Windows couldn't say whether the {card} has everything the game \
+            "Windows couldn't say whether the {card} has everything the game \
              needs. larp checks again when it starts."
         ),
+        // PLACEHOLDER(copy): the shader-heap advice with the button that raises it.
         Problem::SmallShaderHeap {
             found,
             wanted,
             larp: Some(_),
         } => format!(
-            "PLACEHOLDER(copy) NVIDIA's driver gives larp a {found} MB shader heap, which can \
+            "NVIDIA's driver gives larp a {found} MB shader heap, which can \
              crash the game after loading. Raise it to {wanted} MB: Windows asks for \
              administrator rights once."
         ),
+        // PLACEHOLDER(copy): the shader-heap advice for another program's profile, without a
+        // button.
         Problem::SmallShaderHeap {
             found, larp: None, ..
         } => format!(
-            "PLACEHOLDER(copy) NVIDIA's driver gives larp a {found} MB shader heap through \
+            "NVIDIA's driver gives larp a {found} MB shader heap through \
              another program's profile, which can crash the game after loading."
         ),
+        // PLACEHOLDER(copy): the line when Windows may start the game on the graphics built into
+        // the processor.
         Problem::NotHighPerformance { larp } => format!(
-            "PLACEHOLDER(copy) Windows may start the game on the graphics built into the \
+            "Windows may start the game on the graphics built into the \
              processor. Set {} to High performance in Settings > System > Display > Graphics.",
             larp.display()
         ),
-        Problem::PageFileOff => "PLACEHOLDER(copy) Windows has no page file, so the game can run \
+        // PLACEHOLDER(copy): the line when Windows has no page file.
+        Problem::PageFileOff => "Windows has no page file, so the game can run \
                                  out of memory. Set the page file to System managed size."
             .to_owned(),
+        // PLACEHOLDER(copy): the line when the page file can grow too little.
         Problem::SmallPageFile { maximum, wanted } => format!(
-            "PLACEHOLDER(copy) The page file can grow to {}, and the game may need {}. Set it to \
+            "The page file can grow to {}, and the game may need {}. Set it to \
              System managed size.",
             size(*maximum, Down),
             size(*wanted, Up)
         ),
+        // PLACEHOLDER(copy): the line when the page file's drive has too little free space.
         Problem::PageFileDriveFull { free, wanted } => format!(
-            "PLACEHOLDER(copy) The page file's drive has {} free, and the game may need {} there. \
+            "The page file's drive has {} free, and the game may need {} there. \
              Free {} more.",
             size(*free, Down),
             size(*wanted, Up),
             size(wanted.saturating_sub(*free), Up)
         ),
-        Problem::GpuSchedulingOff => "PLACEHOLDER(copy) DLSS frame generation needs \
+        // PLACEHOLDER(copy): the line when hardware-accelerated GPU scheduling is off.
+        Problem::GpuSchedulingOff => "DLSS frame generation needs \
                                       Hardware-accelerated GPU scheduling. Turn it on in Settings \
                                       > System > Display > Graphics."
             .to_owned(),
+        // PLACEHOLDER(copy): the line when the NVIDIA driver is too old for DLSS 4 frame
+        // generation.
         Problem::OldDriverForDlss { found, wanted } => format!(
-            "PLACEHOLDER(copy) Your NVIDIA driver is {found}. Update to {wanted} or newer for \
+            "Your NVIDIA driver is {found}. Update to {wanted} or newer for \
              DLSS 4 frame generation and fewer driver resets."
         ),
     }
@@ -388,7 +463,7 @@ pub(crate) fn no_portal(package: Option<&str>) -> String {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn missing_program(program: &str, package: Option<&str>) -> String {
     let need = match program {
         "bwrap" => "The sandbox needs bubblewrap.",
@@ -409,7 +484,7 @@ fn missing_program(program: &str, package: Option<&str>) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn maker_name(maker: Maker) -> &'static str {
     match maker {
         Maker::Amd => "AMD",
@@ -420,7 +495,7 @@ fn maker_name(maker: Maker) -> &'static str {
 }
 
 /// "AMD card", or "graphics card" for a maker without a name.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn card_of(maker: Maker) -> String {
     match maker {
         Maker::Other => "graphics card".to_owned(),
@@ -428,7 +503,7 @@ fn card_of(maker: Maker) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn feature_name(feature: Feature) -> &'static str {
     match feature {
         Feature::Vulkan13 => "Vulkan 1.3",
@@ -510,6 +585,12 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
     use crate::engine::state::DataFolderError as Data;
     let choose = "Choose a different one in More settings.";
     match error {
+        // PLACEHOLDER(copy): with the start of a full path as the system writes it.
+        StartError::DataFolder(Data::NotAbsolute { .. }) if cfg!(windows) => {
+            "The data folder needs a full path, starting with a drive such as \
+             C:\\. Choose it again in More settings."
+                .to_owned()
+        }
         StartError::DataFolder(Data::NotAbsolute { .. }) => {
             "The data folder needs a full path, starting with /. Change it in More settings."
                 .to_owned()
@@ -537,8 +618,9 @@ pub(crate) fn start_error(error: &StartError, home: Option<&Path>) -> String {
                                                               folder. Choose a different one in \
                                                               More settings."
             .to_owned(),
+        // PLACEHOLDER(copy): the line when the data folder's drive can't make links.
         StartError::DataFolder(Data::NoLinks { path }) => format!(
-            "PLACEHOLDER(copy) The data folder {} is on a drive that can't make links, such as a \
+            "The data folder {} is on a drive that can't make links, such as a \
              FAT or exFAT drive: downloads can't unpack there. Choose another data folder in More \
              settings.",
             shown_path(path, home)
@@ -571,6 +653,7 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
         FolderError::NoHome { .. } => {
             "Can't find your home folder. Start Sixstar from your desktop's menu.".to_owned()
         }
+        // PLACEHOLDER(copy): the line when Sixstar can't find its settings or data folder.
         FolderError::WindowsVariable { folder, .. } | FolderError::HomeVariable { folder, .. } => {
             let what = if *folder == "config" {
                 "settings"
@@ -578,7 +661,7 @@ pub(crate) fn folder_error(error: &FolderError) -> String {
                 folder
             };
             format!(
-                "PLACEHOLDER(copy) Sixstar can't find its {what} folder. Start it from your \
+                "Sixstar can't find its {what} folder. Start it from your \
                  desktop's menu."
             )
         }
@@ -700,19 +783,44 @@ pub(crate) const ALREADY_RUNNING: &str = "The game is already running. Stop it f
 pub(crate) const RUNNING_ELSEWHERE: &str = "The game is running from another program, such as \
                                             Lutris or Steam. Close it there to use this window.";
 /// B12: the desktop gave the game's window the plain connection.
+#[cfg(target_os = "linux")]
 pub(crate) const PLAIN_WINDOW: &str = "Your desktop can't restrict the game's window, so the \
                                        game can read the clipboard or record the screen.";
 /// B16, while the Controllers switch is on in the sandbox.
+#[cfg(target_os = "linux")]
 pub(crate) const PLUG_IN_FIRST: &str = "The game won't detect controllers plugged in after Play.";
 /// A5.
+#[cfg(target_os = "linux")]
 pub(crate) const NO_SPEAKERS: &str = "Game sound can't reach your speakers.";
 /// A6.
+#[cfg(target_os = "linux")]
 pub(crate) const NO_MICROPHONE: &str = "Can't open your microphone, so the game can't hear you.";
 /// G21: the reset of the Windows folder makes it anew.
+#[cfg(target_os = "linux")]
 pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
 // PLACEHOLDER(copy): a start refused while Wine's settings window is open; no row of
 // `window-sentences.md` covers it.
+#[cfg(target_os = "linux")]
 pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
+
+/// The window's name of a part of the Windows setup with its version, as the Getting ready list
+/// names it.
+#[cfg(windows)]
+pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
+    match part {
+        setup::Part::Larp => format!("larp {version}"),
+        setup::Part::ControllerSupport => part_label(part).to_owned(),
+    }
+}
+
+/// The window's name of a part of the Windows setup without its version.
+#[cfg(windows)]
+fn part_label(part: setup::Part) -> &'static str {
+    match part {
+        setup::Part::Larp => "larp",
+        setup::Part::ControllerSupport => "Controller support",
+    }
+}
 
 /// The window's name of a part of the setup with its version, as the Getting ready list names it.
 /// The chosen build's step takes its name from the list: [`build_step`].
@@ -835,20 +943,20 @@ fn size_of_download(bytes: u64) -> String {
 
 // PLACEHOLDER(copy): why builds can't be installed, updated, removed or checked while the game
 // runs.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_PLAYING: &str = "Builds can't change while the game is running.";
 // PLACEHOLDER(copy): the same while Play gets the game ready, or a reset or winecfg runs.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILDS_WHILE_SETTING_UP: &str =
     "Builds can't change while the game is getting ready.";
 // PLACEHOLDER(copy): beside Play while a build is installed or removed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or removed.";
 // PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
 // PLACEHOLDER(copy): a build's look-up, install or removal failed.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_FAULT: &str =
     "A build step failed. Open Logs, and send the report from there.";
 
@@ -860,7 +968,7 @@ pub(crate) fn build_not_installed(name: &str) -> String {
 }
 
 /// The host of an address, for a sentence that names where a download comes from.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn host_of(address: &str) -> Option<String> {
     let address = reqwest::Url::parse(address).ok()?;
     address.host_str().map(str::to_owned)
@@ -868,7 +976,7 @@ fn host_of(address: &str) -> Option<String> {
 
 /// Why the look-up of the build `name` found nothing to offer, under its card. A release refused
 /// for its downloads names itself and its build as the engine read them.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
     // PLACEHOLDER(copy): a build's look-up failed.
     let from = |address: &str, sentence: fn(&str) -> String| {
@@ -898,7 +1006,7 @@ pub(crate) fn lookup_error(error: &LookupError, name: &str) -> String {
 }
 
 /// Why the install of the build `name` failed, under its card; the version before stays.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
     // PLACEHOLDER(copy): a build's install or update failed.
     let full =
@@ -967,7 +1075,7 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
 }
 
 /// Why the removal of the build `name` failed, under its card.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
     // PLACEHOLDER(copy): a build's removal failed.
     match error {
@@ -984,7 +1092,7 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
 }
 
 // PLACEHOLDER(copy): another install or removal of a build holds the data folder.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const BUILD_BUSY: &str = "Another build is being installed or removed. Try again once it's done.";
 
 /// G0, above the Getting ready list of a first start.
@@ -1033,14 +1141,44 @@ pub(crate) fn withheld(switch: launch::Switch) -> String {
 }
 
 /// What the window knows when it puts a failed start into words.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) struct Known<'a> {
     pub(crate) home: Option<&'a Path>,
     pub(crate) data_folder: &'a Path,
     /// The extra folders, whose refusal the Folders page explains.
+    #[cfg(target_os = "linux")]
     pub(crate) extra: &'a [std::path::PathBuf],
     /// The system check's last answer, which knows package names and the namespace rule.
+    #[cfg(target_os = "linux")]
     pub(crate) report: Option<&'a hardware::Report>,
+}
+
+/// No host answered before the first byte of the first start.
+#[cfg(any(target_os = "linux", windows))]
+fn offline(missing: u64) -> String {
+    format!(
+        "You're offline. First launch needs a {} download.",
+        size(missing, Round::Up)
+    )
+}
+
+/// The sentence for a Windows setup that did not finish. A part
+/// missing from a package whose size and SHA-256 matched the signed list is the list's fault, as
+/// on Linux.
+#[cfg(windows)]
+pub(crate) fn setup_error(error: &SetupError) -> String {
+    match error {
+        SetupError::Cancelled => STOPPED.to_owned(),
+        SetupError::Offline { missing, .. } => offline(*missing),
+        SetupError::Fetch {
+            part,
+            version,
+            source,
+        } => fetch_error(*part, version, source),
+        SetupError::Incomplete { .. } | SetupError::DiskFull { .. } | SetupError::File { .. } => {
+            FAULT.to_owned()
+        }
+    }
 }
 
 /// The sentence for a setup that did not finish: G7 to G20, P1, R19, B1 to B11, and X1 for the
@@ -1049,10 +1187,7 @@ pub(crate) struct Known<'a> {
 pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     match error {
         SetupError::Cancelled => STOPPED.to_owned(),
-        SetupError::Offline { missing, .. } => format!(
-            "You're offline. First launch needs a {} download.",
-            size(*missing, Round::Up)
-        ),
+        SetupError::Offline { missing, .. } => offline(*missing),
         SetupError::Fetch {
             part,
             version,
@@ -1080,11 +1215,11 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
 }
 
 /// G7: the person cancelled the downloads.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const STOPPED: &str = "Stopped. Press Play to resume.";
 
 /// G7 to G18 for one part's download.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
     let label = part_label(part);
     let named = part_name(part, version);
@@ -1157,7 +1292,7 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
 }
 
 /// G16.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn disk_full(label: &str) -> String {
     format!(
         "The drive filled up while getting {label}. Free some space, then press Play to resume."
@@ -1165,12 +1300,12 @@ fn disk_full(label: &str) -> String {
 }
 
 /// G18 and J8.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const DATA_FOLDER_UNWRITABLE: &str = "Can't write to the data folder. Choose a different one in \
                                       More settings.";
 
 /// J1 to J8: the game folder and the exe could not be joined for larp.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_>) -> String {
     match error {
         JoinError::Refused(refused) => data_folder_character(refused.character),
@@ -1226,11 +1361,14 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
             );
             in_the_way(common.as_deref().unwrap_or(known.data_folder), known.home)
         }
-        JoinError::CrossDrive { .. } => "PLACEHOLDER(copy) Sixstar's data folder is on another \
+        // PLACEHOLDER(copy): the line when the data folder and the game's files are on different
+        // drives.
+        JoinError::CrossDrive { .. } => "Sixstar's data folder is on another \
                                          drive than the game's files. Move the data folder to \
                                          the game's drive in Storage, or turn on Developer Mode."
             .to_owned(),
-        JoinError::Symlink(_) => "PLACEHOLDER(copy) Windows won't let Sixstar link the game's \
+        // PLACEHOLDER(copy): the line when Windows won't let Sixstar link the game's files.
+        JoinError::Symlink(_) => "Windows won't let Sixstar link the game's \
                                   files without Developer Mode or administrator rights. Turn on \
                                   Developer Mode, then press Play."
             .to_owned(),
@@ -1243,7 +1381,7 @@ pub(crate) fn join_error(error: &JoinError, game_folder: &Path, known: &Known<'_
 }
 
 /// J1: a character larp's start cannot pass lies in the data folder's path.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn data_folder_character(found: Character) -> String {
     format!(
         "Can't pass a data folder path with {} to larp. Choose a different data folder in More \
@@ -1253,7 +1391,7 @@ fn data_folder_character(found: Character) -> String {
 }
 
 /// J6.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn in_the_way(folder: &Path, home: Option<&Path>) -> String {
     format!(
         "Unknown files in {} are in the way. Move them out.",
@@ -1262,7 +1400,7 @@ fn in_the_way(folder: &Path, home: Option<&Path>) -> String {
 }
 
 /// The path a search's stop names, where it names one.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn stop_path(stop: &Stop) -> Option<&Path> {
     match stop {
         Stop::Refused(refused) => Some(&refused.path),
@@ -1277,7 +1415,7 @@ fn stop_path(stop: &Stop) -> Option<&Path> {
 }
 
 /// D12: the run log could not be made.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn log_error(error: &LogError) -> String {
     match error {
         LogError::Folder { .. } | LogError::File { .. } => {
@@ -1286,6 +1424,23 @@ pub(crate) fn log_error(error: &LogError) -> String {
                 .to_owned()
         }
         LogError::Remove { .. } => FAULT.to_owned(),
+    }
+}
+
+/// For a Windows start that could not be made: the window hands larp full paths, and only the
+/// variables the table of settings takes.
+#[cfg(windows)]
+pub(crate) fn plan_error(error: &launch::PlanError) -> String {
+    match error {
+        launch::PlanError::NotAbsolute { .. } | launch::PlanError::Setting(_) => FAULT.to_owned(),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn game_error(error: &launch::StartError) -> String {
+    match error {
+        launch::StartError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
+        launch::StartError::File { .. } | launch::StartError::Start(_) => FAULT.to_owned(),
     }
 }
 
@@ -1384,12 +1539,16 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
     match breach {
+        // PLACEHOLDER(copy): the line after a game stopped because a new device took a
+        // controller's place.
         sandbox::Breach::Taken { .. } => {
-            "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or other new device \
+            "The game was stopped because a keyboard, mouse or other new device \
              took a controller's place."
         }
+        // PLACEHOLDER(copy): the line after a game stopped because its controllers could no
+        // longer be watched.
         sandbox::Breach::Lost => {
-            "PLACEHOLDER(copy) The game was stopped because its controllers could no longer be \
+            "The game was stopped because its controllers could no longer be \
              watched."
         }
     }
@@ -1398,8 +1557,9 @@ pub(crate) fn breach(breach: &sandbox::Breach) -> &'static str {
 /// Beside Play while a game runs without the controllers plugged in, because they could not be
 /// watched.
 #[cfg(target_os = "linux")]
+// PLACEHOLDER(copy): the line beside Play while the game runs without controllers.
 pub(crate) const PADS_UNWATCHED: &str =
-    "PLACEHOLDER(copy) The game started without controllers because they couldn't be watched.";
+    "The game started without controllers because they couldn't be watched.";
 
 /// A1 to A4.
 #[cfg(target_os = "linux")]
@@ -1424,10 +1584,9 @@ fn sound_error(error: &audio::Error) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
-        (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => format!(
-            "No larp release for {} cards on this system yet.",
-            maker_name(maker)
-        ),
+        (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => {
+            no_larp_for(maker)
+        }
         (
             setup::FilesError::BuildNotInstalled {
                 name: Some(name), ..
@@ -1443,6 +1602,27 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
         }
         _ => FAULT.to_owned(),
     }
+}
+
+/// A missing Windows release and a missing release for this card use the same advice.
+#[cfg(windows)]
+pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
+    match (error, maker) {
+        (setup::FilesError::NoLarpForCard | setup::FilesError::NoLarpForWindows, Some(maker))
+            if maker != Maker::Other =>
+        {
+            no_larp_for(maker)
+        }
+        _ => FAULT.to_owned(),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn no_larp_for(maker: Maker) -> String {
+    format!(
+        "No larp release for {} cards on this system yet.",
+        maker_name(maker)
+    )
 }
 
 /// How a start of the game ended.
@@ -1732,14 +1912,14 @@ mod tests {
                     folder: joined.clone(),
                     original: game.to_owned(),
                 },
-                "PLACEHOLDER(copy) Sixstar's data folder is on another drive than the game's \
+                "Sixstar's data folder is on another drive than the game's \
                  files. Move the data folder to the game's drive in Storage, or turn on \
                  Developer Mode."
                     .to_owned(),
             ),
             (
                 JoinError::Symlink(joined.clone()),
-                "PLACEHOLDER(copy) Windows won't let Sixstar link the game's files without \
+                "Windows won't let Sixstar link the game's files without \
                  Developer Mode or administrator rights. Turn on Developer Mode, then press Play."
                     .to_owned(),
             ),
@@ -1964,15 +2144,15 @@ mod tests {
                 breach(&sandbox::Breach::Lost),
             ],
             [
-                "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or other new \
+                "The game was stopped because a keyboard, mouse or other new \
                  device took a controller's place.",
-                "PLACEHOLDER(copy) The game was stopped because its controllers could no longer be \
+                "The game was stopped because its controllers could no longer be \
                  watched.",
             ]
         );
         assert_eq!(
             PADS_UNWATCHED,
-            "PLACEHOLDER(copy) The game started without controllers because they couldn't be \
+            "The game started without controllers because they couldn't be \
              watched."
         );
     }
@@ -2282,7 +2462,7 @@ mod tests {
             ),
             (
                 Problem::NvidiaModesetOff,
-                "PLACEHOLDER(copy) The sandbox needs NVIDIA's kernel mode setting, which is off. \
+                "The sandbox needs NVIDIA's kernel mode setting, which is off. \
                  Add nvidia-drm.modeset=1 to the kernel's command line and restart, or turn the \
                  sandbox off in More settings, Advanced.",
             ),
@@ -2290,7 +2470,7 @@ mod tests {
                 Problem::NvidiaDeviceMissing {
                     node: PathBuf::from("/dev/nvidia-uvm"),
                 },
-                "PLACEHOLDER(copy) The sandbox needs NVIDIA's device /dev/nvidia-uvm, which is \
+                "The sandbox needs NVIDIA's device /dev/nvidia-uvm, which is \
                  missing. Restart the computer, or turn the sandbox off in More settings, \
                  Advanced.",
             ),
@@ -2298,7 +2478,7 @@ mod tests {
                 Problem::NvidiaDeviceLocked {
                     node: PathBuf::from("/dev/nvidia0"),
                 },
-                "PLACEHOLDER(copy) The sandbox can't open NVIDIA's device /dev/nvidia0, which only \
+                "The sandbox can't open NVIDIA's device /dev/nvidia0, which only \
                  a group of users may open. Set the nvidia module's NVreg_DeviceFileMode to 0666 \
                  and restart, or turn the sandbox off in More settings, Advanced.",
             ),
@@ -2307,7 +2487,7 @@ mod tests {
                     found: "595.58.03".to_owned(),
                     wanted: "620.73.04",
                 },
-                "PLACEHOLDER(copy) Your NVIDIA driver is 595.58.03, on which the game crashes and \
+                "Your NVIDIA driver is 595.58.03, on which the game crashes and \
                  hangs more often. Update to 620.73.04 or newer.",
             ),
             (
@@ -2315,13 +2495,13 @@ mod tests {
                     folder: PathBuf::from("/data/game/cache/gl-shader-cache"),
                     size: 4 * GIB + GIB / 2,
                 },
-                "PLACEHOLDER(copy) NVIDIA's shader cache in /data/game/cache/gl-shader-cache has \
+                "NVIDIA's shader cache in /data/game/cache/gl-shader-cache has \
                  grown to 4.5\u{a0}GB, and past 4 GB the game stutters again. Delete the folder; \
                  the next start builds it anew.",
             ),
             (
                 Problem::HdrOnNvidia,
-                "PLACEHOLDER(copy) HDR is untested on NVIDIA cards. Turn it on only where your \
+                "HDR is untested on NVIDIA cards. Turn it on only where your \
                  desktop shows HDR.",
             ),
             (
@@ -2415,7 +2595,7 @@ mod tests {
         });
         assert_eq!(
             start_error(&error, Some(home)),
-            "PLACEHOLDER(copy) The data folder ~/data is on a drive that can't make links, such as \
+            "The data folder ~/data is on a drive that can't make links, such as \
              a FAT or exFAT drive: downloads can't unpack there. Choose another data folder in More \
              settings."
         );
@@ -2424,7 +2604,7 @@ mod tests {
                 folder: "data",
                 variable: "LOCALAPPDATA"
             }),
-            "PLACEHOLDER(copy) Sixstar can't find its data folder. Start it from your desktop's \
+            "Sixstar can't find its data folder. Start it from your desktop's \
              menu."
         );
         assert_eq!(
@@ -2432,7 +2612,7 @@ mod tests {
                 folder: "config",
                 variable: "HOME"
             }),
-            "PLACEHOLDER(copy) Sixstar can't find its settings folder. Start it from your \
+            "Sixstar can't find its settings folder. Start it from your \
              desktop's menu."
         );
     }

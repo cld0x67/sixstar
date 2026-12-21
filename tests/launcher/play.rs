@@ -37,9 +37,9 @@ const A5: &str = "Game sound can't reach your speakers.";
 const B12: &str = "Your desktop can't restrict the game's window, so the game can read the \
                    clipboard or record the screen.";
 const B16: &str = "The game won't detect controllers plugged in after Play.";
-const BREACH_TAKEN: &str = "PLACEHOLDER(copy) The game was stopped because a keyboard, mouse or \
+const BREACH_TAKEN: &str = "The game was stopped because a keyboard, mouse or \
                             other new device took a controller's place.";
-const PADS_UNWATCHED: &str = "PLACEHOLDER(copy) The game started without controllers because \
+const PADS_UNWATCHED: &str = "The game started without controllers because \
                               they couldn't be watched.";
 const JOYSTICK: [&str; 1] = ["ID_INPUT_JOYSTICK=1"];
 const PAD: &str = "pci0000:00/usb1/1-2/1-2:1.0/input/input20";

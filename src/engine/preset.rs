@@ -84,11 +84,16 @@ impl Card {
     /// The model a list's measurements name: the driver's name without its parenthesised driver
     /// tag, such as `(RADV NAVI31)` in `AMD Radeon RX 7900 XTX (RADV NAVI31)`.
     fn model(&self) -> &str {
-        self.name
-            .strip_suffix(')')
-            .and_then(|rest| rest.rsplit_once('('))
-            .map_or(self.name.as_str(), |(model, _)| model.trim_end())
+        model_name(&self.name)
     }
+}
+
+/// The model a list's measurements name: the driver's name without its parenthesised driver tag,
+/// such as `(RADV NAVI31)` in `AMD Radeon RX 7900 XTX (RADV NAVI31)`.
+pub(crate) fn model_name(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+        .map_or(name, |(model, _)| model.trim_end())
 }
 
 /// The four digits right after each `prefix` in `name`.

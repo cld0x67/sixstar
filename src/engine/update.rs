@@ -276,7 +276,7 @@ impl Updates {
     }
 
     /// Whether no check may begin now because a game runs.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn is_held(&self) -> bool {
         self.shared.lock().hold == Some(Hold::GameRuns)
     }

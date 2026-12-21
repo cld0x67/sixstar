@@ -27,10 +27,17 @@ pub struct Screen {
     /// The window takes the whole screen: the person asked for that at each start, and this is
     /// the first screen of one.
     pub maximize: bool,
+    /// The system the window runs on, which decides its permanent lines and whether the sandbox's
+    /// switches and pages are there.
+    pub platform: Platform,
+    /// The graphics card the game runs on, where its maker's cards are untested on Linux.
+    pub untested_card: Option<UntestedCard>,
+    /// The button beside the advice in front that fixes it with administrator rights.
+    pub elevate: Elevate,
 }
 
 impl Default for Screen {
-    /// The first start: nothing chosen yet, sound and controller allowed.
+    /// The first start on this system: nothing chosen yet, sound and controller allowed.
     fn default() -> Self {
         Self {
             folder: Slot::default(),
@@ -45,8 +52,46 @@ impl Default for Screen {
             logs: Logs::default(),
             close: false,
             maximize: false,
+            platform: Platform::THIS,
+            untested_card: None,
+            elevate: Elevate::default(),
         }
     }
+}
+
+/// A system the launcher runs on. Only Linux runs the game in a sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Linux,
+    Windows,
+    MacOs,
+}
+
+impl Platform {
+    /// The one this program was built for.
+    pub const THIS: Self = if cfg!(windows) {
+        Self::Windows
+    } else if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else {
+        Self::Linux
+    };
+}
+
+/// A graphics card nobody played the game with on Linux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UntestedCard;
+
+/// The button that runs a fix needing administrator rights, as NVIDIA's shader heap on Windows
+/// does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Elevate {
+    /// No advice in front has such a fix.
+    #[default]
+    None,
+    Offered,
+    /// Windows asks for the rights, or the fix runs: pressed once is enough.
+    Running,
 }
 
 /// What the six stars show beside the two slots: the system check, and how much of what the
@@ -285,7 +330,6 @@ const RECOMMENDED_INTERFACE_SIZE: usize = 2;
 
 /// The index into [`INTERFACE_SIZES`] of the size nearest to `percent`: a settings file can hold
 /// any number.
-#[cfg(target_os = "linux")]
 pub(crate) fn interface_size_near(percent: u16) -> usize {
     INTERFACE_SIZES
         .iter()
@@ -783,4 +827,16 @@ pub enum Event {
     CancelBuild,
     OpenBuildSheet,
     CloseBuildSheet,
+    /// The button beside the advice that runs its fix with administrator rights.
+    Elevate,
+}
+
+/// What the person chooses in the system's own window to choose in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The game folder or the game exe.
+    Slot(Which),
+    DataFolder,
+    /// A folder the game may reach beside its own.
+    ExtraFolder,
 }

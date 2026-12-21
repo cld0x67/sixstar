@@ -14,7 +14,7 @@ use crate::markup::{
 };
 use crate::ui::screen::{
     BuildCard, BuildSource, BuildWork, Builds, Event, LogLines, LogText, Logs, More, Page,
-    Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -33,15 +33,19 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         }
         Page::Logs => view.set_page(PageView::Logs),
     }
-    show_builds(&window.global::<BuildsView<'_>>(), &screen.builds);
-    show_more(&view, &screen.more);
+    show_builds(
+        &window.global::<BuildsView<'_>>(),
+        &screen.builds,
+        screen.platform == Platform::Linux,
+    );
+    show_more(&view, &screen.more, screen.platform == Platform::Linux);
     show_unsaved(&view, screen);
     show_logs(&view, &screen.logs, SystemTime::now());
 }
 
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
 /// at a time: while one is under way, no other can be asked for.
-fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
+fn show_builds(view: &BuildsView<'_>, builds: &Builds, selectable: bool) {
     let busy = builds.cards.iter().any(|card| {
         matches!(
             card.work,
@@ -54,7 +58,7 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
         builds
             .cards
             .iter()
-            .map(|card| build_card(card, changeable))
+            .map(|card| build_card(card, changeable, selectable))
             .collect(),
         |model| view.set_cards(model),
     );
@@ -71,7 +75,7 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds) {
     );
 }
 
-fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
+fn build_card(card: &BuildCard, changeable: bool, selectable: bool) -> BuildCardView {
     let (name, line) = match card.source {
         BuildSource::Official => (words::OFFICIAL_BUILD, words::OFFICIAL_LINE),
         BuildSource::Maker | BuildSource::Unlisted => (card.name.as_str(), card.line.as_str()),
@@ -109,7 +113,7 @@ fn build_card(card: &BuildCard, changeable: bool) -> BuildCardView {
         line: printable(line).into(),
         state: printable(&state).into(),
         detail: printable(&detail).into(),
-        can_choose: card.can_start() && !installing,
+        can_choose: card.can_start() && !installing && selectable,
         install: install.map_or_else(SharedString::new, |(update, size)| {
             words::build_install(update, size).into()
         }),
@@ -157,7 +161,8 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
     view.set_unsaved_folder(folder);
 }
 
-fn show_more(view: &SettingsView<'_>, more: &More) {
+/// `sandboxed` on Linux, the one system whose sandbox shows the game extra folders.
+fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     let proton = &more.proton;
     replace(
         &view.get_builds(),
@@ -211,6 +216,7 @@ fn show_more(view: &SettingsView<'_>, more: &More) {
         folders
             .extra
             .iter()
+            .filter(|_| sandboxed)
             .map(|folder| FolderView {
                 path: printable(&folder.path.to_string_lossy()).into(),
                 writable: folder.writable,

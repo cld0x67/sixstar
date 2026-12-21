@@ -1,39 +1,60 @@
 //! The work that Play, RESET and OPEN WINECFG start: one job at a time, each on a thread of its own
 //! beside the launcher's, which it tells what happens. Every job writes into the data folder only
-//! through the [`DataFolder`] the launcher's thread judged before it began.
+//! through the [`DataFolder`] the launcher's thread judged before it began. Windows has Play alone:
+//! its start needs neither a Windows folder nor Wine.
 
 use std::collections::BTreeMap;
+#[cfg(windows)]
+use std::fs;
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
+#[cfg(target_os = "linux")]
 use crate::engine::audio::Reach;
 use crate::engine::fetch::Cancel;
 use crate::engine::find::join::{self, Originals};
-use crate::engine::hardware::{Problem, Report};
+#[cfg(target_os = "linux")]
+use crate::engine::hardware::Problem;
+use crate::engine::hardware::Report;
+#[cfg(target_os = "linux")]
 use crate::engine::host_environment;
-use crate::engine::launch::{self, Desktop, Inputs, Isolation, Outcome, Stopper, Switch};
+use crate::engine::launch::{self, Game, Inputs, Outcome, Stopper};
+#[cfg(target_os = "linux")]
+use crate::engine::launch::{Desktop, Isolation, Switch};
 use crate::engine::list::{List, Setting, Size};
 use crate::engine::preset::{self, Launch};
+#[cfg(target_os = "linux")]
 use crate::engine::sandbox::WindowConnection;
-use crate::engine::setup::{self, Files, Host, Kept};
+use crate::engine::setup::{self, Files};
+#[cfg(target_os = "linux")]
+use crate::engine::setup::{Host, Kept};
 use crate::engine::state::{DataFolder, Profile, RunLog, Settings};
 use crate::engine::update::Updates;
 use crate::engine::watch::{self, Status};
 use crate::ui::words::{self, Known};
 
-use super::{Log, Message, Prepare, ResetWindowsFolder, StartGame, Winecfg, deliver};
+use super::{Log, Message, Prepare, StartGame, deliver};
+#[cfg(target_os = "linux")]
+use super::{ResetWindowsFolder, Winecfg};
 
 /// The joined folder below the game's folder of the data folder, as `--play` names it.
 const JOINED: &str = "joined";
+/// The game's folder of the data folder on Windows, where the joined folder lies as on Linux.
+#[cfg(windows)]
+const GAME: &str = "game";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     /// Gets everything ready, starts the game and watches it until it ends.
     Game,
     /// Makes the game's Windows folder anew.
+    #[cfg(target_os = "linux")]
     Reset,
     /// Opens Wine's settings window on the game's Windows folder.
+    #[cfg(target_os = "linux")]
     Winecfg,
 }
 
@@ -44,23 +65,30 @@ pub(super) enum Told {
     Failed(String),
     /// The game's processes run.
     Started(Started),
+    #[cfg(target_os = "linux")]
     Reach(Reach),
     Status(Status),
     Ended(Outcome),
     /// The Windows folder is new, and these were kept.
+    #[cfg(target_os = "linux")]
     Reset(Vec<Kept>),
     /// Wine's settings window was closed.
+    #[cfg(target_os = "linux")]
     Closed,
 }
 
 pub(super) struct Started {
     pub(super) stopper: Stopper,
     /// The desktop gave the game's window the plain connection.
+    #[cfg(target_os = "linux")]
     pub(super) plain_window: bool,
+    #[cfg(target_os = "linux")]
     pub(super) withheld: Vec<Switch>,
     /// The sandbox shows the game the controllers plugged in at the start, and no other.
+    #[cfg(target_os = "linux")]
     pub(super) fenced_controllers: bool,
     /// The game went without controllers because they could not be watched.
+    #[cfg(target_os = "linux")]
     pub(super) pads_unwatched: bool,
 }
 
@@ -68,7 +96,9 @@ pub(super) struct Started {
 #[derive(Clone, Copy)]
 pub(super) struct Calls {
     pub(super) prepare: Prepare,
+    #[cfg(target_os = "linux")]
     pub(super) reset: ResetWindowsFolder,
+    #[cfg(target_os = "linux")]
     pub(super) winecfg: Winecfg,
     pub(super) start: StartGame,
 }
@@ -79,10 +109,15 @@ pub(super) struct Job {
     pub(super) kind: Kind,
     pub(super) data: DataFolder,
     pub(super) files: Files,
+    #[cfg(target_os = "linux")]
     pub(super) host: Host,
+    /// The person's home, shown as `~` in the sentences.
+    #[cfg(windows)]
+    pub(super) home: Option<PathBuf>,
     pub(super) cancel: Cancel,
     pub(super) settings: Settings,
     /// The extra folders, whose refusal the Folders page explains.
+    #[cfg(target_os = "linux")]
     pub(super) extra: Vec<std::path::PathBuf>,
     pub(super) report: Option<Report>,
     pub(super) display: Option<Size>,
@@ -96,7 +131,9 @@ impl Job {
     pub(super) fn run(self) {
         let told = match self.kind {
             Kind::Game => self.play(),
+            #[cfg(target_os = "linux")]
             Kind::Reset => self.reset(),
+            #[cfg(target_os = "linux")]
             Kind::Winecfg => self.winecfg(),
         };
         // Let go of this job's copy of the data folder's claim before the launcher hears it ended;
@@ -118,6 +155,7 @@ impl Job {
         sentence
     }
 
+    #[cfg(target_os = "linux")]
     fn known(&self) -> Known<'_> {
         Known {
             home: Some(&self.host.person_home),
@@ -127,6 +165,15 @@ impl Job {
         }
     }
 
+    #[cfg(windows)]
+    fn known(&self) -> Known<'_> {
+        Known {
+            home: self.home.as_deref(),
+            data_folder: self.data.path(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn prepare(&self) -> Result<setup::Ready, String> {
         (self.calls.prepare)(
             &self.data,
@@ -146,14 +193,23 @@ impl Job {
         })
     }
 
+    #[cfg(windows)]
+    fn prepare(&self) -> Result<setup::Ready, String> {
+        (self.calls.prepare)(&self.data, &self.files, &self.cancel, &mut |event| {
+            self.tell(Told::Setup(event));
+        })
+        .map_err(|error| self.failed("the setup", &error, words::setup_error(&error)))
+    }
+
     /// Gets the start ready, starts the game as `--play` does and watches it until it ends.
+    #[cfg(target_os = "linux")]
     fn play(&self) -> Result<Told, String> {
         let ready = self.prepare()?;
         let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
         else {
             return Err(words::FAULT.to_owned());
         };
-        let joined = join_game(game_folder, exe, &ready).map_err(|error| {
+        let joined = join_game(game_folder, exe, &ready.game.join(JOINED)).map_err(|error| {
             self.failed(
                 "joining the game's files",
                 &error,
@@ -202,7 +258,7 @@ impl Job {
         let (sender, number) = (self.sender.clone(), self.number);
         let told =
             Box::new(move |reach| deliver(&sender, Message::Job(number, Told::Reach(reach))));
-        let mut game = (self.calls.start)(&start, &desktop, told).map_err(|error| {
+        let game = (self.calls.start)(&start, &desktop, told).map_err(|error| {
             self.failed(
                 "the start",
                 &error,
@@ -228,6 +284,62 @@ impl Job {
                 && game.pads_withheld().is_none(),
             pads_unwatched: game.pads_withheld().is_some(),
         }));
+        Ok(self.watch(game))
+    }
+
+    /// Gets larp ready, starts the game as `--play` does on Windows and watches it until it ends.
+    #[cfg(windows)]
+    fn play(&self) -> Result<Told, String> {
+        let ready = self.prepare()?;
+        let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
+        else {
+            return Err(words::FAULT.to_owned());
+        };
+        let exe = larp_exe(game_folder, exe, self.data.path()).map_err(|error| {
+            self.failed(
+                "joining the game's files",
+                &error,
+                words::join_error(&error, game_folder, &self.known()),
+            )
+        })?;
+        let preset = self.preset();
+        let log = RunLog::create(&self.data)
+            .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
+        if let Some(error) = log.cleanup_error() {
+            (self.log)(&format!("the run logs: {error}"));
+        }
+        let start = launch::plan(&Inputs {
+            settings: &self.settings,
+            preset: &preset,
+            ready: &ready,
+            exe: &exe,
+            data_folder: self.data.path(),
+            log: log.path(),
+        })
+        .map_err(|error| self.failed("the start", &error, words::plan_error(&error)))?;
+        if self.cancel.is_cancelled() {
+            return Err(words::setup_error(&setup::SetupError::Cancelled));
+        }
+        let game = (self.calls.start)(&start)
+            .map_err(|error| self.failed("the start", &error, words::game_error(&error)))?;
+        self.keep_started();
+        self.tell(Told::Started(Started {
+            stopper: game.stopper(),
+        }));
+        Ok(self.watch(game))
+    }
+
+    /// As `--play` does: what started is what the person keeps. When the folder cannot keep it,
+    /// the list in use names the next start, as when the time of a check cannot be saved.
+    #[cfg(windows)]
+    fn keep_started(&self) {
+        if let Err(unsaved) = self.updates.started() {
+            (self.log)(&format!("keeping the versions that started: {unsaved}"));
+        }
+    }
+
+    /// Tells what the game's log says until the game has ended, then how it ended.
+    fn watch(&self, mut game: Game) -> Told {
         let mut said = Status::default();
         while !game.has_ended() {
             let status = game.status();
@@ -237,7 +349,7 @@ impl Job {
             }
             thread::sleep(watch::INTERVAL);
         }
-        Ok(Told::Ended(game.wait()))
+        Told::Ended(game.wait())
     }
 
     /// The settings of the preset the person chose, or else of the one for this computer, with the
@@ -265,6 +377,7 @@ impl Job {
         })
     }
 
+    #[cfg(target_os = "linux")]
     fn reset(&self) -> Result<Told, String> {
         (self.calls.reset)(
             &self.data,
@@ -285,6 +398,7 @@ impl Job {
         })
     }
 
+    #[cfg(target_os = "linux")]
     fn winecfg(&self) -> Result<Told, String> {
         // C12: with the sandbox on, the window needs the session the game's sandbox shows its
         // window on; with the sandbox off it runs without one, as the game does.
@@ -383,12 +497,29 @@ pub(super) fn with_page_settings(
     launch
 }
 
-/// The game's folder and exe as the person picked them, joined for larp below the game's folder of
-/// the data folder.
+/// The exe larp gets on Windows, as `--play` gives it: larp takes the exe's own folder as the
+/// game's folder, so an exe that lies in the game's folder goes as it is, and any other is joined
+/// with the game's folder below the data folder's.
+#[cfg(windows)]
+fn larp_exe(
+    game_folder: &Path,
+    exe: &Path,
+    data_folder: &Path,
+) -> Result<PathBuf, join::JoinError> {
+    let resolved = |path: &Path| fs::canonicalize(path).ok();
+    if exe.parent().is_some_and(|folder| {
+        resolved(folder).is_some_and(|folder| Some(folder) == resolved(game_folder))
+    }) {
+        return Ok(exe.to_owned());
+    }
+    join_game(game_folder, exe, &data_folder.join(GAME).join(JOINED)).map(|joined| joined.exe)
+}
+
+/// The game's folder and exe as the person picked them, joined for larp in `joined`.
 fn join_game(
     game_folder: &Path,
     exe: &Path,
-    ready: &setup::Ready,
+    joined: &Path,
 ) -> Result<join::Joined, join::JoinError> {
     // A name that is no text is no name larp's start can pass on.
     let exe_name = exe
@@ -401,6 +532,6 @@ fn join_game(
             exe,
             exe_name,
         },
-        &ready.game.join(JOINED),
+        joined,
     )
 }

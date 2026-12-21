@@ -57,7 +57,7 @@ impl DataFolder {
     }
 
     /// Whether `folder`, resolved as data folders are, is the claimed one.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn is_at(&self, folder: &Path) -> bool {
         self.path == resolve(folder)
     }

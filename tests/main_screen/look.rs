@@ -1,7 +1,10 @@
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::thread;
 
+#[cfg(target_os = "linux")]
 use i_slint_core::{MotionPreference, context};
 use sixstar::ui::{Access, Screen, Stage};
 
@@ -177,6 +180,8 @@ fn button_under_the_pointer_turns_pink() {
     assert_eq!(opened.text("OPEN FULL LOG").color, [0xFE, 0xC4, 0xD7]);
 }
 
+/// Linux's window alone: Windows and macOS stand their permanent lines above the title.
+#[cfg(target_os = "linux")]
 #[test]
 fn line_under_the_title_shrinks_with_it() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -261,6 +266,8 @@ fn state_looks_the_same_whatever_was_shown_before() {
     }
 }
 
+/// Linux's window alone: it moves the sandbox's switches, which Windows and macOS leave out.
+#[cfg(target_os = "linux")]
 #[test]
 fn less_motion_shows_the_end_at_once() {
     let opened = Opened::new(&screens::found(), SIZES[0]);
@@ -291,6 +298,9 @@ fn less_motion_shows_the_end_at_once() {
     );
 }
 
+/// Linux's window alone, whose measures it pins: Windows and macOS stand their permanent lines
+/// above the title and leave the switches out.
+#[cfg(target_os = "linux")]
 #[test]
 fn scaled_pictures_are_sharp_and_smooth() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("main-screen");

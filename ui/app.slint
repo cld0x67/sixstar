@@ -8,7 +8,7 @@ import { Ground } from "art.slint";
 import { Opening, StarRow, StarShape, Stars } from "stars.slint";
 
 export {
-    MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
+    Elevation, MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
 } from "main-page.slint";
 export { Asking, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
@@ -221,7 +221,7 @@ export component AppWindow inherits Window {
 
             // Stays as long as the sandbox is off, on every place, and has nothing to close it.
             off := Rectangle {
-                visible: SettingsView.sandbox-off;
+                visible: SettingsView.sandbox-off && MainView.sandboxed;
                 x: root.left-x;
                 y: Size.at(8, 10);
                 width: root.right-end - root.left-x;
@@ -243,9 +243,47 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // On a system without the sandbox, on every place: that the game can reach the
+            // person's files there, and that nobody played it there through Sixstar.
+            bare := Rectangle {
+                visible: MainView.no-sandbox-line != "";
+                x: root.left-x;
+                y: Size.at(8, 10);
+                width: root.right-end - root.left-x;
+                height: untested.y + untested.height + 4 * Size.px;
+                background: Theme.card;
+                border-radius: 2 * Size.px;
+
+                no-sandbox := Text {
+                    x: 10 * Size.px;
+                    y: 4 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    text: MainView.no-sandbox-line;
+                    color: Theme.white;
+                    font-size: Size.at(13, 14);
+                    font-weight: 600;
+                    line-height-factor: 16 / 16.8;
+                    wrap: word-wrap;
+                }
+
+                untested := Text {
+                    x: no-sandbox.x;
+                    y: no-sandbox.y + no-sandbox.height + (self.text == "" ? 0px : 2 * Size.px);
+                    width: no-sandbox.width;
+                    height: self.text == "" ? 0px : self.preferred-height;
+                    text: MainView.untested-line;
+                    color: Theme.body;
+                    font-size: Size.at(13, 14);
+                    line-height-factor: 16 / 16.8;
+                    wrap: word-wrap;
+                }
+            }
+
             title := PageTitle {
                 x: root.left-x;
-                y: SettingsView.sandbox-off ? off.y + off.height + Size.at(10, 18) : Size.at(20, 24);
+                y: bare.visible ? bare.y + bare.height + Size.at(10, 18)
+                    : off.visible ? off.y + off.height + Size.at(10, 18) : Size.at(20, 24);
                 text: root.page == PageView.builds ? "BUILDS"
                     : root.page == PageView.mods ? "MODS"
                     : root.page == PageView.saves ? "SAVES"

@@ -8,7 +8,6 @@ mod tester;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
-#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
@@ -64,18 +63,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// The window, connected to the engine on Linux and alone on the systems whose connection comes
-/// later.
-#[cfg(target_os = "linux")]
+/// The window, connected to the engine; engine text goes to the terminal.
 fn run_window() -> Result<(), ui::Error> {
     ui::run(ui::Parts::this_computer(Arc::new(|line: &str| {
         eprintln!("{line}");
     })))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn run_window() -> Result<(), ui::Error> {
-    ui::run()
 }
 
 /// What `sixstar check` prints: on Linux and Windows the cards and what stops the game; on macOS

@@ -200,38 +200,57 @@ impl Opened {
     /// Panics where a text is cut, or where a text or a control leaves the window or runs into
     /// another one.
     pub(crate) fn assert_tidy(&self, what: &str) {
-        self.tidy(what, |edges| edges);
+        self.tidy(what, |edges| edges, &|_| false);
     }
 
     /// The same for a page whose boxes scroll up and down: the part of a text or a control that
     /// such a box cuts off is not there.
     pub(crate) fn assert_tidy_in_view(&self, what: &str) {
-        let boxes = tree::scroll_boxes(&self.window);
-        self.tidy(what, |edges| {
-            boxes
-                .iter()
-                .filter(|scroll_box| {
-                    let (centre, _) = edges.centre();
-                    scroll_box.overlaps(edges)
-                        && scroll_box.left <= centre
-                        && centre <= scroll_box.right
-                })
-                .fold(edges, |edges, scroll_box| Edges {
-                    top: edges.top.max(scroll_box.top),
-                    bottom: edges.bottom.min(scroll_box.bottom),
-                    ..edges
-                })
-        });
+        self.assert_tidy_in_view_cutting(what, |_| false);
     }
 
-    fn tidy(&self, what: &str, shown: impl Fn(Edges) -> Edges) {
+    /// The same as `assert_tidy_in_view`, for a screen whose shortened path keeps the start of a
+    /// field elided on purpose: `may_be_cut` names those texts, and every other stays whole.
+    pub(crate) fn assert_tidy_in_view_cutting(
+        &self,
+        what: &str,
+        may_be_cut: impl Fn(&DrawnText) -> bool,
+    ) {
+        let boxes = tree::scroll_boxes(&self.window);
+        self.tidy(
+            what,
+            |edges| {
+                boxes
+                    .iter()
+                    .filter(|scroll_box| {
+                        let (centre, _) = edges.centre();
+                        scroll_box.overlaps(edges)
+                            && scroll_box.left <= centre
+                            && centre <= scroll_box.right
+                    })
+                    .fold(edges, |edges, scroll_box| Edges {
+                        top: edges.top.max(scroll_box.top),
+                        bottom: edges.bottom.min(scroll_box.bottom),
+                        ..edges
+                    })
+            },
+            &may_be_cut,
+        );
+    }
+
+    fn tidy(
+        &self,
+        what: &str,
+        shown: impl Fn(Edges) -> Edges,
+        may_be_cut: &dyn Fn(&DrawnText) -> bool,
+    ) {
         let window = self.window.window();
         let size = window.size().to_logical(window.scale_factor());
         let mut controls = self.controls();
         controls.extend(self.places());
         let mut texts = self.texts();
         for text in &texts {
-            assert!(!text.is_cut, "{what}: cut: {text:?}");
+            assert!(may_be_cut(text) || !text.is_cut, "{what}: cut: {text:?}");
         }
         for text in &mut texts {
             text.edges = shown(text.edges);

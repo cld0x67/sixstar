@@ -837,6 +837,7 @@ component FoldersSection inherits VerticalLayout {
         problem: SettingsView.data-folder-problem;
         least-height: Size.at(47, 60);
         controls-width: change.width + 16 * Size.px;
+        last: !MainView.sandboxed;
 
         change := TextButton {
             x: parent.width - self.width;
@@ -850,7 +851,11 @@ component FoldersSection inherits VerticalLayout {
         }
     }
 
+    // The folders the sandbox shows the game beside its own: Linux's alone, where the game runs in
+    // one. Their list holds none elsewhere.
     Row {
+        visible: MainView.sandboxed;
+        height: self.visible ? self.needed-height : 0px;
         //the extra folders' row and its button.
         label: "Extra folders";
         line: SettingsView.extra.length == 0 ? "None set." : "";
@@ -864,6 +869,7 @@ component FoldersSection inherits VerticalLayout {
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: "ADD FOLDER";
             name: "Add folder";
+            enabled: MainView.sandboxed;
             activated => {
                 SettingsView.add-extra-folder();
             }
@@ -995,7 +1001,8 @@ component UpdatesSection inherits VerticalLayout {
 component AdvancedSection inherits VerticalLayout {
     private property <length> arrow-size: Size.at(26, 28);
 
-    Row {
+    // Linux's alone: elsewhere the game runs without a sandbox.
+    if MainView.sandboxed: Row {
         //the sandbox switch's name.
         label: "Sandbox";
         // While it is off, the red line over every page says so.
@@ -1408,10 +1415,18 @@ export component SettingsPage inherits Rectangle {
             text: "GAME";
         }
 
-        // PLACEHOLDER(copy): the names Graphics, Sources and Storage in the list.
-        for entry in [
+        // PLACEHOLDER(copy): the names Graphics, Sources and Storage in the list. Proton is
+        // Linux's alone, where the game runs under it in the sandbox.
+        for entry in MainView.sandboxed ? [
             { name: "Graphics", value: SectionView.graphics },
             { name: "Proton", value: SectionView.proton },
+            { name: "Folders", value: SectionView.folders },
+            { name: "Updates", value: SectionView.updates },
+            { name: "Sources", value: SectionView.sources },
+            { name: "Advanced", value: SectionView.advanced },
+            { name: "Storage", value: SectionView.storage },
+        ] : [
+            { name: "Graphics", value: SectionView.graphics },
             { name: "Folders", value: SectionView.folders },
             { name: "Updates", value: SectionView.updates },
             { name: "Sources", value: SectionView.sources },
@@ -1517,7 +1532,7 @@ export component SettingsPage inherits Rectangle {
                     : "";
                 reason: MainView.profile-reason;
             }
-            if SettingsView.section == SectionView.proton: ProtonSection { }
+            if SettingsView.section == SectionView.proton && MainView.sandboxed: ProtonSection { }
             if SettingsView.section == SectionView.folders: FoldersSection { }
             if SettingsView.section == SectionView.updates: UpdatesSection { }
             if SettingsView.section == SectionView.sources: SourcesSection { }

@@ -11,12 +11,12 @@ use slint::{
 };
 
 use crate::markup::{
-    AppWindow, Asking, MainView, MatchView, Panel, PathView, Question, SettingsView, Size,
-    SlotView, StepState, StepView, SwitchView,
+    AppWindow, Asking, Elevation, MainView, MatchView, Panel, PathView, Question, SettingsView,
+    Size, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Progress, Readiness,
-    Reason, Running, Screen, Slot, Stage, Step, Which,
+    Access, Elevate, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
+    Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
 };
 use crate::ui::{pages, words};
 
@@ -59,6 +59,28 @@ impl AppWindow {
     pub fn display(&self, screen: &Screen) {
         let view = self.global::<MainView<'_>>();
 
+        let sandboxed = screen.platform == Platform::Linux;
+        view.set_sandboxed(sandboxed);
+        let line = |line: Option<String>| line.map_or_else(SharedString::new, SharedString::from);
+        view.set_no_sandbox_line(line(words::no_sandbox(screen.platform)));
+        view.set_untested_line(line(words::untested_system(screen.platform)));
+        view.set_untested_card(line(
+            screen
+                .untested_card
+                .filter(|_| sandboxed)
+                .map(words::untested_card),
+        ));
+        let missing = missing_file(screen);
+        view.set_elevation(if missing.is_some() {
+            Elevation::None
+        } else {
+            match screen.elevate {
+                Elevate::None => Elevation::None,
+                Elevate::Offered => Elevation::Offered,
+                Elevate::Running => Elevation::Running,
+            }
+        });
+
         view.set_folder(slot_view(
             &screen.folder,
             Which::Folder,
@@ -66,7 +88,6 @@ impl AppWindow {
         ));
         view.set_exe(slot_view(&screen.exe, Which::Exe, &view.get_exe().matches));
 
-        let missing = missing_file(screen);
         view.set_play_text(play_text(&screen.stage).into());
         view.set_running(matches!(screen.stage, Stage::Running(_)));
         view.set_play_enabled(match &screen.stage {
@@ -79,11 +100,18 @@ impl AppWindow {
             | Stage::Crashed(_) => missing.is_none(),
             Stage::Checking | Stage::Blocked(_) | Stage::Getting(_) => false,
         });
-        view.set_status(status(&screen.stage, missing));
+        view.set_status(status(&screen.stage, missing, screen.platform));
         view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
-        let switches = SWITCHES.map(|access| switch_view(access, &screen.allowed));
-        replace(&view.get_switches(), switches.to_vec(), |model| {
+        // The sandbox's switches, which a system without the sandbox leaves out.
+        let switches = if sandboxed {
+            SWITCHES
+                .map(|access| switch_view(access, &screen.allowed))
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        replace(&view.get_switches(), switches, |model| {
             view.set_switches(model)
         });
 
@@ -236,6 +264,7 @@ impl AppWindow {
         view.on_cancel(always(Event::CancelGetting));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
+        view.on_elevate(always(Event::Elevate));
         view.on_switch_access({
             let report = Rc::clone(&report);
             move |index, on| {
@@ -317,7 +346,6 @@ impl AppWindow {
 
     /// Shows the interface size again for the display the window stands on now: the sizes on
     /// offer follow that display, and a window sized before anybody knew it is held to it.
-    #[cfg(target_os = "linux")]
     pub(super) fn fit_display(&self) {
         let kept = self.global::<Size<'_>>().get_kept();
         self.show_interface_size(usize::try_from(kept).unwrap_or(0));
@@ -473,7 +501,11 @@ fn origin_note(origin: Origin) -> &'static str {
 
 fn path_view(path: &Path) -> PathView {
     let whole = printable(&path.to_string_lossy());
-    let name_at = whole.trim_end_matches('/').rfind('/').unwrap_or(0);
+    // Windows takes `\` as well as `/` between the names of a path.
+    let name_at = whole
+        .trim_end_matches(std::path::is_separator)
+        .rfind(std::path::is_separator)
+        .unwrap_or(0);
     let (folder, name) = whole.split_at(name_at);
     let end_at = name
         .char_indices()
@@ -566,10 +598,10 @@ fn play_text(stage: &Stage) -> &'static str {
 
 /// What stops the game comes before the file still to choose: choosing it would not let the game
 /// start. The slot lines name that file all the same.
-fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
+fn status(stage: &Stage, missing: Option<&'static str>, platform: Platform) -> SharedString {
     match (stage, missing) {
         (Stage::Running(running), _) => running_status(running).into(),
-        (Stage::Getting(getting), _) => getting_status(&getting.steps).into(),
+        (Stage::Getting(getting), _) => getting_status(&getting.steps, platform).into(),
         (Stage::Blocked(sentence) | Stage::Failed(sentence), _)
         | (Stage::Advised(sentence), None) => sentence.into(),
         (
@@ -605,8 +637,9 @@ fn running_status(running: &Running) -> String {
         .join("\n")
 }
 
-/// G1 to G5 and G21, for the step under way.
-fn getting_status(steps: &[Step]) -> String {
+/// For the step under way. A step without a byte count is the game's Windows
+/// folder on Linux, and larp's own folder on Windows.
+fn getting_status(steps: &[Step], platform: Platform) -> String {
     let Some(step) = active_step(steps) else {
         return "Getting everything ready...".to_owned();
     };
@@ -620,7 +653,11 @@ fn getting_status(steps: &[Step]) -> String {
         ),
         Progress::Checking => format!("Checking {name}."),
         Progress::Unpacking => format!("Unpacking {name}."),
-        Progress::Preparing => "Setting up the game's Windows folder.".to_owned(),
+        Progress::Preparing if platform == Platform::Linux => {
+            "Setting up the game's Windows folder.".to_owned()
+        }
+        // PLACEHOLDER(copy): what the window says while larp's folder is set up on Windows.
+        Progress::Preparing => format!("Setting up {name}."),
         Progress::Waiting | Progress::Done => "Getting everything ready...".to_owned(),
     }
 }
