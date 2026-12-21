@@ -1050,13 +1050,11 @@ mod tests {
         for (steam, said) in [
             (
                 true,
-                "the game cannot start here: Flatpak Steam's sandbox lets no other sandbox start \
-                 inside it; start sixstar outside Flatpak",
+                "the game cannot start here: run sixstar outside Flatpak Steam’s sandbox",
             ),
             (
                 false,
-                "the game cannot start here: a Flatpak sandbox lets no other sandbox start inside \
-                 it; start sixstar outside Flatpak",
+                "the game cannot start here: run sixstar outside the Flatpak sandbox",
             ),
         ] {
             for off in [false, true] {

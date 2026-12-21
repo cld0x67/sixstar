@@ -208,8 +208,7 @@ pub enum Problem {
         needed: u64,
     },
     NoWaylandSession,
-    /// The launcher runs inside a Flatpak sandbox, which lets no program make the sandbox's
-    /// namespaces inside it; `steam` says whether it is Flathub's Steam.
+    /// The launcher runs inside Flatpak. `steam` identifies Flatpak Steam.
     FlatpakSandbox {
         steam: bool,
     },
@@ -440,8 +439,7 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
     }
     // Stable: what blocks stays in its order, and so does the advice.
     problems.sort_by_key(|problem| !problem.blocks());
-    // Flatpak lets no sandbox start inside its own, with the sandbox switch off too, as setup makes
-    // the game's first Windows folder in one: no other fix helps first.
+    // Setup needs the sandbox for the first Windows folder even when it is off for Play.
     if let Some(flatpak) = facts.flatpak {
         problems.insert(
             0,

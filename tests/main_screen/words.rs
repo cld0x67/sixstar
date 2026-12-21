@@ -586,7 +586,5 @@ fn a_flatpak_sandbox_is_named_beside_play_for_eyes_and_screen_readers() {
     }
 }
 
-const FLATPAK_STEAM: &str = "SixStar runs inside Flatpak Steam's sandbox, where it can't build its \
-                             own: start SixStar outside Flatpak.";
-const FLATPAK: &str = "SixStar runs inside a Flatpak sandbox, where it can't build its own: start \
-                       SixStar outside Flatpak.";
+const FLATPAK_STEAM: &str = "To play, open SixStar outside Flatpak Steam’s sandbox.";
+const FLATPAK: &str = "To play, open SixStar outside the Flatpak sandbox.";

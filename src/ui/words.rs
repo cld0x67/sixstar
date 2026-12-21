@@ -240,15 +240,12 @@ pub(crate) fn problem(problem: &Problem) -> String {
         Problem::NoWaylandSession => {
             format!("The sandbox needs a Wayland session. Log in to one, {TURN_SANDBOX_OFF}")
         }
-        // PLACEHOLDER(copy): the two sentences below.
-        Problem::FlatpakSandbox { steam: true } => "SixStar runs inside Flatpak Steam's sandbox, \
-                                                    where it can't build its own: start SixStar \
-                                                    outside Flatpak."
-            .to_owned(),
-        Problem::FlatpakSandbox { steam: false } => "SixStar runs inside a Flatpak sandbox, where \
-                                                     it can't build its own: start SixStar \
-                                                     outside Flatpak."
-            .to_owned(),
+        Problem::FlatpakSandbox { steam: true } => {
+            "To play, open SixStar outside Flatpak Steam’s sandbox.".to_owned()
+        }
+        Problem::FlatpakSandbox { steam: false } => {
+            "To play, open SixStar outside the Flatpak sandbox.".to_owned()
+        }
         Problem::MissingProgram { program, package } => missing_program(program, *package),
         Problem::OldProgram {
             program: PYTHON,
@@ -2340,13 +2337,11 @@ mod tests {
             ),
             (
                 Problem::FlatpakSandbox { steam: true },
-                "SixStar runs inside Flatpak Steam's sandbox, where it can't build its own: start \
-                 SixStar outside Flatpak.",
+                "To play, open SixStar outside Flatpak Steam’s sandbox.",
             ),
             (
                 Problem::FlatpakSandbox { steam: false },
-                "SixStar runs inside a Flatpak sandbox, where it can't build its own: start \
-                 SixStar outside Flatpak.",
+                "To play, open SixStar outside the Flatpak sandbox.",
             ),
             (
                 Problem::MissingProgram {

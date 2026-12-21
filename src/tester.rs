@@ -160,14 +160,11 @@ pub(crate) fn sentence(problem: &Problem) -> String {
             gigabytes(*needed)
         ),
         Problem::NoWaylandSession => "no Wayland session".to_owned(),
-        // PLACEHOLDER(copy): the two lines below.
-        Problem::FlatpakSandbox { steam: true } => "Flatpak Steam's sandbox lets no other sandbox \
-                                                    start inside it; start sixstar outside Flatpak"
-            .to_owned(),
+        Problem::FlatpakSandbox { steam: true } => {
+            "run sixstar outside Flatpak Steam’s sandbox".to_owned()
+        }
         Problem::FlatpakSandbox { steam: false } => {
-            "a Flatpak sandbox lets no other sandbox start inside it; start sixstar outside \
-             Flatpak"
-                .to_owned()
+            "run sixstar outside the Flatpak sandbox".to_owned()
         }
         Problem::MissingProgram { program, package } => {
             format!("{program} is missing{}", brought_by(*package))
@@ -366,16 +363,8 @@ mod tests {
     #[test]
     fn a_flatpak_sandbox_stops_the_game_with_no_bubblewrap_to_install() {
         for (steam, line) in [
-            (
-                true,
-                "Flatpak Steam's sandbox lets no other sandbox start inside it; start sixstar \
-                 outside Flatpak",
-            ),
-            (
-                false,
-                "a Flatpak sandbox lets no other sandbox start inside it; start sixstar outside \
-                 Flatpak",
-            ),
+            (true, "run sixstar outside Flatpak Steam’s sandbox"),
+            (false, "run sixstar outside the Flatpak sandbox"),
         ] {
             let report = Report {
                 cards: Vec::new(),
