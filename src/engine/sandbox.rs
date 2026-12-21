@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use connection::{NotRestricted, WindowConnection};
-pub use controllers::{Devices, InputNode, VirtualPad, select as select_controllers};
+pub use controllers::{Devices, InputNode, SteamLists, VirtualPad, select as select_controllers};
 pub use error::Error;
 pub use folders::check_extra;
 pub use pad_watch::{Breach, PadWatch, WatchError};

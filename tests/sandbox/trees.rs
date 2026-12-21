@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
-use sixstar::engine::sandbox::{Devices, InputNode, PadWatch};
+use sixstar::engine::sandbox::{Devices, InputNode, PadWatch, SteamLists};
 use tempfile::TempDir;
 
 /// The kernel's description of an input device: the sysfs files udev's `input_id` reads.
@@ -180,10 +180,11 @@ impl Trees {
         }
     }
 
-    /// The pads chosen as the launcher chooses them: under a watch that began first.
+    /// The pads chosen as the launcher chooses them: under a watch that began first, with no Steam
+    /// list crossing.
     pub(crate) fn watched(&self) -> (PadWatch, Vec<InputNode>) {
         let mut watch = PadWatch::begin(&self.devices()).unwrap();
-        let chosen = watch.select();
+        let chosen = watch.select(SteamLists::Absent);
         (watch, chosen)
     }
 
@@ -293,6 +294,15 @@ impl Trees {
         fs::write(&host, format!("bytes of {event}")).unwrap();
         self.marked(minor, marks);
         host
+    }
+
+    /// Writes the vendor and product of the input device of `event`, whose `device` link is there,
+    /// as the kernel writes them.
+    pub(crate) fn ids(&self, event: &str, (vendor, product): (&str, &str)) {
+        let folder = self.sys.join("class/input").join(event).join("device/id");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("vendor"), format!("{vendor}\n")).unwrap();
+        fs::write(folder.join("product"), format!("{product}\n")).unwrap();
     }
 
     /// Gives the event node the sysfs device its `device` link names, without a hidraw node.

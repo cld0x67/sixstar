@@ -25,8 +25,8 @@ use super::processes;
 use crate::engine::audio::{self, Audio, Reach};
 use crate::engine::host_environment;
 use crate::engine::sandbox::{
-    self, Breach, Devices, ExtraFolder, InputNode, PadWatch, Running, Sandbox, WatchError,
-    WindowConnection,
+    self, Breach, Devices, ExtraFolder, InputNode, PadWatch, Running, Sandbox, SteamLists,
+    WatchError, WindowConnection,
 };
 use crate::engine::setup::Host;
 use crate::engine::update::Updates;
@@ -183,9 +183,14 @@ pub fn start(
                 arguments,
                 descriptors,
             } = inside;
-            let sandbox = sandbox(fence, desktop, start, program, arguments, |devices| {
-                pads.choose(devices)
-            });
+            let sandbox = sandbox(
+                fence,
+                desktop,
+                start,
+                program,
+                arguments,
+                |devices, steam| pads.choose(devices, steam),
+            );
             let running = match pads.watch.take() {
                 Some(watch) => sandbox.start_watched(log, descriptors, watch)?,
                 None => sandbox.start_with(log, descriptors)?,
@@ -537,19 +542,18 @@ struct Pads {
 impl Pads {
     /// Begins the watch, then chooses the pads under it. When the watch cannot begin, the game gets
     /// no pad, and `withheld` says why if one was plugged in.
-    fn choose(&mut self, devices: &Devices) -> Vec<InputNode> {
+    fn choose(&mut self, devices: &Devices, steam: SteamLists) -> Vec<InputNode> {
         match PadWatch::begin(devices) {
             Ok(mut watch) => {
-                let chosen = watch.select();
+                let chosen = watch.select(steam);
                 if !chosen.is_empty() {
                     self.watch = Some(watch);
                 }
                 chosen
             }
             Err(error) => {
-                if !sandbox::select_controllers(&devices.dev, &devices.udev, &devices.sys)
-                    .is_empty()
-                {
+                let Devices { dev, udev, sys } = devices;
+                if !sandbox::select_controllers(dev, udev, sys, steam).is_empty() {
                     self.withheld = Some(error);
                 }
                 Vec::new()
@@ -558,16 +562,25 @@ impl Pads {
     }
 }
 
-/// The sandbox of a sandboxed start, with the gamepad nodes selected once when Controllers is on.
+/// The sandbox of a sandboxed start, with the gamepad nodes selected once when Controllers is on,
+/// told whether a Steam list from the launcher's environment reaches the game.
 fn sandbox(
     fence: &Fence,
     desktop: &Desktop,
     start: &Start,
     program: PathBuf,
     arguments: Vec<OsString>,
-    select: impl FnOnce(&Devices) -> Vec<InputNode>,
+    select: impl FnOnce(&Devices, SteamLists) -> Vec<InputNode>,
 ) -> Sandbox {
-    let controllers = fence.controllers.as_ref().map_or_default(select);
+    let steam = if host_environment::steam_list_crosses(&desktop.environment) {
+        SteamLists::Crossing
+    } else {
+        SteamLists::Absent
+    };
+    let controllers = fence
+        .controllers
+        .as_ref()
+        .map_or_default(|devices| select(devices, steam));
     Sandbox {
         person_home: desktop.host.person_home.clone(),
         config: desktop.host.config.clone(),
@@ -638,7 +651,7 @@ mod tests {
             }],
         };
 
-        let mut selections = 0;
+        let mut selections = Vec::new();
         let program = PathBuf::from("/data/tools/umu/umu-run");
         let arguments = vec![OsString::from("cmd")];
         let on = sandbox(
@@ -647,13 +660,13 @@ mod tests {
             &start,
             program.clone(),
             arguments.clone(),
-            |_| {
-                selections += 1;
+            |_, steam| {
+                selections.push(steam);
                 vec![node.clone()]
             },
         );
         assert_eq!(on.controllers, [node]);
-        assert_eq!(selections, 1);
+        assert_eq!(selections, [SteamLists::Absent]);
         assert_eq!(on.program, PathBuf::from("/data/tools/umu/umu-run"));
         assert_eq!(on.extra, fence.extra);
 
@@ -664,8 +677,99 @@ mod tests {
             &start,
             program,
             arguments,
-            |_| -> Vec<InputNode> { panic!("selection ran with Controllers off") },
+            |_, _| -> Vec<InputNode> { panic!("selection ran with Controllers off") },
         );
         assert_eq!(off.controllers, Vec::new());
+    }
+
+    /// The selection hears that a Steam list reaches the game only from Steam's flag set to on
+    /// beside a list with something in it, as the lists cross into the game; Steam's other
+    /// variable says nothing.
+    #[test]
+    fn the_selection_hears_whether_a_steam_list_reaches_the_game() {
+        const FLAG: &str = "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD";
+        const IGNORE: &str = "SDL_GAMECONTROLLER_IGNORE_DEVICES";
+        const EXCEPT: &str = "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT";
+        const INFO: &str = "SteamVirtualGamepadInfo";
+        let start = Start {
+            program: PathBuf::from("/data/tools/umu/umu-run"),
+            arguments: vec![OsString::from("cmd")],
+            variables: BTreeMap::new(),
+            batch: PathBuf::from("/data/game/sixstar-start.cmd"),
+            batch_text: String::new(),
+            route: None,
+            larp_arguments: Vec::new(),
+            log: PathBuf::from("/data/logs/run.log"),
+            data_folder: PathBuf::from("/data"),
+            isolation: Isolation::None,
+            withheld: Vec::new(),
+        };
+        let fence = Fence {
+            sound: false,
+            microphone: false,
+            controllers: Some(Devices::host()),
+            wayland: PathBuf::from("/run/user/1000/wayland-0"),
+            game: PathBuf::from("/data/game"),
+            read_only: Vec::new(),
+            extra: Vec::new(),
+        };
+        let program = PathBuf::from("/data/tools/umu/umu-run");
+        let arguments = vec![OsString::from("cmd")];
+        let mut desktop = Desktop {
+            host: Host {
+                person_home: PathBuf::from("/home/person"),
+                config: PathBuf::from("/home/person/.config/sixstar"),
+            },
+            environment: BTreeMap::new(),
+            session_bus: None,
+        };
+        for (environment, expected) in [
+            (vec![], SteamLists::Absent),
+            (
+                vec![(FLAG, "1"), (IGNORE, "0x28de/0x11ff")],
+                SteamLists::Crossing,
+            ),
+            (
+                vec![(FLAG, "1"), (EXCEPT, "0x045e/0x02ea")],
+                SteamLists::Crossing,
+            ),
+            (vec![(IGNORE, "0x28de/0x11ff")], SteamLists::Absent),
+            (
+                vec![(FLAG, "0"), (IGNORE, "0x28de/0x11ff")],
+                SteamLists::Absent,
+            ),
+            (
+                vec![(FLAG, ""), (EXCEPT, "0x045e/0x02ea")],
+                SteamLists::Absent,
+            ),
+            (vec![(FLAG, "1")], SteamLists::Absent),
+            (
+                vec![(FLAG, "1"), (IGNORE, ""), (EXCEPT, "")],
+                SteamLists::Absent,
+            ),
+            (
+                vec![(FLAG, "1"), (INFO, "/tmp/steam-pads")],
+                SteamLists::Absent,
+            ),
+            (vec![(INFO, "/tmp/steam-pads")], SteamLists::Absent),
+        ] {
+            desktop.environment = environment
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                .collect();
+            let mut heard = Vec::new();
+            sandbox(
+                &fence,
+                &desktop,
+                &start,
+                program.clone(),
+                arguments.clone(),
+                |_, steam| {
+                    heard.push(steam);
+                    Vec::new()
+                },
+            );
+            assert_eq!(heard, [expected], "{environment:?}");
+        }
     }
 }

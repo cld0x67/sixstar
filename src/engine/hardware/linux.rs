@@ -89,6 +89,13 @@ const NVIDIA_NODES: [NvidiaNode; 4] = [
 /// The folder of each card's render node, `renderD` and a number.
 const RENDER_NODES: &str = "/dev/dri";
 const RENDER_NODE: &str = "renderD";
+/// What Flatpak puts at the root of each sandbox it makes, and what pressure-vessel, Steam's own
+/// container, looks for to know it is in one (`wrap-context.c`). Its `[Application]` part names
+/// the app the sandbox is for.
+const FLATPAK_INFO: &str = "/.flatpak-info";
+const LONGEST_FLATPAK_INFO: u64 = 1 << 20;
+/// Flathub's Steam.
+const FLATPAK_STEAM: &str = "com.valvesoftware.Steam";
 
 /// The computer and the session to look at.
 #[derive(Debug, Clone)]
@@ -168,6 +175,15 @@ pub(super) struct Facts {
     kernel: Kernel,
     /// The running kernel lists a module of NVIDIA's; `None` when its list cannot be read.
     nvidia_module: Option<bool>,
+    /// The Flatpak sandbox this program runs in, where it runs in one.
+    pub(super) flatpak: Option<Flatpak>,
+}
+
+/// A Flatpak sandbox, as its [`FLATPAK_INFO`] describes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Flatpak {
+    /// Its app is Flathub's Steam.
+    pub(super) steam: bool,
 }
 
 /// A program whose version counts.
@@ -300,7 +316,42 @@ pub(super) fn facts(computer: &Computer, data_folder: &Path) -> Facts {
         distribution: distribution(computer),
         kernel: kernel_package(modules.as_deref(), nvidia_dkms(computer)),
         nvidia_module: nvidia_module(modules.as_deref()),
+        flatpak: flatpak(computer),
     }
+}
+
+/// The Flatpak sandbox this program runs in, known by its [`FLATPAK_INFO`] alone: the program's
+/// variables can come from anywhere. A file that cannot be read still shows the sandbox.
+fn flatpak(computer: &Computer) -> Option<Flatpak> {
+    let info = computer.at(FLATPAK_INFO);
+    fs::symlink_metadata(&info).ok()?;
+    let text = fs::File::open(&info)
+        .and_then(|file| {
+            let mut text = String::new();
+            file.take(LONGEST_FLATPAK_INFO).read_to_string(&mut text)?;
+            Ok(text)
+        })
+        .unwrap_or_default();
+    // Read as GLib reads its key files: a `[part]` line opens a part, and the spaces around `=`
+    // do not count.
+    let mut part = "";
+    let mut app = None;
+    for line in text.lines() {
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            part = name;
+        } else if part == "Application"
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "name"
+        {
+            app = Some(value.trim());
+        }
+    }
+    Some(Flatpak {
+        steam: app == Some(FLATPAK_STEAM),
+    })
 }
 
 /// Makes the system end this process together with the one that started it: a driver that hangs

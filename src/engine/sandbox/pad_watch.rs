@@ -24,7 +24,7 @@ use rustix::io::Errno;
 use rustix::process::{Signal, pidfd_send_signal};
 
 use super::Error;
-use super::controllers::{self, Devices, InputNode, Number, Pad};
+use super::controllers::{self, Devices, InputNode, Number, Pad, SteamLists};
 use super::input_id;
 
 /// Room for many events at once: each takes 16 bytes and its name.
@@ -135,8 +135,9 @@ impl PadWatch {
     }
 
     /// Chooses the pads as [`super::select_controllers`] does, under the watch.
-    pub fn select(&mut self) -> Vec<InputNode> {
-        self.pads = controllers::pads(&self.devices.dev, &self.devices.udev, &self.devices.sys);
+    pub fn select(&mut self, steam: SteamLists) -> Vec<InputNode> {
+        let Devices { dev, udev, sys } = &self.devices;
+        self.pads = controllers::pads(dev, udev, sys, steam);
         self.pads.iter().map(|pad| pad.node.clone()).collect()
     }
 

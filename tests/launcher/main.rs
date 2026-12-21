@@ -9,6 +9,20 @@
 mod check;
 #[cfg(target_os = "linux")]
 mod chooser;
+#[cfg(target_os = "linux")]
+#[path = "../hardware/compositor.rs"]
+#[expect(
+    dead_code,
+    reason = "the launcher needs a working socket but never changes the display mode"
+)]
+mod compositor;
+#[cfg(target_os = "linux")]
+#[path = "../hardware/desk.rs"]
+#[expect(
+    dead_code,
+    reason = "the system check's computer in a folder, of which the launcher's tests use a part"
+)]
+mod desk;
 mod harness;
 #[cfg(target_os = "linux")]
 mod kept;

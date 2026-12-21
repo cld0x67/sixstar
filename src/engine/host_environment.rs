@@ -163,6 +163,22 @@ pub(crate) fn inherited_crosses(name: &str, flag: Option<&OsStr>) -> bool {
     INHERITED.contains(&name) && (!STEAM_PAD_LISTS.contains(&name) || steam_input_is_on(flag))
 }
 
+/// Whether one of Steam's two pad-hiding lists crosses from the launcher's environment
+/// `launcher` into the game with something in it, which only a start from Steam with Steam Input
+/// on sends.
+#[cfg(target_os = "linux")]
+pub(crate) fn steam_list_crosses(launcher: &BTreeMap<OsString, OsString>) -> bool {
+    let flag = launcher
+        .get(OsStr::new(STEAM_INPUT_FLAG))
+        .map(OsString::as_os_str);
+    STEAM_PAD_LISTS.into_iter().any(|name| {
+        inherited_crosses(name, flag)
+            && launcher
+                .get(OsStr::new(name))
+                .is_some_and(|list| !list.is_empty())
+    })
+}
+
 /// What a game started without the sandbox takes from the launcher's environment besides
 /// [`INHERITED`]: the desktop's own, through which it opens its window, plays its sound and finds
 /// the person's folders. Exact names only.

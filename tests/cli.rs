@@ -198,6 +198,36 @@ fn check_and_print_start_exist_on_every_system() {
     assert!(!stderr.contains("unrecognized subcommand"), "{stderr}");
 }
 
+/// The check knows a Flatpak sandbox by its file alone: variables that name one change nothing it
+/// prints. Free space moves while other tests write, so its line is left out of the comparison.
+#[cfg(target_os = "linux")]
+#[test]
+fn check_takes_no_variable_for_a_flatpak_sandbox() {
+    let printed = |environment: &[(&str, &str)]| {
+        let (code, stdout, stderr) = run(&["check"], environment);
+        let lines: Vec<String> = stdout
+            .lines()
+            .filter(|line| !line.contains("of free space"))
+            .map(ToOwned::to_owned)
+            .collect();
+        (code, lines, stderr)
+    };
+    let plain = printed(&[]);
+    assert_eq!(plain.0, Some(0), "{plain:?}");
+    // Inside Flatpak the check names its own sandbox by its file, and names no variable still.
+    if !Path::new("/.flatpak-info").exists() {
+        assert!(
+            !plain.1.iter().any(|line| line.contains("Flatpak")),
+            "{plain:?}"
+        );
+    }
+    let named = printed(&[
+        ("FLATPAK_ID", "com.valvesoftware.Steam"),
+        ("container", "flatpak"),
+    ]);
+    assert_eq!(named, plain);
+}
+
 #[test]
 fn program_holds_every_font_file() {
     let program = fs::read(PROGRAM).expect("read the program");

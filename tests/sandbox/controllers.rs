@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
-use sixstar::engine::sandbox::{self, InputNode, Sandbox, VirtualPad};
+use sixstar::engine::sandbox::{self, InputNode, PadWatch, Sandbox, SteamLists, VirtualPad};
 
 use crate::fixture::{self, Fixture, wait_until};
 use crate::probe;
@@ -46,7 +46,7 @@ fn only_the_event_nodes_udev_marks_as_joysticks_are_chosen() {
         fs::write(folder.join("entry"), "a link").unwrap();
     }
     assert_eq!(
-        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys),
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent),
         [
             InputNode {
                 host: pad_a,
@@ -62,7 +62,12 @@ fn only_the_event_nodes_udev_marks_as_joysticks_are_chosen() {
     );
 
     assert_eq!(
-        sandbox::select_controllers(&trees.dev, &trees.root.join("missing"), &trees.sys),
+        sandbox::select_controllers(
+            &trees.dev,
+            &trees.root.join("missing"),
+            &trees.sys,
+            SteamLists::Absent
+        ),
         Vec::new()
     );
 
@@ -75,7 +80,7 @@ fn only_the_event_nodes_udev_marks_as_joysticks_are_chosen() {
     )
     .unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    let selected = sandbox::select_controllers(&trees.dev, &locked, &trees.sys);
+    let selected = sandbox::select_controllers(&trees.dev, &locked, &trees.sys, SteamLists::Absent);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(selected, Vec::new());
 }
@@ -124,7 +129,7 @@ fn each_marked_pad_is_chosen_alone_without_any_hidraw_node() {
     fs::set_permissions(&hidraw9, fs::Permissions::from_mode(0o600)).unwrap();
 
     assert_eq!(
-        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys),
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent),
         [
             InputNode {
                 host: event20,
@@ -183,7 +188,7 @@ fn a_virtual_pad_carries_its_sys_entries_and_a_real_pad_does_not() {
     .unwrap();
 
     assert_eq!(
-        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys),
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent),
         [
             InputNode {
                 host: virtual_pad,
@@ -256,7 +261,7 @@ fn a_virtual_pad_with_an_odd_class_link_carries_no_sys_entries() {
     trees.marked(106, &joystick);
 
     assert_eq!(
-        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys),
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent),
         [
             InputNode {
                 host: plain,
@@ -647,7 +652,7 @@ fn a_pad_added_after_the_start_is_not_seen_inside() {
 
     trees.virtual_pad("event21", "input21", 81, &joystick);
     assert_eq!(
-        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys),
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent),
         [
             InputNode {
                 host: trees.dev.join("input/event20"),
@@ -674,5 +679,237 @@ fn a_pad_added_after_the_start_is_not_seen_inside() {
             "await {} = ok\nlist /dev/input = event20\nlist /sys/class/input = No such file or directory",
             go.display()
         )
+    );
+}
+
+/// Steam's virtual pad and the pads it stands beside, as the kernel names their vendor and
+/// product.
+const STEAM: (&str, &str) = ("28de", "11ff");
+const XBOX: (&str, &str) = ("045e", "02ea");
+const OTHER_VIRTUAL: (&str, &str) = ("1234", "5678");
+
+/// The node of a virtual pad made by [`Trees::virtual_pad`] as `event` under `input`.
+fn virtual_node(trees: &Trees, event: &str, input: &str) -> InputNode {
+    InputNode {
+        host: trees.dev.join("input").join(event),
+        inside: PathBuf::from("/dev/input").join(event),
+        sysfs: Some(VirtualPad {
+            host: trees.sys.join("devices/virtual/input").join(input),
+            inside: PathBuf::from("/sys/devices/virtual/input").join(input),
+            link: PathBuf::from("/sys/class/input").join(event),
+            target: PathBuf::from(format!("../../devices/virtual/input/{input}/{event}")),
+        }),
+    }
+}
+
+/// The node of a real pad made by [`Trees::event`] as `event`.
+fn real_node(trees: &Trees, event: &str) -> InputNode {
+    InputNode {
+        host: trees.dev.join("input").join(event),
+        inside: PathBuf::from("/dev/input").join(event),
+        sysfs: None,
+    }
+}
+
+/// A real pad as `event` with its device and ids.
+fn real_pad(trees: &Trees, event: &str, minor: u32) {
+    trees.event(event, minor, Some(&["ID_INPUT_JOYSTICK=1"]));
+    trees.device(event);
+    trees.ids(event, XBOX);
+}
+
+/// A virtual pad as `event` under `input` with `ids`.
+fn virtual_pad(trees: &Trees, (event, input): (&str, &str), minor: u32, ids: (&str, &str)) {
+    trees.virtual_pad(event, input, minor, &["ID_INPUT_JOYSTICK=1"]);
+    trees.ids(event, ids);
+}
+
+fn chosen(trees: &Trees, steam: SteamLists) -> Vec<InputNode> {
+    sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, steam)
+}
+
+/// Without a Steam list, Steam's virtual pad goes beside another pad, one per pad Steam
+/// translates; with one crossing it stays as before. Its node is never opened to tell it.
+#[test]
+fn steams_virtual_pad_is_left_out_beside_another_pad_unless_a_steam_list_crosses() {
+    let trees = Trees::new();
+    virtual_pad(&trees, ("event40", "input40"), 100, STEAM);
+    real_pad(&trees, "event41", 101);
+    let steam_pad = virtual_node(&trees, "event40", "input40");
+    let real = real_node(&trees, "event41");
+    fs::set_permissions(&steam_pad.host, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        std::slice::from_ref(&real)
+    );
+    assert_eq!(
+        chosen(&trees, SteamLists::Crossing),
+        [steam_pad.clone(), real.clone()]
+    );
+
+    virtual_pad(&trees, ("event42", "input42"), 102, STEAM);
+    real_pad(&trees, "event43", 103);
+    let second_steam_pad = virtual_node(&trees, "event42", "input42");
+    let second_real = real_node(&trees, "event43");
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        [real.clone(), second_real.clone()]
+    );
+    assert_eq!(
+        chosen(&trees, SteamLists::Crossing),
+        [steam_pad, real, second_steam_pad, second_real]
+    );
+}
+
+/// Steam's virtual pads alone stay, as do other virtual devices; one whose ids cannot be read as
+/// the kernel writes them, or whose class link names no virtual input's folder, is no Steam pad.
+#[test]
+fn steams_virtual_pad_alone_and_every_other_pad_stay() {
+    // Alone, one or two.
+    let trees = Trees::new();
+    virtual_pad(&trees, ("event40", "input40"), 100, STEAM);
+    let alone = virtual_node(&trees, "event40", "input40");
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        std::slice::from_ref(&alone)
+    );
+    virtual_pad(&trees, ("event42", "input42"), 102, STEAM);
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        [alone, virtual_node(&trees, "event42", "input42")]
+    );
+
+    // A real pad beside another program's virtual pad.
+    let trees = Trees::new();
+    real_pad(&trees, "event41", 101);
+    virtual_pad(&trees, ("event44", "input44"), 104, OTHER_VIRTUAL);
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        [
+            real_node(&trees, "event41"),
+            virtual_node(&trees, "event44", "input44")
+        ]
+    );
+
+    // Steam's beside another program's virtual pad, with no real pad.
+    let trees = Trees::new();
+    virtual_pad(&trees, ("event40", "input40"), 100, STEAM);
+    virtual_pad(&trees, ("event44", "input44"), 104, OTHER_VIRTUAL);
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        [virtual_node(&trees, "event44", "input44")]
+    );
+
+    // Ids missing, half there, unreadable or in another form than the kernel's, beside a real pad.
+    let trees = Trees::new();
+    real_pad(&trees, "event41", 101);
+    trees.virtual_pad("event45", "input45", 105, &["ID_INPUT_JOYSTICK=1"]);
+    virtual_pad(&trees, ("event46", "input46"), 106, STEAM);
+    fs::remove_file(trees.sys.join("devices/virtual/input/input46/id/product")).unwrap();
+    virtual_pad(&trees, ("event47", "input47"), 107, STEAM);
+    let locked = trees.sys.join("devices/virtual/input/input47/id");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    virtual_pad(&trees, ("event48", "input48"), 108, ("28DE", "11FF"));
+    virtual_pad(&trees, ("event49", "input49"), 109, ("0x28de", "0x11ff"));
+    let selected = chosen(&trees, SteamLists::Absent);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        selected,
+        [
+            real_node(&trees, "event41"),
+            virtual_node(&trees, "event45", "input45"),
+            virtual_node(&trees, "event46", "input46"),
+            virtual_node(&trees, "event47", "input47"),
+            virtual_node(&trees, "event48", "input48"),
+            virtual_node(&trees, "event49", "input49"),
+        ]
+    );
+
+    // Steam's ids on a node whose class entry is a folder, not a link into a virtual input.
+    let trees = Trees::new();
+    real_pad(&trees, "event41", 101);
+    let plain = trees.dev.join("input/event50");
+    fs::write(&plain, "bytes of event50").unwrap();
+    let folder = trees.sys.join("devices/virtual/input/input50");
+    fs::create_dir_all(folder.join("event50")).unwrap();
+    fs::create_dir_all(trees.sys.join("class/input/event50")).unwrap();
+    fs::write(trees.sys.join("class/input/event50/dev"), "13:110\n").unwrap();
+    symlink(
+        "../../../devices/virtual/input/input50",
+        trees.sys.join("class/input/event50/device"),
+    )
+    .unwrap();
+    trees.ids("event50", STEAM);
+    trees.marked(110, &["ID_INPUT_JOYSTICK=1"]);
+    assert_eq!(
+        chosen(&trees, SteamLists::Absent),
+        [
+            real_node(&trees, "event41"),
+            InputNode {
+                host: plain,
+                inside: PathBuf::from("/dev/input/event50"),
+                sysfs: None,
+            },
+        ]
+    );
+}
+
+/// In a real sandbox, the virtual pad left out has neither its node nor its `/sys` entries there,
+/// and the real pad is the one node of `/dev/input`; kept beside a Steam list, both are there and
+/// its entries read-only.
+#[test]
+fn steams_virtual_pad_left_out_is_not_seen_inside_and_kept_is() {
+    let trees = Trees::new();
+    virtual_pad(&trees, ("event40", "input40"), 100, STEAM);
+    real_pad(&trees, "event41", 101);
+    let fixture = Fixture::new();
+    fixture.open_session();
+    let asked = [
+        "list /dev/input".to_owned(),
+        "list /sys/class/input".to_owned(),
+        "list /sys/devices/virtual/input".to_owned(),
+        "open /dev/input/event41".to_owned(),
+        "read /dev/input/event40".to_owned(),
+        "open /dev/input/event40".to_owned(),
+        "write /sys/class/input/event40".to_owned(),
+        "write /sys/devices/virtual/input/input40".to_owned(),
+    ];
+
+    let mut watch = PadWatch::begin(&trees.devices()).unwrap();
+    let left_out = watch.select(SteamLists::Absent);
+    assert_eq!(left_out, [real_node(&trees, "event41")]);
+    let sandbox = sandbox_with(&fixture, left_out, &asked);
+    assert_eq!(
+        probe::answers(&fixture::text(fixture.run_watched(&sandbox, watch))),
+        "list /dev/input = event41\n\
+         list /sys/class/input = No such file or directory\n\
+         list /sys/devices/virtual/input = No such file or directory\n\
+         open /dev/input/event41 = ok\n\
+         read /dev/input/event40 = No such file or directory\n\
+         open /dev/input/event40 = No such file or directory\n\
+         write /sys/class/input/event40 = No such file or directory\n\
+         write /sys/devices/virtual/input/input40 = No such file or directory"
+    );
+
+    let mut watch = PadWatch::begin(&trees.devices()).unwrap();
+    let kept = watch.select(SteamLists::Crossing);
+    assert_eq!(
+        kept,
+        [
+            virtual_node(&trees, "event40", "input40"),
+            real_node(&trees, "event41")
+        ]
+    );
+    let sandbox = sandbox_with(&fixture, kept, &asked);
+    assert_eq!(
+        probe::answers(&fixture::text(fixture.run_watched(&sandbox, watch))),
+        "list /dev/input = event40 event41\n\
+         list /sys/class/input = event40\n\
+         list /sys/devices/virtual/input = input40\n\
+         open /dev/input/event41 = ok\n\
+         read /dev/input/event40 = bytes of event40\n\
+         open /dev/input/event40 = ok\n\
+         write /sys/class/input/event40 = Read-only file system\n\
+         write /sys/devices/virtual/input/input40 = Read-only file system"
     );
 }

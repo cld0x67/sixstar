@@ -1042,6 +1042,38 @@ mod tests {
         }
     }
 
+    /// Inside a Flatpak sandbox the start is refused with its sentence, naming Flatpak Steam for
+    /// Steam's app, whether the sandbox is on or off, and the bubblewrap trial says nothing.
+    #[test]
+    fn play_inside_flatpak_is_refused_with_its_sentence() {
+        let mut settings = Settings::default();
+        for (steam, said) in [
+            (
+                true,
+                "the game cannot start here: Flatpak Steam's sandbox lets no other sandbox start \
+                 inside it; start sixstar outside Flatpak",
+            ),
+            (
+                false,
+                "the game cannot start here: a Flatpak sandbox lets no other sandbox start inside \
+                 it; start sixstar outside Flatpak",
+            ),
+        ] {
+            for off in [false, true] {
+                settings.sandbox_off = off;
+                let refused = checked(
+                    &settings,
+                    Path::new("/data"),
+                    || Sandbox::NamespacesForbidden {
+                        message: "No permissions to create a new namespace".to_owned(),
+                    },
+                    |_| report(vec![Problem::FlatpakSandbox { steam }]),
+                );
+                assert_eq!(refused.err().as_deref(), Some(said), "{steam} {off}");
+            }
+        }
+    }
+
     #[test]
     fn play_with_the_sandbox_off_tries_nothing_and_passes_the_hdr_switch_on() {
         let mut off = Settings::default();

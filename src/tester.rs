@@ -160,6 +160,15 @@ pub(crate) fn sentence(problem: &Problem) -> String {
             gigabytes(*needed)
         ),
         Problem::NoWaylandSession => "no Wayland session".to_owned(),
+        // PLACEHOLDER(copy): the two lines below.
+        Problem::FlatpakSandbox { steam: true } => "Flatpak Steam's sandbox lets no other sandbox \
+                                                    start inside it; start sixstar outside Flatpak"
+            .to_owned(),
+        Problem::FlatpakSandbox { steam: false } => {
+            "a Flatpak sandbox lets no other sandbox start inside it; start sixstar outside \
+             Flatpak"
+                .to_owned()
+        }
         Problem::MissingProgram { program, package } => {
             format!("{program} is missing{}", brought_by(*package))
         }
@@ -346,4 +355,45 @@ fn brought_by(package: Option<&str>) -> String {
 fn gigabytes(bytes: u64) -> String {
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     format!("{:.1} GB", bytes as f64 / GIB)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Inside a Flatpak sandbox the check names it under what stops the game, Flatpak Steam for
+    /// Steam's app, and tells nobody to install bubblewrap.
+    #[test]
+    fn a_flatpak_sandbox_stops_the_game_with_no_bubblewrap_to_install() {
+        for (steam, line) in [
+            (
+                true,
+                "Flatpak Steam's sandbox lets no other sandbox start inside it; start sixstar \
+                 outside Flatpak",
+            ),
+            (
+                false,
+                "a Flatpak sandbox lets no other sandbox start inside it; start sixstar outside \
+                 Flatpak",
+            ),
+        ] {
+            let report = Report {
+                cards: Vec::new(),
+                card: None,
+                wayland: None,
+                memory: None,
+                threads: None,
+                display: None,
+                problems: vec![Problem::FlatpakSandbox { steam }],
+            };
+            assert_eq!(
+                text(&report),
+                format!(
+                    "sixstar {}\ngraphics cards:\n  none\nstops the game:\n  {line}\nadvice:\n  \
+                     nothing\nnot tried here: bubblewrap and its namespaces\n",
+                    env!("CARGO_PKG_VERSION")
+                )
+            );
+        }
+    }
 }

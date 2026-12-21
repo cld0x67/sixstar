@@ -142,6 +142,109 @@ fn without_the_sandbox_nothing_of_it_is_asked_for() {
     assert_eq!(desk.problems(), []);
 }
 
+/// What Flatpak writes at the root of Flathub Steam's sandbox.
+const FLATPAK_STEAM: &str = "[Application]\nname=com.valvesoftware.Steam\n\
+                             runtime=runtime/org.freedesktop.Platform/x86_64/26.08\n\n\
+                             [Instance]\ninstance-id=3810221484\n";
+
+/// Inside a Flatpak sandbox, known by its file, the sandbox cannot start whatever else holds: its
+/// problem comes first and stands for every one of the sandbox's own, with the switch off too.
+#[test]
+fn a_flatpak_sandbox_comes_first_and_stands_for_all_the_sandbox_needs() {
+    let mut desk = Desk::new();
+    desk.write(".flatpak-info", FLATPAK_STEAM);
+    desk.computer.wayland_display = None;
+    for program in ["wireplumber", "pipewire-pulse", "pactl", "pacat"] {
+        desk.remove(&format!("usr/bin/{program}"));
+    }
+    desk.program(
+        "usr/bin/pipewire",
+        "echo pipewire\necho 'Linked with libpipewire 0.3.48'",
+    );
+    let pulseaudio = desk.write("usr/bin/pulseaudio", "");
+    fs::set_permissions(pulseaudio, fs::Permissions::from_mode(0o755)).unwrap();
+    let steam = Problem::FlatpakSandbox { steam: true };
+    for sandbox in [
+        Sandbox::Works,
+        Sandbox::Untried,
+        Sandbox::BubblewrapMissing,
+        Sandbox::NamespacesForbidden {
+            message: "No permissions to create a new namespace".to_owned(),
+        },
+        Sandbox::Off,
+    ] {
+        desk.needs.sandbox = sandbox.clone();
+        assert_eq!(desk.problems(), std::slice::from_ref(&steam), "{sandbox:?}");
+    }
+
+    // The same computer without the file names each of them.
+    desk.remove(".flatpak-info");
+    desk.needs.sandbox = Sandbox::BubblewrapMissing;
+    assert_eq!(
+        desk.problems(),
+        [
+            Problem::NoWaylandSession,
+            missing("bwrap", "bubblewrap"),
+            Problem::OldProgram {
+                program: "pipewire",
+                found: "0.3.48".to_owned(),
+                needed: "0.3.52",
+                package: Some("pipewire"),
+            },
+            Problem::PlainPulseAudio {
+                package: Some("pipewire-pulse"),
+            },
+            missing("wireplumber", "wireplumber"),
+            missing("pactl", "libpulse"),
+            missing("pacat", "libpulse"),
+        ]
+    );
+
+    // Before what else stops the game.
+    desk.write(".flatpak-info", FLATPAK_STEAM);
+    desk.memory(4 * GIB);
+    assert_eq!(
+        desk.problems(),
+        [
+            steam,
+            Problem::TooLittleMemory {
+                found: 4 * GIB,
+                needed: 8 * GIB,
+            },
+        ]
+    );
+}
+
+/// The app the file names decides whether the sandbox is Steam's, read as Flatpak writes it; a
+/// file that names no app, or cannot be read, still says Flatpak.
+#[test]
+fn a_flatpak_sandbox_names_steam_only_for_flathubs_steam() {
+    let desk = Desk::new();
+    for (info, steam) in [
+        ("[Application]\nname=org.videolan.VLC\n", false),
+        ("[Application]\nname = com.valvesoftware.Steam\n", true),
+        ("[Application]\nname=com.valvesoftware.SteamLink\n", false),
+        ("[Instance]\nname=com.valvesoftware.Steam\n", false),
+        (
+            "[Runtime]\nruntime=runtime/org.freedesktop.Platform/x86_64/26.08\n",
+            false,
+        ),
+        ("", false),
+    ] {
+        desk.write(".flatpak-info", info);
+        assert_eq!(
+            desk.problems(),
+            [Problem::FlatpakSandbox { steam }],
+            "{info:?}"
+        );
+    }
+    let info = desk.write(".flatpak-info", FLATPAK_STEAM);
+    fs::set_permissions(&info, fs::Permissions::from_mode(0o000)).unwrap();
+    let problems = desk.problems();
+    fs::set_permissions(&info, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(problems, [Problem::FlatpakSandbox { steam: false }]);
+}
+
 #[test]
 fn the_answer_of_the_sandbox_is_passed_on() {
     let mut desk = Desk::new();

@@ -30,6 +30,19 @@ impl Devices {
     }
 }
 
+/// Whether one of Steam's pad-hiding lists crosses into the game, which only a start from Steam
+/// with Steam Input on sends. Steam's own virtual pad then stays beside the pads it translates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamLists {
+    Crossing,
+    Absent,
+}
+
+/// Steam's virtual pad, which it makes for each pad it translates, also for a program it did not
+/// start (`ValveSoftware/steam-for-linux#13899`): its vendor and product as the kernel writes them
+/// in `<sys>/class/input/<node>/device/id`.
+const STEAM_PAD: [(&str, &str); 2] = [("vendor", "28de"), ("product", "11ff")];
+
 /// One input node the game gets: its path on the host and its path inside the sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputNode {
@@ -69,18 +82,21 @@ pub(super) struct Number {
 }
 
 /// The event nodes under `dev` that udev marks as a joystick and neither as a keyboard nor as a
-/// mouse, each alone: no raw `hidraw` node is ever chosen.
-pub fn select(dev: &Path, udev: &Path, sys: &Path) -> Vec<InputNode> {
-    pads(dev, udev, sys)
+/// mouse, each alone: no raw `hidraw` node is ever chosen. Without a Steam list crossing, Steam's
+/// virtual pad is left out beside any other pad: it doubles a pad that Steam translates for
+/// itself, and alone it is the only pad there is.
+pub fn select(dev: &Path, udev: &Path, sys: &Path, steam: SteamLists) -> Vec<InputNode> {
+    pads(dev, udev, sys, steam)
         .into_iter()
         .map(|pad| pad.node)
         .collect()
 }
 
 /// [`select`], with each node's device number and kernel description.
-pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
+pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path, steam: SteamLists) -> Vec<Pad> {
     let input = dev.join("input");
-    let mut pads = Vec::new();
+    // Each pad, and whether it is Steam's virtual pad.
+    let mut pads: Vec<(Pad, bool)> = Vec::new();
     for name in super::names(&input).unwrap_or_default() {
         let Some(event) = name.to_str().filter(|name| numbered("event", name)) else {
             continue;
@@ -99,15 +115,30 @@ pub(super) fn pads(dev: &Path, udev: &Path, sys: &Path) -> Vec<Pad> {
             continue;
         };
         node.sysfs = virtual_pad(sys, event);
-        let description =
-            input_id::describe(&sys.join("class/input").join(event).join("device")).ok();
-        pads.push(Pad {
+        let device = sys.join("class/input").join(event).join("device");
+        let steams = node.sysfs.is_some() && is_steams(&device);
+        let description = input_id::describe(&device).ok();
+        let pad = Pad {
             node,
             number,
             description,
-        });
+        };
+        pads.push((pad, steams));
     }
-    pads
+    let another = pads.iter().any(|(_, steams)| !steams);
+    pads.into_iter()
+        .filter(|(_, steams)| !(*steams && another && steam == SteamLists::Absent))
+        .map(|(pad, _)| pad)
+        .collect()
+}
+
+/// Whether the input device `device` is Steam's virtual pad; ids that cannot be read, or read in
+/// another form than the kernel's, say it is not.
+fn is_steams(device: &Path) -> bool {
+    STEAM_PAD.iter().all(|(file, id)| {
+        fs::read_to_string(device.join("id").join(file))
+            .is_ok_and(|read| read.strip_suffix('\n') == Some(*id))
+    })
 }
 
 impl Number {

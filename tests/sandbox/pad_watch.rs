@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sixstar::engine::sandbox::{self, Breach, Error, InputNode, PadWatch, Running};
+use sixstar::engine::sandbox::{self, Breach, Error, InputNode, PadWatch, Running, SteamLists};
 
 use crate::fixture::{Fixture, wait_until};
 use crate::trees::{Kind, Trees};
@@ -404,7 +404,7 @@ fn a_pad_that_arrives_between_the_watchs_start_and_the_choice_stops_nothing() {
     for (order, arrange) in orders {
         let trees = Trees::new();
         let mut watch = arrange(&trees);
-        let chosen = watch.select();
+        let chosen = watch.select(SteamLists::Absent);
         assert_eq!(
             chosen,
             [InputNode {
@@ -501,7 +501,7 @@ fn a_pad_udevs_hardware_database_marks_a_joystick_stops_nothing_by_its_own_arriv
         let mut watch = PadWatch::begin(&trees.devices()).unwrap();
         trees.arrive("event20", 80, PAD, PAD_ID, kind);
         trees.entry(80, 1001, &JOYSTICK);
-        let chosen = watch.select();
+        let chosen = watch.select(SteamLists::Absent);
         assert_eq!(
             chosen,
             [InputNode {
@@ -577,7 +577,8 @@ fn pads_reach_a_sandbox_only_with_the_watch_that_chose_them() {
     let fixture = Fixture::new();
     fixture.open_session();
     let mut sandbox = fixture.sandbox(&["namespace".to_owned()]);
-    sandbox.controllers = sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys);
+    sandbox.controllers =
+        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent);
     assert_eq!(
         sandbox.controllers,
         [InputNode {
