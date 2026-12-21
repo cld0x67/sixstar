@@ -412,7 +412,7 @@
         "maker": "nvidia"
       },
       "cause": "The shader compiler of this Proton crashed on NVIDIA's driver.",
-      "step": "PLACEHOLDER(copy) Use GE-Proton 11-19."
+      "step": "Use GE-Proton11-19."
     },
     {
       "id": "nvidia-proton-first-frame",
@@ -424,7 +424,7 @@
         "maker": "nvidia"
       },
       "cause": "This Proton never showed the game's first picture.",
-      "step": "PLACEHOLDER(copy) Use GE-Proton 11-19."
+      "step": "Use GE-Proton11-19."
     },
     {
       "id": "radeon-rx-9000-mesa",
