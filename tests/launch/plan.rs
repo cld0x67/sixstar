@@ -13,6 +13,7 @@ use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
 use sixstar::engine::launch::{Fence, Isolation, PlanError, Start, Switch};
 use sixstar::engine::list::{Fault, Setting};
 use sixstar::engine::sandbox::{Devices, ExtraFolder};
+use sixstar::engine::setup::Ready;
 use sixstar::engine::state::{ExtraFolder as PickedFolder, Settings};
 
 use crate::fixture::{Fixture, win};
@@ -1490,4 +1491,67 @@ fn clothing_workaround_reaches_the_start_only_when_set() {
         .plan(&settings, Some(&nvidia_card), &[])
         .expect("a start");
     assert_eq!(variables(&by_person), with(nvidia(&fixture), &workaround));
+}
+
+/// A build from its maker's release starts as larp's official release does, with its own
+/// executable and the shader replacements beside it: an executable at the top of the build's
+/// folder, and one in a `bin` folder. Everything else of the start stays larp's: the same
+/// arguments, batch file, variables, shared game data and sandbox.
+#[test]
+fn a_build_at_each_layout_starts_with_larps_arguments_and_variables() {
+    let fixture = Fixture::new();
+    let official = fixture.plan(&sound_off(), None, &[]).expect("larp's start");
+    assert_eq!(variables(&official), common(&fixture));
+    assert_eq!(official.batch_text, BATCH_WITHOUT_ARGUMENTS);
+    for (executable, shaders) in [
+        (
+            "data/tools/.setup/builds/fast/v1/fast.exe",
+            "data/tools/.setup/builds/fast/v1/shader-replace",
+        ),
+        (
+            "data/tools/.setup/builds/wide/v2/bin/run.exe",
+            "data/tools/.setup/builds/wide/v2/bin/shader-replace",
+        ),
+    ] {
+        fs::create_dir_all(fixture.path(shaders)).expect("make the build's shaders");
+        fs::write(fixture.path(executable), "MZ").expect("write the build's executable");
+        let ready = Ready {
+            larp_exe: fixture.path(executable),
+            ..fixture.ready()
+        };
+        let start = fixture
+            .plan_with(
+                &sound_off(),
+                None,
+                &[],
+                &ready,
+                &fixture.joined(),
+                crate::fixture::PROCESSORS,
+            )
+            .expect("the build's start");
+        let (larp, replaced) = (win(&fixture.path(executable)), win(&fixture.path(shaders)));
+        assert_eq!(
+            variables(&start),
+            with(
+                common(&fixture),
+                &[
+                    ("SIXSTAR_LARP", larp.as_str()),
+                    ("LARP_SHADER_REPLACE", replaced.as_str()),
+                ]
+            ),
+            "{executable}"
+        );
+        assert_eq!(start.batch_text, BATCH_WITHOUT_ARGUMENTS, "{executable}");
+        assert_eq!(
+            start.arguments,
+            ["cmd", "/c", "sixstar-start.cmd"],
+            "{executable}"
+        );
+        assert_eq!(start.program, official.program, "{executable}");
+        assert_eq!(
+            start.larp_arguments, official.larp_arguments,
+            "{executable}"
+        );
+        assert_eq!(start.isolation, official.isolation, "{executable}");
+    }
 }

@@ -14,7 +14,9 @@ pub(crate) const RAIL: [(&str, Event); 5] = [
     ("Saves", Event::OpenSaves),
     ("Settings", Event::OpenSettings),
 ];
-const RIGHT_COLUMN: [(&str, Event); 8] = [
+const RIGHT_COLUMN: [(&str, Event); 10] = [
+    ("Change build", Event::OpenBuildSheet),
+    ("larp (official)", Event::ChooseBuild(0)),
     ("Sound", Event::Allow(Access::Sound, false)),
     ("Controller", Event::Allow(Access::Controller, false)),
     ("Microphone", Event::Allow(Access::Microphone, true)),
@@ -174,7 +176,7 @@ fn tab_reaches_the_panel_right_after_play_where_it_stands_under_it() {
             "Play again",
             "Open full log",
             "Copy report",
-            "Sound",
+            "Change build",
         ]
     );
 }
@@ -288,7 +290,7 @@ fn click_shows_no_ring_and_tab_goes_on_from_there() {
         "a ring nobody asked for"
     );
     opened.headless.press(Key::Tab);
-    assert_eq!(opened.focused().as_deref(), Some("Sound"));
+    assert_eq!(opened.focused().as_deref(), Some("Change build"));
 }
 
 #[test]
@@ -311,7 +313,8 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
 
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     let told = |node: Node| (node.role, node.name, node.checked, node.enabled);
-    // The three that wait for a later part of the program stand in their place and are off.
+    // The two that wait for a later part of the program stand in their place and are off; Copy
+    // report is told on and nothing takes it up yet.
     let expected = [
         (Button, "Change game folder", None, true),
         (Button, "Change game exe", None, true),
@@ -319,7 +322,8 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
         (Button, "Open full log", None, true),
         (Button, "Apply fix and start", None, false),
         (Button, "Copy report", None, true),
-        (Button, "Change build", None, false),
+        (Button, "Change build", None, true),
+        (RadioButton, "larp (official)", Some(true), true),
         (Switch, "Sound", Some(true), true),
         (Switch, "Controller", Some(true), true),
         (Switch, "Microphone", Some(false), true),

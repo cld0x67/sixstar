@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{Access, Origin, Progress, Reason, Screen, Slot, Stage, Step, Which};
 
 use crate::common::screens::{self, SIZES, filled};
@@ -10,14 +11,9 @@ use crate::opened::Opened;
 /// stands between the word mark and the places.
 const RAIL: [&str; 6] = ["SIXSTAR", "Play", "Builds", "Mods", "Saves", "Settings"];
 const TITLE: &str = "PLAY";
-/// The build Play starts, at the top of the right column. Its button waits for the other builds.
-const BUILD: [&str; 5] = [
-    "PLAY STARTS",
-    "NOT BUILT",
-    "CHANGE",
-    "larp (official)",
-    "PLAY STARTS",
-];
+/// The builds at the top of the right column: larp's official release alone, before its version
+/// is known.
+const BUILD: [&str; 3] = ["BUILD", "CHANGE", "larp (official)"];
 const SWITCHES: [&str; 5] = [
     "THE GAME MAY USE",
     "Sound",
@@ -416,7 +412,11 @@ fn switches_say_what_they_let_the_game_do() {
         },
         SIZES[0],
     );
+    // The build cards are radio buttons; only the switches say what the game may use.
     let lines = opened.controls().into_iter().filter_map(|node| {
+        if node.role != AccessibleRole::Switch {
+            return None;
+        }
         let checked = node.checked?;
         Some((node.name, checked, node.description))
     });
@@ -549,10 +549,7 @@ fn download_progress_counts_in_percent_and_never_looks_finished_early() {
                 words.get(head().len() + FOUND_SLOTS.len() + 1),
                 row.and_then(|row| words.get(row + 1))
             ),
-            (
-                Some(&status),
-                Some(&percent.unwrap_or("PLAY STARTS").to_owned())
-            ),
+            (Some(&status), Some(&percent.unwrap_or("BUILD").to_owned())),
             "{done} of {total}: {words:?}"
         );
     }

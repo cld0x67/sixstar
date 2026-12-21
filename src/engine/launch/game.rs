@@ -251,7 +251,8 @@ pub fn start(
 
 impl Start {
     /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as
-    /// the ones the person has: the versions last played.
+    /// the ones the person has: the versions last played. With `build`, a build from its maker's
+    /// release started in place of larp's official release, whose version stays as it was.
     ///
     /// # Errors
     ///
@@ -261,11 +262,17 @@ impl Start {
         desktop: &Desktop,
         told: impl FnMut(Reach) + Send + 'static,
         updates: &Updates,
+        build: bool,
     ) -> Result<Game, StartError> {
         let game = start(self, desktop, told)?;
         // When the folder cannot keep it, nothing is recorded and the list in use names the next
         // start, as when the time of a check cannot be saved.
-        if let Err(_unsaved) = updates.started() {}
+        let kept = if build {
+            updates.started_build()
+        } else {
+            updates.started()
+        };
+        if let Err(_unsaved) = kept {}
         Ok(game)
     }
 }

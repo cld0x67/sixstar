@@ -25,9 +25,16 @@ const INSTALLED_PROTON_TOTAL: u64 = 320_960_385;
 /// What the stand-in setup says larp holds while it waits.
 const LARP_SO_FAR: u64 = 820_000;
 
+/// The screen once the check answered and the builds were looked at: the builds' look answers on
+/// a thread of its own, and its answer fills larp's version on the first card.
 fn checked(run: &mut Run) -> Screen {
-    run.until("the check answered", |screen| {
+    run.until("the check answered and the builds looked at", |screen| {
         screen.stage != Stage::Checking
+            && screen
+                .builds
+                .cards
+                .first()
+                .is_some_and(|card| card.version.is_some())
     })
 }
 

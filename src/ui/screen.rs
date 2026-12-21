@@ -14,6 +14,8 @@ pub struct Screen {
     /// What the sandbox lets the game use.
     pub allowed: BTreeSet<Access>,
     pub picture: Picture,
+    /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
+    pub builds: Builds,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
     /// The place in front; the others keep what they show.
@@ -36,6 +38,7 @@ impl Default for Screen {
             stage: Stage::default(),
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
             picture: Picture::default(),
+            builds: Builds::default(),
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
@@ -57,6 +60,118 @@ pub struct Readiness {
     pub have: u64,
     /// The bytes of all those parts; 0 until they are known.
     pub total: u64,
+}
+
+/// The builds Play can start: larp's official release first, then the builds from their makers'
+/// releases that the signed list offers this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Builds {
+    pub cards: Vec<BuildCard>,
+    /// Index into `cards` of the build Play starts; one past the end stands for the last.
+    pub chosen: usize,
+    /// The build sheet stands over Play's right column.
+    pub sheet: bool,
+    /// Why nothing can be installed, updated, removed or looked up now; `None` while it can.
+    pub unavailable: Option<String>,
+    /// The makers' repositories are being asked for their newest releases.
+    pub checking: bool,
+}
+
+impl Default for Builds {
+    /// larp's official release alone, chosen, before anything about it is known.
+    fn default() -> Self {
+        Self {
+            cards: vec![BuildCard::official(None, false)],
+            chosen: 0,
+            sheet: false,
+            unavailable: None,
+            checking: false,
+        }
+    }
+}
+
+/// One build on its card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildCard {
+    /// As the signed list names it; empty for larp's official release, which the window names.
+    pub name: String,
+    /// The line under the name, as the signed list words it; empty for larp's official release.
+    pub line: String,
+    pub source: BuildSource,
+    /// The version it has, or for larp's official release the one Play gets; `None` while unknown.
+    pub version: Option<String>,
+    /// That version is on the computer.
+    pub installed: bool,
+    /// What INSTALL or UPDATE downloads: the newest release its maker's repository offers, where it
+    /// differs from the installed one.
+    pub offer: Option<BuildOffer>,
+    /// Installing or updating it asks first whether to take a build Sixstar does not check.
+    pub ask_first: bool,
+    /// What is being done to it now.
+    pub work: Option<BuildWork>,
+    /// Why the last look-up, install or removal of it failed.
+    pub problem: Option<String>,
+}
+
+impl BuildCard {
+    /// larp's official release at `version`, on the computer or not.
+    #[must_use]
+    pub fn official(version: Option<String>, installed: bool) -> Self {
+        Self {
+            name: String::new(),
+            line: String::new(),
+            source: BuildSource::Official,
+            version,
+            installed,
+            offer: None,
+            ask_first: false,
+            work: None,
+            problem: None,
+        }
+    }
+
+    /// Whether Play can start it once it is chosen: larp's official release, which Play brings
+    /// itself, or an installed build the signed list names.
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        match self.source {
+            BuildSource::Official => true,
+            BuildSource::Maker => self.installed,
+            BuildSource::Unlisted => false,
+        }
+    }
+}
+
+/// Where a build comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildSource {
+    /// larp's official release, which Play itself downloads and checks against the signed list: it
+    /// can always be chosen, and asks nothing.
+    Official,
+    /// Its maker's newest release in the repository the signed list in use names.
+    Maker,
+    /// The chosen build, which the signed list in use names no more: it cannot be installed, and
+    /// shows only while it is the chosen one.
+    Unlisted,
+}
+
+/// A release that can be installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildOffer {
+    pub version: String,
+    /// The download, in bytes.
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildWork {
+    /// Its maker's repository is asked for its newest release.
+    LookingUp,
+    /// Its release is being looked up before its install begins.
+    Starting,
+    /// Its release is being brought in.
+    Installing(Progress),
+    Removing,
 }
 
 /// A place of the window. Logs stands among the parts of Settings.
@@ -655,4 +770,17 @@ pub enum Event {
     StartMaximized(bool),
     /// Index into [`Logs::runs`].
     PickLog(usize),
+    /// Index into [`Builds::cards`]: the build Play starts from now on.
+    ChooseBuild(usize),
+    /// Index into [`Builds::cards`]: INSTALL, or UPDATE of an installed build. `true` only after
+    /// the person answered the warning that Sixstar does not check the build with install.
+    InstallBuild(usize, bool),
+    /// Index into [`Builds::cards`]: the person confirmed the removal of that build.
+    RemoveBuild(usize),
+    /// Asks every build's repository for its newest release.
+    CheckBuilds,
+    /// Stops the install under way.
+    CancelBuild,
+    OpenBuildSheet,
+    CloseBuildSheet,
 }

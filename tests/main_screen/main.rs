@@ -8,6 +8,7 @@ mod common;
 #[path = "../launcher/harness.rs"]
 mod harness;
 
+mod builds;
 mod connected;
 mod controls;
 mod finished;

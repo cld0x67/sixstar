@@ -326,6 +326,17 @@ fn the_package_is_the_releases_one_archive_whatever_its_maker_names_it() {
             "the release \"v0.7.7\" of {repository} has more than one archive: [\"fast-a.zip\", \"fast-b.tar.gz\"]"
         ))
     );
+    // The window names the build beside the release, both as the refusal carries them.
+    let named = |names: &[&str]| match with_assets(&forge, repository, names) {
+        Err(
+            LookupError::NoArchive { build, version, .. }
+            | LookupError::SeveralArchives { build, version, .. },
+        ) => Some((build, version)),
+        Ok(_) | Err(_) => None,
+    };
+    let fast = Some(("Fast build".to_owned(), "v0.7.7".to_owned()));
+    assert_eq!(named(&["Fast-Setup.exe"]), fast);
+    assert_eq!(named(&["fast-a.zip", "fast-b.tar.gz"]), fast);
     // A lookup downloads nothing: only the release list was asked for.
     let list = releases_path(repository);
     assert!(

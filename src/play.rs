@@ -120,6 +120,8 @@ pub(crate) struct Planned {
     /// Whether a game that starts records the versions it started: `--play` alone, never
     /// `print-start` or `bench`.
     record: bool,
+    /// A build from its maker's release starts in place of larp's official release.
+    build: bool,
     host: Host,
     _log: RunLog,
     _state: State,
@@ -251,8 +253,11 @@ fn plan_with(
         |_| {},
     )
     .map_err(|error| error.to_string())?;
-    let files =
-        Files::for_start(&updates, card, &settings.proton).map_err(|error| error.to_string())?;
+    let files = Files::for_start(&updates, card, &settings.proton)
+        .and_then(|files| {
+            files.choose_build(&updates, state.data_folder(), settings.build.as_deref())
+        })
+        .map_err(|error| error.to_string())?;
     let missing = setup::still_to_download(state.data_folder(), &files);
     if missing > 0 {
         return Err(not_set_up(missing));
@@ -294,6 +299,7 @@ fn plan_with(
         computer,
         updates,
         record: play && bench.is_none(),
+        build: files.build.is_some(),
         host,
         _log: log,
         _state: state,
@@ -356,7 +362,7 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
     }
     let told = |reach| say(reached(reach));
     let game = if planned.record {
-        start.start_for_person(&desktop, told, &planned.updates)
+        start.start_for_person(&desktop, told, &planned.updates, planned.build)
     } else {
         launch::start(start, &desktop, told)
     }

@@ -3,6 +3,7 @@
 //! it gets ready, starts and stops. All of it runs beside the window, so a drive that sleeps or a
 //! driver that hangs never freezes it.
 
+mod builds;
 mod play;
 
 use std::collections::BTreeSet;
@@ -15,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::engine::audio::{Reach, Way};
+use crate::engine::builds as engine_builds;
 use crate::engine::fetch;
 use crate::engine::find::{
     self, Cancel, ExeAnswer, ExePlace, FolderAnswer, FolderOutcome, FolderPlace, GameFolderHow,
@@ -22,7 +24,7 @@ use crate::engine::find::{
 };
 use crate::engine::hardware::{self, Card, Computer, Maker, Needs, Problem, Report, Sandbox};
 use crate::engine::launch::{self, Desktop, Game, Start};
-use crate::engine::list::{CardMaker, Larp, Lists, Setting, Size, System};
+use crate::engine::list::{Build as ListBuild, CardMaker, Larp, Lists, Setting, Size, System};
 use crate::engine::preset;
 use crate::engine::sandbox;
 use crate::engine::setup::{self, Files, Host, Ready, SetupError};
@@ -39,6 +41,7 @@ use crate::ui::screen::{
     Stage, Step, Variable, Which,
 };
 use crate::ui::words;
+use builds::{Seen, Shelf, Worked};
 use play::{Calls, Job, Kind, Started, Told};
 
 /// The Wayland driver options the Proton section switches, by the variable each sets to 1.
@@ -91,6 +94,21 @@ pub type Winecfg = fn(
 /// Starts the game as planned: [`launch::start`].
 pub type StartGame =
     fn(&Start, &Desktop, Box<dyn FnMut(Reach) + Send>) -> Result<Game, launch::StartError>;
+/// Asks a build's repository for its newest release, as [`engine_builds::Newest::look_up`] does;
+/// blocks until the repository answered.
+pub type LookUp = dyn Fn(&ListBuild, &fetch::Cancel) -> Result<engine_builds::Release, engine_builds::LookupError>
+    + Send
+    + Sync;
+/// Installs a build's release beside larp and the other builds: [`engine_builds::install`].
+pub type InstallBuild = dyn Fn(
+        &DataFolder,
+        &ListBuild,
+        &engine_builds::Release,
+        &fetch::Cancel,
+        &mut dyn FnMut(fetch::Progress),
+    ) -> Result<engine_builds::Installed, engine_builds::InstallError>
+    + Send
+    + Sync;
 
 /// What the launcher works with, so that a test can hand in its own.
 pub struct Parts {
@@ -110,6 +128,8 @@ pub struct Parts {
     pub start: StartGame,
     /// The signed list and the versions the person kept; `None` without a config folder.
     pub updates: Option<Arc<Updates>>,
+    pub look_up: Arc<LookUp>,
+    pub install_build: Arc<InstallBuild>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -158,6 +178,12 @@ impl Parts {
             winecfg: setup::winecfg,
             start: |start, desktop, told| launch::start(start, desktop, told),
             updates,
+            look_up: Arc::new(|build: &ListBuild, cancel: &fetch::Cancel| {
+                engine_builds::Newest::default()
+                    .look_up(build, cancel)
+                    .cloned()
+            }),
+            install_build: Arc::new(engine_builds::install),
         }
     }
 }
@@ -267,6 +293,20 @@ enum Message {
     /// What the job of this number tells.
     Job(u64, Told),
     Display(Size),
+    /// What the data folder holds of the builds, by the number of the look.
+    BuildsSeen(u64, Seen),
+    /// By the number of the check, what a build's repository answered: the build's id, the
+    /// repository asked, and its newest release or why there is none.
+    LookedUp(
+        u64,
+        String,
+        String,
+        Result<engine_builds::Release, engine_builds::LookupError>,
+    ),
+    /// The check of this number has asked every repository.
+    BuildsChecked(u64),
+    /// What the install or removal of this number tells.
+    BuildWorked(u64, Worked),
 }
 
 /// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
@@ -278,10 +318,12 @@ struct Download {
 }
 
 /// Every package the first Play downloads for `files`, by the part of the setup it is. An
-/// installed Proton is not among them: it is used where it lies.
+/// installed Proton is not among them: it is used where it lies; nor is larp's official release in
+/// the place of a chosen build.
 fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
     let Files {
         larp,
+        build,
         proton,
         umu,
         sdl3,
@@ -289,16 +331,33 @@ fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
         runtime,
     } = files;
     let mut packages = vec![
-        (setup::Part::Larp, larp),
         (setup::Part::Umu, umu),
         (setup::Part::ControllerSupport, sdl3),
         (setup::Part::ShaderCompiler, shader_compiler),
         (setup::Part::ProtonRuntime, runtime),
     ];
+    if build.is_none() {
+        packages.insert(0, (setup::Part::Larp, larp));
+    }
     if let setup::Proton::Download(package) = proton {
         packages.push((setup::Part::Proton, package));
     }
     packages
+}
+
+/// A download's progress as a step of the window shows it.
+fn progress_shown(progress: fetch::Progress) -> Progress {
+    match progress.step {
+        fetch::Step::Downloading => Progress::Active {
+            done: progress.done,
+            total: progress.total,
+        },
+        fetch::Step::Waiting => Progress::Reconnecting {
+            done: progress.done,
+        },
+        fetch::Step::Checking => Progress::Checking,
+        fetch::Step::Unpacking => Progress::Unpacking,
+    }
 }
 
 /// An installed Proton the picker lists.
@@ -465,6 +524,8 @@ struct Worker {
     tool_failure: Option<String>,
     /// The data folder's last judgement against the two game paths, with what it was judged on.
     judged: Option<(Judgement, Result<(), String>)>,
+    /// The builds beside larp's official release: what is installed, found and under way.
+    shelf: Shelf,
 }
 
 /// What the data folder was judged on: the paths as they were at that moment.
@@ -509,6 +570,8 @@ enum Lost {
 /// What the setup brings, step by step, and how fast it downloads.
 #[derive(Default)]
 struct Gotten {
+    /// The name of the build that starts in larp's place, which its step shows.
+    build: String,
     steps: Vec<(setup::Part, Step)>,
     /// The bytes of the plan still to download, and of them how many each part has.
     total: u64,
@@ -534,8 +597,12 @@ impl Gotten {
                 self.steps = plan
                     .into_iter()
                     .map(|planned| {
+                        let name = match planned.part {
+                            setup::Part::Build => words::build_step(&self.build, &planned.version),
+                            part => words::part_name(part, &planned.version),
+                        };
                         let step = Step {
-                            name: words::part_name(planned.part, &planned.version),
+                            name,
                             progress: Progress::Waiting,
                         };
                         (planned.part, step)
@@ -543,17 +610,7 @@ impl Gotten {
                     .collect();
             }
             Event::Fetching { part, progress } => {
-                let shown = match progress.step {
-                    fetch::Step::Downloading => Progress::Active {
-                        done: progress.done,
-                        total: progress.total,
-                    },
-                    fetch::Step::Waiting => Progress::Reconnecting {
-                        done: progress.done,
-                    },
-                    fetch::Step::Checking => Progress::Checking,
-                    fetch::Step::Unpacking => Progress::Unpacking,
-                };
+                let shown = progress_shown(progress);
                 let received = match progress.step {
                     fetch::Step::Downloading | fetch::Step::Waiting => progress.done,
                     fetch::Step::Checking | fetch::Step::Unpacking => self.planned_of(part),
@@ -672,6 +729,7 @@ impl Worker {
             viewed_proton: None,
             folders_judged: 0,
             extra_judged: None,
+            shelf: Shelf::default(),
         }
     }
 
@@ -692,6 +750,7 @@ impl Worker {
         self.open_state();
         self.start_check();
         self.find_protons();
+        self.look_at_builds();
         self.show();
         loop {
             let message = if self.external_game.is_some() {
@@ -723,10 +782,17 @@ impl Worker {
                     }
                     self.start_check();
                     self.find_protons();
+                    self.look_at_builds();
                     self.extra_judged = None;
                     self.judged = None;
                 }
                 Message::Job(number, told) => self.told(number, told),
+                Message::BuildsSeen(look, seen) => self.builds_seen(look, seen),
+                Message::LookedUp(check, id, repository, answer) => {
+                    self.looked_up(check, id, repository, answer);
+                }
+                Message::BuildsChecked(check) => self.builds_checked(check),
+                Message::BuildWorked(number, worked) => self.build_worked(number, worked),
                 Message::Display(size) => self.display = Some(size),
                 Message::Chosen(choice, answer) => self.chosen(choice, answer),
                 Message::Found(search, found) => {
@@ -746,12 +812,17 @@ impl Worker {
                     }
                 }
                 Message::Checked(report, downloads) => {
+                    let maker_before = self.known_card.as_ref().and_then(CardMaker::of);
                     if let Some(card) = report.card.clone() {
                         self.known_card = Some(card);
                     }
                     // The maker of the card the game runs on, as last known: a check that names
                     // no card keeps the maker an earlier one named.
                     let maker = self.known_card.as_ref().and_then(CardMaker::of);
+                    // The builds offered, and larp's release, follow the card's maker.
+                    if maker != maker_before {
+                        self.look_at_builds();
+                    }
                     if let Some(updates) = &self.updates {
                         updates.set_maker(maker);
                     }
@@ -983,6 +1054,8 @@ impl Worker {
         settings.daily_update_check = more.daily_update_check;
         settings.interface_size = more.interface_size;
         settings.start_maximized = more.start_maximized;
+        settings.build.clone_from(&more.build);
+        settings.warned_builds.clone_from(&more.warned_builds);
         // A change of Settings names its control after this.
         self.unsaved_spot = None;
         match state.save() {
@@ -1020,15 +1093,26 @@ impl Worker {
         let sender = self.sender.clone();
         // The card of the last check picks larp's release, whose size the space is judged on.
         let card = self.known_card.clone();
-        let (updates, proton, hdr) = (
+        let (updates, proton, hdr, build) = (
             self.updates.clone(),
             self.more.proton.clone(),
             self.more.hdr,
+            self.more.build.clone(),
         );
         self.spawn("check", move || {
+            // What the first Play gets: the chosen build where it is installed, else larp's own.
+            let for_start = |updates: &Updates, card: Option<&Card>, data_folder: &Path| {
+                let files = Files::for_start(updates, card, &proton).ok()?;
+                let official = files.clone();
+                Some(
+                    files
+                        .choose_build(updates, data_folder, build.as_deref())
+                        .unwrap_or(official),
+                )
+            };
             let files = updates
                 .as_ref()
-                .and_then(|updates| Files::for_start(updates, card.as_ref(), &proton).ok());
+                .and_then(|updates| for_start(updates, card.as_ref(), &data_folder));
             let to_download = files
                 .as_ref()
                 .map_or(0, |files| setup::space_needed(&data_folder, files));
@@ -1046,7 +1130,7 @@ impl Worker {
             let card = report.card.as_ref().or(card.as_ref());
             let downloads = updates
                 .as_ref()
-                .and_then(|updates| Files::for_start(updates, card, &proton).ok())
+                .and_then(|updates| for_start(updates, card, &needs.data_folder))
                 .map(|files| {
                     packages(&files)
                         .into_iter()
@@ -1209,6 +1293,13 @@ impl Worker {
                     job.cancel.cancel();
                 }
             }
+            Event::ChooseBuild(index) => self.choose_build(index),
+            Event::InstallBuild(index, warned) => self.install_build(index, warned),
+            Event::RemoveBuild(index) => self.remove_build(index),
+            Event::CheckBuilds => self.check_builds(),
+            Event::CancelBuild => self.cancel_build(),
+            Event::OpenBuildSheet => self.open_build_sheet(),
+            Event::CloseBuildSheet => self.close_build_sheet(),
             // Later rows connect these.
             Event::PickProfile(_)
             | Event::CopyReport
@@ -1219,9 +1310,11 @@ impl Worker {
     }
 
     /// Brings `page` to the front. Settings remembers the part it shows, Logs lists the starts
-    /// anew, and a build that cannot be picked is shown only while the person looks at it.
+    /// anew, a build that cannot be picked is shown only while the person looks at it, and the
+    /// build sheet over Play closes.
     fn open(&mut self, page: Page) {
         self.viewed_proton = None;
+        self.close_build_sheet();
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
         }
@@ -1347,7 +1440,19 @@ impl Worker {
             // chosen below are the ones the start records.
             updates.game_started();
         }
-        let files = match Files::for_start(&updates, card, &settings.proton) {
+        let chosen = settings.build.as_deref();
+        let files =
+            Files::for_start(&updates, card, &settings.proton).and_then(|files| match kind {
+                Kind::Game => files.choose_build(&updates, data.path(), chosen),
+                // The tools start no build: a chosen one that is gone leaves them larp's own.
+                Kind::Reset | Kind::Winecfg => {
+                    let official = files.clone();
+                    Ok(files
+                        .choose_build(&updates, data.path(), chosen)
+                        .unwrap_or(official))
+                }
+            });
+        let files = match files {
             Ok(files) => files,
             Err(error) => {
                 (self.parts.log)(&format!("the files of the start: {error}"));
@@ -1356,15 +1461,26 @@ impl Worker {
                     updates.game_ended();
                 }
                 self.refused(kind, words::files_error(&error, maker));
+                // The chosen build's files may have gone from the disk: show its card as it is.
+                self.look_at_builds();
                 return;
             }
         };
         if kind == Kind::Game {
             self.after = None;
+            // The makers' repositories are asked only while no game runs.
+            self.stop_build_check();
         } else {
             self.reset_done = None;
             self.tool_failure = None;
         }
+        let getting = Gotten {
+            build: files
+                .build
+                .as_ref()
+                .map_or_else(String::new, |build| self.build_name(&build.id)),
+            ..Gotten::default()
+        };
         self.jobs = self.jobs.wrapping_add(1);
         let cancel = fetch::Cancel::default();
         let proton = settings.proton.clone();
@@ -1405,7 +1521,7 @@ impl Worker {
             data,
             proton,
             cancel,
-            getting: Gotten::default(),
+            getting,
             started: None,
             stopping: false,
             status: Status::default(),
@@ -1763,8 +1879,9 @@ impl Worker {
                 self.data_folder_problem = Some(refused);
             }
         }
-        // The space and the folders of the data folder in use are looked at again.
+        // The space, the folders and the builds of the data folder in use are looked at again.
         self.start_check();
+        self.look_at_builds();
     }
 
     /// Lists the run logs and reads the newest.
@@ -2505,7 +2622,8 @@ impl Worker {
         {
             return Some(Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned()));
         }
-        None
+        // An install or removal may replace or delete the folder a start would run from.
+        self.build_work_underway().map(Stage::Blocked)
     }
 
     /// Judges the data folder against both game paths once the screen holds both and they differ
@@ -2553,6 +2671,7 @@ impl Worker {
         self.judge_data_folder();
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
+        self.screen.builds = self.builds_shown();
         self.screen.ready = self.readiness();
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
@@ -2747,6 +2866,8 @@ mod tests {
                 )
                 .unwrap(),
             )),
+            look_up: no_look_up(),
+            install_build: no_install(),
         };
         let (sender, _receiver) = mpsc::channel();
         let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
@@ -3528,7 +3649,27 @@ mod tests {
             winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
             start: |_, _, _| Err(launch::StartError::AlreadyRunning),
             updates: Some(updates),
+            look_up: no_look_up(),
+            install_build: no_install(),
         }
+    }
+
+    /// A look-up that asks no host.
+    fn no_look_up() -> Arc<LookUp> {
+        Arc::new(|_: &ListBuild, _: &fetch::Cancel| Err(engine_builds::LookupError::Cancelled))
+    }
+
+    /// An install that writes nothing.
+    fn no_install() -> Arc<InstallBuild> {
+        Arc::new(
+            |_: &DataFolder,
+             _: &ListBuild,
+             _: &engine_builds::Release,
+             _: &fetch::Cancel,
+             _: &mut dyn FnMut(fetch::Progress)| {
+                Err(engine_builds::InstallError::Cancelled)
+            },
+        )
     }
 
     fn next_screen(

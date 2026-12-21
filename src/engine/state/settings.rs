@@ -6,7 +6,7 @@
 //! moves it aside once it holds both folders. A setting a newer launcher adds, which this one does
 //! not know, is kept through a save.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 #[cfg(target_os = "linux")]
 use std::fs::File;
@@ -86,6 +86,13 @@ pub struct Settings {
     pub interface_size: u16,
     /// Whether the window opens maximized.
     pub start_maximized: bool,
+    /// The build Play starts, by its id in the signed list; `None` is larp's official release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    /// The builds from a maker's release, by id, whose warning that Sixstar does not check them
+    /// the person answered with install: it is asked once per build.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub warned_builds: BTreeSet<String>,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -122,6 +129,8 @@ impl Default for Settings {
             daily_update_check: true,
             interface_size: INTERFACE_SIZE,
             start_maximized: false,
+            build: None,
+            warned_builds: BTreeSet::new(),
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),

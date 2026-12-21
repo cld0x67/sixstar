@@ -264,10 +264,16 @@ impl Versions {
         Ok(())
     }
 
-    /// Keeps a start over what the folder keeps now; one that cannot be kept changes nothing.
-    pub(super) fn started(&mut self, lists: &Lists, folder: &Path) -> Result<(), NotSaved> {
+    /// Keeps a start of `parts` over what the folder keeps now; one that cannot be kept changes
+    /// nothing.
+    pub(super) fn started(
+        &mut self,
+        lists: &Lists,
+        folder: &Path,
+        parts: &[Part],
+    ) -> Result<(), NotSaved> {
         let mut fresh = self.fresh(folder, lists);
-        for part in [Part::Larp, Part::Proton] {
+        for &part in parts {
             let held = fresh.held(part);
             if let Some(trying) = held.trying.take() {
                 held.in_use = Some(trying);

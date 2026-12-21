@@ -325,11 +325,22 @@ impl Updates {
     /// A game started with what [`Updates::for_start`] gave: that is what the start uses from now
     /// on, and the versions before it are no longer needed.
     pub fn started(&self) -> Result<(), NotSaved> {
+        self.started_parts(&[Part::Larp, Part::Proton])
+    }
+
+    /// A game started with a build from its maker's release and the Proton of
+    /// [`Updates::for_start`]: that Proton is what the start uses from now on, and larp's official
+    /// release, which did not start, keeps what the folder held for it.
+    pub fn started_build(&self) -> Result<(), NotSaved> {
+        self.started_parts(&[Part::Proton])
+    }
+
+    fn started_parts(&self, parts: &[Part]) -> Result<(), NotSaved> {
         let mut state = self.shared.lock();
         let State {
             lists, versions, ..
         } = &mut *state;
-        versions.started(lists, &self.shared.folder)
+        versions.started(lists, &self.shared.folder, parts)
     }
 
     fn order(&self, order: Order) {

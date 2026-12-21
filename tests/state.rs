@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -285,6 +286,51 @@ fn ntsync_is_on_by_default_and_a_file_that_names_it_keeps_its_value() {
     .expect("parse the saved file");
     assert_eq!(saved["ntsync"], true);
     assert!(Settings::load(&config).settings.ntsync);
+}
+
+/// A file without a chosen build, as an older launcher wrote it, loads with larp's official
+/// release chosen; a chosen build and the builds whose warning was answered come back as written
+/// and stay through a save; larp's official release chosen writes neither.
+#[test]
+fn the_chosen_build_and_the_answered_warnings_come_back_and_an_older_file_has_official_larp() {
+    let root = scratch("chosen-build");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let file = config.join("settings.json");
+
+    fs::write(&file, r#"{"version": 1, "sound": false}"#).expect("write an older file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_eq!(loaded.settings.build, None);
+    assert_eq!(loaded.settings.warned_builds, BTreeSet::new());
+    assert!(!loaded.settings.sound);
+
+    fs::write(
+        &file,
+        r#"{"version": 1, "build": "fast", "warned_builds": ["fast", "wide"]}"#,
+    )
+    .expect("write a newer file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_eq!(loaded.settings.build.as_deref(), Some("fast"));
+    let warned = BTreeSet::from(["fast".to_owned(), "wide".to_owned()]);
+    assert_eq!(loaded.settings.warned_builds, warned);
+    loaded.settings.save(&config).expect("save it again");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
+            .expect("parse the saved file");
+    assert_eq!(saved["build"], "fast");
+    assert_eq!(saved["warned_builds"], serde_json::json!(["fast", "wide"]));
+    assert_eq!(Settings::load(&config).settings, loaded.settings);
+
+    Settings::default()
+        .save(&config)
+        .expect("save the defaults");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
+            .expect("parse the saved file");
+    assert_eq!(saved.get("build"), None);
+    assert_eq!(saved.get("warned_builds"), None);
 }
 
 // The XDG base directory rule is Linux's.

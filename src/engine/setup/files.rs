@@ -1,6 +1,9 @@
 //! What the start needs, read from the signed list: one mapping for every caller that gets a start
 //! ready or checks that it is.
 
+use std::path::Path;
+
+use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
 use crate::engine::list::{self, CardMaker, Component, List, System};
@@ -44,6 +47,46 @@ impl Files {
         })
     }
 
+    /// Puts the build of this id in larp's place, as the list in use names it and as it is
+    /// installed in `data_folder`; `None` keeps larp's official release. Reads the build's record
+    /// there, and asks no host.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError::BuildNotInstalled`] where the list names no such build or its version in use
+    /// is not whole: the start never falls back to another build.
+    pub fn choose_build(
+        mut self,
+        updates: &Updates,
+        data_folder: &Path,
+        id: Option<&str>,
+    ) -> Result<Self, FilesError> {
+        let Some(id) = id else {
+            return Ok(self);
+        };
+        let listed = updates.with_lists(|lists| {
+            lists
+                .current()
+                .builds
+                .iter()
+                .find(|build| build.id == id)
+                .cloned()
+        });
+        match listed
+            .as_ref()
+            .and_then(|build| builds::installed(data_folder, build))
+        {
+            Some(installed) => {
+                self.build = Some(installed);
+                Ok(self)
+            }
+            None => Err(FilesError::BuildNotInstalled {
+                id: id.to_owned(),
+                name: listed.map(|build| build.name),
+            }),
+        }
+    }
+
     /// The files of `list` with the larp and the Proton of `kept`.
     pub(super) fn from_list(
         list: &List,
@@ -73,6 +116,7 @@ impl Files {
         };
         Ok(Self {
             larp: package("larp", &larp.version, &larp.file)?,
+            build: None,
             proton,
             umu: package("umu", &list.umu.version, umu)?,
             sdl3: package("sdl3", &list.sdl3.version, first(&list.sdl3)?)?,
@@ -82,9 +126,15 @@ impl Files {
     }
 }
 
-/// Why the list in use cannot give the start what it needs.
+/// Why the list in use, or the build chosen in its place, cannot give the start what it needs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilesError {
+    /// `name` is the build's name where the list in use still names it.
+    #[error(
+        "the build {} chosen to start is not installed",
+        name.as_deref().unwrap_or(id.as_str())
+    )]
+    BuildNotInstalled { id: String, name: Option<String> },
     #[error("the signed list names no larp for Linux")]
     NoLarpForLinux,
     /// The list's larps for Linux differ by card maker, and none is for this card's.

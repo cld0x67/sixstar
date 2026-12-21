@@ -409,10 +409,16 @@ pub enum LookupError {
     NoRelease { repository: String },
     #[error("the release {version:?} of {repository} cannot be a folder name")]
     BadVersion { repository: String, version: String },
+    /// `build` is the build's name as the list names it, which the window says beside the release.
     #[error("the release {version:?} of {repository} has no archive")]
-    NoArchive { repository: String, version: String },
+    NoArchive {
+        build: String,
+        repository: String,
+        version: String,
+    },
     #[error("the release {version:?} of {repository} has more than one archive: {names:?}")]
     SeveralArchives {
+        build: String,
         repository: String,
         version: String,
         names: Vec<String>,
