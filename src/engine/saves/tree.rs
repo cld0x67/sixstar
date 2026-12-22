@@ -250,6 +250,8 @@ impl Disk {
                 }
                 Ok(None)
             }
+            // What `Entry::read` refuses: a link, a second name of a file, a special file.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(Error::Unsafe),
             Err(error) => Err(error.into()),
         }
     }

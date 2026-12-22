@@ -6,9 +6,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, mkdirat, openat2, renameat_with,
-    unlinkat,
+    AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, mkdirat, openat2, renameat,
+    renameat_with, unlinkat,
 };
+use rustix::io::Errno;
 
 use super::{Access, Entry, Identity, MAX_ENTRIES};
 
@@ -79,14 +80,18 @@ impl Folder {
     }
 
     pub(super) fn entry(&self, name: &OsStr) -> io::Result<Entry> {
-        let file = File::from(openat2(
+        let file = openat2(
             &self.0,
             name,
             OFlags::PATH | OFlags::CLOEXEC,
             Mode::empty(),
             BELOW,
-        )?);
-        Entry::read(&file)
+        )
+        .map_err(|error| match error {
+            Errno::LOOP => io::ErrorKind::InvalidData.into(),
+            other => io::Error::from(other),
+        })?;
+        Entry::read(&File::from(file))
     }
 
     pub(super) fn open(&self, name: &OsStr, access: Access) -> io::Result<File> {
@@ -121,12 +126,21 @@ impl Folder {
         to: &OsStr,
         replace: bool,
     ) -> io::Result<()> {
-        let flags = if replace {
-            RenameFlags::empty()
-        } else {
-            RenameFlags::NOREPLACE
-        };
-        Ok(renameat_with(&self.0, name, &parent.0, to, flags)?)
+        if replace {
+            return Ok(renameat(&self.0, name, &parent.0, to)?);
+        }
+        match renameat_with(&self.0, name, &parent.0, to, RenameFlags::NOREPLACE) {
+            // Not every file system takes the flag. The lock on the data folder keeps the game
+            // and other launchers away between the look and the rename.
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => match parent.entry(to) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(renameat(&self.0, name, &parent.0, to)?)
+                }
+                Err(error) => Err(error),
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            },
+            other => Ok(other?),
+        }
     }
 
     pub(super) fn unlink(&self, name: &OsStr, directory: bool) -> io::Result<()> {

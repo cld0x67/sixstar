@@ -353,11 +353,6 @@ impl Saves {
             0
         };
         let original = self.active()?;
-        if let Some(backup) = chosen
-            && original.is_some()
-        {
-            self.check_rotation(Some(&backup.identity()), Kind::Safety)?;
-        }
         disk.create(&stage)?;
         let safety = if let Some(previous) = &original {
             let backup = chosen.ok_or(Error::Changed)?;
@@ -462,12 +457,6 @@ impl Saves {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or(Error::Recovery)?;
-            if matches!(
-                name,
-                "backups" | "sets" | "played" | "staging" | "writing" | "retired" | "finished"
-            ) {
-                continue;
-            }
             let (slot, verified, hash) = if let Some(hash) = name.strip_prefix("verified-") {
                 (&mut pending, true, hash)
             } else if let Some(hash) = name.strip_prefix("switch-") {
@@ -479,7 +468,8 @@ impl Saves {
                 let digest = hash.strip_suffix(".json").ok_or(Error::Recovery)?;
                 (&mut cleanup, false, digest)
             } else {
-                return Err(Error::Recovery);
+                // The store's other folders, and what a person or a file manager left here.
+                continue;
             };
             let digest: Sha256 = hash.parse().map_err(|_| Error::Recovery)?;
             if slot.is_some() || digest.to_string() != hash {
@@ -529,7 +519,8 @@ impl Saves {
         for path in [&writing, &retired, &staging] {
             disk.remove(path)?;
         }
-        self.rotate(None)?;
+        // More than five are left alone: a crash can leave the sixth, and so can a person who puts
+        // one back to restore it. The next backup retires the oldest.
         Ok((interrupted || empty).then_some(Recovery::Interrupted))
     }
 }

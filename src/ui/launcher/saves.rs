@@ -493,6 +493,10 @@ impl Worker {
                     self.refresh_saves();
                 } else {
                     self.saves_failed(reason);
+                    // Nothing tells the window when that lock is free, and Play asks for it anew.
+                    if matches!(error, Error::Busy) {
+                        self.saves.blocked = None;
+                    }
                 }
                 return;
             }

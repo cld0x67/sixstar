@@ -365,12 +365,16 @@ impl Saves {
         let sets = self.base().join("sets");
         if self.disk.missing(&sets)?.is_none() {
             for root in self.disk.children(&sets)? {
-                if !self.disk.directory(&root)? {
-                    return Err(Error::Unsafe);
-                }
+                // Whatever has no build's name is a person's own.
+                let Ok(id) = stored_id(&root) else {
+                    continue;
+                };
                 let title = root.join(format!("{:08X}", self.id()));
-                if self.disk.directory(&title)? && Tree::read(&self.disk, &title)?.progress() {
-                    stored.push(stored_id(&root)?);
+                match self.stores_progress(&title) {
+                    Ok(false) => {}
+                    // A damaged set is there too; only a start on that very set refuses it.
+                    Ok(true) | Err(Error::Integrity | Error::Unsafe) => stored.push(id),
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -383,6 +387,10 @@ impl Saves {
             missing: self.is_private() && !progress,
             progress,
         })
+    }
+
+    fn stores_progress(&self, title: &Path) -> Result<bool> {
+        Ok(self.disk.missing(title)?.is_none() && Tree::read(&self.disk, title)?.progress())
     }
 
     #[must_use]
@@ -438,7 +446,7 @@ impl Saves {
 
     /// # Errors
     ///
-    /// Refuses a damaged list or a game in progress.
+    /// Refuses while a game runs or recovery cannot finish. A damaged backup is left out.
     pub fn list(&self) -> Result<Vec<Backup>> {
         let _held = self.enter()?;
         self.recover()?;
@@ -466,13 +474,19 @@ impl Saves {
         let path = self.played();
         let previous =
             if self.disk.missing(tree::parent(&path)?)?.is_none() && self.disk.file(&path)? {
-                Some(self.disk.load::<Build>(&path)?.0)
+                match self.disk.load::<Build>(&path) {
+                    Ok((played, _)) => Some(played),
+                    // A record nobody can read protects nothing: copy the saves again.
+                    Err(Error::Integrity) => None,
+                    Err(error) => return Err(error),
+                }
             } else {
                 None
             };
         if previous
             .as_ref()
             .is_none_or(|old| old.id != build.id || old.version != build.version)
+            && !self.protected_for(build)?
         {
             self.save(build, Kind::BeforeVersion)?;
         }

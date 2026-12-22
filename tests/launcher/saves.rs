@@ -83,7 +83,9 @@ fn actual_window_end_protects_both_sides_of_a_start() {
 }
 
 #[test]
-fn a_failed_version_copy_stops_play_until_the_receipt_is_safe() {
+fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
+    use std::os::unix::fs::PermissionsExt;
+
     let home = Home::new("save-version");
     let mut settings = picked(&home);
     settings.automatic_backups = false;
@@ -102,6 +104,10 @@ fn a_failed_version_copy_stops_play_until_the_receipt_is_safe() {
     let damaged = prior[4].contents().join("saves/slot");
     fs::write(&damaged, b"broken").unwrap();
     drop((store, state));
+    // The copy can be written and not put among the backups.
+    let backups = data.join("save-store/00000000/backups");
+    let allow = |mode| fs::set_permissions(&backups, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
     say(
         &home,
         "stand-in.sh",
@@ -124,7 +130,7 @@ fn a_failed_version_copy_stops_play_until_the_receipt_is_safe() {
             .try_exists()
             .unwrap()
     );
-    fs::write(damaged, b"before").unwrap();
+    allow(0o700);
     run.saves_read();
     run.handle(Event::Play);
     run.until("version started", |s| s.stage == Stage::Closed);
@@ -142,6 +148,9 @@ fn a_failed_version_copy_stops_play_until_the_receipt_is_safe() {
         fs::read(rows[0].contents().join("saves/slot")).unwrap(),
         b"before"
     );
+    let name = damaged.strip_prefix(&backups).unwrap();
+    let aside = backups.with_file_name("set-aside").join(name);
+    assert_eq!(fs::read(aside).unwrap(), b"broken");
 }
 
 #[test]

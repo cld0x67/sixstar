@@ -1,7 +1,6 @@
 //! Backup identity covers both the file inventory and the set it belongs to. Ordering comes from
 //! the store, not from the wall clock, the folder enumeration order or a row number in the window.
 
-use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -114,19 +113,16 @@ impl Saves {
             return Ok(list);
         }
         for path in self.disk.children(&folder)? {
-            if list.len() > KEEP {
-                return Err(Error::Recovery);
+            match self.read_backup(&path) {
+                Ok(backup) if backup.directory == path => list.push(backup),
+                // Renamed, copied, damaged or put here by hand: no backup to offer, and nothing
+                // the launcher may remove or wait for.
+                Ok(_) | Err(Error::Integrity | Error::Unsafe) => {}
+                Err(error) => return Err(error),
             }
-            let backup = self.read_backup(&path)?;
-            if path != backup.directory {
-                return Err(Error::Integrity);
-            }
-            list.push(backup);
         }
-        list.sort_unstable_by_key(|backup| Reverse(backup.order));
-        if list.windows(2).any(|pair| pair[0].order == pair[1].order) {
-            return Err(Error::Integrity);
-        }
+        // A backup put back by hand can share its number with one made meanwhile.
+        list.sort_unstable_by(|a, b| (b.order, &b.directory).cmp(&(a.order, &a.directory)));
         Ok(list)
     }
 
@@ -172,7 +168,6 @@ impl Saves {
         if !self.active()?.is_some_and(|tree| tree.progress()) {
             return Ok(None);
         }
-        self.check_rotation(None, kind)?;
         let stage = self.base().join("writing");
         self.disk.ensure(&self.base())?;
         let backup = self.stage_backup(build, kind, &stage)?;
@@ -207,38 +202,74 @@ impl Saves {
             .ok_or(Error::Changed)
     }
 
-    pub(super) fn check_rotation(&self, chosen: Option<&str>, incoming: Kind) -> Result<()> {
-        let list = self.backups()?;
-        if list.len() >= KEEP {
-            oldest(&list, chosen, incoming != Kind::AfterGame)?.verify(&self.disk)?;
-        }
-        Ok(())
-    }
-
+    /// Only a new backup, already read back, may push an old one out. Only sound ones count: a
+    /// damaged one never takes the place of one that can be restored.
     pub(super) fn rotate(&self, keep: Option<&str>) -> Result<()> {
         let list = self.backups()?;
         if list.len() <= KEEP {
             return Ok(());
         }
-        // There is one publication per turn. An unexpected surplus is not permission to erase it.
-        if list.len() != KEEP + 1 {
-            return Err(Error::Recovery);
+        let mut sound = Vec::new();
+        for backup in list {
+            match backup.verify(&self.disk) {
+                Ok(_) => sound.push(backup),
+                Err(Error::Integrity | Error::Unsafe) => self.set_aside(&backup)?,
+                Err(error) => return Err(error),
+            }
         }
-        // A crash can leave the publication rename but not its read-back.
-        let newest = list.first().ok_or(Error::Recovery)?;
-        newest.verify(&self.disk)?;
         let trash = self.base().join("retired");
-        let old = oldest(&list, keep, true)?;
-        old.verify(&self.disk)?;
-        self.disk.rename(&old.directory, &trash)?;
-        self.disk.remove(&trash)
+        while sound.len() > KEEP {
+            let old = oldest(&sound, keep)?.clone();
+            // The record and the files are the launcher's; a third entry is a person's.
+            if self.disk.children(&old.directory)?.len() > 2 {
+                self.set_aside(&old)?;
+            } else {
+                self.disk.rename(&old.directory, &trash)?;
+                self.disk.remove(&trash)?;
+            }
+            sound.retain(|backup| *backup != old);
+        }
+        Ok(())
+    }
+
+    /// Moves a backup out of the list without removing a byte of it.
+    fn set_aside(&self, backup: &Backup) -> Result<()> {
+        let folder = self.base().join("set-aside");
+        self.disk.ensure(&folder)?;
+        let name = backup
+            .directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unsafe)?;
+        let mut target = folder.join(name);
+        let mut number = 1_u32;
+        while self.disk.directory(&target)? {
+            number = number.checked_add(1).ok_or(Error::Integrity)?;
+            target = folder.join(format!("{number}-{name}"));
+        }
+        self.disk.rename(&backup.directory, &target)
+    }
+
+    /// Whether the newest backup is the copy an earlier try at this version made of these very
+    /// saves. Another one like it would only push an older backup out.
+    pub(super) fn protected_for(&self, build: &Build) -> Result<bool> {
+        let list = self.backups()?;
+        let Some(newest) = list.first().filter(|newest| {
+            newest.kind == Kind::BeforeVersion
+                && newest.private == self.is_private()
+                && newest.build == *build
+        }) else {
+            return Ok(false);
+        };
+        let Ok(copy) = newest.verify(&self.disk) else {
+            return Ok(false);
+        };
+        Ok(self.active()? == Some(copy))
     }
 }
 
-fn oldest<'a>(list: &'a [Backup], keep: Option<&str>, protect_game: bool) -> Result<&'a Backup> {
-    let game = list
-        .iter()
-        .find(|row| protect_game && row.kind == Kind::AfterGame);
+fn oldest<'a>(list: &'a [Backup], keep: Option<&str>) -> Result<&'a Backup> {
+    let game = list.iter().find(|row| row.kind == Kind::AfterGame);
     list.iter()
         .rev()
         .find(|row| Some(*row) != game && keep != Some(row.identity().as_str()))

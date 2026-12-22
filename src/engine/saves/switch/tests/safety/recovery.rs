@@ -384,19 +384,22 @@ fn an_incomplete_sixth_receipt_cannot_retire_a_verified_backup() {
     drop(store);
     for _ in 0..2 {
         let reopened = drive.store();
-        assert!(matches!(reopened.check(), Err(Error::Integrity)));
-        assert!(matches!(
-            reopened.before(&build, false),
-            Err(Error::Integrity)
-        ));
-        assert_eq!(reopened.backups().unwrap(), published);
+        reopened.check().unwrap();
+        assert_eq!(reopened.inspect().unwrap().backups, published);
         for row in &before {
             row.verify(&reopened.disk).unwrap();
         }
         assert_eq!(fs::read(&drive.slot).unwrap(), b"six");
     }
-    fs::write(damaged, b"six").unwrap();
-    assert_eq!(drive.store().list().unwrap(), published[..5]);
+    fs::write(&drive.slot, b"seven").unwrap();
+    let store = drive.store();
+    let next = store.backup(&build, Kind::Manual).unwrap().unwrap();
+    let rows = store.list().unwrap();
+    assert_eq!(rows[0], next);
+    assert_eq!(rows[1..], before[..4]);
+    let name = damaged.strip_prefix(store.base().join("backups")).unwrap();
+    let aside = store.base().join("set-aside").join(name);
+    assert_eq!(fs::read(aside).unwrap(), b"bad");
 }
 
 #[test]

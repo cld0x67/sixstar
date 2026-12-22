@@ -417,6 +417,187 @@ fn uncertain_recovery_at_game_end_cannot_publish_or_rotate_a_backup() {
 }
 
 #[test]
+fn what_a_person_does_in_the_store_never_stops_a_start() {
+    for change in [
+        "file among the backups",
+        "renamed backup",
+        "copied backup",
+        "no record",
+        "changed record",
+        "file in the store",
+        "file among the sets",
+        "copied set",
+        "changed version record",
+    ] {
+        let drive = Drive::new();
+        seed(&drive.shared());
+        let store = saves(&mut drive.open());
+        store.separate().unwrap();
+        let session = store.before(&build(), false).unwrap();
+        session.started().unwrap();
+        drop(session);
+        let backup = store.list().unwrap().remove(0);
+        let base = drive.folders.data.join("save-store").join(TITLE);
+        let folder = backup.contents().parent().unwrap().to_owned();
+        let record = folder.join("record.json");
+        let copy = |from: &Path, to: &Path| {
+            for (name, bytes) in tree(from) {
+                match bytes {
+                    Some(bytes) => write(&to.join(name), &bytes),
+                    None => fs::create_dir_all(to.join(name)).unwrap(),
+                }
+            }
+        };
+        let listed = match change {
+            "file among the backups" => {
+                write(&base.join("backups/notes.txt"), b"mine");
+                true
+            }
+            "renamed backup" => {
+                fs::rename(&folder, folder.with_file_name("keep this")).unwrap();
+                false
+            }
+            "copied backup" => {
+                copy(&folder, &folder.with_file_name("copy"));
+                true
+            }
+            "no record" => {
+                fs::remove_file(record).unwrap();
+                false
+            }
+            "changed record" => {
+                fs::write(record, b"{}").unwrap();
+                false
+            }
+            "file in the store" => {
+                write(&base.join("notes.txt"), b"mine");
+                true
+            }
+            "file among the sets" => {
+                write(&base.join("sets/notes.txt"), b"mine");
+                true
+            }
+            "copied set" => {
+                copy(&base.join("sets/larp"), &base.join("sets/larp (copy)"));
+                true
+            }
+            _ => {
+                fs::write(base.join("played/shared/larp"), b"{}").unwrap();
+                true
+            }
+        };
+        let left = tree(&base);
+        store.check().unwrap();
+        let inventory = store.inspect().unwrap();
+        assert_eq!(inventory.backups.contains(&backup), listed, "{change}");
+        assert_eq!(inventory.stored, [String::new()], "{change}");
+        drop(store.before(&build(), false).unwrap());
+        store.backup(&build(), Kind::Manual).unwrap().unwrap();
+        let after = tree(&base);
+        for (name, bytes) in left {
+            assert_eq!(after.get(&name), Some(&bytes), "{change}: {name:?}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_backup_makes_room_without_losing_a_byte_or_a_sound_one() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let store = saves(&mut drive.open());
+    let mut written = Vec::new();
+    for number in 1..=5 {
+        fs::write(drive.shared().join("settings.ini"), [number]).unwrap();
+        written.insert(0, store.backup(&build(), Kind::Manual).unwrap().unwrap());
+    }
+    // Not the oldest: a sound older backup must not go in its place.
+    let damaged = written.remove(2);
+    fs::write(damaged.contents().join("settings.ini"), b"broken").unwrap();
+    let bytes = tree(&damaged.contents());
+    fs::write(drive.shared().join("settings.ini"), b"now").unwrap();
+    let session = store.before(&build(), true).unwrap();
+    session.started().unwrap();
+    drop(session);
+    let rows = store.list().unwrap();
+    assert_eq!(rows[0].kind, Kind::BeforeVersion);
+    assert_eq!(rows[1..], written);
+    let name = damaged.contents();
+    let name = name.parent().unwrap().file_name().unwrap();
+    let base = drive.folders.data.join("save-store").join(TITLE);
+    assert_eq!(
+        tree(&base.join("set-aside").join(name).join("files")),
+        bytes
+    );
+    store.restore(&written[3]).unwrap();
+    assert_eq!(fs::read(drive.shared().join("settings.ini")).unwrap(), [1]);
+}
+
+#[test]
+fn a_backup_put_back_by_hand_can_be_restored_before_the_next_one_retires_it() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let store = saves(&mut drive.open());
+    let mut written = Vec::new();
+    let mut make = |number: u8| {
+        fs::write(drive.shared().join("settings.ini"), [number]).unwrap();
+        written.push(store.backup(&build(), Kind::Manual).unwrap().unwrap());
+        written.clone()
+    };
+    for number in 1..=4 {
+        make(number);
+    }
+    let made = make(5);
+    let mut out = Vec::new();
+    for backup in &made[..2] {
+        let folder = backup.contents().parent().unwrap().to_owned();
+        let kept = drive
+            .game
+            .with_file_name(format!("kept-{}", backup.identity()));
+        fs::rename(&folder, &kept).unwrap();
+        out.push((folder, kept));
+    }
+    make(6);
+    let made = make(7);
+    for (folder, kept) in out {
+        fs::rename(kept, folder).unwrap();
+    }
+    store.check().unwrap();
+    assert_eq!(store.inspect().unwrap().backups.len(), 7);
+    store.restore(&made[0]).unwrap();
+    assert_eq!(fs::read(drive.shared().join("settings.ini")).unwrap(), [1]);
+    let rows = store.list().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].kind, Kind::Safety);
+    assert_eq!(rows[4], made[0]);
+}
+
+#[test]
+fn starts_that_fail_never_push_older_backups_out() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let store = saves(&mut drive.open());
+    let mut written = Vec::new();
+    for number in 1..=4 {
+        fs::write(drive.shared().join("settings.ini"), [number]).unwrap();
+        written.insert(0, store.backup(&build(), Kind::Manual).unwrap().unwrap());
+    }
+    for _ in 0..6 {
+        drop(store.before(&build(), true).unwrap());
+    }
+    let rows = store.list().unwrap();
+    assert_eq!(rows[0].kind, Kind::BeforeVersion);
+    assert_eq!(rows[1..], written);
+    // Saves that changed since then are copied again.
+    fs::write(drive.shared().join("settings.ini"), b"later").unwrap();
+    drop(store.before(&build(), true).unwrap());
+    let rows = store.list().unwrap();
+    assert_eq!(
+        fs::read(rows[0].contents().join("settings.ini")).unwrap(),
+        b"later"
+    );
+}
+
+#[test]
 fn game_operation_and_instance_claims_exclude_each_other() {
     let drive = Drive::new();
     seed(&drive.shared());
@@ -471,7 +652,11 @@ fn links_aliases_and_special_entries_are_not_progress() {
             "alias" => fs::hard_link(&outside, &entry).unwrap(),
             _ => drop(UnixListener::bind(&entry).unwrap()),
         }
-        store.backup(&build(), Kind::Manual).unwrap_err();
+        assert!(matches!(
+            store.backup(&build(), Kind::Manual),
+            Err(Error::Unsafe)
+        ));
+        assert!(matches!(store.before(&build(), true), Err(Error::Unsafe)));
         store.separate().unwrap_err();
         store.restore(&backup).unwrap_err();
         assert_eq!(fs::read(&outside).unwrap(), b"outside");

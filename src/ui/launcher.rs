@@ -3772,6 +3772,39 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_met_the_taken_lock_leaves_play_to_ask_again() {
+        use crate::ui::SaveState;
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, receiver, folders) = save_worker(&root);
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        });
+        let lock = launch::lock::GameLock::take(&folders.data)
+            .unwrap()
+            .unwrap();
+        worker.refresh_saves();
+        worker.show();
+        apply_save_answer(&mut worker, &receiver);
+        assert_eq!(worker.screen.saves.state, SaveState::Failed);
+        assert_eq!(worker.screen.stage, Stage::Ready);
+        worker.event(Event::Play);
+        assert_eq!(
+            worker.after,
+            Some(Stage::Failed(words::ALREADY_RUNNING.to_owned()))
+        );
+        assert!(worker.job.is_none());
+        drop(lock);
+        assert_eq!(worker.ready_to_begin(Kind::Game), None);
+        worker.quit();
+    }
+
+    #[test]
     fn a_job_before_the_game_runs_does_not_say_the_game_is_closed() {
         use crate::ui::SaveState;
 
