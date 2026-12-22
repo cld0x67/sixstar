@@ -121,6 +121,11 @@ impl Fixture {
 
     /// The launcher as `Parts::this_computer` connects it, over this fixture's folders and key.
     fn start(&self) -> Run {
+        self.start_with(|_| {})
+    }
+
+    /// The same with `change` made to what it is connected to.
+    fn start_with(&self, change: impl FnOnce(&mut Parts)) -> Run {
         let settings = self.settings();
         let hosts = settings.sources.valid_hosts().map(str::to_owned).collect();
         let (told, events) = mpsc::channel();
@@ -134,7 +139,7 @@ impl Fixture {
         )
         .expect("the update thread");
         let updates = Arc::new(updates);
-        let parts = Parts {
+        let mut parts = Parts {
             folders: Ok(self.folders.clone()),
             home: Some(self.root.path().to_owned()),
             portal: portal(),
@@ -177,6 +182,7 @@ impl Fixture {
             look_up: Arc::new(|_, _| Err(LookupError::Cancelled)),
             install_build: Arc::new(|_: &DataFolder, _, _, _, _| Err(InstallError::Cancelled)),
         };
+        change(&mut parts);
         let (sender, screens) = mpsc::channel();
         let launcher = Launcher::start(parts, move |screen| drop(sender.send(screen)))
             .expect("start the launcher");
@@ -464,6 +470,50 @@ fn a_newer_larp_waits_for_the_persons_click() {
         run.updates.for_start().larp.map(|larp| larp.version),
         Some("v1.0.0".to_owned())
     );
+}
+
+/// A newer larp the person took stays taken when Play stops for a mod: nothing of that larp is
+/// missing, and the next Play starts it once the mod is mended.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_taken_larp_survives_a_play_that_stops_for_a_mod() {
+    let host = Host::new();
+    let fixture = Fixture::new(with_larp(list(10), "v1.0.0"), &[host.address()]);
+    without_daily(&fixture);
+    host.put_list("sixstar.json", &with_larp(list(11), "v2.0.0"), &fixture.key);
+    let mut run = fixture.start_with(|parts| {
+        // The version Play asks for, then a file nobody of SixStar's put among the mods.
+        parts.prepare = |_, files, host, _, _| {
+            fs::write(host.person_home.join("asked"), &files.larp.version).expect("note the larp");
+            Err(SetupError::Mods(crate::engine::mods::Error::Stray(
+                PathBuf::from("notes.txt"),
+            )))
+        };
+    });
+    run.updates.started().expect("keep the versions");
+    run.until("the card", |screen| {
+        screen.more.updates.larp.as_deref() == Some("v1.0.0")
+    });
+    assert_eq!(run.checked(), None);
+    run.until("the offer", |screen| !screen.more.updates.offers.is_empty());
+    run.launcher
+        .handle(Event::TakeOffer(Offered::Larp, "v2.0.0".to_owned()));
+    let play = Stage::Advised("Press Play to install larp (official) v2.0.0.".to_owned());
+    run.until("what Play does", |screen| screen.stage == play);
+
+    let asked = fixture.root.path().join("asked");
+    for what in ["the first Play", "the next Play"] {
+        run.launcher.handle(Event::Play);
+        run.until(what, |screen| matches!(screen.stage, Stage::Getting(_)));
+        let stopped = run.until(what, |screen| matches!(screen.stage, Stage::Failed(_)));
+        assert_eq!(
+            fs::read_to_string(&asked).expect("the larp asked for"),
+            "v2.0.0",
+            "{what}"
+        );
+        assert_eq!(stopped.more.updates.larp.as_deref(), Some("v2.0.0"));
+        assert_eq!(stopped.more.updates.offers, []);
+    }
 }
 
 /// The offer speaks about larp's official release: with another build chosen, taking it leaves the

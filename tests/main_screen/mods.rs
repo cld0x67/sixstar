@@ -8,8 +8,10 @@ use sixstar::ui::{
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
+use crate::common::tree::{Edges, painted};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
+use crate::saves;
 
 fn page(cards: Vec<ModCard>) -> Screen {
     Screen {
@@ -314,6 +316,44 @@ fn busy_and_unavailable_cards_do_not_take_a_second_action() {
     opened.display(&screen);
     opened.invoke("Install Night lights");
     assert_eq!(opened.events(), []);
+}
+
+/// A question without a heading starts its text where a heading would stand: no empty band over it.
+#[test]
+fn a_question_without_a_heading_has_no_band_over_its_text() {
+    let opened = Opened::new(&page(vec![local()]), SIZES[0]);
+    let assert_no_band = |starts: &str| {
+        opened.settle();
+        let texts = opened.texts();
+        let text = texts.iter().find(|text| text.text.starts_with(starts));
+        let text = text.unwrap_or_else(|| panic!("{starts}: {texts:?}")).edges;
+        let height = |edges: &Edges| edges.bottom - edges.top;
+        let around = painted(&opened.window)
+            .into_iter()
+            .filter(|edges| edges.contains(text))
+            .min_by(|one, other| height(one).total_cmp(&height(other)))
+            .expect("the question's box");
+        let over = text.top - around.top;
+        assert!((over - 20.0).abs() <= 1.0, "{starts}: {over} over the text");
+    };
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.display(&page(vec![local()]));
+        opened.invoke("Remove Night lights, Local");
+        assert_no_band("Remove Night lights (Local)?");
+        opened.invoke("Cancel");
+        opened.settle();
+        let request = choose(&opened);
+        opened.display(&warning(request));
+        assert_no_band("Copy and enable Night lights");
+        opened.invoke("Cancel");
+        opened.settle();
+        opened.display(&saves::page());
+        opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
+        assert_no_band("Restore Alpine saves from 2024-02-28 11:23:45 UTC?");
+        opened.invoke("Cancel");
+        opened.events();
+    }
 }
 
 fn capture(opened: &Opened, state: &str) {

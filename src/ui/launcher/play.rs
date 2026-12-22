@@ -71,7 +71,8 @@ impl Kind {
 /// What a job tells the launcher's thread, which takes it by the job's number.
 pub(super) enum Told {
     Setup(setup::Event),
-    /// The setup did not bring everything; [`Told::Failed`] follows with the sentence.
+    /// The setup did not bring everything, so a version the person said yes to is taken back;
+    /// [`Told::Failed`] follows with the sentence.
     Unready,
     /// The job ended without doing its work: the sentence that says why.
     Failed(String),
@@ -80,7 +81,8 @@ pub(super) enum Told {
     #[cfg(target_os = "linux")]
     Reach(Reach),
     Status(Status),
-    Ended(Outcome, Option<String>),
+    /// The game ended, with what Saves says of the backup after it, or why there is none.
+    Ended(Outcome, Result<Option<String>, String>),
     /// The Windows folder is new, and these were kept.
     #[cfg(target_os = "linux")]
     Reset(Vec<Kept>),
@@ -200,7 +202,10 @@ impl Job {
             },
         )
         .map_err(|error| {
-            self.tell(Told::Unready);
+            // Mods stop a start whatever version it is of: the person mends them, not the version.
+            if !matches!(error, setup::SetupError::Mods(_)) {
+                self.tell(Told::Unready);
+            }
             self.failed(
                 "the setup",
                 &error,
@@ -397,12 +402,12 @@ impl Job {
             thread::sleep(watch::INTERVAL);
         }
         let outcome = game.wait();
-        let notice = match session.ended() {
-            Ok(Some(_)) => Some(super::saves::BACKED_UP.to_owned()),
-            Ok(None) => None,
-            Err(error) => Some(self.save_error(&error)),
+        let backup = match session.ended() {
+            Ok(Some(_)) => Ok(Some(super::saves::BACKED_UP.to_owned())),
+            Ok(None) => Ok(None),
+            Err(error) => Err(self.save_error(&error)),
         };
-        Told::Ended(outcome, notice)
+        Told::Ended(outcome, backup)
     }
 
     fn save_error(&self, error: &crate::engine::saves::Error) -> String {

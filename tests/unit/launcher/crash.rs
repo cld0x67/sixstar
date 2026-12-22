@@ -85,6 +85,7 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
             failure: None,
             crash: worker.crashed(run, &outcome),
             played: None,
+            no_backup: None,
         });
         let shown = worker.crash_shown();
         assert_eq!(

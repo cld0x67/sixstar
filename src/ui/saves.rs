@@ -29,6 +29,8 @@ pub enum SaveState {
     Playing,
     /// A game is being prepared, or a reset or winecfg runs: no game runs yet.
     Busy,
+    /// The data folder cannot be used now, in the sentence that says why beside Play.
+    Unavailable(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,7 +102,8 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     view.set_build(printable(&page.build).into());
     view.set_stored(printable(&page.stored.join(", ")).into());
     // PLACEHOLDER(copy): the state of this folder and how to recover.
-    let line = match page.state {
+    let line = match &page.state {
+        SaveState::Unavailable(why) => why.as_str(),
         SaveState::ChooseGame => "Choose the game folder and exe on Play first.",
         SaveState::Reading => "Checking saves...",
         SaveState::Working => "Saving...",

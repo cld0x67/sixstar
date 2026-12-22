@@ -82,6 +82,58 @@ fn actual_window_end_protects_both_sides_of_a_start() {
     }
 }
 
+/// A backup after a game that failed is said beside Play too, with how that game ended, until a
+/// backup is made.
+#[test]
+fn a_failed_backup_after_a_game_is_said_beside_play_until_one_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const WHY: &str = "Couldn't access the save files. Check the folder permissions.";
+    for status in [0, 3] {
+        let home = Home::new("saves-no-backup");
+        keep(&home, &picked(&home));
+        let data = home.folders().data;
+        let folder = data.join("game/data/00000000/saves");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("slot"), b"old").unwrap();
+        say(
+            &home,
+            "stand-in.sh",
+            &format!(
+                "printf new > data/00000000/saves/slot; \
+                 chmod 500 ../save-store/00000000/backups; \
+                 echo '[larp exited with code {status}]'; exit {status}"
+            ),
+        );
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::Play);
+        let ended = run.until("the backup failed", |screen| {
+            screen.no_backup.is_some() && screen.saves.state == SaveState::Ready
+        });
+        assert_eq!(ended.no_backup.as_deref(), Some(WHY));
+        assert_eq!(ended.saves.notice.as_deref(), Some(WHY));
+        assert_eq!(
+            matches!(ended.stage, Stage::Crashed(_)),
+            status == 3,
+            "{:?}",
+            ended.stage
+        );
+        assert!(status == 3 || ended.stage == Stage::Closed);
+
+        let backups = data.join("save-store/00000000/backups");
+        fs::set_permissions(&backups, fs::Permissions::from_mode(0o700)).unwrap();
+        run.handle(Event::OpenSaves);
+        let page = run.until("Saves", |screen| {
+            screen.page == sixstar::ui::Page::Saves && screen.saves.state == SaveState::Ready
+        });
+        run.handle(Event::Saves(page.saves.request, SaveAction::Backup));
+        let made = run.until("a backup by hand", |screen| screen.saves.rows.len() == 2);
+        assert_eq!(made.no_backup, None);
+        assert_eq!(made.stage, ended.stage);
+    }
+}
+
 #[test]
 fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
     use std::os::unix::fs::PermissionsExt;

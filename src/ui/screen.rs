@@ -42,6 +42,8 @@ pub struct Screen {
     pub crash: CrashNews,
     /// How the last game ran, in one sentence, until the next one starts.
     pub last_game: Option<String>,
+    /// Why the backup after the last game failed, beside how that game ended.
+    pub no_backup: Option<String>,
 }
 
 impl Default for Screen {
@@ -67,6 +69,7 @@ impl Default for Screen {
             elevate: Elevate::default(),
             crash: CrashNews::default(),
             last_game: None,
+            no_backup: None,
         }
     }
 }
@@ -132,6 +135,8 @@ pub enum Elevate {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
     pub cards: Vec<ModCard>,
+    /// Nobody could look into the data folder, so the cards say nothing of what is installed.
+    pub unread: bool,
     /// A queued chooser status or failure belongs only to the request that produced it.
     pub request: Option<i32>,
     pub status: Option<String>,

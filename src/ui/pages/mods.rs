@@ -26,7 +26,11 @@ pub(super) fn display(window: &AppWindow, screen: &Screen, folder_changed: bool)
         .filter(|card| card.enabled.is_some())
         .count();
     // PLACEHOLDER(copy): installed count, including disabled mods.
-    view.set_count(slint::format!("{installed} installed"));
+    view.set_count(if mods.unread {
+        SharedString::new()
+    } else {
+        slint::format!("{installed} installed")
+    });
     view.set_status(text(mods.status.as_deref()));
     view.set_problem(text(mods.problem.as_deref()));
     view.set_enabled(mods.status.is_none() && mods.cards.iter().all(|card| card.work.is_none()));

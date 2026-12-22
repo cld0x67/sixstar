@@ -3845,6 +3845,103 @@ fn a_check_answer_for_an_old_source_never_paints_a_changed_entry() {
     }
 }
 
+/// The data folder and the choice of a build in it count from the first screen on also while a game
+/// started outside the window holds that folder, and once the game ends, with no look from the
+/// person: a folder of their own is read then, never the one SixStar would have picked.
+#[test]
+fn an_outside_game_leaves_the_builds_and_logs_of_the_chosen_data_folder_shown() {
+    let fixture = Fixture::new();
+    let chosen = fixture.root.path().join("chosen");
+    let mut settings = fixture.settings();
+    settings.data_folder = Some(chosen.clone());
+    settings.save(&fixture.folders.config).unwrap();
+    let v1 = served("v1", 100);
+    let start = || {
+        Run::start(parts(
+            &fixture,
+            Some(Maker::Nvidia),
+            updates(&fixture.folders.config, &[fast()]),
+            finding(&v1.release, &Arc::default()),
+            installing(&[&v1]),
+        ))
+    };
+    let mut run = start();
+    run.ready();
+    install_fast(&mut run, "v1");
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+    drop(run);
+    fs::create_dir_all(chosen.join("logs")).unwrap();
+    fs::write(chosen.join("logs/sixstar-run-000001.log"), "a line\n").unwrap();
+
+    let game = launch::lock::GameLock::take(&chosen).unwrap().unwrap();
+    let mut run = start();
+    let playing = run.until("the outside game", |screen| {
+        matches!(screen.stage, Stage::Blocked(_))
+            && screen.builds.cards.get(1) == Some(&installed("v1"))
+    });
+    assert_eq!(playing.builds.chosen, 1);
+    run.handle(Event::OpenLogs);
+    let logs = run.until("Logs", |screen| screen.page == Page::Logs);
+    assert_eq!(logs.logs.runs.len(), 1);
+
+    drop(game);
+    let ended = run.until("the game ended", |screen| screen.stage == Stage::Ready);
+    assert_eq!(ended.builds.cards.get(1), Some(&installed("v1")));
+    assert_eq!(ended.builds.chosen, 1);
+}
+
+/// The person can leave the data folder a build installs into and come back meanwhile: the window
+/// holds that folder itself, and says of no other window that it does.
+#[test]
+fn the_data_folder_can_be_taken_back_while_a_build_installs_into_it() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let real = installing(&[&v1]);
+    let (let_go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let install: Arc<InstallBuild> = Arc::new(
+        move |data: &DataFolder,
+              build: &Build,
+              release: &Release,
+              cancel: &fetch::Cancel,
+              progress: &mut dyn FnMut(Fetched)| {
+            let gate = gate.lock().expect("the gate");
+            gate.recv().expect("the test lets the install go");
+            real(data, build, release, cancel, progress)
+        },
+    );
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        install,
+    );
+    let consent = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id("fast".to_owned()),
+        consent,
+        true,
+    ));
+    let other = fixture.root.path().join("other");
+    direct.worker.change_data_folder(Some(other.clone()));
+    assert_eq!(direct.screen().more.folders.data_folder, Some(other));
+    direct.worker.change_data_folder(None);
+    let back = direct.screen();
+    assert_eq!(back.more.folders.data_folder_problem, None);
+    assert_eq!(
+        back.more.folders.data_folder.as_deref(),
+        Some(fixture.data())
+    );
+    assert_eq!(fixture.settings().data_folder, None);
+    assert_eq!(back.builds.cards[1].work, Some(BuildWork::Starting));
+
+    let_go.send(()).expect("let the install go");
+    let done = direct.pump("Fast installed", |screen| screen.builds.cards[1].installed);
+    assert_eq!(done.builds.cards[1], installed("v1"));
+}
+
 /// An install that finishes after the install target changed leaves the new target with
 /// neither the old build's files nor its status; a fresh install there works.
 #[test]
@@ -4342,6 +4439,7 @@ fn another_choice_takes_the_last_failure_away_and_leaves_a_crash() {
         failure: None,
         crash: None,
         played: None,
+        no_backup: None,
     });
     look_afresh(&mut direct);
     install_directly(&mut direct, "fast", 1);

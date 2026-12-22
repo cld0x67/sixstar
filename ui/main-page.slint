@@ -143,6 +143,8 @@ export global MainView {
     /// What larp documents for the crash, and its known cause.
     in property <string> crash-meaning;
     in property <string> crash-cause;
+    /// Why the backup after that game failed.
+    in property <string> crash-no-backup;
     /// The button that changes the one setting that ends the crash; empty without one.
     in property <string> fix-text;
     in property <string> fix-name;
@@ -894,7 +896,7 @@ component CrashPanel inherits Rectangle {
     /// The buttons stand in one row where the panel is wide enough for both.
     private property <bool> one-row: !self.fixable || fix.width + 18 * Size.px + copy.width <= body.inner-width;
     private property <length> buttons-height: self.one-row ? 24 * Size.px : 52 * Size.px;
-    private property <length> sentences: meaning.height + cause.height;
+    private property <length> sentences: meaning.height + cause.height + no-backup.height;
     /// Under the heading: what stands beside the box of lines.
     private property <length> beside-box: self.sentences + 8 * Size.px + self.buttons-height + copied.height;
     /// What the panel takes around the part that scrolls.
@@ -986,6 +988,13 @@ component CrashPanel inherits Rectangle {
             y: meaning.height;
             width: body.inner-width;
             text: MainView.crash-cause;
+        }
+
+        no-backup := CrashLine {
+            x: 0;
+            y: meaning.height + cause.height;
+            width: body.inner-width;
+            text: MainView.crash-no-backup;
         }
 
         box := Rectangle {

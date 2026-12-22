@@ -105,7 +105,15 @@ impl AppWindow {
                 }
             } && !screen.saves.reading,
         );
-        view.set_status(status(&screen.stage, missing, screen.platform));
+        let mut said = status(&screen.stage, missing, screen.platform);
+        // The panel after a crash has a line of its own for it.
+        let crashed = matches!(screen.stage, Stage::Crashed(_));
+        let no_backup = screen.no_backup.as_deref();
+        if let Some(why) = no_backup.filter(|_| !crashed && missing.is_none()) {
+            said = slint::format!("{said}\n{why}");
+        }
+        view.set_status(said);
+        view.set_crash_no_backup(pages::text(no_backup.filter(|_| crashed)));
         view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
         // The sandbox's switches, which a system without the sandbox leaves out.

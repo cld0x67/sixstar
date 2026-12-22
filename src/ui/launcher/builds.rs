@@ -85,6 +85,9 @@ struct Work {
     number: u64,
     build: Build,
     consent: Consent,
+    /// The data folder it writes into: the launcher's own claim while it runs, so that the person
+    /// can leave the folder and come back meanwhile.
+    data: DataFolder,
     removing: bool,
     cancel: Cancel,
     /// How far its download is, once it began.
@@ -391,6 +394,11 @@ impl Worker {
         }
     }
 
+    /// The data folder an install or removal under way writes into.
+    pub(super) fn build_work_data(&self) -> Option<&DataFolder> {
+        self.shelf.work.as_ref().map(|work| &work.data)
+    }
+
     /// Why Play waits: an install or removal of a build under way.
     pub(super) fn build_work_underway(&self) -> Option<String> {
         self.shelf
@@ -462,34 +470,37 @@ impl Worker {
             Arc::clone(&self.parts.install_build),
             self.sender.clone(),
         );
-        let work = {
-            let cancel = cancel.clone();
-            let build = entry.clone();
-            move || {
-                let tell = |worked| deliver(&sender, Message::BuildWorked(number, worked));
-                let release = match known {
-                    Some(release) => release,
-                    None => match look_up(&build, &cancel) {
-                        Ok(release) => {
-                            tell(Worked::Found(release.clone()));
-                            release
-                        }
-                        Err(error) => {
-                            drop(data);
-                            tell(Worked::LookupFailed(error));
-                            return;
-                        }
-                    },
-                };
-                let installed = install(&data, &build, &release, &cancel, &mut |progress| {
-                    tell(Worked::Progress(progress));
-                });
-                drop(data);
-                tell(Worked::Installed(installed));
-            }
+        let work = Work {
+            number,
+            consent: self.consent_now(&entry),
+            build: entry.clone(),
+            data: data.clone(),
+            removing: false,
+            cancel: cancel.clone(),
+            progress: None,
         };
-        let consent = self.consent_now(&entry);
-        self.begin_build_work(number, entry, consent, false, cancel, work);
+        self.begin_build_work(work, move || {
+            let tell = |worked| deliver(&sender, Message::BuildWorked(number, worked));
+            let release = match known {
+                Some(release) => release,
+                None => match look_up(&entry, &cancel) {
+                    Ok(release) => {
+                        tell(Worked::Found(release.clone()));
+                        release
+                    }
+                    Err(error) => {
+                        drop(data);
+                        tell(Worked::LookupFailed(error));
+                        return;
+                    }
+                },
+            };
+            let installed = install(&data, &entry, &release, &cancel, &mut |progress| {
+                tell(Worked::Progress(progress));
+            });
+            drop(data);
+            tell(Worked::Installed(installed));
+        });
     }
 
     /// Removes the installed build the person confirmed, while the card's consent still names
@@ -512,17 +523,23 @@ impl Worker {
         self.shelf.problems.remove(&id);
         let number = self.next_build_number();
         let sender = self.sender.clone();
-        let selected = entry.clone();
-        let work = move || {
-            let removed = builds::remove_confirmed(&data, &selected, &expected);
+        let work = Work {
+            number,
+            consent: self.consent_now(&entry),
+            build: entry.clone(),
+            data: data.clone(),
+            removing: true,
+            cancel: Cancel::default(),
+            progress: None,
+        };
+        self.begin_build_work(work, move || {
+            let removed = builds::remove_confirmed(&data, &entry, &expected);
             drop(data);
             deliver(
                 &sender,
                 Message::BuildWorked(number, Worked::Removed(removed)),
             );
-        };
-        let consent = self.consent_now(&entry);
-        self.begin_build_work(number, entry, consent, true, Cancel::default(), work);
+        });
     }
 
     fn next_build_number(&mut self) -> u64 {
@@ -530,39 +547,22 @@ impl Worker {
         self.shelf.started
     }
 
-    fn begin_build_work(
-        &mut self,
-        number: u64,
-        build: Build,
-        consent: Consent,
-        removing: bool,
-        cancel: Cancel,
-        work: impl FnOnce() + Send + 'static,
-    ) {
-        let name = if removing {
+    /// Runs `run`, which does `work`, beside the window.
+    fn begin_build_work(&mut self, work: Work, run: impl FnOnce() + Send + 'static) {
+        let name = if work.removing {
             "build removal"
         } else {
             "build install"
         };
-        let (id, source, target) = (build.id.clone(), Source::of(&build), consent.target.clone());
-        match thread::Builder::new().name(name.to_owned()).spawn(work) {
-            Ok(_) => {
-                self.shelf.work = Some(Work {
-                    number,
-                    build,
-                    consent,
-                    removing,
-                    cancel,
-                    progress: None,
-                });
-            }
+        match thread::Builder::new().name(name.to_owned()).spawn(run) {
+            Ok(_) => self.shelf.work = Some(work),
             Err(error) => {
                 self.log(&format!("the {name} thread"), &error);
                 self.shelf.problems.insert(
-                    id,
+                    work.build.id.clone(),
                     Problem {
-                        source,
-                        target,
+                        source: Source::of(&work.build),
+                        target: work.consent.target,
                         sentence: words::BUILD_FAULT.to_owned(),
                     },
                 );

@@ -313,10 +313,12 @@ impl Worker {
         false
     }
 
+    /// The data folder `chosen`, where work of this window still holds it.
     pub(super) fn held_data(&self, chosen: &Path) -> Option<&DataFolder> {
         self.job
             .iter()
             .map(|job| &job.data)
+            .chain(self.build_work_data())
             .chain(self.saves.pending.iter().map(|(_, data, _)| data))
             .find(|data| data.is_at(chosen))
     }
@@ -359,13 +361,17 @@ impl Worker {
             self.screen.saves.state = SaveState::Busy;
             self.screen.saves.notice = None;
             self.saves.refresh = true;
+        } else if let Some(why) = self.folder_refusal() {
+            self.screen.saves.state = SaveState::Unavailable(why);
+            self.screen.saves.notice = None;
         } else if self.saves.context.is_none() {
             self.screen.saves.state = SaveState::ChooseGame;
         } else if self.saves.refresh && !self.saves.writing && !self.saves.reading {
             let Some(context) = self.saves.context.as_ref() else {
                 return;
             };
-            if self.held_data(&context.data).is_some() {
+            let mut pending = self.saves.pending.iter();
+            if pending.any(|(_, data, _)| data.is_at(&context.data)) {
                 self.screen.saves.state = SaveState::Working;
                 return;
             }
@@ -636,6 +642,11 @@ impl Worker {
         } else {
             SaveState::Ready
         };
+        if answer.notice.as_deref() == Some(BACKED_UP)
+            && let Some(after) = &mut self.after
+        {
+            after.no_backup = None;
+        }
         if let Some(decision) = inventory.recovery
             && (decision != Recovery::Interrupted || self.saves.notice.is_none())
         {

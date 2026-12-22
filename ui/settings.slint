@@ -1146,8 +1146,7 @@ export component QuestionBox inherits Rectangle {
             x: round((parent.width - self.width) / (2 * Size.px)) * Size.px;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             width: min(472 * Size.px, parent.width - 56 * Size.px);
-            height: head.preferred-height + 8 * Size.px + words.preferred-height + 30 * Size.px
-                + 24 * Size.px + 22 * Size.px;
+            height: words.y + words.preferred-height + 20 * Size.px + 24 * Size.px + 12 * Size.px;
             background: Theme.arrow;
             border-width: Size.edge;
             border-color: Theme.white.with-alpha(30%);
@@ -1169,7 +1168,8 @@ export component QuestionBox inherits Rectangle {
 
             words := Text {
                 x: 22 * Size.px;
-                y: head.y + head.height + 8 * Size.px;
+                // A question without a title starts where the title would.
+                y: root.title == "" ? head.y : head.y + head.height + 8 * Size.px;
                 width: parent.width - 2 * self.x;
                 height: self.preferred-height;
                 text: root.text;

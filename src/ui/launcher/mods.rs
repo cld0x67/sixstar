@@ -15,7 +15,7 @@ use crate::ui::portal::PortalError;
 use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModWarning, Mods, Page};
 use crate::ui::words;
 
-use super::{Message, Unopened, Worker, deliver, progress_shown};
+use super::{Kind, Message, Worker, deliver, progress_shown};
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -266,20 +266,16 @@ impl Worker {
 
     fn mods_unavailable(&self) -> Option<String> {
         // PLACEHOLDER(copy): a refusal is separate from an empty catalogue or a failed package.
-        if self.job.is_some() || self.external_game.is_some() {
-            return Some(
-                "Mods can't change while the game is running or getting ready.".to_owned(),
-            );
+        if let Some(job) = &self.job {
+            let why = match job.kind {
+                Kind::Game => "Mods can't change while the game is running or getting ready.",
+                Kind::Reset => words::WINDOWS_FOLDER,
+                Kind::Winecfg => words::WINECFG_OPEN,
+            };
+            return Some(why.to_owned());
         }
-        if let Some(Unopened::DataFolder(why) | Unopened::Other(why)) = &self.state_problem {
-            return Some(why.clone());
-        }
-        if let Some((_, Err(problem))) = &self.judged {
-            return Some(problem.clone());
-        }
-        self.library
-            .unreadable
-            .clone()
+        self.folder_refusal()
+            .or_else(|| self.library.unreadable.clone())
             .or_else(|| self.build_work_underway())
             .or_else(|| self.save_work())
     }
@@ -310,6 +306,7 @@ impl Worker {
         let library = &self.library;
         let mut shown = Mods {
             cards,
+            unread: library.folder.is_none() || library.unreadable.is_some(),
             problem: library.problem.clone(),
             status: self.mods_unavailable(),
             request: library.selection.as_ref().map(|request| request.number),

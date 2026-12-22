@@ -26,7 +26,7 @@ use sixstar::engine::setup::{
 };
 use sixstar::engine::state::{DataFolder, Profile, Section, Settings, SourcePart};
 use sixstar::engine::update::{self, Checked, Updates};
-use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
+use sixstar::ui::{Access, Event, Getting, Page, Phase, Progress, Running, Screen, Stage, Step};
 
 #[path = "saves.rs"]
 mod saves;
@@ -1386,6 +1386,10 @@ fn reset_and_winecfg_run_beside_the_window_and_never_beside_the_game() {
         b"none",
         "with the sandbox off winecfg runs without a Wayland session"
     );
+    run.handle(Event::OpenMods);
+    let shown = run.until("the Mods page", |screen| screen.page == Page::Mods);
+    assert_eq!(shown.mods.status.as_deref(), Some(WINECFG_OPEN));
+    run.handle(Event::Back);
     fs::remove_file(home.root.join("prepared")).expect("forget the reset's setup");
     run.handle(Event::Play);
     thread::sleep(Duration::from_millis(300));

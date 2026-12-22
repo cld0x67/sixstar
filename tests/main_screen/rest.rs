@@ -22,7 +22,7 @@ const FIX: &str = "Change LARP_UPSCALER_SCALE and play again";
 
 /// Every place there is a way to, in the states that fill it.
 fn places_with_a_way() -> Vec<(String, Screen)> {
-    let play = [
+    let play = vec![
         ("found", screens::found()),
         ("getting", screens::getting()),
         ("running", screens::running()),
@@ -46,10 +46,12 @@ fn places_with_a_way() -> Vec<(String, Screen)> {
             },
         ),
         ("logs", screens::logs(SystemTime::now())),
-    ]
-    .map(|(name, screen)| (name.to_owned(), screen));
+    ];
     let parts = crate::settings::LISTED.map(|part| (format!("{part:?}"), screens::settings(part)));
-    play.into_iter().chain(parts).collect()
+    play.into_iter()
+        .map(|(name, screen)| (name.to_owned(), screen))
+        .chain(parts)
+        .collect()
 }
 
 /// The list of what is still to come names these places and no other, and no picture, no Tab and no
@@ -441,6 +443,40 @@ fn the_last_game_stands_over_the_stars() {
             ..panel
         });
         assert!(!opened.words().contains(&line), "beside a panel");
+    }
+}
+
+/// Why the backup after a game failed stands with how that game ended: under its line, and after a
+/// crash in the panel, which keeps the crash's own words and its way out.
+#[test]
+fn a_failed_backup_stands_with_how_the_game_ended() {
+    const WHY: &str = "Not enough room for the backup. Free up space and try again.";
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    let not_backed_up = |screen: Screen| Screen {
+        no_backup: Some(WHY.into()),
+        ..screen
+    };
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&not_backed_up(Screen {
+            stage: Stage::Closed,
+            ..screens::found()
+        }));
+        let said = opened.text(&format!("The game closed normally.\n{WHY}"));
+        assert!(!said.is_cut && !said.is_clipped, "{what}: {said:?}");
+
+        let crash = screens::known_crash();
+        opened.display(&not_backed_up(crash.clone()));
+        let why = opened.text(WHY);
+        assert!(!why.is_cut, "{what}: {why:?}");
+        for kept in [crash.crash.meaning, crash.crash.cause] {
+            let kept = opened.text(&kept.expect("a sentence of the crash"));
+            assert!(kept.edges.bottom <= why.edges.top, "{what}: {kept:?}");
+        }
+        opened.text("The game crashed.");
+        assert!(opened.control(FIX).edges.top >= why.edges.bottom, "{what}");
+        opened.control("Copy report");
     }
 }
 

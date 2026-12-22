@@ -8,7 +8,7 @@ use crate::common::screens::{self, SIZES};
 use crate::harness::{FakeCheck, Home, Run};
 use crate::opened::Opened;
 
-fn page() -> Screen {
+pub(crate) fn page() -> Screen {
     Screen {
         page: Page::Saves,
         saves: SavesPage {
@@ -223,6 +223,63 @@ fn cancelling_during_refresh_returns_to_an_enabled_control() {
             assert_eq!(opened.focused().as_deref(), Some(target), "{state:?}");
             assert_eq!(opened.events(), []);
         }
+    }
+}
+
+/// While a game started elsewhere or another window holds the data folder, Saves and Mods say so as
+/// Play does: neither asks for paths that are chosen, counts mods nobody could look at, or offers
+/// a control that cannot save.
+#[test]
+fn saves_and_mods_say_who_holds_the_data_folder() {
+    for a_game in [true, false] {
+        let home = Home::new("held-folder");
+        let mut settings = home.settings();
+        settings.game_folder = Some(home.game_folder("trail"));
+        settings.game_exe = Some(home.exe("trail/game.exe"));
+        settings.save(&home.folders().config).unwrap();
+        let data = home.folders().data;
+        fs::create_dir_all(&data).unwrap();
+        let mut first = None;
+        let mut game = None;
+        let expected = if a_game {
+            let lock = fs::File::create(data.join("game.lock")).unwrap();
+            lock.lock().unwrap();
+            game = Some(lock);
+            "The game is running from another program, such as Lutris or Steam. Close it there to \
+             use this window."
+        } else {
+            let mut run = Run::start(&home, &FakeCheck::default());
+            run.until("the first window", |screen| screen.stage == Stage::Ready);
+            first = Some(run);
+            "Another SixStar window is already open."
+        };
+        let mut run = Run::start(&home, &FakeCheck::default());
+        let blocked = Stage::Blocked(expected.into());
+        run.until("the folder is held", |screen| screen.stage == blocked);
+
+        run.handle(Event::OpenSaves);
+        let shown = run.until("Saves", |screen| screen.page == Page::Saves);
+        let opened = Opened::new(&shown, SIZES[0]);
+        let words = opened.words();
+        assert!(words.iter().any(|word| word == expected), "{words:?}");
+        for name in [
+            "Back up after each game",
+            "Back up now",
+            "Separate saves for larp (official)",
+        ] {
+            assert!(!opened.control(name).enabled, "{name}");
+        }
+
+        run.handle(Event::OpenMods);
+        opened.display(&run.until("Mods", |screen| screen.page == Page::Mods));
+        let words = opened.words();
+        assert!(words.iter().any(|word| word == expected), "{words:?}");
+        assert!(
+            !words.iter().any(|word| word.ends_with(" installed")),
+            "{words:?}"
+        );
+        assert!(!opened.control("Add mod +").enabled);
+        drop((run, first, game));
     }
 }
 

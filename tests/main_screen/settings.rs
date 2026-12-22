@@ -15,11 +15,12 @@ use crate::opened::Opened;
 
 /// What stands before a part's own words: the rail with the launcher's version, the title, and
 /// the list of Settings with its three groups. The places that are still to come are not there.
-const HEAD: [&str; 17] = [
+const HEAD: [&str; 18] = [
     "SIXSTAR",
     "Launcher 0.1.0",
     "Play",
     "Builds",
+    "Mods",
     "Saves",
     "Settings",
     "SETTINGS",

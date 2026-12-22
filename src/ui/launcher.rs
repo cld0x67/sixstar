@@ -816,6 +816,8 @@ struct After {
     crash: Option<Crashed>,
     /// Set for a game that ended: what it ran with, which how it ended goes with.
     played: Option<saves::Played>,
+    /// Why the backup after that game failed, until a later one is made.
+    no_backup: Option<String>,
 }
 
 /// What a sentence about a failed Play is about. It leaves once the person picks something else to
@@ -1161,8 +1163,6 @@ impl Worker {
         }
         self.open_state();
         self.look_again();
-        #[cfg(any(target_os = "linux", windows))]
-        self.look_at_builds();
         self.show();
         loop {
             let Some(message) = self.next(receiver) else {
@@ -1184,8 +1184,6 @@ impl Worker {
                         self.open_state();
                     }
                     self.look_again();
-                    #[cfg(any(target_os = "linux", windows))]
-                    self.look_at_builds();
                     self.judged = None;
                     #[cfg(any(target_os = "linux", windows))]
                     self.failure_gone(Cause::DataFolder);
@@ -1283,10 +1281,13 @@ impl Worker {
     }
 
     /// Asks again what the person may have installed, plugged in or fixed: the system check, the
-    /// installed Protons and the extra folders.
+    /// builds in the data folder, the installed Protons and the extra folders.
     fn look_again(&mut self) {
         #[cfg(any(target_os = "linux", windows))]
-        self.start_check();
+        {
+            self.start_check();
+            self.look_at_builds();
+        }
         #[cfg(target_os = "linux")]
         {
             self.find_protons();
@@ -1590,11 +1591,7 @@ impl Worker {
         }
         self.check = CheckRun::Running;
         self.checked_maker = self.known_card.as_ref().and_then(CardMaker::of);
-        let data_folder = match (&self.state, &self.parts.folders) {
-            (Some(state), _) => state.data_folder().to_path_buf(),
-            (None, Ok(folders)) => folders.data.clone(),
-            (None, Err(_)) => PathBuf::from("/"),
-        };
+        let data_folder = self.data_folder().unwrap_or_else(|| PathBuf::from("/"));
         let ask = Arc::clone(&self.parts.check);
         let sender = self.sender.clone();
         // The card of the last check picks larp's release, whose size the space is judged on.
@@ -2327,6 +2324,7 @@ impl Worker {
                     }),
                     crash: None,
                     played: None,
+                    no_backup: None,
                 });
             }
             #[cfg(target_os = "linux")]
@@ -2522,7 +2520,7 @@ impl Worker {
                 }
                 job.status = status;
             }
-            Told::Ended(outcome, notice) => {
+            Told::Ended(outcome, backup) => {
                 let run = job.run.take();
                 let crash = run.and_then(|run| self.crashed(run, &outcome));
                 self.screen.last_game = outcome.ran.as_ref().map(words::last_game);
@@ -2542,8 +2540,9 @@ impl Worker {
                     failure: None,
                     crash,
                     played: self.game_played(),
+                    no_backup: backup.as_ref().err().cloned(),
                 };
-                self.ended(ending, notice);
+                self.ended(ending, backup.unwrap_or_else(Some));
             }
             Told::Failed(sentence) => {
                 let kind = job.kind;
@@ -3052,12 +3051,15 @@ impl Worker {
         });
     }
 
+    /// The data folder in use, or while the settings are not open, as during a game started outside
+    /// the window, the one they name: the same path as once they are.
     fn data_folder(&self) -> Option<PathBuf> {
-        match (&self.state, &self.parts.folders) {
-            (Some(state), _) => Some(state.data_folder().to_path_buf()),
-            (None, Ok(folders)) => Some(folders.data.clone()),
-            (None, Err(_)) => None,
+        if let Some(state) = &self.state {
+            return Some(state.data_folder().to_path_buf());
         }
+        let folders = self.parts.folders.as_ref().ok()?;
+        let chosen = self.more.data_folder.as_ref().unwrap_or(&folders.data);
+        Some(state::resolve(chosen))
     }
 
     /// The versions of larp's official release for this computer's card, and of the tested Proton,
@@ -3809,6 +3811,19 @@ impl Worker {
         self.recovered.clone().map(Stage::Advised)
     }
 
+    /// Why nobody can look into the data folder or change it: the settings are not open, as while a
+    /// game started outside the window or another launcher holds them, or the folder was refused.
+    #[cfg(any(target_os = "linux", windows))]
+    fn folder_refusal(&self) -> Option<String> {
+        if let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
+            &self.state_problem
+        {
+            return Some(sentence.clone());
+        }
+        let (_, verdict) = self.judged.as_ref()?;
+        verdict.clone().err()
+    }
+
     /// What keeps Play from starting anything: the settings, then the system check and what it
     /// stands for.
     fn stage_before_play(&self) -> Option<Stage> {
@@ -3943,6 +3958,13 @@ impl Worker {
             self.screen.elevate = self.elevate_shown(beside.fix.as_ref());
         }
         self.screen.stage = beside.stage;
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            // It goes with how that game ended, which something that stops Play stands in front of.
+            let ending = self.after.as_ref();
+            let ending = ending.filter(|after| after.stage == self.screen.stage);
+            self.screen.no_backup = ending.and_then(|after| after.no_backup.clone());
+        }
         self.screen.more = self.more_shown();
         #[cfg(any(target_os = "linux", windows))]
         {
@@ -5243,6 +5265,7 @@ mod tests {
             failure: None,
             crash: None,
             played: None,
+            no_backup: None,
         }
     }
 
@@ -6060,7 +6083,14 @@ mod tests {
     fn a_job_before_the_game_runs_does_not_say_the_game_is_closed() {
         use crate::ui::SaveState;
 
-        for kind in [Kind::Reset, Kind::Winecfg, Kind::Game] {
+        for (kind, mods_wait) in [
+            (Kind::Reset, words::WINDOWS_FOLDER),
+            (Kind::Winecfg, words::WINECFG_OPEN),
+            (
+                Kind::Game,
+                "Mods can't change while the game is running or getting ready.",
+            ),
+        ] {
             let folder = tempfile::tempdir().unwrap();
             let root = fs::canonicalize(folder.path()).unwrap();
             let (mut worker, receiver, _folders) = save_worker(&root);
@@ -6090,6 +6120,7 @@ mod tests {
                 "{kind:?}: the busy sentence shows in place of an old notice"
             );
             assert_eq!(worker.saves.notice.as_deref(), Some("kept for later"));
+            assert_eq!(worker.screen.mods.status.as_deref(), Some(mods_wait));
             worker.job = None;
             if kind == Kind::Game {
                 worker.show();
