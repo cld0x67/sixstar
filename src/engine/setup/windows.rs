@@ -7,20 +7,28 @@
 //! against the game's paths. Below the data folder:
 //!
 //! - `tools/<name>/<version>/` what [`fetch`] brought.
-//! - `tools/.setup/larp/<larp version>+<SDL3 version>/` the larp folder the game starts in: the
-//!   whole package with `SDL3.dll` beside `larp.exe`, made of hard links to the release, or copies
-//!   where the drive makes none, never of symlinks, which need administrator rights. It stays
-//!   writable for what larp writes there; the release itself is never written.
+//! - `tools/.setup/larp/<larp version>+<SDL3 version>+<larp checksum>+<SDL3 checksum>/` the larp
+//!   folder the game starts in: the whole package with `SDL3.dll` beside `larp.exe`, made of hard
+//!   links to the release, or copies where the drive makes none, never of symlinks, which need
+//!   administrator rights. It stays writable for what larp writes there; the release itself is
+//!   never written. Other packages get another folder and leave this one as it is, one named by
+//!   the versions alone too.
 //! - `game/data/` the game's saves and settings, which every larp shares; `game/cache/larp/` the
 //!   shader caches of the official larp.
 //!
 //! Untested on Windows: the package's layout is the one larp's three Windows FULL archives of
 //! v1.3.1 hold.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
+
+use aws_lc_rs::digest;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress, Sha256, Step};
 use crate::engine::hardware::Card;
@@ -29,8 +37,15 @@ use crate::engine::state::DataFolder;
 use crate::engine::update::{Updates, Use};
 
 const GAME: &str = "game";
+const TOOLS: &str = "tools";
+/// What [`fetch`] writes beside the files of a complete version.
+const RECORD: &str = "record.json";
 const SETUP: &str = "tools/.setup";
 const LARP_FOLDERS: &str = "larp";
+/// The digits of a package's SHA-256 in the larp folder's name. All 64 of both would take larp's
+/// longest file past the 260 characters of a Windows path below any person's own folder.
+const CHECKSUM_DIGITS: usize = 16;
+const BLOCK: usize = 128 * 1024;
 const SAVES: &str = "data";
 const CACHES: &str = "cache";
 /// The official larp's folder below the shader caches: each build keeps its own.
@@ -250,8 +265,8 @@ pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// The larp folder [`prepare`] makes in `data_folder` for `files`, whether it is there yet or not:
-/// where the system check reads larp's package from. Reads nothing.
+/// The larp folder [`prepare`] makes in `data_folder` for `files`, whether it is there yet or not.
+/// Reads nothing.
 pub fn prepared_larp(data_folder: &Path, files: &Files) -> PathBuf {
     data_folder
         .join(SETUP)
@@ -259,9 +274,45 @@ pub fn prepared_larp(data_folder: &Path, files: &Files) -> PathBuf {
         .join(larp_name(files))
 }
 
-/// The larp folder's name: one for each pair of larp and `SDL3.dll`.
+/// The larp folder the system check may look at: [`prepared_larp`], unless it holds every part of
+/// larp's package without being [proved](proved_larp). The check runs larp's `nv-profile` only from
+/// a folder with every part, so it never runs one that nobody proved.
+pub fn larp_to_check(data_folder: &Path, files: &Files) -> Option<PathBuf> {
+    let larp = prepared_larp(data_folder, files);
+    if has_every_part(&larp) {
+        proved_larp(data_folder, files)
+    } else {
+        Some(larp)
+    }
+}
+
+/// The prepared larp folder, when it comes from the very packages of `files`: every file they
+/// brought is in it unchanged, and `bin\`, where Windows looks first for the libraries larp loads,
+/// holds nothing else. What larp wrote outside `bin\` does not count. Reads every file of the
+/// folder, and changes nothing.
+pub fn proved_larp(data_folder: &Path, files: &Files) -> Option<PathBuf> {
+    let larp = prepared_larp(data_folder, files);
+    let expected = expected_files(data_folder, files)?;
+    holds_only(&larp, &expected)
+        .unwrap_or(false)
+        .then_some(larp)
+}
+
+/// The larp folder's name: one for each pair of larp's package and `SDL3.dll`'s. The card makers'
+/// packages of one version differ in their checksums alone.
 fn larp_name(files: &Files) -> String {
-    format!("{}+{}", files.larp.version, files.sdl3.version)
+    let checksum = |package: &Package| {
+        let mut digits = package.sha256.to_string();
+        digits.truncate(CHECKSUM_DIGITS);
+        digits
+    };
+    format!(
+        "{}+{}+{}+{}",
+        files.larp.version,
+        files.sdl3.version,
+        checksum(&files.larp),
+        checksum(&files.sdl3)
+    )
 }
 
 pub(crate) fn prepare_with(
@@ -419,6 +470,153 @@ fn is_there(path: &Path, folder: bool) -> bool {
     }
 }
 
+/// Whether every part of larp's complete package is below `larp`.
+fn has_every_part(larp: &Path) -> bool {
+    PACKAGE
+        .into_iter()
+        .all(|(path, folder)| is_there(&larp.join(path), folder))
+}
+
+/// What [`fetch`]'s record of a version says of each entry of the package, as far as a prepared
+/// folder is held against it.
+#[derive(Deserialize)]
+struct Record {
+    entries: Vec<(OsString, Placed)>,
+}
+
+#[derive(Deserialize)]
+enum Placed {
+    Folder,
+    File {
+        size: u64,
+        sha256: Sha256,
+    },
+    /// larp's Windows packages hold none, and a prepared folder never does.
+    Link(IgnoredAny),
+}
+
+/// What the larp folder made of `files` holds, by its place below that folder; `None` while the
+/// data folder does not hold these very packages whole.
+fn expected_files(data_folder: &Path, files: &Files) -> Option<BTreeMap<PathBuf, Placed>> {
+    let larp = placed_entries(data_folder, &files.larp)?;
+    let sdl3 = placed_entries(data_folder, &files.sdl3)?
+        .remove(Path::new(SDL3))
+        .filter(|entry| matches!(entry, Placed::File { .. }))?;
+    let larp_exe = Path::new(BIN).join(LARP_EXE);
+    // The release's root, as `release_root` finds it.
+    let root = if larp.contains_key(&larp_exe) {
+        PathBuf::new()
+    } else {
+        let mut roots = larp.keys().filter_map(|path| {
+            let root = path.parent()?.parent()?;
+            (path.ends_with(&larp_exe) && root.components().count() == 1).then_some(root)
+        });
+        match (roots.next(), roots.next()) {
+            (Some(root), None) => root.to_owned(),
+            _ => return None,
+        }
+    };
+    let mut expected: BTreeMap<PathBuf, Placed> = larp
+        .into_iter()
+        .filter_map(|(path, entry)| Some((path.strip_prefix(&root).ok()?.to_owned(), entry)))
+        .collect();
+    expected.insert(Path::new(BIN).join(SDL3), sdl3);
+    Some(expected)
+}
+
+/// The entries of the package's record, when the data folder holds this very package whole.
+fn placed_entries(data_folder: &Path, package: &Package) -> Option<BTreeMap<PathBuf, Placed>> {
+    if !fetch::is_complete(data_folder, package) {
+        return None;
+    }
+    let record = data_folder
+        .join(TOOLS)
+        .join(&package.name)
+        .join(&package.version)
+        .join(RECORD);
+    let record: Record = serde_json::from_reader(BufReader::new(File::open(record).ok()?)).ok()?;
+    Some(
+        record
+            .entries
+            .into_iter()
+            .map(|(path, entry)| (PathBuf::from(path), entry))
+            .collect(),
+    )
+}
+
+/// Whether `larp` holds each of `expected` unchanged, and its `bin\` nothing else. Looks at every
+/// name before it reads a file.
+fn holds_only(larp: &Path, expected: &BTreeMap<PathBuf, Placed>) -> io::Result<bool> {
+    if !fs::symlink_metadata(larp)?.is_dir() {
+        return Ok(false);
+    }
+    for (path, entry) in expected {
+        let metadata = fs::symlink_metadata(larp.join(path))?;
+        let same = match entry {
+            Placed::Folder => metadata.is_dir(),
+            Placed::File { size, .. } => metadata.is_file() && metadata.len() == *size,
+            Placed::Link(_) => false,
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    if !adds_nothing(larp, Path::new(BIN), expected)? {
+        return Ok(false);
+    }
+    for (path, entry) in expected {
+        if let Placed::File { sha256, .. } = entry
+            && sha256_of(&larp.join(path))? != *sha256
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether everything in `folder` of `larp` is among `expected`, or a folder that leads there.
+fn adds_nothing(
+    larp: &Path,
+    folder: &Path,
+    expected: &BTreeMap<PathBuf, Placed>,
+) -> io::Result<bool> {
+    let whole = larp.join(folder);
+    if !fs::symlink_metadata(&whole)?.is_dir() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(&whole)? {
+        let entry = entry?;
+        let path = folder.join(entry.file_name());
+        let known = if entry.file_type()?.is_dir() {
+            expected.keys().any(|below| below.starts_with(&path))
+                && adds_nothing(larp, &path, expected)?
+        } else {
+            expected.contains_key(&path)
+        };
+        if !known {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn sha256_of(path: &Path) -> io::Result<Sha256> {
+    let mut file = File::open(path)?;
+    let mut sum = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; BLOCK];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => sum.update(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut bytes = [0; 32];
+    bytes.copy_from_slice(sum.finish().as_ref());
+    Ok(Sha256::from(bytes))
+}
+
 /// Makes the larp folder below `folders` for this larp and this `SDL3.dll`, when it is not whole
 /// there yet. A folder of this name is built beside it first and takes its place only once it is
 /// whole; another larp's folder is never touched.
@@ -430,10 +628,7 @@ fn larp_folder(
     cancel: &Cancel,
 ) -> Result<PathBuf, SetupError> {
     let ready = folders.join(name);
-    let whole = PACKAGE
-        .into_iter()
-        .all(|(path, folder)| is_there(&ready.join(path), folder));
-    if whole && ready.join(BIN).join(SDL3).is_file() {
+    if has_every_part(&ready) && ready.join(BIN).join(SDL3).is_file() {
         return Ok(ready);
     }
     fs::create_dir_all(folders).map_err(|source| on_disk(folders, source))?;

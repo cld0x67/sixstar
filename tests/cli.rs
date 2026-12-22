@@ -2,6 +2,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+#[path = "support/flatpak.rs"]
+mod flatpak;
+
 const PROGRAM: &str = env!("CARGO_BIN_EXE_sixstar");
 
 /// Exit code, stdout and stderr of the program, started outside any desktop session.
@@ -215,7 +219,7 @@ fn check_takes_no_variable_for_a_flatpak_sandbox() {
     let plain = printed(&[]);
     assert_eq!(plain.0, Some(0), "{plain:?}");
     // Inside Flatpak the check names its own sandbox by its file, and names no variable still.
-    if !Path::new("/.flatpak-info").exists() {
+    if !flatpak::is_flatpak(Path::new("/")) {
         assert!(
             !plain.1.iter().any(|line| line.contains("Flatpak")),
             "{plain:?}"

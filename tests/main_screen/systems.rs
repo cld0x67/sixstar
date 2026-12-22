@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Elevate, Event, Origin, Platform, Screen, Section, Stage, UntestedCard};
+use sixstar::ui::{Elevate, Event, Origin, Platform, Screen, Section, Slot, Stage, UntestedCard};
 
 use crate::common::screens::{self, SIZES, filled};
 use crate::common::tree::DrawnText;
@@ -296,6 +296,42 @@ fn elevate_stands_beside_the_advice_it_fixes() {
     assert!(!opened.control("Elevate").enabled);
     opened.display(&advised(Elevate::None));
     assert!(opened.controls().iter().all(|node| node.name != "Elevate"));
+}
+
+/// While a slot holds no path the line under Play asks for it, and the button of the advice that
+/// it stands in for is away with that advice; both are back once the path is there.
+#[test]
+fn elevate_is_away_with_its_advice_while_a_slot_is_empty() {
+    let advised = |elevate, folder, exe| Screen {
+        stage: Stage::Advised(HEAP_ADVICE.to_owned()),
+        elevate,
+        folder,
+        exe,
+        ..on(Platform::Windows, screens::found())
+    };
+    let folder = || filled("/mnt/games/my-game", Origin::Chosen);
+    let exe = || filled("/mnt/games/my-game/game.exe", Origin::FoundInside);
+    let shown = |opened: &Opened| {
+        (
+            opened.words().iter().any(|text| text == HEAP_ADVICE),
+            opened.controls().iter().any(|node| node.name == "Elevate"),
+        )
+    };
+    let whole = advised(Elevate::Offered, folder(), exe());
+    let opened = Opened::new(&whole, SIZES[0]);
+    for elevate in [Elevate::Offered, Elevate::Running] {
+        for (folder, exe) in [
+            (Slot::Empty, exe()),
+            (folder(), Slot::Empty),
+            (Slot::Empty, Slot::Empty),
+        ] {
+            let what = format!("{elevate:?} with {folder:?} and {exe:?}");
+            opened.display(&advised(elevate, folder, exe));
+            assert_eq!(shown(&opened), (false, false), "{what}");
+        }
+        opened.display(&whole);
+        assert_eq!(shown(&opened), (true, true));
+    }
 }
 
 fn pictures() -> PathBuf {

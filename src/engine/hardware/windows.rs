@@ -626,7 +626,7 @@ fn unpacked(needs: &Needs) -> Option<&Path> {
 }
 
 /// What larp's unpacked package makes of the start: nothing before it is unpacked, so the first
-/// Play, which brings it, stays open.
+/// Play, which brings it, stays open. Nothing of a folder that misses a part of the package runs.
 fn about_larp(needs: &Needs, facts: &Facts, card: Option<&Card>, adapters: usize) -> Vec<Problem> {
     let Some(larp) = unpacked(needs) else {
         return Vec::new();
@@ -658,8 +658,10 @@ fn about_larp(needs: &Needs, facts: &Facts, card: Option<&Card>, adapters: usize
         problems.push(Problem::IncompleteLarp { missing });
     }
     let exe = larp.join(LARP_EXE);
+    // `needs` names a folder nobody proved only while a part of larp's package is missing there.
+    let whole = absent.is_none() && VISUAL_CPP.iter().all(|name| bin.join(name).is_file());
     if let Some(card) = card.filter(|card| card.maker == Maker::Nvidia)
-        && exe.is_file()
+        && whole
         && let Some(heap) = shader_heap(&exe)
         && heap.found < HEAP_FLOOR
     {

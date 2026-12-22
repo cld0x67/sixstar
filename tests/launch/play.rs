@@ -15,6 +15,7 @@ use sixstar::engine::state::Proton;
 use sixstar::engine::update::Updates;
 
 use crate::fixture::{BUILT_IN, Fixture, copy_into, environment, sandbox_off_settings, tree, win};
+use crate::flatpak::is_flatpak;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_sixstar");
 
@@ -114,11 +115,16 @@ fn play_and_print_start_name_what_is_missing_and_start_nothing() {
     for arguments in [["--play"].as_slice(), ["print-start"].as_slice()] {
         let (code, said) = run(&fixture, arguments);
         assert_eq!(code, Some(2), "{arguments:?}: {said}");
-        assert!(
-            said.starts_with("sixstar: the game cannot start here: ")
-                && said.contains("no Wayland session"),
-            "{arguments:?}: {said}"
-        );
+        let problems = said
+            .strip_prefix("sixstar: the game cannot start here: ")
+            .unwrap_or_else(|| panic!("{arguments:?}: {said}"));
+        // Inside Flatpak the check names that sandbox in place of what its own would need.
+        let named = if is_flatpak(Path::new("/")) {
+            problems.starts_with("run sixstar outside ") && problems.contains("Flatpak")
+        } else {
+            problems.contains("no Wayland session")
+        };
+        assert!(named, "{arguments:?}: {said}");
     }
     assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
     assert_eq!(fixture.log_text(), "");
@@ -148,7 +154,7 @@ fn play_and_print_start_refuse_a_chosen_build_they_cannot_start_and_start_no_oth
             .expect("the system check refused the start");
         assert!(!problems.contains('\n'), "{argument}: {said}");
         assert!(!problems.split_whitespace().any(|word| word == "fast"));
-        if fs::symlink_metadata("/.flatpak-info").is_ok() {
+        if is_flatpak(Path::new("/")) {
             assert!(
                 problems.starts_with("run sixstar outside ") && problems.contains("Flatpak"),
                 "{argument}: {said}"

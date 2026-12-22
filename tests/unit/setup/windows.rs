@@ -15,7 +15,9 @@ use zip::write::SimpleFileOptions;
 
 use super::*;
 use crate::engine::fetch::Kind;
+use crate::engine::launch;
 use crate::engine::list::Lists;
+use crate::engine::state::Settings;
 use crate::engine::test_server::{Server, head, send_file};
 
 /// larp's complete Windows package, below its one folder.
@@ -32,13 +34,19 @@ const COMPLETE: [&str; 10] = [
     "Larp/bin/vcruntime140_1.dll",
 ];
 
+/// An archive whose files each hold their own name.
 fn zip(names: &[&str]) -> Vec<u8> {
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (*name, *name)).collect();
+    zip_of(&files)
+}
+
+fn zip_of(files: &[(&str, &str)]) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for name in names {
+    for (name, content) in files {
         archive
             .start_file(*name, SimpleFileOptions::default())
             .expect("start a file");
-        archive.write_all(name.as_bytes()).expect("pack a file");
+        archive.write_all(content.as_bytes()).expect("pack a file");
     }
     archive.finish().expect("end the archive").into_inner()
 }
@@ -133,13 +141,60 @@ impl Fixture {
         self.prepare_with(self.server.door, files, &Cancel::default())
     }
 
-    fn larp_folder(&self, version: &str) -> PathBuf {
+    /// Where the larp folder of `files` lies, `SDL3.dll` in version 3.
+    fn larp_folder(&self, files: &Files) -> PathBuf {
         self.data
             .join("tools")
             .join(".setup")
             .join("larp")
-            .join(format!("{version}+3"))
+            .join(folder_name(files))
     }
+
+    /// The same release versions as [`Self::files`], packed from other bytes: `larp.exe` or
+    /// `SDL3.dll` holds `content`.
+    fn repacked(&self, changed: Part, content: &str) -> Files {
+        let name = match changed {
+            Part::Larp => "Larp/bin/larp.exe",
+            Part::ControllerSupport => "SDL3.dll",
+        };
+        let pack = |names: &[&str]| {
+            let files: Vec<(&str, &str)> = names
+                .iter()
+                .map(|file| (*file, if *file == name { content } else { *file }))
+                .collect();
+            zip_of(&files)
+        };
+        Files {
+            larp: self.package("larp", "v1", pack(&COMPLETE)),
+            maker: CardMaker::Nvidia,
+            sdl3: self.package("sdl3", "3", pack(&["SDL3.dll"])),
+        }
+    }
+}
+
+/// The larp folder's name for `files`: the two versions, then the first 16 digits of each
+/// package's checksum.
+fn folder_name(files: &Files) -> String {
+    let [larp, sdl3] = [&files.larp, &files.sdl3].map(|package| package.sha256.to_string());
+    format!("{}+3+{}+{}", files.larp.version, &larp[..16], &sdl3[..16])
+}
+
+/// Every file below `root` with its bytes.
+fn contents(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    listing(root)
+        .into_iter()
+        .filter(|(_, folder)| !folder)
+        .map(|(name, _)| {
+            let bytes = fs::read(root.join(&name)).expect("read a file");
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// Puts another file in the place of `path`, whose hard links keep the old one.
+fn replace_file(path: &Path, bytes: &[u8]) {
+    fs::remove_file(path).expect("take a file away");
+    fs::write(path, bytes).expect("write another in its place");
 }
 
 /// Every entry below `root`, `/` between the names, with whether it is a folder; a link fails the
@@ -177,7 +232,7 @@ fn from_an_empty_data_folder_larp_and_sdl3_come_and_make_a_larp_folder_without_l
     let files = fixture.files("v1", &COMPLETE);
     let (ready, events) = fixture.prepare(&files);
     let ready = ready.expect("the setup");
-    let larp = fixture.larp_folder("v1");
+    let larp = fixture.larp_folder(&files);
     let game = fixture.data.join("game");
     assert_eq!(
         ready,
@@ -317,29 +372,28 @@ fn a_package_short_of_any_part_is_refused_with_that_part_named() {
             ),
             "{version}: {ready:?}"
         );
-        assert!(!fixture.larp_folder(&version).exists(), "{version}");
+        assert!(!fixture.larp_folder(&files).exists(), "{version}");
     }
 }
 
 #[test]
 fn the_larp_folder_before_stays_until_a_new_one_is_whole() {
     let fixture = Fixture::new();
-    let first = fixture
-        .prepare(&fixture.files("v1", &COMPLETE))
-        .0
-        .expect("the first setup");
+    let whole = fixture.files("v1", &COMPLETE);
+    let first = fixture.prepare(&whole).0.expect("the first setup");
     let before = listing(&first.larp);
     let broken: Vec<&str> = COMPLETE
         .into_iter()
         .filter(|name| !name.starts_with("Larp/bin/fsr/"))
         .collect();
-    let (second, _) = fixture.prepare(&fixture.files("v2", &broken));
+    let broken = fixture.files("v2", &broken);
+    let (second, _) = fixture.prepare(&broken);
     assert!(
         matches!(&second, Err(SetupError::Incomplete { .. })),
         "{second:?}"
     );
     assert_eq!(listing(&first.larp), before);
-    assert!(!fixture.larp_folder("v2").exists());
+    assert!(!fixture.larp_folder(&broken).exists());
 
     // A larp folder that lost a part is built again whole, beside it, and takes its place.
     fs::remove_dir_all(first.larp.join("bin").join("fsr")).expect("take a part away");
@@ -360,7 +414,273 @@ fn the_larp_folder_before_stays_until_a_new_one_is_whole() {
                 .into_owned()
         })
         .collect();
-    assert_eq!(left, ["v1+3"]);
+    assert_eq!(left, [folder_name(&whole)]);
+}
+
+/// The folder's name tells packages of the same versions apart by their checksums, and stays far
+/// below what a Windows path can hold.
+#[test]
+fn the_larp_folder_is_named_by_the_versions_and_both_checksums() {
+    const LARP: &str = "0123456789abcdef0000000000000000000000000000000000000000000000ff";
+    const OTHER_LARP: &str = "1123456789abcdef0000000000000000000000000000000000000000000000ff";
+    const SDL3: &str = "fedcba98765432100000000000000000000000000000000000000000000000ff";
+    const OTHER_SDL3: &str = "eedcba98765432100000000000000000000000000000000000000000000000ff";
+    let package = |name: &str, version: &str, sha256: &str| Package {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        addresses: Vec::new(),
+        size: 1,
+        sha256: sha256.parse().expect("a checksum"),
+        kind: Kind::Zip,
+        unpacked_size: 1,
+    };
+    let files = |larp: &str, sdl3: &str| Files {
+        larp: package("larp", "v1.3.1", larp),
+        maker: CardMaker::Nvidia,
+        sdl3: package("sdl3", "3.4.22", sdl3),
+    };
+    for (larp, sdl3, name) in [
+        (
+            LARP,
+            SDL3,
+            "v1.3.1+3.4.22+0123456789abcdef+fedcba9876543210",
+        ),
+        (
+            OTHER_LARP,
+            SDL3,
+            "v1.3.1+3.4.22+1123456789abcdef+fedcba9876543210",
+        ),
+        (
+            LARP,
+            OTHER_SDL3,
+            "v1.3.1+3.4.22+0123456789abcdef+eedcba9876543210",
+        ),
+    ] {
+        assert_eq!(
+            prepared_larp(Path::new("data"), &files(larp, sdl3)),
+            Path::new("data/tools/.setup/larp").join(name)
+        );
+    }
+}
+
+/// The program and the library beside it that the launch plan of `ready` names.
+fn planned(fixture: &Fixture, ready: &Ready) -> [String; 2] {
+    let start = launch::plan(&launch::Inputs {
+        settings: &Settings::default(),
+        preset: &[],
+        ready,
+        exe: &fixture.data.join("game.exe"),
+        data_folder: &fixture.data,
+        log: &fixture.data.join("run.log"),
+    })
+    .expect("the launch plan");
+    assert_eq!(start.folder, ready.larp);
+    [
+        start.program.clone(),
+        start.program.with_file_name("SDL3.dll"),
+    ]
+    .map(|file| fs::read_to_string(file).expect("read a file of the plan"))
+}
+
+/// Another package of the same versions, of larp, of `SDL3.dll` or for another card maker, is
+/// what the next start runs, and the folder made before keeps every byte.
+#[test]
+fn a_changed_package_of_the_same_versions_is_the_one_that_starts() {
+    let fixture = Fixture::new();
+    let first = fixture.files("v1", &COMPLETE);
+    let before = fixture.prepare(&first).0.expect("the first setup");
+    assert_eq!(
+        planned(&fixture, &before),
+        ["Larp/bin/larp.exe", "SDL3.dll"]
+    );
+    let kept = contents(&before.larp);
+
+    for (what, changed, content, maker, expected) in [
+        (
+            "larp",
+            Part::Larp,
+            "another larp",
+            CardMaker::Nvidia,
+            ["another larp", "SDL3.dll"],
+        ),
+        (
+            "SDL3.dll",
+            Part::ControllerSupport,
+            "another SDL3",
+            CardMaker::Nvidia,
+            ["Larp/bin/larp.exe", "another SDL3"],
+        ),
+        (
+            "the card",
+            Part::Larp,
+            "larp for AMD cards",
+            CardMaker::Amd,
+            ["larp for AMD cards", "SDL3.dll"],
+        ),
+    ] {
+        let files = Files {
+            maker,
+            ..fixture.repacked(changed, content)
+        };
+        let ready = fixture.prepare(&files).0.expect(what);
+        assert_eq!(ready.larp, fixture.larp_folder(&files), "{what}");
+        assert_eq!(ready.maker, files.maker, "{what}");
+        assert_eq!(planned(&fixture, &ready), expected, "{what}");
+        assert_eq!(proved_larp(&fixture.data, &files), Some(ready.larp));
+        assert_eq!(contents(&before.larp), kept, "{what}");
+    }
+}
+
+/// A replacement that cannot be downloaded leaves the larp before it ready, without a network.
+#[test]
+fn a_failed_replacement_leaves_the_larp_before_it_ready() {
+    let fixture = Fixture::new();
+    let first = fixture.files("v1", &COMPLETE);
+    let before = fixture.prepare(&first).0.expect("the first setup");
+    let kept = contents(&before.larp);
+
+    let mut damaged = fixture.repacked(Part::Larp, "another larp");
+    damaged.larp.sha256 = sha256(b"what the list names");
+    let (failed, _) = fixture.prepare(&damaged);
+    assert!(
+        matches!(
+            failed,
+            Err(SetupError::Fetch {
+                part: Part::Larp,
+                source: FetchError::WrongSha256 { .. },
+                ..
+            })
+        ),
+        "{failed:?}"
+    );
+    assert!(!fixture.larp_folder(&damaged).exists());
+
+    let requests = fixture.server.requests().len();
+    let again = fixture.prepare(&first).0.expect("the setup before");
+    assert_eq!(again, before);
+    assert_eq!(fixture.server.requests().len(), requests);
+    assert_eq!(contents(&before.larp), kept);
+}
+
+/// A data folder with a larp folder named by the versions alone: the next setup makes the one
+/// named by the checksums too from the packages that are there, and the old one and the saves
+/// keep their bytes.
+#[test]
+fn a_larp_folder_named_by_the_versions_alone_is_left_and_a_new_one_made() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let ready = fixture.prepare(&files).0.expect("the packages");
+    let old = ready.larp.with_file_name("v1+3");
+    fs::rename(&ready.larp, &old).expect("name the folder as before");
+    replace_file(&old.join("bin").join("larp.exe"), b"the larp before");
+    fs::create_dir_all(old.join("logs")).expect("make its logs");
+    fs::write(old.join("logs").join("play.log"), "a run").expect("write its log");
+    fs::write(ready.saves.join("save.bin"), "a save").expect("write a save");
+    let (old_files, saves) = (contents(&old), contents(&ready.saves));
+
+    let requests = fixture.server.requests().len();
+    let after = fixture
+        .prepare(&files)
+        .0
+        .expect("the setup after the update");
+    assert_eq!(
+        fixture.server.requests().len(),
+        requests,
+        "nothing to fetch"
+    );
+    assert_eq!(after.larp, fixture.larp_folder(&files));
+    assert_eq!(planned(&fixture, &after), ["Larp/bin/larp.exe", "SDL3.dll"]);
+    assert_eq!(contents(&old), old_files);
+    assert_eq!(contents(&after.saves), saves);
+}
+
+/// Only a folder that holds what the packages brought, each file unchanged and nothing beside
+/// them in `bin\`, is proved. One that is whole by its names alone is kept from the system check,
+/// which still gets one with a part missing, to name the part.
+#[test]
+fn only_an_unchanged_larp_folder_of_the_packages_is_proved() {
+    type Change = fn(&Path);
+    let bin = |larp: &Path| larp.join("bin");
+    let changes: [(&str, Change, bool); 9] = [
+        ("nothing", |_| {}, true),
+        (
+            "a log beside bin",
+            |bin| {
+                let logs = bin.with_file_name("logs");
+                fs::create_dir_all(&logs).expect("make the logs");
+                fs::write(logs.join("play.log"), "a run").expect("write a log");
+            },
+            true,
+        ),
+        (
+            "larp.exe with as many other bytes",
+            |bin| replace_file(&bin.join("larp.exe"), b"Larp/bin/larp.EXE"),
+            false,
+        ),
+        (
+            "larp.exe with more bytes",
+            |bin| replace_file(&bin.join("larp.exe"), b"Larp/bin/larp.exe and more"),
+            false,
+        ),
+        (
+            "SDL3.dll with other bytes",
+            |bin| replace_file(&bin.join("SDL3.dll"), b"SDL3.DLL"),
+            false,
+        ),
+        (
+            "a library deeper down with other bytes",
+            |bin| replace_file(&bin.join("D3D12/d3d12SDKLayers.dll"), &[b'x'; 33]),
+            false,
+        ),
+        (
+            "no SDL3.dll",
+            |bin| fs::remove_file(bin.join("SDL3.dll")).expect("take it away"),
+            false,
+        ),
+        (
+            "a library nobody packed beside larp.exe",
+            |bin| fs::write(bin.join("version.dll"), "MZ").expect("write a library"),
+            false,
+        ),
+        (
+            "a folder nobody packed in bin",
+            |bin| fs::create_dir_all(bin.join("larp.exe.local")).expect("make a folder"),
+            false,
+        ),
+    ];
+    for (what, change, proved) in changes {
+        let fixture = Fixture::new();
+        let files = fixture.files("v1", &COMPLETE);
+        let larp = fixture.prepare(&files).0.expect("the setup").larp;
+        change(&bin(&larp));
+        let expected = proved.then_some(larp);
+        assert_eq!(proved_larp(&fixture.data, &files), expected, "{what}");
+        assert_eq!(larp_to_check(&fixture.data, &files), expected, "{what}");
+    }
+
+    // A part away: the check gets the folder, and names the part.
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let larp = fixture.prepare(&files).0.expect("the setup").larp;
+    fs::remove_dir_all(bin(&larp).join("fsr")).expect("take a part away");
+    assert_eq!(proved_larp(&fixture.data, &files), None);
+    assert_eq!(larp_to_check(&fixture.data, &files), Some(larp.clone()));
+
+    // Whole again by its names, but not from these packages: one of them is another by now.
+    fixture.prepare(&files).0.expect("the setup again");
+    assert_eq!(proved_larp(&fixture.data, &files), Some(larp));
+    let record = fixture.data.join("tools/larp/v1/record.json");
+    fs::remove_file(record).expect("take the package's record away");
+    assert_eq!(proved_larp(&fixture.data, &files), None);
+    assert_eq!(larp_to_check(&fixture.data, &files), None);
+
+    // Before the first setup there is a place and nothing there.
+    let empty = Fixture::new();
+    assert_eq!(proved_larp(&empty.data, &files), None);
+    assert_eq!(
+        larp_to_check(&empty.data, &files),
+        Some(empty.larp_folder(&files))
+    );
 }
 
 #[test]

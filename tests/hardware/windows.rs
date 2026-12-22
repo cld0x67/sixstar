@@ -919,6 +919,49 @@ fn a_shader_heap_below_1024_mib_is_advice_with_the_size_larp_wants() {
     }
 }
 
+/// `nv-profile` runs only from a larp folder with every part of the package and the runtime beside
+/// `larp.exe`, a runtime that Windows has installed or not: a folder with a part missing is one
+/// nobody proved.
+#[test]
+fn nothing_of_a_larp_folder_with_a_part_missing_runs() {
+    const RECORD: &str = "record\nlarp.exe: shader heap 512 MiB\n";
+    let calls = |larp: &Path| fs::read_to_string(larp.join("calls.txt")).ok();
+    let incomplete = |missing| vec![Problem::IncompleteLarp { missing }];
+    let cases = [
+        ("shader-replace", incomplete("bin\\shader-replace")),
+        (
+            "D3D12\\D3D12Core.dll",
+            incomplete("bin\\D3D12\\D3D12Core.dll"),
+        ),
+        ("dlss", incomplete("bin\\dlss")),
+        ("fsr", incomplete("bin\\fsr")),
+        (RUNTIME[0], Vec::new()),
+        (RUNTIME[1], Vec::new()),
+        (RUNTIME[2], Vec::new()),
+    ];
+    for (left_out, problems) in cases {
+        let mut desk = Desk::new();
+        desk.answer(Some(22_631), &[good("NVIDIA card", NVIDIA, 16 * GIB)]);
+        let larp = desk.larp(RECORD, &[left_out]);
+        assert_eq!(desk.problems(), problems, "{left_out}");
+        assert_eq!(calls(&larp), None, "{left_out}");
+    }
+
+    // The same folder with every part is asked once.
+    let mut desk = Desk::new();
+    desk.answer(Some(22_631), &[good("NVIDIA card", NVIDIA, 16 * GIB)]);
+    let larp = desk.larp(RECORD, &[]);
+    assert_eq!(
+        desk.problems(),
+        [Problem::SmallShaderHeap {
+            found: 512,
+            wanted: 2048,
+            larp: Some(exe(&larp)),
+        }]
+    );
+    assert_eq!(calls(&larp).as_deref(), Some("nv-profile\n"));
+}
+
 #[test]
 fn raising_the_heap_runs_larps_command_elevated_and_reads_it_again() {
     let mut desk = Desk::new();

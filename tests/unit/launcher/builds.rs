@@ -453,6 +453,7 @@ impl Direct {
                 }
                 Message::BuildsChecked(check) => self.worker.builds_checked(check),
                 Message::BuildWorked(number, worked) => self.worker.build_worked(number, worked),
+                Message::Job(number, told) => self.worker.told(number, told),
                 Message::Event(event) => self.worker.event(event),
                 _ => panic!("{what}: a message this test does not feed"),
             }
@@ -3902,4 +3903,292 @@ fn an_installed_build_plays_offline_without_asking_any_host() {
         asked_before,
         "a host was asked while offline"
     );
+}
+
+/// Installs the build at `index` of the cards through the worker, answering its warning.
+fn install_directly(direct: &mut Direct, id: &str, index: usize) {
+    let consent = consent_for(&direct.screen(), id);
+    direct.handle(Event::InstallBuild(
+        BuildRef::Id(id.to_owned()),
+        consent,
+        true,
+    ));
+    direct.pump(&format!("{id} installed"), |screen| {
+        screen.builds.cards[index].installed
+    });
+}
+
+/// Looks at the data folder again, and takes no answer of an earlier look for this one's.
+fn look_afresh(direct: &mut Direct) -> Screen {
+    direct.worker.shelf.seen = None;
+    direct.worker.look_at_builds();
+    direct.wait("a fresh look", |worker| worker.shelf.seen.is_some())
+}
+
+/// Play refused for a chosen build whose files are gone keeps saying so while they are gone,
+/// another build's install included. It stops once that very build is installed again, without
+/// another Play.
+#[test]
+fn a_refusal_for_missing_files_leaves_when_that_build_is_installed_again() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(
+            &fixture.folders.config,
+            &[fast(), entry("wide", "Wide", &[], &[])],
+        ),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    install_directly(&mut direct, "fast", 1);
+    direct.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    assert_eq!(direct.screen().builds.chosen, 1);
+    fs::remove_dir_all(fixture.data().join(folder("fast"))).expect("remove Fast's files");
+
+    direct.handle(Event::Play);
+    let refused = direct.screen().stage;
+    assert!(matches!(refused, Stage::Failed(_)), "{refused:?}");
+    let looked = look_afresh(&mut direct);
+    assert!(!looked.builds.cards[1].installed);
+    assert_eq!(looked.stage, refused, "the files are still gone");
+
+    install_directly(&mut direct, "wide", 2);
+    assert_eq!(look_afresh(&mut direct).stage, refused, "Wide is not Fast");
+
+    install_directly(&mut direct, "fast", 1);
+    assert_eq!(direct.screen().stage, Stage::Ready);
+    assert!(direct.worker.job.is_none());
+    assert_eq!(fixture.prepared(), None, "nothing was played");
+}
+
+/// Files that come back without the window's doing count too, once they are looked for again.
+#[test]
+fn a_refusal_for_missing_files_leaves_when_a_look_finds_them() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    ));
+    run.ready();
+    install_fast(&mut run, "v1");
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+    let (files, aside) = (
+        fixture.data().join(folder("fast")),
+        fixture.root.path().join("aside"),
+    );
+    fs::rename(&files, &aside).expect("move Fast's files away");
+    run.handle(Event::Play);
+    run.until("Play refused", |screen| {
+        matches!(screen.stage, Stage::Failed(_)) && !screen.builds.cards[1].installed
+    });
+    fs::rename(&aside, &files).expect("bring them back");
+    run.launcher.came_to_front();
+    run.until("ready again", |screen| screen.stage == Stage::Ready);
+    assert_eq!(fixture.prepared(), None);
+}
+
+/// Another choice takes the sentence of a failed Play with it: of a build that was missing, and
+/// of a start that did not come about. How a game ended stays through all of it.
+#[test]
+fn another_choice_takes_the_last_failure_away_and_leaves_a_crash() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    let fast_chosen = || Event::ChooseBuild(BuildRef::Id("fast".to_owned()));
+    let official = || Event::ChooseBuild(BuildRef::Official);
+    install_directly(&mut direct, "fast", 1);
+
+    // larp's official release did not start.
+    direct.handle(Event::Play);
+    direct.wait("the start failed", |worker| {
+        worker.job.is_none() && matches!(worker.screen.stage, Stage::Failed(_))
+    });
+    direct.handle(official());
+    assert!(
+        matches!(direct.screen().stage, Stage::Failed(_)),
+        "the same choice again changes nothing"
+    );
+    direct.handle(fast_chosen());
+    assert_eq!(direct.screen().stage, Stage::Ready);
+
+    // Fast is gone.
+    fs::remove_dir_all(fixture.data().join(folder("fast"))).expect("remove Fast's files");
+    direct.handle(Event::Play);
+    assert!(matches!(direct.screen().stage, Stage::Failed(_)));
+    direct.handle(official());
+    assert_eq!(direct.screen().stage, Stage::Ready);
+
+    // A crash is no failure to start.
+    let crashed = Stage::Crashed(vec!["the last line".to_owned()]);
+    direct.worker.after = Some(crate::ui::launcher::After {
+        stage: crashed.clone(),
+        failure: None,
+    });
+    look_afresh(&mut direct);
+    install_directly(&mut direct, "fast", 1);
+    direct.handle(fast_chosen());
+    assert_eq!(direct.screen().builds.chosen, 1);
+    assert_eq!(direct.screen().stage, crashed);
+}
+
+/// A data folder refused at Play is judged again when the window comes to the front, and its old
+/// sentence is not said over the new verdict.
+#[test]
+fn a_refused_data_folder_that_is_whole_again_lets_play_start() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut run = Run::start(parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    ));
+    run.ready();
+    let aside = fixture.root.path().join("aside");
+    fs::rename(fixture.data(), &aside).expect("move the data folder away");
+    fs::write(fixture.data(), "not a folder").expect("put a file in its place");
+    run.handle(Event::Play);
+    run.until("the data folder refused", |screen| {
+        matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_))
+    });
+    fs::remove_file(fixture.data()).expect("take the file away");
+    fs::rename(&aside, fixture.data()).expect("bring the data folder back");
+    run.launcher.came_to_front();
+    run.until("ready again", |screen| screen.stage == Stage::Ready);
+}
+
+/// Leaves larp's official release whole in the data folder, as a finished download does.
+fn place_official(data: &Path, larp: &fetch::Package) {
+    let version = data.join("tools").join(&larp.name).join(&larp.version);
+    fs::create_dir_all(version.join("files")).expect("make larp's folder");
+    let record = json!({ "sha256": larp.sha256, "kind": larp.kind, "entries": [] });
+    fs::write(version.join("record.json"), record.to_string()).expect("write larp's record");
+}
+
+/// The stand-in for a setup that brings larp and then waits for the test, and for a start that
+/// fails after it.
+fn bringing_larp(
+    data: &DataFolder,
+    files: &Files,
+    host: &Host,
+    _: &fetch::Cancel,
+    report: &mut dyn FnMut(setup::Event),
+) -> Result<Ready, SetupError> {
+    report(setup::Event::Plan(vec![Planned {
+        part: Part::Larp,
+        version: files.larp.version.clone(),
+        download: files.larp.size,
+    }]));
+    place_official(data.path(), &files.larp);
+    report(setup::Event::Done { part: Part::Larp });
+    let end = Instant::now() + WAIT;
+    while !host.person_home.join("go-on").exists() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    Err(SetupError::Cancelled)
+}
+
+/// The official card says installed as soon as the first setup has brought larp, while the setup
+/// goes on and after the start failed, without the window coming to the front.
+#[test]
+fn the_official_card_says_installed_once_the_first_setup_brought_larp() {
+    let fixture = Fixture::new();
+    let v1 = served("v1", 100);
+    let mut parts = parts(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[]),
+        finding(&v1.release, &Arc::default()),
+        installing(&[&v1]),
+    );
+    parts.prepare = bringing_larp;
+    let mut run = Run::start(parts);
+    run.ready();
+    let installed = BuildCard::official(Some(OFFICIAL.to_owned()), true);
+    run.handle(Event::Play);
+    let getting = run.until("larp installed", |screen| {
+        screen.builds.cards.first() == Some(&installed)
+    });
+    assert!(
+        matches!(getting.stage, Stage::Getting(_)),
+        "{:?}",
+        getting.stage
+    );
+    fs::write(fixture.root.path().join("go-on"), "").expect("let the setup go on");
+    let failed = run.until("the start failed", |screen| {
+        matches!(screen.stage, Stage::Failed(_))
+    });
+    assert_eq!(failed.builds.cards.first(), Some(&installed));
+}
+
+/// A look at the data folder that began before larp was there and answers after it does not take
+/// the card back, and larp brought into the folder the person left says nothing about the one in
+/// use.
+#[test]
+fn the_official_card_follows_the_data_folder_in_use_and_its_last_look() {
+    for left in [false, true] {
+        let fixture = Fixture::new();
+        let v1 = served("v1", 100);
+        let mut direct = Direct::start(
+            &fixture,
+            Some(Maker::Nvidia),
+            updates(&fixture.folders.config, &[]),
+            finding(&v1.release, &Arc::default()),
+            installing(&[&v1]),
+        );
+        direct.worker.parts.prepare = bringing_larp;
+        assert!(!direct.screen().builds.cards[0].installed);
+        direct.worker.look_at_builds();
+        let Message::BuildsSeen(look, before) = direct
+            .messages
+            .recv_timeout(WAIT)
+            .expect("the look before larp was there")
+        else {
+            panic!("expected a look at the data folder")
+        };
+
+        direct.handle(Event::Play);
+        assert!(direct.worker.job.is_some());
+        if left {
+            // Nothing the setup says is heard before the person has left its folder.
+            let other = fixture.root.path().join("other");
+            fs::create_dir_all(&other).expect("make another data folder");
+            direct.worker.change_data_folder(Some(other.clone()));
+            assert_eq!(direct.worker.data_folder(), Some(other));
+        } else {
+            direct.pump("larp installed", |screen| screen.builds.cards[0].installed);
+        }
+        direct.worker.builds_seen(look, before);
+        fs::write(fixture.root.path().join("go-on"), "").expect("let the setup go on");
+        direct.wait("the start failed", |worker| worker.job.is_none());
+        assert!(
+            fixture
+                .data()
+                .join("tools/larp")
+                .join(OFFICIAL)
+                .join("record.json")
+                .is_file(),
+            "larp came into the folder the setup began in"
+        );
+        let last = look_afresh(&mut direct);
+        assert_eq!(
+            last.builds.cards[0],
+            BuildCard::official(Some(OFFICIAL.to_owned()), !left),
+            "left: {left}"
+        );
+    }
 }

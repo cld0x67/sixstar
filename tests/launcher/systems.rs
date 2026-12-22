@@ -256,13 +256,21 @@ mod chooser {
     fn a_window_that_cannot_open_reads_as_a_cancel() {
         let home = Home::new("systems-cancel");
         let game = home.game_folder("my-game");
-        let mut run = Run::start(&home, &FakeCheck::default());
+        let mut run = Run::start_with(
+            &home,
+            &FakeCheck::default(),
+            Setup {
+                portal: Portal::with(answers_and_counts),
+                ..Setup::default()
+            },
+        );
         let screen = run.until("the check answered", |screen| {
             screen.stage != sixstar::ui::Stage::Checking
         });
         assert_eq!(screen.exe, Slot::Empty);
 
-        run.handle(Event::ChooseExe);
+        // A second window opens only once the launcher has the answer of the first.
+        choose_until_answered(&run, 2);
         let meanwhile = run.during(std::time::Duration::from_millis(300));
         assert!(meanwhile.is_empty(), "a cancelled window showed a screen");
 
@@ -272,6 +280,53 @@ mod chooser {
         });
         assert_eq!(screen.exe, Slot::NotFound);
         assert_found(&screen.folder, &game, Origin::Chosen);
+
+        // A pick after the cancel fills the slot.
+        let exe = home.exe("my-game/game.exe");
+        ANSWERS.lock().expect("the answers").1 = Some(exe.clone());
+        // The first of the two may still be a cancel given just before.
+        choose_until_answered(&run, 2);
+        let screen = run.until("the exe picked", |screen| {
+            matches!(screen.exe, Slot::Filled { .. })
+        });
+        assert_found(&screen.exe, &exe, Origin::Chosen);
+    }
+
+    /// How often the stand-in below answered, and what it answers: a cancel at first.
+    #[cfg(windows)]
+    static ANSWERS: Mutex<(usize, Option<PathBuf>)> = Mutex::new((0, None));
+
+    #[cfg(windows)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it has the type of the system's window, which can fail"
+    )]
+    fn answers_and_counts(
+        _choice: Choice,
+        _start_in: Option<&std::path::Path>,
+    ) -> Result<Option<PathBuf>, PortalError> {
+        let mut answers = ANSWERS.lock().expect("the answers");
+        answers.0 += 1;
+        Ok(answers.1.clone())
+    }
+
+    /// Presses Choose exe until its window answered `more` times: a press while a window is still
+    /// open, or before its answer reached the launcher, opens no other.
+    #[cfg(windows)]
+    fn choose_until_answered(run: &Run, more: usize) {
+        let answered = || ANSWERS.lock().expect("the answers").0;
+        let (wanted, end) = (
+            answered() + more,
+            std::time::Instant::now() + std::time::Duration::from_secs(20),
+        );
+        while answered() < wanted {
+            assert!(
+                std::time::Instant::now() < end,
+                "an answer never reached the launcher"
+            );
+            run.handle(Event::ChooseExe);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 
@@ -399,30 +454,41 @@ mod cards {
 /// heap's fix.
 #[cfg(windows)]
 mod windows {
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{self, Command};
-    use std::sync::OnceLock;
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use serde_json::json;
     use sixstar::engine::fetch::{self, Cancel};
-    use sixstar::engine::hardware::{HeapError, Maker, Problem, Raised};
+    use sixstar::engine::hardware::{
+        self, Computer, Facts, HeapError, Maker, Needs, PageFile, Problem, Raised,
+    };
     use sixstar::engine::launch;
-    use sixstar::engine::list::CardMaker;
+    use sixstar::engine::list::{CardMaker, Lists};
     use sixstar::engine::setup::{self, Files, Part, Planned, Ready, SetupError};
     use sixstar::engine::state::{DataFolder, Profile, Settings};
+    use sixstar::engine::update::Updates;
     use sixstar::ui::{
-        Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, Running, Section, Stage,
-        Step,
+        Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, RaiseShaderHeap,
+        Running, Section, Stage, Step,
     };
 
     use super::keep_paths;
     use crate::harness::card;
+    use crate::official::{
+        answer, asked_for, larp_package, place_larp_folder, place_packages, wait_requested, write,
+    };
     use crate::{FakeCheck, Home, Run, Setup};
 
+    /// The larp folder of the packages that the built-in list names for an NVIDIA card: their
+    /// versions, then the first 16 digits of their checksums.
+    const NVIDIA_LARP_FOLDER: &str = "v1.3.1+3.4.22+646510d49837cad8+274a51d063f1e66d";
     const STOPPED_GETTING: &str = "Stopped. Press Play to resume.";
     const MIB: u64 = 1 << 20;
 
@@ -527,7 +593,9 @@ mod windows {
                         start.program,
                         start
                             .data_folder
-                            .join("tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe")
+                            .join("tools/.setup/larp")
+                            .join(NVIDIA_LARP_FOLDER)
+                            .join("bin/larp.exe")
                     );
                     fs::write(
                         start.data_folder.join("plan"),
@@ -648,19 +716,32 @@ mod windows {
 
     static READY: OnceLock<Ready> = OnceLock::new();
 
-    /// The stand-in for `larp.exe` that the Windows start's own tests build, built once for the
-    /// host under a name its source decides.
+    /// The stand-in for `larp.exe` that the Windows start's own tests build.
     fn probe() -> PathBuf {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/launch/windows_probe.rs");
-        let text = fs::read(&source).expect("read the probe's source");
+        built("tests/launch/windows_probe.rs", "probe")
+    }
+
+    /// A stand-in of other tests, built once for the host under a name its source decides. It
+    /// loads no runtime of the system's, which may lie beside it as a few bytes.
+    fn built(source: &str, name: &str) -> PathBuf {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(source);
+        let text = fs::read(&source).expect("read the stand-in's source");
         let key = text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
         });
-        let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-{key:016x}.exe"));
+        let built =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("launcher-{name}-{key:016x}.exe"));
         if !built.is_file() {
-            let fresh = built.with_file_name(format!("probe-{key:016x}-{}.exe", process::id()));
+            let fresh =
+                built.with_file_name(format!("launcher-{name}-{key:016x}-{}.exe", process::id()));
             let status = Command::new("rustc")
-                .args(["--edition", "2024", "-o"])
+                .args([
+                    "--edition",
+                    "2024",
+                    "-C",
+                    "target-feature=+crt-static",
+                    "-o",
+                ])
                 .arg(&fresh)
                 .arg(&source)
                 .status()
@@ -668,7 +749,7 @@ mod windows {
             assert!(status.success(), "rustc: {status}");
             // Another test may have built the same program meanwhile.
             if fs::rename(&fresh, &built).is_err() {
-                assert!(built.is_file(), "the probe is nowhere");
+                assert!(built.is_file(), "the {name} is nowhere");
             }
         }
         built
@@ -852,8 +933,43 @@ mod windows {
         );
     }
 
-    fn larp_exe() -> PathBuf {
-        PathBuf::from(r"C:\SixStar\tools\.setup\larp\v1.3.1+3.2\bin\larp.exe")
+    /// The official files for an NVIDIA card, as the built-in list names them.
+    fn official_files(home: &Home) -> Files {
+        let config = home.folders().config;
+        let updates = Updates::start(Lists::open(&config), &config, None, false, |_| {})
+            .expect("the update thread");
+        Files::for_start(&updates, Some(&card(Maker::Nvidia))).expect("the list's files")
+    }
+
+    /// A launcher whose data folder holds the official larp whole, and whose check then found its
+    /// shader heap small: the advice stands beside Play. Gives that `larp.exe` too, as the
+    /// launcher named its folder to the check.
+    fn heap_advised(name: &str, raise: RaiseShaderHeap) -> (Home, FakeCheck, Run, PathBuf) {
+        let home = Home::new(name);
+        let (files, larp) = (official_files(&home), larp_package(b"the official larp"));
+        place_packages(&home.folders().data, &files, &larp);
+        place_larp_folder(&home.folders().data, &files, &larp);
+        let check = nvidia_check(Vec::new());
+        let mut run = Run::start_with(
+            &home,
+            &check,
+            Setup {
+                raise_shader_heap: raise,
+                ..Setup::default()
+            },
+        );
+        // The first check finds the card, which the second one's larp is for.
+        let asked = check.wait_asked(2);
+        let larp = asked[1].larp.clone().expect("the official larp's folder");
+        assert!(larp.ends_with(NVIDIA_LARP_FOLDER), "{}", larp.display());
+        let larp_exe = larp.join("bin").join("larp.exe");
+        *check.problems.lock().expect("the problems") = vec![small_heap(Some(larp_exe.clone()))];
+        run.launcher.came_to_front();
+        let screen = run.until("the heap's advice", |screen| {
+            screen.elevate == Elevate::Offered
+        });
+        assert_eq!(screen.stage, Stage::Advised(HEAP_ADVICE.to_owned()));
+        (home, check, run, larp_exe)
     }
 
     fn small_heap(larp: Option<PathBuf>) -> Problem {
@@ -869,41 +985,40 @@ mod windows {
                                Windows asks for administrator rights once.";
 
     /// The shader heap's advice carries Elevate, which runs the fix; once the heap reads
-    /// big enough again, the advice is gone.
+    /// big enough again, the advice is gone. A check that has nothing to do with the fix leaves
+    /// both while Windows' prompt is open.
     #[test]
     fn elevate_runs_the_heap_fix_and_the_advice_clears() {
-        #[expect(
-            clippy::unnecessary_wraps,
-            reason = "it has the type of the fix, which can fail"
-        )]
-        fn raised(larp: &Path, mebibytes: u32) -> Result<Raised, HeapError> {
-            assert_eq!((larp, mebibytes), (larp_exe().as_path(), 2048));
-            Ok(Raised::Cleared { found: 2048 })
-        }
-        let home = Home::new("windows-elevate");
-        let check = nvidia_check(vec![small_heap(Some(larp_exe()))]);
-        let mut run = Run::start_with(
-            &home,
-            &check,
-            Setup {
-                raise_shader_heap: raised,
-                ..Setup::default()
-            },
-        );
-        let screen = run.until("the heap's advice", |screen| {
-            screen.stage != Stage::Checking
+        let (home, check, mut run, larp_exe) = heap_advised("windows-elevate", asked_for);
+        let data = home.folders().data;
+        run.handle(Event::Elevate);
+        run.until("the fix under way", |screen| {
+            screen.elevate == Elevate::Running
         });
-        assert_eq!(screen.stage, Stage::Advised(HEAP_ADVICE.to_owned()));
-        assert_eq!(screen.elevate, Elevate::Offered);
+        wait_requested(&data, &larp_exe, 2048);
+
+        // The window comes to the front: the heap is still small.
         let asked = check.asked().len();
+        run.launcher.came_to_front();
+        check.wait_asked(asked + 1);
+        run.handle(Event::OpenSettings);
+        let screen = run.until("Settings in front", |screen| {
+            matches!(screen.page, Page::Settings(_))
+        });
+        assert_eq!(
+            (screen.stage, screen.elevate),
+            (Stage::Advised(HEAP_ADVICE.to_owned()), Elevate::Running)
+        );
 
         // What the next check reads after the fix.
+        let asked = check.asked().len();
         check.problems.lock().expect("the problems").clear();
-        run.handle(Event::Elevate);
+        answer(&data, "cleared");
         let screen = run.until("the advice cleared", |screen| screen.stage == Stage::Ready);
         assert_eq!(screen.elevate, Elevate::None);
         // The heap is read again.
         check.wait_asked(asked + 1);
+        wait_requested(&data, &larp_exe, 2048);
     }
 
     /// A prompt the person declined leaves the advice's button and, in the advice's place,
@@ -915,20 +1030,7 @@ mod windows {
                 command: "\"C:\\larp\\bin\\larp.exe\" nv-profile --mb 2048".to_owned(),
             })
         }
-        let home = Home::new("windows-declined");
-        let check = nvidia_check(vec![small_heap(Some(larp_exe()))]);
-        let mut run = Run::start_with(
-            &home,
-            &check,
-            Setup {
-                raise_shader_heap: declined,
-                ..Setup::default()
-            },
-        );
-        run.until("the heap's advice", |screen| {
-            screen.elevate == Elevate::Offered
-        });
-
+        let (_home, _check, mut run, _larp_exe) = heap_advised("windows-declined", declined);
         run.handle(Event::Elevate);
         let screen = run.until("the command by hand", |screen| {
             screen.stage != Stage::Advised(HEAP_ADVICE.to_owned())
@@ -963,6 +1065,225 @@ mod windows {
             )
         );
         assert_eq!(screen.elevate, Elevate::None);
+    }
+
+    /// Every file below `folder` with its bytes, by its full path.
+    fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        for entry in fs::read_dir(folder).expect("list a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                found.append(&mut contents(&path));
+            } else {
+                let bytes = fs::read(&path).expect("read a file");
+                found.insert(path, bytes);
+            }
+        }
+        found
+    }
+
+    /// A data folder set up before larp's folder was named by the checksums: Play makes the new
+    /// folder from the packages that are there, starts that one, and changes no byte of the old
+    /// folder or of the saves.
+    #[test]
+    fn play_after_the_update_starts_the_new_larp_folder_and_leaves_the_old() {
+        let home = Home::new("windows-upgrade");
+        let game = home.game_folder("my-game");
+        let exe = home.exe("my-game/game.exe");
+        keep_paths(&home, &game, &exe);
+        let data = home.folders().data;
+        place_packages(
+            &data,
+            &official_files(&home),
+            &larp_package(b"the official larp"),
+        );
+        let old = data.join("tools/.setup/larp/v1.3.1+3.4.22");
+        for (name, bytes) in larp_package(b"the larp of the setup before") {
+            write(&old.join(name), &bytes);
+        }
+        write(&old.join("bin/SDL3.dll"), b"the SDL3 before");
+        write(&old.join("logs/play.log"), b"a run");
+        let saves = data.join("game/data");
+        write(&saves.join("profile/save.bin"), b"a save");
+        let before = (contents(&old), contents(&saves));
+
+        let mut run = Run::start_with(
+            &home,
+            &nvidia_check(Vec::new()),
+            Setup {
+                prepare: setup::prepare,
+                start: |start| {
+                    let started = start.program.strip_prefix(&start.data_folder);
+                    let started = started.expect("larp below the data folder");
+                    write(
+                        &start.data_folder.join("started-path"),
+                        started.as_os_str().as_encoded_bytes(),
+                    );
+                    fs::copy(&start.program, start.data_folder.join("started")).unwrap();
+                    Err(launch::StartError::AlreadyRunning)
+                },
+                ..Setup::default()
+            },
+        );
+        run.until("ready to play", |screen| screen.stage == Stage::Ready);
+        run.handle(Event::Play);
+        run.until("the start captured", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        let started = fs::read_to_string(data.join("started-path")).expect("the program's path");
+        assert_eq!(
+            Path::new(&started),
+            Path::new("tools/.setup/larp")
+                .join(NVIDIA_LARP_FOLDER)
+                .join("bin/larp.exe")
+        );
+        assert_eq!(
+            fs::read(data.join("started")).expect("the program started"),
+            b"the official larp"
+        );
+        assert_eq!((contents(&old), contents(&saves)), before);
+    }
+
+    /// The larp folder each finished check was given, in their order.
+    type FinishedChecks = Arc<Mutex<Vec<Option<PathBuf>>>>;
+
+    /// The real check on a computer of the test's own with one NVIDIA card.
+    fn real_check(home: &Home) -> (Arc<Check>, FinishedChecks) {
+        const RUNTIME: [&str; 3] = ["MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"];
+        let computer = home.root.join("computer");
+        for name in RUNTIME {
+            write(&computer.join("System32").join(name), b"MZ");
+        }
+        let launcher = computer.join("sixstar.exe");
+        fs::copy(stand_in(), &launcher).expect("place the stand-in");
+        let adapter = json!({
+            "name": "NVIDIA card",
+            "vendor": 0x10de,
+            "video_memory": 16_u64 << 30,
+            "software": false,
+            "remote": false,
+            "driver": [32, 0, 15, 7216],
+            "unified_memory": false,
+            "barycentrics": true,
+            "mesh_shader_tier": 10,
+            "shader_model": 0x66,
+            "ray_tracing_tier": 11,
+        });
+        let seen = json!({ "Adapters": { "build": 22_631, "adapters": [adapter] } });
+        write(
+            &computer.join("stand-in.txt"),
+            format!("print\nsixstar-cards {seen}\n").as_bytes(),
+        );
+        let computer = Computer {
+            launcher,
+            facts: Some(Facts {
+                memory: Some(32 << 30),
+                threads: Some(24),
+                space: Some(500 << 30),
+                system_folder: Some(computer.join("System32")),
+                gpu_preferences: BTreeMap::new(),
+                page_file: Some(PageFile::SystemManaged {
+                    free: Some(100 << 30),
+                }),
+                gpu_scheduling: Some(2),
+            }),
+        };
+        let done = FinishedChecks::default();
+        let kept = Arc::clone(&done);
+        let check = Arc::new(move |needs: &Needs| {
+            let report = hardware::check(&computer, needs);
+            kept.lock()
+                .expect("the finished checks")
+                .push(needs.larp.clone());
+            report
+        });
+        (check, done)
+    }
+
+    fn stand_in() -> PathBuf {
+        built("tests/hardware/windows_stand_in.rs", "stand-in")
+    }
+
+    /// From an empty data folder to the official larp, the check runs `nv-profile` only once every
+    /// file of the folder is proved to come from the packages the list names: never from one that
+    /// has the right names alone, a changed program or a library nobody packed.
+    #[test]
+    fn nothing_of_a_larp_folder_runs_before_it_is_proved() {
+        let home = Home::new("windows-proof");
+        let data = home.folders().data;
+        let files = official_files(&home);
+        let program = fs::read(stand_in()).expect("read the stand-in");
+        let mut larp = larp_package(&program);
+        larp.push((
+            "bin/stand-in.txt",
+            b"record\nlarp.exe: shader heap 512 MiB\n".to_vec(),
+        ));
+        let mut another = larp_package(&[program.as_slice(), b"another build"].concat());
+        another.extend(larp.last().cloned());
+
+        let (check, done) = real_check(&home);
+        let mut run = Run::start_with(
+            &home,
+            &FakeCheck::default(),
+            Setup {
+                check: Some(check),
+                ..Setup::default()
+            },
+        );
+        let finished = |count: usize| {
+            let end = Instant::now() + Duration::from_secs(60);
+            while done.lock().expect("the finished checks").len() < count {
+                assert!(Instant::now() < end, "the check never ended");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Two more checks, of which the second began after the folder was changed.
+        let check_again = |run: &Run| {
+            for _ in 0..2 {
+                let before = done.lock().expect("the finished checks").len();
+                run.launcher.came_to_front();
+                finished(before + 1);
+            }
+            done.lock().expect("the finished checks").last().cloned()
+        };
+        finished(2);
+        let folder = setup::prepared_larp(&data, &files);
+        let calls = || fs::read_to_string(folder.join("calls.txt")).unwrap_or_default();
+        assert!(!folder.exists());
+
+        // The right names, and no package they came from.
+        place_larp_folder(&data, &files, &larp);
+        assert_eq!(check_again(&run), Some(None));
+        assert_eq!(calls(), "", "the names alone");
+
+        // The package is there, and its program is another one.
+        place_packages(&data, &files, &another);
+        assert_eq!(check_again(&run), Some(None));
+        assert_eq!(calls(), "", "another program");
+
+        // The files are the package's, with a library beside them.
+        place_packages(&data, &files, &larp);
+        let library = folder.join("bin").join("version.dll");
+        write(&library, b"MZ");
+        assert_eq!(check_again(&run), Some(None));
+        assert_eq!(calls(), "", "a library nobody packed");
+
+        fs::remove_file(library).expect("take the library away");
+        let checked = check_again(&run).flatten().expect("the proved folder");
+        assert!(
+            checked.ends_with(NVIDIA_LARP_FOLDER),
+            "{}",
+            checked.display()
+        );
+        assert!(
+            !calls().is_empty() && calls().lines().all(|call| call == "nv-profile"),
+            "{:?}",
+            calls()
+        );
+        let screen = run.until("the heap's advice", |screen| {
+            screen.elevate == Elevate::Offered
+        });
+        assert_eq!(screen.stage, Stage::Advised(HEAP_ADVICE.to_owned()));
     }
 }
 

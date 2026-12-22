@@ -402,9 +402,12 @@ enum Message {
     /// What the job of this number tells.
     #[cfg(any(target_os = "linux", windows))]
     Job(u64, Told),
-    /// How the shader heap's fix with administrator rights ended.
+    /// Whether the files this fix of the shader heap runs are those of the packages it names.
     #[cfg(windows)]
-    Raised(Result<Raised, HeapError>),
+    HeapProved(Box<HeapFix>, bool),
+    /// How this fix of the shader heap with administrator rights ended.
+    #[cfg(windows)]
+    Raised(Box<HeapFix>, Result<Raised, HeapError>),
     #[cfg(any(target_os = "linux", windows))]
     Display(Size),
     /// What the data folder holds of the builds, by the number of the look.
@@ -665,9 +668,10 @@ struct Worker {
     /// Counts the jobs; only the one under way is listened to.
     #[cfg(any(target_os = "linux", windows))]
     jobs: u64,
-    /// How the last game ended or why the last Play failed, said until the next Play.
+    /// How the last game ended or why the last Play failed, said until the next Play or, for a
+    /// failure, until it no longer holds.
     #[cfg(any(target_os = "linux", windows))]
-    after: Option<Stage>,
+    after: Option<After>,
     /// The display the window is shown on.
     #[cfg(any(target_os = "linux", windows))]
     display: Option<Size>,
@@ -687,15 +691,93 @@ struct Worker {
     shelf: Shelf,
 }
 
-/// The fix of a small NVIDIA shader heap, which runs larp's own `nv-profile` with administrator
-/// rights.
+/// How the last game ended or why the last Play failed, as it stands beside Play.
+#[cfg(any(target_os = "linux", windows))]
+struct After {
+    stage: Stage,
+    /// Set for a Play that failed: its sentence leaves before the next Play once it no longer holds.
+    failure: Option<Failure>,
+}
+
+/// What a sentence about a failed Play is about. It leaves once the person picks something else to
+/// play, and once its cause is gone.
+#[cfg(any(target_os = "linux", windows))]
+struct Failure {
+    choice: Option<PlayChoice>,
+    cause: Cause,
+}
+
+/// What the person picked to play: the build, `None` for larp's official release, and the folders.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(PartialEq, Eq)]
+struct PlayChoice {
+    build: Option<String>,
+    paths: Judgement,
+}
+
+/// What a failed Play broke on.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The files of the build to start were not there, or the signed list names none for this
+    /// computer: gone once they are found.
+    Files,
+    /// The data folder was refused: gone once it is judged anew, which then says itself what is
+    /// wrong.
+    DataFolder,
+    /// The setup or the start itself, which only another try can tell anew.
+    Start,
+}
+
+/// The fix of a small NVIDIA shader heap: larp's own `nv-profile`, run with administrator rights
+/// from the official larp folder of exactly these packages, for this card.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeapFix {
+    data_folder: PathBuf,
+    files: Files,
+    card: Card,
+    /// The `larp.exe` the system check named.
+    larp_exe: PathBuf,
+    /// The heap to raise it to, in MiB.
+    wanted: u32,
+}
+
+/// Where the fix of the shader heap stands, and for which one.
 #[cfg(windows)]
 enum Heap {
     Untouched,
-    Raising,
+    /// The person asked for it. `requested` once Windows was asked for the administrator rights,
+    /// which is asked once and only after the files were proved.
+    Raising {
+        fix: HeapFix,
+        requested: bool,
+    },
     /// It did not run or did not hold: the sentence with the command that does it by hand stands in
     /// place of the advice.
-    ByHand(String),
+    ByHand {
+        fix: HeapFix,
+        sentence: String,
+    },
+}
+
+/// What stands beside Play: the sentence and the button under it come from this one value.
+struct Beside {
+    stage: Stage,
+    /// The fix that the advice in `stage` offers, which the Elevate button runs.
+    #[cfg(windows)]
+    fix: Option<HeapFix>,
+}
+
+impl From<Stage> for Beside {
+    /// A stage without a fix.
+    fn from(stage: Stage) -> Self {
+        Self {
+            stage,
+            #[cfg(windows)]
+            fix: None,
+        }
+    }
 }
 
 /// What the data folder was judged on: the paths as they were at that moment.
@@ -988,6 +1070,8 @@ impl Worker {
                     #[cfg(any(target_os = "linux", windows))]
                     self.look_at_builds();
                     self.judged = None;
+                    #[cfg(any(target_os = "linux", windows))]
+                    self.failure_gone(Cause::DataFolder);
                 }
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Job(number, told) => self.told(number, told),
@@ -1002,7 +1086,9 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::BuildWorked(number, worked) => self.build_worked(number, worked),
                 #[cfg(windows)]
-                Message::Raised(raised) => self.raised(raised),
+                Message::HeapProved(fix, proved) => self.heap_proved(fix, proved),
+                #[cfg(windows)]
+                Message::Raised(fix, raised) => self.raised(*fix, raised),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Display(size) => self.display = Some(size),
                 Message::Chosen(choice, answer) => self.chosen(choice, answer),
@@ -1043,6 +1129,9 @@ impl Worker {
                         updates.set_maker(maker);
                     }
                     self.downloads = downloads;
+                    self.files_looked_for();
+                    #[cfg(windows)]
+                    self.forget_other_heap();
                     // A maker other than the one the check began with picks another larp, whose
                     // size the check judges the space on.
                     let again =
@@ -1395,11 +1484,11 @@ impl Worker {
                 #[cfg(windows)]
                 sandbox: Sandbox::Off,
                 // larp's package, the runtime beside it and the shader heap are read once a
-                // release is unpacked there.
+                // release is unpacked there and its files are proved to be the release's.
                 #[cfg(windows)]
                 larp: files
                     .as_ref()
-                    .map(|files| setup::prepared_larp(&data_folder, files)),
+                    .and_then(|files| setup::larp_to_check(&data_folder, files)),
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
@@ -1791,7 +1880,7 @@ impl Worker {
                 (self.parts.log)(&format!("the data folder: {error}"));
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.judged = None;
-                self.refused(kind, sentence);
+                self.refused(kind, sentence, Cause::DataFolder);
                 return;
             }
         };
@@ -1804,14 +1893,7 @@ impl Worker {
         }
         #[cfg(target_os = "linux")]
         let files = match kind {
-            Kind::Game => {
-                let current = if settings.build.is_some() {
-                    self.current_build_card()
-                } else {
-                    card
-                };
-                Files::for_start_chosen(&updates, current, &settings, data.path())
-            }
+            Kind::Game => self.start_files(&updates, &settings, data.path()),
             // The tools start no build: a chosen one that is gone leaves them larp's own.
             Kind::Reset | Kind::Winecfg => {
                 Files::for_start(&updates, card, &settings.proton).map(|files| {
@@ -1823,7 +1905,7 @@ impl Worker {
             }
         };
         #[cfg(windows)]
-        let files = Files::for_start_chosen(&updates, card, settings.build.as_deref());
+        let files = self.start_files(&updates, &settings, data.path());
         let files = match files {
             Ok(files) => files,
             Err(error) => {
@@ -1832,7 +1914,7 @@ impl Worker {
                 if kind == Kind::Game {
                     updates.game_ended();
                 }
-                self.refused(kind, words::files_error(&error, maker));
+                self.refused(kind, words::files_error(&error, maker), Cause::Files);
                 // The chosen build's files may have gone from the disk: show its card as it is.
                 self.look_at_builds();
                 return;
@@ -1935,17 +2017,113 @@ impl Worker {
             {
                 updates.game_ended();
             }
-            self.refused(kind, words::FAULT.to_owned());
+            self.refused(kind, words::FAULT.to_owned(), Cause::Start);
         }
     }
 
-    /// Says why a job did not begin: beside Play for the game, beside RESET for the others.
+    /// The files the game starts from with these settings: the chosen build's for the card the
+    /// last report named, else larp's official ones for the card last known.
+    #[cfg(target_os = "linux")]
+    fn start_files(
+        &self,
+        updates: &Updates,
+        settings: &Settings,
+        data_folder: &Path,
+    ) -> Result<Files, setup::FilesError> {
+        let card = if settings.build.is_some() {
+            self.current_build_card()
+        } else {
+            self.known_card.as_ref()
+        };
+        Files::for_start_chosen(updates, card, settings, data_folder)
+    }
+
+    /// The files the game starts from with these settings: larp's official ones for the card last
+    /// known.
+    #[cfg(windows)]
+    fn start_files(
+        &self,
+        updates: &Updates,
+        settings: &Settings,
+        _data_folder: &Path,
+    ) -> Result<Files, setup::FilesError> {
+        Files::for_start_chosen(updates, self.known_card.as_ref(), settings.build.as_deref())
+    }
+
+    /// Says why a job did not begin or did not end well: beside Play for the game, beside RESET
+    /// for the others.
     #[cfg(any(target_os = "linux", windows))]
-    fn refused(&mut self, kind: Kind, sentence: String) {
+    fn refused(&mut self, kind: Kind, sentence: String, cause: Cause) {
         match kind {
-            Kind::Game => self.after = Some(Stage::Failed(sentence)),
+            Kind::Game => {
+                self.after = Some(After {
+                    stage: Stage::Failed(sentence),
+                    failure: Some(Failure {
+                        choice: self.play_choice(),
+                        cause,
+                    }),
+                });
+            }
             #[cfg(target_os = "linux")]
             Kind::Reset | Kind::Winecfg => self.tool_failure = Some(sentence),
+        }
+    }
+
+    /// What is picked to play now; `None` while a slot holds no path.
+    #[cfg(any(target_os = "linux", windows))]
+    fn play_choice(&self) -> Option<PlayChoice> {
+        Some(PlayChoice {
+            build: self.more.build.clone(),
+            paths: Judgement {
+                data_folder: self.data_folder()?,
+                game_folder: self.screen.folder.path()?.to_owned(),
+                game_exe: self.screen.exe.path()?.to_owned(),
+            },
+        })
+    }
+
+    /// Takes the sentence of a failed Play away once the person picked something else to play.
+    #[cfg(any(target_os = "linux", windows))]
+    fn forget_other_failure(&mut self) {
+        let failed = self.after.as_ref().and_then(|after| after.failure.as_ref());
+        if let Some(Failure {
+            choice: Some(failed),
+            ..
+        }) = failed
+            && self.play_choice().is_some_and(|now| now != *failed)
+        {
+            self.after = None;
+        }
+    }
+
+    /// Takes the sentence of a failed Play away where `cause` was behind it and is gone.
+    #[cfg(any(target_os = "linux", windows))]
+    fn failure_gone(&mut self, cause: Cause) {
+        if self.failed_on(cause) {
+            self.after = None;
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn failed_on(&self, cause: Cause) -> bool {
+        self.after
+            .as_ref()
+            .and_then(|after| after.failure.as_ref())
+            .is_some_and(|failure| failure.cause == cause)
+    }
+
+    /// Something that decides which files Play starts from was looked at again: a Play that failed
+    /// for want of them is over once the ones picked now are there.
+    #[cfg(any(target_os = "linux", windows))]
+    fn files_looked_for(&mut self) {
+        if !self.failed_on(Cause::Files) {
+            return;
+        }
+        let (Some(updates), Some(data_folder)) = (&self.updates, self.data_folder()) else {
+            return;
+        };
+        if self.start_files(updates, &self.more, &data_folder).is_ok() {
+            self.failure_gone(Cause::Files);
         }
     }
 
@@ -2019,6 +2197,17 @@ impl Worker {
         {
             self.count(event);
         }
+        if matches!(
+            told,
+            Told::Setup(setup::Event::Done {
+                part: setup::Part::Larp
+            })
+        ) {
+            // The official card's state is on the disk now, however the start goes on. The look
+            // reads the data folder in use, which may be another one by now, and takes the place
+            // of one that began before.
+            self.look_at_builds();
+        }
         let Some(job) = self.job.as_mut() else {
             return;
         };
@@ -2055,7 +2244,7 @@ impl Worker {
                 job.status = status;
             }
             Told::Ended(outcome) => {
-                self.after = Some(match outcome.ending.verdict {
+                let stage = match outcome.ending.verdict {
                     #[cfg(target_os = "linux")]
                     Verdict::Stopped => match &outcome.breach {
                         Some(breach) => Stage::Advised(words::breach(breach).to_owned()),
@@ -2065,13 +2254,17 @@ impl Worker {
                     Verdict::Stopped => Stage::Stopped,
                     Verdict::Ended => Stage::Closed,
                     Verdict::Crashed(_) => Stage::Crashed(outcome.ending.last_lines),
+                };
+                self.after = Some(After {
+                    stage,
+                    failure: None,
                 });
                 self.finish();
             }
             Told::Failed(sentence) => {
                 let kind = job.kind;
                 self.finish();
-                self.refused(kind, sentence);
+                self.refused(kind, sentence, Cause::Start);
             }
             #[cfg(target_os = "linux")]
             Told::Reset(kept) => {
@@ -2097,6 +2290,8 @@ impl Worker {
         if job.close_after {
             self.screen.close = true;
         }
+        // A job that ended early may have brought larp's official release before it did.
+        self.look_at_builds();
     }
 
     /// The window is gone: the game it started ends with it, and so does anything getting ready.
@@ -2134,49 +2329,114 @@ impl Worker {
         }
     }
 
-    /// Runs the fix of the shader-heap advice in front with administrator rights, beside the
-    /// window: Windows' prompt waits for the person.
+    /// Starts the fix of the shader-heap advice in front, beside the window. The files it runs with
+    /// administrator rights are proved first; [`Self::heap_proved`] then asks for the rights.
     #[cfg(windows)]
     fn elevate(&mut self) {
-        if matches!(self.heap, Heap::Raising) {
-            return;
-        }
-        let Some((larp, wanted)) = self.heap_fix() else {
+        let Some(fix) = self.beside_play().fix else {
             return;
         };
-        self.heap = Heap::Raising;
-        let (raise, sender) = (self.parts.raise_shader_heap, self.sender.clone());
+        if matches!(&self.heap, Heap::Raising { fix: under_way, .. } if *under_way == fix) {
+            return;
+        }
+        self.heap = Heap::Raising {
+            fix: fix.clone(),
+            requested: false,
+        };
+        let sender = self.sender.clone();
         self.spawn("shader heap", move || {
-            deliver(&sender, Message::Raised(raise(&larp, wanted)));
+            let proved = setup::proved_larp(&fix.data_folder, &fix.files).is_some();
+            deliver(&sender, Message::HeapProved(Box::new(fix), proved));
         });
     }
 
-    /// The `larp.exe` and the heap in MiB that the advice in front asks for, where it is the
-    /// shader heap's and larp's own profile holds it: the fix changes only that one.
+    /// Asks Windows for the administrator rights once the files of `fix` are proved, while it is
+    /// still the fix of the advice in front: the prompt waits for the person beside the window.
+    /// Anything else asks for nothing and has the check look again.
     #[cfg(windows)]
-    fn heap_fix(&self) -> Option<(PathBuf, u32)> {
-        if self.stage_before_advice().is_some() {
-            return None;
+    fn heap_proved(&mut self, fix: Box<HeapFix>, proved: bool) {
+        // An answer for a fix that was asked for no more, or whose prompt is out already.
+        if !matches!(&self.heap, Heap::Raising { fix: asked, requested: false } if *asked == *fix) {
+            return;
         }
-        match self.report.as_ref()?.problems.first()? {
-            Problem::SmallShaderHeap {
-                wanted,
-                larp: Some(larp),
-                ..
-            } => Some((larp.clone(), *wanted)),
-            _ => None,
+        if !proved || self.beside_play().fix.as_ref() != Some(&*fix) {
+            (self.parts.log)("the shader heap: larp's folder or the card changed, nothing was run");
+            self.heap = Heap::Untouched;
+            self.start_check();
+            return;
+        }
+        self.heap = Heap::Raising {
+            fix: (*fix).clone(),
+            requested: true,
+        };
+        let (raise, sender) = (self.parts.raise_shader_heap, self.sender.clone());
+        self.spawn("shader heap", move || {
+            let raised = raise(&fix.larp_exe, fix.wanted);
+            deliver(&sender, Message::Raised(fix, raised));
+        });
+    }
+
+    /// The fix of this shader-heap problem, where larp's own profile holds the heap, which is the
+    /// only one the fix changes, and the problem is about what Play starts now: the official larp
+    /// folder of the packages the signed list names for the card, in the data folder in use.
+    #[cfg(windows)]
+    fn heap_fix(&self, problem: &Problem) -> Option<HeapFix> {
+        let Problem::SmallShaderHeap {
+            wanted,
+            larp: Some(larp_exe),
+            ..
+        } = problem
+        else {
+            return None;
+        };
+        let card = self.report.as_ref()?.card.clone()?;
+        let data_folder = self.data_folder()?;
+        let updates = self.updates.as_ref()?;
+        let files =
+            Files::for_start_chosen(updates, Some(&card), self.more.build.as_deref()).ok()?;
+        let official = setup::prepared_larp(&data_folder, &files)
+            .join("bin")
+            .join("larp.exe");
+        (*larp_exe == official).then_some(HeapFix {
+            data_folder,
+            files,
+            card,
+            larp_exe: official,
+            wanted: *wanted,
+        })
+    }
+
+    /// The fix the last report asks for, whatever stands in front of its advice.
+    #[cfg(windows)]
+    fn reported_heap_fix(&self) -> Option<HeapFix> {
+        let problems = &self.report.as_ref()?.problems;
+        problems.iter().find_map(|problem| self.heap_fix(problem))
+    }
+
+    /// Drops the command that raises the heap by hand once a report no longer asks for that very
+    /// fix.
+    #[cfg(windows)]
+    fn forget_other_heap(&mut self) {
+        if let Heap::ByHand { fix, .. } = &self.heap
+            && self.reported_heap_fix().as_ref() != Some(fix)
+        {
+            self.heap = Heap::Untouched;
         }
     }
 
-    /// How the fix of the shader heap ended. One that held clears the advice and asks the check
-    /// again; any other leaves the command that does it by hand in its place.
+    /// How this fix of the shader heap ended. One that held clears its advice and asks the check
+    /// again; one that did not run leaves the command that does it by hand in the advice's place.
+    /// An answer for another fix than the report asks for now changes nothing the window shows.
     #[cfg(windows)]
-    fn raised(&mut self, raised: Result<Raised, HeapError>) {
+    fn raised(&mut self, fix: HeapFix, raised: Result<Raised, HeapError>) {
+        let current = self.reported_heap_fix().as_ref() == Some(&fix);
+        if matches!(&self.heap, Heap::Raising { fix: asked, .. } if *asked == fix) {
+            self.heap = Heap::Untouched;
+        }
         match raised {
             Ok(Raised::Cleared { found }) => {
                 (self.parts.log)(&format!("the shader heap is {found} MiB now"));
-                self.heap = Heap::Untouched;
-                if let Some(report) = &mut self.report {
+                if current && let Some(report) = &mut self.report {
                     report
                         .problems
                         .retain(|problem| !matches!(problem, Problem::SmallShaderHeap { .. }));
@@ -2185,17 +2445,19 @@ impl Worker {
             }
             Ok(Raised::StillSmall { found }) => {
                 (self.parts.log)(&format!("the shader heap is still {found} MiB"));
-                self.heap = Heap::Untouched;
                 self.start_check();
             }
             Err(error) => {
                 self.log("the shader heap", &error);
-                self.heap = match &error {
-                    HeapError::Declined { command }
-                    | HeapError::Elevation { command, .. }
-                    | HeapError::Unread { command } => Heap::ByHand(words::heap_by_hand(command)),
-                    HeapError::Size { .. } => Heap::ByHand(words::FAULT.to_owned()),
-                };
+                if current {
+                    let sentence = match &error {
+                        HeapError::Declined { command }
+                        | HeapError::Elevation { command, .. }
+                        | HeapError::Unread { command } => words::heap_by_hand(command),
+                        HeapError::Size { .. } => words::FAULT.to_owned(),
+                    };
+                    self.heap = Heap::ByHand { fix, sentence };
+                }
             }
         }
     }
@@ -3073,32 +3335,63 @@ impl Worker {
 
     /// What stands beside Play: the job under way, else the first thing that stops the game, else
     /// how the last game ended, else a card short of the preset's video memory, else advice.
-    fn stage(&self) -> Stage {
+    fn beside_play(&self) -> Beside {
         if let Some(stage) = self.stage_before_advice() {
-            return stage;
+            return stage.into();
         }
         #[cfg(any(target_os = "linux", windows))]
+        if let Some(advice) = self.advice() {
+            return advice;
+        }
+        Stage::Ready.into()
+    }
+
+    /// The advice that stands beside Play when nothing goes before it.
+    #[cfg(any(target_os = "linux", windows))]
+    fn advice(&self) -> Option<Beside> {
         if let Some(short) = self.short_memory() {
-            return Stage::Advised(short);
+            return Some(Stage::Advised(short).into());
         }
         // The preset's need at the game's size decides whether the card has video memory enough:
         // larp's one figure for every preset would warn the cards a preset is made for.
-        #[cfg(any(target_os = "linux", windows))]
-        if let Some(problem) = self.report.as_ref().and_then(|report| {
-            report
-                .problems
-                .iter()
-                .find(|problem| !matches!(problem, Problem::LowVideoMemory { .. }))
-        }) {
-            #[cfg(windows)]
-            if let Heap::ByHand(sentence) = &self.heap
-                && matches!(problem, Problem::SmallShaderHeap { .. })
-            {
-                return Stage::Advised(sentence.clone());
-            }
-            return Stage::Advised(words::problem(problem));
+        self.report
+            .as_ref()?
+            .problems
+            .iter()
+            .filter(|problem| !matches!(problem, Problem::LowVideoMemory { .. }))
+            .find_map(|problem| self.advice_on(problem))
+    }
+
+    /// The advice on a problem of the last report.
+    #[cfg(target_os = "linux")]
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "on Windows a problem can be about something Play no longer starts"
+    )]
+    fn advice_on(&self, problem: &Problem) -> Option<Beside> {
+        Some(Stage::Advised(words::problem(problem)).into())
+    }
+
+    /// The advice on a problem of the last report, with the fix it offers. A shader heap that was
+    /// read for something Play no longer starts gives none: the next report says how it is now.
+    #[cfg(windows)]
+    fn advice_on(&self, problem: &Problem) -> Option<Beside> {
+        if !matches!(problem, Problem::SmallShaderHeap { larp: Some(_), .. }) {
+            return Some(Stage::Advised(words::problem(problem)).into());
         }
-        Stage::Ready
+        let fix = self.heap_fix(problem)?;
+        let sentence = match &self.heap {
+            Heap::ByHand {
+                fix: tried,
+                sentence,
+            } if *tried == fix => sentence.clone(),
+            Heap::ByHand { .. } | Heap::Untouched | Heap::Raising { .. } => words::problem(problem),
+        };
+        Some(Beside {
+            stage: Stage::Advised(sentence),
+            fix: Some(fix),
+        })
     }
 
     /// What stands beside Play in place of the system check's advice: the job under way, what
@@ -3114,7 +3407,7 @@ impl Worker {
         }
         #[cfg(any(target_os = "linux", windows))]
         if let Some(after) = &self.after {
-            return Some(after.clone());
+            return Some(after.stage.clone());
         }
         if self.unsaved {
             return Some(Stage::Advised(words::NOT_SAVED.to_owned()));
@@ -3256,13 +3549,13 @@ impl Worker {
         (!tested).then_some(UntestedCard)
     }
 
-    /// The Elevate button beside the shader-heap advice, while that advice stands beside Play.
+    /// The Elevate button for the fix that the advice beside Play offers.
     #[cfg(windows)]
-    fn elevate_shown(&self) -> Elevate {
-        match (&self.heap, self.heap_fix()) {
+    fn elevate_shown(&self, offered: Option<&HeapFix>) -> Elevate {
+        match (&self.heap, offered) {
             (_, None) => Elevate::None,
-            (Heap::Raising, Some(_)) => Elevate::Running,
-            (Heap::Untouched | Heap::ByHand(_), Some(_)) => Elevate::Offered,
+            (Heap::Raising { fix, .. }, Some(offered)) if fix == offered => Elevate::Running,
+            (_, Some(_)) => Elevate::Offered,
         }
     }
 
@@ -3270,7 +3563,14 @@ impl Worker {
         #[cfg(target_os = "linux")]
         self.judge_extra_folders();
         self.judge_data_folder();
-        self.screen.stage = self.stage();
+        #[cfg(any(target_os = "linux", windows))]
+        self.forget_other_failure();
+        let beside = self.beside_play();
+        #[cfg(windows)]
+        {
+            self.screen.elevate = self.elevate_shown(beside.fix.as_ref());
+        }
+        self.screen.stage = beside.stage;
         self.screen.more = self.more_shown();
         #[cfg(any(target_os = "linux", windows))]
         {
@@ -3280,10 +3580,6 @@ impl Worker {
         #[cfg(target_os = "linux")]
         {
             self.screen.untested_card = self.untested_card();
-        }
-        #[cfg(windows)]
-        {
-            self.screen.elevate = self.elevate_shown();
         }
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
@@ -3452,12 +3748,22 @@ fn folder_origin(place: FolderPlace) -> Origin {
     }
 }
 
+#[cfg(all(test, windows))]
+#[path = "../../tests/unit/launcher/heap.rs"]
+mod heap_tests;
+
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod tests {
     use super::*;
     use crate::engine::hardware::Maker;
     use crate::engine::state::Profile;
+
+    impl Worker {
+        fn stage(&self) -> Stage {
+            self.beside_play().stage
+        }
+    }
 
     /// C3-l: while the judgement of the extra folders has not answered, Play starts nothing.
     #[test]
@@ -4466,7 +4772,13 @@ mod tests {
         });
         worker.event(Event::Play);
         assert!(!updates.is_held(), "the update check stayed held");
-        assert!(matches!(worker.after, Some(Stage::Failed(_))));
+        assert!(matches!(
+            worker.after,
+            Some(After {
+                stage: Stage::Failed(_),
+                ..
+            })
+        ));
         assert!(worker.job.is_none());
     }
 

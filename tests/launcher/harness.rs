@@ -37,9 +37,9 @@ use sixstar::engine::update::Updates;
 use sixstar::ui::PortalError;
 #[cfg(windows)]
 use sixstar::ui::RaiseShaderHeap;
-use sixstar::ui::{Event, InstallBuild, Launcher, LookUp, Parts, Portal, Screen};
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::ui::{Page, Prepare, Stage, StartGame};
+use sixstar::ui::{Check, Page, Prepare, Stage, StartGame};
+use sixstar::ui::{Event, InstallBuild, Launcher, LookUp, Parts, Portal, Screen};
 #[cfg(target_os = "linux")]
 use sixstar::ui::{ResetWindowsFolder, Winecfg};
 
@@ -263,6 +263,9 @@ pub(crate) struct Setup {
     pub(crate) portal: Portal,
     pub(crate) exe_from_folder: fn(&Path, &find::Cancel) -> Result<find::FolderAnswer, find::Stop>,
     pub(crate) folder_from_exe: fn(&Path, &find::Cancel) -> Result<find::ExeAnswer, find::Stop>,
+    /// A check of the test's own in the place of the [`FakeCheck`].
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) check: Option<Arc<Check>>,
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) prepare: Prepare,
     #[cfg(target_os = "linux")]
@@ -301,6 +304,8 @@ impl Default for Setup {
             portal: Portal::with(|_, _| Err(PortalError::Unopened("a test's".to_owned()))),
             exe_from_folder: find::exe_from_folder,
             folder_from_exe: find::folder_from_exe,
+            #[cfg(any(target_os = "linux", windows))]
+            check: None,
             // A test that plays hands in its own: these reach no host and start nothing.
             #[cfg(target_os = "linux")]
             prepare: |_, _, _, _, _| Err(SetupError::Cancelled),
@@ -361,7 +366,9 @@ impl Run {
             exe_from_folder: setup.exe_from_folder,
             folder_from_exe: setup.folder_from_exe,
             #[cfg(any(target_os = "linux", windows))]
-            check: {
+            check: if let Some(own) = setup.check {
+                own
+            } else {
                 let check = check.clone();
                 Arc::new(move |needs: &Needs| {
                     check

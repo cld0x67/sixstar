@@ -28,6 +28,13 @@ mod harness;
 mod kept;
 #[cfg(target_os = "linux")]
 mod more;
+#[cfg(windows)]
+#[path = "../support/official.rs"]
+#[expect(
+    dead_code,
+    reason = "the worker's own tests take back a request too, which these tests never do"
+)]
+mod official;
 #[cfg(target_os = "linux")]
 mod places;
 #[cfg(target_os = "linux")]
@@ -48,3 +55,5 @@ mod trees;
 #[cfg(target_os = "linux")]
 pub(crate) use harness::{CONFIG, EXE};
 pub(crate) use harness::{FakeCheck, Home, Run, Setup};
+#[cfg(windows)]
+use sixstar::engine;

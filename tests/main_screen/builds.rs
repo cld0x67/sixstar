@@ -12,7 +12,7 @@ use slint::platform::Key;
 
 use crate::common::Picture;
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::Node;
+use crate::common::tree::{Edges, Node, scroll_boxes};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
@@ -1320,4 +1320,237 @@ fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
         checking.edges.top >= fast.edges.top && checking.edges.bottom <= wide.edges.top,
         "the look-up is not on Fast's card: {fast:?} {checking:?} {wide:?}"
     );
+}
+
+/// The last build of [`many`], whose card is the last one in every list.
+const LAST: &str = "Build 11";
+
+/// larp's official release and eleven installed builds, each with a name and an id of its own, an
+/// update, and on every third one the reason its last try failed: more than any list has room
+/// for.
+fn many(chosen: usize) -> Screen {
+    let builds = (1..=11).map(|number| BuildCard {
+        offer: Some(v2()),
+        problem: (number % 3 == 0).then(|| {
+            format!(
+                "Build {number} v2 has no download to install. The maker's page offers several \
+                 archives, and none of them is the one this build is made of."
+            )
+        }),
+        ..named(
+            &format!("build-{number}"),
+            &format!("Build {number}"),
+            Some("v1"),
+            true,
+        )
+    });
+    with_builds(
+        [BuildCard::official(Some("v1.3.1".to_owned()), true)]
+            .into_iter()
+            .chain(builds)
+            .collect(),
+        chosen,
+    )
+}
+
+/// The one box that scrolls in the window.
+fn list(opened: &Opened) -> Edges {
+    let boxes = scroll_boxes(&opened.window);
+    let [list] = boxes[..] else {
+        panic!("not one scrolling box: {boxes:?}");
+    };
+    list
+}
+
+/// The control the keyboard is on, which stands whole in the list with the ring around it, `ring`
+/// pixels wide.
+fn focused_in_view(opened: &Opened, ring: f32, what: &str) -> Node {
+    let focused = opened.focused_node().expect("the keyboard on something");
+    let ringed = Edges {
+        left: focused.edges.left - ring,
+        top: focused.edges.top - ring,
+        right: focused.edges.right + ring,
+        bottom: focused.edges.bottom + ring,
+    };
+    let list = list(opened);
+    assert!(
+        list.contains(ringed),
+        "{what}: {focused:?} with its ring is outside {list:?}"
+    );
+    focused
+}
+
+/// Presses `key` until the keyboard is on the control called `name`, and checks at each stop that
+/// `in_list` says is one of the list's that it stands whole in the list.
+fn walk(
+    opened: &Opened,
+    key: Key,
+    name: &str,
+    ring: f32,
+    in_list: impl Fn(&str) -> bool,
+    what: &str,
+) -> usize {
+    let mut stops = 0;
+    for _ in 0..80 {
+        opened.headless.press(key);
+        opened.settle();
+        let on = opened.focused().expect("the keyboard on something");
+        if !opened.focus_is_in_rail() && in_list(&on) {
+            focused_in_view(opened, ring, what);
+            stops += 1;
+        }
+        if on == name {
+            return stops;
+        }
+    }
+    panic!("{what}: the keyboard never reaches {name}");
+}
+
+/// The sheet with more builds than it has room for opens on the chosen one, below its first
+/// screen; the keyboard goes to the last one and back to the first with each card whole in view,
+/// and a press acts on the card it is on. Rows that grow and a smaller window keep it in view.
+#[test]
+fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
+    let is_card = |name: &str| name == "larp (official)" || name.starts_with("Build ");
+    for (width, height) in SIZES {
+        let what = format!("the sheet at {width}x{height}");
+        let opened = Opened::new(&many(0), (width, height));
+        opened.display(&sheet(many(0)));
+        assert!(
+            !opened.words().iter().any(|text| text == LAST),
+            "{what}: every build fits"
+        );
+        opened.display(&many(9));
+        opened.display(&sheet(many(9)));
+        assert_eq!(focused_in_view(&opened, 5.0, &what).name, "Build 9");
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("sheet-long-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&what);
+
+        assert_eq!(walk(&opened, Key::Tab, LAST, 5.0, is_card, &what), 2);
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::ChooseBuild(BuildRef::Id("build-11".to_owned()))],
+            "{what}"
+        );
+        assert_eq!(
+            walk(
+                &opened,
+                Key::Backtab,
+                "larp (official)",
+                5.0,
+                is_card,
+                &what
+            ),
+            11
+        );
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::ChooseBuild(BuildRef::Official)],
+            "{what}"
+        );
+
+        // The cards above the one the keyboard is on grow.
+        walk(&opened, Key::Tab, "Build 5", 5.0, is_card, &what);
+        let mut grown = sheet(many(9));
+        for card in &mut grown.builds.cards[..5] {
+            card.line = "A line that takes far more room than the one before it did, over \
+                         several lines of the narrow sheet that shows it whole."
+                .to_owned();
+        }
+        opened.display(&grown);
+        assert_eq!(focused_in_view(&opened, 5.0, &what).name, "Build 5");
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("sheet-refreshed-{width}x{height}.ppm")));
+    }
+
+    // The window gets smaller under the card the keyboard is on.
+    let opened = Opened::new(&many(6), SIZES[0]);
+    opened.display(&sheet(many(6)));
+    focused_in_view(&opened, 5.0, "before");
+    opened.headless.resize(SIZES[1].0, SIZES[1].1);
+    opened.settle();
+    assert_eq!(
+        focused_in_view(&opened, 5.0, "in a smaller window").name,
+        "Build 6"
+    );
+}
+
+/// The Builds page with more builds than it has room for: the keyboard goes through every
+/// button to the last build's and back with each whole in view, a press acts on the build it is
+/// on, and errors that appear above it keep it in view.
+#[test]
+fn the_keyboard_stays_in_view_through_a_long_builds_page() {
+    let page = |chosen| Screen {
+        page: Page::Builds,
+        ..many(chosen)
+    };
+    let is_button = |name: &str| {
+        ["Select ", "Update ", "Remove "]
+            .iter()
+            .any(|act| name.starts_with(act))
+    };
+    for (width, height) in SIZES {
+        let what = format!("the Builds page at {width}x{height}");
+        let opened = Opened::new(&page(9), (width, height));
+        assert!(
+            !opened.words().iter().any(|text| text == LAST),
+            "{what}: every build fits"
+        );
+        opened.clear_focus();
+        // The official release has SELECT alone, the chosen build no SELECT, the others all three.
+        let last = format!("Remove {LAST}");
+        assert_eq!(walk(&opened, Key::Tab, &last, 6.0, is_button, &what), 33);
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("page-long-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&what);
+        walk(
+            &opened,
+            Key::Backtab,
+            &format!("Select {LAST}"),
+            6.0,
+            is_button,
+            &what,
+        );
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::ChooseBuild(BuildRef::Id("build-11".to_owned()))],
+            "{what}"
+        );
+        assert_eq!(
+            walk(
+                &opened,
+                Key::Backtab,
+                "Select larp (official)",
+                6.0,
+                is_button,
+                &what
+            ),
+            30
+        );
+        opened.headless.press(Key::Return);
+        assert_eq!(
+            opened.events(),
+            [Event::ChooseBuild(BuildRef::Official)],
+            "{what}"
+        );
+
+        // Every other build above the one the keyboard is on says why it failed.
+        walk(&opened, Key::Tab, "Update Build 5", 6.0, is_button, &what);
+        let mut failed = page(9);
+        for card in &mut failed.builds.cards[1..5] {
+            card.problem = Some(
+                "Couldn't reach the maker's page. Check your network, then look for updates of \
+                 this build again."
+                    .to_owned(),
+            );
+        }
+        opened.display(&failed);
+        assert_eq!(focused_in_view(&opened, 6.0, &what).name, "Update Build 5");
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("page-refreshed-{width}x{height}.ppm")));
+    }
 }

@@ -16,6 +16,9 @@ mod computer;
 #[cfg(target_os = "linux")]
 mod fixture;
 #[cfg(target_os = "linux")]
+#[path = "../support/flatpak.rs"]
+mod flatpak;
+#[cfg(target_os = "linux")]
 mod pads;
 #[cfg(target_os = "linux")]
 mod plan;

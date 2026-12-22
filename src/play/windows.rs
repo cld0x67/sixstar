@@ -308,7 +308,9 @@ mod tests {
                 start.program,
                 start
                     .data_folder
-                    .join("tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe")
+                    .join("tools/.setup/larp")
+                    .join("v1.3.1+3.4.22+646510d49837cad8+274a51d063f1e66d")
+                    .join("bin/larp.exe")
             );
             assert_eq!(fs::read(&start.program).unwrap(), b"official");
             assert_eq!(

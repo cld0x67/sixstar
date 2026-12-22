@@ -1,8 +1,109 @@
 // The builds Play can start: their cards on Play, the build sheet over Play's right column, and
-// the Builds page that installs, updates and removes them.
+// the Builds page that installs, updates and removes them. The box their lists scroll in is also
+// the one Settings scrolls in.
 
 import { Size, Theme } from "theme.slint";
-import { Asking, Control, Heading, Press, Question, TextButton } from "controls.slint";
+import {
+    Asking, Control, FocusSpot, Heading, Press, Question, TextButton
+} from "controls.slint";
+
+/// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
+/// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
+/// The bar stands outside, so that the content's width never depends on its height.
+export component Scroller inherits Rectangle {
+    in property <length> content-height;
+    /// Its page is in front, so the keyboard's moves are its own.
+    in property <bool> active;
+    /// What it shows past its left, right and bottom edges, so that the ring of a control at one
+    /// of them stays whole.
+    in property <length> ring-room: 0px;
+    out property <length> content-y: flick.content-y;
+    /// The width its content gets.
+    out property <length> inner-width: self.width;
+    private property <bool> overflows: self.content-height > self.height + 0.5px;
+    private property <length> hidden-height: max(0px, self.content-height - self.height);
+    /// The share of the box that the part in view is, but never too short to see or to take.
+    private property <length> bar-height:
+        min(self.height, max(24 * Size.px, self.height * self.height / self.content-height));
+    private property <int> spot: FocusSpot.serial;
+
+    changed spot => {
+        if (root.active) {
+            root.reveal(FocusSpot.top, FocusSpot.height);
+        }
+        FocusSpot.take();
+    }
+
+    /// Scrolls just far enough that the part from `top` down `height`, in window coordinates, is
+    /// all in view.
+    function reveal(top: length, height: length) {
+        if (top < root.absolute-position.y) {
+            root.scroll-to(-flick.content-y - (root.absolute-position.y - top) - 4 * Size.px);
+        } else if (top + height > root.absolute-position.y + root.height) {
+            root.scroll-to(-flick.content-y
+                + (top + height - root.absolute-position.y - root.height) + 4 * Size.px);
+        }
+    }
+
+    function scroll-to(hidden-above: length) {
+        flick.content-y = -clamp(hidden-above, 0px, root.hidden-height);
+    }
+
+    public function to-top() {
+        flick.content-y = 0;
+    }
+
+    // As far below the content as past the box's bottom, so that it scrolls no further than
+    // before.
+    flick := Flickable {
+        x: -root.ring-room;
+        y: 0;
+        width: parent.width + 2 * root.ring-room;
+        height: parent.height + root.ring-room;
+        content-width: self.width;
+        content-height: root.content-height + root.ring-room;
+
+        Rectangle {
+            x: root.ring-room;
+            y: 0;
+            width: root.width;
+            height: root.content-height;
+
+            @children
+        }
+    }
+
+    if root.overflows: Rectangle {
+        x: root.width + 8 * Size.px;
+        y: (root.height - root.bar-height) * (-flick.content-y) / root.hidden-height;
+        width: 4 * Size.px;
+        height: root.bar-height;
+        border-radius: 2 * Size.px;
+        background: Theme.white.with-alpha(46%);
+    }
+
+    if root.overflows: TouchArea {
+        x: root.width;
+        width: 16 * Size.px;
+        property <length> hidden-at-press;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.hidden-at-press = -flick.content-y;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(self.hidden-at-press + (self.mouse-y - self.pressed-y)
+                    * root.hidden-height / (root.height - root.bar-height));
+            }
+        }
+        scroll-event(event) => {
+            root.scroll-to(-flick.content-y - event.delta-y);
+            accept
+        }
+    }
+}
 
 /// One build as its cards show it.
 export struct BuildCardView {
@@ -104,6 +205,11 @@ component BuildButton inherits Control {
     accessible-checked: root.chosen;
     accessible-description: root.card.state;
     height: root.full ? body.preferred-height : Size.at(42, 46);
+
+    /// Asks the box it scrolls in to show it whole, with its ring.
+    public function reveal() {
+        FocusSpot.reveal(self.absolute-position.y - 5 * Size.px, self.height + 10 * Size.px);
+    }
 
     CardGround {
         chosen: root.chosen;
@@ -215,18 +321,44 @@ export component BuildSheet inherits Rectangle {
             }
         }
 
-        list := Flickable {
+        // Its top as far above the first card as the ring of that card reaches.
+        list := Scroller {
+            /// Counts the times the chosen card was made, which is before the box can be scrolled
+            /// to it; `greeted` follows once every card is there.
+            property <int> made;
+            property <int> greeted;
+            /// Counts the changes that can move the keyboard's card out of view.
+            property <int> moved;
+
             x: 14 * Size.px;
-            y: heading.y + heading.height + 8 * Size.px;
+            y: heading.y + heading.height + 8 * Size.px - self.ring-room;
             width: parent.width - 28 * Size.px;
             height: manage.y - self.y - 10 * Size.px;
-            content-height: rows.preferred-height;
+            active: true;
+            ring-room: 5 * Size.px;
+            content-height: self.ring-room + rows.preferred-height;
+
+            changed made => {
+                self.greeted = self.made;
+            }
+            changed height => {
+                self.moved += 1;
+            }
+            changed content-height => {
+                self.moved += 1;
+            }
 
             rows := VerticalLayout {
-                width: list.width;
+                x: 0;
+                y: list.ring-room;
+                width: list.inner-width;
+                height: self.preferred-height;
                 spacing: 8 * Size.px;
 
                 for entry[index] in BuildsView.cards: BuildButton {
+                    property <int> greeted: list.greeted;
+                    property <int> moved: list.moved;
+
                     card: entry;
                     chosen: index == BuildsView.chosen;
                     full: true;
@@ -234,6 +366,17 @@ export component BuildSheet inherits Rectangle {
                     init => {
                         if (self.chosen) {
                             self.take-focus();
+                            list.made += 1;
+                        }
+                    }
+                    changed greeted => {
+                        if (self.chosen) {
+                            self.reveal();
+                        }
+                    }
+                    changed moved => {
+                        if (self.has-focus) {
+                            self.reveal();
                         }
                     }
                     activated => {
@@ -263,11 +406,26 @@ component Words inherits Text {
     wrap: word-wrap;
 }
 
+/// A button on a build's row, which stays in view while the keyboard is on it.
+component RowButton inherits TextButton {
+    /// Counts the changes that can move it out of view.
+    in property <int> moved;
+
+    // With its ring, as a control asks when the keyboard comes to it.
+    changed moved => {
+        if (self.has-focus) {
+            FocusSpot.reveal(self.absolute-position.y - 6 * Size.px, self.height + 12 * Size.px);
+        }
+    }
+}
+
 /// One build on the Builds page: its name, state and line, why its last try failed, what is being
 /// done to it, and what can be done with it.
 component BuildRow inherits Rectangle {
     in property <BuildCardView> card;
     in property <bool> chosen;
+    /// Counts the changes that can move the row.
+    in property <int> moved;
     private property <bool> has-actions: root.card.work != "" || root.card.can-cancel
         || (root.card.can-choose && !root.chosen) || root.card.install != ""
         || root.card.removable;
@@ -349,7 +507,8 @@ component BuildRow inherits Rectangle {
                 }
             }
 
-            if root.card.can-cancel: TextButton {
+            if root.card.can-cancel: RowButton {
+                moved: root.moved;
                 // PLACEHOLDER(copy): the button that stops a build's install, and its name.
                 text: "CANCEL";
                 name: "Cancel the install of " + root.card.name;
@@ -358,7 +517,8 @@ component BuildRow inherits Rectangle {
                 }
             }
 
-            if root.card.can-choose && !root.chosen: TextButton {
+            if root.card.can-choose && !root.chosen: RowButton {
+                moved: root.moved;
                 // PLACEHOLDER(copy): the button that makes a build the one Play starts, and its
                 // name.
                 text: "SELECT";
@@ -368,7 +528,8 @@ component BuildRow inherits Rectangle {
                 }
             }
 
-            if root.card.install != "": TextButton {
+            if root.card.install != "": RowButton {
+                moved: root.moved;
                 property <bool> asking: Question.asking == Asking.install-build
                     && Question.build-official == root.card.official
                     && Question.build-id == root.card.id;
@@ -394,7 +555,8 @@ component BuildRow inherits Rectangle {
                 }
             }
 
-            if root.card.removable: TextButton {
+            if root.card.removable: RowButton {
+                moved: root.moved;
                 property <bool> asking: Question.asking == Asking.remove-build
                     && Question.build-official == root.card.official
                     && Question.build-id == root.card.id;
@@ -475,22 +637,37 @@ export component BuildsPage inherits Rectangle {
         }
     }
 
-    list := Flickable {
+    list := Scroller {
+        /// Counts the changes that can move the keyboard's button out of view.
+        property <int> moved;
+
         x: root.left-x;
         y: max(unavailable.y + unavailable.height,
             (hidden-cancel.visible ? hidden-cancel.y + hidden-cancel.height : 0px)) + root.gap;
         width: root.rows-width;
         height: max(0px, min(rows.preferred-height,
             root.height - root.bottom-edge - note.height - root.gap - self.y));
+        active: root.visible;
         content-height: rows.preferred-height;
 
+        changed height => {
+            self.moved += 1;
+        }
+        changed content-height => {
+            self.moved += 1;
+        }
+
         rows := VerticalLayout {
-            width: list.width;
+            x: 0;
+            y: 0;
+            width: list.inner-width;
+            height: self.preferred-height;
             spacing: Size.at(8, 10);
 
             for card[index] in BuildsView.cards: BuildRow {
                 card: card;
                 chosen: index == BuildsView.chosen;
+                moved: list.moved;
             }
         }
     }

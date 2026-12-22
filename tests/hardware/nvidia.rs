@@ -186,6 +186,26 @@ fn nodes_count_only_for_nvidia_s_driver_in_the_sandbox() {
     assert_eq!(calls(&desk), None);
 }
 
+/// Inside a Flatpak sandbox the game cannot start whatever the NVIDIA nodes are, so nobody looks
+/// for them: the tool that makes them is not run.
+#[test]
+fn inside_flatpak_no_nvidia_node_is_asked_for() {
+    let desk = nvidia_desk();
+    desk.program("usr/bin/nvidia-modprobe", MAKES_NOTHING);
+    desk.remove("dev/nvidia0");
+    let info = desk.write(
+        ".flatpak-info",
+        "[Application]\nname=com.valvesoftware.Steam\n",
+    );
+    assert_eq!(desk.problems(), [Problem::FlatpakSandbox { steam: true }]);
+    assert_eq!(calls(&desk), None);
+
+    // The same computer outside of it runs the tool, and names the node.
+    fs::remove_file(info).expect("take the marker away");
+    assert_eq!(desk.problems(), [missing("/dev/nvidia0")]);
+    assert_eq!(calls(&desk).as_deref(), Some("-c=0\n"));
+}
+
 /// A node this user may not read and write blocks with its name; NVIDIA's capability nodes, which
 /// no game opens, do not count.
 #[test]

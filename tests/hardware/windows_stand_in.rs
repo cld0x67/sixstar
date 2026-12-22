@@ -3,7 +3,8 @@
 //! order, the rest is printed first. `print` ends with 0, `exit <n>` with `n`, `abort` aborts,
 //! `hang` writes its process id into `pid.txt` beside it and waits until it is ended, `helper`
 //! starts itself again to wait forever with the output, writes that one's id into `pid.txt`, and
-//! ends with 0. Built for the host by the tests that start it; no target of this crate.
+//! ends with 0, `record` adds a line with its arguments to `calls.txt` in the folder above its own,
+//! and ends with 0. Built for the host by the tests that start it; no target of this crate.
 
 use std::io::Write;
 use std::time::Duration;
@@ -34,6 +35,16 @@ fn main() {
             loop {
                 std::thread::sleep(Duration::from_secs(60));
             }
+        }
+        "record" => {
+            let calls = folder.with_file_name("calls.txt");
+            let arguments: Vec<String> = std::env::args().skip(1).collect();
+            let mut calls = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(calls)
+                .expect("open the calls");
+            writeln!(calls, "{}", arguments.join(" ")).expect("write the call down");
         }
         "helper" => {
             if let Ok(helper) = std::process::Command::new(&exe).arg("--helper").spawn() {

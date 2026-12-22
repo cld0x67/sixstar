@@ -239,6 +239,7 @@ impl Worker {
     pub(super) fn builds_seen(&mut self, look: u64, seen: Seen) {
         if look == self.shelf.looks && Some(&seen.target) == self.data_folder().as_ref() {
             self.shelf.seen = Some(seen);
+            self.files_looked_for();
         }
     }
 
@@ -609,6 +610,7 @@ impl Worker {
                             if let Some(seen) = &mut self.shelf.seen {
                                 seen.installed.insert(id, installed);
                             }
+                            self.files_looked_for();
                         }
                     }
                     // The version before stays, and the card says what it said before.
@@ -713,7 +715,6 @@ impl Worker {
         let (look_up, sender) = (Arc::clone(&self.parts.look_up), self.sender.clone());
         let check = {
             let cancel = cancel.clone();
-            let offered = offered.clone();
             move || {
                 for build in offered {
                     if cancel.is_cancelled() {
@@ -735,8 +736,8 @@ impl Worker {
             Ok(_) => {
                 self.shelf.check = Some((number, cancel));
                 self.shelf.looking = looking;
-                for build in &offered {
-                    self.shelf.problems.remove(&build.id);
+                for id in self.shelf.looking.keys() {
+                    self.shelf.problems.remove(id);
                 }
             }
             Err(error) => self.log("the build check thread", &error),
