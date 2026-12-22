@@ -814,6 +814,8 @@ struct After {
     failure: Option<Failure>,
     /// Set for a game that crashed.
     crash: Option<Crashed>,
+    /// Set for a game that ended: what it ran with, which how it ended goes with.
+    played: Option<saves::Played>,
 }
 
 /// What a sentence about a failed Play is about. It leaves once the person picks something else to
@@ -2324,6 +2326,7 @@ impl Worker {
                         cause,
                     }),
                     crash: None,
+                    played: None,
                 });
             }
             #[cfg(target_os = "linux")]
@@ -2538,6 +2541,7 @@ impl Worker {
                     stage,
                     failure: None,
                     crash,
+                    played: self.game_played(),
                 };
                 self.ended(ending, notice);
             }
@@ -2564,9 +2568,15 @@ impl Worker {
     #[cfg(any(target_os = "linux", windows))]
     fn ended(&mut self, ending: After, notice: Option<String>) {
         match self.game_backup(notice) {
-            saves::GameEnd::Bound | saves::GameEnd::EndingOnly => self.after = Some(ending),
-            // How that game ran goes with how it ended.
-            saves::GameEnd::Dropped => self.screen.last_game = None,
+            saves::GameEnd::Bound | saves::GameEnd::EndingOnly => {
+                self.after = Some(ending);
+                self.forget_other_ending();
+            }
+            saves::GameEnd::Dropped => {}
+        }
+        // How that game ran goes with how it ended.
+        if self.after.is_none() {
+            self.screen.last_game = None;
         }
         self.finish();
     }
@@ -5232,6 +5242,7 @@ mod tests {
             stage,
             failure: None,
             crash: None,
+            played: None,
         }
     }
 
@@ -5948,20 +5959,99 @@ mod tests {
         };
         let another_folder: fn(&mut Worker, &Path) =
             |worker, root| worker.change_data_folder(Some(root.join("second")));
-        for (what, change, kept) in [
-            ("the build", another_build, true),
-            ("the title", another_title, false),
-            ("the data folder", another_folder, false),
+        let nothing: fn(&mut Worker, &Path) = |_, _| {};
+        for (what, change, kept, emptied) in [
+            ("the build", another_build, true, false),
+            ("the title", another_title, false, false),
+            ("the data folder", another_folder, false, false),
+            // The slot of the game folder holds none in between.
+            ("nothing, once the slot was empty", nothing, true, true),
+            (
+                "the build, once the slot was empty",
+                another_build,
+                true,
+                true,
+            ),
+            (
+                "the title, once the slot was empty",
+                another_title,
+                false,
+                true,
+            ),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (mut worker, receiver, _folders) = save_worker(&root);
+            let crashed = Stage::Crashed(vec!["the last line".to_owned()]);
+            worker.after = Some(After {
+                played: Some(saves::Played {
+                    data: root.join("data"),
+                    title: 0,
+                }),
+                ..ending(crashed.clone())
+            });
+            worker.saves.notice = Some("Saves backed up!".into());
+            let slot = worker.screen.folder.clone();
+            if emptied {
+                worker.screen.folder = Slot::Empty;
+                worker.show();
+                assert_eq!(last_end(&worker), Some(&crashed), "{what}: no folder");
+            }
+            change(&mut worker, &root);
+            if emptied {
+                worker.show();
+                assert_eq!(last_end(&worker), Some(&crashed), "{what}: still none");
+                worker.screen.folder = slot;
+            }
+            worker.event(Event::OpenSaves);
+            worker.show();
+            assert_eq!(last_end(&worker), kept.then_some(&crashed), "{what}");
+            apply_save_answer(&mut worker, &receiver);
+            assert_eq!(worker.screen.saves.notice, None, "{what}");
+            assert_eq!(last_end(&worker), kept.then_some(&crashed), "{what}: read");
+            worker.quit();
+        }
+    }
+
+    /// Another data folder, and a game folder of another title, take the last ending away before
+    /// both slots hold a path again.
+    #[test]
+    fn the_last_ending_goes_as_soon_as_another_folder_is_known() {
+        let another_folder: fn(&mut Worker, &Path) =
+            |worker, root| worker.change_data_folder(Some(root.join("second")));
+        let another_title: fn(&mut Worker, &Path) = |worker, root| {
+            let path = root.join("other");
+            fs::create_dir_all(&path).unwrap();
+            fs::write(
+                path.join(find::CONFIG_FILE),
+                b"<Game><TitleId>2a</TitleId></Game>",
+            )
+            .unwrap();
+            worker.screen.folder = Slot::Filled {
+                path,
+                origin: Origin::Chosen,
+            };
+        };
+        for (what, change) in [
+            ("the data folder", another_folder),
+            ("the game folder", another_title),
         ] {
             let folder = tempfile::tempdir().unwrap();
             let root = fs::canonicalize(folder.path()).unwrap();
             let (mut worker, _receiver, _folders) = save_worker(&root);
-            let crashed = Stage::Crashed(vec!["the last line".to_owned()]);
-            worker.after = Some(ending(crashed.clone()));
-            change(&mut worker, &root);
-            worker.event(Event::OpenSaves);
+            worker.after = Some(After {
+                played: Some(saves::Played {
+                    data: root.join("data"),
+                    title: 0,
+                }),
+                ..ending(Stage::Closed)
+            });
+            worker.screen.exe = Slot::Empty;
             worker.show();
-            assert_eq!(last_end(&worker), kept.then_some(&crashed), "{what}");
+            assert_eq!(last_end(&worker), Some(&Stage::Closed), "{what}: no exe");
+            change(&mut worker, &root);
+            worker.show();
+            assert_eq!(last_end(&worker), None, "{what}");
             worker.quit();
         }
     }

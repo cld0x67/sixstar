@@ -84,6 +84,7 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
             stage: Stage::Crashed(Vec::new()),
             failure: None,
             crash: worker.crashed(run, &outcome),
+            played: None,
         });
         let shown = worker.crash_shown();
         assert_eq!(

@@ -1,7 +1,7 @@
 //! The worker owns the settings. A disk job returns a proposed choice, never a settings snapshot
 //! to write over newer choices. A question carries both its view generation and the receipt.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
@@ -79,6 +79,13 @@ pub(super) struct Work {
     backups: Vec<Backup>,
     pending: Vec<(u64, DataFolder, thread::JoinHandle<()>)>,
     game: Option<(Context, u32)>,
+}
+
+/// The data folder and the title a game ran with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Played {
+    pub(super) data: PathBuf,
+    pub(super) title: u32,
 }
 
 /// How a game's end belongs to the window now.
@@ -213,8 +220,49 @@ impl Worker {
         self.saves.refresh = true;
     }
 
-    /// Only another build or exe of the same title in the same data folder is picked now: how the
-    /// last game ended stays beside Play.
+    /// What the game under way was started with.
+    pub(super) fn game_played(&self) -> Option<Played> {
+        let (context, title) = self.saves.game.as_ref()?;
+        Some(Played {
+            data: context.data.clone(),
+            title: *title,
+        })
+    }
+
+    /// How the last game ended stays beside Play, whatever the build or exe, until another data
+    /// folder is in use or a known game folder has another title. While the folder's slot is empty
+    /// or a search fills it, nothing says that it is another game's.
+    pub(super) fn forget_other_ending(&mut self) {
+        let Some(Played { data, title }) =
+            self.after.as_ref().and_then(|after| after.played.clone())
+        else {
+            return;
+        };
+        let title_of = |folder: &Path| find::title_id(folder).ok();
+        let gone = if let Some(now) = self.save_context() {
+            now.data != data || title_of(&now.folder) != Some(title) || !self.holds_data_folder()
+        } else {
+            let folder = self.screen.folder.path();
+            self.state
+                .as_ref()
+                .is_some_and(|state| state.data_folder() != data)
+                || folder.and_then(title_of).is_some_and(|now| now != title)
+        };
+        if gone {
+            self.after = None;
+        }
+    }
+
+    /// The data folder in use is still the one this launcher claimed, not another drive's at its
+    /// path.
+    fn holds_data_folder(&mut self) -> bool {
+        self.state
+            .as_mut()
+            .is_some_and(|state| state.judge().is_ok_and(|data| data.save_turn().is_ok()))
+    }
+
+    /// Only another build or exe of the same title in the same data folder is picked now: a Play
+    /// that failed may still say so.
     fn same_title_and_folder(&self, now: Option<&Context>) -> bool {
         let (Some(before), Some(now)) = (&self.saves.context, now) else {
             return false;
@@ -230,9 +278,14 @@ impl Worker {
     }
 
     fn reset_saves(&mut self, context: Option<Context>) {
-        if self.saves.context.is_some() && !self.same_title_and_folder(context.as_ref()) {
+        let failed = self
+            .after
+            .as_ref()
+            .is_some_and(|after| after.failure.is_some());
+        if failed && self.saves.context.is_some() && !self.same_title_and_folder(context.as_ref()) {
             self.after = None;
         }
+        self.forget_other_ending();
         let request = self.saves.request.wrapping_add(1);
         self.saves = Work {
             context,
@@ -250,10 +303,7 @@ impl Worker {
         let context = self.save_context();
         let current = self.saves.title.is_none_or(|title| {
             context.as_ref().is_some_and(|shown| {
-                find::title_id(&shown.folder).ok() == Some(title)
-                    && self.state.as_mut().is_some_and(|state| {
-                        state.judge().is_ok_and(|data| data.save_turn().is_ok())
-                    })
+                find::title_id(&shown.folder).ok() == Some(title) && self.holds_data_folder()
             })
         });
         if current && self.saves.context == context {
@@ -263,7 +313,7 @@ impl Worker {
         false
     }
 
-    pub(super) fn held_data(&self, chosen: &std::path::Path) -> Option<&DataFolder> {
+    pub(super) fn held_data(&self, chosen: &Path) -> Option<&DataFolder> {
         self.job
             .iter()
             .map(|job| &job.data)
@@ -283,6 +333,9 @@ impl Worker {
         let context = self.save_context();
         if self.saves.context != context {
             self.reset_saves(context);
+        } else if context.is_none() {
+            // Neither a folder that fills its slot alone nor another data folder makes a context.
+            self.forget_other_ending();
         }
         self.screen.saves.automatic = self.more.automatic_backups;
         self.screen.saves.request = self.saves.request;
@@ -518,6 +571,7 @@ impl Worker {
             return;
         }
         self.saves.title = current;
+        self.forget_other_ending();
         let writing = self.saves.writing;
         self.saves.reading = false;
         self.saves.writing = false;

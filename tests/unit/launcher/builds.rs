@@ -4341,6 +4341,7 @@ fn another_choice_takes_the_last_failure_away_and_leaves_a_crash() {
         stage: crashed.clone(),
         failure: None,
         crash: None,
+        played: None,
     });
     look_afresh(&mut direct);
     install_directly(&mut direct, "fast", 1);

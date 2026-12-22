@@ -2112,19 +2112,22 @@ mod tests {
             let mut settings = sandbox_off_settings(&fixture);
             settings.build = Some("fast".to_owned());
             fixture.write_settings(&settings);
-            let refused = |open: fn(&Path) -> Lists, identity: &str| {
+            let refused_as = |open: fn(&Path) -> Lists, why: &str| {
                 let before = tree(&fixture.data());
                 let (code, printed, said) = command_on(&fixture, play, open, |_| {
-                    panic!("started a game instead of refusing {identity}")
+                    panic!("started a game instead of refusing: {why}")
                 });
                 assert_eq!(code, ExitCode::from(2), "play={play}: {said}");
                 assert_eq!(printed, "");
-                assert_eq!(
-                    said,
-                    format!("sixstar: the build {identity} chosen to start is not installed\n")
-                );
+                assert_eq!(said, format!("sixstar: {why}\n"));
                 assert_eq!(tree(&fixture.data()), before);
                 fixture.assert_no_start();
+            };
+            let refused = |open: fn(&Path) -> Lists, identity: &str| {
+                refused_as(
+                    open,
+                    &format!("the build {identity} chosen to start is not installed"),
+                );
             };
             refused(Lists::open, "fast");
             let data = fixture.data();
@@ -2136,7 +2139,10 @@ mod tests {
             fixture.write_settings(&settings);
             refused(Lists::open, "fast");
             refused(|p| with_source(p, "fast", "windows", &[]), "fast");
-            refused(|p| with_source(p, "fast", "linux", &["intel"]), "fast");
+            refused_as(
+                |p| with_source(p, "fast", "linux", &["intel"]),
+                "the build Fast chosen to start is not for this computer's graphics card",
+            );
             refused(|p| with_source(p, "second", "linux", &[]), "Fast");
             let folder = data.join(format!("tools/maker-{FAST}"));
             fs::write(
