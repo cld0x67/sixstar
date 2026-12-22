@@ -41,7 +41,12 @@ impl Opened {
         });
         window.display(screen);
         window.show().expect("show the window");
+        // The clock of the opening waits for the first frame, whatever its size.
+        headless.picture(1000, 680);
         headless.resize(width, height);
+        for _ in 0..3 {
+            headless.advance(Duration::ZERO);
+        }
         Self {
             headless,
             window,

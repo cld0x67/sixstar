@@ -1,13 +1,14 @@
 //! The opening uses the same pixels on both renderers. Only the contour fields are
 //! baked; the lens samples the window itself, without the foreground stars.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::sync::Mutex;
 use std::thread;
+use std::time::Duration;
 
 use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, Timer};
 
 use crate::markup::{AppWindow, Opening};
 
@@ -97,7 +98,18 @@ pub(super) fn display(window: &AppWindow) {
         });
         let maps = OnceCell::new();
         let lens = RefCell::new(Lens::default());
+        let weak = window.as_weak();
+        let drawn = Cell::new(false);
         opening.on_draw(move |frame, phase, width, height, page| {
+            if !drawn.replace(true) {
+                // The timer runs once this frame is on the screen.
+                let weak = weak.clone();
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(window) = weak.upgrade() {
+                        window.global::<Opening<'_>>().set_drawn(true);
+                    }
+                });
+            }
             if phase >= 186. {
                 return page;
             }

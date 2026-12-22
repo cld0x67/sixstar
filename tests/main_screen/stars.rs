@@ -231,6 +231,24 @@ fn the_weave_cools_then_stays_blue_above_six_white_stars_and_through_the_push() 
 }
 
 #[test]
+fn a_slow_first_draw_loses_none_of_the_opening() {
+    let first = |wait| {
+        thread::spawn(move || {
+            let headless = HeadlessWindow::install();
+            let window = AppWindow::new().expect("create the window");
+            window.display(&screens::found());
+            window.show().expect("show the window");
+            headless.resize(1000, 680);
+            headless.advance(Duration::from_millis(wait));
+            headless.picture(1000, 680)
+        })
+        .join()
+        .expect("draw the first frame")
+    };
+    assert_eq!(first(400).difference(&first(0)), None);
+}
+
+#[test]
 fn six_successive_bottom_tips_release_a_star_every_seventy_milliseconds() {
     let opened = Opened::opening(&screens::empty(), SIZES[0]);
     let mut previous = 0;

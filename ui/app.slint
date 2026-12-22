@@ -43,6 +43,7 @@ export component AppWindow inherits Window {
 
     private property <bool> opening-started;
     private property <bool> opening-skipped;
+    private property <bool> awaits-first-draw;
     private property <float> clock: self.opening-started ? 173 : 0;
     private property <bool> opened: Opening.finished || self.opening-skipped || self.clock >= 173;
     private property <float> phase: self.opened ? 190 : Opening.phase(self.clock);
@@ -144,12 +145,20 @@ export component AppWindow inherits Window {
     // A surface too large for the lens snapshot opens at rest instead of cutting it short.
     Timer {
         interval: 0ms;
-        running: !root.opening-started && !root.opening-skipped;
+        running: !root.opening-started && !root.opening-skipped
+            && (!root.awaits-first-draw || Opening.drawn);
         triggered => {
             if (!Opening.can-open()) {
                 root.opening-skipped = true;
             } else if (root.clock >= 0) {
                 root.opening-started = true;
+                // Timers run before the desktop has the window, and its first frame can take
+                // hundreds of milliseconds more. Without motion the clock stands at its end
+                // already; with it, the clock waits for that frame.
+                if (root.clock < 173 && Opening.attached && !Opening.drawn) {
+                    root.opening-started = false;
+                    root.awaits-first-draw = true;
+                }
             }
         }
     }
