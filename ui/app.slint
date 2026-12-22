@@ -17,8 +17,7 @@ export {
 export { Size } from "theme.slint";
 
 export component AppWindow inherits Window {
-    // The rail, then the two columns of a page. Each width follows the window's width; a window
-    // wider than the largest measured one leaves the rest beside the columns.
+    // Extra width beyond the scaled layout stays beside the columns.
     private property <length> rail-width: Size.wide(148, 190, 248);
     private property <length> left-x: self.rail-width + Size.wide(20, 26, 56);
     private property <length> left-width: Size.wide(330, 438, 900);
@@ -84,22 +83,26 @@ export component AppWindow inherits Window {
         Size.window-width = self.width;
         Size.window-height = self.height;
     }
+    // Moving between displays can change the pixels without changing either logical length.
+    private property <float> display-scale: 1px / 1phx;
+    private property <float> interface-size: Size.interface;
+    changed display-scale => { self.refresh-opening(); }
+    changed interface-size => { self.refresh-opening(); }
     changed width => {
         Size.window-width = self.width;
-        if (!self.opened) {
-            if (self.opening-started && !Opening.can-open()) {
-                self.opening-skipped = true;
-            }
-            Opening.needs-page = true;
-        }
+        self.refresh-opening();
     }
     changed height => {
         Size.window-height = self.height;
+        self.refresh-opening();
+    }
+    function refresh-opening() {
         if (!self.opened) {
             if (self.opening-started && !Opening.can-open()) {
                 self.opening-skipped = true;
+            } else {
+                Opening.needs-page = true;
             }
-            Opening.needs-page = true;
         }
     }
 
@@ -352,25 +355,14 @@ export component AppWindow inherits Window {
         }
     }
 
-    if !root.opened && !root.capturing: Rectangle {
-        x: 0;
-        // Resolve fine detail at the actual display resolution as the lens comes into focus.
-        if root.phase > 178: Image {
-            width: parent.width;
-            height: parent.height;
-            source: Opening.page;
-            image-fit: fill;
-        }
-        if root.phase < 186: Image {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: root.phase < 154 ? min(root.width, root.height) : root.width;
-            height: root.height;
-            image-fit: fill;
-            opacity: 1 - Opening.ease(root.phase, 178, 186);
-            source: Opening.draw(root.clock, root.phase, self.width / 1phx,
-                self.height / 1phx, Opening.page);
-        }
+    if !root.opened && !root.capturing: Image {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: root.phase < 154 ? min(root.width, root.height) : root.width;
+        height: root.height;
+        image-fit: fill;
+        source: Opening.draw(root.clock, root.phase, self.width / 1phx,
+            self.height / 1phx, Opening.page);
     }
 
     // One row throughout. Its destination can move even on the last frame of the glide.

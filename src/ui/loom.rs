@@ -1,7 +1,7 @@
 //! The opening uses the same pixels on both renderers. Only the contour fields are
 //! baked; the lens samples the window itself, without the foreground stars.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
@@ -16,6 +16,9 @@ const PEARL: Ink = [249., 248., 255.];
 const BLUE: Ink = [51., 113., 255.];
 // Largest surface the lens snapshots: covers 8K (8192 by 4320), about 137 MiB RGBA.
 const SNAPSHOT_PIXELS: u64 = 36_000_000;
+const GRID: u32 = 720;
+const MAX_RAYS: usize = 64;
+const AXIS_Y: f32 = 0.5 - 50. / 1080.;
 
 pub(super) fn display(window: &AppWindow) {
     let opening = window.global::<Opening<'_>>();
@@ -82,9 +85,17 @@ pub(super) fn display(window: &AppWindow) {
             }
         });
         let maps = OnceCell::new();
+        let lens = RefCell::new(Lens::default());
         opening.on_draw(move |frame, phase, width, height, page| {
+            if phase >= 186. {
+                return page;
+            }
             let art = maps.get_or_init(Contours::load);
-            art.draw(frame, phase, width, height, page.to_rgba8().as_ref())
+            let mut lens = lens.borrow_mut();
+            if phase > 155. {
+                lens.focus_on(page.to_rgba8());
+            }
+            art.draw(frame, phase, width, height, &lens)
         });
     }
     opening.set_needs_page(true);
@@ -176,7 +187,7 @@ impl Contours {
         }
     }
 
-    fn draw(&self, frame: f32, t: f32, width: f32, height: f32, page: Option<&Page>) -> Image {
+    fn draw(&self, frame: f32, t: f32, width: f32, height: f32, lens: &Lens) -> Image {
         let pose = Pose::at(t);
         // The contours and paths keep the window's own resolution up to 4K; the
         // defocused page lens samples on a bounded grid inside `reveal`.
@@ -192,14 +203,13 @@ impl Contours {
             unit,
             pixels: pixels.make_mut_slice(),
         };
-        canvas.pixels.fill(Rgb8Pixel::new(31, 31, 43));
-        if (11.0..83.).contains(&t) {
-            self.mark(&mut canvas, t);
-        }
-        if t > 155.
-            && let Some(page) = page
-        {
-            canvas.reveal(page, t, &pose);
+        if t > 155. && !lens.levels.is_empty() {
+            canvas.reveal(lens, t, &pose);
+        } else {
+            canvas.pixels.fill(Rgb8Pixel::new(31, 31, 43));
+            if (11.0..83.).contains(&t) {
+                self.mark(&mut canvas, t);
+            }
         }
         if t < 176. {
             self.ribbons(&mut canvas, frame, t, &pose);
@@ -287,6 +297,196 @@ impl Contours {
     }
 }
 
+#[derive(Default)]
+struct Lens {
+    levels: Vec<Page>,
+}
+
+impl Lens {
+    fn focus_on(&mut self, page: Option<Page>) {
+        let Some(page) = page.filter(|p| !p.as_slice().is_empty()) else {
+            self.levels.clear();
+            return;
+        };
+        // The shared snapshot, not its dimensions, identifies the page. A new
+        // warning or a move to a different display can keep the same size.
+        if self.levels.first().is_some_and(|previous| {
+            previous.size() == page.size() && std::ptr::eq(previous.as_slice(), page.as_slice())
+        }) {
+            return;
+        }
+        self.levels.clear();
+        self.levels.push(page);
+        while let Some(last) = self.levels.last()
+            && (last.width() > 1 || last.height() > 1)
+        {
+            self.levels.push(halve(last));
+        }
+    }
+}
+
+// Four overlapping taps on each axis keep a thin stroke between sample centres.
+// Reuse the two shared columns of adjacent boxes, replicating the outermost pixel.
+fn halve(source: &Page) -> Page {
+    let mut next = Page::new(source.width().div_ceil(2), source.height().div_ceil(2));
+    let width = next.width() as usize;
+    let stride = source.width() as usize;
+    let last_row = source.height() as usize - 1;
+    let pixels = source.as_slice();
+    for (y, row) in next.make_mut_slice().chunks_exact_mut(width).enumerate() {
+        let y = 2 * y;
+        let rows = [y.saturating_sub(1), y, y + 1, y + 2]
+            .map(|i| &pixels[i.min(last_row) * stride..][..stride]);
+        let column = |x: usize| {
+            let x = x.min(stride - 1);
+            rows.iter().map(|line| packed(line[x])).sum::<u64>()
+        };
+        let mut pair = column(0) * 2;
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let right = column(2 * x + 1) + column(2 * x + 2);
+            *pixel = unpacked((pair + right + CHANNELS * 8) >> 4);
+            pair = right;
+        }
+    }
+    next
+}
+
+// Three independent lanes. Two six-bit interpolation weights applied to an
+// eight-bit channel, including rounding, fit in twenty bits.
+const CHANNELS: u64 = 1 | (1 << 21) | (1 << 42);
+const MASK: u64 = CHANNELS * 255;
+
+fn packed(pixel: Rgba8Pixel) -> u64 {
+    u64::from(pixel.r) | (u64::from(pixel.g) << 21) | (u64::from(pixel.b) << 42)
+}
+
+fn unpacked(value: u64) -> Rgba8Pixel {
+    let [r, g, b] = [0_u32, 21, 42].map(|shift| (value >> shift).to_le_bytes()[0]);
+    Rgba8Pixel::new(r, g, b, 255)
+}
+
+#[derive(Clone, Copy)]
+struct Tap {
+    low: usize,
+    high: usize,
+    weight: u64,
+}
+
+impl Tap {
+    fn at(position: f32, length: usize) -> Self {
+        // The last index of a very wide surface can round up as a float.
+        let position = position.max(0.);
+        let low = (position as usize).min(length - 1);
+        Self {
+            low,
+            high: (low + 1).min(length - 1),
+            weight: (position.fract() * 64.).round() as u64,
+        }
+    }
+
+    fn blend(self, a: u64, b: u64) -> u64 {
+        (64 - self.weight) * a + self.weight * b
+    }
+}
+
+struct Rows<'a> {
+    top: &'a [Rgba8Pixel],
+    bottom: &'a [Rgba8Pixel],
+    y: Tap,
+}
+
+impl<'a> Rows<'a> {
+    fn new(page: &'a Page, y: Tap) -> Self {
+        let stride = page.width() as usize;
+        let row = |i: usize| &page.as_slice()[i * stride..][..stride];
+        Self {
+            top: row(y.low),
+            bottom: row(y.high),
+            y,
+        }
+    }
+
+    fn sample(&self, x: Tap) -> u64 {
+        let line = |row: &[Rgba8Pixel]| x.blend(packed(row[x.low]), packed(row[x.high]));
+        ((self.y.blend(line(self.top), line(self.bottom)) + CHANNELS * 2048) >> 12) & MASK
+    }
+}
+
+struct Projection {
+    pixels: Page,
+    columns: Vec<Tap>,
+    rows: Vec<Tap>,
+}
+
+impl Projection {
+    fn new(page: &Page, w: f32, h: f32, blur: f32, zoom: f32, canvas: &Canvas<'_>) -> Self {
+        let cx = w / 2.;
+        let cy = h * AXIS_Y;
+        let shutter = 0.52 * blur;
+        let extent = shutter * cx.hypot(h - cy) / zoom;
+        // Integrate only on the bounded grid. Finer detail follows the same
+        // shutter centre (the integral of .8u + .2u^2), never the resting page.
+        let (pixels, scale) = if page.width().max(page.height()) > GRID || extent <= 1. {
+            (page.clone(), shutter.mul_add(-(7. / 15.), 1.) / zoom)
+        } else {
+            let count = (extent.ceil() as usize).clamp(2, MAX_RAYS);
+            let scales = (0..count).map(|i| {
+                let u = (i as f32 + 0.5) / count as f32;
+                (shutter * u).mul_add(-u.mul_add(0.2, 0.8), 1.) / zoom
+            });
+            (Self::integrate(page, cx, cy, scales), 1.)
+        };
+        let axis = |length: usize, span: f32, centre: f32, samples: u32| {
+            let step = span / length as f32;
+            (0..length)
+                .map(|i| {
+                    let d = (i as f32 + 0.5).mul_add(step, -centre);
+                    Tap::at(d.mul_add(scale, centre - 0.5), samples as usize)
+                })
+                .collect()
+        };
+        Self {
+            columns: axis(canvas.width, w, cx, page.width()),
+            rows: axis(canvas.height, h, cy, page.height()),
+            pixels,
+        }
+    }
+
+    fn integrate(page: &Page, cx: f32, cy: f32, scales: impl Iterator<Item = f32>) -> Page {
+        let mut result = Page::new(page.width(), page.height());
+        let w = page.width() as usize;
+        let h = page.height() as usize;
+        let mut sums = vec![0_u64; w];
+        let rays: Vec<_> = scales
+            .map(|scale| {
+                let columns: Vec<_> = (0..w)
+                    .map(|x| Tap::at((x as f32 + 0.5 - cx).mul_add(scale, cx - 0.5), w))
+                    .collect();
+                (scale, columns)
+            })
+            .collect();
+        let count = rays.len() as u64;
+        for (y, row) in result.make_mut_slice().chunks_exact_mut(w).enumerate() {
+            sums.fill(0);
+            for (scale, columns) in &rays {
+                let v = (y as f32 + 0.5 - cy).mul_add(*scale, cy - 0.5);
+                let rows = Rows::new(page, Tap::at(v, h));
+                for (sum, &x) in sums.iter_mut().zip(columns) {
+                    *sum += rows.sample(x);
+                }
+            }
+            for (pixel, &sum) in row.iter_mut().zip(&sums) {
+                let [r, g, b] = [0, 21, 42].map(|shift| {
+                    let total = (sum >> shift) & 0xffff;
+                    u8::try_from((total + count / 2) / count).expect("mean of byte channels")
+                });
+                *pixel = Rgba8Pixel::new(r, g, b, 255);
+            }
+        }
+        result
+    }
+}
+
 struct Canvas<'a> {
     width: usize,
     height: usize,
@@ -314,121 +514,92 @@ impl Canvas<'_> {
         }
     }
 
-    fn reveal(&mut self, page: &Page, t: f32, pose: &Pose) {
-        let (sin, cos) = pose.angle.to_radians().sin_cos();
+    fn reveal(&mut self, lens: &Lens, t: f32, pose: &Pose) {
         let blur = (1. - ease(t, 165., 186.)).powf(1.6);
         let zoom = (1. - ease(t, 158., 185.)).powf(1.25).mul_add(0.27, 1.);
         let exposure = blur.powf(1.4).mul_add(0.82, 1.);
+        let page = &lens.levels[0];
+        // Each halving adds the variance of four adjacent pixels (5/4) at
+        // the preceding pitch. The sum to pitch p is 5*(p*p - 1)/12.
+        let sigma = 9.6 * page.height() as f32 / 1080.;
+        let defocus = 0.5 * (2.4 * sigma * sigma).mul_add(blur, 1.).log2();
+        // Above the integration budget, keep the footprint of the radial
+        // sweep (variance length^2/12) until it fits the finer levels.
+        let w = page.width() as f32;
+        let h = page.height() as f32;
+        let extent = 0.52 * blur * (w / 2.).hypot(h * (1. - AXIS_Y)) / zoom;
+        let grid = (w.max(h) / GRID as f32).log2().ceil();
+        let sweep = 0.5 * (extent / 5.).mul_add(extent, 1.).log2();
+        // Keep even the finer footprint wide enough for adjacent samples
+        // to overlap at the far corner of an ultrawide window.
+        let spacing = (2. * extent / MAX_RAYS as f32).max(1.).log2();
+        let last = lens.levels.len() - 1;
+        let detail = defocus.max(sweep.min(grid)).max(spacing).min(last as f32);
+        let level = detail.floor() as usize;
+        let [fine, coarse] = [level, (level + 1).min(last)].map(|index| {
+            let pitch = (1_u32 << index) as f32;
+            let width = page.width() as f32 / pitch;
+            let height = page.height() as f32 / pitch;
+            Projection::new(&lens.levels[index], width, height, blur, zoom, self)
+        });
+        let weight = (detail.fract() * 4096.).round() as u64;
+        let exposed: [_; 256] = std::array::from_fn(|c| (c as f32 * exposure).round() as u8);
+        let (sin, cos) = pose.angle.to_radians().sin_cos();
         let feather = 2. + (0.04 * pose.radius).min(97.);
         let rim = ease(t, 158., 166.) * (1. - ease(t, 171., 177.));
         let opacity = ease(t, 155., 166.);
         let radius = 0.448 * pose.radius;
-        let span = self.height as f32 * self.unit;
-        let width = self.width as f32 * self.unit;
+        let unit = self.unit;
         let bounds = if t < 176. {
+            self.pixels.fill(Rgb8Pixel::new(31, 31, 43));
             feather.mul_add(3., radius)
         } else {
-            width.max(span)
+            self.width.max(self.height) as f32 * unit
         };
-        let w = page.width() as usize;
-        let h = page.height() as usize;
-        let source = page.as_slice();
-        let samples: [_; 12] = std::array::from_fn(|i| {
-            let u = i as f32 / 11.;
-            let (dy, dx) = (i as f32 * 2.4).sin_cos();
-            let scale = (0.52 * blur * u).mul_add(-u, 1.) / zoom;
-            let sx = w as f32 / width;
-            let sy = h as f32 / span;
-            let ox = (dx * 9.6).mul_add(blur, width / 2.) * sx;
-            let oy = (dy * 9.6).mul_add(blur, span / 2. - 50.) * sy;
-            (scale * sx, scale * sy, ox, oy)
-        });
-        // The page is defocused here: its twelve rays run on a bounded lens grid
-        // while the hexagon edge and ring keep the canvas's own resolution.
-        let unit = self.unit;
-        let canvas_w = self.width as f32;
-        let canvas_h = self.height as f32;
-        let lens_scale = (720. / canvas_w.max(canvas_h)).min(1.);
-        let lens_w = (canvas_w * lens_scale).round().max(1.) as u32;
-        let lens_h = (canvas_h * lens_scale).round().max(1.) as u32;
-        let lens_width = lens_w as f32;
-        let lens_height = lens_h as f32;
-        let to_lens_x = |x: f32| (x / unit + canvas_w / 2.) * lens_width / canvas_w - 0.5;
-        let to_lens_y = |y: f32| (y / unit + canvas_h / 2.) * lens_height / canvas_h - 0.5;
-        let left = to_lens_x(pose.x - bounds)
-            .floor()
-            .clamp(0., lens_width - 1.) as usize;
-        let right = to_lens_x(pose.x + bounds).ceil().clamp(0., lens_width - 1.) as usize;
-        let top = to_lens_y(pose.y - bounds)
-            .floor()
-            .clamp(0., lens_height - 1.) as usize;
-        let bottom = to_lens_y(pose.y + bounds)
-            .ceil()
-            .clamp(0., lens_height - 1.) as usize;
-        let mut lens_pixels = Map::new(lens_w, lens_h);
-        {
-            let lens = lens_pixels.make_mut_slice();
-            for row in top..=bottom {
-                let y = ((row as f32 + 0.5) * canvas_h / lens_height - canvas_h / 2.) * unit;
-                for column in left..=right {
-                    let x = ((column as f32 + 0.5) * canvas_w / lens_width - canvas_w / 2.) * unit;
-                    let mut channels = [0_u32; 3];
-                    for &(sx, sy, ox, oy) in &samples {
-                        let sample_column = (x.mul_add(sx, ox) as usize).min(w - 1);
-                        let sample_row = ((y + 50.).mul_add(sy, oy) as usize).min(h - 1);
-                        let p = source[sample_row * w + sample_column];
-                        channels[0] += u32::from(p.r);
-                        channels[1] += u32::from(p.g);
-                        channels[2] += u32::from(p.b);
-                    }
-                    let measured = channels.map(|c| (c as f32 / 12.).round() as u8);
-                    lens[row * lens_w as usize + column] =
-                        Rgb8Pixel::new(measured[0], measured[1], measured[2]);
+        let cx = (self.width as f32 - 1.).mul_add(0.5, pose.x / unit);
+        let cy = (self.height as f32 - 1.).mul_add(0.5, pose.y / unit);
+        let left = ((cx - bounds / unit) as usize).min(self.width);
+        let end = ((cx + bounds / unit).ceil() as usize).min(self.width);
+        for (row, line) in self.pixels.chunks_exact_mut(self.width).enumerate() {
+            let y = (row as f32 - cy) * unit;
+            if y.abs() > bounds {
+                continue;
+            }
+            let a = Rows::new(&fine.pixels, fine.rows[row]);
+            let b = Rows::new(&coarse.pixels, coarse.rows[row]);
+            for (column, pixel) in line.iter_mut().enumerate().take(end).skip(left) {
+                let projected = || {
+                    let p = a.sample(fine.columns[column]);
+                    let q = b.sample(coarse.columns[column]);
+                    let sum = p * (4096 - weight) + q * weight;
+                    let colour = unpacked((sum + CHANNELS * 2048) >> 12);
+                    let [r, g, b] = [colour.r, colour.g, colour.b].map(|c| exposed[usize::from(c)]);
+                    Rgb8Pixel::new(r, g, b)
+                };
+                if t >= 177. {
+                    *pixel = projected();
+                    continue;
                 }
+                let x = (column as f32 - cx) * unit;
+                let u = y.mul_add(sin, x * cos).abs();
+                let v = x.mul_add(-sin, y * cos).abs();
+                let d = radius.mul_add(-0.866_025_4, v.max(v.mul_add(0.5, 0.866_025_4 * u)));
+                let mask = if t >= 176. {
+                    1.
+                } else {
+                    opacity * (1. - ease(d, -1.7 * feather, 1.7 * feather))
+                };
+                let ink = if mask > 0. {
+                    mix(DARK, rgb(projected()), mask)
+                } else {
+                    DARK
+                };
+                let edge = (d / feather).abs();
+                let lit = light(ink, [63., 155., 255.], rim * (1. - ease(edge, 0., 2.7)));
+                let [r, g, b] = lit.map(|c| c.round() as u8);
+                *pixel = Rgb8Pixel::new(r, g, b);
             }
         }
-        let lens = lens_pixels.as_slice();
-        let lens_w = lens_w as usize;
-        self.paint(pose.x, pose.y, bounds, |x, y, _| {
-            let u = y.mul_add(sin, x * cos).abs();
-            let v = x.mul_add(-sin, y * cos).abs();
-            let d = radius.mul_add(-0.866_025_4, v.max(v.mul_add(0.5, 0.866_025_4 * u)));
-            let edge = (d / feather).abs();
-            let mask = if t >= 176. {
-                1.
-            } else {
-                opacity * (1. - ease(d, -1.7 * feather, 1.7 * feather))
-            };
-            let result = if mask > 0. {
-                let fx = to_lens_x(x + pose.x).clamp(left as f32, right as f32);
-                let fy = to_lens_y(y + pose.y).clamp(top as f32, bottom as f32);
-                let x0 = fx.floor() as usize;
-                let y0 = fy.floor() as usize;
-                let x1 = (x0 + 1).min(right);
-                let y1 = (y0 + 1).min(bottom);
-                let tx = fx - x0 as f32;
-                let ty = fy - y0 as f32;
-                let tl = lens[y0 * lens_w + x0];
-                let tr = lens[y0 * lens_w + x1];
-                let bl = lens[y1 * lens_w + x0];
-                let br = lens[y1 * lens_w + x1];
-                let mut channels = [0_f32; 3];
-                for (index, value) in channels.iter_mut().enumerate() {
-                    let pick = |p: Rgb8Pixel| match index {
-                        0 => f32::from(p.r),
-                        1 => f32::from(p.g),
-                        _ => f32::from(p.b),
-                    };
-                    let upper = (pick(tr) - pick(tl)).mul_add(tx, pick(tl));
-                    let lower = (pick(br) - pick(bl)).mul_add(tx, pick(bl));
-                    *value = (lower - upper).mul_add(ty, upper);
-                }
-                mix(DARK, channels.map(|c| (c * exposure).min(255.)), mask)
-            } else {
-                DARK
-            };
-            light(result, [63., 155., 255.], rim * (1. - ease(edge, 0., 2.7)))
-        });
     }
 }
 
@@ -449,4 +620,124 @@ fn sample(map: &Map, x: f32, y: f32) -> Ink {
     let pixels = map.as_slice();
     let line = |offset: usize| mix(rgb(pixels[offset]), rgb(pixels[offset + 1]), a.fract());
     mix(line(index), line(index + side), b.fract()).map(|v| v / 255.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contraction_reverses_at_the_last_tip_before_the_push() {
+        for (phase, radius) in [(153., 73.619), (154., 73.14), (155., 75.785)] {
+            assert!((Pose::at(phase).radius - radius).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn the_lens_preserves_each_channel_and_replaces_equal_sized_pages() {
+        let mut lens = Lens::default();
+        for (width, height) in [(1, 1), (1, 9), (9, 1), (719, 17), (720, 17), (721, 17)] {
+            let mut page = Page::new(width, height);
+            let mut output = Map::new(width, height);
+            let mut canvas = Canvas {
+                width: width as usize,
+                height: height as usize,
+                unit: 1080. / height as f32,
+                pixels: output.make_mut_slice(),
+            };
+            for (r, g, b) in [(255, 0, 128), (0, 255, 1), (17, 53, 255)] {
+                page.make_mut_slice().fill(Rgba8Pixel::new(r, g, b, 255));
+                for phase in [185., 186.] {
+                    lens.focus_on(Some(page.clone()));
+                    canvas.reveal(&lens, phase, &Pose::at(phase));
+                    assert_eq!(
+                        canvas.pixels,
+                        vec![Rgb8Pixel::new(r, g, b); width as usize * height as usize]
+                    );
+                }
+            }
+            for absent in [None, Some(Page::new(0, height)), Some(Page::new(width, 0))] {
+                lens.focus_on(Some(page.clone()));
+                lens.focus_on(absent);
+                assert_eq!(lens.levels.len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn an_odd_edge_contributes_to_the_filtered_page_on_both_axes() {
+        let mut page = Page::new(3, 3);
+        page.make_mut_slice()[0] = Rgba8Pixel::new(255, 0, 0, 255);
+        page.make_mut_slice()[2] = Rgba8Pixel::new(0, 255, 0, 255);
+        page.make_mut_slice()[8] = Rgba8Pixel::new(0, 0, 255, 255);
+        let reduced = halve(&page);
+        assert_eq!(
+            reduced.as_slice(),
+            [
+                Rgba8Pixel::new(64, 32, 16, 255),
+                Rgba8Pixel::new(0, 96, 48, 255),
+                Rgba8Pixel::new(0, 0, 48, 255),
+                Rgba8Pixel::new(0, 0, 143, 255),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_aperture_moves_over_a_fixed_optical_axis() {
+        let mut page = Page::new(720, 540);
+        let (rows, _) = page.make_mut_slice().as_chunks_mut::<720>();
+        for (y, row) in rows.iter_mut().enumerate() {
+            let green = y.to_le_bytes()[0].wrapping_sub(200);
+            row.fill(Rgba8Pixel::new(0, green, 0, 255));
+        }
+        let mut output = Map::new(720, 540);
+        let mut canvas = Canvas {
+            width: 720,
+            height: 540,
+            unit: 2.,
+            pixels: output.make_mut_slice(),
+        };
+        let mut lens = Lens::default();
+        lens.focus_on(Some(page));
+        canvas.reveal(&lens, 165., &Pose::at(165.));
+        // A linear ramp at the focus is invariant under a centred blur and zoom.
+        // Its green value is 44.5 before exposure and the aperture fade.
+        let focus = canvas.pixels[245 * 720 + 360];
+        assert!(focus.g.abs_diff(80) <= 3, "off axis: {focus:?}");
+    }
+
+    #[test]
+    fn a_thin_stroke_has_one_unbroken_radial_trail_and_one_sharp_image() {
+        let mut page = Page::new(720, 486);
+        for row in page.make_mut_slice().as_chunks_mut::<720>().0 {
+            row.fill(Rgba8Pixel::new(0, 0, 0, 255));
+            row[444..447].fill(Rgba8Pixel::new(255, 255, 255, 255));
+        }
+        let mut output = Map::new(720, 486);
+        let mut canvas = Canvas {
+            width: 720,
+            height: 486,
+            unit: 1080. / 486.,
+            pixels: output.make_mut_slice(),
+        };
+        // At the horizontal focus line the stroke 85 px right of centre
+        // projects from about 95 to 150 px at the height of the push.
+        let mut lens = Lens::default();
+        lens.focus_on(Some(page.clone()));
+        canvas.reveal(&lens, 171., &Pose::at(171.));
+        let trail = &canvas.pixels[220 * 720..221 * 720];
+        let brightest = trail[450..475].iter().map(|p| p.g).max().unwrap();
+        assert!((25..=160).contains(&brightest));
+        for (x, pair) in trail[456..504].windows(2).enumerate() {
+            assert!(pair[0].g > 2, "gap at {}", 456 + x);
+            assert!(pair[1].g <= pair[0].g + 3, "second stroke at {}", 457 + x);
+        }
+        canvas.reveal(&lens, 186., &Pose::at(186.));
+        for (actual, expected) in canvas.pixels.iter().zip(page.as_slice()) {
+            assert_eq!(
+                [actual.r, actual.g, actual.b],
+                [expected.r, expected.g, expected.b]
+            );
+        }
+    }
 }

@@ -1295,10 +1295,10 @@ component LogsSection inherits Rectangle {
 
         // Room on the right for its bar, inside the box.
         lines := Scroller {
-            x: 1px;
-            y: 1px;
-            width: parent.width - 2px - 16 * Size.px;
-            height: parent.height - 2px;
+            x: Size.surface-pixel;
+            y: Size.surface-pixel;
+            width: parent.width - 2 * self.x - 16 * Size.px;
+            height: parent.height - 2 * self.y;
             content-height: SettingsView.log.length * root.line-height + 18 * Size.px;
             // Only the lines in view are drawn: a log can hold millions.
             property <int> shown: ceil(self.height / root.line-height) + 1;

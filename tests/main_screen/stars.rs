@@ -14,7 +14,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition};
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::Edges;
+use crate::common::tree::{self, Edges};
 use crate::common::{HeadlessWindow, Picture, Rgb};
 use crate::opened::Opened;
 
@@ -253,6 +253,28 @@ fn six_successive_bottom_tips_release_a_star_every_seventy_milliseconds() {
 }
 
 #[test]
+fn the_white_row_holds_until_the_glide_then_leaves_as_the_weave_contracts() {
+    let opened = Opened::opening(&screens::found(), (1000, 680));
+    let mut elapsed = Duration::ZERO;
+    let mut row = |frame| {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        opened
+            .headless
+            .picture(1000, 680)
+            .white_box(200..720, 390..550)
+            .expect("a white row below the weave")
+    };
+    let held = row(130);
+    assert_eq!(row(131), held);
+    let moving = row(134);
+    assert!(moving[2] >= held[2] + 4 && moving[2] <= held[2] + 8);
+    assert!(moving[1] < held[1]);
+}
+
+#[test]
 fn opening_beats_at_window_and_display_sizes() {
     let dir = pictures();
     for (width, height) in [(760, 560), (1000, 680), (2560, 1440)] {
@@ -290,6 +312,211 @@ fn opening_beats_at_window_and_display_sizes() {
             .join()
             .expect("draw the opening");
         }
+    }
+}
+
+#[test]
+fn the_push_softens_the_path_and_chevron_then_hands_over_a_sharp_page() {
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    let opened = Opened::opening(&screen, (1000, 680));
+    let dir = pictures().join("focus");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let mut elapsed = Duration::ZERO;
+    let mut draw = |frame| {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let picture = opened.headless.picture(1000, 680);
+        picture.write(&dir.join(format!("ready-{frame:03}.ppm")));
+        picture
+    };
+    let aperture = draw(148);
+    assert_eq!(aperture.pixel(20, 100), DARK);
+    assert!(aperture.pixel(500, 315)[1] > 220);
+    let push = draw(154);
+    // In the aperture the white bar and dark path field are distinct, but neither
+    // the path's strokes nor the arrow's edges should repeat along the zoom.
+    assert_eq!(push.pixel(400, 315), [255; 3]);
+    assert!(push.pixel(500, 198)[1] < 85);
+    for (name, columns, rows) in [("path", 372..416, 181..211), ("arrow", 646..692, 301..333)] {
+        for y in rows {
+            for x in columns.clone() {
+                let step = push.pixel(x, y)[1].abs_diff(push.pixel(x + 2, y)[1]);
+                assert!(step <= 8, "{name}: hard edge of {step} at {x},{y}");
+            }
+        }
+    }
+    let resting = settled(&screen, (1000, 680));
+    let page = Edges {
+        left: 0.0,
+        top: 0.0,
+        right: 1000.0,
+        bottom: 520.0,
+    };
+    let mut previous = push;
+    for frame in [157, 159, 161, 163, 165] {
+        let picture = draw(frame);
+        assert!(
+            differs_inside(&picture, &resting, page),
+            "early cut at {frame}"
+        );
+        assert!(
+            differs_inside(&picture, &previous, page),
+            "frozen at {frame}"
+        );
+        previous = picture;
+    }
+    let focused = draw(169);
+    assert!(!differs_inside(&focused, &resting, page));
+    assert_eq!(opened.controls(), []);
+    assert_eq!(draw(173).difference(&resting), None);
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+}
+
+#[test]
+fn focus_projects_the_page_once_until_the_stars_land() {
+    let screen = screens::found();
+    let opened = Opened::opening(&screen, (1000, 680));
+    let resting = settled(&screen, (1000, 680));
+    let mut elapsed = Duration::ZERO;
+    for frame in [154, 161, 162, 163, 164, 165, 166, 167, 168, 169, 172] {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let picture = opened.headless.picture(1000, 680);
+        let images = tree::images(&opened.window);
+        let [(area, _)] = images.as_slice() else {
+            panic!("{} page images at frame {frame}", images.len());
+        };
+        assert_eq!(
+            *area,
+            Edges {
+                left: 0.,
+                top: 0.,
+                right: 1000.,
+                bottom: 680.,
+            }
+        );
+        // The zoom moves the rail left. Its old edge must not reappear behind it.
+        if (162..=164).contains(&frame) {
+            assert!(picture.pixel(190, 490)[0] > 60, "page missing at {frame}");
+            assert!(picture.pixel(188, 490)[0] > 60, "rail ghost at {frame}");
+        }
+        if frame >= 169 {
+            assert!(!differs_inside(
+                &picture,
+                &resting,
+                Edges {
+                    bottom: 520.,
+                    ..*area
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn changing_displays_during_focus_replaces_the_snapshot_even_at_the_same_logical_size() {
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    let opened = Opened::opening(&screen, (1000, 680));
+    opened.headless.advance(at(154));
+    let push = opened.headless.picture(1000, 680);
+    assert_ne!(push.pixel(500, 340), DARK);
+    let mut elapsed = at(154);
+    for (frame, scale, width, height) in [
+        (158, 1.25, 1250, 850),
+        (165, 1.5, 1500, 1020),
+        (170, 2.0, 2000, 1360),
+    ] {
+        opened.headless.set_scale(scale);
+        opened.headless.resize(width, height);
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let moved = opened.headless.picture(width, height);
+        let same = screen.clone();
+        let fresh = thread::spawn(move || {
+            let reference = Opened::opening(&same, (1000, 680));
+            reference.headless.set_scale(scale);
+            reference.headless.resize(width, height);
+            reference.headless.advance(at(frame));
+            reference.headless.picture(width, height)
+        })
+        .join()
+        .expect("open on the destination display");
+        assert_eq!(moved.difference(&fresh), None, "{scale} at {frame}");
+    }
+}
+
+#[test]
+fn the_desktop_push_lands_on_the_live_stars_at_the_resized_scale() {
+    let dir = pictures().join("focus");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    let opened = Opened::opening(&screen, (2560, 1440));
+    opened.headless.advance(at(148));
+    opened.headless.picture(2560, 1440);
+    opened.headless.resize(3840, 2160);
+    let mut elapsed = at(148);
+    for frame in [154, 159, 165, 170, 173] {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let picture = opened.headless.picture(3840, 2160);
+        picture.write(&dir.join(format!("desktop-{frame:03}.ppm")));
+        if frame >= 170 {
+            let stars = opened.stars().edges;
+            assert!(stars.is_near(Edges {
+                left: 456.0,
+                top: 1965.0,
+                right: 1222.8,
+                bottom: 2073.0
+            }));
+            for x in [510, 642, 774, 905, 1037, 1169] {
+                assert!(picture.pixel(x, 2019)[0] > 230, "{frame}: no star at {x}");
+            }
+        }
+        if frame == 173 {
+            assert_eq!(picture.difference(&settled(&screen, (3840, 2160))), None);
+            assert_fills(&opened, &picture, [1.0; 6], "desktop landing");
+        }
+    }
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    opened.headless.click(opened.control("Play").edges.centre());
+    assert_eq!(opened.events(), [Event::Play]);
+}
+
+#[test]
+fn the_snapshot_limit_applies_at_start_and_on_a_display_move() {
+    for (initial, resized, at_rest) in [
+        ((6000, 6000), None, false),
+        ((6000, 6001), None, true),
+        ((1000, 680), Some((6000, 6001)), true),
+    ] {
+        thread::spawn(move || {
+            let opened = Opened::opening(&screens::found(), initial);
+            if let Some((width, height)) = resized {
+                assert_eq!(opened.controls(), []);
+                opened.headless.resize(width, height);
+            }
+            opened.headless.advance(at(10));
+            assert_eq!(opened.controls().is_empty(), !at_rest);
+            if at_rest {
+                assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+                opened.headless.click(opened.control("Play").edges.centre());
+                assert_eq!(opened.events(), [Event::Play]);
+            } else {
+                opened.headless.press(Key::Return);
+                assert_eq!(opened.events(), []);
+                assert!(opened.control("Play").enabled);
+            }
+        })
+        .join()
+        .expect("inspect the surface without taking a snapshot");
     }
 }
 
@@ -565,6 +792,7 @@ fn with_less_motion_the_window_opens_on_its_end_picture() {
                 !window.window().has_active_animations(),
                 "{what}: something moves"
             );
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
             // A fill change and the glow end at once too.
             let mut emptier = screen.clone();
             emptier.exe = Slot::Empty;

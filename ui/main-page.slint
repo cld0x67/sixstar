@@ -268,10 +268,9 @@ component MatchList inherits Rectangle {
         note == "" ? (root.row-height - 19 * Size.px) / 2 : 5 * Size.px
     }
 
-    height: self.matches.length == 0 ? 0px
-        : min(self.matches.length, self.rows-shown) * self.row-height + 2px;
+    height: flick.height + 2 * self.border-width;
     background: Theme.ink.with-alpha(46%);
-    border-width: self.matches.length == 0 ? 0px : 1px;
+    border-width: self.matches.length == 0 ? 0px : Size.surface-pixel;
     border-color: Theme.white.with-alpha(14%);
 
     changed matches => {
@@ -294,10 +293,10 @@ component MatchList inherits Rectangle {
     }
 
     flick := Flickable {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px - root.bar-room;
-        height: parent.height - 2px;
+        x: root.border-width;
+        y: root.border-width;
+        width: parent.width - 2 * self.x - root.bar-room;
+        height: min(root.matches.length, root.rows-shown) * root.row-height;
         content-height: root.matches.length * root.row-height;
 
         for match[index] in root.matches: MatchRow {

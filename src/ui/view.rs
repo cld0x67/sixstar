@@ -268,8 +268,17 @@ impl AppWindow {
         let offered = sizes_that_fit(smallest, display);
         let drawn = kept.min(offered.saturating_sub(1));
         let settings = self.global::<SettingsView<'_>>();
+        let sizes = settings.get_interface_sizes();
+        // A drag can send many moves on one display. The choices are always a
+        // prefix of INTERFACE_SIZES, but an initial resize may still be pending.
+        if !size.get_unbounded()
+            && sizes.row_count() == offered
+            && usize::try_from(settings.get_interface_size()) == Ok(drawn)
+        {
+            return;
+        }
         replace(
-            &settings.get_interface_sizes(),
+            &sizes,
             INTERFACE_SIZES
                 .iter()
                 .take(offered)
@@ -318,7 +327,6 @@ impl AppWindow {
 
     /// Shows the interface size again for the display the window stands on now: the sizes on
     /// offer follow that display, and a window sized before anybody knew it is held to it.
-    #[cfg(target_os = "linux")]
     pub(super) fn fit_display(&self) {
         let kept = self.global::<Size<'_>>().get_kept();
         self.show_interface_size(usize::try_from(kept).unwrap_or(0));
