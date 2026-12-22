@@ -283,6 +283,23 @@ jobs:
         run: |
           cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
           cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
+      # The drawing tests share rows between threads: ten release rounds on this branch alone.
+      - name: repeat the drawing tests 10 times
+        if: always() && runner.os == 'Linux' && github.ref == 'refs/heads/dev-w14-loom'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          failed=0
+          # Each test runs by its own full name, so a missing one fails the step.
+          for test in \
+            a_large_window_draws_the_push_with_the_pixels_of_a_small_one \
+            an_enlarged_picture_runs_evenly_between_its_pixels \
+            the_stage_around_the_weave_leaves_out_only_bare_ground \
+            the_push_looks_the_same_drawn_small_and_enlarged; do
+            cargo nextest run --locked --release --lib -E "test(=ui::loom::tests::$test)" \
+              --stress-count 10 --no-tests fail --no-fail-fast || failed=1
+          done
+          exit "$failed"
       # Every leg above is --release, where debug_assertions is off and
       # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
       # gated on it cannot run at all, so the local gate was catching regressions
