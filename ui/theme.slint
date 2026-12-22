@@ -59,9 +59,13 @@ export global Size {
     in-out property <length> window-width: 1000px;
     in-out property <length> window-height: 680px;
 
-    /// The window in the design's pixels.
-    private property <float> design-width: self.window-width / 1px / self.interface;
-    private property <float> design-height: self.window-height / 1px / self.interface;
+    // Enlarge the entire measured layout only where both dimensions have room.
+    // This factor belongs to the contents, not the size requested from the desktop.
+    out property <length> surface-pixel: 1px * max(1,
+        min(self.window-width / 2560px, self.window-height / 1440px));
+    private property <length> unit: self.surface-pixel * self.interface;
+    private property <float> design-width: self.window-width / self.unit;
+    private property <float> design-height: self.window-height / self.unit;
     /// 0 at 760 wide and below, 1 at 1000, 2 at 2560 and above.
     out property <float> across: self.step(self.design-width, 760, 1000, 2560);
     private property <float> down: self.step(self.design-height, 560, 680, 1440);
@@ -73,11 +77,11 @@ export global Size {
     /// The way from the measured window up to the largest one: 0 to 1.
     out property <float> large: max(self.both, 1) - 1;
     /// One pixel of the design. At 2560 by 1440 the design is drawn 1.28 times as large.
-    out property <length> px: 1px * self.interface * (1 + 0.28 * self.large);
+    out property <length> px: self.unit * (1 + 0.28 * self.large);
     /// A border's width: one pixel of the design, and never under one pixel of the window. Slint's
     /// software renderer leaves out a border thinner than a screen pixel (no outline on an off
     /// switch at 75 and 90 percent, measured on CI's pictures of 2026-12-17).
-    out property <length> edge: max(1px, self.px);
+    out property <length> edge: max(self.surface-pixel, self.px);
 
     pure function step(value: float, small: float, base: float, large: float) -> float {
         value <= base
@@ -96,14 +100,13 @@ export global Size {
     public pure function at3(small: float, base: float, large: float) -> length {
         (self.both <= 1
             ? small + (base - small) * self.both
-            : base + (large - base) * (self.both - 1)) * 1px * self.interface
+            : base + (large - base) * (self.both - 1)) * self.unit
     }
 
-    /// A width that follows the window's width alone: `small` at 760, `base` at 1000 and `large`
-    /// at 2560, each in the window's own pixels.
+    /// Widths interpolate across the design even in a short window.
     public pure function wide(small: float, base: float, large: float) -> length {
         (self.across <= 1
             ? small + (base - small) * self.across
-            : base + (large - base) * (self.across - 1)) * 1px * self.interface
+            : base + (large - base) * (self.across - 1)) * self.unit
     }
 }

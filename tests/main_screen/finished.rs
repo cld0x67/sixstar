@@ -1,7 +1,6 @@
 //! The slots and More settings, finished: pictures of each state, and how their controls look and
 //! move.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -152,7 +151,7 @@ fn field_around(opened: &Opened, text: &str) -> Option<Edges> {
 }
 
 /// The square switch of 40 by 22 in the row or control of this name.
-fn switch_box(opened: &Opened, name: &str) -> Edges {
+pub(crate) fn switch_box(opened: &Opened, name: &str) -> Edges {
     let control = opened.control(name).edges;
     painted(&opened.window)
         .into_iter()
@@ -212,8 +211,7 @@ fn folder_field(opened: &Opened) -> Edges {
     slot_field(opened, "Game folder")
 }
 
-/// One slot's field: its screen, its slot's title, the button it stands beside and that button's
-/// event, and a text that stands inside it where it shows one.
+/// The field is the button, including when the slot has no path.
 struct SlotFieldCase {
     what: &'static str,
     screen: Screen,
@@ -439,8 +437,7 @@ fn fill_of_arrow(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
     }
 }
 
-/// The line under a text button, near its start where it is strongest.
-fn line_of(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
+fn button_edge(name: &'static str) -> impl Fn(&Opened, &Picture) -> Rgb {
     move |opened: &Opened, picture: &Picture| {
         let button = opened.control(name).edges;
         pixel(picture, (button.left + 4.0, button.bottom - 1.0))
@@ -507,10 +504,13 @@ fn changes() -> Vec<Change> {
             text_colour("OPEN WINECFG"),
         ),
         Change::new(
-            "folders: text button under the pointer",
+            "folders: data path under the pointer",
             folders,
             point_at("Change data folder"),
-            text_colour("CHANGE"),
+            |opened: &Opened, picture: &Picture| {
+                let path = opened.control("Change data folder").edges;
+                pixel(picture, (path.centre().0, path.top))
+            },
         ),
         Change::new(
             "updates: text button under the pointer",
@@ -528,7 +528,7 @@ fn changes() -> Vec<Change> {
             "advanced: text button turning usable",
             recommended,
             show(advanced.clone()),
-            line_of("Back to recommended"),
+            button_edge("Back to recommended"),
         ),
         Change::new(
             "advanced: text button under the pointer",
@@ -717,12 +717,7 @@ fn each_path_stands_in_a_field_of_its_own() {
             if let Some(note) = note {
                 assert!(opened.text(note).edges.top >= field.bottom, "{what}");
             }
-            let button = opened.control(button).edges;
-            let (_, middle) = button.centre();
-            assert!(
-                button.left >= field.right && field.top < middle && middle < field.bottom,
-                "{what}: {button:?} not beside {field:?}"
-            );
+            assert_eq!(opened.control(button).edges, field, "{what}: the hit area");
 
             // Its own fill, darker than the page beside it, and an edge that shows.
             let (_, centre) = field.centre();
@@ -763,10 +758,7 @@ fn an_empty_slot_shows_its_hint_inside_its_field() {
         for (hint, button) in hints {
             let field = field_around(&opened, hint)
                 .unwrap_or_else(|| panic!("{what}: {hint} stands in no field"));
-            assert!(
-                field.right <= opened.control(button).edges.left,
-                "{what}: {hint}"
-            );
+            assert_eq!(field, opened.control(button).edges, "{what}: {hint}");
         }
         let field = field_around(&opened, hints[0].0).expect("the folder's field");
         let spot = (field.left + 4.0, field.centre().1);
@@ -820,7 +812,7 @@ fn a_refused_path_shows_its_field_in_the_error_colour() {
 }
 
 #[test]
-fn a_field_lights_up_under_the_pointer_and_with_the_ring_on_its_button() {
+fn a_field_lights_up_under_the_pointer_and_on_keyboard_focus() {
     let path = "/mnt/games/my-game";
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
@@ -856,7 +848,7 @@ fn a_field_lights_up_under_the_pointer_and_with_the_ring_on_its_button() {
 }
 
 /// The line of markup sets no duration or easing of its own: it takes the main screen's, or it is
-/// where the main screen's are set, or it moves the six stars, whose pop-in, glide, fill and glow
+/// where the main screen's are set, or it moves the six stars, whose flight, glide, fill and glow
 /// take the times their own design gives them: their file, and the clock of the window's opening.
 fn takes_the_shared_motion(file: &Path, line: &str) -> bool {
     let line = line.trim();
@@ -1230,7 +1222,6 @@ fn every_field_stands_on_the_left_column_with_its_label_note_separator_and_play(
             ],
         ),
     ];
-    let mut gaps: HashMap<(&str, &str), f32> = HashMap::new();
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
@@ -1279,19 +1270,8 @@ fn every_field_stands_on_the_left_column_with_its_label_note_separator_and_play(
                         "{what}: separator {line:?} against label {label:?}"
                     );
                 }
-                let button = opened.control(button).edges;
-                let gap = button.left - field.right;
-                assert!(gap > 0.0, "{what}: field {field:?} reaches into {button:?}");
-                let key = (*state, *title);
-                match gaps.get(&key) {
-                    Some(first) => assert_eq!(
-                        gap, *first,
-                        "{what}: leaves {gap} before the button, at the other size {first}"
-                    ),
-                    None => {
-                        gaps.insert(key, gap);
-                    }
-                }
+                assert_eq!(field.right, play.right, "{what}: field ends before Play");
+                assert_eq!(opened.control(button).edges, field, "{what}: hit area");
             }
         }
     }
@@ -1473,7 +1453,7 @@ fn the_graphics_heading_stands_with_more_room_and_a_hairline_like_the_switches_h
 }
 
 #[test]
-fn clicking_a_slot_field_does_what_its_button_does() {
+fn the_whole_slot_field_opens_its_chooser_by_click_space_and_return() {
     let opened = Opened::new(&screens::empty(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
@@ -1504,14 +1484,21 @@ fn clicking_a_slot_field_does_what_its_button_does() {
                 Some(case.button),
                 "{what}: Tab onto the button"
             );
-            opened.headless.press(Key::Space);
-            assert_eq!(opened.events(), [case.event], "{what}: Space on the button");
+            assert_eq!(opened.control(case.button).edges, field, "{what}");
+            for key in [Key::Space, Key::Return] {
+                opened.headless.press(key);
+                assert_eq!(
+                    opened.events(),
+                    std::slice::from_ref(&case.event),
+                    "{what}: {key:?}"
+                );
+            }
         }
     }
 }
 
 #[test]
-fn every_slot_field_lights_up_under_the_pointer_and_with_the_ring_on_its_button() {
+fn every_slot_field_lights_up_under_the_pointer_and_on_keyboard_focus() {
     let opened = Opened::new(&screens::empty(), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);

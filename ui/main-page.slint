@@ -1,6 +1,6 @@
 import { Size, Theme } from "theme.slint";
 import {
-    ArrowButton, Control, FittedText, Hairline, Heading, Motion, PlayBar, StepDot, SwitchRow,
+    ArrowButton, BalancedLine, Control, FittedText, Hairline, Heading, Motion, PathField, PlayBar, StepDot, SwitchRow,
     TextButton, Unbuilt, UnbuiltMark
 } from "controls.slint";
 import { Stars } from "stars.slint";
@@ -265,7 +265,7 @@ component MatchList inherits Rectangle {
     out property <Unfolding> unfolding: {
         path: self.unfolded >= 0 && self.unfolded < self.matches.length
             ? self.unfolded-match.path.whole : "",
-        note: self.unfolded-match.note,
+        note: self.unfolded == self.ringed ? self.unfolded-match.note : "",
         by-pointer: self.unfolded == self.pointed,
         ring: self.unfolded == self.ringed,
         x: flick.x + self.inset,
@@ -284,10 +284,9 @@ component MatchList inherits Rectangle {
         note == "" ? (root.row-height - 19 * Size.px) / 2 : 5 * Size.px
     }
 
-    height: self.matches.length == 0 ? 0px
-        : min(self.matches.length, self.rows-shown) * self.row-height + 2px;
+    height: flick.height + 2 * self.border-width;
     background: Theme.ink.with-alpha(46%);
-    border-width: self.matches.length == 0 ? 0px : 1px;
+    border-width: self.matches.length == 0 ? 0px : Size.surface-pixel;
     border-color: Theme.white.with-alpha(14%);
 
     changed matches => {
@@ -310,10 +309,10 @@ component MatchList inherits Rectangle {
     }
 
     flick := Flickable {
-        x: 1px;
-        y: 1px;
-        width: parent.width - 2px - root.bar-room;
-        height: parent.height - 2px;
+        x: root.border-width;
+        y: root.border-width;
+        width: parent.width - 2 * self.x - root.bar-room;
+        height: min(root.matches.length, root.rows-shown) * root.row-height;
         content-height: root.matches.length * root.row-height;
 
         for match[index] in root.matches: MatchRow {
@@ -401,41 +400,29 @@ component MatchList inherits Rectangle {
     }
 }
 
-/// A slot: its name, the field its path stands in with the button beside it, and the note under
-/// the field. The field reads at a glance as empty, filled or refused.
 component SlotRow inherits Rectangle {
     in property <string> title;
-    in property <string> choose-text;
     in property <string> choose-name;
     in property <string> change-name;
     in property <string> type-name;
     in property <SlotView> slot;
     out property <Unfolding> unfolding: {
-        path: self.filled && path.shortened && (field.has-hover || button.has-ring)
+        path: self.filled && path.shortened && (field.has-hover || field.has-ring)
             ? self.slot.path.whole : "",
-        note: self.slot.note,
+        note: "",
         by-pointer: field.has-hover,
-        ring: false,
-        x: lines.x + room.x + field.x + path.x,
-        y: lines.y + room.y + field.y + path.y,
+        ring: field.has-ring,
+        x: lines.x + field.x + path.x,
+        y: lines.y + field.y + path.y,
         width: path.width,
-        // The box takes the field's place and grows down from there.
         pad-x: path.x,
         pad-y: path.y,
-        keep-top: lines.y + room.y,
-        keep-bottom: lines.y + room.y + room.height,
+        keep-top: lines.y + field.y,
+        keep-bottom: lines.y + field.y + field.height,
     };
-    /// What a long sentence needs beyond the row's usual height.
     out property <length> needed-height: lines.preferred-height + Size.at(5, 8);
     private property <bool> filled: self.slot.path.whole != "";
-    /// The pointer is on the field, or the keyboard on its button.
-    private property <bool> lit: field.has-hover || button.has-ring;
-    /// The keyboard is in the box to type the path in.
     private property <bool> typing-focus;
-    /// The padding inside the field around its path. The field starts on the column with the
-    /// slot's name and note, and its path ends where the line column did, so the field keeps the
-    /// button a fixed gap at every size.
-    private property <length> inset: 8 * Size.px;
 
     callback choose();
     callback typed(text: string);
@@ -443,7 +430,7 @@ component SlotRow inherits Rectangle {
     lines := VerticalLayout {
         x: 0;
         y: floor((parent.height - self.height) / (2 * Size.px) - 1) * Size.px;
-        width: button.x - 20 * Size.px;
+        width: parent.width;
         height: self.preferred-height;
 
         Text {
@@ -455,116 +442,69 @@ component SlotRow inherits Rectangle {
             vertical-alignment: center;
         }
 
-        Rectangle {
-            height: Size.at(2, 3);
-        }
+        Rectangle { height: Size.at(2, 3); }
 
-        // The field's place in the column; its box starts on the column with the name and the
-        // note, reaching `inset` past the line column on the right so the path keeps its padding.
-        room := Rectangle {
-            // An empty hint wraps to two lines in the narrowest window.
-            height: root.slot.empty ? Size.at(41, 30) : Size.at(26, 30);
+        field := PathField {
+            height: Size.at(26, 30);
+            name: root.filled ? root.change-name : root.choose-name;
+            empty: !root.filled;
+            problem: root.slot.is-problem;
+            typing: root.slot.typing;
+            editing: self.typing && root.typing-focus;
+            accessible-description: root.filled ? root.slot.path.whole : root.slot.note;
+            activated => { root.choose(); }
 
-            // The pointer anywhere on the field is on its path; a click chooses another.
-            field := TouchArea {
-                x: 0;
-                width: parent.width + root.inset;
-                enabled: !root.slot.typing;
-                mouse-cursor: pointer;
-                clicked => {
-                    root.choose();
-                }
+            path := PathLine {
+                x: field.inset;
+                y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+                width: field.room;
+                visible: root.filled;
+                path: root.slot.path;
+                text-color: root.slot.is-problem ? Theme.body : Theme.white;
+            }
 
-                // Darker than the page while it holds a path, fainter while it waits for one.
-                Rectangle {
-                    border-width: Size.edge;
-                    border-radius: 3 * Size.px;
-                    border-color: root.slot.is-problem
-                        ? (root.lit ? Theme.error.mix(Theme.white, 0.55) : Theme.error)
-                        : root.slot.typing && root.typing-focus ? Theme.white
-                        : root.lit ? Theme.white.with-alpha(56%)
-                        : Theme.white.with-alpha(root.filled ? 30% : 20%);
-                    background: field.pressed ? Theme.field.mix(Theme.white, 0.86)
-                        : root.slot.is-problem
-                            ? Theme.field.mix(Theme.error, root.lit ? 0.70 : 0.84)
-                        : (root.lit ? Theme.field.mix(Theme.white, 0.93) : Theme.field)
-                            .with-alpha(root.filled ? 100% : 70%);
+            if root.slot.empty: FittedText {
+                x: path.x;
+                width: path.width;
+                height: self.preferred-height;
+                text: root.slot.note;
+                color: Theme.body;
+                full-size: 14 * Size.px;
+                least-size: 12 * Size.px;
+            }
 
-                    animate border-color, background {
-                        duration: Motion.duration;
-                        easing: Motion.easing;
-                    }
-                }
-
-                path := PathLine {
-                    x: root.inset;
-                    y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-                    width: parent.width - 2 * root.inset;
-                    visible: root.filled;
-                    path: root.slot.path;
-                    text-color: root.slot.is-problem ? Theme.body : Theme.white;
-                }
-
-                if root.slot.empty: FittedText {
-                    x: path.x;
-                    y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
-                    width: path.width;
-                    height: self.preferred-height;
-                    text: root.slot.note;
-                    color: Theme.body;
-                    full-size: 14 * Size.px;
-                    least-size: 12 * Size.px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-
-                if root.slot.typing: TextInput {
-                    x: path.x;
-                    width: path.width;
-                    height: parent.height;
-                    color: Theme.white;
-                    font-size: 14 * Size.px;
-                    vertical-alignment: center;
-                    single-line: true;
-                    accessible-label: root.type-name;
-                    init => {
-                        root.typing-focus = self.has-focus;
-                    }
-                    changed has-focus => {
-                        root.typing-focus = self.has-focus;
-                    }
-                    accepted => {
-                        root.typed(self.text);
-                    }
-                }
+            // Keep the chooser on the chevron when the portal hands back a text box.
+            if root.slot.typing: TextInput {
+                x: path.x;
+                width: path.width;
+                height: parent.height;
+                color: Theme.white;
+                font-size: 14 * Size.px;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-label: root.type-name;
+                init => { root.typing-focus = self.has-focus; }
+                changed has-focus => { root.typing-focus = self.has-focus; }
+                accepted => { root.typed(self.text); }
             }
         }
 
+        Rectangle { height: Size.at(2, 3); }
+
+        // Reserve one line even with no note, to keep the fields still across a pick.
         Rectangle {
-            height: Size.at(2, 3);
-        }
-
-        Text {
-            // Before anything is chosen the note stands in the field. Its line here stays, so
-            // that the field does not move once a path fills it.
-            text: root.slot.empty ? "" : root.slot.note;
-            color: root.slot.is-problem ? Theme.error : Theme.body;
-            font-size: 14 * Size.px;
-            // A line of 17 in the smallest window and of 19 from the measured one up; the face's
-            // own line is 1.2 times its size.
-            line-height-factor: Size.at(17, 19) / (self.font-size * 1.2);
-            wrap: word-wrap;
-        }
-    }
-
-    button := TextButton {
-        x: parent.width - self.width;
-        // Its word on the field's middle.
-        y: lines.y + room.y + round((room.height - 22 * Size.px) / (2 * Size.px)) * Size.px;
-        text: root.filled ? "CHANGE" : root.choose-text;
-        name: root.filled ? root.change-name : root.choose-name;
-        activated => {
-            root.choose();
+            height: max(Size.at(17, 19), note.preferred-height);
+            note := Text {
+                x: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                visible: self.text != "";
+                text: root.slot.empty ? "" : root.slot.note;
+                color: root.slot.is-problem ? Theme.error : Theme.body;
+                font-size: 14 * Size.px;
+                line-height-factor: Size.at(17, 19) / (self.font-size * 1.2);
+                wrap: word-wrap;
+            }
         }
     }
 
@@ -625,16 +565,12 @@ component ProfilePicker inherits Rectangle {
         }
     }
 
-    reason := FittedText {
+    reason := BalancedLine {
         x: 0;
         y: name.height + 5 * Size.px;
-        width: parent.width;
-        height: self.preferred-height;
+        room: parent.width;
         text: MainView.profile-reason;
-        color: Theme.body;
-        full-size: Size.at(13, 14);
-        least-size: Size.at(11, 12);
-        wrap: word-wrap;
+        font-size: Size.at(12, 12.5);
     }
 
     if root.count > 1: HorizontalLayout {
@@ -974,7 +910,8 @@ export component WholePath inherits Rectangle {
         x: path.x;
         y: parent.height - 6 * Size.px - self.height;
         width: root.unfolding.width;
-        height: self.preferred-height;
+        height: self.text == "" ? 0px : self.preferred-height;
+        visible: self.text != "";
         text: root.unfolding.note;
         color: Theme.body;
         font-size: 14 * Size.px;
@@ -1013,7 +950,6 @@ export component MainPage inherits Rectangle {
         width: root.left-width;
         height: max(root.slot-height, self.needed-height);
         title: "Game folder";
-        choose-text: "CHOOSE FOLDER";
         choose-name: "Choose folder";
         change-name: "Change game folder";
         //the name a screen reader says for the box to type the folder in.
@@ -1044,7 +980,6 @@ export component MainPage inherits Rectangle {
         width: root.left-width;
         height: max(root.slot-height, self.needed-height);
         title: "Game exe";
-        choose-text: "CHOOSE EXE";
         choose-name: "Choose exe";
         change-name: "Change game exe";
         //the name a screen reader says for the box to type the exe in.

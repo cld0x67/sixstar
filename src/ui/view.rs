@@ -206,6 +206,7 @@ impl AppWindow {
         view.set_stars_value(stars_value(stars));
         self.show_interface_size(screen.more.window.interface_size);
         pages::display(self, screen);
+        super::loom::display(self);
         if screen.maximize {
             self.window().set_maximized(true);
         }
@@ -296,8 +297,17 @@ impl AppWindow {
         let offered = sizes_that_fit(smallest, display);
         let drawn = kept.min(offered.saturating_sub(1));
         let settings = self.global::<SettingsView<'_>>();
+        let sizes = settings.get_interface_sizes();
+        // A drag can send many moves on one display. The choices are always a
+        // prefix of INTERFACE_SIZES, but an initial resize may still be pending.
+        if !size.get_unbounded()
+            && sizes.row_count() == offered
+            && usize::try_from(settings.get_interface_size()) == Ok(drawn)
+        {
+            return;
+        }
         replace(
-            &settings.get_interface_sizes(),
+            &sizes,
             INTERFACE_SIZES
                 .iter()
                 .take(offered)

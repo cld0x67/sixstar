@@ -15,14 +15,13 @@ use crate::common::{Picture, Rgb};
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
-/// The sizes a window is checked at: the smallest one, the measured one, two between that and the
-/// largest, and the largest, which is the full screen of such a display.
-const WINDOWS: [(u16, u16); 5] = [
+const WINDOWS: [(u16, u16); 6] = [
     (760, 560),
     (1000, 680),
     (1280, 800),
     (1920, 1080),
     (2560, 1440),
+    (3840, 2160),
 ];
 /// The three windows the design is measured at, with where the rail ends, the left column's
 /// start and width, and the right column's start and end.
@@ -44,7 +43,7 @@ fn on(page: Page, screen: Screen) -> Screen {
 }
 
 /// Every place and part of the window, each in a state that fills it.
-fn every_place() -> Vec<(String, Screen)> {
+pub(crate) fn every_place() -> Vec<(String, Screen)> {
     let play = screens::all()
         .into_iter()
         .map(|(state, screen)| (format!("play-{state}"), screen));
@@ -186,6 +185,144 @@ fn the_measures_grow_evenly_between_the_measured_windows() {
     assert_eq!(wider, largest);
 }
 
+#[test]
+fn the_whole_page_grows_with_the_shorter_ratio_and_tracks_the_pointer() {
+    let opened = Opened::new(&screens::found(), (2560, 1440));
+    // Screen pixels, desktop scale and the expected multiple of the 2560 by 1440 layout.
+    for (width, height, desktop, multiple) in [
+        (2560, 1440, 1.0, 1.0),
+        (3840, 1440, 1.0, 1.0),
+        (2576, 1449, 1.0, 1.00625),
+        (3840, 2160, 1.0, 1.5),
+        (3840, 2160, 1.25, 1.2),
+        (3840, 2160, 1.5, 1.0),
+        (7680, 4320, 2.0, 1.5),
+        (5120, 1800, 1.0, 1.25),
+        (3200, 2880, 1.0, 1.25),
+        (2560, 2880, 1.0, 1.0),
+        (5120, 2880, 1.0, 2.0),
+        (2560, 1440, 1.0, 1.0),
+    ] {
+        opened.headless.set_scale(desktop);
+        opened.headless.resize(width, height);
+        opened.settle();
+        let play = opened.control("Play").edges;
+        let sound = opened.control("Sound").edges;
+        let rail = opened.place("Settings").edges;
+        let stars = opened.stars().edges;
+        for (actual, expected) in [
+            (rail.left, 15.36),
+            (rail.right, 230.08),
+            (play.left, 304.0),
+            (play.right, 1204.0),
+            (play.bottom - play.top, 84.48),
+            (sound.left, 1260.0),
+            (sound.right, 1800.0),
+            (opened.text("PLAY").size, 50.0),
+            (opened.text("Ready to play!").size, 19.2),
+            (stars.left, 304.0),
+            (stars.bottom - stars.top, 72.0),
+            (f32::from(height) / desktop - stars.bottom, 58.0),
+        ] {
+            assert!(
+                is_near(actual / multiple, expected),
+                "{width}x{height} at {desktop}: {actual} instead of {expected} x {multiple}"
+            );
+        }
+        let exe = opened.control("Change game exe").edges;
+        assert!(is_near(exe.right / multiple, 1204.0));
+        opened.headless.click((1200.0 * multiple, exe.centre().1));
+        assert_eq!(opened.events(), [Event::ChooseExe]);
+        opened.headless.click((1200.0 * multiple, play.centre().1));
+        assert_eq!(opened.events(), [Event::Play]);
+        opened.headless.click((1790.0 * multiple, sound.centre().1));
+        assert_eq!(
+            opened.events(),
+            [Event::Allow(sixstar::ui::Access::Sound, false)]
+        );
+        opened.headless.click((1805.0 * multiple, sound.centre().1));
+        assert_eq!(opened.events(), []);
+    }
+}
+
+#[test]
+fn a_keyboard_ring_stays_on_play_across_display_moves() {
+    let opened = Opened::new(&screens::found(), (2560, 1440));
+    opened.tab_to("Play");
+    for (desktop, width, height, reach, border) in [
+        (1.0, 3840, 2160, 9.6, 3.84),
+        (1.25, 3840, 2160, 7.68, 3.072),
+        (2.0, 5120, 2880, 6.4, 2.56),
+        (1.0, 2560, 1440, 6.4, 2.56),
+    ] {
+        opened.headless.set_scale(desktop);
+        opened.headless.resize(width, height);
+        opened.settle();
+        let play = opened.control("Play").edges;
+        assert_eq!(opened.focused_node().expect("keyboard focus").edges, play);
+        let ring = Edges {
+            left: play.left - reach,
+            top: play.top - reach,
+            right: play.right + reach,
+            bottom: play.bottom + reach,
+        };
+        assert!(
+            tree::borders(&opened.window)
+                .into_iter()
+                .any(|(area, line)| area.is_near(ring) && is_near(line, border))
+        );
+        assert_eq!(opened.events(), []);
+        opened.headless.press(slint::platform::Key::Return);
+        assert_eq!(opened.events(), [Event::Play]);
+    }
+}
+
+#[test]
+fn moving_a_maximized_window_preserves_the_manual_size_at_each_scale() {
+    let opened = Opened::new(&screens::found(), (2560, 1440));
+    opened.window.window().set_maximized(true);
+    for (index, percent) in INTERFACE_SIZES.into_iter().enumerate() {
+        let mut screen = screens::found();
+        screen.more.window.interface_size = index;
+        let measures = || {
+            let play = opened.control("Play").edges;
+            let sound = opened.control("Sound").edges;
+            let stars = opened.stars().edges;
+            [
+                play.left,
+                play.right,
+                play.bottom - play.top,
+                sound.left,
+                sound.right,
+                stars.bottom - stars.top,
+                opened.text("PLAY").size,
+                opened.text("Ready to play!").size,
+            ]
+        };
+        opened.headless.set_scale(1.0);
+        opened.headless.resize(2560, 1440);
+        on_display(&opened, (2560.0, 1440.0));
+        opened.display(&screen);
+        let reference = measures();
+        for (desktop, multiple) in [(1.0, 1.5), (1.5, 1.0), (1.25, 1.2), (1.0, 1.5)] {
+            opened.headless.set_scale(desktop);
+            opened.headless.resize(3840, 2160);
+            on_display(&opened, (3840.0 / desktop, 2160.0 / desktop));
+            opened.settle();
+            for (shown, base) in measures().into_iter().zip(reference) {
+                assert!(
+                    is_near(shown / multiple, base),
+                    "{percent}% at {desktop}: {shown} vs {base}"
+                );
+            }
+            assert_eq!(window_size(&opened), (3840, 2160));
+            assert_eq!(opened.events(), []);
+        }
+        opened.display(&keeping(index));
+        opened.text(&format!("{percent}%"));
+    }
+}
+
 /// W13-e: at each size, in every place, nothing is cut, overlaps or leaves the window, and no
 /// letter is smaller than 11.
 #[test]
@@ -319,19 +456,30 @@ fn count(picture: &Picture, columns: std::ops::Range<usize>, wanted: fn(Rgb) -> 
         .count()
 }
 
-/// W13-j: the ground is drawn in the window's own shapes: the skyline along the bottom at every
-/// size, and the sunset beside the columns once a large window leaves room there.
+pub(crate) fn assert_only_rail_mark(opened: &Opened, place: &str) {
+    let images = tree::images(&opened.window);
+    let [(area, image)] = images.as_slice() else {
+        panic!("{place}: expected one picture in the rail: {images:?}");
+    };
+    let name = opened.text("SIXSTAR").edges;
+    assert!(area.right < name.left && area.top < name.bottom && name.top < area.bottom);
+    let icon = slint::Image::load_from_path(Path::new("assets/icon.svg")).expect("icon");
+    let bitmap = image.to_rgba8().expect("rail mark");
+    assert_eq!(
+        bitmap.as_bytes(),
+        icon.to_rgba8().expect("icon pixels").as_bytes()
+    );
+    opened.headless.click(area.centre());
+    assert_eq!(opened.events(), [], "{place}: the mark is a button");
+}
+
 #[test]
-fn the_ground_shows_the_skyline_and_at_full_screen_the_sunset_beside_the_columns() {
+fn the_skyline_and_palms_span_the_whole_page_at_every_size() {
     let dir = pictures();
     let opened = Opened::new(&screens::found(), (1000, 680));
     for (place, screen) in every_place() {
         opened.display(&screen);
-        let images = tree::images(&opened.window);
-        assert!(
-            images.is_empty(),
-            "{place}: a picture file in the window: {images:?}"
-        );
+        assert_only_rail_mark(&opened, &place);
     }
     opened.display(&screens::found());
     for (width, height) in WINDOWS {
@@ -353,25 +501,18 @@ fn the_ground_shows_the_skyline_and_at_full_screen_the_sunset_beside_the_columns
             u32::from(sky[0]) > u32::from(street[0]) + 30,
             "{what}: the page at {sky:?} over the street"
         );
-        // The sunset stands beside the columns, where a window is large enough to leave room.
-        let columns_end = sound.right as usize;
-        let beside = columns_end..usize::from(width);
-        assert_eq!(
-            count(&picture, 0..columns_end, is_sun) + count(&picture, 0..columns_end, is_rim),
-            0,
-            "{what}: the sunset behind the columns"
+        let page = play.left as usize..picture.width;
+        assert_eq!(count(&picture, 0..picture.width, is_sun), 0, "{what}");
+        assert_eq!(count(&picture, 0..picture.width, is_rim), 0, "{what}");
+        assert!(
+            count(&picture, page.clone(), |rgb| rgb == [47, 29, 60]) > 100,
+            "{what}: palms"
         );
-        let (sun, rim) = (
-            count(&picture, beside.clone(), is_sun),
-            count(&picture, beside, is_rim),
-        );
-        if width >= 1920 {
-            assert!(
-                sun > 2000 && rim > 100,
-                "{what}: {sun} of the sun, {rim} of the rim"
-            );
-        } else {
-            assert_eq!((sun, rim), (0, 0), "{what}: a sunset in the window");
+        let quarter = page.len() / 4;
+        for part in 0..4 {
+            let left = page.start + quarter * part;
+            let roofs = count(&picture, left..left + quarter, |rgb| rgb == [57, 37, 72]);
+            assert!(roofs > 100, "{what}: no skyline in quarter {part}");
         }
     }
 }

@@ -60,7 +60,8 @@ fn picture_path(dir: &Path, width: u16, height: u16) -> PathBuf {
 /// and that version are as light as it is, so the search stays clear of both.
 fn assert_word_mark_at(picture: &Picture, designed: [usize; 4]) {
     let rows = if picture.height > 600 { 0..56 } else { 0..46 };
-    let drawn = picture.white_box(0..140, rows).expect("a word mark");
+    let start = if picture.height > 600 { 48 } else { 36 };
+    let drawn = picture.white_box(start..140, rows).expect("a word mark");
     assert!(
         drawn
             .iter()
@@ -98,9 +99,7 @@ fn child_draws_the_window() {
     }
 }
 
-/// Ends the window's opening, during which only the stars are drawn: a click ends it at once and
-/// does nothing else, and a second lets the stars fill. A picture before and after the click
-/// makes what stands over the page until then, and takes it away again.
+/// The opening consumes the click. Draw once on each side to create and retire its input layer.
 fn opened(headless: &HeadlessWindow) {
     let (width, height) = SIZES[0];
     headless.picture(width, height);
@@ -274,21 +273,58 @@ fn icon_comes_in_every_size_drawn_from_its_svg() {
 }
 
 #[test]
-fn icon_at_32_still_has_a_body_and_two_grips() {
+fn icon_at_32_has_an_open_bowl_two_feet_and_a_separate_blue_weave() {
     let icon = asset("icon-32.png").to_rgba8().expect("a picture");
-    let light_runs = |y: usize| {
-        let row = &icon.as_slice()[y * 32..(y + 1) * 32];
-        let light = row
-            .iter()
-            .map(|pixel| pixel.a == 255 && [pixel.r, pixel.g, pixel.b].iter().all(|&c| c > 0xC0));
-        light
-            .scan(false, |before, now| {
-                let starts = now && !*before;
-                *before = now;
-                Some(starts)
-            })
-            .filter(|&starts| starts)
-            .count()
+    let at = |x: usize, y: usize| icon.as_slice()[y * 32 + x];
+    for (x, y) in [(0, 0), (31, 0), (0, 31), (31, 31)] {
+        assert_eq!(at(x, y).a, 0);
+    }
+    let light = |x, y| {
+        let p = at(x, y);
+        p.a == 255 && p.r.min(p.g).min(p.b) > 192
     };
-    assert_eq!((light_runs(12), light_runs(20)), (1, 2));
+    for (x, y) in [(11, 9), (10, 12), (19, 12), (13, 16), (8, 20), (15, 18)] {
+        assert!(light(x, y), "missing letter at {x},{y}");
+    }
+    for (x, y) in [(15, 12), (12, 20), (22, 21)] {
+        let p = at(x, y);
+        assert!(
+            p.r.max(p.g).max(p.b) < 80 && p.a == 255,
+            "closed space at {x},{y}"
+        );
+    }
+    for (x, y) in [(22, 17), (17, 21), (26, 21), (22, 24)] {
+        let p = at(x, y);
+        assert!(
+            p.b > 145 && p.b > p.r.saturating_add(80),
+            "no weave at {x},{y}"
+        );
+    }
+}
+
+#[test]
+fn icon_exports_on_light_and_dark() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let svg = asset("icon.svg");
+    for size in [16_u32, 32, 48, 64, 128, 256, 512] {
+        let drawn = image_to_rgba8_with_target_size(&svg, IntSize::new(size, size)).expect("icon");
+        fs::write(dir.join(format!("icon-{size}.rgba")), drawn.as_bytes()).expect("export pixels");
+        for ground in [24_u32, 245] {
+            let opaque: Vec<_> = drawn
+                .as_slice()
+                .iter()
+                .map(|p| {
+                    let over = |c| {
+                        let a = u32::from(p.a);
+                        u8::try_from((u32::from(c) * a + ground * (255 - a) + 127) / 255)
+                            .expect("channel")
+                    };
+                    Rgba8Pixel::new(over(p.r), over(p.g), over(p.b), 255)
+                })
+                .collect();
+            Picture::from_rgba(size as usize, size as usize, &opaque)
+                .write(&dir.join(format!("icon-{size}-on-{ground}.ppm")));
+        }
+    }
 }

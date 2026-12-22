@@ -173,7 +173,7 @@ fn steps() -> Vec<(&'static str, Screen)> {
 
 #[test]
 fn each_step_is_drawn_tidy_and_readable_at_both_sizes() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("connected");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/connected");
     fs::create_dir_all(&dir).expect("create the picture folder");
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for (step, screen) in steps() {
@@ -314,6 +314,33 @@ fn long_list(which: Which, count: usize) -> (Screen, &'static str) {
     }
 }
 
+#[test]
+fn resizing_with_matches_keeps_the_hint_clear_of_the_chooser() {
+    let opened = Opened::new(&Screen::default(), SIZES[1]);
+    let (screen, _) = long_list(Which::Folder, 5);
+    opened.display(&screen);
+    for (width, height) in [SIZES[1], SIZES[0], SIZES[1]] {
+        let picture = opened.headless.picture(width, height);
+        let field = opened.control("Choose exe").edges;
+        let (_, list) = row_and_box(&opened, &listed(Which::Folder, 0));
+        assert!(list.bottom <= opened.text("Game exe").edges.top);
+        let texts = opened.texts();
+        let hint = texts
+            .iter()
+            .position(|text| field.contains(text.edges))
+            .expect("the hint inside the empty field");
+        let contrast = lowest_contrast(&opened, &picture, &texts, hint);
+        assert!(contrast >= 4.5, "{width}x{height}: {contrast:.2}");
+        let right = field.right as usize;
+        let middle = field.centre().1 as usize;
+        assert_eq!(
+            picture.white_box(right - 24..right - 4, middle - 8..middle + 8),
+            Some([right - 17, right - 14, middle - 4, middle + 3]),
+            "{width}x{height}: chooser at the field edge"
+        );
+    }
+}
+
 /// Where the row of this path stands, and the box of the list it lies in, cut off or not.
 fn row_and_box(opened: &Opened, path: &str) -> (Edges, Edges) {
     let row = opened.control(path).edges;
@@ -381,7 +408,7 @@ fn assert_focus_in_view(opened: &Opened, path: &str, (width, height): (u16, u16)
 
 #[test]
 fn tab_brings_each_row_of_a_long_list_into_view_with_its_ring() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("connected");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/connected");
     fs::create_dir_all(&dir).expect("create the picture folder");
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for which in [Which::Folder, Which::Exe] {

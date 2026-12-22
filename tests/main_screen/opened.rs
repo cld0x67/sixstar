@@ -30,7 +30,7 @@ impl Opened {
         opened
     }
 
-    /// The window as it starts: its stars are about to pop in, and nothing else is drawn yet.
+    /// The window at the beginning of its opening.
     pub(crate) fn opening(screen: &Screen, (width, height): (u16, u16)) -> Self {
         let headless = HeadlessWindow::install();
         let window = AppWindow::new().expect("create the window");

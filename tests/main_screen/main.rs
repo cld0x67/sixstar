@@ -37,6 +37,8 @@ mod places;
 #[cfg(target_os = "linux")]
 mod playing;
 #[cfg(target_os = "linux")]
+mod polish;
+#[cfg(target_os = "linux")]
 mod settings;
 #[cfg(target_os = "linux")]
 mod sizes;

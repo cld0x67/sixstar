@@ -3,6 +3,7 @@
 #[cfg(not(target_os = "linux"))]
 mod chooser;
 mod launcher;
+mod loom;
 mod pages;
 #[cfg(target_os = "linux")]
 mod portal;
@@ -14,6 +15,8 @@ use std::env;
 use std::io;
 use std::rc::Rc;
 
+use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, PlatformError};
 
 pub use crate::markup::AppWindow;
@@ -52,9 +55,6 @@ pub enum Error {
 
 /// Shows the window connected to the engine through `parts`, and returns once it is closed.
 pub fn run(parts: Parts) -> Result<(), Error> {
-    use slint::winit_030::winit::event::WindowEvent;
-    use slint::winit_030::{EventResult, WinitWindowAccessor};
-
     let window = open()?;
     let weak = window.as_weak();
     let launcher = Launcher::start(parts, move |screen| {
@@ -67,29 +67,33 @@ pub fn run(parts: Parts) -> Result<(), Error> {
         let launcher = Rc::clone(&launcher);
         move |event| launcher.handle(event)
     });
-    window.window().on_winit_window_event({
-        let weak = window.as_weak();
-        move |shown, event| {
-            if matches!(event, WindowEvent::Focused(true)) {
-                // The display the window is on now, the preset's fallback where the check
-                // reports none.
-                let display = shown
-                    .with_winit_window(|window| {
-                        window.current_monitor().map(|monitor| monitor.size())
-                    })
-                    .flatten();
-                if let Some(size) = display {
-                    launcher.shown_on(size.width, size.height);
-                }
-                launcher.came_to_front();
-                // That display also bounds the interface size. Fitted once this event is dealt
-                // with: a window that closed meanwhile has nothing to fit.
-                let _closed = weak.upgrade_in_event_loop(|window| window.fit_display());
-            }
-            EventResult::Propagate
+    watch_display(&window, move |shown| {
+        // The display the window is on now, the preset's fallback where the check reports none.
+        let display = shown
+            .with_winit_window(|window| window.current_monitor().map(|monitor| monitor.size()))
+            .flatten();
+        if let Some(size) = display {
+            launcher.shown_on(size.width, size.height);
         }
+        launcher.came_to_front();
     });
     window.run().map_err(Error::Window)
+}
+
+fn watch_display(window: &AppWindow, focused: impl Fn(&slint::Window) + 'static) {
+    let weak = window.as_weak();
+    window.window().on_winit_window_event(move |shown, event| {
+        match event {
+            WindowEvent::Focused(true) => focused(shown),
+            WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. } => {}
+            _ => return EventResult::Propagate,
+        }
+        // The filter runs before Slint applies the new scale and size.
+        let _closed = weak.upgrade_in_event_loop(|window| window.fit_display());
+        EventResult::Propagate
+    });
 }
 
 fn open() -> Result<AppWindow, Error> {

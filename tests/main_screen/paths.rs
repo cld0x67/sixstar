@@ -76,7 +76,7 @@ fn long_path_loses_its_middle_and_keeps_its_last_part() {
         opened.display(&with_exe(SHORT));
         opened.headless.resize(width, height);
         let [row] = path_texts(&opened).try_into().expect("one text");
-        let button = opened.control("Change game exe").edges;
+        let field = opened.control("Change game exe").edges;
         let others = opened.texts().len();
 
         for (what, path, last_part) in &cases {
@@ -98,7 +98,7 @@ fn long_path_loses_its_middle_and_keeps_its_last_part() {
                 (row.edges.top, row.edges.bottom),
                 "{what}"
             );
-            assert!(end.edges.right <= button.left - 19.0, "{what}: {end:?}");
+            assert!(end.edges.right <= field.right - 19.0, "{what}: {end:?}");
             assert_eq!(opened.texts().len(), others + 1, "{what}");
         }
     }
@@ -147,26 +147,16 @@ fn whole_path_shows_under_the_pointer_and_for_the_keyboard() {
         opened.headless.point_at(pointer);
         let whole = opened.text(&path);
         assert!(!whole.is_cut, "{width}x{height}: {whole:?}");
-        // It unfolds where the short form stands: beside the row's button and over both of its
-        // lines, with the note again at its end.
+        // The long form starts at the first letter and covers the note without repeating it.
         assert_eq!(
             (whole.edges.left, whole.edges.top, whole.edges.right),
             (start.edges.left, start.edges.top, end.edges.right),
             "{width}x{height}"
         );
-        let notes: Vec<DrawnText> = opened
-            .texts()
-            .into_iter()
-            .filter(|drawn| drawn.text == "Auto-detected.")
-            .collect();
-        let [covered, again] = notes.try_into().expect("the note twice");
+        let covered = opened.text("Auto-detected.");
         assert!(covered.edges.top < whole.edges.bottom, "{covered:?}");
-        assert_eq!(
-            (again.edges.left, again.edges.top),
-            (whole.edges.left, whole.edges.bottom),
-            "{width}x{height}"
-        );
-        assert!(again.edges.bottom <= f32::from(height));
+        assert_eq!(drawn_over(&opened.window, &whole), []);
+        assert!(whole.edges.bottom <= f32::from(height));
         opened.headless.point_at((pointer.0 + 1.0, pointer.1));
         assert!(is_shown(), "gone while the pointer is still on the path");
 
@@ -212,7 +202,7 @@ fn whole_path_never_leaves_the_window() {
 
 #[test]
 fn whole_path_with_no_room_below_its_row_moves_up_instead_of_losing_its_end() {
-    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(34));
+    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(45));
     let opened = Opened::new(&with_exe(&path), SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
@@ -233,7 +223,7 @@ fn whole_path_with_no_room_below_its_row_moves_up_instead_of_losing_its_end() {
 /// The whole path is read over the stars at the page's bottom, which never paint across it.
 #[test]
 fn whole_path_reads_over_the_stars() {
-    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(34));
+    let path = format!("/mnt{}/game.exe", "/0123456789/abcdefgh".repeat(45));
     let mut screen = with_exe(&path);
     screen.ready = Readiness {
         checked: true,

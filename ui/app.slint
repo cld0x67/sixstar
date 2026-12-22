@@ -5,7 +5,8 @@ import { PageView, Questions, SettingsPage, SettingsView } from "settings.slint"
 import { ModsPage, SavesPage } from "coming.slint";
 import { BuildsPage } from "builds.slint";
 import { Ground } from "art.slint";
-import { Opening, StarRow, StarShape, Stars } from "stars.slint";
+import { Opening, StarRow } from "stars.slint";
+export { Opening } from "stars.slint";
 
 export {
     Elevation, MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
@@ -18,8 +19,7 @@ export {
 export { Size } from "theme.slint";
 
 export component AppWindow inherits Window {
-    // The rail, then the two columns of a page. Each width follows the window's width; a window
-    // wider than the largest measured one leaves the rest beside the columns.
+    // Extra width beyond the scaled layout stays beside the columns.
     private property <length> rail-width: Size.wide(148, 190, 248);
     private property <length> left-x: self.rail-width + Size.wide(20, 26, 56);
     private property <length> left-width: Size.wide(330, 438, 900);
@@ -39,27 +39,73 @@ export component AppWindow inherits Window {
     in property <length> display-width;
     in property <length> display-height;
 
-    // How the window opens. The clock runs once, from 0 to 1 over `Opening.length`; a click or a
-    // key ends it at once.
     private property <bool> opening-started;
     private property <bool> opening-skipped;
-    private property <float> clock: self.opening-started ? 1 : 0;
-    private property <bool> opened: self.opening-skipped || self.clock >= 1;
-    /// How far the page has come up behind the gliding stars.
-    private property <float> coming-up: self.opened ? 1
-        : clamp((self.clock * Opening.length - Opening.glide-start) / Opening.glide, 0, 1);
+    private property <float> clock: self.opening-started ? 173 : 0;
+    private property <bool> opened: Opening.finished || self.opening-skipped || self.clock >= 173;
+    private property <float> phase: self.opened ? 190 : Opening.phase(self.clock);
+    private property <bool> capturing;
+    private property <bool> show-page: self.capturing || self.opened;
+    private property <image> blank;
 
-    animate clock { duration: Opening.length; easing: linear; }
+    animate clock { duration: 2883ms; easing: linear; }
+
+    changed opened => {
+        if (self.opened) {
+            Opening.finished = true;
+            Opening.page = self.blank;
+            Opening.release-art();
+        }
+    }
+    function finish() {
+        Opening.finished = true;
+    }
+
+    // A draw can itself dispatch change handlers. Defer the snapshot to the event loop,
+    // coalescing changes to the page and its size, just before the aperture opens.
+    Timer {
+        interval: 0ms;
+        running: !root.opened && Opening.needs-page && root.phase >= 148;
+        triggered => {
+            if (!root.opened && Opening.needs-page && !root.capturing) {
+                Opening.needs-page = false;
+                if (!Opening.can-open()) {
+                    root.opening-skipped = true;
+                } else {
+                    root.capturing = true;
+                    Opening.page = Opening.capture();
+                    root.capturing = false;
+                    if (Opening.page.width == 0) { root.finish(); }
+                }
+            }
+        }
+    }
 
     init => {
         Size.window-width = self.width;
         Size.window-height = self.height;
     }
+    // Moving between displays can change the pixels without changing either logical length.
+    private property <float> display-scale: 1px / 1phx;
+    private property <float> interface-size: Size.interface;
+    changed display-scale => { self.refresh-opening(); }
+    changed interface-size => { self.refresh-opening(); }
     changed width => {
         Size.window-width = self.width;
+        self.refresh-opening();
     }
     changed height => {
         Size.window-height = self.height;
+        self.refresh-opening();
+    }
+    function refresh-opening() {
+        if (!self.opened) {
+            if (self.opening-started && !Opening.can-open()) {
+                self.opening-skipped = true;
+            } else {
+                Opening.needs-page = true;
+            }
+        }
     }
 
     title: "SixStar";
@@ -68,33 +114,43 @@ export component AppWindow inherits Window {
     preferred-height: 680px * Size.interface;
     min-width: Size.smallest-width * Size.interface;
     min-height: Size.smallest-height * Size.interface;
-    background: Theme.plum-page(self.width, self.height);
+    background: #1F1F2B;
     default-font-family: Theme.text-font;
 
     // Starts the opening once the window runs. The clock is read before it starts: a value that
     // nothing has read yet would stand at its end at once, with nothing to show on the way.
+    // A surface too large for the lens snapshot opens at rest instead of cutting it short.
     Timer {
         interval: 0ms;
-        running: !root.opening-started;
+        running: !root.opening-started && !root.opening-skipped;
         triggered => {
-            if (root.clock >= 0) {
+            if (!Opening.can-open()) {
+                root.opening-skipped = true;
+            } else if (root.clock >= 0) {
                 root.opening-started = true;
             }
         }
     }
 
+    // Page and opening layers fill the window, but must not size it. Otherwise dropping
+    // a conditional layer on the last draw queues a window properties update.
+    Rectangle {
+        x: 0;
+        visible: root.show-page;
+        background: Theme.plum-page(self.width, self.height);
+    }
+
     Ground {
         x: root.rail-width;
         width: root.width - self.x;
-        columns-end: root.right-end - root.rail-width;
-        visible: root.coming-up > 0;
-        opacity: root.coming-up;
+        visible: root.show-page;
     }
 
     // Escape leads back to Play. It reaches here from the control the keyboard is on.
     FocusScope {
+        x: 0;
         enabled: false;
-        visible: root.coming-up > 0;
+        visible: root.show-page;
         key-pressed(event) => {
             if (event.text == Key.Escape && root.page != PageView.main && !root.asking) {
                 SettingsView.back();
@@ -104,8 +160,6 @@ export component AppWindow inherits Window {
         }
 
         Rectangle {
-            opacity: root.coming-up;
-
             rail := Rectangle {
                 x: 0;
                 width: root.rail-width;
@@ -117,12 +171,13 @@ export component AppWindow inherits Window {
                     background: Theme.white.with-alpha(12%);
                 }
 
-                StarShape {
-                    x: Size.at(15, 21);
-                    y: Size.at(22, 29);
-                    width: Size.at(17, 20);
+                Image {
+                    x: Size.at(7, 12);
+                    y: Size.at(31, 40) - self.height / 2;
+                    width: Size.at(26, 32);
                     height: self.width;
-                    fill: Theme.pink;
+                    source: root.icon;
+                    accessible-role: none;
                 }
 
                 Text {
@@ -343,23 +398,29 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Over the page, which keeps clear of where they rest.
-    StarRow {
-        property <length> in-the-middle: Size.at3(49, 72, 92);
+    if !root.opened && !root.capturing: Image {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: root.phase < 154 ? min(root.width, root.height) : root.width;
+        height: root.height;
+        image-fit: fill;
+        source: Opening.draw(root.clock, root.phase, self.width / 1phx,
+            self.height / 1phx, Opening.page);
+    }
 
-        visible: !root.opened || (root.page == PageView.main && !root.asking);
+    // One row throughout. Its destination can move even on the last frame of the glide.
+    StarRow {
+        x: play.stars-x;
+        y: play.stars-y;
+        visible: !root.capturing && root.phase >= 98 && root.page == PageView.main && !root.asking;
         shares: MainView.stars;
         ready: MainView.stars-ready;
         name: MainView.stars-name;
         value: MainView.stars-value;
-        clock: root.clock;
-        rests: root.opened;
-        middle-size: self.in-the-middle;
-        middle-x: (root.width - 7.1 * self.in-the-middle) / 2;
-        middle-y: (root.height - self.in-the-middle) / 2;
-        rest-size: Stars.size;
-        rest-x: play.stars-x;
-        rest-y: play.stars-y;
+        time: root.phase;
+        origin-x: root.width / 2 - self.x;
+        origin-y: root.height / 2 - self.y;
+        unit: root.height / 1080;
     }
 
     // Above the stars too, so that a path read whole at the page's bottom stays readable; it
@@ -372,12 +433,15 @@ export component AppWindow inherits Window {
 
     // While the window opens, a click or a key only ends the opening.
     if !root.opened: TouchArea {
-        clicked => {
-            root.opening-skipped = true;
+        x: 0;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { root.finish(); }
         }
+        scroll-event(event) => { accept }
     }
 
     if !root.opened: FocusScope {
+        x: 0;
         init => {
             self.focus();
         }
@@ -386,7 +450,7 @@ export component AppWindow inherits Window {
             if (root.opened) {
                 return reject;
             }
-            root.opening-skipped = true;
+            root.finish();
             accept
         }
     }

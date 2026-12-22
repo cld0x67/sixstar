@@ -3,23 +3,22 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use i_slint_core::{MotionPreference, context};
 use sixstar::ui::{AppWindow, Event, Readiness, Screen, Slot};
-use slint::ComponentHandle;
-use slint::platform::Key;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition};
 
 use crate::common::screens::{self, SIZES};
 use crate::common::tree::{self, Edges};
 use crate::common::{HeadlessWindow, Picture, Rgb};
 use crate::opened::Opened;
 
-/// How long the stars pop in and rest in the middle, how long they glide, and both together.
-const UNTIL_THE_GLIDE: Duration = Duration::from_millis(5 * 50 + 360 + 260);
-const GLIDE: Duration = Duration::from_millis(640);
+const DARK: Rgb = [31, 31, 43];
 /// A fill is this far from its picture's reading at most: a pixel of the smallest star, and the
 /// rounded tip of the star's own outline.
 const NEAR: f32 = 0.06;
@@ -104,122 +103,112 @@ fn settled(screen: &Screen, (width, height): (u16, u16)) -> Picture {
     .expect("draw the settled window")
 }
 
-/// W5-a: the stars pop in over the bare page, rest in its middle, glide to their corner while the
-/// page comes up, and then everything takes clicks.
+fn at(frame: u64) -> Duration {
+    Duration::from_millis((frame * 1000 + 30) / 60)
+}
+
 #[test]
-fn stars_pop_in_at_the_middle_of_the_bare_page_and_glide_to_their_corner() {
-    // Where the row rests: the left column's edge, the page's bottom edge, a star's height; and a
-    // star's height in the middle.
-    for ((width, height), (left, bottom, resting, middle)) in SIZES
+fn play_takes_the_terminal_path_without_a_display_or_game() {
+    // With no config root both commands stop at folder resolution, before any hardware check.
+    let invoke = |argument: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sixstar"))
+            .env_clear()
+            .arg(argument)
+            .output()
+            .expect("start without a desktop");
+        assert_eq!(output.status.code(), Some(2), "{argument}: {output:?}");
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        String::from_utf8(output.stderr).expect("UTF-8 diagnostic")
+    };
+    let planned = invoke("print-start");
+    assert!(planned.contains("XDG_CONFIG_HOME"));
+    assert_eq!(invoke("--play"), planned);
+}
+
+#[test]
+fn the_weave_cools_then_stays_blue_above_six_white_stars_and_through_the_push() {
+    for ((width, height), (left, bottom, resting)) in SIZES
         .into_iter()
-        .zip([(216.0, 652.0, 50.0, 72.0), (168.0, 548.0, 34.0, 49.0)])
+        .zip([(216.0, 652.0, 50.0), (168.0, 548.0, 34.0)])
     {
         thread::spawn(move || {
-            let dir = pictures();
             let what = format!("{width}x{height}");
             let opened = Opened::opening(&screens::found(), (width, height));
-            let bare = opened.headless.picture(width, height);
-            assert_eq!(opened.words(), Vec::<String>::new(), "{what}: at first");
-            assert!(
-                opened.controls().is_empty() && opened.places().is_empty(),
-                "{what}: a control at first"
-            );
-            // The rail is not there yet: its place shows the page.
-            let [red, ..] = bare.pixel(60, usize::from(height) - 40);
-            assert!(red > 0x30, "{what}: the rail at first");
-
-            // The first star comes at once, each next one 50 ms later.
-            opened.headless.advance(Duration::from_millis(40));
-            let first = opened.headless.picture(width, height);
-            first.write(&dir.join(format!("opening-first-{what}.ppm")));
-            let row = opened.stars().edges;
-            assert!(
-                differs_inside(&bare, &first, star_box(row, 0)),
-                "{what}: no first star after 40 ms"
-            );
-            assert!(
-                !differs_inside(&bare, &first, star_box(row, 1)),
-                "{what}: the second star after 40 ms"
-            );
-
-            // All six stand in the middle, and nothing else is drawn.
-            opened.headless.advance(Duration::from_millis(660));
-            let standing = opened.headless.picture(width, height);
-            standing.write(&dir.join(format!("opening-middle-{what}.ppm")));
-            let row = opened.stars().edges;
-            let (across, down) = row.centre();
-            assert!(
-                (across - f32::from(width) / 2.0).abs() < 1.0
-                    && (down - f32::from(height) / 2.0).abs() < 1.0,
-                "{what}: in the middle: {row:?}"
-            );
-            assert!(
-                (row.bottom - row.top - middle).abs() < 0.01,
-                "{what}: {row:?} in the middle"
-            );
-            for index in 0..6 {
-                assert!(
-                    differs_inside(&bare, &standing, star_box(row, index)),
-                    "{what}: star {} is not drawn in the middle",
-                    index + 1
-                );
-            }
-            let drawn = bare.difference(&standing).expect("the stars");
-            let room = Edges {
-                left: row.left - 1.0,
-                top: row.top - 1.0,
-                right: row.right + 1.0,
-                bottom: row.bottom + 1.0,
+            let mut elapsed = Duration::ZERO;
+            let mut frame = |number| {
+                opened
+                    .headless
+                    .advance(at(number).checked_sub(elapsed).unwrap());
+                elapsed = at(number);
+                opened.headless.picture(width, height)
             };
+            let bare = frame(0);
+            assert_eq!(opened.words(), Vec::<String>::new(), "{what}: at first");
+            assert!(opened.controls().is_empty() && opened.places().is_empty());
+            assert_eq!(bare.pixel(60, 40), DARK);
+            let x = usize::from(width) / 2;
+            let y = usize::from(height) / 2;
+            assert_eq!(bare.pixel(x, y), DARK);
+            let warm = |[r, g, b]: Rgb| r > 215 && g > 85 && b < 235;
+            assert!((0..y).any(|row| warm(bare.pixel(x, row))), "first light");
+            let gather = frame(5);
+            let top = Edges {
+                left: 0.0,
+                top: 0.0,
+                right: f32::from(width),
+                bottom: f32::from(height) / 4.0,
+            };
+            assert!(differs_inside(&bare, &gather, top));
+            let k = f32::from(height) / 1080.0;
+            let mark = |image: &Picture, u: f32, v: f32| {
+                image.pixel(
+                    u.mul_add(k, x as f32) as usize,
+                    v.mul_add(k, y as f32) as usize,
+                )
+            };
+            let trace = frame(19);
+            assert!(mark(&trace, 0.0, -176.0)[0] > 200);
+            assert_eq!(mark(&trace, 0.0, 176.0), DARK);
+            let peak = frame(43);
+            let cool = frame(70);
+            for (u, v) in [(-76.0, -66.0), (0.0, 176.0)] {
+                assert!(mark(&peak, u, v)[0] > 210);
+                assert!(mark(&cool, u, v).into_iter().all(|c| c > 210));
+            }
+            assert!(mark(&peak, -203.0, -60.0)[0] > mark(&cool, -203.0, -60.0)[0] + 10);
+            assert!(mark(&cool, -15.0, -50.0)[0] < 80, "closed counter");
+            let blue = |picture: &Picture| {
+                (0..=y).any(|row| {
+                    (0..x * 2).any(|column| {
+                        let [r, g, b] = picture.pixel(column, row);
+                        r < 85 && (85..=151).contains(&g) && b > 220
+                    })
+                })
+            };
+            assert!(!blue(&cool));
+            for number in [95, 111, 120, 130, 137, 148] {
+                let image = frame(number);
+                assert!(blue(&image), "{what}: no blue ribbons at {number}");
+                if number == 130 {
+                    for u in [-225.0, -135.0, -45.0, 45.0, 135.0, 225.0] {
+                        assert!(mark(&image, u, 158.0).into_iter().all(|c| c > 240));
+                        assert!(mark(&image, u + 43.0, 158.0)[0] < 130);
+                    }
+                    assert!(opened.controls().is_empty() && opened.places().is_empty());
+                    assert_eq!(opened.words(), Vec::<String>::new());
+                }
+            }
+            let push = frame(154);
+            // Beside the left side of the expanding hexagon, in the glow of its white edge
+            // over the dark ground and away from the row and the tips.
+            let [red, green, blue] = mark(&push, -496.0, -8.0);
             assert!(
-                room.contains(drawn),
-                "{what}: drawn outside the stars: {drawn:?}"
+                blue.saturating_sub(red) > 90 && green > red,
+                "{what}: warm or missing rim: {red} {green} {blue}"
             );
-            assert_eq!(
-                opened.words(),
-                Vec::<String>::new(),
-                "{what}: in the middle"
-            );
-            assert!(
-                opened.controls().is_empty() && opened.places().is_empty(),
-                "{what}: a control while the stars stand in the middle"
-            );
-            assert_fills(
-                &opened,
-                &standing,
-                [0.0; 6],
-                &format!("{what}, in the middle"),
-            );
-
-            // Halfway through the glide: on their way down and left, smaller, and the page is
-            // coming up behind them. The clock stands at 700 ms: the 40 and the 660 above.
-            let to_the_middle = (UNTIL_THE_GLIDE + GLIDE / 2)
-                .checked_sub(Duration::from_millis(700))
-                .expect("the glide's middle comes after the 700 ms the clock stands at");
-            opened.headless.advance(to_the_middle);
-            let gliding = opened.headless.picture(width, height);
-            gliding.write(&dir.join(format!("opening-glide-{what}.ppm")));
-            let on_the_way = opened.stars().edges;
-            let size = on_the_way.bottom - on_the_way.top;
-            assert!(
-                left < on_the_way.left
-                    && on_the_way.left < row.left
-                    && row.top < on_the_way.top
-                    && on_the_way.bottom < bottom
-                    && resting < size
-                    && size < middle,
-                "{what}: {on_the_way:?} halfway from {row:?}"
-            );
-            assert!(
-                !opened.controls().is_empty() && !opened.places().is_empty(),
-                "{what}: no page behind the gliding stars"
-            );
-
-            // At rest: in the corner, and every control takes clicks.
-            opened.headless.advance(GLIDE);
-            opened.settle();
-            let rested = opened.headless.picture(width, height);
-            rested.write(&dir.join(format!("opening-rest-{what}.ppm")));
+            let _rested = frame(180);
+            assert!(!opened.window.window().has_active_animations());
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
             let row = opened.stars().edges;
             assert!(
                 (row.left - left).abs() < 0.01
@@ -238,6 +227,677 @@ fn stars_pop_in_at_the_middle_of_the_bare_page_and_glide_to_their_corner() {
         })
         .join()
         .expect("the window at this size");
+    }
+}
+
+#[test]
+fn six_successive_bottom_tips_release_a_star_every_seventy_milliseconds() {
+    let opened = Opened::opening(&screens::empty(), SIZES[0]);
+    let mut previous = 0;
+    // Positions 30 ms into each flight on the 680-high stage, away from the weave.
+    for (millis, x, y) in [
+        (1624, 472, 408),
+        (1694, 475, 397),
+        (1764, 491, 400),
+        (1834, 514, 379),
+        (1904, 538, 378),
+        (1974, 560, 378),
+    ] {
+        opened
+            .headless
+            .advance(Duration::from_millis(millis - previous));
+        previous = millis;
+        let picture = opened.headless.picture(1000, 680);
+        let [r, g, b] = picture.pixel(x, y);
+        assert!(r > 125 && g > 95 && b > 85, "{millis}: {r} {g} {b}");
+    }
+}
+
+#[test]
+fn the_white_row_holds_until_the_glide_then_leaves_as_the_weave_contracts() {
+    let opened = Opened::opening(&screens::found(), (1000, 680));
+    let mut elapsed = Duration::ZERO;
+    let mut row = |frame| {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        opened
+            .headless
+            .picture(1000, 680)
+            .white_box(200..720, 390..550)
+            .expect("a white row below the weave")
+    };
+    let held = row(130);
+    assert_eq!(row(131), held);
+    let moving = row(134);
+    assert!(moving[2] >= held[2] + 4 && moving[2] <= held[2] + 8);
+    assert!(moving[1] < held[1]);
+}
+
+#[test]
+fn opening_beats_at_window_and_display_sizes() {
+    let dir = pictures();
+    for (width, height) in [(760, 560), (1000, 680), (2560, 1440)] {
+        for (name, screen, frames) in [
+            ("empty", screens::empty(), &[165, 171, 173, 180][..]),
+            (
+                "partial",
+                with_readiness(screens::found(), true, 50, 100),
+                &[165, 171, 173, 180],
+            ),
+            (
+                "ready",
+                with_readiness(screens::found(), true, 100, 100),
+                &[
+                    0, 5, 19, 29, 43, 70, 82, 92, 98, 104, 111, 120, 130, 137, 141, 143, 148, 151,
+                    154, 157, 159, 165, 171, 173, 180,
+                ],
+            ),
+        ] {
+            let dir = dir.clone();
+            thread::spawn(move || {
+                let opened = Opened::opening(&screen, (width, height));
+                let mut elapsed = Duration::ZERO;
+                for &frame in frames {
+                    opened
+                        .headless
+                        .advance(at(frame).checked_sub(elapsed).unwrap());
+                    elapsed = at(frame);
+                    opened
+                        .headless
+                        .picture(width, height)
+                        .write(&dir.join(format!("loom-{name}-{width}x{height}-{frame:03}.ppm")));
+                }
+            })
+            .join()
+            .expect("draw the opening");
+        }
+    }
+}
+
+/// The woven star at one frame of the push, from the motion score: how far its centre lies below
+/// the window's, its radius and its turn. Lengths are in 1/1080 of the window's height.
+struct Woven {
+    frame: u64,
+    below: f32,
+    radius: f32,
+    degrees: f32,
+}
+
+const PUSH: [Woven; 4] = [
+    Woven {
+        frame: 141,
+        below: -31.42,
+        radius: 99.91,
+        degrees: 30.862,
+    },
+    Woven {
+        frame: 143,
+        below: -26.68,
+        radius: 130.4,
+        degrees: 31.782,
+    },
+    Woven {
+        frame: 148,
+        below: -11.99,
+        radius: 312.81,
+        degrees: 34.845,
+    },
+    Woven {
+        frame: 154,
+        below: -0.3,
+        radius: 1129.39,
+        degrees: 38.16,
+    },
+];
+
+impl Woven {
+    /// The pixel at a place on one of the star's six equal arms, in radii from its centre with
+    /// the arm's outer edge upright at -0.516 and at 0.516.
+    fn pixel(&self, picture: &Picture, arm: u16, (across, along): (f32, f32)) -> Rgb {
+        let (sin, cos) = 60.0_f32
+            .mul_add(f32::from(arm), self.degrees)
+            .to_radians()
+            .sin_cos();
+        let k = picture.height as f32 / 1080.0;
+        let x = self.radius * cos.mul_add(across, -sin * along);
+        let y = self
+            .radius
+            .mul_add(sin.mul_add(across, cos * along), self.below);
+        picture.pixel(
+            x.mul_add(k, picture.width as f32 / 2.0) as usize,
+            y.mul_add(k, picture.height as f32 / 2.0) as usize,
+        )
+    }
+
+    /// How far a pixel lies outside the star's central hexagon, negative inside. The hexagon's
+    /// corners lie 0.448 radii from the centre and its sides 0.388.
+    fn outside(&self, picture: &Picture, x: usize, y: usize) -> f32 {
+        let unit = 1080.0 / picture.height as f32;
+        let x = (picture.width as f32).mul_add(-0.5, x as f32 + 0.5) * unit;
+        let y = (picture.height as f32)
+            .mul_add(-0.5, y as f32 + 0.5)
+            .mul_add(unit, -self.below);
+        let furthest = (0..6_u16)
+            .map(|side| {
+                let (sin, cos) = 60.0_f32
+                    .mul_add(f32::from(side), self.degrees)
+                    .to_radians()
+                    .sin_cos();
+                cos.mul_add(x, sin * y)
+            })
+            .fold(f32::MIN, f32::max);
+        0.388_f32.mul_add(-self.radius, furthest)
+    }
+}
+
+/// The opening drawn at each frame of [`PUSH`].
+fn pushed(screen: Screen, width: u16, height: u16) -> Vec<Picture> {
+    thread::spawn(move || {
+        let opened = Opened::opening(&screen, (width, height));
+        let mut elapsed = Duration::ZERO;
+        PUSH.iter()
+            .map(|star| {
+                opened
+                    .headless
+                    .advance(at(star.frame).checked_sub(elapsed).unwrap());
+                elapsed = at(star.frame);
+                opened.headless.picture(width, height)
+            })
+            .collect()
+    })
+    .join()
+    .expect("draw the push")
+}
+
+#[test]
+fn the_page_shows_only_inside_the_hexagon_and_keeps_its_light_and_dark() {
+    let empty = pushed(screens::empty(), 1000, 680);
+    let found = pushed(screens::found(), 1000, 680);
+    for (star, (empty, found)) in PUSH.iter().zip(empty.iter().zip(&found)) {
+        let frame = star.frame;
+        let mut shown = 0;
+        let mut greens = [u8::MAX, u8::MIN];
+        for (x, y) in (0..680).flat_map(|y| (0..1000).map(move |x| (x, y))) {
+            let outside = star.outside(found, x, y);
+            let [red, green, blue] = found.pixel(x, y);
+            if outside > 1.0 {
+                assert_eq!(
+                    found.pixel(x, y),
+                    empty.pixel(x, y),
+                    "{frame}: the page at {x},{y}"
+                );
+                assert!(red <= blue, "{frame}: warm light at {x},{y}");
+            }
+            shown += usize::from(found.pixel(x, y) != empty.pixel(x, y));
+            if outside < -0.1 * star.radius {
+                greens = [greens[0].min(green), greens[1].max(green)];
+            }
+        }
+        assert!(shown > 100, "{frame}: {shown} pixels show the page");
+        // The page is a fifth lit at 141 and two fifths lit at 143.
+        let [dark, bright] = greens;
+        let contrast = match frame {
+            141 => 25,
+            143 => 60,
+            _ => 100,
+        };
+        assert!(
+            bright - dark >= contrast,
+            "{frame}: a blank page, {dark} to {bright}"
+        );
+    }
+}
+
+#[test]
+fn the_push_lights_the_ribbons_along_their_edges_and_the_ground_beside_them() {
+    let [_, _, star, _] = &PUSH;
+    for (width, height) in [(1000, 680), (2560, 1440)] {
+        let pictures = pushed(screens::found(), width, height);
+        let [_, _, picture, _] = pictures.as_slice() else {
+            panic!("{} pictures", pictures.len());
+        };
+        for arm in 0..6 {
+            let what = format!("{width}x{height}, arm {arm}");
+            let pixel = |across, along| star.pixel(picture, arm, (across, along));
+            let [red, green, blue] = pixel(0.45, -0.6);
+            assert!(
+                red < 105 && (110..=155).contains(&green) && blue == 255,
+                "{what}: face {red} {green} {blue}"
+            );
+            let edge = (500..=515_u16)
+                .map(|across| pixel(f32::from(across) / 1000.0, -0.6))
+                .max()
+                .expect("sixteen pixels across the edge");
+            assert!(edge[0] >= 130 && edge[2] == 255, "{what}: edge {edge:?}");
+            let ground = pixel(0.545, -0.6);
+            assert!(
+                ground[2] >= 95 && ground[0] < 60,
+                "{what}: no glow {ground:?}"
+            );
+            assert_eq!(pixel(0.66, -0.6), DARK, "{what}: light far from the edge");
+            // Along the middle of the ribbon to where it dives under the next one.
+            let crossing = (0..=60_u8)
+                .map(|along| pixel(0.4475, f32::from(along) / 100.0)[1])
+                .min();
+            assert!(
+                crossing.is_some_and(|green| green < 108),
+                "{what}: closed crossing {crossing:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_expanding_hexagon_has_a_thin_white_edge_between_two_blue_glows() {
+    let [_, _, _, star] = &PUSH;
+    for (width, height) in [(1000, 680), (2560, 1440)] {
+        let pictures = pushed(screens::found(), width, height);
+        let picture = pictures.last().expect("the picture halfway out");
+        // The lower sides, clear of the white row and of the page's own white.
+        for arm in [0, 2] {
+            let what = format!("{width}x{height}, side {arm}");
+            // In 1/1080 of the window's height from the side's middle.
+            let across = |offset: i16| {
+                let place = f32::from(offset).mul_add(star.radius.recip(), 0.388);
+                star.pixel(picture, arm, (place, 0.0))
+            };
+            let line: Vec<_> = (-135..=135).map(across).collect();
+            let peak = line.iter().map(|pixel| pixel[0]).max();
+            assert!(peak >= Some(225), "{what}: no white core, {peak:?}");
+            let wide = line.iter().filter(|pixel| pixel[0] >= 180).count();
+            assert!(wide <= 40, "{what}: a core {wide} of 1080 wide");
+            for (near, far, fall) in [(-45, -135, 50), (45, 135, 15)] {
+                let [red, _, blue] = across(near);
+                assert!(
+                    blue >= 200 && blue - red >= 70,
+                    "{what}: glow at {near}: {red} {blue}"
+                );
+                let far = across(far)[2];
+                assert!(
+                    far + fall <= blue,
+                    "{what}: the glow holds from {blue} to {far}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_push_softens_the_path_and_chevron_then_hands_over_a_sharp_page() {
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    let opened = Opened::opening(&screen, (1000, 680));
+    let dir = pictures().join("focus");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let mut elapsed = Duration::ZERO;
+    let mut draw = |frame| {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let picture = opened.headless.picture(1000, 680);
+        picture.write(&dir.join(format!("ready-{frame:03}.ppm")));
+        picture
+    };
+    let aperture = draw(148);
+    assert_eq!(aperture.pixel(20, 100), DARK);
+    assert!(aperture.pixel(500, 315)[1] > 220);
+    let push = draw(154);
+    // In the aperture the white bar and dark path field are distinct, but neither
+    // the path's strokes nor the arrow's edges should repeat along the zoom.
+    assert_eq!(push.pixel(400, 315), [255; 3]);
+    assert!(push.pixel(500, 198)[1] < 85);
+    for (name, columns, rows) in [("path", 372..416, 181..211), ("arrow", 646..692, 301..333)] {
+        for y in rows {
+            for x in columns.clone() {
+                let step = push.pixel(x, y)[1].abs_diff(push.pixel(x + 2, y)[1]);
+                assert!(step <= 8, "{name}: hard edge of {step} at {x},{y}");
+            }
+        }
+    }
+    let resting = settled(&screen, (1000, 680));
+    let page = Edges {
+        left: 0.0,
+        top: 0.0,
+        right: 1000.0,
+        bottom: 520.0,
+    };
+    let mut previous = push;
+    for frame in [157, 159, 161, 163, 165] {
+        let picture = draw(frame);
+        assert!(
+            differs_inside(&picture, &resting, page),
+            "early cut at {frame}"
+        );
+        assert!(
+            differs_inside(&picture, &previous, page),
+            "frozen at {frame}"
+        );
+        previous = picture;
+    }
+    let focused = draw(169);
+    assert!(!differs_inside(&focused, &resting, page));
+    assert_eq!(opened.controls(), []);
+    assert_eq!(draw(173).difference(&resting), None);
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+}
+
+#[test]
+fn focus_projects_the_page_once_until_the_stars_land() {
+    let screen = screens::found();
+    let opened = Opened::opening(&screen, (1000, 680));
+    let resting = settled(&screen, (1000, 680));
+    let mut elapsed = Duration::ZERO;
+    for frame in [154, 161, 162, 163, 164, 165, 166, 167, 168, 169, 172] {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let picture = opened.headless.picture(1000, 680);
+        let images = tree::images(&opened.window);
+        let [(area, _)] = images.as_slice() else {
+            panic!("{} page images at frame {frame}", images.len());
+        };
+        assert_eq!(
+            *area,
+            Edges {
+                left: 0.,
+                top: 0.,
+                right: 1000.,
+                bottom: 680.,
+            }
+        );
+        // The zoom moves the rail left. Its old edge must not reappear behind it.
+        if (162..=164).contains(&frame) {
+            assert!(picture.pixel(190, 490)[0] > 60, "page missing at {frame}");
+            assert!(picture.pixel(188, 490)[0] > 60, "rail ghost at {frame}");
+        }
+        if frame >= 169 {
+            assert!(!differs_inside(
+                &picture,
+                &resting,
+                Edges {
+                    bottom: 520.,
+                    ..*area
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn changing_displays_during_focus_replaces_the_snapshot_even_at_the_same_logical_size() {
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    let opened = Opened::opening(&screen, (1000, 680));
+    opened.headless.advance(at(154));
+    let push = opened.headless.picture(1000, 680);
+    assert_ne!(push.pixel(500, 340), DARK);
+    let mut elapsed = at(154);
+    for (frame, scale, width, height) in [
+        (158, 1.25, 1250, 850),
+        (165, 1.5, 1500, 1020),
+        (170, 2.0, 2000, 1360),
+    ] {
+        opened.headless.set_scale(scale);
+        opened.headless.resize(width, height);
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let moved = opened.headless.picture(width, height);
+        let same = screen.clone();
+        let fresh = thread::spawn(move || {
+            let reference = Opened::opening(&same, (1000, 680));
+            reference.headless.set_scale(scale);
+            reference.headless.resize(width, height);
+            reference.headless.advance(at(frame));
+            reference.headless.picture(width, height)
+        })
+        .join()
+        .expect("open on the destination display");
+        assert_eq!(moved.difference(&fresh), None, "{scale} at {frame}");
+    }
+}
+
+#[test]
+fn the_desktop_push_lands_on_the_live_stars_at_the_resized_scale() {
+    let dir = pictures().join("focus");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    let opened = Opened::opening(&screen, (2560, 1440));
+    opened.headless.advance(at(148));
+    opened.headless.picture(2560, 1440);
+    opened.headless.resize(3840, 2160);
+    let mut elapsed = at(148);
+    for frame in [154, 159, 165, 170, 173] {
+        opened
+            .headless
+            .advance(at(frame).checked_sub(elapsed).unwrap());
+        elapsed = at(frame);
+        let picture = opened.headless.picture(3840, 2160);
+        picture.write(&dir.join(format!("desktop-{frame:03}.ppm")));
+        if frame >= 170 {
+            let stars = opened.stars().edges;
+            assert!(stars.is_near(Edges {
+                left: 456.0,
+                top: 1965.0,
+                right: 1222.8,
+                bottom: 2073.0
+            }));
+            for x in [510, 642, 774, 905, 1037, 1169] {
+                assert!(picture.pixel(x, 2019)[0] > 230, "{frame}: no star at {x}");
+            }
+        }
+        if frame == 173 {
+            assert_eq!(picture.difference(&settled(&screen, (3840, 2160))), None);
+            assert_fills(&opened, &picture, [1.0; 6], "desktop landing");
+        }
+    }
+    assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+    opened.headless.click(opened.control("Play").edges.centre());
+    assert_eq!(opened.events(), [Event::Play]);
+}
+
+#[test]
+fn the_snapshot_limit_applies_at_start_and_on_a_display_move() {
+    for (initial, resized, at_rest) in [
+        ((6000, 6000), None, false),
+        ((6000, 6001), None, true),
+        ((1000, 680), Some((6000, 6001)), true),
+    ] {
+        thread::spawn(move || {
+            let opened = Opened::opening(&screens::found(), initial);
+            if let Some((width, height)) = resized {
+                assert_eq!(opened.controls(), []);
+                opened.headless.resize(width, height);
+            }
+            opened.headless.advance(at(10));
+            assert_eq!(opened.controls().is_empty(), !at_rest);
+            if at_rest {
+                assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+                opened.headless.click(opened.control("Play").edges.centre());
+                assert_eq!(opened.events(), [Event::Play]);
+            } else {
+                opened.headless.press(Key::Return);
+                assert_eq!(opened.events(), []);
+                assert!(opened.control("Play").enabled);
+            }
+        })
+        .join()
+        .expect("inspect the surface without taking a snapshot");
+    }
+}
+
+#[test]
+fn pressing_over_play_during_the_landing_only_skips_even_if_released_after_it() {
+    for button in [PointerEventButton::Left, PointerEventButton::Right] {
+        thread::spawn(move || {
+            let opened = Opened::opening(&screens::found(), SIZES[0]);
+            opened.headless.picture(1000, 680);
+            opened.headless.advance(at(171));
+            opened.headless.picture(1000, 680);
+            assert!(opened.controls().is_empty() && opened.places().is_empty());
+            let window = opened.window.window();
+            let position = LogicalPosition::new(300.0, 315.0);
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            let play = opened.control("Play");
+            assert!(play.enabled);
+            let resting = settled(&screens::found(), SIZES[0]);
+            assert_eq!(
+                opened.headless.picture(1000, 680).difference(&resting),
+                None
+            );
+            opened.headless.advance(at(5));
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            assert_eq!(opened.events(), []);
+            opened.headless.point_at((1.0, 1.0));
+            opened.settle();
+            assert_eq!(
+                opened.headless.picture(1000, 680).difference(&resting),
+                None
+            );
+            assert!(!window.has_active_animations());
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+            opened.headless.click(play.edges.centre());
+            assert_eq!(opened.events(), [Event::Play]);
+        })
+        .join()
+        .expect("press over the landing");
+    }
+}
+
+#[test]
+fn the_hexagon_reveals_the_current_page_and_resizes_with_it() {
+    let opened = Opened::opening(&screens::empty(), (760, 560));
+    opened.headless.picture(760, 560);
+    opened.headless.advance(at(149));
+    opened.headless.resize(1000, 680);
+    let empty = opened.headless.picture(1000, 680);
+    assert_eq!(empty.pixel(20, 100), DARK);
+    assert_ne!(empty.pixel(500, 340), DARK);
+    let same_size = thread::spawn(|| {
+        let shown = Opened::opening(&screens::empty(), SIZES[0]);
+        shown.headless.advance(at(149));
+        shown.headless.picture(1000, 680)
+    })
+    .join()
+    .expect("the same instant without a resize");
+    assert_eq!(empty.difference(&same_size), None);
+    opened.window.display(&screens::found());
+    opened.headless.advance(Duration::ZERO);
+    let found = opened.headless.picture(1000, 680);
+    let changed = found
+        .difference(&empty)
+        .expect("Play lights inside the opening");
+    assert!(
+        Edges {
+            left: 340.0,
+            top: 170.0,
+            right: 660.0,
+            bottom: 510.0
+        }
+        .contains(changed),
+        "{changed:?}"
+    );
+    opened
+        .headless
+        .advance(at(165).checked_sub(at(149)).unwrap());
+    let near = opened.headless.picture(1000, 680);
+    let mut ready = with_readiness(screens::found(), true, 100, 100);
+    ready.more.advanced.sandbox_off = true;
+    opened.window.display(&ready);
+    opened.headless.advance(Duration::ZERO);
+    let warning = opened.headless.picture(1000, 680);
+    assert!(differs_inside(
+        &near,
+        &warning,
+        Edges {
+            left: 250.0,
+            top: 10.0,
+            right: 860.0,
+            bottom: 40.0
+        }
+    ));
+    opened.headless.press(Key::Return);
+    assert_eq!(opened.events(), []);
+    assert_eq!(
+        opened
+            .headless
+            .picture(1000, 680)
+            .difference(&settled(&ready, (1000, 680))),
+        None
+    );
+}
+
+#[test]
+fn skipped_draws_and_late_readiness_land_on_the_reduced_motion_page() {
+    for screen in [
+        screens::empty(),
+        with_readiness(screens::found(), true, 50, 100),
+        with_readiness(screens::found(), true, 100, 100),
+    ] {
+        let expected = screen.clone();
+        let reduced = thread::spawn(move || {
+            let headless = HeadlessWindow::install();
+            let window = AppWindow::new().expect("create the window");
+            context::with_existing_context(|ctx| {
+                ctx.set_motion_preference(MotionPreference::Reduced)
+            })
+            .expect("context");
+            window.display(&expected);
+            window.show().expect("show the window");
+            headless.picture(1000, 680)
+        })
+        .join()
+        .expect("reduced motion");
+        thread::spawn(move || {
+            let opened = Opened::opening(&screens::empty(), (760, 560));
+            opened.headless.picture(760, 560);
+            opened.headless.advance(at(166));
+            opened.headless.picture(1000, 680);
+            opened.window.display(&screen);
+            opened
+                .headless
+                .advance(at(174).checked_sub(at(166)).unwrap());
+            let landed = opened.headless.picture(1000, 680);
+            assert_eq!(landed.difference(&reduced), None);
+            assert!(!opened.window.window().has_active_animations());
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+        })
+        .join()
+        .expect("late readiness");
+    }
+}
+
+#[test]
+fn the_first_resting_draw_needs_no_window_update() {
+    for skip in [false, true] {
+        thread::spawn(move || {
+            let opened = Opened::opening(&screens::found(), SIZES[0]);
+            opened.headless.picture(1000, 680);
+            opened.headless.advance(at(148));
+            let aperture = opened.headless.picture(1000, 680);
+            assert_ne!(aperture.pixel(500, 340), DARK);
+            assert_eq!(aperture.pixel(10, 10), DARK);
+            opened.window.display(&screens::found());
+            if skip {
+                opened.headless.press(Key::Space);
+            } else {
+                opened
+                    .headless
+                    .advance(at(173).checked_sub(at(148)).unwrap());
+            }
+            let landed = opened.headless.picture(1000, 680);
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
+            assert_eq!(
+                landed.difference(&settled(&screens::found(), SIZES[0])),
+                None
+            );
+            assert_eq!(opened.events(), []);
+        })
+        .join()
+        .expect("land with a pending page change");
     }
 }
 
@@ -341,6 +1001,7 @@ fn with_less_motion_the_window_opens_on_its_end_picture() {
                 !window.window().has_active_animations(),
                 "{what}: something moves"
             );
+            assert_eq!(slint::platform::duration_until_next_timer_update(), None);
             // A fill change and the glow end at once too.
             let mut emptier = screen.clone();
             emptier.exe = Slot::Empty;
@@ -633,11 +1294,7 @@ fn the_pool_float_has_left_the_window_and_the_tree() {
     let opened = Opened::new(&Screen::default(), SIZES[0]);
     for (state, screen) in screens::all() {
         opened.display(&screen);
-        let images = tree::images(&opened.window);
-        assert!(
-            images.is_empty(),
-            "{state}: a picture in the window: {images:?}"
-        );
+        crate::sizes::assert_only_rail_mark(&opened, state);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for entry in fs::read_dir(root.join("assets")).expect("list the drawings") {
