@@ -519,6 +519,8 @@ fn an_interrupted_change_behind_a_linked_tools_folder_recovers() {
         ("rollback", Point::Payload, false),
         ("prepare", Point::Reserved, false),
     ] {
+        // Shown when the test fails, whichever helper panics: the last line names the case.
+        eprintln!("{action} at {}", point.name());
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let drive = other_drive(&root);
@@ -543,6 +545,18 @@ fn an_interrupted_change_behind_a_linked_tools_folder_recovers() {
             .installed()
             .first()
             .is_some_and(mods::Installed::enabled);
+        if point == Point::Undo {
+            // The cut removal has deleted this file. Reading the records writes nothing, so the
+            // file is back only once a start has put the kept copy in place.
+            let data = claim(&root);
+            let deleted = after.installed()[0].folder(&data).join("cfg/color");
+            assert!(!deleted.try_exists().unwrap());
+            let view = start(&data, &builds(&data)[1]).with_file_name("mods");
+            let mut files = vec![("base.dll".to_owned(), b"base".to_vec())];
+            files.extend(bundle());
+            assert_eq!(loaded(&view), files);
+            assert_eq!(fs::read(&deleted).unwrap(), b"cyan");
+        }
         for _ in 0..2 {
             let data = claim(&root);
             observe(&data, &builds(&data), &after, enabled);
