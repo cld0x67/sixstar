@@ -18,8 +18,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::state::{
-    DataFolder, DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, Section, Settings,
-    StartError, State, Unreadable, past_runs,
+    DataFolder, DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, SaveError, Section,
+    Settings, SourceError, SourcePart, Sources, StartError, State, Unreadable, past_runs,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -239,6 +239,46 @@ fn all_changed(root: &Path) -> Settings {
     settings.interface_size = 125;
     settings.start_maximized = true;
     settings
+        .sources
+        .add_address(SourcePart::Larp, "https://larp-one.example/file.zip")
+        .expect("an address");
+    settings
+        .sources
+        .add_address(SourcePart::Larp, "https://larp-two.example/file.zip")
+        .expect("an address");
+    settings
+        .sources
+        .add_address(SourcePart::Proton, "https://proton.example/file.tar.gz")
+        .expect("an address");
+    settings
+        .sources
+        .add_address(SourcePart::Umu, "https://umu.example/file.tar")
+        .expect("an address");
+    settings
+        .sources
+        .add_address(SourcePart::Runtime, "https://runtime.example/file.tar.xz")
+        .expect("an address");
+    settings
+        .sources
+        .add_address(SourcePart::Sdl3, "https://sdl3.example/file.zip")
+        .expect("an address");
+    settings
+        .sources
+        .add_address(SourcePart::D3dCompiler, "https://compiler.example/file.cab")
+        .expect("an address");
+    settings
+        .sources
+        .add_host("https://host-one.example/list/")
+        .expect("a list host");
+    settings
+        .sources
+        .add_host("https://host-two.example/list/")
+        .expect("a list host");
+    settings
+        .sources
+        .set_larp_repository("https://forge.example/maker/larp")
+        .expect("a repository");
+    settings
 }
 
 #[test]
@@ -387,6 +427,67 @@ fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing()
                 .expect("parse the saved file");
         assert_eq!(saved["warned_sources"]["fast"], written);
     }
+}
+
+/// The build choice, both kinds of its warnings, the daily check and the person's sources share
+/// one file with a setting only a newer launcher knows: a save keeps each as it was written, and
+/// a reset of the daily check and the sources leaves the build and its warnings.
+#[test]
+fn the_build_choice_and_the_persons_sources_are_kept_side_by_side() {
+    let root = scratch("build-and-sources");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let file = config.join("settings.json");
+    let read = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
+            .expect("parse the saved file")
+    };
+    let written = serde_json::json!({
+        "version": 1,
+        "build": "fast",
+        "warned_builds": ["wide"],
+        "warned_sources": {"fast": {
+            "id": "fast",
+            "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe",
+            "tag_prefix": null,
+            "archive_name": null,
+            "archive_parts": null,
+        }},
+        "daily_update_check": false,
+        "sources": {
+            "larp": ["https://larp-one.example/larp.zip", "https://larp-two.example/larp.zip"],
+            "proton": [],
+            "umu": [],
+            "runtime": [],
+            "sdl3": ["https://sdl-one.example/sdl.zip"],
+            "d3dcompiler": [],
+            "hosts": ["https://host-one.example/list/"],
+            "larp_repository": "https://forge.example/person/larp",
+        },
+        "from_a_newer_launcher": {"kept": true},
+    });
+    fs::write(&file, written.to_string()).expect("write the settings");
+
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    let mut settings = loaded.settings;
+    settings.save(&config).expect("save it again");
+    let kept = read();
+    for (name, value) in written.as_object().expect("the settings' fields") {
+        assert_eq!(&kept[name], value, "{name}");
+    }
+
+    settings.reset(Section::Updates);
+    settings.reset(Section::Sources);
+    settings.save(&config).expect("save the reset");
+    let mut expected = kept;
+    expected["daily_update_check"] = true.into();
+    for part in ["larp", "sdl3", "hosts"] {
+        expected["sources"][part] = serde_json::json!([]);
+    }
+    expected["sources"]["larp_repository"] = serde_json::Value::Null;
+    assert_eq!(read(), expected);
 }
 
 // The XDG base directory rule is Linux's.
@@ -912,6 +1013,7 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
         Section::Advanced,
         Section::InterfaceSize,
         Section::StartMaximized,
+        Section::Sources,
     ] {
         let mut settings = changed.clone();
         settings.reset(section);
@@ -940,9 +1042,677 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
             Section::Advanced => expected.sandbox_off = false,
             Section::InterfaceSize => expected.interface_size = 100,
             Section::StartMaximized => expected.start_maximized = false,
+            Section::Sources => expected.sources.clear(),
         }
         assert_eq!(settings, expected, "{section:?}");
     }
+}
+
+#[test]
+fn every_source_part_comes_back_in_order_and_reset_clears_only_sources() {
+    let root = scratch("sources-roundtrip");
+    let config = root.join("config");
+    let mut settings = Settings::default();
+    settings.sound = false;
+    for (part, address) in [
+        (SourcePart::Larp, "https://larp-one.example/file.zip"),
+        (SourcePart::Proton, "https://proton.example/file.tar.gz"),
+        (SourcePart::Umu, "https://umu.example/file.tar"),
+        (SourcePart::Runtime, "https://runtime.example/file.tar.xz"),
+        (SourcePart::Sdl3, "https://sdl3.example/file.zip"),
+        (SourcePart::D3dCompiler, "https://compiler.example/file.cab"),
+    ] {
+        settings
+            .sources
+            .add_address(part, address)
+            .expect("an address");
+    }
+    settings
+        .sources
+        .add_address(SourcePart::Larp, "https://larp-two.example/file.zip")
+        .expect("a second larp address");
+    settings
+        .sources
+        .add_host("https://host-one.example/list/")
+        .expect("a list host");
+    settings
+        .sources
+        .add_host("https://host-two.example/list/")
+        .expect("a second list host");
+    settings
+        .sources
+        .set_larp_repository("https://forge.example/maker/larp")
+        .expect("a repository");
+    settings.save(&config).expect("save the settings");
+
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(loaded.settings, settings);
+    let larp: Vec<&str> = loaded
+        .settings
+        .sources
+        .addresses(SourcePart::Larp)
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        larp,
+        vec![
+            "https://larp-one.example/file.zip",
+            "https://larp-two.example/file.zip"
+        ]
+    );
+    let hosts: Vec<&str> = loaded
+        .settings
+        .sources
+        .hosts()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        hosts,
+        vec![
+            "https://host-one.example/list/",
+            "https://host-two.example/list/"
+        ]
+    );
+    assert_eq!(
+        loaded.settings.sources.larp_repository(),
+        Some("https://forge.example/maker/larp")
+    );
+    assert!(!loaded.settings.sources.is_recommended());
+
+    let mut reset = loaded.settings.clone();
+    reset.reset(Section::Sources);
+    assert!(reset.sources.is_recommended());
+    assert_eq!(reset.sources, Sources::default());
+    assert!(!reset.sound);
+}
+
+#[test]
+fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_once_in_range() {
+    let parts = [
+        (
+            SourcePart::Larp,
+            "https://larp-one.example/larp.zip",
+            "https://larp-two.example/larp.zip",
+        ),
+        (
+            SourcePart::Proton,
+            "https://proton-one.example/proton.tar.gz",
+            "https://proton-two.example/proton.tar.gz",
+        ),
+        (
+            SourcePart::Umu,
+            "https://umu-one.example/umu.tar",
+            "https://umu-two.example/umu.tar",
+        ),
+        (
+            SourcePart::Runtime,
+            "https://runtime-one.example/runtime.tar.xz",
+            "https://runtime-two.example/runtime.tar.xz",
+        ),
+        (
+            SourcePart::Sdl3,
+            "https://sdl3-one.example/sdl3.zip",
+            "https://sdl3-two.example/sdl3.zip",
+        ),
+        (
+            SourcePart::D3dCompiler,
+            "https://compiler-one.example/compiler.cab",
+            "https://compiler-two.example/compiler.cab",
+        ),
+    ];
+    let mut sources = Sources::default();
+    for (part, _, _) in parts {
+        assert_eq!(sources.remove_address(part, 0), None);
+        assert_eq!(sources.addresses(part), &[] as &[String]);
+    }
+    assert_eq!(sources.remove_host(0), None);
+    assert_eq!(sources.hosts(), &[] as &[String]);
+
+    for (part, first, second) in parts {
+        sources.add_address(part, first).expect("an address");
+        sources.add_address(part, second).expect("a second address");
+    }
+    sources
+        .add_host("https://host-one.example/list/")
+        .expect("a first host");
+    sources
+        .add_host("https://host-two.example/list/")
+        .expect("a second host");
+
+    for (part, first, second) in parts {
+        let before: Vec<(SourcePart, Vec<String>)> = parts
+            .iter()
+            .map(|&(other, _, _)| (other, sources.addresses(other).to_vec()))
+            .collect();
+        assert_eq!(sources.remove_address(part, 2), None);
+        assert_eq!(
+            sources
+                .addresses(part)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec![first, second],
+            "{part:?}"
+        );
+        assert_eq!(
+            sources.remove_address(part, 0).as_deref(),
+            Some(first),
+            "{part:?}"
+        );
+        assert_eq!(
+            sources.remove_address(part, 0).as_deref(),
+            Some(second),
+            "{part:?}"
+        );
+        assert_eq!(sources.remove_address(part, 0), None, "{part:?}");
+        assert_eq!(sources.addresses(part), &[] as &[String], "{part:?}");
+        for (other, kept) in &before {
+            if *other != part {
+                assert_eq!(sources.addresses(*other), kept.as_slice(), "{part:?}");
+            }
+        }
+    }
+
+    assert_eq!(sources.remove_host(2), None);
+    assert_eq!(
+        sources
+            .hosts()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec![
+            "https://host-one.example/list/",
+            "https://host-two.example/list/"
+        ]
+    );
+    assert_eq!(
+        sources.remove_host(1).as_deref(),
+        Some("https://host-two.example/list/")
+    );
+    assert_eq!(
+        sources.remove_host(0).as_deref(),
+        Some("https://host-one.example/list/")
+    );
+    assert_eq!(sources.remove_host(0), None);
+    assert_eq!(sources.hosts(), &[] as &[String]);
+}
+
+#[test]
+fn older_settings_load_with_empty_sources() {
+    let root = scratch("sources-older");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    fs::write(
+        config.join("settings.json"),
+        r#"{"version": 1, "sound": false}"#,
+    )
+    .expect("write the older settings");
+
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert!(!loaded.settings.sound);
+    assert_eq!(loaded.settings.sources, Sources::default());
+    assert!(loaded.settings.sources.is_recommended());
+}
+
+#[test]
+fn a_newer_source_field_inside_the_sources_survives_a_save() {
+    let root = scratch("sources-newer");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let newer = serde_json::json!({
+        "version": 2,
+        "sound": false,
+        "sources": {
+            "larp": ["https://one.example/larp.zip"],
+            "future_source": {"deep": [1, "kept"]}
+        },
+        "future_setting": "kept"
+    });
+    fs::write(config.join("settings.json"), newer.to_string()).expect("write the newer settings");
+
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert!(!loaded.settings.sound);
+    assert_eq!(
+        loaded
+            .settings
+            .sources
+            .addresses(SourcePart::Larp)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["https://one.example/larp.zip"]
+    );
+    loaded
+        .settings
+        .save(&config)
+        .expect("save over the newer file");
+
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(
+        saved["sources"]["future_source"],
+        serde_json::json!({"deep": [1, "kept"]})
+    );
+    assert_eq!(saved["future_setting"], "kept");
+    assert_eq!(
+        saved["sources"]["larp"],
+        serde_json::json!(["https://one.example/larp.zip"])
+    );
+}
+
+#[test]
+fn a_bad_source_value_is_refused_with_its_reason_and_changes_nothing() {
+    let mut sources = Sources::default();
+    sources
+        .add_address(SourcePart::Larp, "https://first.example/larp.zip")
+        .expect("an address");
+    let before = sources.clone();
+    for bad in [
+        "http://first.example/larp.zip",
+        "https://user@first.example/larp.zip",
+        "https://first.example:8443/larp.zip",
+    ] {
+        let error = sources
+            .add_address(SourcePart::Proton, bad)
+            .expect_err("a bad address");
+        assert_eq!(error, SourceError::Address(bad.to_owned()), "{bad}");
+        assert_eq!(sources, before, "{bad}");
+    }
+    for bad in [
+        "http://host.example/list/",
+        "https://host.example/list",
+        "https://user@host.example/list/",
+        "https://host.example:8443/list/",
+        "https://host.example/list/?x=/",
+    ] {
+        let error = sources.add_host(bad).expect_err("a bad host");
+        assert_eq!(error, SourceError::Host(bad.to_owned()), "{bad}");
+        assert_eq!(sources, before, "{bad}");
+    }
+    for bad in [
+        "http://host.example/maker/repo",
+        "https://host.example/maker",
+        "https://host.example/maker/repo/extra",
+        "https://host.example/maker/repo?x=1",
+        "https://user@host.example/maker/repo",
+        "https://host.example:8443/maker/repo",
+    ] {
+        let error = sources
+            .set_larp_repository(bad)
+            .expect_err("a bad repository");
+        assert_eq!(error, SourceError::Repository(bad.to_owned()), "{bad}");
+        assert_eq!(sources, before, "{bad}");
+    }
+
+    sources
+        .add_address(SourcePart::Larp, "https://second.example/larp.zip")
+        .expect("a good address after refusals");
+    sources
+        .add_host("https://host.example/list/")
+        .expect("a good host after refusals");
+    sources
+        .set_larp_repository("https://host.example/maker/repo")
+        .expect("a good repository after refusals");
+    assert_eq!(
+        sources
+            .addresses(SourcePart::Larp)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec![
+            "https://first.example/larp.zip",
+            "https://second.example/larp.zip"
+        ]
+    );
+    assert_eq!(
+        sources
+            .hosts()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["https://host.example/list/"]
+    );
+    assert_eq!(
+        sources.larp_repository(),
+        Some("https://host.example/maker/repo")
+    );
+    for good in [
+        "https://host.example/maker/repo.git",
+        "https://host.example/maker/repo/",
+    ] {
+        sources
+            .set_larp_repository(good)
+            .expect("a repository link form the launcher accepts");
+        assert_eq!(sources.larp_repository(), Some(good), "{good}");
+    }
+}
+
+#[test]
+fn refused_sources_cannot_hide_or_reorder_the_displayed_address() {
+    let mut sources = Sources::default();
+    for code in [
+        0x0a, 0x1b, 0x061c, 0x200b, 0x200f, 0x2028, 0x202e, 0x2060, 0x206f, 0xfeff,
+    ] {
+        let hidden = char::from_u32(code).expect("a Unicode scalar value");
+        let bad = format!("https://aa{hidden}bb.example/");
+        let safe = "https://aa\u{fffd}bb.example/";
+        assert_eq!(
+            sources.add_address(SourcePart::Proton, &bad),
+            Err(SourceError::Address(safe.to_owned()))
+        );
+        assert_eq!(
+            sources.add_host(&bad),
+            Err(SourceError::Host(safe.to_owned()))
+        );
+        assert_eq!(
+            sources.set_larp_repository(&bad),
+            Err(SourceError::Repository(safe.to_owned()))
+        );
+        assert_eq!(sources, Sources::default());
+    }
+}
+
+#[test]
+fn a_loopback_http_source_is_refused_and_filtered_in_the_shipped_build() {
+    let mut sources = Sources::default();
+    let bad_address = "http://127.0.0.1:8080/larp.zip";
+    let bad_host = "http://127.0.0.1:8080/";
+    let bad_repository = "http://127.0.0.1:8080/maker/repo";
+    assert_eq!(
+        sources.add_address(SourcePart::Larp, bad_address),
+        Err(SourceError::Address(bad_address.to_owned()))
+    );
+    assert_eq!(
+        sources.add_host(bad_host),
+        Err(SourceError::Host(bad_host.to_owned()))
+    );
+    assert_eq!(
+        sources.set_larp_repository(bad_repository),
+        Err(SourceError::Repository(bad_repository.to_owned()))
+    );
+    assert_eq!(sources, Sources::default());
+
+    let root = scratch("sources-loopback");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let stored = serde_json::json!({
+        "version": 2,
+        "sources": {
+            "larp": [bad_address, "https://good.example/larp.zip"],
+            "hosts": [bad_host, "https://good.example/list/"],
+            "larp_repository": bad_repository
+        }
+    });
+    fs::write(config.join("settings.json"), stored.to_string())
+        .expect("write the stored source settings");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(
+        loaded
+            .settings
+            .sources
+            .valid_addresses(SourcePart::Larp)
+            .collect::<Vec<_>>(),
+        vec!["https://good.example/larp.zip"]
+    );
+    assert_eq!(
+        loaded.settings.sources.valid_hosts().collect::<Vec<_>>(),
+        vec!["https://good.example/list/"]
+    );
+}
+
+#[test]
+fn a_refused_source_is_bounded_sanitized_and_keeps_ordinary_text() {
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .add_address(SourcePart::Larp, "https://good.example/larp.zip")
+        .expect("an address");
+    settings
+        .sources
+        .add_host("https://good.example/list/")
+        .expect("a host");
+    settings
+        .sources
+        .set_larp_repository("https://good.example/maker/repo")
+        .expect("a repository");
+    let before = settings.clone();
+
+    let length_120 = format!("http://{}", "a".repeat(113));
+    let length_121 = format!("http://{}", "a".repeat(114));
+    assert_eq!(length_120.chars().count(), 120);
+    assert_eq!(length_121.chars().count(), 121);
+    let cut = format!("{length_120}...");
+    for (bad, safe) in [(&length_120, &length_120), (&length_121, &cut)] {
+        assert_eq!(
+            settings.sources.add_address(SourcePart::Larp, bad),
+            Err(SourceError::Address(safe.clone())),
+            "{bad}"
+        );
+        assert_eq!(
+            settings.sources.add_host(bad),
+            Err(SourceError::Host(safe.clone())),
+            "{bad}"
+        );
+        assert_eq!(
+            settings.sources.set_larp_repository(bad),
+            Err(SourceError::Repository(safe.clone())),
+            "{bad}"
+        );
+    }
+    assert_eq!(settings, before);
+
+    let wide_120 = format!("http://{}", "\u{e9}".repeat(113));
+    let wide_121 = format!("http://{}\u{e9}", "\u{e9}".repeat(113));
+    assert_eq!(wide_120.chars().count(), 120);
+    assert_eq!(wide_121.chars().count(), 121);
+    assert_eq!(
+        settings.sources.add_address(SourcePart::Larp, &wide_120),
+        Err(SourceError::Address(wide_120.clone()))
+    );
+    assert_eq!(
+        settings.sources.add_address(SourcePart::Larp, &wide_121),
+        Err(SourceError::Address(format!("{wide_120}...")))
+    );
+    assert_eq!(settings, before);
+
+    let near_misses: String = [
+        '\u{061b}', '\u{061d}', '\u{200a}', '\u{2010}', '\u{2027}', '\u{202f}', '\u{205f}',
+        '\u{2070}', '\u{fefe}', '\u{ff00}', '\u{00a0}',
+    ]
+    .into_iter()
+    .collect();
+    let ordinary = format!("http://ca\u{e9}.\u{4e2d}\u{1f680}/{near_misses}");
+    assert_eq!(
+        settings.sources.add_address(SourcePart::Larp, &ordinary),
+        Err(SourceError::Address(ordinary.clone()))
+    );
+    assert_eq!(
+        settings.sources.add_host(&ordinary),
+        Err(SourceError::Host(ordinary.clone()))
+    );
+    assert_eq!(
+        settings.sources.set_larp_repository(&ordinary),
+        Err(SourceError::Repository(ordinary.clone()))
+    );
+    assert_eq!(settings, before);
+
+    let hidden_at_120 = format!("http://{}\u{202e}", "b".repeat(112));
+    let hidden_at_121 = format!("http://{}\u{202e}\u{200e}", "b".repeat(112));
+    assert_eq!(hidden_at_120.chars().count(), 120);
+    assert_eq!(hidden_at_121.chars().count(), 121);
+    assert_eq!(
+        settings
+            .sources
+            .add_address(SourcePart::Larp, &hidden_at_120),
+        Err(SourceError::Address(format!(
+            "http://{}\u{fffd}",
+            "b".repeat(112)
+        )))
+    );
+    assert_eq!(
+        settings
+            .sources
+            .add_address(SourcePart::Larp, &hidden_at_121),
+        Err(SourceError::Address(format!(
+            "http://{}\u{fffd}...",
+            "b".repeat(112)
+        )))
+    );
+    assert_eq!(settings, before);
+}
+
+#[test]
+fn a_malformed_stored_source_is_ignored_at_use_and_kept_through_an_unrelated_save() {
+    let root = scratch("sources-malformed");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let malformed = serde_json::json!({
+        "version": 2,
+        "sound": false,
+        "sources": {
+            "larp": [
+                "http://bad.example/larp.zip",
+                "https://good.example/larp.zip",
+                "https://user@bad.example/larp.zip"
+            ],
+            "proton": ["ftp://bad.example/proton"],
+            "hosts": [
+                "http://bad.example/list/",
+                "https://good.example/list/",
+                "https://bad.example/list"
+            ],
+            "larp_repository": "not a repository",
+            "future_source": 7
+        }
+    });
+    fs::write(config.join("settings.json"), malformed.to_string())
+        .expect("write the malformed settings");
+
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert!(!loaded.settings.sound);
+    assert_eq!(loaded.settings.sources.addresses(SourcePart::Larp).len(), 3);
+    assert_eq!(
+        loaded
+            .settings
+            .sources
+            .valid_addresses(SourcePart::Larp)
+            .collect::<Vec<_>>(),
+        vec!["https://good.example/larp.zip"]
+    );
+    assert_eq!(
+        loaded
+            .settings
+            .sources
+            .valid_addresses(SourcePart::Proton)
+            .count(),
+        0
+    );
+    assert_eq!(
+        loaded.settings.sources.valid_hosts().collect::<Vec<_>>(),
+        vec!["https://good.example/list/"]
+    );
+
+    let mut settings = loaded.settings;
+    settings.network = true;
+    settings.save(&config).expect("save an unrelated change");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(
+        saved["sources"]["hosts"],
+        serde_json::json!([
+            "http://bad.example/list/",
+            "https://good.example/list/",
+            "https://bad.example/list"
+        ])
+    );
+    assert_eq!(
+        saved["sources"]["larp"],
+        serde_json::json!([
+            "http://bad.example/larp.zip",
+            "https://good.example/larp.zip",
+            "https://user@bad.example/larp.zip"
+        ])
+    );
+    assert_eq!(saved["sources"]["future_source"], 7);
+    assert_eq!(saved["network"], true);
+}
+
+#[test]
+fn a_source_setting_that_cannot_be_saved_leaves_the_stored_settings_as_they_were() {
+    let root = scratch("sources-save-fails");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .add_address(SourcePart::Larp, "https://one.example/larp.zip")
+        .expect("an address");
+    settings.save(&config).expect("save the first source");
+    let before = fs::read(config.join("settings.json")).expect("read the saved settings");
+    settings
+        .sources
+        .add_host("https://two.example/list/")
+        .expect("a host");
+    fs::create_dir_all(config.join("settings.json.tmp")).expect("take the temporary name");
+
+    let error = settings.save(&config).expect_err("the save fails");
+    assert!(matches!(error, SaveError::Io { .. }), "{error:?}");
+    assert_eq!(
+        fs::read(config.join("settings.json")).expect("the stored settings"),
+        before
+    );
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(
+        loaded
+            .settings
+            .sources
+            .addresses(SourcePart::Larp)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["https://one.example/larp.zip"]
+    );
+    assert_eq!(loaded.settings.sources.hosts(), &[] as &[String]);
+}
+
+#[test]
+fn a_competing_launcher_writes_nothing_with_source_settings_present() {
+    let root = scratch("sources-instance");
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .add_address(SourcePart::Larp, "https://one.example/larp.zip")
+        .expect("an address");
+    settings
+        .sources
+        .add_host("https://one.example/list/")
+        .expect("a host");
+    let folders = folders_with_game(&root, settings);
+    let first = open_judged(&folders).expect("the first launcher opens");
+    let before = fs::read(folders.config.join("settings.json")).expect("the settings");
+
+    let error = State::open(folders.clone()).expect_err("the second launcher is refused");
+    assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
+    assert_eq!(
+        fs::read(folders.config.join("settings.json")).expect("the settings"),
+        before
+    );
+    let loaded = Settings::load(&folders.config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(loaded.settings.sources.addresses(SourcePart::Larp).len(), 1);
+    drop(first);
 }
 
 #[test]

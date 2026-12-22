@@ -3,6 +3,8 @@
 //! the released program does.
 
 mod archives;
+#[cfg(any(target_os = "linux", windows))]
+mod larp;
 mod limits;
 mod network;
 

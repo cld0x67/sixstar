@@ -250,6 +250,123 @@ fn a_kept_proton_stays_until_the_offer_of_ge_proton_11_19_is_taken() {
     assert_eq!(bench.updates.offers(), []);
 }
 
+/// A record written before the built-in list named hosts still counts: its pin of the built-in
+/// list has no hosts field, and the version the person started stays until they take the offer.
+#[test]
+fn a_record_written_before_the_built_in_list_named_hosts_stays_in_use() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    let old_built_in = list(10).to_string();
+    let record = json!({
+        "checked_at": null,
+        "larp": {
+            "in_use": { "list": old_built_in, "signature": "" },
+            "trying": null,
+        },
+        "proton": {
+            "in_use": { "list": old_built_in, "signature": "" },
+            "trying": null,
+        },
+    });
+    fs::write(bench.folder.path().join("updates.json"), record.to_string()).unwrap();
+    bench.restart(&[host.address()], false, DAY);
+    assert_eq!(
+        versions(&bench.updates.for_start()),
+        (Some("v1.3.1"), "GE-Proton11-17", None, None)
+    );
+    assert_eq!(bench.updates.offers(), offers_of_newer());
+}
+
+/// An unsigned pin cannot swap a built-in file's address for another: anything else than the
+/// built-in list, or an earlier one naming the built-in's own files, is no pin at all.
+#[test]
+fn an_unsigned_record_with_another_file_address_is_not_used() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+
+    let mut changed = list(10);
+    changed["larp"][0]["file"]["addresses"] = json!(["https://elsewhere.example/larp.zip"]);
+    let changed = changed.to_string();
+    let record = json!({
+        "checked_at": null,
+        "larp": {
+            "in_use": { "list": changed, "signature": "" },
+            "trying": null,
+        },
+        "proton": {
+            "in_use": { "list": changed, "signature": "" },
+            "trying": null,
+        },
+    });
+    fs::write(bench.folder.path().join("updates.json"), record.to_string()).unwrap();
+    bench.restart(&[host.address()], false, DAY);
+    assert_eq!(
+        versions(&bench.updates.for_start()),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None)
+    );
+}
+
+/// A record whose built-in list names fewer addresses of the same files still counts: a file
+/// keeps the addresses it had when an official one is added.
+#[test]
+fn a_record_with_fewer_addresses_of_the_same_files_stays_in_use() {
+    let folder = Scratch::new("fewer-addresses");
+    let key = Key::new();
+    let mut built_in = list(10);
+    built_in["sdl3"]["files"][0]["addresses"] = json!([
+        "https://one.example/sdl3.zip",
+        "https://two.example/sdl3.zip",
+    ]);
+    let mut older = built_in.clone();
+    older["sdl3"]["files"][0]["addresses"] = json!(["https://one.example/sdl3.zip"]);
+    let mut lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
+    let newer_text = newer(11).to_string();
+    assert_eq!(
+        lists
+            .accept(newer_text.as_bytes(), &key.sign(newer_text.as_bytes()))
+            .unwrap(),
+        Accepted::New
+    );
+    let old_built_in = older.to_string();
+    let record = json!({
+        "checked_at": null,
+        "larp": {
+            "in_use": { "list": old_built_in, "signature": "" },
+            "trying": null,
+        },
+        "proton": {
+            "in_use": { "list": old_built_in, "signature": "" },
+            "trying": null,
+        },
+    });
+    fs::write(folder.path().join("updates.json"), record.to_string()).unwrap();
+    let (sender, _events) = mpsc::channel();
+    let told = move |event| {
+        if let Err(_gone) = sender.send(event) {}
+    };
+    let updates = Updates::start_with(
+        lists,
+        folder.path(),
+        Some(CardMaker::Amd),
+        false,
+        false,
+        (Vec::new(), pace(DAY), Conduct::RELEASED),
+        told,
+    )
+    .unwrap();
+    assert_eq!(
+        versions(&updates.for_start()),
+        (Some("v1.3.1"), "GE-Proton11-17", None, None)
+    );
+}
+
 #[test]
 fn before_the_first_start_the_list_in_use_counts() {
     let host = Host::new();
@@ -419,7 +536,7 @@ fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
     two_files["larp"] = json!([larp("v1.3.1", "partial", 1000), nvidia]);
     let larp_of = |built_in: &Value, maker| {
         let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
-        let settings = (vec![gone()], pace(DAY), Conduct::RELEASED);
+        let settings = (Vec::new(), pace(DAY), Conduct::RELEASED);
         let updates =
             Updates::start_with(lists, folder.path(), maker, false, false, settings, |_| {})
                 .unwrap();

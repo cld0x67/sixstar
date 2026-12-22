@@ -275,6 +275,18 @@ impl Bench {
         }
     }
 
+    /// Like [`Bench::new`], with the time a host has to send its whole answer.
+    fn new_with_answer(hosts: &[String], daily: bool, day: Duration, answer: Duration) -> Self {
+        let (folder, key) = (Scratch::new("bench"), Key::new());
+        let (updates, events) = open_with_answer(&folder, &key, hosts, daily, day, answer);
+        Self {
+            folder,
+            key,
+            updates,
+            events,
+        }
+    }
+
     /// A new start of the launcher on the same folder.
     fn restart(&mut self, hosts: &[String], daily: bool, day: Duration) {
         (self.updates, self.events) = open(&self.folder, &self.key, hosts, daily, day);
@@ -318,18 +330,36 @@ fn open(
     daily: bool,
     day: Duration,
 ) -> (Updates, Receiver<Event>) {
-    let lists = Lists::open_from(folder.path(), &key.public, &list(10).to_string()).unwrap();
+    open_with_answer(folder, key, hosts, daily, day, Duration::from_secs(2))
+}
+
+/// Like [`open`], with the time a host has to send its whole answer.
+fn open_with_answer(
+    folder: &Scratch,
+    key: &Key,
+    hosts: &[String],
+    daily: bool,
+    day: Duration,
+    answer: Duration,
+) -> (Updates, Receiver<Event>) {
+    let mut built_in = list(10);
+    if !hosts.is_empty() {
+        built_in["hosts"] = json!(hosts);
+    }
+    let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
     let (sender, events) = mpsc::channel();
     let told = move |event| {
         if let Err(_gone) = sender.send(event) {}
     };
+    let mut pace = pace(day);
+    pace.answer = answer;
     let updates = Updates::start_with(
         lists,
         folder.path(),
         Some(CardMaker::Amd),
         daily,
         false,
-        (hosts.to_vec(), pace(day), Conduct::RELEASED),
+        (Vec::new(), pace, Conduct::RELEASED),
         told,
     )
     .unwrap();

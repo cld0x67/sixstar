@@ -82,6 +82,77 @@ fn the_new_launcher_lands_in_the_download_folder_beside_what_is_there() {
 }
 
 #[test]
+fn a_launcher_file_falls_through_the_lists_addresses_and_keeps_the_lists_size_and_hash() {
+    let bytes = b"the new launcher".repeat(1000);
+    for (case, first) in [
+        ("missing", None),
+        ("other", Some(vec![b'x'; bytes.len()])),
+        ("larger", Some([bytes.as_slice(), b"more"].concat())),
+    ] {
+        let host = Host::new();
+        if let Some(first) = first {
+            host.put(&format!("one/{NAME}"), &first);
+        }
+        host.put(&format!("two/{NAME}"), &bytes);
+        let file = File {
+            addresses: vec![
+                format!("{}one/{NAME}", host.address()),
+                format!("{}two/{NAME}", host.address()),
+            ],
+            size: u64::try_from(bytes.len()).unwrap(),
+            sha256: sha256(&bytes),
+            kind: Kind::Plain,
+        };
+        let folder = Scratch::new(&format!("launcher-addresses-{case}"));
+        fs::create_dir_all(folder.path().join("data")).unwrap();
+
+        let got = get_into(&host, &file, &folder).unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(
+            got.path,
+            folder.path().join("Downloads").join(NAME),
+            "{case}"
+        );
+        assert_eq!(fs::read(&got.path).unwrap(), bytes, "{case}");
+        assert_eq!(
+            host.paths(),
+            [format!("/one/{NAME}"), format!("/two/{NAME}")],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_launcher_file_whose_addresses_all_fail_lands_nowhere_and_reports_the_last_reason() {
+    let bytes = b"the new launcher".repeat(1000);
+    let host = Host::new();
+    host.put(&format!("two/{NAME}"), &vec![b'x'; bytes.len()]);
+    let file = File {
+        addresses: vec![
+            format!("{}one/{NAME}", host.address()),
+            format!("{}two/{NAME}", host.address()),
+        ],
+        size: u64::try_from(bytes.len()).unwrap(),
+        sha256: sha256(&bytes),
+        kind: Kind::Plain,
+    };
+    let folder = Scratch::new("launcher-all-fail");
+    fs::create_dir_all(folder.path().join("data")).unwrap();
+
+    let error = get_into(&host, &file, &folder).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            LauncherError::Damaged {
+                source: FetchError::WrongSha256 { address, .. },
+                ..
+            } if address == &format!("{}two/{NAME}", host.address())
+        ),
+        "{error:?}"
+    );
+    assert!(!folder.path().join("Downloads").exists());
+}
+
+#[test]
 fn a_damaged_launcher_is_named_and_never_lands() {
     let bytes = b"the new launcher".repeat(1000);
     let mut damaged = bytes.clone();

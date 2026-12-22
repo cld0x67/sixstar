@@ -148,8 +148,8 @@ fn public_name_of_the_program_passes_though_the_user_has_it_too() {
     write(
         &file,
         &format!(
-            "{APP_ID} /{} https://codeberg.org/{account}/sixstar/raw/branch/list/ \
-             https://codeberg.org/api/v1/repos/{account}/sixstar",
+            "{APP_ID} /{} https://github.com/{account}/sixstar \
+             https://api.github.com/repos/{account}/sixstar",
             APP_ID.replace('.', "/")
         ),
     );

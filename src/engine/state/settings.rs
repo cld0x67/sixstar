@@ -25,6 +25,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use super::sources::Sources;
+
 const FILE: &str = "settings.json";
 const TEMP_FILE: &str = "settings.json.tmp";
 const KEPT_SUFFIX: &str = ".unreadable";
@@ -95,6 +97,8 @@ pub struct Settings {
     /// The source the person confirmed for each build id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub warned_sources: BTreeMap<String, crate::engine::builds::Source>,
+    /// The addresses, list hosts and larp repository the person added.
+    pub sources: Sources,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -134,6 +138,7 @@ impl Default for Settings {
             build: None,
             warned_builds: BTreeSet::new(),
             warned_sources: BTreeMap::new(),
+            sources: Sources::default(),
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),
@@ -237,6 +242,7 @@ impl Settings {
             Section::Advanced => self.sandbox_off = false,
             Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
             Section::StartMaximized => self.start_maximized = false,
+            Section::Sources => self.sources.clear(),
         }
     }
 
@@ -439,6 +445,8 @@ pub enum Section {
     InterfaceSize,
     /// Whether the window opens maximized.
     StartMaximized,
+    /// The addresses, list hosts and larp repository the person added.
+    Sources,
 }
 
 /// What a load found: the settings, and why the file could not be read when it could not.

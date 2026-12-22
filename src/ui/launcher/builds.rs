@@ -202,6 +202,7 @@ impl Worker {
         let card = self.known_card.clone();
         #[cfg(target_os = "linux")]
         let proton = self.more.proton.clone();
+        let sources = self.more.sources.clone();
         self.spawn("builds", move || {
             let installed = offered
                 .iter()
@@ -211,14 +212,10 @@ impl Worker {
                 })
                 .collect();
             #[cfg(target_os = "linux")]
-            let official = Files::for_start(&updates, card.as_ref(), &proton)
-                .ok()
-                .map(|files| {
-                    let there = fetch::is_complete(&data_folder, &files.larp);
-                    (files.larp.version, there)
-                });
+            let files = Files::for_start(&updates, card.as_ref(), &proton, &sources);
             #[cfg(windows)]
-            let official = Files::for_start(&updates, card.as_ref()).ok().map(|files| {
+            let files = Files::for_start(&updates, card.as_ref(), &sources);
+            let official = files.ok().map(|files| {
                 let there = fetch::is_complete(&data_folder, &files.larp);
                 (files.larp.version, there)
             });

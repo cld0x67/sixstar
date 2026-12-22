@@ -290,10 +290,11 @@ fn open_updates(
         .unwrap_or_else(|| folders.data.clone());
     let held = game_runs(&chosen);
     let lists = Lists::open(&folders.config);
+    let personal_hosts: Vec<String> = settings.sources.valid_hosts().map(str::to_owned).collect();
     let started = if held {
-        Updates::start_held(lists, &folders.config, None, daily, told)
+        Updates::start_held_with_hosts(lists, &folders.config, None, daily, personal_hosts, told)
     } else {
-        Updates::start(lists, &folders.config, None, daily, told)
+        Updates::start_with_hosts(lists, &folders.config, None, daily, personal_hosts, told)
     };
     started.map(Arc::new)
 }
@@ -490,6 +491,49 @@ fn progress_shown(progress: fetch::Progress) -> Progress {
         },
         fetch::Step::Checking => Progress::Checking,
         fetch::Step::Unpacking => Progress::Unpacking,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod probe {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    use crate::engine::setup::Files;
+
+    /// The files the window's disk-space and download checks were given.
+    pub(super) struct Checked {
+        pub(super) space: Option<Files>,
+        pub(super) downloads: Option<Files>,
+    }
+
+    static CHECKS: Mutex<Vec<(PathBuf, Checked)>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(data_folder: &Path, space: Option<&Files>, downloads: Option<&Files>) {
+        let checked = Checked {
+            space: space.cloned(),
+            downloads: downloads.cloned(),
+        };
+        CHECKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((data_folder.to_owned(), checked));
+    }
+
+    pub(super) fn take(data_folder: &Path) -> Vec<Checked> {
+        let mut checks = CHECKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let all = std::mem::take(&mut *checks);
+        let mut mine = Vec::new();
+        let mut rest = Vec::new();
+        for (folder, checked) in all {
+            if folder == data_folder {
+                mine.push(checked);
+            } else {
+                rest.push((folder, checked));
+            }
+        }
+        *checks = rest;
+        mine
     }
 }
 
@@ -1109,38 +1153,7 @@ impl Worker {
                     }
                 }
                 #[cfg(any(target_os = "linux", windows))]
-                Message::Checked(report, downloads) => {
-                    let maker_before = self
-                        .report
-                        .as_ref()
-                        .and_then(|last| last.card.as_ref())
-                        .and_then(CardMaker::of);
-                    let current = report.card.as_ref().and_then(CardMaker::of);
-                    if let Some(card) = report.card.clone() {
-                        self.known_card = Some(card);
-                    }
-                    // A missing card keeps the official package, not the old card's offers.
-                    let maker = self.known_card.as_ref().and_then(CardMaker::of);
-                    self.report = Some(report);
-                    if current != maker_before {
-                        self.look_at_builds();
-                    }
-                    if let Some(updates) = &self.updates {
-                        updates.set_maker(maker);
-                    }
-                    self.downloads = downloads;
-                    self.files_looked_for();
-                    #[cfg(windows)]
-                    self.forget_other_heap();
-                    // A maker other than the one the check began with picks another larp, whose
-                    // size the check judges the space on.
-                    let again =
-                        self.check == CheckRun::RunningThenAgain || self.checked_maker != maker;
-                    self.check = CheckRun::Idle;
-                    if again {
-                        self.start_check();
-                    }
-                }
+                Message::Checked(report, downloads) => self.checked(report, downloads),
                 Message::LogRead(read, lines) => {
                     if read == self.log_read {
                         self.screen.logs.text = lines.map_or(LogText::Unreadable, LogText::Read);
@@ -1410,12 +1423,19 @@ impl Worker {
         settings.build.clone_from(&more.build);
         settings.warned_builds.clone_from(&more.warned_builds);
         settings.warned_sources.clone_from(&more.warned_sources);
+        settings.sources.clone_from(&more.sources);
         // A change of Settings names its control after this.
         self.unsaved_spot = None;
+        let personal_hosts: Vec<String> =
+            self.more.sources.valid_hosts().map(str::to_owned).collect();
+        let updates = self.updates.clone();
         match state.save() {
             Ok(()) => {
                 self.unsaved = false;
                 self.recovered = None;
+                if let Some(updates) = &updates {
+                    updates.set_hosts(personal_hosts);
+                }
             }
             Err(error) => {
                 self.log("saving the settings", &error);
@@ -1427,6 +1447,40 @@ impl Worker {
     #[cfg(target_os = "linux")]
     fn sandbox_off(&self) -> bool {
         self.more.sandbox_off
+    }
+
+    /// Takes the system check's answer: the report and the downloads of the first Play.
+    #[cfg(any(target_os = "linux", windows))]
+    fn checked(&mut self, report: Report, downloads: Option<Vec<Download>>) {
+        let maker_before = self
+            .report
+            .as_ref()
+            .and_then(|last| last.card.as_ref())
+            .and_then(CardMaker::of);
+        let current = report.card.as_ref().and_then(CardMaker::of);
+        if let Some(card) = report.card.clone() {
+            self.known_card = Some(card);
+        }
+        // A missing card keeps the official package, not the old card's offers.
+        let maker = self.known_card.as_ref().and_then(CardMaker::of);
+        self.report = Some(report);
+        if current != maker_before {
+            self.look_at_builds();
+        }
+        if let Some(updates) = &self.updates {
+            updates.set_maker(maker);
+        }
+        self.downloads = downloads;
+        self.files_looked_for();
+        #[cfg(windows)]
+        self.forget_other_heap();
+        // A maker other than the one the check began with picks another larp, whose size the check
+        // judges the space on.
+        let again = self.check == CheckRun::RunningThenAgain || self.checked_maker != maker;
+        self.check = CheckRun::Idle;
+        if again {
+            self.start_check();
+        }
     }
 
     #[cfg(any(target_os = "linux", windows))]
@@ -1469,7 +1523,7 @@ impl Worker {
             #[cfg(windows)]
             let files = {
                 let _ = data_folder;
-                Files::for_start_chosen(updates, card, settings.build.as_deref())
+                Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)
             };
             files.ok()
         };
@@ -1500,8 +1554,9 @@ impl Worker {
             // maker is counted from the first answer. Only official files keep the last maker.
             let previous = if chosen_build { None } else { card.as_ref() };
             let card = report.card.as_ref().or(previous);
-            let downloads = files_for(card, &needs.data_folder).map(|files| {
-                packages(&files)
+            let planned = files_for(card, &needs.data_folder);
+            let downloads = planned.as_ref().map(|files| {
+                packages(files)
                     .into_iter()
                     .map(|(part, package)| Download {
                         part,
@@ -1510,6 +1565,8 @@ impl Worker {
                     })
                     .collect()
             });
+            #[cfg(all(test, target_os = "linux"))]
+            probe::record(&needs.data_folder, files.as_ref(), planned.as_ref());
             deliver(&sender, Message::Checked(report, downloads));
         });
     }
@@ -1896,7 +1953,7 @@ impl Worker {
             Kind::Game => self.start_files(&updates, &settings, data.path()),
             // The tools start no build: a chosen one that is gone leaves them larp's own.
             Kind::Reset | Kind::Winecfg => {
-                Files::for_start(&updates, card, &settings.proton).map(|files| {
+                Files::for_start(&updates, card, &settings.proton, &settings.sources).map(|files| {
                     let official = files.clone();
                     files
                         .choose_build(&updates, data.path(), self.current_build_card(), &settings)
@@ -2047,7 +2104,12 @@ impl Worker {
         settings: &Settings,
         _data_folder: &Path,
     ) -> Result<Files, setup::FilesError> {
-        Files::for_start_chosen(updates, self.known_card.as_ref(), settings.build.as_deref())
+        Files::for_start_chosen(
+            updates,
+            self.known_card.as_ref(),
+            settings.build.as_deref(),
+            &settings.sources,
+        )
     }
 
     /// Says why a job did not begin or did not end well: beside Play for the game, beside RESET
@@ -2392,8 +2454,13 @@ impl Worker {
         let card = self.report.as_ref()?.card.clone()?;
         let data_folder = self.data_folder()?;
         let updates = self.updates.as_ref()?;
-        let files =
-            Files::for_start_chosen(updates, Some(&card), self.more.build.as_deref()).ok()?;
+        let files = Files::for_start_chosen(
+            updates,
+            Some(&card),
+            self.more.build.as_deref(),
+            &self.more.sources,
+        )
+        .ok()?;
         let official = setup::prepared_larp(&data_folder, &files)
             .join("bin")
             .join("larp.exe");
@@ -3755,9 +3822,11 @@ mod heap_tests;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::engine::hardware::Maker;
-    use crate::engine::state::Profile;
+    use crate::engine::state::{Profile, SourcePart};
 
     impl Worker {
         fn stage(&self) -> Stage {
@@ -4531,6 +4600,244 @@ mod tests {
         settings.sandbox_off = true;
         settings.save(&folders.config).unwrap();
         (folders, settings)
+    }
+
+    const PERSONAL_LARP: [&str; 2] = [
+        "https://larp-one.example/larp.zip",
+        "https://larp-two.example/larp.zip",
+    ];
+    const PERSONAL_SDL3: [&str; 2] = [
+        "https://sdl-one.example/sdl.zip",
+        "https://sdl-two.example/sdl.zip",
+    ];
+    const PERSONAL_HOSTS: [&str; 2] = [
+        "https://host-one.example/list/",
+        "https://host-two.example/list/",
+    ];
+
+    fn supplied_card() -> Card {
+        Card {
+            name: "A graphics card".to_owned(),
+            maker: Maker::Nvidia,
+            kind: hardware::Kind::Own,
+            video_memory: 16 << 30,
+            driver: hardware::Driver {
+                id: hardware::DriverId::Other,
+                name: "a driver".to_owned(),
+                version: "1".to_owned(),
+                number: [1, 0, 0],
+            },
+            missing: Vec::new(),
+            full_ray_tracing: true,
+            uuid: None,
+        }
+    }
+
+    fn supplied_report(card: Card) -> Report {
+        Report {
+            cards: vec![card.clone()],
+            card: Some(card),
+            wayland: None,
+            memory: Some(64 << 30),
+            threads: Some(24),
+            display: None,
+            problems: Vec::new(),
+        }
+    }
+
+    /// The system check's next answer. A check that names another card maker also has the builds
+    /// looked for, whose answer is passed over.
+    fn next_check(
+        receiver: &mpsc::Receiver<Message>,
+        what: &str,
+    ) -> (Report, Option<Vec<Download>>) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left).expect(what) {
+                Message::Checked(report, downloads) => return (report, downloads),
+                Message::BuildsSeen(..) => {}
+                _ => panic!("{what}: a message this test does not feed"),
+            }
+        }
+    }
+
+    /// The built-in list's downloads and unpacked bytes for an empty data folder, as
+    /// `tests/launcher/play.rs` counts them.
+    const SPACE_FOR_THE_FIRST_START: u64 = 919_963_378 + 5 * 910_467_743 + 4_753_904;
+
+    #[test]
+    fn window_check_plans_the_persons_larp_and_sdl3_in_order_without_downloading() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        for address in PERSONAL_LARP {
+            settings
+                .sources
+                .add_address(SourcePart::Larp, address)
+                .unwrap();
+        }
+        for address in PERSONAL_SDL3 {
+            settings
+                .sources
+                .add_address(SourcePart::Sdl3, address)
+                .unwrap();
+        }
+        for host in PERSONAL_HOSTS {
+            settings.sources.add_host(host).unwrap();
+        }
+        settings.save(&folders.config).unwrap();
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let list = Lists::open(&folders.config).current().clone();
+        let larp = Larp::for_card(&list.larp, System::Linux, Some(CardMaker::Nvidia))
+            .expect("a Linux larp")
+            .file
+            .clone();
+        let sdl3 = list.sdl3.files.first().expect("an sdl3").clone();
+        let mut expected_hosts: Vec<String> = PERSONAL_HOSTS
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect();
+        expected_hosts.extend(list.hosts.iter().cloned());
+        let started = updates.start_inputs();
+        assert!(!started.daily);
+        assert_eq!(started.hosts, expected_hosts);
+
+        let card = supplied_card();
+        let report = supplied_report(card.clone());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut parts = parts_on(root, folders.clone(), Arc::clone(&updates));
+        let check_asked = Arc::clone(&asked);
+        parts.check = Arc::new(move |needs: &Needs| {
+            check_asked.lock().unwrap().push(needs.clone());
+            report.clone()
+        });
+        let (sender, receiver) = mpsc::channel();
+        let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+        worker.open_state();
+        worker.known_card = Some(card);
+        let data_folder = worker.data_folder().expect("the data folder");
+        let mut expected_larp: Vec<String> = PERSONAL_LARP
+            .iter()
+            .map(|address| (*address).to_owned())
+            .collect();
+        expected_larp.extend(larp.addresses.iter().cloned());
+        let mut expected_sdl3: Vec<String> = PERSONAL_SDL3
+            .iter()
+            .map(|address| (*address).to_owned())
+            .collect();
+        expected_sdl3.extend(sdl3.addresses.iter().cloned());
+
+        worker.start_check();
+        let (report, Some(downloads)) = next_check(&receiver, "the check's answer") else {
+            panic!("the check reported no downloads")
+        };
+        let first_parts: Vec<(setup::Part, u64, bool)> = downloads
+            .iter()
+            .map(|download| (download.part, download.size, download.complete))
+            .collect();
+        worker.checked(report, Some(downloads));
+        let first = super::probe::take(&data_folder);
+        assert_eq!(first.len(), 1);
+        let space_files = first[0].space.as_ref().expect("the disk-space files");
+        let planned_files = first[0].downloads.as_ref().expect("the download files");
+        for files in [space_files, planned_files] {
+            assert_eq!(files.larp.addresses, expected_larp);
+            assert_eq!(files.sdl3.addresses, expected_sdl3);
+            assert_eq!(files.larp.size, larp.size);
+            assert_eq!(files.sdl3.size, sdl3.size);
+        }
+        let asked_now = asked.lock().unwrap().clone();
+        assert_eq!(asked_now.len(), 1);
+        assert_eq!(asked_now[0].sandbox, Sandbox::Off);
+        assert_eq!(asked_now[0].data_folder, data_folder);
+        assert_eq!(asked_now[0].to_download, SPACE_FOR_THE_FIRST_START);
+        assert_eq!(
+            asked_now[0].to_download,
+            setup::space_needed(&data_folder, space_files)
+        );
+        assert!(
+            first_parts.contains(&(setup::Part::Larp, larp.size, false)),
+            "{first_parts:?}"
+        );
+        assert!(
+            first_parts.contains(&(setup::Part::ControllerSupport, sdl3.size, false)),
+            "{first_parts:?}"
+        );
+        assert!(!folders.data.exists() || fs::read_dir(&folders.data).unwrap().next().is_none());
+
+        worker.more.sources.clear();
+        worker.save();
+        assert_eq!(
+            Settings::load(&folders.config).settings.sources.hosts(),
+            &[] as &[String]
+        );
+        let started = updates.start_inputs();
+        assert!(!started.daily);
+        assert_eq!(started.hosts, list.hosts);
+        worker.start_check();
+        let (report, Some(downloads)) = next_check(&receiver, "the cleared check's answer") else {
+            panic!("the cleared check reported no downloads")
+        };
+        let cleared_parts: Vec<(setup::Part, u64, bool)> = downloads
+            .iter()
+            .map(|download| (download.part, download.size, download.complete))
+            .collect();
+        worker.checked(report, Some(downloads));
+        let cleared = super::probe::take(&data_folder);
+        assert_eq!(cleared.len(), 1);
+        let cleared_space = cleared[0]
+            .space
+            .as_ref()
+            .expect("the cleared disk-space files");
+        let cleared_planned = cleared[0]
+            .downloads
+            .as_ref()
+            .expect("the cleared download files");
+        for files in [cleared_space, cleared_planned] {
+            assert_eq!(files.larp.addresses, larp.addresses);
+            assert_eq!(files.sdl3.addresses, sdl3.addresses);
+            assert_eq!(files.larp.size, larp.size);
+            assert_eq!(files.sdl3.size, sdl3.size);
+        }
+        assert_ne!(cleared_space.larp.addresses, expected_larp);
+        assert_ne!(cleared_space.sdl3.addresses, expected_sdl3);
+        assert_ne!(cleared_planned.larp.addresses, expected_larp);
+        assert_ne!(cleared_planned.sdl3.addresses, expected_sdl3);
+        let asked_after = asked.lock().unwrap().clone();
+        assert_eq!(asked_after.len(), 2);
+        assert_eq!(asked_after[1].data_folder, data_folder);
+        assert_eq!(asked_after[1].to_download, asked_after[0].to_download);
+        assert_eq!(asked_after[1].to_download, SPACE_FOR_THE_FIRST_START);
+        assert_eq!(cleared_parts, first_parts);
+        assert!(!folders.data.exists() || fs::read_dir(&folders.data).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_held_window_update_worker_gets_the_persons_hosts_in_order() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        for host in PERSONAL_HOSTS {
+            settings.sources.add_host(host).unwrap();
+        }
+        settings.save(&folders.config).unwrap();
+        let lock = held_lock(root);
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        assert!(updates.is_held());
+        let list = Lists::open(&folders.config).current().clone();
+        let mut expected: Vec<String> = PERSONAL_HOSTS
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect();
+        expected.extend(list.hosts.iter().cloned());
+        let started = updates.start_inputs();
+        assert!(!started.daily);
+        assert_eq!(started.hosts, expected);
+        drop(updates);
+        drop(lock);
     }
 
     fn held_lock(root: &Path) -> fs::File {

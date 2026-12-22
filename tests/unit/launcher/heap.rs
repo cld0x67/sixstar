@@ -131,7 +131,12 @@ impl Bench {
     /// The files Play starts from now, for an NVIDIA card.
     fn files(&self) -> Files {
         let updates = self.worker.updates.as_ref().expect("the updates");
-        Files::for_start(updates, Some(&card(Maker::Nvidia, 16 << 10))).expect("the files")
+        Files::for_start(
+            updates,
+            Some(&card(Maker::Nvidia, 16 << 10)),
+            &self.worker.more.sources,
+        )
+        .expect("the files")
     }
 
     /// Places the official packages Play starts from now, and the larp folder made of them.

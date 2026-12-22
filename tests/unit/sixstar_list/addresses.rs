@@ -1,4 +1,4 @@
-//! The project's own GitHub and Codeberg addresses, and the application id.
+//! The project's own GitHub addresses, the built-in list hosts, and the application id.
 
 use std::fs;
 use std::path::Path;
@@ -51,7 +51,7 @@ fn the_tracked_tree_has_no_old_github_address() {
         [format!("githubusercontent.com/{owner}")]
     );
     assert_eq!(
-        old_github_addresses(format!("https://codeberg.org/{owner}/sixstar").as_bytes()),
+        old_github_addresses(format!("https://mirror.example/{owner}/sixstar").as_bytes()),
         Vec::<String>::new()
     );
 
@@ -77,13 +77,10 @@ fn the_tracked_tree_has_no_old_github_address() {
 }
 
 #[test]
-fn the_hosts_keep_their_order_and_codeberg_and_the_app_id_stay() {
+fn the_hosts_are_the_approved_github_list_host_and_the_app_id_stays() {
     assert_eq!(
         host_bases(),
-        [
-            "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
-            "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
-        ]
+        ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"]
     );
     for (path, line) in [
         (

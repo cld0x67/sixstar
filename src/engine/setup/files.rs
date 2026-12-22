@@ -7,7 +7,7 @@ use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
 use crate::engine::list::{self, CardMaker, Component, List, System};
-use crate::engine::state;
+use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{Updates, Use};
 
 use super::{Files, Proton};
@@ -27,9 +27,9 @@ const COMPILER_SHA256: &str = "3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45
 impl Files {
     /// What [`super::prepare`] brings for the next start: the larp for `card` and the Proton that
     /// `updates` keeps for it, or the Proton the person installed where `proton` names one, and
-    /// everything else from the list in use. umu's runtime is umu's second file, under umu's
-    /// version; of Microsoft's cabinet the shader compiler is taken out, which is checked on its
-    /// own.
+    /// everything else from the list in use. The person's addresses for each part come before the
+    /// list's own. umu's runtime is umu's second file, under umu's version; of Microsoft's cabinet
+    /// the shader compiler is taken out, which is checked on its own.
     ///
     /// Reads no file and asks no host.
     ///
@@ -41,13 +41,16 @@ impl Files {
         updates: &Updates,
         card: Option<&Card>,
         proton: &state::Proton,
+        sources: &Sources,
     ) -> Result<Self, FilesError> {
         updates.with_start(card.and_then(CardMaker::of), |list, kept| {
-            Self::from_list(list, &kept, proton)
+            Self::from_list(list, &kept, proton, sources)
         })
     }
 
-    /// The official start or the confirmed build the current list offers for this card.
+    /// The official start or the confirmed build the current list offers for this card. The
+    /// person's addresses reach the official packages alone: a build comes from its maker's
+    /// release.
     ///
     /// # Errors
     ///
@@ -58,7 +61,7 @@ impl Files {
         settings: &state::Settings,
         data_folder: &Path,
     ) -> Result<Self, FilesError> {
-        Self::for_start(updates, card, &settings.proton)?.choose_build(
+        Self::for_start(updates, card, &settings.proton, &settings.sources)?.choose_build(
             updates,
             data_folder,
             card,
@@ -112,6 +115,7 @@ impl Files {
         list: &List,
         kept: &Use,
         proton: &state::Proton,
+        sources: &Sources,
     ) -> Result<Self, FilesError> {
         let larp = kept.larp.as_ref().ok_or_else(|| {
             if list.larp.iter().any(|larp| larp.system == System::Linux) {
@@ -128,6 +132,8 @@ impl Files {
                 "proton",
                 &kept.proton.version,
                 first(&kept.proton)?,
+                SourcePart::Proton,
+                sources,
             )?),
             state::Proton::Installed { path, .. } => Proton::Installed(path.clone()),
             state::Proton::Unknown { kind, .. } => {
@@ -135,13 +141,25 @@ impl Files {
             }
         };
         Ok(Self {
-            larp: package("larp", &larp.version, &larp.file)?,
+            larp: package("larp", &larp.version, &larp.file, SourcePart::Larp, sources)?,
             build: None,
             proton,
-            umu: package("umu", &list.umu.version, umu)?,
-            sdl3: package("sdl3", &list.sdl3.version, first(&list.sdl3)?)?,
-            shader_compiler: shader_compiler(&list.d3dcompiler)?,
-            runtime: package("runtime", &list.umu.version, runtime)?,
+            umu: package("umu", &list.umu.version, umu, SourcePart::Umu, sources)?,
+            sdl3: package(
+                "sdl3",
+                &list.sdl3.version,
+                first(&list.sdl3)?,
+                SourcePart::Sdl3,
+                sources,
+            )?,
+            shader_compiler: shader_compiler(&list.d3dcompiler, sources)?,
+            runtime: package(
+                "runtime",
+                &list.umu.version,
+                runtime,
+                SourcePart::Runtime,
+                sources,
+            )?,
         })
     }
 }
@@ -189,7 +207,13 @@ fn first(component: &Component) -> Result<&list::File, FilesError> {
 }
 
 /// An archive of the list as [`fetch`] takes it.
-fn package(name: &str, version: &str, file: &list::File) -> Result<Package, FilesError> {
+fn package(
+    name: &str,
+    version: &str,
+    file: &list::File,
+    part: SourcePart,
+    sources: &Sources,
+) -> Result<Package, FilesError> {
     let kind = match file.kind {
         list::Kind::Zip => fetch::Kind::Zip,
         list::Kind::Tar => fetch::Kind::Tar,
@@ -206,7 +230,7 @@ fn package(name: &str, version: &str, file: &list::File) -> Result<Package, File
     Ok(Package {
         name: name.to_owned(),
         version: version.to_owned(),
-        addresses: file.addresses.clone(),
+        addresses: addresses(file, part, sources),
         size: file.size,
         sha256: Sha256::from(file.sha256),
         kind,
@@ -215,7 +239,7 @@ fn package(name: &str, version: &str, file: &list::File) -> Result<Package, File
 }
 
 /// The shader compiler out of the one cabinet whose member this launcher knows.
-fn shader_compiler(component: &Component) -> Result<Package, FilesError> {
+fn shader_compiler(component: &Component, sources: &Sources) -> Result<Package, FilesError> {
     let file = first(component)?;
     let sha256 = Sha256::from(file.sha256);
     if file.kind != list::Kind::Plain || sha256.to_string() != CABINET_SHA256 {
@@ -229,7 +253,7 @@ fn shader_compiler(component: &Component) -> Result<Package, FilesError> {
     Ok(Package {
         name: "d3dcompiler".to_owned(),
         version: component.version.clone(),
-        addresses: file.addresses.clone(),
+        addresses: addresses(file, SourcePart::D3dCompiler, sources),
         size: file.size,
         sha256,
         kind: fetch::Kind::CabinetMember {
@@ -240,4 +264,11 @@ fn shader_compiler(component: &Component) -> Result<Package, FilesError> {
         },
         unpacked_size: COMPILER_SIZE,
     })
+}
+
+/// The person's addresses for `part`, in order, before the list's own.
+fn addresses(file: &list::File, part: SourcePart, sources: &Sources) -> Vec<String> {
+    let mut addresses: Vec<String> = sources.valid_addresses(part).map(str::to_owned).collect();
+    addresses.extend(file.addresses.iter().cloned());
+    addresses
 }

@@ -412,7 +412,7 @@ fn files_are_the_measured_ones() {
             &list.sdl3,
             "3.4.22",
             vec![
-                "1168379 274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417 zip https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
+                "1168379 274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417 zip https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip https://libsdl.org/release/SDL3-3.4.22-win32-x64.zip",
             ],
         ),
         (

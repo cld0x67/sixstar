@@ -23,7 +23,7 @@ use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
     Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
 };
-use sixstar::engine::state::{DataFolder, Profile, Settings};
+use sixstar::engine::state::{DataFolder, Profile, Section, Settings, SourcePart};
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
 
@@ -111,7 +111,7 @@ fn heard(host_home: &Path, file: &str) -> String {
 /// `setup.txt` says, then a finished data folder as `tests/launch/fixture.rs` lays one out.
 fn prepared(
     data: &DataFolder,
-    _files: &Files,
+    files: &Files,
     host: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Setup),
@@ -121,6 +121,26 @@ fn prepared(
         data.path().as_os_str().as_encoded_bytes(),
     )
     .expect("note the setup");
+    fs::write(
+        host.person_home.join("larp-addresses"),
+        files.larp.addresses.join("\n"),
+    )
+    .expect("note the larp addresses");
+    fs::write(
+        host.person_home.join("sdl3-addresses"),
+        files.sdl3.addresses.join("\n"),
+    )
+    .expect("note the sdl3 addresses");
+    fs::write(
+        host.person_home.join("larp-size"),
+        files.larp.size.to_string(),
+    )
+    .expect("note the larp size");
+    fs::write(
+        host.person_home.join("sdl3-size"),
+        files.sdl3.size.to_string(),
+    )
+    .expect("note the sdl3 size");
     report(Setup::Plan(vec![
         Planned {
             part: Part::Larp,
@@ -148,7 +168,7 @@ fn prepared(
     };
     report(larp(820_000));
     let offline = || FetchError::NoConnection {
-        address: "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/x".to_owned(),
+        address: "https://mirror.example/list/x".to_owned(),
         detail: "no route".to_owned(),
     };
     match heard(&host.person_home, "setup.txt").as_str() {
@@ -403,6 +423,168 @@ fn wayland(home: &Home) -> PathBuf {
     socket
 }
 
+const PERSONAL_LARP: [&str; 2] = [
+    "https://larp-one.example/larp.zip",
+    "https://larp-two.example/larp.zip",
+];
+const PERSONAL_SDL3: [&str; 2] = [
+    "https://sdl-one.example/sdl.zip",
+    "https://sdl-two.example/sdl.zip",
+];
+const PERSONAL_HOSTS: [&str; 2] = [
+    "https://host-one.example/list/",
+    "https://host-two.example/list/",
+];
+
+fn add_personal_sources(settings: &mut Settings) {
+    for address in PERSONAL_LARP {
+        settings
+            .sources
+            .add_address(SourcePart::Larp, address)
+            .expect("a larp address");
+    }
+    for address in PERSONAL_SDL3 {
+        settings
+            .sources
+            .add_address(SourcePart::Sdl3, address)
+            .expect("an sdl3 address");
+    }
+    for host in PERSONAL_HOSTS {
+        settings.sources.add_host(host).expect("a list host");
+    }
+}
+
+/// Runs the window's Play once and reads the files the preparation got.
+fn prepared_notes(home: &Home) -> (Vec<String>, Vec<String>, u64, u64) {
+    let text =
+        |file: &str| fs::read_to_string(home.root.join(file)).expect("the preparation's file");
+    (
+        text("larp-addresses").lines().map(str::to_owned).collect(),
+        text("sdl3-addresses").lines().map(str::to_owned).collect(),
+        text("larp-size").parse().expect("the larp size"),
+        text("sdl3-size").parse().expect("the sdl3 size"),
+    )
+}
+
+#[test]
+fn play_gets_ready_with_the_persons_source_addresses_before_the_lists() {
+    let home = Home::new("play-sources");
+    let mut settings = picked(&home);
+    add_personal_sources(&mut settings);
+    keep(&home, &settings);
+    say(&home, "setup.txt", "");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| screen.stage == Stage::Closed);
+
+    let list = Lists::open(&home.folders().config).current().clone();
+    let larp = list.larp.first().expect("a larp").file.clone();
+    let sdl3 = list.sdl3.files.first().expect("an sdl3").clone();
+    let addresses =
+        fs::read_to_string(home.root.join("larp-addresses")).expect("the larp addresses");
+    let mut lines = addresses.lines();
+    for address in PERSONAL_LARP {
+        assert_eq!(lines.next(), Some(address));
+    }
+    let rest: Vec<&str> = lines.collect();
+    assert_eq!(
+        rest,
+        larp.addresses
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        rest.iter().any(|address| address
+            .starts_with("https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/")),
+        "{addresses}"
+    );
+    let sdl3_addresses =
+        fs::read_to_string(home.root.join("sdl3-addresses")).expect("the sdl3 addresses");
+    let mut sdl3_lines = sdl3_addresses.lines();
+    for address in PERSONAL_SDL3 {
+        assert_eq!(sdl3_lines.next(), Some(address));
+    }
+    assert_eq!(
+        sdl3_lines.collect::<Vec<_>>(),
+        sdl3.addresses
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fs::read_to_string(home.root.join("larp-size"))
+            .expect("the larp size")
+            .parse::<u64>()
+            .expect("a number"),
+        larp.size
+    );
+    assert_eq!(
+        fs::read_to_string(home.root.join("sdl3-size"))
+            .expect("the sdl3 size")
+            .parse::<u64>()
+            .expect("a number"),
+        sdl3.size
+    );
+}
+
+#[test]
+fn clearing_personal_sources_changes_the_plans_play_gets_ready_with_not_the_sizes() {
+    let home = Home::new("play-sources-cleared");
+    let mut settings = picked(&home);
+    add_personal_sources(&mut settings);
+    keep(&home, &settings);
+    say(&home, "setup.txt", "");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| screen.stage == Stage::Closed);
+    let (with_larp, with_sdl3, larp_size, sdl3_size) = prepared_notes(&home);
+    drop(run);
+
+    let mut cleared = Settings::load(&home.folders().config).settings;
+    cleared.reset(Section::Sources);
+    cleared
+        .save(&home.folders().config)
+        .expect("save the cleared settings");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| screen.stage == Stage::Closed);
+    let (without_larp, without_sdl3, larp_size_without, sdl3_size_without) = prepared_notes(&home);
+    assert_eq!(
+        (larp_size, sdl3_size),
+        (larp_size_without, sdl3_size_without)
+    );
+    assert_eq!(
+        with_larp[..2]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        PERSONAL_LARP
+    );
+    assert_eq!(
+        with_sdl3[..2]
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        PERSONAL_SDL3
+    );
+    assert_eq!(
+        with_larp[PERSONAL_LARP.len()..],
+        without_larp[..],
+        "{with_larp:?}"
+    );
+    assert_eq!(
+        with_sdl3[PERSONAL_SDL3.len()..],
+        without_sdl3[..],
+        "{with_sdl3:?}"
+    );
+    assert_ne!(with_larp, without_larp);
+    assert_ne!(with_sdl3, without_sdl3);
+}
+
 /// C3-a: the list names each part with its version and its share, G0 says what the first start
 /// downloads, and the system check judged the space for the downloads still to come.
 #[test]
@@ -493,7 +675,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
         ),
         (
             "unreachable",
-            "codeberg.org is unreachable. Check your network.",
+            "mirror.example is unreachable. Check your network.",
         ),
         (
             "proton-failed",

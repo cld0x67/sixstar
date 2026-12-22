@@ -55,6 +55,8 @@ pub struct List {
     pub builds: Vec<Build>,
     /// The curated mods; empty in a list written before mods were offered.
     pub mods: Vec<Mod>,
+    /// Official list hosts; empty in a list written before hosts were named.
+    pub hosts: Vec<String>,
     /// Every entry that is missing above, and why.
     pub left_out: Vec<LeftOut>,
     next_key: Option<Key>,
@@ -101,6 +103,12 @@ impl List {
             "" => None,
             key => Some(public_key("next_key", key)?),
         };
+        if let Some(bad) = raw.hosts.iter().find(|host| !is_host_base(host.as_str())) {
+            return Err(Refused::Broken {
+                part: "hosts",
+                why: Fault::Host(excerpt(bad)),
+            });
+        }
         let mut left_out = Vec::new();
         let larp = entries("larp", &raw.larp, &mut left_out, larp, |old, new| {
             (old.system, old.maker) == (new.system, new.maker)
@@ -160,6 +168,7 @@ impl List {
             fixes,
             builds,
             mods,
+            hosts: raw.hosts,
             left_out,
             next_key,
         })
@@ -582,6 +591,8 @@ pub enum Fault {
     Date(String),
     #[error("the address \"{0}\" is not a plain https address")]
     Address(String),
+    #[error("the list host \"{0}\" is not a plain https address ending in /")]
+    Host(String),
     #[error("a file has no address")]
     NoAddress,
     #[error("a file of {0} bytes is not between 1 byte and 10 GB")]
@@ -647,6 +658,8 @@ struct RawList<'a> {
     date: Date,
     stale_after: Date,
     next_key: String,
+    #[serde(default)]
+    hosts: Vec<String>,
     #[serde(borrow)]
     launcher: &'a RawValue,
     #[serde(borrow)]
@@ -917,19 +930,83 @@ fn file(raw: RawFile) -> Result<File, Fault> {
 }
 
 /// Takes the plain addresses release pages have: no user, no port, nothing to quote.
-fn is_address(text: &str) -> bool {
+pub fn is_address(text: &str) -> bool {
     let Some((host, path)) = text
         .strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
     else {
         return false;
     };
-    let in_host = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.');
-    let in_path = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~%!$&()*+,;=:@/?".contains(&byte);
     text.len() <= MAX_ADDRESS
         && is_word(host)
         && host.bytes().all(in_host)
         && path.bytes().all(in_path)
+}
+
+/// A list host is an `https://` base ending in `/`, its files at that base's root.
+pub fn is_host_base(text: &str) -> bool {
+    host_base_allowed(text)
+}
+
+fn https_host_base(text: &str) -> bool {
+    text.ends_with('/') && !text.contains('?') && is_address(text)
+}
+
+#[cfg(test)]
+fn host_base_allowed(text: &str) -> bool {
+    https_host_base(text) || test_host_base(text)
+}
+
+#[cfg(not(test))]
+fn host_base_allowed(text: &str) -> bool {
+    https_host_base(text)
+}
+
+/// The one local test server base, `http://127.0.0.1:<port>/`; no shipped build accepts one.
+#[cfg(test)]
+fn test_host_base(text: &str) -> bool {
+    let Some(port) = text
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix('/'))
+    else {
+        return false;
+    };
+    port.bytes().all(|byte| byte.is_ascii_digit())
+        && port
+            .parse::<u16>()
+            .is_ok_and(|number| number != 0 && number.to_string() == port)
+}
+
+/// A repository's own page on a forge, the form a release lookup can name: nothing after its
+/// owner and name, with an optional trailing `/` or `.git`.
+pub fn is_repository_link(text: &str) -> bool {
+    if !is_address(text) || text.contains('?') {
+        return false;
+    }
+    let Some(path) = text
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(_, path)| path)
+    else {
+        return false;
+    };
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let Some((owner, name)) = path.split_once('/') else {
+        return false;
+    };
+    if name.contains('/') {
+        return false;
+    }
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    is_word(owner) && is_word(name)
+}
+
+fn in_host(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.')
+}
+
+fn in_path(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~%!$&()*+,;=:@/?".contains(&byte)
 }
 
 /// A repository's own page on a forge, the form a release lookup can name: nothing after its
@@ -1287,7 +1364,7 @@ fn is_hidden(character: char) -> bool {
 }
 
 /// The start of a foreign text, safe to show.
-pub(super) fn excerpt(text: &str) -> String {
+pub(in crate::engine) fn excerpt(text: &str) -> String {
     let mut characters = text.chars();
     let mut start: String = characters
         .by_ref()

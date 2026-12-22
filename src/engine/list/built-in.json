@@ -4,6 +4,7 @@
   "date": "2026-12-13",
   "stale_after": "2027-03-13",
   "next_key": "",
+  "hosts": ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"],
   "launcher": {
     "version": "0.1.0",
     "news": "The first version.",
@@ -123,7 +124,7 @@
     "version": "3.4.22",
     "files": [
       {
-        "addresses": ["https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip"],
+        "addresses": ["https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip", "https://libsdl.org/release/SDL3-3.4.22-win32-x64.zip"],
         "size": 1168379,
         "sha256": "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
         "kind": "zip"

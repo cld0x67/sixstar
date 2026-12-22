@@ -472,7 +472,7 @@ mod windows {
     use sixstar::engine::launch;
     use sixstar::engine::list::{CardMaker, Lists};
     use sixstar::engine::setup::{self, Files, Part, Planned, Ready, SetupError};
-    use sixstar::engine::state::{DataFolder, Profile, Settings};
+    use sixstar::engine::state::{DataFolder, Profile, Settings, Sources};
     use sixstar::engine::update::Updates;
     use sixstar::ui::{
         Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, RaiseShaderHeap,
@@ -938,7 +938,8 @@ mod windows {
         let config = home.folders().config;
         let updates = Updates::start(Lists::open(&config), &config, None, false, |_| {})
             .expect("the update thread");
-        Files::for_start(&updates, Some(&card(Maker::Nvidia))).expect("the list's files")
+        Files::for_start(&updates, Some(&card(Maker::Nvidia)), &Sources::default())
+            .expect("the list's files")
     }
 
     /// A launcher whose data folder holds the official larp whole, and whose check then found its

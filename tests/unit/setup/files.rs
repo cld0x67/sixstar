@@ -14,7 +14,7 @@ use crate::engine::find::join::Joined;
 use crate::engine::hardware::{Card, Driver, DriverId, Kind as CardKind, Maker};
 use crate::engine::launch::{self, Desktop, Inputs, Outcome};
 use crate::engine::list::{self, CardMaker, List, Lists, System};
-use crate::engine::state;
+use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{self, Before, Updates, Use};
 use crate::engine::watch::Verdict;
 
@@ -24,6 +24,8 @@ const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
 const KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
 /// Where the lists here say their files lie; [`served`] turns it into the fixture's server.
 const LISTED: &str = "https://files.example/";
+/// Where the person's added addresses lie in these tests; [`served`] turns it into the server too.
+const PERSONAL: &str = "https://personal.example/";
 const FIRST_LARP: &str = "https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
 const GITHUB_LARP: &str =
     "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-linux-linux-FULL.zip";
@@ -84,6 +86,7 @@ fn signed_list_gives_setup_the_files_it_names() {
         &updates(&folder.0, BUILT_IN, None),
         Some(&card(Maker::Amd)),
         &state::Proton::tested(),
+        &Sources::default(),
     )
     .expect("the files");
     assert_eq!(
@@ -132,7 +135,8 @@ fn signed_list_gives_setup_the_files_it_names() {
             "sdl3",
             "3.4.22",
             &[
-                "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip"
+                "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip",
+                "https://libsdl.org/release/SDL3-3.4.22-win32-x64.zip"
             ],
             1_168_379,
             "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
@@ -182,14 +186,20 @@ fn installed_proton_is_used_where_it_lies_and_an_unknown_choice_is_refused() {
     let folder = Scratch::new("files-installed");
     let updates = updates(&folder.0, BUILT_IN, None);
     let installed = PathBuf::from("/opt/GE-Proton11-20");
-    let files = Files::for_start(&updates, None, &state::Proton::installed(installed.clone()))
-        .expect("the files");
+    let files = Files::for_start(
+        &updates,
+        None,
+        &state::Proton::installed(installed.clone()),
+        &Sources::default(),
+    )
+    .expect("the files");
     assert_eq!(files.proton, Proton::Installed(installed));
     let unknown = state::Proton::Unknown {
         kind: "newer".to_owned(),
         unknown: serde_json::Map::new(),
     };
-    let refused = Files::for_start(&updates, None, &unknown).map_err(|error| error.to_string());
+    let refused = Files::for_start(&updates, None, &unknown, &Sources::default())
+        .map_err(|error| error.to_string());
     assert_eq!(
         refused,
         Err(
@@ -209,6 +219,7 @@ fn larp_is_the_one_for_the_cards_maker_or_the_only_one_for_linux() {
             &updates(&folder.0, text, None),
             card,
             &state::Proton::tested(),
+            &Sources::default(),
         )
         .map(|files| files.larp.addresses[0].clone())
         .map_err(|error| error.to_string())
@@ -280,6 +291,7 @@ fn a_larp_comes_from_its_next_listed_address_and_a_file_unlike_the_list_is_refus
         &updates(&config, &list, Some(CardMaker::Amd)),
         Some(&amd),
         &tested,
+        &Sources::default(),
     )
     .expect("the files");
     assert_eq!(files.larp.addresses, [missing, good]);
@@ -337,6 +349,7 @@ fn a_larp_comes_from_its_next_listed_address_and_a_file_unlike_the_list_is_refus
             &updates(&config, &list, Some(CardMaker::Amd)),
             Some(&amd),
             &tested,
+            &Sources::default(),
         )
         .expect("the files");
         let result = fixture.prepare(
@@ -377,6 +390,394 @@ fn a_larp_comes_from_its_next_listed_address_and_a_file_unlike_the_list_is_refus
     }
 }
 
+fn prefixed(personal: &[String], listed: &[String]) -> Vec<String> {
+    let mut addresses = personal.to_vec();
+    addresses.extend(listed.iter().cloned());
+    addresses
+}
+
+#[test]
+fn a_persons_addresses_come_first_for_each_part_and_never_in_another_part() {
+    let fixture = Fixture::new("personal-parts");
+    let fetched = fixture.files();
+    let nvidia = fixture.larp("v1-nvidia");
+    let larps = json!([
+        larp_entry("amd", &fetched.larp),
+        larp_entry("nvidia", &nvidia)
+    ]);
+    let text = list_of(&fetched, larps, 7).to_string();
+    let config = fixture.home.join(".config/sixstar");
+    let amd = card(Maker::Amd);
+    let nvidia_card = card(Maker::Nvidia);
+    let tested = state::Proton::tested();
+    let mut sources = Sources::default();
+    for (part, name) in [
+        (SourcePart::Larp, "larp-one.zip"),
+        (SourcePart::Proton, "proton.tar.gz"),
+        (SourcePart::Umu, "umu.tar"),
+        (SourcePart::Runtime, "runtime.tar.xz"),
+        (SourcePart::Sdl3, "sdl3.zip"),
+        (SourcePart::D3dCompiler, "compiler.cab"),
+    ] {
+        sources
+            .add_address(part, &format!("{PERSONAL}{name}"))
+            .expect("an address");
+    }
+    sources
+        .add_address(SourcePart::Larp, &format!("{PERSONAL}larp-two.zip"))
+        .expect("a second larp address");
+
+    let plain = Files::for_start(
+        &updates(&config, &text, None),
+        Some(&amd),
+        &tested,
+        &Sources::default(),
+    )
+    .expect("the plain files");
+    let files = Files::for_start(
+        &updates(&config, &text, None),
+        Some(&amd),
+        &tested,
+        &sources,
+    )
+    .expect("the files with personal addresses");
+    assert_eq!(
+        files.larp.addresses,
+        prefixed(
+            &[
+                format!("{PERSONAL}larp-one.zip"),
+                format!("{PERSONAL}larp-two.zip")
+            ],
+            &plain.larp.addresses
+        )
+    );
+    let Proton::Download(plain_proton) = &plain.proton else {
+        unreachable!("the fixture downloads its Proton")
+    };
+    let Proton::Download(with_proton) = &files.proton else {
+        unreachable!("the fixture downloads its Proton")
+    };
+    assert_eq!(
+        with_proton.addresses,
+        prefixed(
+            &[format!("{PERSONAL}proton.tar.gz")],
+            &plain_proton.addresses
+        )
+    );
+    assert_eq!(
+        files.umu,
+        Package {
+            addresses: prefixed(&[format!("{PERSONAL}umu.tar")], &plain.umu.addresses),
+            ..plain.umu.clone()
+        }
+    );
+    assert_eq!(
+        files.runtime,
+        Package {
+            addresses: prefixed(
+                &[format!("{PERSONAL}runtime.tar.xz")],
+                &plain.runtime.addresses
+            ),
+            ..plain.runtime.clone()
+        }
+    );
+    assert_eq!(
+        files.sdl3,
+        Package {
+            addresses: prefixed(&[format!("{PERSONAL}sdl3.zip")], &plain.sdl3.addresses),
+            ..plain.sdl3.clone()
+        }
+    );
+    assert_eq!(
+        files.shader_compiler,
+        Package {
+            addresses: prefixed(
+                &[format!("{PERSONAL}compiler.cab")],
+                &plain.shader_compiler.addresses
+            ),
+            ..plain.shader_compiler.clone()
+        }
+    );
+
+    let plain_nvidia = Files::for_start(
+        &updates(&config, &text, None),
+        Some(&nvidia_card),
+        &tested,
+        &Sources::default(),
+    )
+    .expect("the plain files for the other card");
+    let with_nvidia = Files::for_start(
+        &updates(&config, &text, None),
+        Some(&nvidia_card),
+        &tested,
+        &sources,
+    )
+    .expect("the files for the other card");
+    assert_ne!(plain.larp.addresses, plain_nvidia.larp.addresses);
+    assert_eq!(
+        with_nvidia.larp.addresses,
+        prefixed(
+            &[
+                format!("{PERSONAL}larp-one.zip"),
+                format!("{PERSONAL}larp-two.zip")
+            ],
+            &plain_nvidia.larp.addresses
+        )
+    );
+    assert_eq!(with_nvidia.umu, files.umu);
+}
+
+#[test]
+fn a_personal_larp_address_is_used_when_the_lists_address_is_unreachable() {
+    let fixture = Fixture::new("personal-larp");
+    let fetched = fixture.files();
+    let config = fixture.home.join(".config/sixstar");
+    let amd = card(Maker::Amd);
+    let tested = state::Proton::tested();
+    let mut list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7);
+    let unreachable = format!("{LISTED}absent-larp.zip");
+    list["larp"][0]["file"]["addresses"] = json!([unreachable]);
+    let list = list.to_string();
+    let personal = format!("{PERSONAL}larp-v1");
+    let mut sources = Sources::default();
+    sources
+        .add_address(SourcePart::Larp, &personal)
+        .expect("an address");
+
+    let files = Files::for_start(
+        &updates(&config, &list, Some(CardMaker::Amd)),
+        Some(&amd),
+        &tested,
+        &sources,
+    )
+    .expect("the files");
+    assert_eq!(files.larp.addresses, [personal, unreachable]);
+    let ready = fixture
+        .prepare(
+            &served(&fixture, &fetched.shader_compiler, files),
+            &mut Vec::new(),
+        )
+        .expect("the personal address serves the file");
+    assert_eq!(fs::read(&ready.larp_exe).expect("read larp"), b"larp v1");
+    let asked: Vec<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .filter(|path| path == "/larp-v1" || path == "/absent-larp.zip")
+        .collect();
+    assert_eq!(asked, ["/larp-v1"]);
+}
+
+#[test]
+fn a_bad_personal_answer_falls_through_to_the_lists_address() {
+    let larp_path = "/larp-v1";
+    for case in ["missing", "size", "sha"] {
+        let fixture = Fixture::new(&format!("personal-bad-{case}"));
+        let fetched = fixture.files();
+        let config = fixture.home.join(".config/sixstar");
+        let amd = card(Maker::Amd);
+        let tested = state::Proton::tested();
+        let original = fixture
+            .served
+            .lock()
+            .expect("the served files")
+            .get(larp_path)
+            .cloned()
+            .expect("larp's file");
+        if case == "size" {
+            fixture
+                .served
+                .lock()
+                .expect("the served files")
+                .insert("/bad-larp".to_owned(), [original.as_slice(), b"!"].concat());
+        } else if case == "sha" {
+            let mut wrong = original;
+            wrong[0] ^= 0xff;
+            fixture
+                .served
+                .lock()
+                .expect("the served files")
+                .insert("/bad-larp".to_owned(), wrong);
+        }
+        let good = format!("{LISTED}{}", &larp_path[1..]);
+        let mut list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7);
+        list["larp"][0]["file"]["addresses"] = json!([good]);
+        let list = list.to_string();
+        let mut sources = Sources::default();
+        sources
+            .add_address(SourcePart::Larp, &format!("{PERSONAL}bad-larp"))
+            .expect("an address");
+
+        let files = Files::for_start(
+            &updates(&config, &list, Some(CardMaker::Amd)),
+            Some(&amd),
+            &tested,
+            &sources,
+        )
+        .expect("the files");
+        assert_eq!(files.larp.addresses[0], format!("{PERSONAL}bad-larp"));
+        let ready = fixture
+            .prepare(
+                &served(&fixture, &fetched.shader_compiler, files),
+                &mut Vec::new(),
+            )
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(fs::read(&ready.larp_exe).expect("read larp"), b"larp v1");
+        let asked: Vec<String> = fixture
+            .server
+            .requests()
+            .into_iter()
+            .map(|request| request.path)
+            .filter(|path| path == "/bad-larp" || path == larp_path)
+            .collect();
+        let bad = asked.iter().position(|path| path == "/bad-larp");
+        let good = asked.iter().position(|path| path == larp_path);
+        assert!(bad.is_some(), "{case}: {asked:?}");
+        assert!(good.is_some(), "{case}: {asked:?}");
+        assert!(bad < good, "{case}: {asked:?}");
+    }
+}
+
+#[test]
+fn two_personal_addresses_are_tried_in_order_before_the_lists() {
+    let fixture = Fixture::new("personal-two");
+    let fetched = fixture.files();
+    let config = fixture.home.join(".config/sixstar");
+    let amd = card(Maker::Amd);
+    let tested = state::Proton::tested();
+    let unreachable = format!("{LISTED}absent-larp.zip");
+    let mut list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7);
+    list["larp"][0]["file"]["addresses"] = json!([unreachable]);
+    let list = list.to_string();
+    let mut sources = Sources::default();
+    sources
+        .add_address(SourcePart::Larp, &format!("{PERSONAL}absent-personal.zip"))
+        .expect("an address");
+    sources
+        .add_address(SourcePart::Larp, &format!("{PERSONAL}larp-v1"))
+        .expect("a second address");
+    let files = Files::for_start(
+        &updates(&config, &list, Some(CardMaker::Amd)),
+        Some(&amd),
+        &tested,
+        &sources,
+    )
+    .expect("the files");
+    assert_eq!(
+        files.larp.addresses,
+        [
+            format!("{PERSONAL}absent-personal.zip"),
+            format!("{PERSONAL}larp-v1"),
+            unreachable
+        ]
+    );
+    let ready = fixture
+        .prepare(
+            &served(&fixture, &fetched.shader_compiler, files),
+            &mut Vec::new(),
+        )
+        .expect("the second personal address serves the file");
+    assert_eq!(fs::read(&ready.larp_exe).expect("read larp"), b"larp v1");
+    let asked: Vec<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .filter(|path| {
+            path == "/absent-personal.zip" || path == "/larp-v1" || path == "/absent-larp.zip"
+        })
+        .collect();
+    assert_eq!(asked, ["/absent-personal.zip", "/larp-v1"]);
+}
+
+#[test]
+fn all_addresses_failing_reports_the_last_address() {
+    let fixture = Fixture::new("personal-all-fail");
+    let fetched = fixture.files();
+    let config = fixture.home.join(".config/sixstar");
+    let amd = card(Maker::Amd);
+    let tested = state::Proton::tested();
+    let mut list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7);
+    list["larp"][0]["file"]["addresses"] = json!([format!("{LISTED}absent-larp.zip")]);
+    let list = list.to_string();
+    let mut sources = Sources::default();
+    sources
+        .add_address(SourcePart::Larp, &format!("{PERSONAL}absent-personal.zip"))
+        .expect("an address");
+    let files = Files::for_start(
+        &updates(&config, &list, Some(CardMaker::Amd)),
+        Some(&amd),
+        &tested,
+        &sources,
+    )
+    .expect("the files");
+
+    let result = fixture.prepare(
+        &served(&fixture, &fetched.shader_compiler, files),
+        &mut Vec::new(),
+    );
+    let last = fixture.server.address("absent-larp.zip");
+    assert!(
+        matches!(
+            &result,
+            Err(SetupError::Fetch {
+                part: Part::Larp,
+                source: FetchError::Status { address, status: 404 },
+                ..
+            }) if address == &last
+        ),
+        "{result:?}"
+    );
+    assert!(!fixture.data.join("tools/larp/v1").exists());
+}
+
+#[test]
+fn a_malformed_stored_address_is_not_passed_to_the_download() {
+    let fixture = Fixture::new("personal-malformed");
+    let fetched = fixture.files();
+    let config = fixture.home.join(".config/sixstar");
+    let amd = card(Maker::Amd);
+    let tested = state::Proton::tested();
+    let settings = json!({
+        "version": 2,
+        "sources": {
+            "larp": [
+                "http://bad.example/larp.zip",
+                "https://user@bad.example/larp.zip",
+                "https://bad.example"
+            ],
+            "proton": ["ftp://bad.example/proton"]
+        }
+    });
+    fs::write(config.join("settings.json"), settings.to_string()).expect("write the settings");
+    let loaded = state::Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    let list = list_of(&fetched, json!([larp_entry("amd", &fetched.larp)]), 7).to_string();
+    let plain = Files::for_start(
+        &updates(&config, &list, None),
+        Some(&amd),
+        &tested,
+        &Sources::default(),
+    )
+    .expect("the plain files");
+    let files = Files::for_start(
+        &updates(&config, &list, None),
+        Some(&amd),
+        &tested,
+        &loaded.settings.sources,
+    )
+    .expect("the files");
+    assert_eq!(files, plain);
+    let ready = fixture
+        .prepare(
+            &served(&fixture, &fetched.shader_compiler, files),
+            &mut Vec::new(),
+        )
+        .expect("the official address still serves the file");
+    assert_eq!(fs::read(&ready.larp_exe).expect("read larp"), b"larp v1");
+}
+
 /// What the start uses of `list` before anything was kept.
 fn kept(list: &List) -> Use {
     Use {
@@ -396,9 +797,14 @@ fn list_whose_files_this_launcher_cannot_take_is_refused_with_the_file() {
     let refused = |change: fn(&mut List)| {
         let mut list = built_in.clone();
         change(&mut list);
-        Files::from_list(&list, &kept(&list), &state::Proton::tested())
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        Files::from_list(
+            &list,
+            &kept(&list),
+            &state::Proton::tested(),
+            &Sources::default(),
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
     };
     assert_eq!(
         refused(|list| list.umu.files.truncate(1)),
@@ -507,7 +913,9 @@ fn served(fixture: &Fixture, compiler: &Package, mut files: Files) -> Files {
     let door = fixture.server.address("");
     let serve = |package: &mut Package| {
         for address in &mut package.addresses {
-            *address = address.replacen(LISTED, &door, 1);
+            *address = address
+                .replacen(LISTED, &door, 1)
+                .replacen(PERSONAL, &door, 1);
         }
     };
     serve(&mut files.larp);
@@ -562,14 +970,20 @@ fn what_the_window_gets_ready_play_finds_complete_and_the_other_way_round() {
         let amd = card(Maker::Amd);
         let tested = state::Proton::tested();
         let window = || {
-            Files::for_start(&updates(&config, &text, None), Some(&amd), &tested)
-                .expect("the window's files")
+            Files::for_start(
+                &updates(&config, &text, None),
+                Some(&amd),
+                &tested,
+                &Sources::default(),
+            )
+            .expect("the window's files")
         };
         let play = || {
             Files::for_start(
                 &updates(&config, &text, Some(CardMaker::Amd)),
                 Some(&amd),
                 &tested,
+                &Sources::default(),
             )
             .expect("the files of --play")
         };
@@ -728,7 +1142,8 @@ fn the_versions_the_person_has_stay_until_they_say_yes() {
     let tested = state::Proton::tested();
 
     let first = start(&config, false);
-    let played = Files::for_start(&first, Some(&amd), &tested).expect("the files played");
+    let played = Files::for_start(&first, Some(&amd), &tested, &Sources::default())
+        .expect("the files played");
     let ready = fixture
         .prepare(
             &served(&fixture, &fetched.shader_compiler, played.clone()),
@@ -745,7 +1160,8 @@ fn the_versions_the_person_has_stay_until_they_say_yes() {
 
     let later = start(&config, true);
     assert_eq!(later.with_lists(|lists| lists.current().serial), 8);
-    let kept = Files::for_start(&later, Some(&amd), &tested).expect("the files kept");
+    let kept =
+        Files::for_start(&later, Some(&amd), &tested, &Sources::default()).expect("the files kept");
     assert_eq!(kept, played);
     let requests = fixture.server.requests().len();
     let mut events = Vec::new();
@@ -759,7 +1175,8 @@ fn the_versions_the_person_has_stay_until_they_say_yes() {
     assert_eq!(fixture.server.requests().len(), requests);
 
     later.say_yes(update::Part::Larp).expect("the yes is kept");
-    let yes = Files::for_start(&later, Some(&amd), &tested).expect("the files after the yes");
+    let yes = Files::for_start(&later, Some(&amd), &tested, &Sources::default())
+        .expect("the files after the yes");
     assert_eq!(
         yes,
         Files {
@@ -787,14 +1204,20 @@ fn the_versions_the_person_has_stay_until_they_say_yes() {
         .say_yes(update::Part::Proton)
         .expect("the yes is kept");
     assert_eq!(
-        Files::for_start(&later, Some(&amd), &tested).expect("the files after both yeses"),
+        Files::for_start(&later, Some(&amd), &tested, &Sources::default())
+            .expect("the files after both yeses"),
         newest
     );
 
     let fresh = fixture.scratch.0.join("fresh-config");
     fs::create_dir_all(&fresh).expect("make a config folder");
-    let nothing = Files::for_start(&start(&fresh, true), Some(&amd), &tested)
-        .expect("the files of a first start");
+    let nothing = Files::for_start(
+        &start(&fresh, true),
+        Some(&amd),
+        &tested,
+        &Sources::default(),
+    )
+    .expect("the files of a first start");
     assert_eq!(nothing, newest);
 }
 
@@ -809,7 +1232,8 @@ fn a_start_whose_versions_cannot_be_kept_still_starts() {
     let first = updates(&config, &old, Some(CardMaker::Amd));
     let amd = card(Maker::Amd);
     let tested = state::Proton::tested();
-    let played = Files::for_start(&first, Some(&amd), &tested).expect("the files played");
+    let played = Files::for_start(&first, Some(&amd), &tested, &Sources::default())
+        .expect("the files played");
     let ready = fixture
         .prepare(
             &served(&fixture, &fetched.shader_compiler, played),
@@ -851,8 +1275,13 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
     }]);
     let updates = updates(&folder.0, &list.to_string(), Some(CardMaker::Nvidia));
     let nvidia = card(Maker::Nvidia);
-    let official =
-        Files::for_start(&updates, Some(&nvidia), &state::Proton::tested()).expect("larp's files");
+    let official = Files::for_start(
+        &updates,
+        Some(&nvidia),
+        &state::Proton::tested(),
+        &Sources::default(),
+    )
+    .expect("larp's files");
     assert_eq!(official.build, None);
 
     let choose = |id: Option<&str>| {

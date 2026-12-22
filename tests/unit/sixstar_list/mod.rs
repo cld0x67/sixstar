@@ -96,18 +96,15 @@ pub(crate) const SDL3_SHA: &str =
     "ddd1f9aec193afaaf1ff6d1eeca4c5d5451d8ce15b2ba6988709961ed8cdc6e2";
 pub(crate) const CAB_SHA: &str = "e930b28c5aeda1e675def19d39f123c028113f8ca2914987b91d88f074e1dc25";
 
-/// Where the local server stands in for the two hosts the launcher asks; each answers 404 until a
+/// The approved GitHub list host the default fixture names.
+pub(crate) const GITHUB_HOST: &str = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
+/// An invented second list host, for tests of several hosts.
+pub(crate) const MIRROR_HOST: &str = "https://mirror.example/list/";
+
+/// Where the local server stands in for the hosts the fixtures name; each answers 404 until a
 /// test puts a list there.
-pub(crate) const HOST_PATHS: [(&str, &str); 2] = [
-    (
-        "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
-        "/github/",
-    ),
-    (
-        "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
-        "/codeberg/",
-    ),
-];
+pub(crate) const HOST_PATHS: [(&str, &str); 2] =
+    [(GITHUB_HOST, "/github/"), (MIRROR_HOST, "/mirror/")];
 
 /// Maps the draft's public addresses onto the local server, keeping the public address as the
 /// one the tool records.
@@ -172,6 +169,7 @@ pub(crate) fn draft() -> Value {
         "date": "2026-12-15",
         "stale_after": "2027-03-15",
         "next_key": "",
+        "hosts": [GITHUB_HOST],
         "launcher": {
             "version": "0.2.0",
             "news": "Plays sooner.",
@@ -247,6 +245,7 @@ pub(crate) fn before(serial: u64) -> Value {
         "date": "2026-12-01",
         "stale_after": "2027-03-01",
         "next_key": "",
+        "hosts": [GITHUB_HOST],
         "launcher": {
             "version": "0.1.0",
             "news": "Old news.",

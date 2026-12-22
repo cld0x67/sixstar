@@ -83,22 +83,12 @@ fn changes_of(report: &str) -> Vec<String> {
 }
 
 pub(crate) fn host_bases() -> Vec<String> {
-    let source =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/update.rs"))
-            .expect("the launcher's update module");
-    let start = source.find("const HOSTS").expect("HOSTS in update.rs");
-    let rest = &source[start..];
-    let open = rest.find('[').expect("HOSTS array");
-    let close = rest[open..].find("];").expect("HOSTS end");
-    let block = &rest[open + 1..open + close];
-    let hosts: Vec<String> = block
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(hosts.len(), 2, "{hosts:?}");
-    hosts
+    let source = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/list/built-in.json"),
+    )
+    .expect("the launcher's built-in list");
+    let value: Value = serde_json::from_str(&source).expect("the built-in list as JSON");
+    parsed(&value).hosts
 }
 
 #[test]
@@ -832,7 +822,7 @@ fn tool_never_touches_a_key_and_ends_with_one_minisign_command() {
 }
 
 #[test]
-fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
+fn report_lays_out_the_list_branch_for_every_host_and_pushes_nothing() {
     let home = Scratch::new("report-hosts");
     let out = home.path().join("out");
     let server = Server::new();
@@ -846,11 +836,14 @@ fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
         assert!(report.contains(host), "{host} is missing from:\n{report}");
     }
     assert!(report.contains("nothing was pushed"), "{report}");
-    assert!(report.contains("branch named list"), "{report}");
+    assert!(
+        report.contains("The launcher reads them at these list addresses:"),
+        "{report}"
+    );
     assert!(report.contains(KEEP_HANDOVERS), "{report}");
     assert!(report.contains("sixstar.json.minisig"), "{report}");
     assert!(
-        report.contains("git fetch https://github.com/cld0x67/sixstar list || git fetch https://codeberg.org/uwuclxdy/sixstar list"),
+        report.contains("git fetch https://github.com/cld0x67/sixstar list"),
         "{report}"
     );
     assert!(
@@ -866,11 +859,111 @@ fn report_lays_out_the_list_branch_for_both_hosts_and_pushes_nothing() {
         "{report}"
     );
     assert!(
-        report.contains("git push https://github.com/cld0x67/sixstar list-1:list && git push https://codeberg.org/uwuclxdy/sixstar list-1:list"),
+        report.contains("git push https://github.com/cld0x67/sixstar list-1:list"),
         "{report}"
     );
     assert!(!out.join("sixstar.json.minisig").exists());
     for (method, _) in server.requests() {
         assert_eq!(method, "GET");
     }
+}
+
+#[test]
+fn the_report_names_every_host_and_lists_its_change_without_putting_a_host_in_a_command() {
+    let home = Scratch::new("report-two-hosts");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!([GITHUB_HOST, MIRROR_HOST]);
+        value
+    });
+    let local = Local::new(&server);
+
+    let report = run_with(&options(&draft_path, &out), &local).expect("two hosts");
+    let github = report.find(GITHUB_HOST).expect("the GitHub host");
+    let mirror = report.find(MIRROR_HOST).expect("the mirror host");
+    assert!(github < mirror, "{report}");
+    let changes = changes_of(&report);
+    assert!(
+        changes.contains(&format!(
+            "hosts: [{GITHUB_HOST}] -> [{GITHUB_HOST}, {MIRROR_HOST}]"
+        )),
+        "{changes:?}"
+    );
+    let mut commands = 0;
+    for line in report.lines().filter(|line| line.starts_with("     ")) {
+        commands += 1;
+        assert!(!line.contains(MIRROR_HOST), "a host in a command: {line}");
+        assert!(!line.contains(GITHUB_HOST), "a host in a command: {line}");
+    }
+    assert!(commands > 0, "no command lines were checked:\n{report}");
+    let asked: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    assert!(
+        asked.contains(&"/github/sixstar.json".to_owned()),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&"/mirror/sixstar.json".to_owned()),
+        "{asked:?}"
+    );
+    assert_eq!(
+        read_json(&out.join("sixstar.json"))["hosts"],
+        json!([GITHUB_HOST, MIRROR_HOST])
+    );
+}
+
+#[test]
+fn a_draft_without_hosts_takes_the_list_befores_hosts_or_the_approved_default() {
+    assert_eq!(
+        crate::report::DEFAULT_HOST,
+        "https://raw.githubusercontent.com/cld0x67/sixstar/list/"
+    );
+
+    let home = Scratch::new("report-before-host");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let mut old = measured_before();
+    old["hosts"] = json!([MIRROR_HOST]);
+    fs::write(out.join("sixstar.json"), old.to_string()).unwrap();
+    let server = Server::new();
+    serve(&server);
+    let mut draft_value = draft();
+    draft_value.as_object_mut().unwrap().remove("hosts");
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let report = run_with(&options(&draft_path, &out), &Local::new(&server))
+        .expect("a hostless draft after a list naming a host");
+    assert_eq!(listed_hosts(&report), [MIRROR_HOST]);
+
+    let home = Scratch::new("report-default-host");
+    let out = home.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let mut old = measured_before();
+    old.as_object_mut().unwrap().remove("hosts");
+    fs::write(out.join("sixstar.json"), old.to_string()).unwrap();
+    let server = Server::new();
+    serve(&server);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let report = run_with(&options(&draft_path, &out), &Local::new(&server))
+        .expect("a hostless draft with no list naming a host");
+    assert_eq!(
+        listed_hosts(&report),
+        ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"]
+    );
+}
+
+/// The hosts the report says the launcher reads the list at, in order.
+fn listed_hosts(report: &str) -> Vec<&str> {
+    report
+        .lines()
+        .skip_while(|line| *line != "  The launcher reads them at these list addresses:")
+        .skip(1)
+        .take_while(|line| line.starts_with("    "))
+        .map(str::trim_start)
+        .collect()
 }

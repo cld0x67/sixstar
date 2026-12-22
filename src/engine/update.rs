@@ -1,4 +1,4 @@
-//! Asks the two hosts for the signed list and turns what they answer into facts for the window.
+//! Asks the hosts for the signed list and turns what they answer into facts for the window.
 //!
 //! [`Updates`] holds the list in use and the versions of larp and Proton that the start uses. A
 //! thread of its own asks the hosts one after the other, once a day and when the caller asks, but
@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use crate::engine::fetch::{Cancel, Conduct};
-use crate::engine::list::{Accepted, CardMaker, List, Lists, Refused};
+use crate::engine::list::{Accepted, CardMaker, List, Lists, Refused, is_host_base};
 
 pub use launcher::{Got, LauncherError, download_folder};
 pub use versions::{Before, NotSaved, Offer, Part, Use};
@@ -28,12 +28,10 @@ pub use versions::{Before, NotSaved, Offer, Part, Use};
 use ask::{Cancelled, Network, Pair};
 use versions::Versions;
 
-/// Where the list lies, asked in this order. Each holds `sixstar.json` with its signature, and
-/// every list that handed over to a new key under the name [`ask::handover_file`] gives it.
-const HOSTS: [&str; 2] = [
-    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
-    "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
-];
+/// Where the list lies when neither the list in use nor an earlier one named a host. Each host
+/// holds `sixstar.json` with its signature, and every list that handed over to a new key under
+/// the name [`ask::handover_file`] gives it.
+const DEFAULT_HOSTS: [&str; 1] = ["https://raw.githubusercontent.com/cld0x67/sixstar/list/"];
 /// More key changes than this between two checks are not followed.
 const MOST_HANDOVERS: usize = 8;
 
@@ -123,7 +121,6 @@ pub struct Updates {
 struct Shared {
     state: Mutex<State>,
     folder: PathBuf,
-    hosts: Vec<String>,
     pace: Pace,
     conduct: Conduct,
 }
@@ -141,6 +138,22 @@ struct State {
     asked: bool,
     /// Ends the check under way.
     asking: Option<Cancel>,
+    /// The hosts the person added, asked before the list's own hosts.
+    personal_hosts: Vec<String>,
+}
+
+impl State {
+    /// The hosts a check asks, in order: the person's before the list's own.
+    fn ask_hosts(&self) -> Vec<String> {
+        let mut hosts = self.personal_hosts.clone();
+        let official = self.lists.hosts();
+        if official.is_empty() {
+            hosts.extend(DEFAULT_HOSTS.map(str::to_owned));
+        } else {
+            hosts.extend(official.iter().cloned());
+        }
+        hosts
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +182,7 @@ impl Updates {
         daily: bool,
         told: impl FnMut(Event) + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_from(lists, folder, maker, daily, false, told)
+        Self::start_from_hosts(lists, folder, maker, daily, false, Vec::new(), told)
     }
 
     /// Like [`Updates::start`], held from the start as while a game runs: no check is looked for
@@ -181,18 +194,42 @@ impl Updates {
         daily: bool,
         told: impl FnMut(Event) + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_from(lists, folder, maker, daily, true, told)
+        Self::start_from_hosts(lists, folder, maker, daily, true, Vec::new(), told)
     }
 
-    fn start_from(
+    /// Like [`Updates::start`], with list hosts the person added, tried first.
+    pub fn start_with_hosts(
+        lists: Lists,
+        folder: &Path,
+        maker: Option<CardMaker>,
+        daily: bool,
+        personal_hosts: Vec<String>,
+        told: impl FnMut(Event) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_from_hosts(lists, folder, maker, daily, false, personal_hosts, told)
+    }
+
+    /// Like [`Updates::start_held`], with list hosts the person added, tried first.
+    pub fn start_held_with_hosts(
+        lists: Lists,
+        folder: &Path,
+        maker: Option<CardMaker>,
+        daily: bool,
+        personal_hosts: Vec<String>,
+        told: impl FnMut(Event) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_from_hosts(lists, folder, maker, daily, true, personal_hosts, told)
+    }
+
+    fn start_from_hosts(
         lists: Lists,
         folder: &Path,
         maker: Option<CardMaker>,
         daily: bool,
         held: bool,
+        personal_hosts: Vec<String>,
         told: impl FnMut(Event) + Send + 'static,
     ) -> io::Result<Self> {
-        let hosts = HOSTS.map(str::to_owned).to_vec();
         let conduct = Conduct::RELEASED;
         Self::start_with(
             lists,
@@ -200,7 +237,7 @@ impl Updates {
             maker,
             daily,
             held,
-            (hosts, Pace::RELEASED, conduct),
+            (personal_hosts, Pace::RELEASED, conduct),
             told,
         )
     }
@@ -211,7 +248,7 @@ impl Updates {
         maker: Option<CardMaker>,
         daily: bool,
         held: bool,
-        (hosts, pace, conduct): (Vec<String>, Pace, Conduct),
+        (personal_hosts, pace, conduct): (Vec<String>, Pace, Conduct),
         told: impl FnMut(Event) + Send + 'static,
     ) -> io::Result<Self> {
         let versions = Versions::open(folder, &lists);
@@ -224,9 +261,9 @@ impl Updates {
                 hold: held.then_some(Hold::GameRuns),
                 asked: false,
                 asking: None,
+                personal_hosts: valid_hosts(personal_hosts),
             }),
             folder: folder.to_owned(),
-            hosts,
             pace,
             conduct,
         });
@@ -256,6 +293,13 @@ impl Updates {
     /// Turns the daily check on or off.
     pub fn set_daily(&self, on: bool) {
         self.shared.lock().daily = on;
+        self.order(Order::Look);
+    }
+
+    /// The list hosts the person added, in the order tried; a value that is not an https base is
+    /// skipped. The next check asks them before the list's own hosts.
+    pub fn set_hosts(&self, hosts: Vec<String>) {
+        self.shared.lock().personal_hosts = valid_hosts(hosts);
         self.order(Order::Look);
     }
 
@@ -417,7 +461,7 @@ impl Shared {
 
     /// Asks the hosts unless a game runs; `None` when nobody needs to hear of it.
     fn check(&self, asked: bool, told: &mut impl FnMut(Event)) -> Option<Checked> {
-        let (cancel, before) = {
+        let (cancel, before, hosts) = {
             let mut state = self.lock();
             let asked = asked || state.asked;
             match state.hold {
@@ -431,10 +475,11 @@ impl Shared {
             state.asked = false;
             let cancel = Cancel::default();
             state.asking = Some(cancel.clone());
-            (cancel, state.lists.current().clone())
+            let hosts = state.ask_hosts();
+            (cancel, state.lists.current().clone(), hosts)
         };
         told(Event::Checking);
-        let answers = self.ask_hosts(&cancel);
+        let answers = self.ask_hosts(&hosts, &cancel);
         let now = SystemTime::now();
         let mut state = self.lock();
         state.asking = None;
@@ -443,25 +488,30 @@ impl Shared {
             state.asked |= asked;
             return (state.hold == Some(Hold::GameRuns)).then_some(Checked::AfterTheGame);
         };
+        let maker = state.maker;
         let State {
             lists, versions, ..
         } = &mut *state;
         versions.checked(now, &self.folder, lists);
-        Some(Self::verdict(&state, &before, answers, now, state.maker))
+        Some(Self::verdict(&state, &before, answers, now, maker))
     }
 
-    fn ask_hosts(&self, cancel: &Cancel) -> Result<Vec<(String, Answer)>, Cancelled> {
+    fn ask_hosts(
+        &self,
+        hosts: &[String],
+        cancel: &Cancel,
+    ) -> Result<Vec<(String, Answer)>, Cancelled> {
         let network = match Network::new(&self.pace) {
             Ok(network) => network,
             Err(detail) => {
                 let gone = |host: &String| (host.clone(), Answer::Unanswered(detail.clone()));
-                return Ok(self.hosts.iter().map(gone).collect());
+                return Ok(hosts.iter().map(gone).collect());
             }
         };
         let mut answers = Vec::new();
-        for host in &self.hosts {
+        for host in hosts {
             let answer = self.ask_host(&network, host, cancel)?;
-            let enough = matches!(answer, Answer::Took(Ok(_)));
+            let enough = matches!(answer, Answer::Took(Ok(Accepted::New)));
             answers.push((host.clone(), answer));
             if enough {
                 break;
@@ -524,33 +574,82 @@ impl Shared {
     ) -> Checked {
         let current = state.lists.current();
         if current.serial != before.serial {
-            let had = |id: &String| before.fixes.iter().any(|fix| &fix.id == id);
-            return Checked::New(News {
-                presets: current.presets != before.presets,
-                fixes: current.fixes.iter().filter(|fix| !had(&fix.id)).count(),
-                offers: state.versions.offers(current, maker),
-            });
+            return Self::news(state, before, maker);
         }
-        let (mut refusals, mut unanswered) = (Vec::new(), Vec::new());
+        let mut up_to_date = false;
+        let mut refusals = Vec::new();
+        let mut important = false;
+        let mut unanswered = Vec::new();
         for (host, answer) in answers {
             match answer {
+                Answer::Took(Ok(Accepted::New)) => return Self::news(state, before, maker),
                 // A host that lags behind has nothing new; for the person nothing changed.
-                Answer::Took(Ok(_) | Err(Refused::Older { .. } | Refused::SameSerial { .. })) => {
-                    return Checked::UpToDate { at: now };
+                Answer::Took(
+                    Ok(Accepted::Unchanged)
+                    | Err(Refused::Older { .. } | Refused::SameSerial { .. }),
+                ) => up_to_date = true,
+                Answer::Took(Err(why)) => {
+                    if matches!(&why, Refused::NewerFormat { .. } | Refused::NotKept { .. }) {
+                        important = true;
+                    }
+                    refusals.push(Refusal { host, why });
                 }
-                Answer::Took(Err(why)) => refusals.push(Refusal { host, why }),
                 Answer::Unanswered(detail) => unanswered.push(Unanswered { host, detail }),
             }
         }
-        if refusals.is_empty() {
-            Checked::NoAnswer {
-                daily: state.daily,
-                hosts: unanswered,
-            }
-        } else {
-            Checked::Refused(refusals)
+        if important {
+            return Checked::Refused(refusals);
+        }
+        if up_to_date {
+            return Checked::UpToDate { at: now };
+        }
+        if !refusals.is_empty() {
+            return Checked::Refused(refusals);
+        }
+        Checked::NoAnswer {
+            daily: state.daily,
+            hosts: unanswered,
         }
     }
+
+    fn news(state: &State, before: &List, maker: Option<CardMaker>) -> Checked {
+        let current = state.lists.current();
+        let had = |id: &String| before.fixes.iter().any(|fix| &fix.id == id);
+        Checked::New(News {
+            presets: current.presets != before.presets,
+            fixes: current.fixes.iter().filter(|fix| !had(&fix.id)).count(),
+            offers: state.versions.offers(current, maker),
+        })
+    }
+}
+
+/// What a check of the update thread asks with: whether the daily check is on and the hosts in
+/// order.
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StartInputs {
+    pub(crate) daily: bool,
+    /// The hosts a check asks, personal before the list's own.
+    pub(crate) hosts: Vec<String>,
+}
+
+#[cfg(test)]
+impl Updates {
+    /// The daily switch and the hosts a check asks with, for the callers' tests.
+    pub(crate) fn start_inputs(&self) -> StartInputs {
+        let state = self.shared.lock();
+        StartInputs {
+            daily: state.daily,
+            hosts: state.ask_hosts(),
+        }
+    }
+}
+
+fn valid_hosts(hosts: impl IntoIterator<Item = String>) -> Vec<String> {
+    hosts
+        .into_iter()
+        .filter(|host| is_host_base(host.as_str()))
+        .collect()
 }
 
 /// What one host gave.

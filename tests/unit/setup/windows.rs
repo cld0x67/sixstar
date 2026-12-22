@@ -17,7 +17,7 @@ use super::*;
 use crate::engine::fetch::Kind;
 use crate::engine::launch;
 use crate::engine::list::Lists;
-use crate::engine::state::Settings;
+use crate::engine::state::{Settings, Sources};
 use crate::engine::test_server::{Server, head, send_file};
 
 /// larp's complete Windows package, below its one folder.
@@ -531,6 +531,47 @@ fn a_changed_package_of_the_same_versions_is_the_one_that_starts() {
     }
 }
 
+/// The same packages from addresses the person added make the very folder that the list's
+/// addresses name: its name and its proof hold for both, and the next setup fetches nothing.
+#[test]
+fn a_personal_address_changes_neither_the_larp_folders_name_nor_its_proof() {
+    let fixture = Fixture::new();
+    let listed = fixture.files("v1", &COMPLETE);
+    let mut personal = listed.clone();
+    for (package, path) in [
+        (&mut personal.larp, "personal-larp"),
+        (&mut personal.sdl3, "personal-sdl3"),
+    ] {
+        let mut served = fixture.served.lock().expect("the served files");
+        let file = served
+            .get(&format!("/{}-{}", package.name, package.version))
+            .cloned()
+            .expect("the package is served");
+        served.insert(format!("/{path}"), file);
+        package.addresses.insert(0, fixture.server.address(path));
+    }
+
+    let ready = fixture.prepare(&personal).0.expect("the setup");
+    let asked: Vec<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(asked, ["/personal-larp", "/personal-sdl3"]);
+    assert_eq!(ready.larp, fixture.larp_folder(&listed));
+    for files in [&personal, &listed] {
+        assert_eq!(prepared_larp(&fixture.data, files), ready.larp);
+        assert_eq!(
+            proved_larp(&fixture.data, files).as_ref(),
+            Some(&ready.larp)
+        );
+        assert_eq!(still_to_download(&fixture.data, files), 0);
+    }
+    assert_eq!(fixture.prepare(&listed).0.expect("the next setup"), ready);
+    assert_eq!(fixture.server.requests().len(), 2);
+}
+
 /// A replacement that cannot be downloaded leaves the larp before it ready, without a network.
 #[test]
 fn a_failed_replacement_leaves_the_larp_before_it_ready() {
@@ -695,20 +736,22 @@ fn a_list_without_a_larp_for_windows_or_for_the_card_says_so() {
     )
     .expect("the update thread");
     assert_eq!(
-        Files::for_start_chosen(&updates, None, Some("fast")),
+        Files::for_start_chosen(&updates, None, Some("fast"), &Sources::default()),
         Err(FilesError::BuildNotInstalled { id: "fast".into() })
     );
     assert_eq!(
-        Files::for_start_chosen(&updates, None, None),
+        Files::for_start_chosen(&updates, None, None, &Sources::default()),
         Err(FilesError::NoLarpForCard)
     );
     // The list's Windows releases differ by maker: a card of no maker gets none.
-    let for_card = updates.with_start(None, |list, kept| Files::from_list(list, &kept));
+    let for_card = updates.with_start(None, |list, kept| {
+        Files::from_list(list, &kept, &Sources::default())
+    });
     assert_eq!(for_card, Err(FilesError::NoLarpForCard));
     let for_windows = updates.with_start(None, |list, kept| {
         let mut list = list.clone();
         list.larp.retain(|larp| larp.system != System::Windows);
-        Files::from_list(&list, &kept)
+        Files::from_list(&list, &kept, &Sources::default())
     });
     assert_eq!(for_windows, Err(FilesError::NoLarpForWindows));
     assert_eq!(

@@ -1,8 +1,12 @@
 //! When the hosts are asked, what goes out, and what their answers become.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use super::*;
+use crate::engine::list::is_host_base;
 
 const DAY: Duration = Duration::from_hours(24);
 
@@ -98,25 +102,506 @@ fn rubbish_from_every_host_is_refused_and_changes_nothing() {
 }
 
 #[test]
-fn the_second_host_is_asked_only_when_the_first_sent_no_list_that_counts() {
-    let (first, second) = (Host::new(), Host::new());
-    let bench = Bench::new(&[first.address(), second.address()], false, DAY);
+fn an_unchanged_first_host_still_asks_the_next_and_a_newer_list_stops_the_round() {
+    let (first, second, third) = (Host::new(), Host::new(), Host::new());
+    let bench = Bench::new(
+        &[first.address(), second.address(), third.address()],
+        false,
+        DAY,
+    );
     first.put_list("sixstar.json", &list(11), &bench.key);
     second.put_list("sixstar.json", &list(12), &bench.key);
+    third.put_list("sixstar.json", &list(13), &bench.key);
 
     bench.updates.check_now();
     assert!(matches!(bench.checked(), Checked::New(_)));
     assert_eq!(bench.serial(), 11);
     assert_eq!(second.paths(), NO_PATHS);
+    assert_eq!(third.paths(), NO_PATHS);
+
+    bench.updates.check_now();
+    assert!(
+        matches!(bench.checked(), Checked::New(_)),
+        "an unchanged first host stopped the round"
+    );
+    assert_eq!(bench.serial(), 12, "the second host's list");
+    assert_eq!(
+        first.paths(),
+        [
+            "/sixstar.json",
+            "/sixstar.json.minisig",
+            "/sixstar.json",
+            "/sixstar.json.minisig"
+        ]
+    );
+    assert_eq!(second.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+    assert_eq!(
+        third.paths(),
+        NO_PATHS,
+        "the accepting host ended the round"
+    );
+}
+
+#[test]
+fn an_older_first_host_does_not_stop_a_newer_list_on_the_next() {
+    let (first, second) = (Host::new(), Host::new());
+    let bench = Bench::new(&[first.address(), second.address()], false, DAY);
+    second.put_list("sixstar.json", &list(12), &bench.key);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 12);
+
+    first.put_list("sixstar.json", &list(11), &bench.key);
+    second.put_list("sixstar.json", &list(13), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 13);
+}
+
+#[test]
+fn a_same_serial_other_bytes_host_does_not_stop_a_newer_list() {
+    let twin = Host::new();
+    let newer = Host::new();
+    let bench = Bench::new(&[twin.address(), newer.address()], false, DAY);
+    let mut same_serial = list(10);
+    same_serial["launcher"]["news"] = "Another sentence.".into();
+    twin.put_list("sixstar.json", &same_serial, &bench.key);
+    newer.put_list("sixstar.json", &list(11), &bench.key);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(twin.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+    assert_eq!(newer.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+}
+
+#[test]
+fn personal_hosts_are_asked_first_and_removed_without_a_restart() {
+    let personal = Host::new();
+    let official = Host::new();
+    let bench = Bench::new(&[official.address()], false, DAY);
+    personal.put_list("sixstar.json", &list(11), &bench.key);
+    official.put_list("sixstar.json", &list(12), &bench.key);
+    bench.updates.set_hosts(vec![personal.address()]);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(personal.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+    assert_eq!(
+        official.paths(),
+        NO_PATHS,
+        "the reaching personal host ended the round"
+    );
+
+    bench.updates.set_hosts(Vec::new());
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 12);
+    assert_eq!(official.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+}
+
+#[test]
+fn the_update_starter_keeps_the_persons_valid_hosts_in_order_and_daily_off() {
+    let (personal, second, official) = (Host::new(), Host::new(), Host::new());
+    let folder = Scratch::new("starter-hosts");
+    let key = Key::new();
+    let mut built_in = list(10);
+    built_in["hosts"] = json!([official.address()]);
+    let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
+    let (sender, events) = std::sync::mpsc::channel();
+    let told = move |event: Event| {
+        if let Err(_gone) = sender.send(event) {}
+    };
+    let updates = Updates::start_with_hosts(
+        lists,
+        folder.path(),
+        Some(CardMaker::Amd),
+        false,
+        vec![
+            "https://user@bad.example/".to_owned(),
+            personal.address(),
+            "https://bad.example/list".to_owned(),
+            "http://outside.example:8080/".to_owned(),
+            "http://127.0.0.1.example:8080/".to_owned(),
+            second.address(),
+        ],
+        told,
+    )
+    .unwrap();
+    let started = updates.start_inputs();
+    assert!(!started.daily);
+    assert_eq!(
+        started.hosts,
+        [personal.address(), second.address(), official.address()]
+    );
+
+    personal.put_list("sixstar.json", &list(11), &key);
+    updates.check_now();
+    loop {
+        match events.recv_timeout(PATIENCE) {
+            Ok(Event::Checking) => {}
+            Ok(Event::Checked(Checked::New(_))) => break,
+            Ok(other) => panic!("unexpected event: {other:?}"),
+            Err(error) => panic!("no check ended: {error}"),
+        }
+    }
+    assert_eq!(updates.with_lists(|lists| lists.current().serial), 11);
+    assert_eq!(personal.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+    assert_eq!(second.paths(), NO_PATHS);
+    assert_eq!(official.paths(), NO_PATHS);
+
+    updates.set_hosts(Vec::new());
+    assert_eq!(updates.start_inputs().hosts, [official.address()]);
+}
+
+#[test]
+fn the_update_starter_asks_an_unchanged_first_host_then_a_newer_second() {
+    let (first, second, official) = (Host::new(), Host::new(), Host::new());
+    let folder = Scratch::new("starter-order");
+    let key = Key::new();
+    let mut built_in = list(10);
+    built_in["hosts"] = json!([official.address()]);
+    let built_in_text = built_in.to_string();
+    let lists = Lists::open_from(folder.path(), &key.public, &built_in_text).unwrap();
+    let (sender, events) = std::sync::mpsc::channel();
+    let told = move |event: Event| {
+        if let Err(_gone) = sender.send(event) {}
+    };
+    let updates = Updates::start_with_hosts(
+        lists,
+        folder.path(),
+        Some(CardMaker::Amd),
+        false,
+        vec![
+            "https://user@bad.example/".to_owned(),
+            first.address(),
+            "https://bad.example/list".to_owned(),
+            second.address(),
+        ],
+        told,
+    )
+    .unwrap();
+    let started = updates.start_inputs();
+    assert!(!started.daily);
+    assert_eq!(
+        started.hosts,
+        [first.address(), second.address(), official.address()]
+    );
+
+    first.put("sixstar.json", built_in_text.as_bytes());
+    first.put("sixstar.json.minisig", &key.sign(built_in_text.as_bytes()));
+    second.put_list("sixstar.json", &list(11), &key);
+    updates.check_now();
+    loop {
+        match events.recv_timeout(PATIENCE) {
+            Ok(Event::Checking) => {}
+            Ok(Event::Checked(Checked::New(_))) => break,
+            Ok(other) => panic!("unexpected event: {other:?}"),
+            Err(error) => panic!("no check ended: {error}"),
+        }
+    }
+    let pair = [
+        "/sixstar.json".to_owned(),
+        "/sixstar.json.minisig".to_owned(),
+    ];
+    assert_eq!(updates.with_lists(|lists| lists.current().serial), 11);
+    assert_eq!(first.paths(), pair);
+    assert_eq!(second.paths(), pair);
+    assert_eq!(official.paths(), NO_PATHS);
+
+    updates.set_hosts(Vec::new());
+    assert_eq!(updates.start_inputs().hosts, [official.address()]);
+    official.put_list("sixstar.json", &list(12), &key);
+    updates.check_now();
+    loop {
+        match events.recv_timeout(PATIENCE) {
+            Ok(Event::Checking) => {}
+            Ok(Event::Checked(Checked::New(_))) => break,
+            Ok(other) => panic!("unexpected event: {other:?}"),
+            Err(error) => panic!("no check ended: {error}"),
+        }
+    }
+    assert_eq!(updates.with_lists(|lists| lists.current().serial), 12);
+    assert_eq!(first.paths(), pair);
+    assert_eq!(second.paths(), pair);
+    assert_eq!(official.paths(), pair);
+}
+
+#[test]
+fn only_the_local_test_server_base_uses_http_in_the_library_test_build() {
+    for good in [
+        "http://127.0.0.1:1/",
+        "http://127.0.0.1:8080/",
+        "http://127.0.0.1:65535/",
+        "https://one.example/",
+        "https://one.example/list/",
+    ] {
+        assert!(is_host_base(good), "{good}");
+    }
+    for bad in [
+        "http://one.example/",
+        "http://one.example/list/",
+        "http://10.0.0.1:8080/",
+        "http://192.168.0.1:8080/",
+        "http://127.0.0.2:8080/",
+        "http://localhost:8080/",
+        "http://[::1]:8080/",
+        "http://127.0.0.1:0/",
+        "http://127.0.0.1:00/",
+        "http://127.0.0.1:08080/",
+        "http://127.0.0.1:+8080/",
+        "http://127.0.0.1:/",
+        "http://127.0.0.1: 8080/",
+        "http://127.0.0.1:65536/",
+        "http://127.0.0.1:99999/",
+        "http://127.0.0.1:8080x/",
+        "http://127.0.0.1:8080/list/",
+        "http://127.0.0.1:8080/list",
+        "http://127.0.0.1:8080//",
+        "http://127.0.0.1:8080/?q=/",
+        "http://127.0.0.1:8080",
+        "http://127.0.0.1.example:8080/",
+        "http://127.0.0.1.:8080/",
+        "http://127.0.0.10:8080/",
+        "http://x127.0.0.1:8080/",
+        "http://user@127.0.0.1:8080/",
+        "https://127.0.0.1:8080/",
+        "HTTP://127.0.0.1:8080/",
+        "http://127.0.0.1:8080/\n",
+    ] {
+        assert!(!is_host_base(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_bad_personal_host_is_skipped_and_the_official_host_answers() {
+    let personal = Host::new();
+    let official = Host::new();
+    let bench = Bench::new(&[official.address()], false, DAY);
+    personal.put_list("sixstar.json", &list(11), &Key::new());
+    official.put_list("sixstar.json", &list(12), &bench.key);
+    bench.updates.set_hosts(vec![
+        personal.address(),
+        "https://user@bad.example/".to_owned(),
+    ]);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 12);
+    let personal_paths = personal.paths();
+    assert!(personal_paths.contains(&"/sixstar.json".to_owned()));
+    assert!(personal_paths.contains(&"/sixstar.json.minisig".to_owned()));
+    assert_eq!(official.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+}
+
+#[test]
+fn an_accepted_lists_hosts_are_asked_from_the_next_check_on() {
+    let first = Host::new();
+    let next = Host::new();
+    let bench = Bench::new(&[first.address()], false, DAY);
+    let mut newer = list(11);
+    newer["hosts"] = json!([next.address()]);
+    first.put_list("sixstar.json", &newer, &bench.key);
+    next.put_list("sixstar.json", &list(12), &bench.key);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(
+        next.paths(),
+        NO_PATHS,
+        "a new host list applies to the next check"
+    );
+    assert_eq!(first.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 12);
+    assert_eq!(
+        first.paths(),
+        ["/sixstar.json", "/sixstar.json.minisig"],
+        "the replaced host is asked no more"
+    );
+    assert_eq!(next.paths(), ["/sixstar.json", "/sixstar.json.minisig"]);
 
     bench.updates.check_now();
     assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
-    assert_eq!(second.paths(), NO_PATHS);
+    assert_eq!(first.paths().len(), 2);
+    assert_eq!(next.paths().len(), 4);
+}
 
-    first.put("sixstar.json", list(13).to_string().as_bytes());
+#[test]
+fn hostless_successors_keep_the_last_signed_hosts_across_restarts() {
+    for handover in [None, Some(11), Some(12)] {
+        let (first, next, replacement) = (Host::new(), Host::new(), Host::new());
+        let built_in = [first.address()];
+        let mut bench = Bench::new(&built_in, false, DAY);
+        let second = Key::new();
+        let mut named = list(11);
+        named["hosts"] = json!([next.address()]);
+        let mut plain = list(12);
+        if handover == Some(11) {
+            named["next_key"] = json!(second.public);
+        } else if handover == Some(12) {
+            plain["next_key"] = json!(second.public);
+        }
+        first.put_list("sixstar.json", &named, &bench.key);
+        bench.updates.check_now();
+        assert!(matches!(bench.checked(), Checked::New(_)));
+        assert_eq!(bench.serial(), 11);
+        assert_eq!(next.paths(), NO_PATHS);
+        next.put_list(
+            "sixstar.json",
+            &plain,
+            if handover == Some(11) {
+                &second
+            } else {
+                &bench.key
+            },
+        );
+        bench.updates.check_now();
+        assert!(matches!(bench.checked(), Checked::New(_)));
+        assert_eq!(bench.serial(), 12);
+        let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+        assert_eq!(next.paths(), pair);
+        for serial in [13, 14] {
+            bench.restart(&built_in, false, DAY);
+            assert_eq!(bench.serial(), serial - 1);
+            let mut newer = list(serial);
+            if serial == 14 {
+                newer["hosts"] = json!([replacement.address()]);
+            }
+            let signer = if handover.is_some() {
+                &second
+            } else {
+                &bench.key
+            };
+            next.put_list("sixstar.json", &newer, signer);
+            bench.updates.check_now();
+            assert!(matches!(bench.checked(), Checked::New(_)), "{handover:?}");
+            assert_eq!(bench.serial(), serial);
+            assert_eq!(replacement.paths(), NO_PATHS);
+        }
+        assert_eq!(next.paths(), pair.repeat(3));
+        bench.restart(&built_in, false, DAY);
+        assert_eq!(bench.serial(), 14);
+        bench.updates.check_now();
+        assert!(matches!(bench.checked(), Checked::NoAnswer { .. }));
+        assert_eq!(first.paths(), pair);
+        assert_eq!(next.paths(), pair.repeat(3));
+        assert_eq!(replacement.paths(), ["/sixstar.json"]);
+    }
+}
+
+#[test]
+fn an_invalid_host_proof_does_not_replace_the_current_list_or_choose_a_host() {
+    let (first, other) = (Host::new(), Host::new());
+    let built_in = [first.address()];
+    let mut bench = Bench::new(&built_in, false, DAY);
+    let path = bench.folder.path().join("list.json");
+    first.put_list("sixstar.json", &list(15), &bench.key);
     bench.updates.check_now();
     assert!(matches!(bench.checked(), Checked::New(_)));
-    assert_eq!(bench.serial(), 12, "the second host's list");
+    let saved: Vec<Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let proof = |serial| {
+        let mut named = list(serial);
+        named["hosts"] = json!([other.address()]);
+        let text = named.to_string();
+        let signature = String::from_utf8(bench.key.sign(text.as_bytes())).unwrap();
+        json!({ "list": text, "signature": signature })
+    };
+    let mut unsigned = proof(13);
+    unsigned["signature"] = json!("");
+    let mut edited = proof(13);
+    edited["list"] = proof(14)["list"].clone();
+    let cases = [
+        vec![unsigned],
+        vec![edited],
+        vec![proof(9)],
+        vec![proof(10)],
+        vec![proof(15)],
+        vec![proof(16)],
+        vec![proof(14), proof(13)],
+        vec![proof(13), proof(14)],
+    ];
+    for mut records in cases {
+        records.extend_from_slice(&saved);
+        fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap();
+        bench.restart(&built_in, false, DAY);
+        assert_eq!(bench.serial(), 15);
+        bench.updates.check_now();
+        assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+        assert_eq!(other.paths(), NO_PATHS);
+    }
+    assert_eq!(
+        first.paths(),
+        ["/sixstar.json", "/sixstar.json.minisig"].repeat(9)
+    );
+}
+
+#[test]
+fn a_newer_format_list_is_not_hidden_by_an_older_host() {
+    let new_format = Host::new();
+    let older = Host::new();
+    let bench = Bench::new(&[new_format.address(), older.address()], false, DAY);
+    let mut future = list(11);
+    future["format"] = json!(2);
+    new_format.put_list("sixstar.json", &future, &bench.key);
+    older.put_list("sixstar.json", &list(9), &bench.key);
+
+    bench.updates.check_now();
+    let Checked::Refused(refusals) = bench.checked() else {
+        panic!("expected the newer format refusal");
+    };
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].host, new_format.address());
+    assert!(
+        matches!(&refusals[0].why, Refused::NewerFormat { format: 2 }),
+        "{:?}",
+        refusals[0].why
+    );
+    assert_eq!(bench.serial(), 10);
+}
+
+#[test]
+fn a_list_that_cannot_be_kept_is_not_hidden_by_an_older_host() {
+    let newer = Host::new();
+    let older = Host::new();
+    let bench = Bench::new(&[newer.address(), older.address()], false, DAY);
+    newer.put_list("sixstar.json", &list(11), &bench.key);
+    older.put_list("sixstar.json", &list(9), &bench.key);
+    fs::create_dir_all(bench.folder.path().join("list.json.tmp")).unwrap();
+
+    bench.updates.check_now();
+    let Checked::Refused(refusals) = bench.checked() else {
+        panic!("expected the refused save");
+    };
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].host, newer.address());
+    assert!(
+        matches!(&refusals[0].why, Refused::NotKept { .. }),
+        "{:?}",
+        refusals[0].why
+    );
+    assert_eq!(bench.serial(), 10);
+}
+
+#[test]
+fn a_host_that_sends_no_signature_leaves_every_host_unanswered() {
+    let host = Host::new();
+    host.put("sixstar.json", list(11).to_string().as_bytes());
+    let bench = Bench::new(&[host.address()], false, DAY);
+
+    bench.updates.check_now();
+    let Checked::NoAnswer { hosts, .. } = bench.checked() else {
+        panic!("expected no answer");
+    };
+    assert_eq!(hosts.len(), 1, "{hosts:?}");
+    assert_eq!(hosts[0].host, host.address());
+    assert!(hosts[0].detail.contains("404"), "{:?}", hosts[0].detail);
+    assert_eq!(bench.serial(), 10);
 }
 
 #[test]
@@ -406,4 +891,266 @@ fn the_handover_file_is_named_by_the_key_number_minisign_shows() {
     }
     assert_eq!(ask::handover_file("RWS*"), None);
     assert_eq!(ask::handover_file("RWSZ"), None);
+}
+
+#[test]
+fn a_cancelled_handover_check_keeps_its_snapshot_and_the_next_check_asks_the_new_hosts() {
+    let (arrived, arrival) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (left, paused) = std::sync::mpsc::channel::<Result<(), String>>();
+    let release_gate = Arc::new(Mutex::new(released));
+    let closed = Arc::new(AtomicBool::new(false));
+    let second = Key::new();
+    let second_handover = format!("sixstar-key-{}.json", second.number);
+    let second_handover_path = format!("/{second_handover}");
+    let first_closed = Arc::clone(&closed);
+    let first_release_gate = Arc::clone(&release_gate);
+    let first_watched = second_handover_path.clone();
+    let first = Host::answering(move |request, stream| {
+        if first_closed.load(Ordering::SeqCst) {
+            return Some(head(stream, "404 Not Found", "Content-Length: 0\r\n"));
+        }
+        if request.path == first_watched {
+            if arrived.send(()).is_err() {
+                return Some(head(stream, "404 Not Found", "Content-Length: 0\r\n"));
+            }
+            let gate = first_release_gate.lock();
+            let result: Result<(), String> = match gate {
+                Ok(gate) => match gate.recv_timeout(PATIENCE) {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(format!("the release did not arrive: {error}")),
+                },
+                Err(_poisoned) => Err("the release lock was poisoned".to_owned()),
+            };
+            let _sent = left.send(result);
+            return Some(head(stream, "404 Not Found", "Content-Length: 0\r\n"));
+        }
+        None
+    });
+    let next = Host::new();
+    let bench = Bench::new_with_answer(&[first.address()], false, DAY, PATIENCE);
+    let third = Key::new();
+    let first_handover = format!("sixstar-key-{}.json", bench.key.number);
+    let mut handover = list(11);
+    handover["next_key"] = json!(second.public);
+    handover["hosts"] = json!([next.address()]);
+    first.put_list(&first_handover, &handover, &bench.key);
+    let mut second_handover_list = list(12);
+    second_handover_list["next_key"] = json!(third.public);
+    first.put_list(&second_handover, &second_handover_list, &second);
+    first.put_list("sixstar.json", &list(13), &third);
+    next.put_list("sixstar.json", &list(14), &second);
+
+    bench.updates.check_now();
+    assert!(
+        arrival.recv_timeout(PATIENCE).is_ok(),
+        "the handover request never reached the host"
+    );
+    let in_flight = vec![
+        "/sixstar.json".to_owned(),
+        "/sixstar.json.minisig".to_owned(),
+        format!("/{first_handover}"),
+        format!("/{first_handover}.minisig"),
+        second_handover_path,
+    ];
+    assert_eq!(first.paths(), in_flight);
+    assert_eq!(
+        next.paths(),
+        NO_PATHS,
+        "the in-flight check keeps its original snapshot"
+    );
+
+    bench.updates.game_started();
+    assert!(matches!(bench.checked(), Checked::AfterTheGame));
+    match paused.try_recv() {
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => {
+            panic!("the paused answer was dropped before its release")
+        }
+        Ok(result) => panic!("the host left the pause before its release: {result:?}"),
+    }
+    release
+        .send(())
+        .expect("signal the paused answer to finish");
+    match paused.recv_timeout(PATIENCE) {
+        Ok(Ok(())) => {}
+        Ok(Err(reason)) => panic!("the paused answer failed: {reason}"),
+        Err(error) => panic!("the host did not leave the pause: {error}"),
+    }
+    assert_eq!(next.paths(), NO_PATHS);
+
+    closed.store(true, Ordering::SeqCst);
+    bench.updates.game_ended();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 14);
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    assert_eq!(next.paths(), pair);
+    assert_eq!(first.paths(), in_flight);
+
+    next.put_list("sixstar.json", &list(15), &second);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 15);
+    assert_eq!(next.paths(), pair.repeat(2));
+    assert_eq!(first.paths(), in_flight);
+}
+
+#[test]
+fn an_uninterrupted_handover_keeps_its_hosts_and_the_next_check_uses_the_new_ones() {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let host = |index: usize| {
+        let order = Arc::clone(&order);
+        Host::answering(move |_, _| {
+            order.lock().unwrap().push(index);
+            None
+        })
+    };
+    let (first, old, named, later) = (host(0), host(1), host(2), host(3));
+    let bench = Bench::new(&[first.address(), old.address()], false, DAY);
+    let second = Key::new();
+    let third = Key::new();
+    let first_handover = format!("sixstar-key-{}.json", bench.key.number);
+    let second_handover = format!("sixstar-key-{}.json", second.number);
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    let mut handover = list(11);
+    handover["next_key"] = json!(second.public);
+    handover["hosts"] = json!([named.address(), later.address()]);
+    first.put_list(&first_handover, &handover, &bench.key);
+    first.put_list("sixstar.json", &list(13), &third);
+    old.put_list("sixstar.json", &list(10), &second);
+    named.put_list("sixstar.json", &list(14), &second);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(
+        bench.updates.with_lists(|lists| lists.hosts().to_vec()),
+        [named.address(), later.address()]
+    );
+    let first_paths = [
+        "/sixstar.json".to_owned(),
+        "/sixstar.json.minisig".to_owned(),
+        format!("/{first_handover}"),
+        format!("/{first_handover}.minisig"),
+        format!("/{second_handover}"),
+    ];
+    assert_eq!(first.paths(), first_paths);
+    assert_eq!(
+        old.paths(),
+        pair,
+        "the check still asks the original second host after the handover"
+    );
+    assert_eq!(
+        named.paths(),
+        NO_PATHS,
+        "the accepted list's hosts wait for the next check"
+    );
+    assert_eq!(later.paths(), NO_PATHS);
+    assert_eq!(*order.lock().unwrap(), [0, 0, 0, 0, 0, 1, 1]);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 14);
+    assert_eq!(named.paths(), pair);
+    assert_eq!(later.paths(), NO_PATHS);
+    assert_eq!(first.paths(), first_paths);
+    assert_eq!(old.paths(), pair);
+    assert_eq!(*order.lock().unwrap(), [0, 0, 0, 0, 0, 1, 1, 2, 2]);
+
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::UpToDate { .. }));
+    assert_eq!(bench.serial(), 14);
+    assert_eq!(named.paths(), pair.repeat(2));
+    assert_eq!(later.paths(), ["/sixstar.json"]);
+    assert_eq!(first.paths(), first_paths);
+    assert_eq!(old.paths(), pair);
+    assert_eq!(*order.lock().unwrap(), [0, 0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 3]);
+}
+
+#[test]
+fn a_refused_or_unwritable_successor_keeps_the_kept_bytes_and_the_next_checks_hosts() {
+    let (first, next, other) = (Host::new(), Host::new(), Host::new());
+    let bench = Bench::new(&[first.address()], false, DAY);
+    let pair = ["/sixstar.json", "/sixstar.json.minisig"];
+    let mut named = list(11);
+    named["hosts"] = json!([next.address()]);
+    first.put_list("sixstar.json", &named, &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(first.paths(), pair);
+    assert_eq!(next.paths(), NO_PATHS);
+    assert_eq!(other.paths(), NO_PATHS);
+    let kept = bench.folder.path().join("list.json");
+    let kept_before = fs::read(&kept).unwrap();
+
+    let signed = list(12).to_string().into_bytes();
+    let mut changed = list(12);
+    changed["launcher"]["news"] = "Changed after signing.".into();
+    next.put("sixstar.json.minisig", &bench.key.sign(&signed));
+    next.put("sixstar.json", changed.to_string().as_bytes());
+    bench.updates.check_now();
+    let Checked::Refused(refusals) = bench.checked() else {
+        panic!("an edited successor must be refused");
+    };
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].host, next.address());
+    assert!(matches!(&refusals[0].why, Refused::Changed));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(fs::read(&kept).unwrap(), kept_before);
+    assert_eq!(first.paths(), pair);
+    assert_eq!(next.paths(), pair);
+    assert_eq!(other.paths(), NO_PATHS);
+
+    fs::create_dir_all(bench.folder.path().join("list.json.tmp")).unwrap();
+    let mut blocked = list(13);
+    blocked["hosts"] = json!([other.address()]);
+    next.put_list("sixstar.json", &blocked, &bench.key);
+    bench.updates.check_now();
+    let Checked::Refused(refusals) = bench.checked() else {
+        panic!("an unwritable successor must be refused");
+    };
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].host, next.address());
+    assert!(matches!(&refusals[0].why, Refused::NotKept { .. }));
+    assert_eq!(bench.serial(), 11);
+    assert_eq!(fs::read(&kept).unwrap(), kept_before);
+    assert_eq!(first.paths(), pair);
+    assert_eq!(next.paths(), pair.repeat(2));
+    assert_eq!(other.paths(), NO_PATHS);
+
+    fs::remove_dir(bench.folder.path().join("list.json.tmp")).unwrap();
+    next.put_list("sixstar.json", &list(14), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    assert_eq!(bench.serial(), 14);
+    assert_eq!(
+        bench.updates.with_lists(|lists| lists.hosts().to_vec()),
+        [next.address()]
+    );
+    assert_eq!(first.paths(), pair);
+    assert_eq!(next.paths(), pair.repeat(3));
+    assert_eq!(other.paths(), NO_PATHS);
+}
+
+#[test]
+fn a_list_without_signed_hosts_falls_back_to_the_default_hosts() {
+    let approved = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
+    let personal = Host::new();
+    let bench = Bench::new(&[], false, DAY);
+    assert_eq!(
+        bench.updates.with_lists(|lists| lists.hosts().to_vec()),
+        Vec::<String>::new(),
+        "the fixture list names no signed hosts"
+    );
+    let started = bench.updates.start_inputs();
+    assert!(!started.daily);
+    assert_eq!(started.hosts, [approved.to_owned()]);
+    bench.updates.set_hosts(vec![personal.address()]);
+    let with_personal = bench.updates.start_inputs();
+    assert_eq!(
+        with_personal.hosts,
+        [personal.address(), approved.to_owned()]
+    );
+    assert_eq!(personal.paths(), NO_PATHS);
 }

@@ -4,12 +4,12 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 use sixstar::engine::list::{
-    Build, CardMaker, Choice, Component, Crash, Date, File, Fix, Kind, Larp, Launcher,
+    Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
     LauncherFile, Measurement, Mod, ModFile, Preset, Recompile, Refused, Remedy, Setting, Size,
-    Source, System, When,
+    Source, System, When, is_host_base,
 };
 
-use crate::bench::{Bench, build, curated, file, fix, larp, list, preset};
+use crate::bench::{Bench, build, curated, file, fix, kept, larp, list, preset};
 
 #[test]
 fn every_field_comes_back_as_written() {
@@ -207,6 +207,70 @@ fn every_field_comes_back_as_written() {
             },
         ]
     );
+}
+
+#[test]
+fn hosts_come_back_in_order_and_a_list_without_them_stays_accepted() {
+    let plain = Bench::read(&list(11));
+    assert_eq!(plain.hosts, Vec::<String>::new());
+
+    let mut with_hosts = list(11);
+    with_hosts["hosts"] = json!([
+        "https://one.example/list/",
+        "https://two.example/list/path/"
+    ]);
+    let read = Bench::read(&with_hosts);
+    assert_eq!(
+        read.hosts,
+        vec![
+            "https://one.example/list/".to_owned(),
+            "https://two.example/list/path/".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_host_that_is_not_an_https_base_refuses_the_list_with_its_reason() {
+    for bad in [
+        "http://one.example/list/",
+        "https://one.example/list",
+        "https://user@one.example/list/",
+        "https://one.example:8443/list/",
+        "https://one.example/list/?x=/",
+    ] {
+        let mut value = list(11);
+        value["hosts"] = json!(["https://one.example/list/", bad]);
+        let refused = Bench::refuse(&value);
+        assert_eq!(
+            refused,
+            format!(
+                "the hosts entry of the list cannot be used: the list host \"{bad}\" is not a plain https address ending in /"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_loopback_http_host_is_refused_in_the_shipped_build() {
+    for host in [
+        "http://127.0.0.1:1/",
+        "http://127.0.0.1:8080/",
+        "http://127.0.0.1:65535/",
+    ] {
+        assert!(!is_host_base(host), "{host}");
+        let mut value = list(11);
+        value["hosts"] = json!(["https://one.example/list/", host]);
+        let mut bench = Bench::new();
+        match bench.accept(&value) {
+            Err(Refused::Broken { part, why }) => {
+                assert_eq!(part, "hosts", "{host}");
+                assert_eq!(why, Fault::Host(host.to_owned()), "{host}");
+            }
+            other => panic!("expected the host to be refused: {other:?}"),
+        }
+        assert_eq!(bench.lists.current().serial, 10, "{host}");
+        assert!(!kept(&bench.folder).exists(), "{host}");
+    }
 }
 
 #[test]
