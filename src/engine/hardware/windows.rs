@@ -303,11 +303,17 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         None => {}
     }
     problems.extend(check::about_memory(facts.memory));
+    let tools = needs.data_folder.join(TOOLS);
     let space = Space {
+        folder: if facts.shader_space.is_some() {
+            fs::read_link(&tools).unwrap_or(tools)
+        } else {
+            needs.data_folder.clone()
+        },
         downloads: facts.space,
         shaders: facts.shader_space,
     };
-    problems.extend(check::about_space(space, needs));
+    problems.extend(check::about_space(&space, needs));
     problems.extend(about_larp(needs, &facts, card.as_ref(), cards.len()));
     problems.extend(about_windows(&facts, card.as_ref()));
     if no_card {
@@ -395,7 +401,7 @@ impl Facts {
         {
             gpu_preferences.insert(larp, value.to_string_lossy().into_owned());
         }
-        let Space { downloads, shaders } = space(&needs.data_folder);
+        let (downloads, shaders) = space(&needs.data_folder);
         Self {
             memory: system::memory(),
             threads: std::thread::available_parallelism()
@@ -778,23 +784,18 @@ fn read_heap(text: &str) -> Option<Heap> {
 }
 
 /// The bytes free where the data folder lies, or would lie, and where a junction at its `tools`
-/// leads.
-fn space(data_folder: &Path) -> Space {
+/// leads: for the downloads, and for the shaders where that is another drive.
+fn space(data_folder: &Path) -> (Option<u64>, Option<u64>) {
     let rest = data_folder
         .ancestors()
         .find_map(|folder| fs4::available_space(folder).ok());
     let elsewhere = drive(&data_folder.join(TOOLS))
         .filter(|tools| drive(data_folder).is_some_and(|data| data != *tools))
         .and_then(|drive| fs4::available_space(format!("{drive}:\\")).ok());
-    match elsewhere {
-        Some(downloads) => Space {
-            downloads: Some(downloads),
-            shaders: rest,
-        },
-        None => Space {
-            downloads: rest,
-            shaders: None,
-        },
+    if elsewhere.is_some() {
+        (elsewhere, rest)
+    } else {
+        (rest, None)
     }
 }
 

@@ -565,6 +565,8 @@ impl Worker {
                         }
                     }
                 }
+                // A Play may have failed on what this change mended.
+                self.look_at_failure();
             }
         }
     }

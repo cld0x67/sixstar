@@ -238,7 +238,8 @@ mod chooser {
         assert_eq!(
             screen.exe,
             Slot::Typing {
-                sentence: "The file window didn't open. Type the path instead.".to_owned()
+                sentence: "The file window didn't open. Type the path instead.".to_owned(),
+                earlier: Box::default(),
             }
         );
 

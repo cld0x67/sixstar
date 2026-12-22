@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import {
     ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
-    PathField, SelectedBar, SwitchBox, TextButton
+    PathField, SelectedBar, SwitchBox, TextBox, TextButton
 } from "controls.slint";
 import { MainView } from "main-page.slint";
 import { BuildsView, Scroller } from "builds.slint";
@@ -81,8 +81,9 @@ export global SettingsView {
     in property <string> tools-unavailable;
     /// What the last reset of the Windows folder kept.
     in property <string> reset-done;
-    /// Why the last reset or winecfg failed.
-    in property <string> tools-failure;
+    /// Why the last reset failed, and why winecfg did.
+    in property <string> reset-failure;
+    in property <string> winecfg-failure;
     /// The form for a new variable is open.
     in-out property <bool> adding-variable;
     /// Why the table of settings refuses the name or the value typed into the form.
@@ -112,6 +113,8 @@ export global SettingsView {
     in property <bool> updates-changed;
 
     in property <[ProfileSettingView]> profile-settings;
+    /// Each value that any of them can take, once.
+    in property <[string]> profile-values;
     in property <bool> advanced-changed;
 
     /// The interface sizes on offer, each as the person reads it, and the one drawn.
@@ -279,13 +282,16 @@ component Picker inherits Rectangle {
     in property <length> arrow-size;
     /// The values have a first and a last one: an arrow at an end leads nowhere.
     in property <bool> ends;
+    /// The widest value of the pickers it stands in one column with; 0 for one that stands alone.
+    in property <length> column;
 
     callback pick(index: int);
 
     // As wide as the sketch's, and wider for a longer value, up to where the words beside it
     // still have room.
     // On whole pixels, so that the arrows and their rings stay sharp.
-    width: clamp(ceil((value.full-width + 2 * self.arrow-size + 16 * Size.px) / 1px) * 1px,
+    width: clamp(
+        ceil((max(value.full-width, self.column) + 2 * self.arrow-size + 16 * Size.px) / 1px) * 1px,
         144 * Size.px, 224 * Size.px);
     height: self.arrow-size;
 
@@ -302,8 +308,10 @@ component Picker inherits Rectangle {
         }
     }
 
+    // Without arrows or a column to stand in, it ends where the other controls end.
     value := FittedText {
-        x: root.arrow-size + 4 * Size.px;
+        property <bool> alone: root.count <= 1 && root.column == 0px;
+        x: self.alone ? 0px : root.arrow-size + 4 * Size.px;
         width: parent.width - 2 * self.x;
         text: root.value;
         color: root.value-dim ? Theme.body : Theme.white;
@@ -311,7 +319,8 @@ component Picker inherits Rectangle {
         full-size: 15 * Size.px;
         least-size: 12 * Size.px;
         font-weight: 500;
-        horizontal-alignment: center;
+        horizontal-alignment: self.alone ? TextHorizontalAlignment.right
+            : TextHorizontalAlignment.center;
     }
 
     if root.count > 1: ArrowButton {
@@ -349,16 +358,11 @@ component Field inherits Rectangle {
     hover := TouchArea {
         mouse-cursor: MouseCursor.text;
 
-        input := TextInput {
+        input := TextBox {
             x: 8 * Size.px;
             width: parent.width - 2 * self.x;
             height: parent.height;
-            color: Theme.white;
-            font-size: 14 * Size.px;
-            letter-spacing: Theme.dashes(self.text);
-            vertical-alignment: center;
-            single-line: true;
-            accessible-label: root.name;
+            name: root.name;
             accepted => {
                 root.accepted();
             }
@@ -671,6 +675,7 @@ component ProtonSection inherits VerticalLayout {
     Row {
         label: "Windows settings";
         line: SettingsView.tools-unavailable;
+        problem: SettingsView.winecfg-failure;
         least-height: root.row-height;
         controls-width: winecfg.width + 16 * Size.px;
 
@@ -691,7 +696,7 @@ component ProtonSection inherits VerticalLayout {
         label: "Reset Windows folder but keep saves";
         line: SettingsView.tools-unavailable != "" ? SettingsView.tools-unavailable
             : SettingsView.reset-done;
-        problem: SettingsView.tools-failure;
+        problem: SettingsView.reset-failure;
         least-height: Size.at(47, 60);
         controls-width: reset.width + 16 * Size.px;
 
@@ -993,6 +998,28 @@ component UpdatesSection inherits VerticalLayout {
 component AdvancedSection inherits VerticalLayout {
     private property <length> arrow-size: Size.at(26, 28);
 
+    // Every value a setting can take, measured and never drawn: the widest sets the column of
+    // arrows, so that it stands still while a person steps through the values.
+    Rectangle {
+        visible: false;
+        height: 0px;
+
+        widest := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: self.preferred-width;
+            height: self.preferred-height;
+
+            for value in SettingsView.profile-values: Text {
+                text: value;
+                font-size: 15 * Size.px;
+                font-weight: 500;
+                letter-spacing: Theme.dashes(self.text);
+                accessible-role: none;
+            }
+        }
+    }
+
     // Linux's alone: elsewhere the game runs without a sandbox.
     if MainView.sandboxed: Row {
         //the sandbox switch's name.
@@ -1058,6 +1085,7 @@ component AdvancedSection inherits VerticalLayout {
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             arrow-size: root.arrow-size;
+            column: widest.preferred-width;
             value: setting.value;
             chosen: setting.chosen;
             count: setting.count;

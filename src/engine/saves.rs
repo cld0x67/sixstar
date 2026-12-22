@@ -98,6 +98,18 @@ pub struct Build {
 }
 
 impl Build {
+    /// The version of a build that is no longer installed when its saves are backed up.
+    pub(crate) const UNKNOWN: &'static str = "unknown";
+
+    /// The build as a person reads it: with its version where that is known.
+    pub(crate) fn label(&self) -> String {
+        if self.version == Self::UNKNOWN {
+            self.name.clone()
+        } else {
+            format!("{} {}", self.name, self.version)
+        }
+    }
+
     pub fn official(version: &str) -> Self {
         Self {
             id: None,

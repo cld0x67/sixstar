@@ -6,6 +6,7 @@ pub(super) mod publish;
 mod tools;
 mod transaction;
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,8 @@ const CURRENT: &str = "current";
 const ACTIVE: &str = "active";
 const INDEX: &str = "installed.json";
 const PACKAGES: usize = 256;
+/// The bytes a mod's name may have, which are those of a file's name.
+const NAME: usize = 255;
 /// The index format this launcher writes. An index of a higher one is a newer launcher's.
 const FORMAT: u32 = 1;
 
@@ -88,6 +91,43 @@ pub enum Error {
     Download(#[from] fetch::FetchError),
     #[error("cannot read or write the mod files: {0}")]
     File(#[source] io::Error),
+}
+
+impl Error {
+    /// Whether what refused a start is still so, as far as a look tells that writes nothing. What a
+    /// look cannot tell counts as unchanged.
+    pub(crate) fn still_holds(&self, data: &Path) -> bool {
+        let Ok(tools) = Tools::find(data) else {
+            return true;
+        };
+        let any_on = |wanted: &dyn Fn(&Installed) -> bool| {
+            transaction::read(&tools).map_or(true, |store| {
+                let mut on = store.installed.iter().filter(|item| item.enabled);
+                on.any(wanted)
+            })
+        };
+        match self {
+            Self::Missing { name, .. } | Self::Edited(name) => {
+                any_on(&|item| item.name == *name && !transaction::loads(&tools, item))
+            }
+            // A build that has an entry `mods` of another kind takes no mod at all.
+            Self::BuildConflict(name) => any_on(&|item| {
+                let mut paths = item.contents.keys();
+                folded(name) == folded("mods")
+                    || paths.any(|path| {
+                        let top = path.split('/').next().unwrap_or_default();
+                        folded(top) == folded(name)
+                    })
+            }),
+            Self::OwnFolder(path) => path.symlink_metadata().is_ok() && any_on(&|_| true),
+            Self::Linked(path) => path.is_symlink(),
+            Self::LostTools { .. } => false,
+            Self::TakenTools(place) => tools.path() == place,
+            Self::Store => matches!(transaction::active(&tools), Err(Self::Store)),
+            Self::Newer => matches!(transaction::read(&tools), Err(Self::Newer)),
+            _ => true,
+        }
+    }
 }
 
 impl From<io::Error> for Error {
@@ -273,18 +313,38 @@ impl Store {
             .collect()
     }
 
+    /// The name a local mod gets: its own, or with a number behind it while another local one has
+    /// it, so that every sentence tells the two apart. Two spellings of one file name count as one.
+    fn free_name(&self, name: String) -> String {
+        let local = self.installed.iter().filter(|item| item.is_local());
+        let taken: HashSet<String> = local.map(|item| folded(&item.name)).collect();
+        if !taken.contains(&folded(&name)) {
+            return name;
+        }
+        let mut number = 2;
+        loop {
+            let end = format!(" ({number})");
+            let start = &name[..name.floor_char_boundary(NAME - end.len())];
+            let numbered = format!("{start}{end}");
+            if !taken.contains(&folded(&numbered)) {
+                return numbered;
+            }
+            number += 1;
+        }
+    }
+
     fn validate(&self) -> Result<(), Error> {
         if self.installed.len() > PACKAGES {
             return Err(Error::Limit);
         }
-        let mut slots = std::collections::HashSet::new();
+        let mut slots = HashSet::new();
         let mut active = Names::default();
         for item in &self.installed {
             if !fetch::is_plain_name(&item.slot)
                 || !item.slot.starts_with("pkg-")
                 || !slots.insert(folded(&item.slot))
                 || item.name.is_empty()
-                || item.name.len() > 255
+                || item.name.len() > NAME
                 || item.name.chars().any(files::hidden)
             {
                 return Err(Error::Store);
@@ -373,7 +433,8 @@ impl Selection {
         if contents != self.contents {
             return Err(Error::Changed);
         }
-        change.install(dest, self.name, Origin::Local, contents, cancel)
+        let name = change.store.free_name(self.name);
+        change.install(dest, name, Origin::Local, contents, cancel)
     }
 }
 

@@ -304,6 +304,67 @@ component Chevron inherits Path {
     commands: root.left ? "M 1 0 L 0 1 L 1 2" : "M 0 0 L 1 1 L 0 2";
 }
 
+/// One line to type in. A text longer than the box moves with the caret, which stays in view.
+export component TextBox inherits Rectangle {
+    in property <string> name;
+    in-out property <string> text <=> input.text;
+    out property <bool> has-focus: input.has-focus;
+    /// Where the caret stands in the text, and how far the text stands left of the box.
+    private property <length> caret;
+    private property <length> shift;
+    private property <length> room: self.width - input.text-cursor-width;
+
+    callback accepted();
+    /// The person changed its text.
+    callback edited();
+    callback escaped() -> EventResult;
+
+    escaped => { reject }
+
+    /// Puts the keyboard in the box, with the text in it selected.
+    public function take-typing() {
+        input.focus();
+        input.select-all();
+    }
+
+    function follow() {
+        self.shift = clamp(self.shift, -self.caret, self.room - self.caret);
+    }
+
+    changed room => {
+        self.follow();
+    }
+
+    clip: true;
+    forward-focus: input;
+
+    input := TextInput {
+        // Never further than the end of the text, which may have got shorter.
+        x: min(0px, max(root.room - self.width, root.shift));
+        width: max(root.room, self.preferred-width);
+        height: root.height;
+        color: Theme.white;
+        font-size: 14 * Size.px;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        single-line: true;
+        accessible-label: root.name;
+        cursor-position-changed(position) => {
+            root.caret = position.x;
+            root.follow();
+        }
+        key-pressed(event) => {
+            event.text == Key.Escape ? root.escaped() : EventResult.reject
+        }
+        accepted => {
+            root.accepted();
+        }
+        edited => {
+            root.edited();
+        }
+    }
+}
+
 export component PathField inherits Control {
     in property <bool> empty;
     in property <bool> problem;
@@ -539,7 +600,8 @@ export component SwitchRow inherits Control {
 
     Text {
         x: 0;
-        y: 8 * Size.px;
+        // Alone, the name stands at the middle of its switch.
+        y: root.line == "" ? box.y + (box.height - self.height) / 2 : 8 * Size.px;
         width: box.x - 10 * Size.px;
         height: 20 * Size.px;
         text: root.name;

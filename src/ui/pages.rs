@@ -4,6 +4,7 @@
 mod mods;
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -291,7 +292,8 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     view.set_proton_changed(proton.changed);
     view.set_tools_unavailable(text(proton.unavailable.as_deref()));
     view.set_reset_done(text(proton.reset_done.as_deref()));
-    view.set_tools_failure(text(proton.failure.as_deref()));
+    view.set_reset_failure(text(proton.reset_failure.as_deref()));
+    view.set_winecfg_failure(text(proton.winecfg_failure.as_deref()));
 
     let folders = &more.folders;
     view.set_data_folder(
@@ -358,6 +360,17 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
             })
             .collect(),
         |model| view.set_profile_settings(model),
+    );
+    let values: BTreeSet<SharedString> = advanced
+        .profile
+        .iter()
+        .flat_map(|setting| &setting.choices)
+        .map(|value| printable(value).into())
+        .collect();
+    replace(
+        &view.get_profile_values(),
+        values.into_iter().collect(),
+        |model| view.set_profile_values(model),
     );
     view.set_advanced_changed(advanced.changed);
 

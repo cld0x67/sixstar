@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use sixstar::engine::fetch::Cancel;
 use sixstar::engine::find::join::{self, Originals};
 use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
-use sixstar::engine::launch::{self, Inputs, Start};
+use sixstar::engine::launch::{self, Holder, Inputs, Start};
 use sixstar::engine::list::{CardMaker, Lists};
 use sixstar::engine::setup::{self, Event, Files, Ready};
 use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State};
@@ -121,8 +121,9 @@ fn choose(
         .settings
         .data_folder
         .unwrap_or_else(|| folders.data.clone());
-    // Before the claim on the folders, which a window that plays holds too.
-    if play && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
+    // Before the claim on the folders, which a window that plays holds too, and one that gets a game
+    // ready: the claim's refusal names that window.
+    if play && chosen.is_absolute() && matches!(launch::holder(&chosen), Ok(Some(Holder::Game))) {
         return Err("the game is already running: stop it first".to_owned());
     }
     let state = State::open(folders.clone()).map_err(|error| error.to_string())?;

@@ -1567,6 +1567,7 @@ fn a_field_showing_the_typing_box_stays_a_text_box() {
         folder: Slot::Typing {
             sentence: "No window to choose a folder opened. Type the path of the game folder."
                 .to_owned(),
+            earlier: Box::default(),
         },
         ..screens::empty()
     };

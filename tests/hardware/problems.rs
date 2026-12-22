@@ -963,16 +963,18 @@ fn too_little_space_gives_the_missing_amount() {
     let problems = desk.problems();
     let [
         Problem::TooLittleSpace {
+            folder,
             found,
             needed: asked,
             missing,
         },
-    ] = problems[..]
+    ] = &problems[..]
     else {
         panic!("{problems:?}");
     };
-    assert!(found > 0, "the folder is not made yet, its disk is there");
-    assert_eq!((asked, missing), (needed, needed - found));
+    assert_eq!(*folder, desk.needs.data_folder);
+    assert!(*found > 0, "the folder is not made yet, its disk is there");
+    assert_eq!((*asked, *missing), (needed, needed - found));
 
     desk.needs.to_download = 1;
     let problems = desk.problems();
@@ -1014,6 +1016,18 @@ fn the_downloads_count_on_the_drive_a_link_at_tools_leads_to() {
         .iter()
         .any(|problem| matches!(problem, Problem::TooLittleSpace { .. }));
     assert_eq!(refused, tools < between, "{tools} and {data} free");
+
+    // The folder that is named is the one on the drive that is too full.
+    desk.needs.to_download = u64::MAX;
+    let named = desk
+        .problems()
+        .into_iter()
+        .find_map(|problem| match problem {
+            Problem::TooLittleSpace { folder, .. } => Some(folder),
+            _ => None,
+        });
+    let far_folder = far.path().canonicalize().unwrap();
+    assert_eq!(named.as_deref(), Some(far_folder.as_path()));
 
     // The shaders go into the data folder itself, whatever the downloads leave on the other drive.
     desk.needs.to_download = 1;

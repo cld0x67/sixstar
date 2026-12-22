@@ -11,7 +11,7 @@ use serde_json::Value;
 use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
 use sixstar::engine::setup::{self, Files};
-use sixstar::engine::state::{Proton, Sources};
+use sixstar::engine::state::{Proton, Sources, State};
 use sixstar::engine::update::Updates;
 
 use crate::fixture::{BUILT_IN, Fixture, copy_into, environment, sandbox_off_settings, tree, win};
@@ -106,6 +106,33 @@ fn play_while_a_game_runs_is_refused_with_that_reason() {
             Some(2),
             "sixstar: the game is already running: stop it first\n".to_owned()
         )
+    );
+}
+
+/// A window that only gets its game ready holds the same lock as a game that runs, but is named as
+/// what it is.
+#[test]
+fn play_while_a_window_gets_a_game_ready_names_the_window() {
+    let fixture = Fixture::new();
+    let window = State::open(fixture.folders()).expect("the window's claim");
+    let locks = ["game.lock", "setup.lock", "playing.lock"].map(|name| {
+        fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(fixture.data().join(name))
+            .expect("open a lock")
+    });
+    // The third is the game's own, which does not run yet.
+    for lock in &locks[..2] {
+        lock.lock().expect("hold a lock");
+    }
+    let (code, said) = run(&fixture, &["--play"]);
+    drop((locks, window));
+    assert_eq!(code, Some(2), "{said}");
+    assert!(
+        said.starts_with("sixstar: another launcher is already using the config folder "),
+        "{said}"
     );
 }
 

@@ -974,6 +974,10 @@ fn manual_receipts_use_the_install_even_before_the_card_and_survive_removal() {
     let absent = manual(&mut worker);
     assert_eq!(absent[0].build, SavedBuild::official("unknown"));
     assert_eq!(absent[1..], after);
+    // The list names a version only where one is known.
+    let rows = worker.screen.saves.rows.iter();
+    let details: Vec<&str> = rows.map(|row| row.detail.as_str()).collect();
+    assert_eq!(details, ["Manual larp", "Manual Fast", "Manual Fast v7"]);
     let official = Files::for_start(
         worker.updates.as_deref().unwrap(),
         None,

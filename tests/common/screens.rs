@@ -233,7 +233,8 @@ pub(crate) fn settings(section: Section) -> Screen {
                 changed: true,
                 unavailable: None,
                 reset_done: None,
-                failure: None,
+                reset_failure: None,
+                winecfg_failure: None,
             },
             folders: FolderSettings {
                 data_folder: Some("/mnt/games/sixstar".into()),

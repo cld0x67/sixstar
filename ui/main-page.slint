@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import {
     ArrowButton, BalancedLine, Control, FittedText, FocusSpot, Hairline, Heading, Motion, PathField, PlayBar, StepDot,
-    SwitchRow, TextButton
+    Press, SwitchRow, TextBox, TextButton
 } from "controls.slint";
 import { Stars } from "stars.slint";
 import { BuildSheet, BuildsView, PlayCards, Scroller } from "builds.slint";
@@ -51,6 +51,8 @@ export struct SlotView {
     empty: bool,
     /// Asks for the path to be typed instead of chosen.
     typing: bool,
+    /// The path the box to type in starts with: the one the slot held before.
+    typed-from: string,
     matches: [MatchView],
 }
 
@@ -165,6 +167,8 @@ export global MainView {
     callback choose-exe();
     /// `slot` is 0 for the game folder and 1 for the game exe.
     callback typed(slot: int, text: string);
+    /// The box to type in closes without a new path.
+    callback stop-typing(slot: int);
     callback pick-match(slot: int, index: int);
     callback play();
     callback stop();
@@ -470,6 +474,8 @@ component SlotRow inherits Rectangle {
 
     callback choose();
     callback typed(text: string);
+    /// The box to type in closes without a new path.
+    callback stop-typing();
 
     lines := VerticalLayout {
         x: 0;
@@ -490,7 +496,7 @@ component SlotRow inherits Rectangle {
 
         field := PathField {
             height: Size.at(26, 30);
-            name: root.filled ? root.change-name : root.choose-name;
+            name: root.filled || root.slot.typed-from != "" ? root.change-name : root.choose-name;
             empty: !root.filled;
             problem: root.slot.is-problem;
             typing: root.slot.typing;
@@ -518,19 +524,38 @@ component SlotRow inherits Rectangle {
             }
 
             // Keep the chooser on the chevron when the portal hands back a text box.
-            if root.slot.typing: TextInput {
+            if root.slot.typing: TextBox {
                 x: path.x;
                 width: path.width;
                 height: parent.height;
-                color: Theme.white;
-                font-size: 14 * Size.px;
-                letter-spacing: Theme.dashes(self.text);
-                vertical-alignment: center;
-                single-line: true;
-                accessible-label: root.type-name;
-                init => { root.typing-focus = self.has-focus; }
+                name: root.type-name;
+                text: root.slot.typed-from;
+                // The press that opened it left the keyboard on the field, where it goes on in the
+                // box and comes back to once the box closes.
+                init => {
+                    if (field.has-focus) {
+                        self.take-typing();
+                    }
+                    root.typing-focus = self.has-focus;
+                }
                 changed has-focus => { root.typing-focus = self.has-focus; }
-                accepted => { root.typed(self.text); }
+                function leave() {
+                    Press.by-pointer = false;
+                    field.take-focus();
+                }
+                escaped => {
+                    self.leave();
+                    root.stop-typing();
+                    accept
+                }
+                accepted => {
+                    self.leave();
+                    if (self.text == "" || self.text == root.slot.typed-from) {
+                        root.stop-typing();
+                    } else {
+                        root.typed(self.text);
+                    }
+                }
             }
         }
 
@@ -565,10 +590,25 @@ component ProfilePicker inherits Rectangle {
 
     /// The height of the box it scrolls in.
     in property <length> room;
+    /// Where the page ends, and how far above that the line stands that the end would cut.
+    in property <length> page-end;
+    out property <length> cut: max(root.cut-of(line.y, line.preferred-height),
+        root.cut-of(reason.y, reason.height),
+        MainView.profile-short == "" ? 0px
+            : root.cut-of(short.y + short-text.y, short-text.height),
+        facts.preferred-width);
+    private property <length> text-size: Size.at(12, 12.5);
     private property <length> dots-y: short.y + short.height + (self.count > 1 ? 4 * Size.px : 0px);
     private property <length> dots-height: 24 * Size.px;
 
     height: facts.y + facts.height;
+
+    /// How much of a line the page's end shows of a text that stands from `top` down `height`; 0
+    /// where it ends between two lines or outside the text.
+    pure function cut-of(top: length, height: length) -> length {
+        root.page-end <= top || root.page-end >= top + height ? 0px
+            : mod(root.page-end - top, 1.2 * root.text-size)
+    }
 
     if root.count > 1: ArrowButton {
         x: 0;
@@ -624,7 +664,7 @@ component ProfilePicker inherits Rectangle {
         room: parent.width;
         height: self.text == "" ? 0px : self.preferred-height + 3 * Size.px;
         text: MainView.profile-line;
-        font-size: Size.at(12, 12.5);
+        font-size: root.text-size;
         vertical-alignment: top;
     }
 
@@ -633,7 +673,7 @@ component ProfilePicker inherits Rectangle {
         y: line.y + line.height;
         room: parent.width;
         text: MainView.profile-reason;
-        font-size: Size.at(12, 12.5);
+        font-size: root.text-size;
     }
 
     // The card's memory is too small for the preset: the one box among these lines.
@@ -659,7 +699,7 @@ component ProfilePicker inherits Rectangle {
             height: self.preferred-height;
             text: MainView.profile-short;
             color: Theme.error;
-            font-size: Size.at(12, 12.5);
+            font-size: root.text-size;
             letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
         }
@@ -696,14 +736,23 @@ component ProfilePicker inherits Rectangle {
         width: parent.width;
         height: self.preferred-height;
 
-        for fact in MainView.profile-facts: Text {
-            height: self.preferred-height + 3 * Size.px;
-            text: fact;
-            color: Theme.body;
-            font-size: Size.at(12, 12.5);
-            letter-spacing: Theme.dashes(self.text);
-            wrap: word-wrap;
-            vertical-alignment: bottom;
+        for fact in MainView.profile-facts: Rectangle {
+            height: words.height + 3 * Size.px;
+            // The layout asks for the widest of these, which the page's own width overrules: the
+            // cut of the one fact the page ends in.
+            preferred-width: root.cut-of(facts.y + self.y + words.y, words.height);
+
+            words := Text {
+                x: 0;
+                y: 3 * Size.px;
+                width: parent.width;
+                height: self.preferred-height;
+                text: fact;
+                color: Theme.body;
+                font-size: root.text-size;
+                letter-spacing: Theme.dashes(self.text);
+                wrap: word-wrap;
+            }
         }
     }
 }
@@ -1271,6 +1320,9 @@ export component MainPage inherits Rectangle {
         typed(text) => {
             MainView.typed(0, text);
         }
+        stop-typing => {
+            MainView.stop-typing(0);
+        }
     }
 
     folder-matches := MatchList {
@@ -1300,6 +1352,9 @@ export component MainPage inherits Rectangle {
         }
         typed(text) => {
             MainView.typed(1, text);
+        }
+        stop-typing => {
+            MainView.stop-typing(1);
         }
     }
 
@@ -1416,6 +1471,8 @@ export component MainPage inherits Rectangle {
             property <bool> sheet: BuildsView.sheet;
             x: root.right-x + root.right-width - self.width;
             y: starts.y;
+            // Whole in the gap above the first card, which would cover a wider ring.
+            ring-gap: 2 * Size.px;
             // PLACEHOLDER(copy): the button that opens the build sheet, and its name.
             text: "CHANGE";
             name: "Change build";
@@ -1516,7 +1573,9 @@ export component MainPage inherits Rectangle {
             x: root.right-x;
             y: picture.y + picture.height + 12 * Size.px - self.ring-room;
             width: root.right-width;
-            height: max(0px, root.height - self.y - root.bottom-edge);
+            // At rest its last line is whole: the page ends above one it has no room for.
+            property <length> available: max(0px, root.height - self.y - root.bottom-edge);
+            height: max(0px, self.available - profile.cut);
             active: root.visible && !BuildsView.sheet;
             ring-room: 6 * Size.px;
             content-height: self.ring-room + profile.height;
@@ -1526,6 +1585,8 @@ export component MainPage inherits Rectangle {
                 y: presets.ring-room;
                 width: presets.inner-width;
                 room: presets.height;
+                // The box shows as much past its bottom as it holds above this.
+                page-end: presets.available;
             }
         }
     }

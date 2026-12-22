@@ -1461,9 +1461,10 @@ fn winecfg_with_the_sandbox_on_needs_a_wayland_session() {
     ready(&mut run);
     run.handle(Event::OpenWinecfg);
     let shown = run.until("winecfg refused", |screen| {
-        screen.more.proton.failure.is_some()
+        screen.more.proton.winecfg_failure.is_some()
     });
-    assert_eq!(shown.more.proton.failure.as_deref(), Some(C12));
+    assert_eq!(shown.more.proton.winecfg_failure.as_deref(), Some(C12));
+    assert_eq!(shown.more.proton.reset_failure, None);
     assert!(
         !home.root.join("winecfg").exists(),
         "winecfg ran without a session"

@@ -13,8 +13,9 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 #[cfg(target_os = "linux")]
-use crate::engine::audio::Reach;
+use crate::engine::audio::{self, Reach};
 use crate::engine::fetch::Cancel;
+use crate::engine::find::Stop;
 use crate::engine::find::join::{self, Originals};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware::Problem;
@@ -25,18 +26,22 @@ use crate::engine::launch::{self, Game, Inputs, Outcome, Stopper};
 #[cfg(target_os = "linux")]
 use crate::engine::launch::{Desktop, Isolation, Switch};
 use crate::engine::list::{List, Setting, Size};
+#[cfg(target_os = "linux")]
+use crate::engine::mods;
 use crate::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
-use crate::engine::sandbox::WindowConnection;
+use crate::engine::sandbox::{self, WindowConnection};
 use crate::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
-use crate::engine::setup::{Host, Kept};
+use crate::engine::setup::{Host, Kept, SetupError};
+#[cfg(target_os = "linux")]
+use crate::engine::state::Proton;
 use crate::engine::state::{DataFolder, Profile, RunLog, Settings};
 use crate::engine::update::Updates;
 use crate::engine::watch::{self, Status};
 use crate::ui::words::{self, Known};
 
-use super::{Log, Message, Prepare, StartGame, deliver};
+use super::{Cause, Log, Message, Prepare, StartGame, deliver};
 #[cfg(target_os = "linux")]
 use super::{ResetWindowsFolder, Winecfg};
 
@@ -74,8 +79,8 @@ pub(super) enum Told {
     /// The setup did not bring everything, so a version the person said yes to is taken back;
     /// [`Told::Failed`] follows with the sentence.
     Unready,
-    /// The job ended without doing its work: the sentence that says why.
-    Failed(String),
+    /// The job ended without doing its work.
+    Failed(Refusal),
     /// The game's processes run.
     Started(Started),
     #[cfg(target_os = "linux")]
@@ -89,6 +94,92 @@ pub(super) enum Told {
     /// Wine's settings window was closed.
     #[cfg(target_os = "linux")]
     Closed,
+}
+
+/// Why a job did not do its work: the sentence the window shows, and what tells that it no longer
+/// holds.
+pub(super) struct Refusal {
+    pub(super) sentence: String,
+    pub(super) cause: Cause,
+}
+
+impl From<String> for Refusal {
+    fn from(sentence: String) -> Self {
+        Self {
+            sentence,
+            cause: Cause::Start,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Cause {
+    fn of_setup(error: SetupError, proton: &Proton) -> Self {
+        match error {
+            SetupError::Mods(error) => Self::of_mods(error),
+            SetupError::Sandbox(error) => Self::of_sandbox(&error),
+            SetupError::ProtonGone { .. }
+            | SetupError::OtherRuntime { .. }
+            | SetupError::ProtonFailed { .. } => Self::Proton(proton.clone()),
+            SetupError::Cancelled
+            | SetupError::NoPython { .. }
+            | SetupError::Offline { .. }
+            | SetupError::Fetch { .. }
+            | SetupError::Incomplete { .. }
+            | SetupError::NotUnicode { .. }
+            | SetupError::DiskFull { .. }
+            | SetupError::File { .. } => Self::Start,
+        }
+    }
+
+    fn of_mods(error: mods::Error) -> Self {
+        match error {
+            mods::Error::Busy => Self::Running,
+            mods::Error::Stray(path) | mods::Error::Prepared(path) => Self::InTheWay(vec![path]),
+            error => Self::Mods(Box::new(error)),
+        }
+    }
+
+    fn of_sandbox(error: &sandbox::Error) -> Self {
+        match error {
+            sandbox::Error::BubblewrapMissing | sandbox::Error::NamespacesForbidden { .. } => {
+                Self::System
+            }
+            _ => Self::Start,
+        }
+    }
+
+    fn of_plan(error: &launch::PlanError) -> Self {
+        match error {
+            launch::PlanError::NoWaylandSession => Self::System,
+            _ => Self::Start,
+        }
+    }
+
+    fn of_start(error: launch::StartError) -> Self {
+        match error {
+            launch::StartError::AlreadyRunning => Self::Running,
+            launch::StartError::Sandbox(error) => Self::of_sandbox(&error),
+            launch::StartError::Sound(audio::Error::Missing(_)) => Self::System,
+            launch::StartError::Tools(error) => Self::of_mods(error),
+            launch::StartError::Sound(_)
+            | launch::StartError::File { .. }
+            | launch::StartError::Start(_) => Self::Start,
+        }
+    }
+}
+
+impl Cause {
+    fn of_join(error: join::JoinError) -> Self {
+        match error {
+            join::JoinError::NotAFolder(path) | join::JoinError::Record(path) => {
+                Self::InTheWay(vec![path])
+            }
+            join::JoinError::InTheWay(paths) => Self::InTheWay(paths),
+            join::JoinError::Original(Stop::Missing(path)) => Self::Absent(path),
+            _ => Self::Start,
+        }
+    }
 }
 
 pub(super) struct Started {
@@ -149,9 +240,9 @@ impl Job {
         let told = match self.kind {
             Kind::Game => self.play(),
             #[cfg(target_os = "linux")]
-            Kind::Reset => self.reset(),
+            Kind::Reset => self.reset().map_err(Refusal::from),
             #[cfg(target_os = "linux")]
-            Kind::Winecfg => self.winecfg(),
+            Kind::Winecfg => self.winecfg().map_err(Refusal::from),
         };
         // Let go of this job's copy of the data folder's claim before the launcher hears it ended;
         // the launcher's own copy goes when it finishes the job.
@@ -191,7 +282,7 @@ impl Job {
     }
 
     #[cfg(target_os = "linux")]
-    fn prepare(&self) -> Result<setup::Ready, String> {
+    fn prepare(&self) -> Result<setup::Ready, Refusal> {
         (self.calls.prepare)(
             &self.data,
             &self.files,
@@ -203,14 +294,18 @@ impl Job {
         )
         .map_err(|error| {
             // Mods stop a start whatever version it is of: the person mends them, not the version.
-            if !matches!(error, setup::SetupError::Mods(_)) {
+            if !matches!(error, SetupError::Mods(_)) {
                 self.tell(Told::Unready);
             }
-            self.failed(
+            let sentence = self.failed(
                 "the setup",
                 &error,
                 words::setup_error(&error, &self.known()),
-            )
+            );
+            Refusal {
+                sentence,
+                cause: Cause::of_setup(error, &self.settings.proton),
+            }
         })
     }
 
@@ -227,22 +322,17 @@ impl Job {
 
     /// Gets the start ready, starts the game as `--play` does and watches it until it ends.
     #[cfg(target_os = "linux")]
-    fn play(&self) -> Result<Told, String> {
+    fn play(&self) -> Result<Told, Refusal> {
         let saves = self.saves.as_ref().expect("Play holds the chosen saves");
         saves.check().map_err(|error| self.save_error(&error))?;
         let mut ready = self.prepare()?;
         ready.saves = saves.root();
         let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
         else {
-            return Err(words::FAULT.to_owned());
+            return Err(words::FAULT.to_owned().into());
         };
-        let joined = join_game(game_folder, exe, &ready.game.join(JOINED)).map_err(|error| {
-            self.failed(
-                "joining the game's files",
-                &error,
-                words::join_error(&error, game_folder, &self.known()),
-            )
-        })?;
+        let joined = join_game(game_folder, exe, &ready.game.join(JOINED))
+            .map_err(|error| self.unjoined(error, game_folder))?;
         let log = RunLog::create(&self.data)
             .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
         if let Some(error) = log.cleanup_error() {
@@ -263,18 +353,16 @@ impl Job {
                 .and_then(|report| report.wayland.as_deref()),
             processors: thread::available_parallelism().map_or(4, usize::from),
         })
-        .map_err(|error| {
-            self.failed(
+        .map_err(|error| Refusal {
+            sentence: self.failed(
                 "the start",
                 &error,
                 words::plan_error(&error, &self.known()),
-            )
+            ),
+            cause: Cause::of_plan(&error),
         })?;
         if self.cancel.is_cancelled() {
-            return Err(words::setup_error(
-                &setup::SetupError::Cancelled,
-                &self.known(),
-            ));
+            return Err(words::setup_error(&SetupError::Cancelled, &self.known()).into());
         }
         let desktop = Desktop {
             host: self.host.clone(),
@@ -289,17 +377,15 @@ impl Job {
             .before(&build, self.settings.automatic_backups)
             .map_err(|error| self.save_error(&error))?;
         if self.cancel.is_cancelled() {
-            return Err(words::setup_error(
-                &setup::SetupError::Cancelled,
-                &self.known(),
-            ));
+            return Err(words::setup_error(&SetupError::Cancelled, &self.known()).into());
         }
-        let game = (self.calls.start)(&start, &desktop, told).map_err(|error| {
-            self.failed(
+        let game = (self.calls.start)(&start, &desktop, told).map_err(|error| Refusal {
+            sentence: self.failed(
                 "the start",
                 &error,
                 words::game_error(&error, &self.known()),
-            )
+            ),
+            cause: Cause::of_start(error),
         })?;
         if let Err(error) = session.started() {
             (self.log)(&format!("keeping the version played: {error}"));
@@ -328,22 +414,17 @@ impl Job {
 
     /// Gets larp ready, starts the game as `--play` does on Windows and watches it until it ends.
     #[cfg(windows)]
-    fn play(&self) -> Result<Told, String> {
+    fn play(&self) -> Result<Told, Refusal> {
         let saves = self.saves.as_ref().expect("Play holds the chosen saves");
         saves.check().map_err(|error| self.save_error(&error))?;
         let mut ready = self.prepare()?;
         ready.saves = saves.root();
         let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
         else {
-            return Err(words::FAULT.to_owned());
+            return Err(words::FAULT.to_owned().into());
         };
-        let exe = larp_exe(game_folder, exe, self.data.path()).map_err(|error| {
-            self.failed(
-                "joining the game's files",
-                &error,
-                words::join_error(&error, game_folder, &self.known()),
-            )
-        })?;
+        let exe = larp_exe(game_folder, exe, self.data.path())
+            .map_err(|error| self.unjoined(error, game_folder))?;
         let log = RunLog::create(&self.data)
             .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
         if let Some(error) = log.cleanup_error() {
@@ -359,17 +440,22 @@ impl Job {
         })
         .map_err(|error| self.failed("the start", &error, words::plan_error(&error)))?;
         if self.cancel.is_cancelled() {
-            return Err(words::setup_error(&setup::SetupError::Cancelled));
+            return Err(words::setup_error(&setup::SetupError::Cancelled).into());
         }
         let build = crate::engine::saves::Build::chosen(&self.files, &self.updates);
         let session = saves
             .before(&build, self.settings.automatic_backups)
             .map_err(|error| self.save_error(&error))?;
         if self.cancel.is_cancelled() {
-            return Err(words::setup_error(&setup::SetupError::Cancelled));
+            return Err(words::setup_error(&setup::SetupError::Cancelled).into());
         }
-        let game = (self.calls.start)(&start)
-            .map_err(|error| self.failed("the start", &error, words::game_error(&error)))?;
+        let game = (self.calls.start)(&start).map_err(|error| Refusal {
+            sentence: self.failed("the start", &error, words::game_error(&error)),
+            cause: match error {
+                launch::StartError::AlreadyRunning => Cause::Running,
+                launch::StartError::File { .. } | launch::StartError::Start(_) => Cause::Start,
+            },
+        })?;
         if let Err(error) = session.started() {
             (self.log)(&format!("keeping the version played: {error}"));
         }
@@ -405,17 +491,31 @@ impl Job {
         let backup = match session.ended() {
             Ok(Some(_)) => Ok(Some(super::saves::BACKED_UP.to_owned())),
             Ok(None) => Ok(None),
-            Err(error) => Err(self.save_error(&error)),
+            Err(error) => Err(self.save_error(&error).sentence),
         };
         Told::Ended(outcome, backup)
     }
 
-    fn save_error(&self, error: &crate::engine::saves::Error) -> String {
-        let message = match error {
-            crate::engine::saves::Error::Busy => words::ALREADY_RUNNING,
-            other => super::saves::problem(other),
+    fn save_error(&self, error: &crate::engine::saves::Error) -> Refusal {
+        let (message, cause) = match error {
+            crate::engine::saves::Error::Busy => (words::ALREADY_RUNNING, Cause::Running),
+            other => (super::saves::problem(other), Cause::Saves),
         };
-        self.failed("the saves", error, message.to_owned())
+        Refusal {
+            sentence: self.failed("the saves", error, message.to_owned()),
+            cause,
+        }
+    }
+
+    fn unjoined(&self, error: join::JoinError, game_folder: &Path) -> Refusal {
+        Refusal {
+            sentence: self.failed(
+                "joining the game's files",
+                &error,
+                words::join_error(&error, game_folder, &self.known()),
+            ),
+            cause: Cause::of_join(error),
+        }
     }
 
     #[cfg(target_os = "linux")]

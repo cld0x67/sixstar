@@ -601,13 +601,15 @@ export component BuildsPage inherits Rectangle {
     about := Words {
         x: root.left-x;
         y: root.top + Size.at(8, 16);
-        width: root.rows-width - check.width - 20 * Size.px;
+        width: root.rows-width - (check.visible ? check.width + 20 * Size.px : 0px);
         height: self.preferred-height;
         // PLACEHOLDER(copy): what the Builds page is for.
         text: "Install, update or remove a build, and pick the one to play.";
     }
 
+    // Without a maker to ask it is not there; off, it has its reason beside it or on a card.
     check := TextButton {
+        visible: BuildsView.checkable;
         x: root.right-end - self.width;
         y: about.y - 3 * Size.px;
         // PLACEHOLDER(copy): the button that asks every maker for its newest release, and its

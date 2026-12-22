@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -227,14 +227,14 @@ fn a_hand_picked_folder_stays_when_the_exe_is_picked_while_its_search_runs() {
 }
 
 #[test]
-fn a_kept_folder_stays_kept_while_a_list_is_open() {
+fn an_open_list_keeps_no_folder_of_an_earlier_game() {
     let home = Home::new("kept-through-list");
     let kept_game = home.game_folder("kept-game");
     home.game_folder("pack/first");
     home.game_folder("pack/second");
     let far = home.exe("far/away/game.exe");
     let mut kept = Settings::default();
-    kept.game_folder = Some(kept_game.clone());
+    kept.game_folder = Some(kept_game);
     kept.save(&home.folders().config)
         .expect("keep a game folder");
     let mut run = Run::start(&home, &FakeCheck::default());
@@ -250,10 +250,10 @@ fn a_kept_folder_stays_kept_while_a_list_is_open() {
     run.until("the switch moved", |screen| {
         screen.allowed.contains(&Access::Network)
     });
-    assert_eq!(home.settings().game_folder, Some(kept_game.clone()));
+    assert_eq!(home.settings().game_folder, None);
 
     // An exe picked by hand with no game folder near it leaves the list for the person.
-    run.handle(Event::Typed(Which::Exe, far));
+    run.handle(Event::Typed(Which::Exe, far.clone()));
     let screen = run.until("the exe's search answered", |screen| {
         matches!(screen.exe, Slot::Filled { .. })
     });
@@ -262,7 +262,188 @@ fn a_kept_folder_stays_kept_while_a_list_is_open() {
         "{:?}",
         screen.folder
     );
-    assert_eq!(home.settings().game_folder, Some(kept_game));
+    let settings = home.settings();
+    assert_eq!((settings.game_folder, settings.game_exe), (None, Some(far)));
+}
+
+/// A home whose settings hold a game that was found whole, far from where the tests pick others.
+fn with_an_earlier_game(name: &str) -> (Home, [PathBuf; 2]) {
+    let home = Home::new(name);
+    let folder = home.game_folder("earlier/box/game");
+    let exe = home.exe("earlier/box/game/game.exe");
+    let mut kept = Settings::default();
+    kept.game_folder = Some(folder.clone());
+    kept.game_exe = Some(exe.clone());
+    kept.save(&home.folders().config).expect("keep a game");
+    (home, [folder, exe])
+}
+
+fn kept_paths(home: &Home) -> (Option<PathBuf>, Option<PathBuf>) {
+    let settings = home.settings();
+    (settings.game_folder, settings.game_exe)
+}
+
+/// What a person picks after an earlier game never stands beside that game's other path: not in the
+/// window, not in the settings and not after a restart. A pick that is no game at all takes only
+/// its own slot, and an exe no folder is found for joins the folder picked by hand.
+#[test]
+fn a_pick_leaves_nothing_of_the_earlier_game_beside_it() {
+    type Paths = (Option<PathBuf>, Option<PathBuf>);
+    type Pick = fn(&Home, &[PathBuf; 2]) -> (Which, PathBuf, Paths);
+    let picks: [(&str, Pick); 6] = [
+        ("a folder with two exes", |home, _| {
+            let game = home.game_folder("new/box/twin");
+            home.exe("new/box/twin/game.exe");
+            home.exe("new/box/twin/bin/game.exe");
+            (Which::Folder, game.clone(), (Some(game), None))
+        }),
+        ("a folder without an exe", |home, _| {
+            let game = home.game_folder("new/box/bare");
+            (Which::Folder, game.clone(), (Some(game), None))
+        }),
+        ("a folder that holds two games", |home, _| {
+            home.game_folder("new/box/pack/first");
+            home.game_folder("new/box/pack/second");
+            (Which::Folder, home.games.join("new/box/pack"), (None, None))
+        }),
+        ("an exe that two folders name", |home, _| {
+            home.game_folder("new/box/own");
+            home.game_folder("new/box/copy");
+            let exe = home.exe("new/box/own/game.exe");
+            (Which::Exe, exe.clone(), (None, Some(exe)))
+        }),
+        // The one path that stays: an exe can lie far from the folder it plays.
+        ("an exe without a folder", |home, [folder, _]| {
+            let exe = home.exe("new/box/alone/deep/game.exe");
+            (Which::Exe, exe.clone(), (Some(folder.clone()), Some(exe)))
+        }),
+        ("a folder without a game", |home, [_, exe]| {
+            let plain = home.games.join("new/box/plain");
+            fs::create_dir_all(&plain).expect("make a folder without a game");
+            (Which::Folder, plain, (None, Some(exe.clone())))
+        }),
+    ];
+    for (what, pick) in picks {
+        let (home, earlier) = with_an_earlier_game("earlier-game");
+        let (which, path, expected) = pick(&home, &earlier);
+        let mut run = Run::start(&home, &FakeCheck::default());
+        run.until("the earlier game", |screen| screen.stage == Stage::Ready);
+        run.handle(Event::Typed(which, path));
+        run.until(what, |screen| {
+            matches!(screen.folder, Slot::Searching { .. })
+                || matches!(screen.exe, Slot::Searching { .. })
+        });
+        let answered = run.until(what, |screen| {
+            !matches!(screen.folder, Slot::Searching { .. })
+                && !matches!(screen.exe, Slot::Searching { .. })
+        });
+        let shown = |screen: &Screen| {
+            (
+                screen.folder.path().map(Path::to_path_buf),
+                screen.exe.path().map(Path::to_path_buf),
+            )
+        };
+        assert_eq!(shown(&answered), expected, "{what}");
+        assert_eq!(kept_paths(&home), expected, "{what}, in the settings");
+        run.handle(Event::Allow(Access::Network, true));
+        run.until("the switch moved", |screen| {
+            screen.allowed.contains(&Access::Network)
+        });
+        assert_eq!(kept_paths(&home), expected, "{what}, after another change");
+        drop(run);
+        let (_run, screen) = start_once_free(&home);
+        assert_eq!(shown(&screen), expected, "{what}, after a restart");
+    }
+}
+
+static CUT_OFF: AtomicBool = AtomicBool::new(true);
+
+fn wait_until_cut_off() {
+    while CUT_OFF.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A search that another pick cuts off confirmed nothing: until the last one answers, the settings
+/// hold the earlier game whole.
+#[test]
+fn a_search_that_is_cut_off_mixes_no_two_games_in_the_settings() {
+    let (home, earlier) = with_an_earlier_game("cut-off");
+    let [folder, exe] = earlier;
+    let next = home.game_folder("new/box/game");
+    let lone = home.exe("far/box/alone/game.exe");
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Setup {
+            exe_from_folder: |picked, cancel| {
+                wait_until_cut_off();
+                find::exe_from_folder(picked, cancel)
+            },
+            folder_from_exe: |picked, cancel| {
+                wait_until_cut_off();
+                find::folder_from_exe(picked, cancel)
+            },
+            ..Setup::default()
+        },
+    );
+    run.until("the earlier game", |screen| screen.stage == Stage::Ready);
+    run.handle(Event::Typed(Which::Folder, next.clone()));
+    run.until("the folder's search", |screen| {
+        matches!(screen.folder, Slot::Searching { .. })
+    });
+    run.handle(Event::Typed(Which::Exe, lone.clone()));
+    run.until("the exe's search", |screen| {
+        matches!(screen.exe, Slot::Searching { .. })
+    });
+    run.handle(Event::Allow(Access::Network, true));
+    let screen = run.until("the switch moved", |screen| {
+        screen.allowed.contains(&Access::Network)
+    });
+    assert_eq!(screen.exe.path(), None, "Play was on during a search");
+    assert_eq!(kept_paths(&home), (Some(folder), Some(exe)));
+    CUT_OFF.store(false, Ordering::SeqCst);
+    run.until("both picks", |screen| screen.exe.path().is_some());
+    assert_eq!(kept_paths(&home), (Some(next), Some(lone)));
+}
+
+/// A box to type in that is closed again leaves everything as it was, Play included.
+#[test]
+fn a_box_closed_without_a_new_path_changes_nothing() {
+    let (home, earlier) = with_an_earlier_game("box-closed");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let before = run.until("the earlier game", |screen| screen.stage == Stage::Ready);
+    for (which, choose) in [
+        (Which::Folder, Event::ChooseFolder),
+        (Which::Exe, Event::ChooseExe),
+    ] {
+        let slot = |screen: &Screen| match which {
+            Which::Folder => screen.folder.clone(),
+            Which::Exe => screen.exe.clone(),
+        };
+        // The button beside the box asks for the chooser once more.
+        for _ in 0..2 {
+            run.handle(choose.clone());
+            let open = run.until("the box", |screen| {
+                matches!(slot(screen), Slot::Typing { .. })
+            });
+            let Slot::Typing { earlier, .. } = slot(&open) else {
+                unreachable!("the screen waited for")
+            };
+            assert_eq!(*earlier, slot(&before), "{which:?}");
+            run.during(Duration::from_millis(200));
+        }
+        run.handle(Event::StopTyping(which));
+        let closed = run.until("the box closed", |screen| {
+            !matches!(slot(screen), Slot::Typing { .. })
+        });
+        assert_eq!(closed.folder, before.folder, "{which:?}");
+        assert_eq!(closed.exe, before.exe, "{which:?}");
+        assert_eq!(closed.stage, before.stage, "{which:?}");
+        assert_eq!(closed.saves, before.saves, "{which:?}");
+        let [folder, exe] = earlier.clone();
+        assert_eq!(kept_paths(&home), (Some(folder), Some(exe)), "{which:?}");
+    }
 }
 
 #[test]

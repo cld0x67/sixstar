@@ -1,7 +1,11 @@
-use sixstar::ui::{Progress, Screen, Stage, Step};
+use std::fs;
+use std::path::Path;
+
+use sixstar::ui::{ProfileSetting, Progress, Screen, Section, Source, Stage, Step};
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::Edges;
+use crate::common::tree::{Edges, scroll_boxes};
+use crate::finished::switch_box;
 use crate::opened::Opened;
 
 #[test]
@@ -65,6 +69,195 @@ fn switch_rows_have_room_around_their_words() {
             }
         }
     }
+}
+
+/// Where the pictures of these checks go.
+fn write_picture(opened: &Opened, name: &str, (width, height): (u16, u16)) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    opened
+        .headless
+        .picture(width, height)
+        .write(&dir.join(format!("{name}-{width}x{height}.ppm")));
+}
+
+/// A name alone stands at the middle of its switch; one with a line under it keeps its place.
+#[test]
+fn a_switch_without_a_line_has_its_name_at_its_middle() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        for name in ["Sound", "Controller"] {
+            let (_, switch) = switch_box(&opened, name).centre();
+            let (_, label) = opened.text(name).edges.centre();
+            assert!(
+                (switch - label).abs() <= 0.5,
+                "{width}x{height}: {name} at {label}, its switch at {switch}"
+            );
+        }
+        let row = opened.control("Microphone").edges;
+        let above = opened.text("Microphone").edges.top - row.top;
+        assert!((above - 8.0).abs() <= 0.1, "{width}x{height}: {above}");
+        write_picture(&opened, "switch-names", (width, height));
+    }
+}
+
+/// The arrows of all choices in Advanced stand in two columns, whatever is chosen; a value with no
+/// room between them is cut, and a screen reader still says all of it.
+#[test]
+fn the_choices_of_advanced_stand_in_one_column() {
+    let long = "a value that is much longer than any the table of settings has".to_owned();
+    let mut screen = screens::settings(Section::Advanced);
+    let row = |name: &str, choices: &[&str]| ProfileSetting {
+        name: name.into(),
+        choices: choices.iter().copied().map(String::from).collect(),
+        chosen: 0,
+        source: Source::Larp,
+        problem: None,
+    };
+    screen.more.advanced.profile = vec![
+        row("LARP_UPSCALER", &["off", "fsr"]),
+        row("LARP_FRAME_RATE", &["30"]),
+        row("LARP_UPSCALER_SCALE", &["quality", "ultra performance"]),
+    ];
+    let mut stepped = screen.clone();
+    stepped.more.advanced.profile[2].chosen = 1;
+    let mut too_long = screen.clone();
+    too_long.more.advanced.profile[0].choices[0].clone_from(&long);
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        let columns = |screen: &Screen, what: &str| {
+            opened.display(screen);
+            let what = format!("{what} at {width}x{height}");
+            let arrows = |which: &str| {
+                ["LARP_UPSCALER", "LARP_UPSCALER_SCALE"]
+                    .map(|name| opened.control(&format!("{which} {name}")).edges)
+            };
+            let [first, second] = arrows("Previous");
+            assert!(
+                (first.left - second.left).abs() <= 0.1,
+                "{what}: {first:?}, {second:?}"
+            );
+            let [next, below] = arrows("Next");
+            let switch = switch_box(&opened, "Sandbox");
+            for right in [next.right, below.right] {
+                assert!(
+                    (right - switch.right).abs() <= 0.1,
+                    "{what}: {right}, {switch:?}"
+                );
+            }
+            first.left
+        };
+        let left = columns(&screen, "as it opens");
+        assert!((columns(&stepped, "one step on") - left).abs() <= 0.1);
+        write_picture(&opened, "advanced-column", (width, height));
+        columns(&too_long, "with a value too long");
+        assert!(opened.text(&long).is_cut, "{width}x{height}");
+        let said = opened.nodes().iter().any(|node| node.name == long);
+        assert!(
+            said,
+            "{width}x{height}: the whole value for a screen reader"
+        );
+        write_picture(&opened, "advanced-column-long", (width, height));
+    }
+}
+
+/// The only Proton there is ends where the switches under it end.
+#[test]
+fn a_single_proton_version_ends_where_the_switches_end() {
+    let mut screen = screens::settings(Section::Proton);
+    screen.more.proton.builds.truncate(1);
+    screen.more.proton.builds[0].name = "GE-Proton11-19".into();
+    screen.more.proton.chosen = 0;
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        let version = opened.text("GE-Proton11-19").ink;
+        let switch = switch_box(&opened, "HDR");
+        assert!(
+            (version.right - switch.right).abs() <= 1.0,
+            "{width}x{height}: {version:?}, {switch:?}"
+        );
+        write_picture(&opened, "proton-version", (width, height));
+    }
+}
+
+/// The ring around CHANGE is as far below the button as above it: the card under it covers none.
+#[test]
+fn the_ring_around_change_is_whole() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.clear_focus();
+        opened.settle();
+        let without = opened.headless.picture(width, height);
+        opened.tab_to("Change build");
+        opened.settle();
+        let ring = opened
+            .headless
+            .picture(width, height)
+            .difference(&without)
+            .expect("a ring");
+        let button = opened.control("Change build").edges;
+        let reach = [
+            button.left - ring.left,
+            button.top - ring.top,
+            ring.right - button.right,
+            ring.bottom - button.bottom,
+        ];
+        assert!(
+            reach
+                .iter()
+                .all(|side| (side - reach[1]).abs() <= 1.0 && *side >= 3.0),
+            "{width}x{height}: {reach:?}"
+        );
+        write_picture(&opened, "change-ring", (width, height));
+    }
+}
+
+/// Where the column under a preset has no room for all it says, it ends between two lines.
+#[test]
+fn the_text_under_a_preset_ends_between_two_lines() {
+    let mut plain = screens::full_picture(screens::found());
+    plain.picture.short = None;
+    plain.picture.frames = None;
+    plain.picture.advice.clear();
+    let opened = Opened::new(&plain, SIZES[1]);
+    let mut ended = 0;
+    for (what, screen) in [
+        ("the preset", plain),
+        ("everything", screens::full_picture(screens::found())),
+    ] {
+        opened.display(&screen);
+        for height in (560..=680).step_by(4) {
+            opened.headless.resize(760, height);
+            opened.settle();
+            let name = opened.text("Very High").edges;
+            let page = scroll_boxes(&opened.window)
+                .into_iter()
+                .find(|page| page.contains(name))
+                .expect("the box the preset scrolls in");
+            for text in opened.texts() {
+                let Edges { top, bottom, .. } = text.edges;
+                let inside = page.left <= text.edges.left && text.edges.right <= page.right;
+                if !inside || page.bottom <= top || bottom <= page.bottom {
+                    continue;
+                }
+                ended += 1;
+                let line = 1.2 * text.size;
+                let over = (page.bottom - top) % line;
+                assert!(
+                    over.min(line - over) <= 0.6,
+                    "{what} at 760x{height}: {over} of a line of {:?}",
+                    text.text
+                );
+            }
+        }
+    }
+    assert!(ended > 0, "the column never ended inside a text");
 }
 
 #[test]

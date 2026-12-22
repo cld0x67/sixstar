@@ -177,6 +177,34 @@ fn confirmation_is_bound_to_the_inspected_files_and_contents() {
     assert_eq!(fixture.store(), Store::default());
 }
 
+/// A number behind a name takes the next one that is free, also where the person's own names hold
+/// numbers already, and a name as long as a file's name may be stays one the store reads.
+#[test]
+fn a_local_mod_of_a_taken_name_gets_the_next_free_number() {
+    let fixture = Fixture::new();
+    for (place, name) in [("a", "kit (2)"), ("b", "kit"), ("c", "KIT"), ("d", "kit")] {
+        write(&fixture.root, &format!("{place}/{name}/{place}.dll"), b"x");
+        fixture.add(&fixture.root.join(place).join(name));
+    }
+    let long = format!("{}\u{e9}.asi", "l".repeat(249));
+    assert_eq!(long.len(), 255);
+    for place in ["e", "f"] {
+        fixture.add(&write(&fixture.root, &format!("{place}/{long}"), b"x"));
+    }
+    let store = fixture.store();
+    let names: Vec<&str> = store
+        .installed()
+        .iter()
+        .map(mods::Installed::name)
+        .collect();
+    let cut = format!("{}\u{e9} (2)", "l".repeat(249));
+    assert_eq!(
+        names,
+        ["kit (2)", "kit", "KIT (3)", "kit (4)", &long, &cut],
+        "{names:?}"
+    );
+}
+
 #[test]
 fn a_selection_must_be_local_plain_and_loadable() {
     let fixture = Fixture::new();

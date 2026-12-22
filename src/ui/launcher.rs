@@ -57,7 +57,7 @@ use crate::engine::hardware::{HeapError, Raised};
 #[cfg(target_os = "linux")]
 use crate::engine::launch::Desktop;
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::launch::{self, Game, Start};
+use crate::engine::launch::{self, Game, Holder, Start};
 use crate::engine::list::{Build as ListBuild, Larp, Lists, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, Size};
@@ -95,7 +95,7 @@ use builds::{Seen, Shelf, Worked};
 #[cfg(any(target_os = "linux", windows))]
 use crash::Crashed;
 #[cfg(any(target_os = "linux", windows))]
-use play::{Calls, Job, Kind, Started, Told};
+use play::{Calls, Job, Kind, Refusal, Started, Told};
 use updates::{LauncherTold, News};
 
 /// The system this program runs on, as the signed list names it.
@@ -337,10 +337,16 @@ fn open_updates(
 /// Whether a game of the data folder `chosen` runs, from this window or from outside it.
 #[cfg(any(target_os = "linux", windows))]
 fn game_runs(chosen: &Path) -> io::Result<bool> {
+    Ok(held_by(chosen)? == Some(Holder::Game))
+}
+
+/// Who holds the data folder `chosen`, this window or another start.
+#[cfg(any(target_os = "linux", windows))]
+fn held_by(chosen: &Path) -> io::Result<Option<Holder>> {
     if !chosen.is_absolute() || !chosen.is_dir() {
-        return Ok(false);
+        return Ok(None);
     }
-    launch::is_running(chosen)
+    launch::holder(chosen)
 }
 
 /// macOS starts no game yet.
@@ -710,6 +716,8 @@ struct Worker {
     shown: Option<Screen>,
     /// Which slots hold a path the person picked themselves.
     picked: [bool; 2],
+    /// Which slots hold a path that already made a game with the path in the other one.
+    paired: [bool; 2],
     search: u64,
     cancel: Option<Cancel>,
     choosing: bool,
@@ -789,9 +797,9 @@ struct Worker {
     /// What the last reset of the Windows folder kept.
     #[cfg(target_os = "linux")]
     reset_done: Option<String>,
-    /// Why the last reset or winecfg failed.
+    /// Which of the two failed last, the reset or winecfg, and why.
     #[cfg(target_os = "linux")]
-    tool_failure: Option<String>,
+    tool_failure: Option<(Kind, String)>,
     /// Where the fix of NVIDIA's shader heap stands.
     #[cfg(windows)]
     heap: Heap,
@@ -836,9 +844,9 @@ struct PlayChoice {
     paths: Judgement,
 }
 
-/// What a failed Play broke on.
+/// What a failed Play broke on. Whatever it is, the window's own finding of the same stands in the
+/// sentence's place once it is there, and goes with it.
 #[cfg(any(target_os = "linux", windows))]
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Cause {
     /// The files of the build to start were not there, or the signed list names none for this
     /// computer: gone once they are found.
@@ -846,8 +854,43 @@ enum Cause {
     /// The data folder was refused: gone once it is judged anew, which then says itself what is
     /// wrong.
     DataFolder,
+    /// The saves were refused, which the next look at them finds as well.
+    Saves,
+    /// A game of this data folder runs already: gone with it.
+    Running,
+    /// Something the sandbox or the sound needs is not on this computer: gone once the system check
+    /// finds everything there.
+    #[cfg(target_os = "linux")]
+    System,
+    /// These files or folders are in the way: gone once none of them is there.
+    InTheWay(Vec<PathBuf>),
+    /// This file or folder is not there: gone once it is.
+    Absent(PathBuf),
+    /// The mods, the files of one or a clash with the build's own.
+    #[cfg(target_os = "linux")]
+    Mods(Box<crate::engine::mods::Error>),
+    /// The Proton that was picked: gone once another one is.
+    #[cfg(target_os = "linux")]
+    Proton(Proton),
     /// The setup or the start itself, which only another try can tell anew.
     Start,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Cause {
+    /// Whether what refused the start is still there, as far as a look can tell.
+    fn holds(&self, data_folder: &Path) -> bool {
+        let is_there = |path: &PathBuf| path.symlink_metadata().is_ok();
+        match self {
+            Self::Running => launch::is_running(data_folder).unwrap_or(true),
+            Self::InTheWay(paths) => paths.iter().any(is_there),
+            Self::Absent(path) => !is_there(path),
+            #[cfg(target_os = "linux")]
+            Self::Mods(error) => error.still_holds(data_folder),
+            // What the window looks at anyway tells the others, or only another try does.
+            _ => true,
+        }
+    }
 }
 
 /// The fix of a small NVIDIA shader heap: larp's own `nv-profile`, run with administrator rights
@@ -1107,6 +1150,7 @@ impl Worker {
             screen: Screen::default(),
             shown: None,
             picked: [false; 2],
+            paired: [false; 2],
             search: 0,
             cancel: None,
             choosing: false,
@@ -1186,7 +1230,11 @@ impl Worker {
                     self.look_again();
                     self.judged = None;
                     #[cfg(any(target_os = "linux", windows))]
-                    self.failure_gone(Cause::DataFolder);
+                    if matches!(self.failed_on(), Some(Cause::DataFolder)) {
+                        self.after = None;
+                    } else {
+                        self.look_at_failure();
+                    }
                 }
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Job(number, told) => self.told(number, told),
@@ -1221,7 +1269,7 @@ impl Worker {
                 Message::Slow(search) => {
                     if search == self.search {
                         for slot in [&mut self.screen.folder, &mut self.screen.exe] {
-                            if let Slot::Searching { slow, .. } = slot {
+                            if let Slot::Searching { slow, .. } = slot.beneath_mut() {
                                 *slow = true;
                             }
                         }
@@ -1312,20 +1360,21 @@ impl Worker {
         };
         // A start from outside the window holds the folders while its game runs: the window says so
         // instead of that another window is open. Every job of the window takes that lock too, and so
-        // does its work on the saves.
+        // does its work on the saves. While another window only gets something ready, the claim
+        // below names that window.
         let chosen = Settings::load(&folders.config)
             .settings
             .data_folder
             .unwrap_or_else(|| folders.data.clone());
         #[cfg(any(target_os = "linux", windows))]
-        let ended_outside = {
-            let running = if self.held_data(&chosen).is_some() {
-                Ok(false)
+        let (ended_outside, preparing) = {
+            let holder = if self.held_data(&chosen).is_some() {
+                Ok(None)
             } else {
-                game_runs(&chosen)
+                held_by(&chosen)
             };
-            let running = match running {
-                Ok(running) => running,
+            let holder = match holder {
+                Ok(holder) => holder,
                 Err(error) => {
                     self.log("checking the game lock", &error);
                     #[cfg(target_os = "linux")]
@@ -1339,10 +1388,10 @@ impl Worker {
                     }
                     // The saves refuse that lock there, and Play with them.
                     #[cfg(windows)]
-                    false
+                    None
                 }
             };
-            if running {
+            if holder == Some(Holder::Game) {
                 if let Some(updates) = &self.updates {
                     updates.game_started();
                 }
@@ -1365,7 +1414,7 @@ impl Worker {
                 updates.game_ended();
                 self.take_waiting_offers();
             }
-            ended_outside
+            (ended_outside, holder == Some(Holder::Setup))
         };
         match State::open_holding(folders.clone(), self.held_data(&chosen)) {
             Ok(state) => {
@@ -1389,14 +1438,18 @@ impl Worker {
             Err(error) => {
                 self.log("the settings", &error);
                 #[cfg(any(target_os = "linux", windows))]
-                if ended_outside
+                if (preparing || ended_outside)
                     && matches!(
                         error,
                         StartError::ConfigInUse { .. } | StartError::DataInUse { .. }
                     )
                 {
-                    // The start of that game lets go of the folders once it has said how it ended.
-                    let since = *self.letting_go.get_or_insert_with(Instant::now);
+                    // The start of that game lets go of the folders once it has said how it ended,
+                    // and one that gets a game ready may play it first.
+                    let since = self.letting_go.get_or_insert_with(Instant::now);
+                    if preparing {
+                        *since = Instant::now();
+                    }
                     if since.elapsed() < LETTING_GO {
                         self.external_game = Some(chosen);
                     } else {
@@ -1433,8 +1486,15 @@ impl Worker {
         let Some(chosen) = self.external_game.as_ref() else {
             return;
         };
-        if launch::is_running(chosen).unwrap_or(true) {
-            return;
+        // What another window got ready may run by now, and the window says so then.
+        let says_running = matches!(
+            &self.state_problem,
+            Some(Unopened::Other(why)) if why == words::RUNNING_ELSEWHERE
+        );
+        match launch::holder(chosen) {
+            Ok(None) => {}
+            Ok(Some(Holder::Game)) if !says_running => {}
+            Ok(Some(_)) | Err(_) => return,
         }
         self.open_state();
         if self.external_game.is_some() {
@@ -1456,6 +1516,8 @@ impl Worker {
         self.screen.folder = slot(&settings.game_folder);
         self.screen.exe = slot(&settings.game_exe);
         self.picked = [settings.game_folder.is_some(), settings.game_exe.is_some()];
+        self.paired = [false; 2];
+        self.note_pair();
         self.screen.allowed = [
             (Access::Sound, settings.sound),
             (Access::Controller, settings.controllers),
@@ -1478,26 +1540,21 @@ impl Worker {
         }
     }
 
-    /// Keeps the paths and switches on the screen, when the settings are open. A slot still waiting
-    /// on the person or a search keeps the path it had.
+    /// Keeps the paths and switches on the screen, when the settings are open. Until a search has
+    /// said what belongs to the path it started from, both paths stay as they were, which belong
+    /// together; a list still to pick from keeps none.
     fn save(&mut self) {
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        let settled = |slot: &Slot| match slot {
-            Slot::Typing { .. } | Slot::Searching { .. } | Slot::Several { .. } => None,
-            Slot::Empty
-            | Slot::NotFound
-            | Slot::Refused { .. }
-            | Slot::Filled { .. }
-            | Slot::Told { .. } => Some(slot.path().map(Path::to_path_buf)),
-        };
+        let (folder, exe) = (self.screen.folder.beneath(), self.screen.exe.beneath());
         let settings = state.settings_mut();
-        if let Some(folder) = settled(&self.screen.folder) {
-            settings.game_folder = folder;
-        }
-        if let Some(exe) = settled(&self.screen.exe) {
-            settings.game_exe = exe;
+        if ![folder, exe]
+            .iter()
+            .any(|slot| matches!(slot, Slot::Searching { .. }))
+        {
+            settings.game_folder = folder.path().map(Path::to_path_buf);
+            settings.game_exe = exe.path().map(Path::to_path_buf);
         }
         let allowed = |access| self.screen.allowed.contains(&access);
         settings.sound = allowed(Access::Sound);
@@ -1563,6 +1620,12 @@ impl Worker {
         }
         // A missing card keeps the official package, not the old card's offers.
         let maker = self.known_card.as_ref().and_then(CardMaker::of);
+        #[cfg(target_os = "linux")]
+        if matches!(self.failed_on(), Some(Cause::System))
+            && !report.problems.iter().any(Problem::blocks)
+        {
+            self.after = None;
+        }
         self.report = Some(report);
         if current != maker_before {
             self.look_at_builds();
@@ -1681,6 +1744,7 @@ impl Worker {
             Event::ChooseDataFolder => self.choose(Choice::DataFolder),
             Event::AddExtraFolder => self.choose(Choice::ExtraFolder),
             Event::Typed(which, path) => self.pick(which, path),
+            Event::StopTyping(which) => self.stop_typing(which),
             Event::PickMatch(which, index) => self.pick_match(which, index),
             Event::Allow(access, on) => {
                 self.touched = true;
@@ -1697,7 +1761,10 @@ impl Worker {
             Event::OpenBuilds => self.open(Page::Builds),
             Event::OpenMods => {
                 #[cfg(target_os = "linux")]
-                self.library.reload();
+                {
+                    self.library.reload();
+                    self.look_at_failure();
+                }
                 self.open(Page::Mods);
             }
             #[cfg(target_os = "linux")]
@@ -2057,7 +2124,7 @@ impl Worker {
             }
         };
         if kind == Kind::Game && matches!(launch::is_running(data.path()), Ok(true)) {
-            self.refused(kind, words::ALREADY_RUNNING.to_owned(), Cause::Start);
+            self.refused(kind, words::ALREADY_RUNNING.to_owned(), Cause::Running);
             return;
         }
         let settings = state.settings().clone();
@@ -2111,7 +2178,7 @@ impl Worker {
                     Err(error) => {
                         updates.game_ended();
                         self.log("the saves", &error);
-                        self.refused(kind, saves::problem(&error).to_owned(), Cause::Start);
+                        self.refused(kind, saves::problem(&error).to_owned(), Cause::Saves);
                         self.refresh_saves();
                         return;
                     }
@@ -2310,8 +2377,8 @@ impl Worker {
         )
     }
 
-    /// Says why a job did not begin or did not end well: beside Play for the game, beside RESET
-    /// for the others.
+    /// Says why a job did not begin or did not end well: beside Play for the game, beside its own
+    /// button for each of the others.
     #[cfg(any(target_os = "linux", windows))]
     fn refused(&mut self, kind: Kind, sentence: String, cause: Cause) {
         match kind {
@@ -2328,7 +2395,7 @@ impl Worker {
                 });
             }
             #[cfg(target_os = "linux")]
-            Kind::Reset | Kind::Winecfg => self.tool_failure = Some(sentence),
+            Kind::Reset | Kind::Winecfg => self.tool_failure = Some((kind, sentence)),
         }
     }
 
@@ -2339,54 +2406,70 @@ impl Worker {
             build: self.more.build.clone(),
             paths: Judgement {
                 data_folder: self.data_folder()?,
-                game_folder: self.screen.folder.path()?.to_owned(),
-                game_exe: self.screen.exe.path()?.to_owned(),
+                game_folder: self.screen.folder.beneath().path()?.to_owned(),
+                game_exe: self.screen.exe.beneath().path()?.to_owned(),
             },
         })
     }
 
-    /// Takes the sentence of a failed Play away once the person picked something else to play.
+    /// Takes the sentence of a failed Play away once the person picked something else to play, and
+    /// once the window itself found what it names: that goes as soon as the window finds it gone.
     #[cfg(any(target_os = "linux", windows))]
     fn forget_other_failure(&mut self) {
-        let failed = self.after.as_ref().and_then(|after| after.failure.as_ref());
-        if let Some(Failure {
-            choice: Some(failed),
+        let Some(After {
+            stage: Stage::Failed(said),
+            failure: Some(failure),
             ..
-        }) = failed
-            && self.play_choice().is_some_and(|now| now != *failed)
+        }) = &self.after
+        else {
+            return;
+        };
+        let other = match (&failure.choice, self.play_choice()) {
+            (Some(failed), Some(now)) => now != *failed,
+            (None, _) | (_, None) => false,
+        };
+        #[cfg(target_os = "linux")]
+        let other =
+            other || matches!(&failure.cause, Cause::Proton(failed) if *failed != self.more.proton);
+        let found =
+            matches!(self.stage_before_play(), Some(Stage::Blocked(found)) if found == *said);
+        if other || found {
+            self.after = None;
+        }
+    }
+
+    /// What the last Play failed on, while its sentence stands.
+    #[cfg(any(target_os = "linux", windows))]
+    fn failed_on(&self) -> Option<&Cause> {
+        Some(&self.after.as_ref()?.failure.as_ref()?.cause)
+    }
+
+    /// Takes the sentence of a failed Play away once what it names is no longer there.
+    #[cfg(any(target_os = "linux", windows))]
+    fn look_at_failure(&mut self) {
+        let Some(data_folder) = self.data_folder() else {
+            return;
+        };
+        if self
+            .failed_on()
+            .is_some_and(|cause| !cause.holds(&data_folder))
         {
             self.after = None;
         }
-    }
-
-    /// Takes the sentence of a failed Play away where `cause` was behind it and is gone.
-    #[cfg(any(target_os = "linux", windows))]
-    fn failure_gone(&mut self, cause: Cause) {
-        if self.failed_on(cause) {
-            self.after = None;
-        }
-    }
-
-    #[cfg(any(target_os = "linux", windows))]
-    fn failed_on(&self, cause: Cause) -> bool {
-        self.after
-            .as_ref()
-            .and_then(|after| after.failure.as_ref())
-            .is_some_and(|failure| failure.cause == cause)
     }
 
     /// Something that decides which files Play starts from was looked at again: a Play that failed
     /// for want of them is over once the ones picked now are there.
     #[cfg(any(target_os = "linux", windows))]
     fn files_looked_for(&mut self) {
-        if !self.failed_on(Cause::Files) {
+        if !matches!(self.failed_on(), Some(Cause::Files)) {
             return;
         }
         let (Some(updates), Some(data_folder)) = (&self.updates, self.data_folder()) else {
             return;
         };
         if self.start_files(updates, &self.more, &data_folder).is_ok() {
-            self.failure_gone(Cause::Files);
+            self.after = None;
         }
     }
 
@@ -2544,12 +2627,17 @@ impl Worker {
                 };
                 self.ended(ending, backup.unwrap_or_else(Some));
             }
-            Told::Failed(sentence) => {
+            Told::Failed(Refusal { sentence, cause }) => {
                 let kind = job.kind;
                 let current = kind != Kind::Game || self.game_failure();
                 self.finish();
                 if current {
-                    self.refused(kind, sentence, Cause::Start);
+                    self.refused(kind, sentence, cause);
+                }
+                // An extra folder that was fine before the start may be what it broke on.
+                #[cfg(target_os = "linux")]
+                if kind == Kind::Game {
+                    self.extra_judged = None;
                 }
             }
             #[cfg(target_os = "linux")]
@@ -3209,6 +3297,10 @@ impl Worker {
             .and_then(place)
             .unwrap_or(in_use);
         let version = builds.get(in_use).map(|build| build.name.clone());
+        let failure = |tool: Kind| {
+            let (failed, sentence) = self.tool_failure.as_ref()?;
+            (*failed == tool).then(|| sentence.clone())
+        };
         let proton = shown::ProtonSettings {
             builds,
             chosen,
@@ -3232,7 +3324,8 @@ impl Worker {
             changed,
             unavailable: self.ready_to_begin(Kind::Reset),
             reset_done: self.reset_done.clone(),
-            failure: self.tool_failure.clone(),
+            reset_failure: failure(Kind::Reset),
+            winecfg_failure: failure(Kind::Winecfg),
         };
         (proton, version)
     }
@@ -3264,9 +3357,9 @@ impl Worker {
             other_data_folders: known.other_data_folders(&data_folder),
             data_folder,
             installed_proton,
-            game: [self.screen.folder.path(), self.screen.exe.path()]
+            game: [&self.screen.folder, &self.screen.exe]
                 .into_iter()
-                .flatten()
+                .filter_map(|slot| slot.beneath().path())
                 .map(Path::to_path_buf)
                 .collect(),
             extra: settings
@@ -3340,6 +3433,30 @@ impl Worker {
         }
     }
 
+    fn of_a_pair(&mut self, which: Which) -> &mut bool {
+        match which {
+            Which::Folder => &mut self.paired[0],
+            Which::Exe => &mut self.paired[1],
+        }
+    }
+
+    /// Once both slots hold a path they are one game's: the next pick in either starts another.
+    fn note_pair(&mut self) {
+        if [&self.screen.folder, &self.screen.exe]
+            .iter()
+            .all(|slot| slot.beneath().path().is_some())
+        {
+            self.paired = [true; 2];
+        }
+    }
+
+    /// The person picked what this slot holds, and it still waits for the other path.
+    fn waits_for_other(&mut self, which: Which) -> bool {
+        let slot = self.slot(which).beneath();
+        let holds = slot.path().is_some() || matches!(slot, Slot::Several { .. });
+        holds && *self.person_picked(which) && !*self.of_a_pair(which)
+    }
+
     /// Opens the desktop's window to choose in, beside the launcher's, in the folder the path it
     /// chooses lies in now.
     fn choose(&mut self, choice: Choice) {
@@ -3348,7 +3465,7 @@ impl Worker {
         }
         self.choosing = true;
         let now = match choice {
-            Choice::Slot(which) => self.slot(which).path().map(Path::to_path_buf),
+            Choice::Slot(which) => self.slot(which).beneath().path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
             Choice::ModFile | Choice::ModFolder => None,
             Choice::ExtraFolder => self
@@ -3391,9 +3508,10 @@ impl Worker {
             }
             (Choice::Slot(which), Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
-                *self.slot(which) = Slot::Typing {
-                    sentence: self.unopened_chooser(),
-                };
+                let sentence = self.unopened_chooser();
+                let slot = self.slot(which);
+                let earlier = Box::new(std::mem::take(slot.beneath_mut()));
+                *slot = Slot::Typing { sentence, earlier };
             }
             // The Folders page has no box to type a path in; the system check names the portal
             // that is missing beside Play.
@@ -3427,7 +3545,14 @@ impl Worker {
     fn pick(&mut self, which: Which, path: PathBuf) {
         self.touched = true;
         *self.person_picked(which) = true;
+        *self.of_a_pair(which) = false;
         self.search(which, path, false);
+    }
+
+    /// Closes the box to type in over a slot, which holds again what it held before.
+    fn stop_typing(&mut self, which: Which) {
+        let slot = self.slot(which);
+        *slot = std::mem::take(slot.beneath_mut());
     }
 
     fn search(&mut self, which: Which, path: PathBuf, from_list: bool) {
@@ -3439,6 +3564,7 @@ impl Worker {
                 (&mut self.screen.folder, self.picked[0]),
                 (&mut self.screen.exe, self.picked[1]),
             ] {
+                let slot = slot.beneath_mut();
                 if let Slot::Searching { path, .. } = slot {
                     *slot = if picked {
                         Slot::Filled {
@@ -3495,6 +3621,7 @@ impl Worker {
         match origin {
             Some(origin) => {
                 *self.slot(which) = Slot::Filled { path, origin };
+                self.note_pair();
                 self.save();
             }
             // A game folder from those below the pick: its exe is still to be found.
@@ -3511,6 +3638,7 @@ impl Worker {
             } => self.found_from_folder(picked, from_list, answer),
             Found::Exe { picked, answer } => self.found_from_exe(picked, answer),
         }
+        self.note_pair();
     }
 
     fn found_from_folder(
@@ -3577,7 +3705,7 @@ impl Worker {
                         .map(|path| Match { path, origin: None })
                         .collect(),
                 };
-                self.forget_found(Which::Exe);
+                self.empty_other(Which::Exe, Slot::Empty);
             }
             FolderOutcome::NotAGameFolder => {
                 self.screen.folder = Slot::Refused {
@@ -3596,7 +3724,7 @@ impl Worker {
                     path: picked,
                     sentence: words::UNREADABLE_CONFIG.to_owned(),
                 };
-                self.forget_found(Which::Exe);
+                self.empty_other(Which::Exe, Slot::Empty);
             }
         }
     }
@@ -3645,8 +3773,7 @@ impl Worker {
         );
     }
 
-    /// Puts what a search found into the slot it did not start from. A path the person picked
-    /// there stays when nothing was found: two picks by hand make a pair as well.
+    /// Puts what a search found into the slot it did not start from.
     fn fill_other(
         &mut self,
         which: Which,
@@ -3655,9 +3782,6 @@ impl Worker {
         several: &str,
         nothing: Slot,
     ) {
-        // A list or a box to type in is a choice the person is still making there.
-        let kept = (*self.person_picked(which) && self.slot(which).path().is_some())
-            || matches!(self.slot(which), Slot::Several { .. } | Slot::Typing { .. });
         let next = match <[Match; 1]>::try_from(found) {
             Ok([Match { path, .. }]) if stopped => Slot::Told {
                 path,
@@ -3668,10 +3792,8 @@ impl Worker {
                 origin: origin.unwrap_or(Origin::Chosen),
             },
             Err(found) if found.is_empty() => {
-                if kept {
-                    return;
-                }
-                nothing
+                self.empty_other(which, nothing);
+                return;
             }
             Err(matches) => Slot::Several {
                 path: None,
@@ -3681,6 +3803,20 @@ impl Worker {
         };
         *self.person_picked(which) = false;
         *self.slot(which) = next;
+    }
+
+    /// Nothing was found for the slot a search did not start from: a path of an earlier game goes.
+    /// One the person picked for this game stays, as two picks by hand make a pair as well, and so
+    /// does a box to type in. A folder picked by hand also stays for the next exe, which can lie
+    /// anywhere: its own exe would come back with every new pick of that folder.
+    fn empty_other(&mut self, which: Which, nothing: Slot) {
+        let stays = matches!(which, Which::Folder)
+            && *self.person_picked(which)
+            && self.slot(which).beneath().path().is_some();
+        if !stays && !self.waits_for_other(which) {
+            *self.person_picked(which) = false;
+            *self.slot(which).beneath_mut() = nothing;
+        }
     }
 
     fn refuse(&mut self, which: Which, picked: PathBuf, stop: &Stop) {
@@ -3697,8 +3833,8 @@ impl Worker {
 
     /// A path found from an earlier pick, whose how-found line names a file no longer shown.
     fn forget_found(&mut self, which: Which) {
-        if !*self.person_picked(which) && !matches!(self.slot(which), Slot::Typing { .. }) {
-            *self.slot(which) = Slot::Empty;
+        if !*self.person_picked(which) {
+            *self.slot(which).beneath_mut() = Slot::Empty;
         }
     }
 
@@ -3886,8 +4022,9 @@ impl Worker {
     /// name both paths claims it at once.
     fn judge_data_folder(&mut self) {
         let (Some(game_folder), Some(game_exe), Some(state)) = (
-            self.screen.folder.path(),
-            self.screen.exe.path(),
+            // A box to type in leaves the game under it judged, so that closing it changes nothing.
+            self.screen.folder.beneath().path(),
+            self.screen.exe.beneath().path(),
             self.state.as_ref(),
         ) else {
             self.judged = None;
@@ -6463,6 +6600,45 @@ mod tests {
         let mut state = State::open(folders.clone()).unwrap();
         drop(state.judge().unwrap());
         state
+    }
+
+    /// Another window that only gets a game ready is named as a window, never as a running game.
+    /// Once its game runs the window says that, and it opens when both have let go.
+    #[test]
+    fn a_window_beside_one_that_prepares_a_game_names_that_window_until_the_game_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        settings.save(&folders.config).unwrap();
+        let outside = held_as_a_start_does(&folders);
+        let setup = launch::lock::mark_setup(&folders.data).unwrap();
+        assert!(setup.is_some(), "the setup's lock is free");
+        let lock = held_lock(root);
+        let playing = fs::File::open(folders.data.join("playing.lock")).unwrap();
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        assert!(!updates.is_held(), "no game runs");
+        let (screens_tx, screens_rx) = mpsc::channel();
+        let launcher = Launcher::start(
+            parts_on(root, folders, Arc::clone(&updates)),
+            move |screen| {
+                drop(screens_tx.send(screen));
+            },
+        )
+        .unwrap();
+        let refused = next_screen(&screens_rx, "refused", |screen| {
+            matches!(screen.stage, Stage::Blocked(_))
+        });
+        assert_eq!(refused.stage, Stage::Blocked(ALREADY_OPEN.to_owned()));
+        playing.lock().unwrap();
+        next_screen(&screens_rx, "running elsewhere", |screen| {
+            screen.stage == Stage::Blocked(words::RUNNING_ELSEWHERE.to_owned())
+        });
+        assert!(updates.is_held(), "a game runs");
+        drop((playing, lock, setup, outside));
+        next_screen(&screens_rx, "ready", |screen| screen.stage == Stage::Ready);
+        assert!(!updates.is_held(), "the update check stayed held");
+        drop(launcher);
     }
 
     /// C3-e: a game outside the window that ends while its start still holds the folders leaves

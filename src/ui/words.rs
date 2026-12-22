@@ -3028,6 +3028,7 @@ mod tests {
             ),
             (
                 Problem::TooLittleSpace {
+                    folder: "/mnt/games/sixstar".into(),
                     found: 12 * GIB,
                     needed: 15 * GIB,
                     missing: 3 * GIB,

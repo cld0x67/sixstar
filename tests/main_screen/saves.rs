@@ -231,6 +231,7 @@ fn cancelling_during_refresh_returns_to_an_enabled_control() {
 /// a control that cannot save.
 #[test]
 fn saves_and_mods_say_who_holds_the_data_folder() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
     for a_game in [true, false] {
         let home = Home::new("held-folder");
         let mut settings = home.settings();
@@ -258,8 +259,7 @@ fn saves_and_mods_say_who_holds_the_data_folder() {
         run.until("the folder is held", |screen| screen.stage == blocked);
 
         run.handle(Event::OpenSaves);
-        let shown = run.until("Saves", |screen| screen.page == Page::Saves);
-        let opened = Opened::new(&shown, SIZES[0]);
+        opened.display(&run.until("Saves", |screen| screen.page == Page::Saves));
         let words = opened.words();
         assert!(words.iter().any(|word| word == expected), "{words:?}");
         for name in [

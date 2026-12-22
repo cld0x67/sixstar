@@ -134,6 +134,154 @@ fn a_failed_backup_after_a_game_is_said_beside_play_until_one_is_made() {
     }
 }
 
+/// The game's folder of the stand-in, with progress in it.
+fn with_progress(home: &Home) -> std::path::PathBuf {
+    keep(home, &picked(home));
+    let folder = home.folders().data.join("game/data/00000000/saves");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("slot"), b"old").unwrap();
+    folder
+}
+
+/// Presses Play until the saves refuse it, and waits until the window has found the same.
+fn refused(run: &mut Run, sentence: &str) {
+    run.handle(Event::Play);
+    run.until(
+        sentence,
+        |s| matches!(&s.stage, Stage::Failed(why) | Stage::Blocked(why) if why == sentence),
+    );
+    run.until("the look at the saves", |s| {
+        s.stage == Stage::Blocked(sentence.to_owned())
+    });
+}
+
+/// What a link or a lock in the saves made Play say goes with it, without another Play.
+#[test]
+fn a_refusal_for_the_save_folder_goes_once_the_folder_is_mended() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    type Act = fn(&Path);
+    let lock: Act = |folder| fs::set_permissions(folder, PermissionsExt::from_mode(0o0)).unwrap();
+    let link: Act = |folder| symlink("/nowhere", folder.join("link")).unwrap();
+    let unlink: Act = |folder| fs::remove_file(folder.join("link")).unwrap();
+    let unlock: Act =
+        |folder| fs::set_permissions(folder, PermissionsExt::from_mode(0o700)).unwrap();
+    for (sentence, damage, mend) in [
+        (
+            "Couldn't access the save files. Check the folder permissions.",
+            lock,
+            unlock,
+        ),
+        (
+            "Remove links and special files from the save folder first.",
+            link,
+            unlink,
+        ),
+    ] {
+        let home = Home::new("saves-mended");
+        let folder = with_progress(&home);
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        damage(&folder);
+        refused(&mut run, sentence);
+        // Looked at again while nothing has changed, it stays.
+        run.launcher.came_to_front();
+        let again = run.during(std::time::Duration::from_millis(500));
+        let last = again.last().expect("the window looked again");
+        assert_eq!(last.stage, Stage::Blocked(sentence.to_owned()));
+        mend(&folder);
+        run.launcher.came_to_front();
+        ready(&mut run);
+    }
+}
+
+/// Play refused for separate saves that are gone says so until they are back, or until shared ones
+/// are chosen.
+#[test]
+fn a_refusal_for_missing_separate_saves_goes_with_either_way_out() {
+    const MISSING: &str =
+        "Separate saves are missing. Open Saves to restore a backup or use shared saves.";
+    for shared in [false, true] {
+        let home = Home::new("saves-separate");
+        with_progress(&home);
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::OpenSaves);
+        let on_saves = |run: &mut Run, state: SaveState| {
+            run.until("Saves", |s| {
+                s.page == sixstar::ui::Page::Saves && s.saves.state == state
+            })
+        };
+        let page = on_saves(&mut run, SaveState::Ready);
+        run.handle(Event::Saves(page.saves.request, SaveAction::Private(true)));
+        run.until("separate saves", |s| {
+            s.saves.private && s.saves.state == SaveState::Ready
+        });
+        run.handle(Event::Back);
+        run.until("Play", |s| s.page == sixstar::ui::Page::Main);
+        let store = home.folders().data.join("save-store/00000000");
+        let (sets, aside) = (store.join("sets"), home.root.join("aside"));
+        fs::rename(&sets, &aside).unwrap();
+        refused(&mut run, MISSING);
+        if shared {
+            run.handle(Event::OpenSaves);
+            let page = on_saves(&mut run, SaveState::Missing);
+            run.handle(Event::Saves(page.saves.request, SaveAction::Private(false)));
+        } else {
+            fs::rename(&aside, &sets).unwrap();
+            run.launcher.came_to_front();
+        }
+        ready(&mut run);
+    }
+}
+
+/// What the window cannot see mended stays, however often it looks: the network is asked only by
+/// the next Play.
+#[test]
+fn a_refusal_for_the_network_stays_when_the_window_looks_again() {
+    let home = Home::new("saves-offline");
+    with_progress(&home);
+    say(&home, "setup.txt", "offline");
+    let check = FakeCheck::default();
+    let mut run = Run::start_with(&home, &check, parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let failed = run.until("offline", |s| matches!(s.stage, Stage::Failed(_)));
+    let asked = check.asked().len();
+    run.launcher.came_to_front();
+    check.wait_asked(asked + 1);
+    run.handle(Event::OpenSaves);
+    run.until("Saves", |s| {
+        s.page == sixstar::ui::Page::Saves && s.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Back);
+    let back = run.until("Play", |s| s.page == sixstar::ui::Page::Main);
+    assert_eq!(back.stage, failed.stage);
+}
+
+/// A game that ran already when Play was pressed takes the sentence about it along.
+#[test]
+fn a_refusal_for_a_running_game_goes_with_that_game() {
+    let home = Home::new("saves-running");
+    with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.folders().data.join("game.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    run.handle(Event::Play);
+    let failed = run.until("refused", |s| matches!(s.stage, Stage::Failed(_)));
+    assert_eq!(failed.stage, Stage::Failed(super::R15.to_owned()));
+    drop(lock);
+    run.launcher.came_to_front();
+    ready(&mut run);
+}
+
 #[test]
 fn a_failed_version_copy_stops_play_and_a_damaged_backup_does_not() {
     use std::os::unix::fs::PermissionsExt;

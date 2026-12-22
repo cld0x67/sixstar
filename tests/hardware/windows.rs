@@ -732,6 +732,7 @@ fn blocking_problems_come_in_the_order_a_person_fixes_them() {
                 needed: 8_589_934_592,
             },
             Problem::TooLittleSpace {
+                folder: desk.needs.data_folder.clone(),
                 found: 10_737_418_240,
                 needed: 21_474_836_480,
                 missing: 10_737_418_240,

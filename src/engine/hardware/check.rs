@@ -82,8 +82,11 @@ struct Amount {
 pub(super) const TOOLS: &str = "tools";
 
 /// The bytes the person can still write where a start puts something.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Space {
+    /// The folder the downloads go to: the data folder, or the one on another drive that its
+    /// [`TOOLS`] leads to.
+    pub(super) folder: PathBuf,
     /// On the drive of [`TOOLS`]; `None` where nobody could read it.
     pub(super) downloads: Option<u64>,
     /// On the drive of the data folder itself, where that is another one.
@@ -247,6 +250,8 @@ pub enum Problem {
     },
     /// Too little for what is still to be downloaded.
     TooLittleSpace {
+        /// The folder the downloads go to, on the drive that is too full.
+        folder: PathBuf,
         found: u64,
         needed: u64,
         missing: u64,
@@ -632,10 +637,11 @@ pub(super) fn about_memory(found: Option<u64>) -> Option<Problem> {
 
 /// Too little space for the download, or too little for the shaders, which on the same drive is
 /// what the download leaves.
-pub(super) fn about_space(space: Space, needs: &Needs) -> Option<Problem> {
+pub(super) fn about_space(space: &Space, needs: &Needs) -> Option<Problem> {
     let found = space.downloads?;
     let Some(after) = found.checked_sub(needs.to_download) else {
         return Some(Problem::TooLittleSpace {
+            folder: space.folder.clone(),
             found,
             needed: needs.to_download,
             missing: needs.to_download.saturating_sub(found),
@@ -705,7 +711,7 @@ fn about_system(needs: &Needs, facts: &Facts, nvidia: Option<NvidiaDevices>) -> 
         }),
         Installed::There(version) => too_old(PYTHON, version.as_ref(), OLDEST_PYTHON, facts),
     });
-    problems.extend(about_space(facts.space, needs));
+    problems.extend(about_space(&facts.space, needs));
     if !facts.ntsync {
         problems.push(Problem::NoNtsync {
             old_kernel: facts.old_kernel,

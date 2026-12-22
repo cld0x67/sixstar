@@ -151,6 +151,7 @@ fn a_place_keeps_what_it_holds_while_another_one_is_open() {
         folder: Slot::Typing {
             sentence: "No window to choose a folder opened. Type the path of the game folder."
                 .to_owned(),
+            earlier: Box::default(),
         },
         ..screens::empty()
     };

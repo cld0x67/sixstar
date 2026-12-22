@@ -322,6 +322,8 @@ fn closing_without_a_game_closes_at_once() {
 /// RESET says what a reset kept, or why it failed.
 #[test]
 fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
+    const WHY: &str =
+        "Proton didn't start. Open Logs to see why, or pick a different Proton in More settings.";
     let mut screen = screens::settings(sixstar::ui::Section::Proton);
     screen.more.proton.unavailable = Some("Choose the game exe.".to_owned());
     let opened = Opened::new(&screen, SIZES[0]);
@@ -348,15 +350,36 @@ fn the_tools_on_the_proton_page_are_off_with_why_and_say_what_a_reset_kept() {
     opened.invoke("Open winecfg");
     assert_eq!(opened.events(), [Event::OpenWinecfg]);
 
-    screen.more.proton.failure = Some(
-        "Proton didn't start. Open Logs to see why, or pick a different Proton in More settings."
-            .to_owned(),
-    );
-    opened.display(&screen);
-    let failure = opened.text(
-        "Proton didn't start. Open Logs to see why, or pick a different Proton in More settings.",
-    );
-    assert_ne!(failure.color, opened.text("Windows settings").color);
+    screen.more.proton.reset_done = None;
+    let dir = pictures();
+    for tool in ["winecfg", "reset"] {
+        screen.more.proton.winecfg_failure = (tool == "winecfg").then(|| WHY.to_owned());
+        screen.more.proton.reset_failure = (tool == "reset").then(|| WHY.to_owned());
+        opened.display(&screen);
+        for (width, height) in SIZES {
+            let what = format!("{tool} at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.settle();
+            let (failure, winecfg) = (opened.text(WHY), opened.text("Windows settings"));
+            assert_ne!(failure.color, winecfg.color, "{what}");
+            let reset = opened.text("Reset Windows folder but keep saves").edges;
+            let (above, below) = if tool == "winecfg" {
+                (winecfg.edges, Some(reset))
+            } else {
+                (reset, None)
+            };
+            assert!(
+                above.bottom <= failure.edges.top
+                    && below.is_none_or(|below| failure.edges.bottom <= below.top),
+                "{what}: {:?}, {above:?}, {below:?}",
+                failure.edges
+            );
+            opened
+                .headless
+                .picture(width, height)
+                .write(&dir.join(format!("{tool}-failed-{width}x{height}.ppm")));
+        }
+    }
 }
 
 /// W1-h: with less motion, the question and each new line show at once as they end.

@@ -525,7 +525,8 @@ fn without_a_portal_the_path_is_typed_and_searched_from() {
     assert_eq!(
         screen.exe,
         Slot::Typing {
-            sentence: sentence.to_owned()
+            sentence: sentence.to_owned(),
+            earlier: Box::default(),
         }
     );
 

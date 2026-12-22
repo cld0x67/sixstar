@@ -173,6 +173,11 @@ pub(super) fn active(tools: &Tools) -> Result<Option<PathBuf>, Error> {
     Ok(Some(view))
 }
 
+/// Whether the game would get this mod whole.
+pub(super) fn loads(tools: &Tools, item: &Installed) -> bool {
+    loadable(&tools.store(), item, &Cancel::default()).is_ok()
+}
+
 /// Refuses an enabled mod the game would not get whole. The person may edit a mod they added; a
 /// listed one is what its list pinned or nothing.
 fn loadable(root: &Path, item: &Installed, cancel: &Cancel) -> Result<(), Error> {

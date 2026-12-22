@@ -25,6 +25,7 @@ const WHILE_PLAYING: &str = "Builds can't change while the game is running.";
 const ABOUT: &str = "Install, update or remove a build, and pick the one to play.";
 const NOTE: &str = "Removing a build keeps your saves.";
 const WORK_UNDERWAY: &str = "A build is being installed or removed.";
+const CHECK: &str = "Check for updates of the builds";
 
 /// Where CI keeps the window's pictures.
 fn pictures(feature: &str) -> PathBuf {
@@ -620,11 +621,27 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
             .any(|node| node.name == "Select Wide")
     );
 
-    // With no maker build offered, checking has nothing to ask.
+    // With no maker build offered, checking has nothing to ask, and its button is not there.
     let mut alone = page();
     alone.builds.cards.truncate(1);
     opened.display(&alone);
-    assert!(!opened.control("Check for updates of the builds").enabled);
+    assert!(!opened.nodes().iter().any(|node| node.name == CHECK));
+    assert!(
+        !opened
+            .words()
+            .iter()
+            .any(|word| word == "CHECK FOR UPDATES")
+    );
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture.write(&pictures("builds").join(format!("page-official-{width}x{height}.ppm")));
+        opened.assert_tidy_in_view(&format!(
+            "larp's official release alone at {width}x{height}"
+        ));
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
 
     // While the game runs: why, and nothing but SELECT does anything.
     let mut playing = page();

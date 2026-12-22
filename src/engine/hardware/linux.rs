@@ -532,12 +532,15 @@ fn space(data_folder: &Path) -> Space {
         })
     };
     let rest = drive(data_folder);
-    match (drive(&data_folder.join(TOOLS)), rest) {
+    let tools_folder = data_folder.join(TOOLS);
+    match (drive(&tools_folder), rest) {
         (Some((tools, downloads)), Some((data, shaders))) if tools != data => Space {
+            folder: fs::canonicalize(&tools_folder).unwrap_or(tools_folder),
             downloads: Some(downloads),
             shaders: Some(shaders),
         },
         _ => Space {
+            folder: data_folder.to_owned(),
             downloads: rest.map(|(_device, free)| free),
             shaders: None,
         },

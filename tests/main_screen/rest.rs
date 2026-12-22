@@ -137,9 +137,14 @@ fn pictures_of_the_crash_the_preset_the_offers_and_the_last_game() {
         phase: Phase::Playing,
         lines: Vec::new(),
     });
+    let not_backed_up = Screen {
+        no_backup: Some("Not enough room for the backup. Free up space and try again.".into()),
+        ..screens::known_crash()
+    };
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (name, screen) in [
         ("rest-crash-fix", screens::known_crash()),
+        ("rest-crash-no-backup", not_backed_up),
         ("rest-crash-step", screens::crash_with_a_step()),
         ("rest-crash-copied", copied),
         ("rest-preset", screens::full_picture(screens::found())),
@@ -476,7 +481,39 @@ fn a_failed_backup_stands_with_how_the_game_ended() {
         }
         opened.text("The game crashed.");
         assert!(opened.control(FIX).edges.top >= why.edges.bottom, "{what}");
-        opened.control("Copy report");
+
+        // The way out, as a person goes it: where the panel is short, the keyboard or the wheel
+        // brings a button into view.
+        for (name, event) in [
+            ("Open full log", Event::OpenFullLog),
+            (FIX, Event::ApplyFix),
+            ("Copy report", Event::CopyReport),
+        ] {
+            opened.clear_focus();
+            opened.tab_to(name);
+            opened.settle();
+            let button = opened.control(name).edges;
+            assert!(
+                crate::common::tree::scroll_boxes(&opened.window)
+                    .iter()
+                    .all(|part| !part.overlaps(button) || part.contains(button)),
+                "{what}: {name} is cut at {button:?}"
+            );
+            opened.headless.click(button.centre());
+            assert_eq!(opened.events(), [event], "{what}: {name}");
+        }
+        let mut copied = not_backed_up(screens::known_crash());
+        copied.crash.report = Some(CopiedReport {
+            number: i32::from(width),
+            text: Arc::from("a report"),
+        });
+        opened.display(&copied);
+        let confirmation = opened
+            .texts()
+            .into_iter()
+            .find(|text| text.text.starts_with("Copied, "))
+            .expect("the confirmation");
+        assert!(!confirmation.is_clipped, "{what}: {confirmation:?}");
     }
 }
 

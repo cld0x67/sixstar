@@ -305,6 +305,14 @@ impl AppWindow {
                 }
             }
         });
+        view.on_stop_typing({
+            let report = Rc::clone(&report);
+            move |slot| {
+                if let Some(which) = which(slot) {
+                    report(Event::StopTyping(which));
+                }
+            }
+        });
         view.on_pick_match({
             let report = Rc::clone(&report);
             move |slot, index| {
@@ -522,13 +530,30 @@ fn which(slot: i32) -> Option<Which> {
 /// the screen again keeps where the person scrolled it; other rows are a new list, which starts at
 /// its top.
 fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView {
-    let (path, matches) = match slot {
+    let path = match slot.beneath() {
         Slot::Filled { path, .. } | Slot::Told { path, .. } | Slot::Searching { path, .. } => {
-            (Some(path), [].as_slice())
+            Some(path)
         }
-        Slot::Refused { path, .. } => (path.as_ref(), [].as_slice()),
-        Slot::Several { path, matches, .. } => (path.as_ref(), matches.as_slice()),
-        Slot::Empty | Slot::NotFound | Slot::Typing { .. } => (None, [].as_slice()),
+        Slot::Refused { path, .. } | Slot::Several { path, .. } => path.as_ref(),
+        Slot::Empty | Slot::NotFound | Slot::Typing { .. } => None,
+    };
+    let path = path.map_or_else(PathView::default, |path| path_view(path));
+    // The box to type in stands in the path's place, and starts with it.
+    let typing = matches!(slot, Slot::Typing { .. });
+    let (path, typed_from) = if typing {
+        (PathView::default(), path.whole)
+    } else {
+        (path, SharedString::new())
+    };
+    let matches = match slot {
+        Slot::Several { matches, .. } => matches.as_slice(),
+        Slot::Empty
+        | Slot::NotFound
+        | Slot::Filled { .. }
+        | Slot::Told { .. }
+        | Slot::Refused { .. }
+        | Slot::Searching { .. }
+        | Slot::Typing { .. } => &[],
     };
     let matches: Vec<MatchView> = matches
         .iter()
@@ -547,11 +572,12 @@ fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView 
         ModelRc::new(VecModel::from(matches))
     };
     SlotView {
-        path: path.map_or_else(PathView::default, |path| path_view(path)),
+        path,
         note: slot_note(slot, which).into(),
         is_problem: matches!(slot, Slot::NotFound | Slot::Refused { .. }),
         empty: matches!(slot, Slot::Empty),
-        typing: matches!(slot, Slot::Typing { .. }),
+        typing,
+        typed_from,
         matches: model,
     }
 }
@@ -570,7 +596,7 @@ fn slot_note(slot: &Slot, which: Which) -> &str {
             Slot::Told { sentence, .. }
             | Slot::Refused { sentence, .. }
             | Slot::Several { sentence, .. }
-            | Slot::Typing { sentence },
+            | Slot::Typing { sentence, .. },
             _,
         ) => sentence,
     }

@@ -517,8 +517,10 @@ pub struct ProtonSettings {
     pub unavailable: Option<String>,
     /// What the last reset of the Windows folder kept, beside RESET.
     pub reset_done: Option<String>,
-    /// Why the last reset or winecfg failed, beside RESET in the error colour.
-    pub failure: Option<String>,
+    /// Why the last reset failed, beside RESET in the error colour.
+    pub reset_failure: Option<String>,
+    /// Why winecfg failed, beside OPEN WINECFG in the error colour.
+    pub winecfg_failure: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -807,10 +809,27 @@ pub enum Slot {
     /// No window to choose in: the person types the path.
     Typing {
         sentence: String,
+        /// What the slot held before, which it holds again once the box closes without a new path.
+        earlier: Box<Self>,
     },
 }
 
 impl Slot {
+    /// What the slot holds, whether a box to type in stands over it or not.
+    pub(super) fn beneath(&self) -> &Self {
+        match self {
+            Self::Typing { earlier, .. } => earlier,
+            other => other,
+        }
+    }
+
+    pub(super) fn beneath_mut(&mut self) -> &mut Self {
+        match self {
+            Self::Typing { earlier, .. } => earlier,
+            other => other,
+        }
+    }
+
     /// The path the game can be played with, where the slot holds one.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
@@ -998,6 +1017,8 @@ pub enum Event {
     ChooseExe,
     /// A path typed into a [`Slot::Typing`] and confirmed with Enter.
     Typed(Which, PathBuf),
+    /// The box of a [`Slot::Typing`] was closed without a new path in it.
+    StopTyping(Which),
     /// Index into the [`Slot::Several`] list of that slot.
     PickMatch(Which, usize),
     Play,

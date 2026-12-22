@@ -52,4 +52,6 @@ mod sizes;
 mod stars;
 mod systems;
 #[cfg(target_os = "linux")]
+mod typing;
+#[cfg(target_os = "linux")]
 mod words;

@@ -258,6 +258,26 @@ fn two_paths_picked_by_hand_stay_together() {
     assert_eq!(exe, filled(&elsewhere, Origin::Chosen));
 }
 
+#[test]
+fn an_exe_from_elsewhere_replaces_the_one_the_folder_brought() {
+    let home = Home::new("own-and-far");
+    let game = home.game_folder("my-game");
+    let own = home.exe("my-game/game.exe");
+    let elsewhere = home.exe("elsewhere/far/game.exe");
+    let mut run = Run::start(&home, &FakeCheck::default());
+
+    let (_, exe) = pick(&mut run, Which::Folder, &game);
+    assert_eq!(exe, filled(&own, Origin::FoundInside));
+    let (folder, exe) = pick(&mut run, Which::Exe, &elsewhere);
+    assert_eq!(folder, filled(&game, Origin::Chosen));
+    assert_eq!(exe, filled(&elsewhere, Origin::Chosen));
+    let kept = home.settings();
+    assert_eq!(
+        (kept.game_folder, kept.game_exe),
+        (Some(game), Some(elsewhere))
+    );
+}
+
 static HELD: AtomicBool = AtomicBool::new(true);
 
 /// A search on a drive that does not answer until the test lets it.

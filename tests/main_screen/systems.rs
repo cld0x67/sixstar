@@ -125,7 +125,9 @@ fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_actio
     let opened = Opened::new(&screen, SIZES[1]);
     let select = "Select larp (official)";
     assert!(opened.control(select).enabled);
-    assert!(!opened.control("Check for updates of the builds").enabled);
+    // No maker is asked there.
+    let check = "Check for updates of the builds";
+    assert!(!opened.nodes().iter().any(|node| node.name == check));
     assert!(!opened.nodes().iter().any(|node| node.name == "Select Old"));
     opened.headless.click(opened.control(select).edges.centre());
     assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);

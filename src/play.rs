@@ -42,7 +42,7 @@ use sixstar::engine::hardware::{self, Card, Computer, Needs, Report, Sandbox};
 #[cfg(target_os = "linux")]
 use sixstar::engine::host_environment;
 #[cfg(target_os = "linux")]
-use sixstar::engine::launch::{self, Desktop, Inputs, Signals, Start};
+use sixstar::engine::launch::{self, Desktop, Holder, Inputs, Signals, Start};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::launch::{Game, Outcome};
 #[cfg(target_os = "linux")]
@@ -309,12 +309,15 @@ fn choose(
         .data_folder
         .unwrap_or_else(|| folders.data.clone());
     budget(bench)?;
-    // Before the claim on the folders, which a window that plays holds too.
+    // Before the claim on the folders, which a window that plays holds too, and one that gets a game
+    // ready: the claim's refusal names that window.
     if chosen.is_absolute() && chosen.is_dir() {
-        match launch::is_running(&chosen) {
-            Ok(true) => return Err("the game is already running: stop it first".to_owned()),
+        match launch::holder(&chosen) {
+            Ok(Some(Holder::Game)) => {
+                return Err("the game is already running: stop it first".to_owned());
+            }
             Err(error) => return Err(format!("cannot check the game lock: {error}")),
-            Ok(false) => {}
+            Ok(Some(Holder::Setup) | None) => {}
         }
     }
     let state = State::open(folders.clone()).map_err(|error| error.to_string())?;

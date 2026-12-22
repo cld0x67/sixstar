@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use super::{Message, Worker, deliver, words};
+use super::{Cause, Message, Worker, deliver, words};
 use crate::engine::hardware::Card;
 use crate::engine::saves::{Backup, Build, Error, Interrupted, Inventory, Kind, Recovery, Saves};
 use crate::engine::setup::Files;
@@ -129,8 +129,7 @@ impl Job {
     }
 
     fn manual_build(&self) -> Build {
-        // PLACEHOLDER(copy): removing a build must not disable backups or reuse its old version.
-        let unknown = "unknown";
+        // Removing a build must not disable backups or reuse its old version.
         let Some(id) = &self.settings.build else {
             return self
                 .updates
@@ -146,7 +145,7 @@ impl Job {
                     crate::engine::fetch::is_complete(self.data.path(), &files.larp)
                         .then(|| Build::chosen(&files, updates))
                 })
-                .unwrap_or_else(|| Build::official(unknown));
+                .unwrap_or_else(|| Build::official(Build::UNKNOWN));
         };
         let listed = self.updates.as_ref().and_then(|updates| {
             updates.with_lists(|lists| {
@@ -164,7 +163,7 @@ impl Job {
         Build {
             id: Some(id.clone()),
             name: listed.map_or_else(|| id.clone(), |build| build.name),
-            version: installed.map_or_else(|| unknown.into(), |build| build.version),
+            version: installed.map_or_else(|| Build::UNKNOWN.into(), |build| build.version),
         }
     }
 
@@ -242,7 +241,7 @@ impl Worker {
         let gone = if let Some(now) = self.save_context() {
             now.data != data || title_of(&now.folder) != Some(title) || !self.holds_data_folder()
         } else {
-            let folder = self.screen.folder.path();
+            let folder = self.screen.folder.beneath().path();
             self.state
                 .as_ref()
                 .is_some_and(|state| state.data_folder() != data)
@@ -379,8 +378,12 @@ impl Worker {
             // the lock taken.
             let on_mods = self.screen.page == Page::Mods;
             // A new folder has nothing to recover. Leave the first start and its build checks
-            // alone until the page actually asks for the inventory.
-            let unplayed = !self.more.has_private_saves(&context.data)
+            // alone until the page actually asks for the inventory, or the saves refused a Play:
+            // then only a look tells when they no longer do.
+            let refused =
+                self.saves.blocked.is_some() || matches!(self.failed_on(), Some(Cause::Saves));
+            let unplayed = !refused
+                && !self.more.has_private_saves(&context.data)
                 && context
                     .data
                     .join("save-store")
@@ -733,7 +736,7 @@ fn row(backup: &Backup) -> BackupRow {
         id: backup.identity(),
         date: backup.date(),
         bytes: backup.bytes,
-        detail: format!("{kind} {} {}", build.name, build.version),
+        detail: format!("{kind} {}", build.label()),
         set: if backup.private {
             format!("{} saves", build.name)
         } else {

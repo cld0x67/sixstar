@@ -11,13 +11,16 @@ use serde_json::{Value, json};
 
 use super::mods::Reply;
 use super::tests::{home_folders, parts_on};
-use super::{Event, Message, PortalError, Worker};
+use super::{After, Event, Message, PortalError, Worker};
+use crate::engine::hardware::Report;
 use crate::engine::list::{Accepted, Lists};
 use crate::engine::mods::{self, Error, Store};
+use crate::engine::setup::SetupError;
 use crate::engine::setup::tests::Key;
 use crate::engine::test_server::Server;
 use crate::engine::update::Updates;
 use crate::ui::SaveState;
+use crate::ui::Stage;
 use crate::ui::screen::ModAction;
 
 const LIST: &str = include_str!("../../../src/engine/list/built-in.json");
@@ -41,6 +44,171 @@ fn finish(worker: &mut Worker, rx: &mpsc::Receiver<Message>) {
         }
     }
     worker.show();
+}
+
+/// Adds the file at `path`, as a person does who chooses it and answers the warning.
+fn add(worker: &mut Worker, rx: &mpsc::Receiver<Message>, number: i32, path: &Path) {
+    worker.event(Event::Mod(ModAction::ChooseFile(number)));
+    worker.mod_reply(Reply::Chosen(number, Ok(Some(path.to_owned()))));
+    worker.mod_reply(Reply::Inspected(number, mods::inspect(path)));
+    worker.event(Event::Mod(ModAction::Confirm(number)));
+    assert!(worker.changing_mod(), "{}", path.display());
+    finish(worker, rx);
+}
+
+/// Presses Play and lets the start end, which these tests let fail.
+fn play(worker: &mut Worker, rx: &mpsc::Receiver<Message>) -> Stage {
+    worker.event(Event::Play);
+    assert!(worker.job.is_some(), "Play did nothing");
+    while worker.job.is_some() {
+        if let Message::Job(number, told) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+            worker.told(number, told);
+        }
+    }
+    worker.show();
+    worker.screen.stage.clone()
+}
+
+/// Local mods of one name are told apart by a number behind it wherever a person reads the name, and
+/// each keeps its own when another goes. In the store every file keeps the name it came with.
+#[test]
+fn local_mods_of_one_name_are_numbered_in_the_list_and_in_every_sentence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut worker, rx) = worker(&root, Lists::open(&root.join("config")));
+    for (number, name) in [(1, "lamp.asi"), (2, "LAMP.asi"), (3, "lamp.asi")] {
+        let file = root.join(format!("from-{number}")).join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, format!("mod {number}")).unwrap();
+        add(&mut worker, &rx, number, &file);
+    }
+    let names = |worker: &Worker| -> Vec<String> {
+        let cards = worker.screen.mods.cards.iter();
+        cards.map(|card| card.name.clone()).collect()
+    };
+    let problem = |worker: &Worker, at: usize| worker.screen.mods.cards[at].problem.clone();
+    assert_eq!(names(&worker), ["lamp.asi", "LAMP.asi (2)", "lamp.asi (3)"]);
+    assert_eq!(
+        problem(&worker, 2).as_deref(),
+        Some("lamp.asi (local) already uses lamp.asi.")
+    );
+
+    // The second one on in place of the first: the sentence names that one.
+    for (at, on) in [(0, false), (1, true)] {
+        let key = worker.screen.mods.cards[at].key.clone();
+        worker.event(Event::Mod(ModAction::Enable(key, on)));
+        finish(&mut worker, &rx);
+    }
+    assert_eq!(
+        problem(&worker, 2).as_deref(),
+        Some("LAMP.asi (2) (local) already uses lamp.asi.")
+    );
+
+    let first = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Remove(first)));
+    finish(&mut worker, &rx);
+    assert_eq!(names(&worker), ["LAMP.asi (2)", "lamp.asi (3)"]);
+    let store = Store::read(&root.join("data")).unwrap();
+    let data = worker.state.as_mut().unwrap().judge().unwrap();
+    for (item, file) in store.installed().iter().zip(["LAMP.asi", "lamp.asi"]) {
+        assert!(item.folder(&data).join(file).is_file(), "{}", item.name());
+    }
+}
+
+/// The sentence of a Play that a mod stopped leaves with that mod's fault, whichever way a person
+/// mends it, and not with another change. How a game ended is no such sentence.
+#[test]
+fn a_play_refused_for_a_mod_stops_saying_so_once_that_mod_is_mended() {
+    type Mend = fn(&mut Worker, &mpsc::Receiver<Message>, &Path);
+    let mends: [(&str, Mend); 4] = [
+        ("turned off", |worker, rx, _| {
+            let key = worker.screen.mods.cards[0].key.clone();
+            worker.event(Event::Mod(ModAction::Enable(key, false)));
+            finish(worker, rx);
+        }),
+        ("removed", |worker, rx, _| {
+            let key = worker.screen.mods.cards[0].key.clone();
+            worker.event(Event::Mod(ModAction::Remove(key)));
+            finish(worker, rx);
+        }),
+        ("removed and added again", |worker, rx, root| {
+            let key = worker.screen.mods.cards[0].key.clone();
+            worker.event(Event::Mod(ModAction::Remove(key)));
+            finish(worker, rx);
+            add(worker, rx, 9, &root.join("lamp.asi"));
+        }),
+        ("its file put back", |worker, _, root| {
+            let store = Store::read(&root.join("data")).unwrap();
+            let data = worker.state.as_mut().unwrap().judge().unwrap();
+            let file = store.installed()[0].folder(&data).join("lamp.asi");
+            fs::copy(root.join("lamp.asi"), file).unwrap();
+            worker.event(Event::OpenMods);
+            worker.show();
+        }),
+    ];
+    for (what, mend) in mends {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (mut worker, rx) = worker(&root, Lists::open(&root.join("config")));
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        });
+        // The setup's own look at the mods, before anything is downloaded.
+        worker.parts.prepare = |data, _, _, _, _| {
+            mods::active(&mods::Tools::find(data.path())?)?;
+            Err(SetupError::Cancelled)
+        };
+        for (number, name) in [(1, "lamp.asi"), (2, "beam.dll")] {
+            fs::write(root.join(name), name).unwrap();
+            add(&mut worker, &rx, number, &root.join(name));
+        }
+        let store = Store::read(&root.join("data")).unwrap();
+        let data = worker.state.as_mut().unwrap().judge().unwrap();
+        fs::remove_file(store.installed()[0].folder(&data).join("lamp.asi")).unwrap();
+        drop(data);
+
+        let refused = play(&mut worker, &rx);
+        assert_eq!(
+            refused,
+            Stage::Failed(
+                "lamp.asi is missing its file lamp.asi. Turn it off, or remove it and add it again."
+                    .to_owned()
+            ),
+            "{what}"
+        );
+        // Another mod is none of it.
+        let other = worker.screen.mods.cards[1].key.clone();
+        worker.event(Event::Mod(ModAction::Enable(other, false)));
+        finish(&mut worker, &rx);
+        worker.event(Event::OpenMods);
+        worker.show();
+        assert_eq!(worker.screen.stage, refused, "{what}: before it");
+
+        mend(&mut worker, &rx, &root);
+        assert_eq!(worker.screen.stage, Stage::Ready, "{what}");
+
+        let crashed = Stage::Crashed(vec!["the last line".to_owned()]);
+        worker.after = Some(After {
+            stage: crashed.clone(),
+            failure: None,
+            crash: None,
+            played: None,
+            no_backup: None,
+        });
+        let other = worker.screen.mods.cards.iter();
+        let other = other.filter(|card| card.name == "beam.dll");
+        let key = other.map(|card| card.key.clone()).next().unwrap();
+        worker.event(Event::Mod(ModAction::Enable(key, true)));
+        finish(&mut worker, &rx);
+        assert_eq!(worker.screen.stage, crashed, "{what}: a crash stays");
+        worker.quit();
+    }
 }
 
 #[test]
