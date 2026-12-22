@@ -545,6 +545,96 @@ fn a_damaged_backup_makes_room_without_losing_a_byte_or_a_sound_one() {
     assert_eq!(fs::read(drive.shared().join("settings.ini")).unwrap(), [1]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backup_nobody_can_read_or_move_holds_back_no_restore_and_no_start() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let allow = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for change in [
+        "unreadable file",
+        "unreadable record",
+        "read-only folder",
+        "linked folder for damaged ones",
+    ] {
+        let drive = Drive::new();
+        seed(&drive.shared());
+        let store = saves(&mut drive.open());
+        let mut written = Vec::new();
+        for number in 1..=5 {
+            fs::write(drive.shared().join("settings.ini"), [number]).unwrap();
+            written.insert(0, store.backup(&build(), Kind::Manual).unwrap().unwrap());
+        }
+        let base = drive.folders.data.join("save-store").join(TITLE);
+        let folder = written[4].contents().parent().unwrap().to_owned();
+        let outside = drive.game.with_file_name("elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        let locked = match change {
+            "unreadable file" => written[4].contents().join("settings.ini"),
+            "unreadable record" => folder.join("record.json"),
+            "read-only folder" => folder.clone(),
+            _ => {
+                symlink(&outside, base.join("set-aside")).unwrap();
+                let file = written[4].contents().join("settings.ini");
+                fs::write(&file, b"broken").unwrap();
+                file
+            }
+        };
+        let left = tree(&folder);
+        match change {
+            "unreadable file" | "unreadable record" => allow(&locked, 0o000),
+            "read-only folder" => allow(&locked, 0o555),
+            _ => {}
+        }
+        store.check().unwrap();
+        let result = store.restore(&written[1]);
+        assert!(result.is_ok(), "{change}: {result:?}");
+        assert_eq!(fs::read(drive.shared().join("settings.ini")).unwrap(), [4]);
+        store.check().unwrap();
+        drop(store.before(&build(), false).unwrap());
+        let rows = store.list().unwrap();
+        assert_eq!(rows[0].kind, Kind::BeforeVersion, "{change}");
+        assert_eq!(rows[1].kind, Kind::Safety, "{change}");
+        assert_eq!(rows[2..5], written[..3], "{change}");
+        assert!(!rows.contains(&written[3]), "{change}");
+        allow(&locked, 0o700);
+        assert_eq!(tree(&folder), left, "{change}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{change}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unreadable_version_record_or_other_set_never_stops_a_start() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let store = saves(&mut drive.open());
+    store.separate().unwrap();
+    store.before(&build(), false).unwrap().started().unwrap();
+    let base = drive.folders.data.join("save-store").join(TITLE);
+    let lock = |path: &Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    };
+    lock(&base.join("sets/larp").join(TITLE).join("settings.ini"));
+    write(&base.join(OsStr::from_bytes(b"caf\xe9")), b"mine");
+    let inventory = store.inspect().unwrap();
+    assert_eq!(inventory.stored, [String::new()]);
+    assert_eq!(inventory.backups.len(), 1);
+    let record = base.join("played/shared/larp");
+    lock(&record);
+    let session = store.before(&build(), false).unwrap();
+    session.started().unwrap();
+    drop(session);
+    fs::read(record).unwrap();
+    assert_eq!(store.list().unwrap(), inventory.backups);
+}
+
 #[test]
 fn a_backup_put_back_by_hand_can_be_restored_before_the_next_one_retires_it() {
     let drive = Drive::new();
@@ -608,6 +698,38 @@ fn starts_that_fail_never_push_older_backups_out() {
         fs::read(rows[0].contents().join("settings.ini")).unwrap(),
         b"later"
     );
+    // A copy of the same bytes for another version, or of another set, is no copy of these.
+    let next = Build::official("r3");
+    drop(store.before(&next, true).unwrap());
+    assert_eq!(store.list().unwrap()[0].build, next);
+    let own = store.separate().unwrap();
+    assert_eq!(tree(&own.title()), tree(&drive.shared()));
+    drop(own.before(&next, true).unwrap());
+    assert!(own.list().unwrap()[0].private);
+}
+
+#[test]
+fn a_file_a_person_put_into_an_old_backup_outlives_it() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let store = saves(&mut drive.open());
+    let mut written = Vec::new();
+    for _ in 0..5 {
+        written.insert(0, store.backup(&build(), Kind::Manual).unwrap().unwrap());
+    }
+    let folder = written[4].contents().parent().unwrap().to_owned();
+    write(&folder.join("notes.txt"), b"mine");
+    let left = tree(&folder);
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let aside = folder.parent().unwrap().with_file_name("set-aside");
+    let taken = aside.join(name).join("earlier");
+    write(&taken, b"kept");
+    let newest = store.backup(&build(), Kind::Manual).unwrap().unwrap();
+    let rows = store.list().unwrap();
+    assert_eq!(rows[0], newest);
+    assert_eq!(rows[1..], written[..4]);
+    assert_eq!(tree(&aside.join(format!("2-{name}"))), left);
+    assert_eq!(fs::read(taken).unwrap(), b"kept");
 }
 
 #[test]

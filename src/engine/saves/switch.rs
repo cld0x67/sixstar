@@ -453,10 +453,10 @@ impl Saves {
         let mut pending = None;
         let mut cleanup = None;
         for path in disk.children(&base)? {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or(Error::Recovery)?;
+            // The launcher's own names are ASCII.
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
             let (slot, verified, hash) = if let Some(hash) = name.strip_prefix("verified-") {
                 (&mut pending, true, hash)
             } else if let Some(hash) = name.strip_prefix("switch-") {

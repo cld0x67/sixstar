@@ -372,8 +372,11 @@ impl Saves {
                 let title = root.join(format!("{:08X}", self.id()));
                 match self.stores_progress(&title) {
                     Ok(false) => {}
-                    // A damaged set is there too; only a start on that very set refuses it.
-                    Ok(true) | Err(Error::Integrity | Error::Unsafe) => stored.push(id),
+                    // A damaged or unreadable set is there too; only a start on that very set
+                    // refuses it.
+                    Ok(true) | Err(Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                        stored.push(id);
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -477,7 +480,7 @@ impl Saves {
                 match self.disk.load::<Build>(&path) {
                     Ok((played, _)) => Some(played),
                     // A record nobody can read protects nothing: copy the saves again.
-                    Err(Error::Integrity) => None,
+                    Err(Error::Integrity | Error::File(_)) => None,
                     Err(error) => return Err(error),
                 }
             } else {

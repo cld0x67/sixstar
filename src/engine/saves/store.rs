@@ -1,6 +1,7 @@
 //! Backup identity covers both the file inventory and the set it belongs to. Ordering comes from
 //! the store, not from the wall clock, the folder enumeration order or a row number in the window.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -115,9 +116,9 @@ impl Saves {
         for path in self.disk.children(&folder)? {
             match self.read_backup(&path) {
                 Ok(backup) if backup.directory == path => list.push(backup),
-                // Renamed, copied, damaged or put here by hand: no backup to offer, and nothing
-                // the launcher may remove or wait for.
-                Ok(_) | Err(Error::Integrity | Error::Unsafe) => {}
+                // Renamed, copied, damaged, unreadable or put here by hand: no backup to offer, and
+                // nothing the launcher may remove or wait for.
+                Ok(_) | Err(Error::Integrity | Error::Unsafe | Error::File(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -203,7 +204,8 @@ impl Saves {
     }
 
     /// Only a new backup, already read back, may push an old one out. Only sound ones count: a
-    /// damaged one never takes the place of one that can be restored.
+    /// damaged one never takes the place of one that can be restored. One that cannot be read or
+    /// moved stays where it is: a restore already made waits for this, and so does every start.
     pub(super) fn rotate(&self, keep: Option<&str>) -> Result<()> {
         let list = self.backups()?;
         if list.len() <= KEEP {
@@ -213,7 +215,10 @@ impl Saves {
         for backup in list {
             match backup.verify(&self.disk) {
                 Ok(_) => sound.push(backup),
-                Err(Error::Integrity | Error::Unsafe) => self.set_aside(&backup)?,
+                Err(Error::Integrity | Error::Unsafe) => {
+                    moved(self.set_aside(&backup))?;
+                }
+                Err(Error::File(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -222,9 +227,8 @@ impl Saves {
             let old = oldest(&sound, keep)?.clone();
             // The record and the files are the launcher's; a third entry is a person's.
             if self.disk.children(&old.directory)?.len() > 2 {
-                self.set_aside(&old)?;
-            } else {
-                self.disk.rename(&old.directory, &trash)?;
+                moved(self.set_aside(&old))?;
+            } else if moved(self.disk.rename(&old.directory, &trash))? {
                 self.disk.remove(&trash)?;
             }
             sound.retain(|backup| *backup != old);
@@ -265,6 +269,16 @@ impl Saves {
             return Ok(false);
         };
         Ok(self.active()? == Some(copy))
+    }
+}
+
+/// Whether a backup left the list. A refusal that the next try would meet again is no error.
+fn moved(result: Result<()>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(Error::Unsafe) => Ok(false),
+        Err(Error::File(error)) if error.kind() == ErrorKind::PermissionDenied => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
