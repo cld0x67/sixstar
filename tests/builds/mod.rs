@@ -5,6 +5,7 @@
 
 mod install;
 mod lookup;
+mod selector;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -58,24 +59,26 @@ impl std::ops::Deref for Scratch {
 
 /// What the stand-in forge answers at a path.
 #[derive(Clone)]
-enum Answer {
+pub(crate) enum Answer {
     /// A body with status 200.
     Body(String),
     /// A file that can be asked for from the middle, under this entity tag.
     File(Vec<u8>),
+    /// A file whose every answer ends after this many bytes.
+    Cut(Vec<u8>, usize),
     Status(u16),
     /// Nothing for this long, then the body.
     Late(Duration, String),
 }
 
 /// A forge whose answers each test sets by path; a path it was not told of answers 404.
-struct Forge {
+pub(crate) struct Forge {
     server: Server,
     answers: Arc<Mutex<BTreeMap<String, Answer>>>,
 }
 
 impl Forge {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let answers: Arc<Mutex<BTreeMap<String, Answer>>> = Arc::default();
         let known = Arc::clone(&answers);
         let server = Server::start(move |_, request, stream| {
@@ -89,7 +92,7 @@ impl Forge {
         Self { server, answers }
     }
 
-    fn put(&self, path: &str, answer: Answer) {
+    pub(crate) fn put(&self, path: &str, answer: Answer) {
         self.answers
             .lock()
             .expect("the answers")
@@ -97,12 +100,12 @@ impl Forge {
     }
 
     /// The address of `path` on this forge, as a release names its archive.
-    fn address(&self, path: &str) -> String {
+    pub(crate) fn address(&self, path: &str) -> String {
         self.server.address(path.trim_start_matches('/'))
     }
 
     /// The paths asked for, in order.
-    fn asked(&self) -> Vec<String> {
+    pub(crate) fn asked(&self) -> Vec<String> {
         self.server
             .requests()
             .into_iter()
@@ -110,7 +113,7 @@ impl Forge {
             .collect()
     }
 
-    fn pace(&self) -> Pace {
+    pub(crate) fn pace(&self) -> Pace {
         Pace {
             connect: Duration::from_secs(60),
             answer: Duration::from_secs(60),
@@ -118,7 +121,7 @@ impl Forge {
         }
     }
 
-    fn conduct(&self) -> Conduct {
+    pub(crate) fn conduct(&self) -> Conduct {
         Conduct::through(self.server.door)
     }
 }
@@ -137,6 +140,7 @@ fn answer_with(
         None => head(stream, "404 Not Found", "Content-Length: 0\r\n"),
         Some(Answer::Body(text)) => body(stream, &text),
         Some(Answer::File(file)) => send_file(stream, request, &file, "\"v1\"", None),
+        Some(Answer::Cut(file, cut)) => send_file(stream, request, &file, "\"v1\"", Some(cut)),
         Some(Answer::Status(status)) => head(
             stream,
             &format!("{status} Refused"),
@@ -157,6 +161,9 @@ fn build(id: &str, repository: &str, executable: &str) -> Build {
         line: "A larp fork made for speed.".to_owned(),
         repository: repository.to_owned(),
         executable: executable.to_owned(),
+        tag_prefix: None,
+        archive_name: None,
+        archive_parts: None,
         systems: vec![System::Linux],
         makers: vec![],
         not_makers: vec![],
@@ -165,7 +172,12 @@ fn build(id: &str, repository: &str, executable: &str) -> Build {
 
 /// A release as GitHub's and Forgejo's lists write it, with a field or two of theirs that a
 /// lookup leaves aside; each asset is its name, its size and its address.
-fn release(tag: &str, prerelease: bool, published: &str, assets: &[(&str, u64, String)]) -> Value {
+pub(crate) fn release(
+    tag: &str,
+    prerelease: bool,
+    published: &str,
+    assets: &[(&str, u64, String)],
+) -> Value {
     let assets: Vec<Value> = assets
         .iter()
         .map(|(name, size, address)| {
@@ -225,7 +237,7 @@ fn zip_of(entries: &[Packed<'_>]) -> Vec<u8> {
 
 /// Serves one release of `repository` holding `archive` as its one asset, and gives what a lookup
 /// finds for it.
-fn serve(forge: &Forge, repository: &str, tag: &str, published: &str, archive: &[u8]) -> Release {
+fn serve(forge: &Forge, build: &Build, tag: &str, published: &str, archive: &[u8]) -> Release {
     let path = format!("/files/{tag}/fast-win64.zip");
     forge.put(&path, Answer::File(archive.to_vec()));
     let size = archive.len() as u64;
@@ -235,10 +247,12 @@ fn serve(forge: &Forge, repository: &str, tag: &str, published: &str, archive: &
         published,
         &[("fast-win64.zip", size, forge.address(&path))]
     )]);
-    forge.put(&releases_path(repository), Answer::Body(list.to_string()));
-    let fast = build("fast", repository, "bin/run.exe");
+    forge.put(
+        &releases_path(&build.repository),
+        Answer::Body(list.to_string()),
+    );
     Newest::default()
-        .look_up_with(&forge.pace(), &fast, &Cancel::default())
+        .look_up_with(&forge.pace(), build, &Cancel::default())
         .expect("find the release")
         .clone()
 }
@@ -280,9 +294,17 @@ fn expected(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The folders below `tools/build-<id>/` that can be taken for a version.
+/// Folder keys for the two fixture sources, computed independently from their JSON.
+fn key(id: &str) -> &'static str {
+    match id {
+        "fast" => "bbb4f76577360588cc16678bf4d6997075963af911dbbe3393a11d41420133ee",
+        "other" => "5944ac24397eba474ed563462ac58f0c5a143c9bd81eeebcdcc66444347af595",
+        _ => panic!("unknown fixture {id}"),
+    }
+}
+
 fn versions(data: &Path, id: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(data.join("tools").join(format!("build-{id}"))) else {
+    let Ok(entries) = fs::read_dir(data.join("tools").join(format!("maker-{}", key(id)))) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries

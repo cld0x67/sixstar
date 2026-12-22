@@ -124,6 +124,8 @@ pub struct Ready {
 /// Why the list in use cannot give the start what it needs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilesError {
+    #[error("the build {id} chosen to start is not installed")]
+    BuildNotInstalled { id: String },
     #[error("the signed list names no larp for Windows")]
     NoLarpForWindows,
     /// The list's larps for Windows differ by card maker, and none is for this card's.
@@ -173,6 +175,22 @@ impl Files {
         updates.with_start(card.and_then(CardMaker::of), |list, kept| {
             Self::from_list(list, &kept)
         })
+    }
+
+    /// Only the official package has a Windows start.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError`] for another choice or unavailable official files.
+    pub fn for_start_chosen(
+        updates: &Updates,
+        card: Option<&Card>,
+        build: Option<&str>,
+    ) -> Result<Self, FilesError> {
+        if let Some(id) = build {
+            return Err(FilesError::BuildNotInstalled { id: id.to_owned() });
+        }
+        Self::for_start(updates, card)
     }
 
     /// The files of `list` with the larp of `kept`.

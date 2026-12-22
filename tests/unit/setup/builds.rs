@@ -13,6 +13,9 @@ fn write_all(root: &Path, files: &[(&str, &str)]) {
 
 fn installed(id: &str, version: &str, root: &Path, executable: &str) -> Build {
     Build {
+        source: [1; 32].into(),
+        sha256: [2; 32].into(),
+        fraction: String::new(),
         id: id.to_owned(),
         version: version.to_owned(),
         published: 1,
@@ -42,7 +45,8 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
 
     let fast = installed("fast", "v1", &release, "bin/run.exe");
     let exe = prepare_build_in(&data, &fast, &sdl3).expect("make the build's folder");
-    let folder = data.join("tools/.setup/builds/fast/v1");
+    let prepared = data.join("tools/.setup/makers").join("01".repeat(32));
+    let folder = prepared.join("v1");
     assert_eq!(exe, folder.join("bin/run.exe"));
     let link = |target: PathBuf| format!("link {}", target.display());
     assert_eq!(
@@ -87,7 +91,7 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
     );
     let exe = prepare_build_in(&data, &installed("top", "v2", &top, "start.exe"), &sdl3)
         .expect("make the other build's folder");
-    let folder = data.join("tools/.setup/builds/top/v2");
+    let folder = prepared.join("v2");
     assert_eq!(exe, folder.join("start.exe"));
     assert_eq!(
         kinds(&folder),
@@ -109,7 +113,7 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
         matches!(&result, Err(SetupError::Incomplete { part: Part::ControllerSupport, missing }) if missing == Path::new("SDL3.dll")),
         "{result:?}"
     );
-    assert!(!data.join("tools/.setup/builds/other").exists());
+    assert!(!prepared.join("v3").exists());
 }
 
 /// With a build chosen, the setup names that build in larp's place, fetches the
@@ -183,7 +187,7 @@ fn a_chosen_build_is_made_ready_in_larps_place_and_larps_release_is_not_fetched(
     assert!(!fixture.data.join("tools/.setup/larp").exists());
 
     let tools = fixture.data.join("tools");
-    let folder = tools.join(".setup/builds/fast/v1");
+    let folder = tools.join(".setup/makers").join("01".repeat(32)).join("v1");
     assert_eq!(ready.larp_exe, folder.join("fast.exe"));
     assert_eq!(
         fs::read(&ready.larp_exe).expect("the build's executable"),

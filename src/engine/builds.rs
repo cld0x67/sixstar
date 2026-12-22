@@ -1,12 +1,10 @@
 //! Builds beside larp's official release, each from its maker's newest release in the repository
 //! the signed list names.
 //!
-//! A build's version lies in `tools/build-<id>/<version>/` as [`fetch`] leaves it, downloaded
-//! without a SHA-256 of the list's, because the maker's newest release decides the files; the
-//! unpacking rules keep all of it inside that folder. `tools/build-<id>/.installed.json` names the
-//! version in use and is replaced with one rename once a new version is complete and its executable
-//! found, so a failed, cancelled or killed update leaves the version before in use. One install or
-//! removal at a time works on the builds of a data folder.
+//! A source has its own `tools/maker-<digest>/`, including unfinished downloads. Its
+//! `.installed.json` names the source and version in use. Only a complete version with the
+//! selected executable replaces it, with one rename. A maker's checksums protect transfers,
+//! not against the maker: the signed list pins no digest for these downloads.
 
 mod release;
 
@@ -17,44 +15,89 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
-use crate::engine::fetch::{self, Archive, Cancel, Conduct, FetchError, Progress, Unpinned};
-use crate::engine::list::Build;
+use crate::engine::fetch::{
+    self, Archive, Cancel, Conduct, Download, FetchError, Progress, Sha256, Unpinned,
+};
+use crate::engine::list::{self, Build};
 use crate::engine::state::DataFolder;
 
-pub(crate) use release::Pace;
+pub(crate) use release::{Pace, is_archive};
 
 const TOOLS: &str = "tools";
-/// Before a build's id in its folder's name, so that no id takes the name of another tool.
-const FOLDER_START: &str = "build-";
 const INSTALLED: &str = ".installed.json";
 const INSTALLED_NEW: &str = ".installed.json.new";
 const CLAIM: &str = ".builds.lock";
-/// Where the start's folder of links for each build lies, one per version.
-const PREPARED: &str = "tools/.setup/builds";
+const PREPARED: &str = "tools/.setup/makers";
+
+/// The signed fields that identify which code the person agreed to install.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    id: String,
+    pub(crate) repository: String,
+    executable: String,
+    tag_prefix: Option<String>,
+    archive_name: Option<String>,
+    archive_parts: Option<u16>,
+    /// Fields a newer launcher wrote. The settings keep them, and such a source equals none that
+    /// this launcher reads from the list, so it proves nothing here.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+impl Source {
+    /// Display text, list order, eligibility and the release version do not select a source.
+    pub fn of(build: &Build) -> Self {
+        Self {
+            id: build.id.clone(),
+            repository: build.repository.clone(),
+            executable: build.executable.clone(),
+            tag_prefix: build.tag_prefix.clone(),
+            archive_name: build.archive_name.clone(),
+            archive_parts: build.archive_parts,
+            unknown: Map::new(),
+        }
+    }
+
+    /// A fixed-length, case-independent folder key. The record also holds the fields themselves.
+    pub fn key(&self) -> Sha256 {
+        let bytes = serde_json::to_vec(self).expect("a source holds only strings and a count");
+        let mut sum = [0; 32];
+        sum.copy_from_slice(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes).as_ref());
+        sum.into()
+    }
+}
 
 /// A build's newest release, as its repository names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     /// Its tag, which names the version's folder.
     pub version: String,
-    /// When its maker published it, in seconds since 1970.
+    /// Whole seconds since 1970, then decimal digits without trailing zeroes.
     pub published: u64,
+    pub fraction: String,
     /// The name of its one archive.
     pub asset: String,
     /// The archive's size in bytes, as the release names it.
     pub size: u64,
-    pub(crate) address: String,
+    pub(crate) source: Sha256,
+    pub(crate) download: Download,
     pub(crate) archive: Archive,
 }
 
 /// The installed version of a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
+    /// The source key also separates the prepared links of otherwise identical versions.
+    pub source: Sha256,
+    /// Identifies the downloaded bytes, not a signed checksum.
+    pub sha256: Sha256,
     pub id: String,
     pub version: String,
-    /// When its maker published it, in seconds since 1970.
+    /// Whole seconds since 1970, then decimal digits without trailing zeroes.
     pub published: u64,
+    pub fraction: String,
     /// The folder of the release that holds the executable: its files, or their one folder.
     pub root: PathBuf,
     /// The executable's path below `root`, as the list names it.
@@ -79,7 +122,7 @@ impl Newest {
     }
 
     /// Asks the build's repository for its newest release that is no test release, and keeps it.
-    /// A lookup that fails keeps the release found before and gives its reason.
+    /// An unavailable repository leaves the last offer alone. A refused release withdraws it.
     ///
     /// Blocks until the repository answered, so it belongs on a thread of its own, outside any
     /// async runtime.
@@ -93,9 +136,31 @@ impl Newest {
         build: &Build,
         cancel: &Cancel,
     ) -> Result<&Release, LookupError> {
-        let found = release::newest(pace, build, cancel)?;
+        let found = release::newest(pace, build, cancel).inspect_err(|error| {
+            if error.withdraws_offer()
+                || self
+                    .get(&build.id)
+                    .is_some_and(|old| old.source != Source::of(build).key())
+            {
+                self.0.remove(&build.id);
+            }
+        })?;
         let kept = self.0.entry(build.id.clone()).insert_entry(found);
         Ok(kept.into_mut())
+    }
+}
+
+impl LookupError {
+    pub(crate) fn withdraws_offer(&self) -> bool {
+        matches!(
+            self,
+            Self::NoArchive { .. }
+                | Self::SeveralArchives { .. }
+                | Self::BadVersion { .. }
+                | Self::Unreadable { refused: true, .. }
+                | Self::NoRelease { .. }
+                | Self::Repository { .. }
+        )
     }
 }
 
@@ -103,7 +168,10 @@ impl Newest {
 /// no version is installed.
 pub fn offer(release: &Release, installed: Option<&Installed>) -> Option<Offer> {
     let newer = installed.is_none_or(|installed| {
-        installed.version != release.version && release.published > installed.published
+        installed.source != release.source
+            || (installed.version != release.version
+                && (release.published, &release.fraction)
+                    > (installed.published, &installed.fraction))
     });
     newer.then(|| Offer {
         version: release.version.clone(),
@@ -114,19 +182,15 @@ pub fn offer(release: &Release, installed: Option<&Installed>) -> Option<Offer> 
 /// The build's installed version, when one is complete in the data folder and holds the executable
 /// the list names for it. Asks no network and changes nothing.
 pub fn installed(data_folder: &Path, build: &Build) -> Option<Installed> {
-    let name = folder_name(&build.id)?;
-    let text = fs::read(data_folder.join(TOOLS).join(&name).join(INSTALLED)).ok()?;
-    let record: Record = serde_json::from_slice(&text).ok()?;
-    let files = fetch::complete_files(data_folder, &name, &record.version)?;
+    let source = Source::of(build);
+    let key = source.key();
+    let name = folder_name(build, key).ok()?;
+    let folder = data_folder.join(TOOLS).join(name);
+    let record = Record::read(&folder, &source).ok()??;
+    let files = fetch::complete_files(&folder.join(record.slot()), record.sha256)?;
     let executable = PathBuf::from(&build.executable);
     let root = release_root(&files, &executable).ok()?;
-    Some(Installed {
-        id: build.id.clone(),
-        version: record.version,
-        published: record.published,
-        root,
-        executable,
-    })
+    Some(record.installed(key, root, executable))
 }
 
 /// Installs the release as the build's version in use, beside larp and every other build, and
@@ -160,101 +224,195 @@ pub(crate) fn install_with(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Installed, InstallError> {
-    let name = folder_name(&build.id).ok_or_else(|| InstallError::BadId {
-        id: build.id.clone(),
-    })?;
+    let source = Source::of(build);
+    let key = source.key();
+    let name = folder_name(build, key)?;
     let _claim = Claim::acquire(data_folder)?;
+    if release.source != key {
+        return Err(InstallError::Source {
+            id: build.id.clone(),
+        });
+    }
+    let folder = data_folder.join(TOOLS).join(&name);
+    let previous = Record::read(&folder, &source)?;
+    // Two tags differing only in case can name the same folder on disk.
+    let alternate = previous
+        .as_ref()
+        .is_some_and(|old| !old.alternate && old.version.eq_ignore_ascii_case(&release.version));
     let unpinned = Unpinned {
-        name: name.clone(),
+        name,
         version: release.version.clone(),
-        address: release.address.clone(),
+        alternate,
+        download: release.download.clone(),
         size: release.size,
         archive: release.archive,
     };
-    let fetched = fetch::fetch_unpinned(conduct, data_folder, &unpinned, cancel, progress);
-    let files = fetched.map_err(|source| match source {
+    let failed = |source| match source {
         FetchError::Cancelled => InstallError::Cancelled,
         source => InstallError::Fetch {
             id: build.id.clone(),
             version: release.version.clone(),
             source: Box::new(source),
         },
-    })?;
-    let folder = data_folder.join(TOOLS).join(&name);
-    let executable = PathBuf::from(&build.executable);
-    let root = match release_root(&files, &executable) {
-        Ok(root) => root,
-        Err(missing) => {
-            // A release the build cannot start from takes space for nothing.
-            if let Err(_leftover) = fs::remove_dir_all(folder.join(&release.version)) {}
-            let (id, version) = (build.id.clone(), release.version.clone());
-            let executable = build.executable.clone();
-            return Err(match missing {
-                Missing::Nowhere => InstallError::NoExecutable {
-                    id,
-                    version,
-                    executable,
-                },
-                Missing::Twice => InstallError::TwoExecutables {
-                    id,
-                    version,
-                    executable,
-                },
-            });
-        }
     };
-    if cancel.is_cancelled() {
-        return Err(InstallError::Cancelled);
-    }
+    let (files, sha256) =
+        fetch::fetch_unpinned(conduct, data_folder, &unpinned, cancel, progress).map_err(failed)?;
     let record = Record {
+        source,
         version: release.version.clone(),
         published: release.published,
+        fraction: release.fraction.clone(),
+        alternate,
+        sha256,
     };
-    write_record(&folder, &record)?;
-    clear_others(&folder, &record.version);
-    clear_others(&prepared_folder(data_folder, &build.id), &record.version);
-    Ok(Installed {
-        id: build.id.clone(),
-        version: record.version,
-        published: record.published,
-        root,
-        executable,
-    })
+    let slot = record.slot();
+    let candidate = folder.join(&slot);
+    let executable = PathBuf::from(&build.executable);
+    let root = release_root(&files, &executable).map_err(|missing| {
+        if let Err(_leftover) = fs::remove_dir_all(&candidate) {}
+        let (id, version) = (build.id.clone(), release.version.clone());
+        let executable = build.executable.clone();
+        match missing {
+            Missing::Nowhere => InstallError::NoExecutable {
+                id,
+                version,
+                executable,
+            },
+            Missing::Twice => InstallError::TwoExecutables {
+                id,
+                version,
+                executable,
+            },
+        }
+    })?;
+    if let Some(old) = previous
+        && old.version == record.version
+        && old.sha256 == sha256
+        && old.published == record.published
+        && old.fraction == record.fraction
+        && let Some(current) = installed(data_folder, build)
+        && fetch::same_build(&folder.join(old.slot()), &candidate, cancel, progress)
+            .map_err(failed)?
+    {
+        clear_others(&folder, &old.slot());
+        return Ok(current);
+    }
+    write_record(&folder, &record, cancel)?;
+    clear_others(&folder, &slot);
+    clear_others(&prepared_folder(data_folder, key), &record.version);
+    Ok(record.installed(key, root, executable))
 }
 
-/// Removes every installed file of the build with this id, below the data folder's tools, and
-/// nothing else.
-pub fn remove(data_folder: &DataFolder, id: &str) -> Result<(), InstallError> {
-    remove_in(data_folder.path(), id)
+/// Removes only this source's files. Other sources of the same id keep their own versions.
+///
+/// # Errors
+///
+/// [`InstallError`] if the id is invalid, the folder is busy or removal fails.
+pub fn remove(data_folder: &DataFolder, build: &Build) -> Result<(), InstallError> {
+    remove_in(data_folder.path(), build)
 }
 
-pub(crate) fn remove_in(data_folder: &Path, id: &str) -> Result<(), InstallError> {
-    let name = folder_name(id).ok_or_else(|| InstallError::BadId { id: id.to_owned() })?;
+fn remove_in(data_folder: &Path, build: &Build) -> Result<(), InstallError> {
+    let key = Source::of(build).key();
+    let name = folder_name(build, key)?;
     let _claim = Claim::acquire(data_folder)?;
+    remove_files(data_folder, &name, key)
+}
+
+/// Removes the installation a person was shown, and refuses when another one is published by now.
+pub(crate) fn remove_confirmed(
+    data_folder: &Path,
+    build: &Build,
+    expected: &Installed,
+) -> Result<(), InstallError> {
+    let key = Source::of(build).key();
+    let name = folder_name(build, key)?;
+    let _claim = Claim::acquire(data_folder)?;
+    if installed(data_folder, build).as_ref() != Some(expected) {
+        return Err(InstallError::Source {
+            id: build.id.clone(),
+        });
+    }
+    remove_files(data_folder, &name, key)
+}
+
+/// The caller holds the claim.
+fn remove_files(data_folder: &Path, name: &str, key: Sha256) -> Result<(), InstallError> {
     let folder = data_folder.join(TOOLS).join(name);
     // Without its record the build counts as not installed, whatever a kill leaves of the rest.
     remove_file(&folder.join(INSTALLED))?;
     remove_folder(&folder)?;
-    remove_folder(&prepared_folder(data_folder, id))
+    remove_folder(&prepared_folder(data_folder, key))
 }
 
-/// The folder below which the start's folder of links for each version of the build lies.
-pub(crate) fn prepared_folder(data_folder: &Path, id: &str) -> PathBuf {
-    data_folder.join(PREPARED).join(id)
+pub(crate) fn prepared_folder(data_folder: &Path, key: Sha256) -> PathBuf {
+    data_folder.join(PREPARED).join(key.to_string())
 }
 
-/// `build-<id>`, when the id alone is a plain name too: it also names a folder of its own below
-/// [`PREPARED`].
-fn folder_name(id: &str) -> Option<String> {
-    let name = format!("{FOLDER_START}{id}");
-    (fetch::is_plain_name(id) && fetch::is_plain_name(&name)).then_some(name)
+fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallError> {
+    if !fetch::is_plain_name(&build.id) {
+        return Err(InstallError::BadId {
+            id: build.id.clone(),
+        });
+    }
+    Ok(format!("maker-{key}"))
 }
 
-/// What `.installed.json` holds.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Record {
+    source: Source,
     version: String,
     published: u64,
+    fraction: String,
+    alternate: bool,
+    sha256: Sha256,
+}
+
+impl Record {
+    /// Nothing also where the record does not prove an installation of this source: nothing starts
+    /// from it, and a fresh install replaces it.
+    fn read(folder: &Path, source: &Source) -> Result<Option<Self>, InstallError> {
+        let path = folder.join(INSTALLED);
+        match fs::symlink_metadata(folder) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(InstallError::Source {
+                    id: source.id.clone(),
+                });
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(on_disk(folder, error)),
+        }
+        let Some(bytes) = list::read_whole(&path, release::MAX_ANSWER + list::MAX_LIST)
+            .map_err(|error| on_disk(&path, error))?
+        else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_slice(&bytes).ok().filter(|record: &Self| {
+            record.source == *source
+                && fetch::is_plain_name(&record.version)
+                && !record.fraction.ends_with('0')
+                && record.fraction.bytes().all(|byte| byte.is_ascii_digit())
+        }))
+    }
+
+    fn slot(&self) -> String {
+        fetch::build_slot(&self.version, self.alternate)
+    }
+
+    fn installed(self, source: Sha256, root: PathBuf, executable: PathBuf) -> Installed {
+        Installed {
+            source,
+            sha256: self.sha256,
+            id: self.source.id,
+            version: self.version,
+            published: self.published,
+            fraction: self.fraction,
+            root,
+            executable,
+        }
+    }
 }
 
 enum Missing {
@@ -286,21 +444,24 @@ fn only_folder(files: &Path) -> Option<PathBuf> {
 }
 
 /// Replaces the record with one rename, after its bytes are on the disk.
-fn write_record(folder: &Path, record: &Record) -> Result<(), InstallError> {
+fn write_record(folder: &Path, record: &Record, cancel: &Cancel) -> Result<(), InstallError> {
     let (path, new) = (folder.join(INSTALLED), folder.join(INSTALLED_NEW));
+    remove_file(&new)?;
     let write = || -> io::Result<()> {
-        let mut file = File::create(&new)?;
-        serde_json::to_writer(&mut file, record)?;
-        file.flush()?;
-        file.sync_all()?;
-        fs::rename(&new, &path)?;
-        // Windows cannot open a folder as a file; its renames need no flush of the folder.
-        if let Ok(folder) = File::open(folder) {
-            folder.sync_all()?;
-        }
-        Ok(())
+        let mut file = File::create_new(&new)?;
+        file.write_all(&serde_json::to_vec(record)?)?;
+        file.sync_all()
     };
-    write().map_err(|source| on_disk(&path, source))
+    write().map_err(|source| on_disk(&new, source))?;
+    if cancel.is_cancelled() {
+        return Err(InstallError::Cancelled);
+    }
+    fs::rename(&new, &path).map_err(|source| on_disk(&path, source))?;
+    #[cfg(target_os = "linux")]
+    File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|source| on_disk(folder, source))?;
+    Ok(())
 }
 
 /// Deletes everything in the folder but the version in use, its claim, its work and the record:
@@ -404,7 +565,12 @@ pub enum LookupError {
     #[error("{address} sent no whole answer within {limit} ms")]
     Slow { address: String, limit: u128 },
     #[error("{address} sent no release list: {detail}")]
-    Unreadable { address: String, detail: String },
+    Unreadable {
+        address: String,
+        detail: String,
+        /// A release list was received but cannot authorize a package.
+        refused: bool,
+    },
     #[error("{repository} has no release that is not a test release")]
     NoRelease { repository: String },
     #[error("the release {version:?} of {repository} cannot be a folder name")]
@@ -434,6 +600,8 @@ pub enum InstallError {
     Busy,
     #[error("the build id {id:?} cannot be part of a folder name")]
     BadId { id: String },
+    #[error("the release was selected for a different source of {id:?}")]
+    Source { id: String },
     #[error("cannot get {id} {version:?}: {source}")]
     Fetch {
         id: String,
@@ -460,4 +628,4 @@ pub enum InstallError {
 
 #[cfg(test)]
 #[path = "../../tests/builds/mod.rs"]
-mod tests;
+pub(crate) mod tests;

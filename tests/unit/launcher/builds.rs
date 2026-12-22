@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
+use crate::engine::builds::tests::{Answer as Response, Forge, release};
 use crate::engine::builds::{self as engine_builds, InstallError, LookupError, Release};
 use crate::engine::fetch::{self, Archive, Progress as Fetched, Step};
 use crate::engine::find;
@@ -40,6 +41,22 @@ type Refusal = fn(&Build) -> LookupError;
 const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
 /// larp's release that the built-in list names for an AMD, NVIDIA or Intel card on Linux.
 const OFFICIAL: &str = "v1.3.1";
+const FAST: &str = "0270732ba77ca4a202e5daac5bd19ea4ae7449cf14b1b4b311094939890f0e8d";
+
+fn folder(id: &str) -> String {
+    let source = match id {
+        "fast" => FAST,
+        "wide" => "4479dcd9595111890f7bca727eeff0d8ae8f05285f1c6959b6f21bd675ea18a0",
+        "other" => "f0eef928af04ad145d1b8c4380ce379e3a5ddcbbb60b3ef3a2818eb2cc31cf90",
+        "pad" => "18b8e4bcf16221634075574391fc36e5e2ea49f37ed6b0fb1943dce27ba1fcea",
+        "plain" => "8d8b8a87a3cd02b2c79f0de045febed2a8de7dc85d0bfd6b6de128547870cdd5",
+        "fast-moved" => "bfa8dca2ae96505eefe5cab1db340931e0e6df744ecf2605dde81811093276bd",
+        "wide-moved" => "226791d1961feed10922642262ad25cd6aaea68aa8236ecd8d8aad68175f82b8",
+        "other-exe" => "47d4efb470c349cbe0960bc38db91b11364f458a466562a28a713f62e0b48d4e",
+        _ => panic!("unknown source {id}"),
+    };
+    format!("tools/maker-{source}")
+}
 
 /// The folders of one test, with the game's two paths kept in the settings.
 struct Fixture {
@@ -66,6 +83,10 @@ impl Fixture {
 
     fn settings(&self) -> Settings {
         Settings::load(&self.folders.config).settings
+    }
+
+    fn warned(&self) -> BTreeSet<String> {
+        self.settings().warned_sources.into_keys().collect()
     }
 
     fn data(&self) -> &Path {
@@ -156,9 +177,11 @@ fn served_of(version: &str, published: u64, entries: &[(&str, &[u8])]) -> Served
     let release = Release {
         version: version.to_owned(),
         published,
+        fraction: String::new(),
         asset: asset.clone(),
         size: archive.len() as u64,
-        address: server.address(&asset),
+        source: FAST.parse().expect("Fast's source key"),
+        download: fetch::Download::Single(server.address(&asset)),
         archive: Archive::Zip,
     };
     Served { release, server }
@@ -167,9 +190,12 @@ fn served_of(version: &str, published: u64, entries: &[(&str, &[u8])]) -> Served
 /// A look-up that finds `release` and counts the asks.
 fn finding(release: &Release, asked: &Arc<AtomicUsize>) -> Arc<LookUp> {
     let (release, asked) = (release.clone(), Arc::clone(asked));
-    Arc::new(move |_: &Build, _: &fetch::Cancel| {
+    Arc::new(move |build: &Build, _: &fetch::Cancel| {
         asked.fetch_add(1, Ordering::SeqCst);
-        Ok(release.clone())
+        Ok(Release {
+            source: engine_builds::Source::of(build).key(),
+            ..release.clone()
+        })
     })
 }
 
@@ -593,16 +619,13 @@ fn a_build_is_installed_after_its_warning_and_the_choice_of_it_is_kept() {
     assert_eq!(settled.builds.cards.get(1), Some(&listed("fast", "Fast")));
     assert_eq!(settled.builds.chosen, 0);
     assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was asked");
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
     assert_eq!(fixture.settings().build, None);
-    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert_eq!(fixture.warned(), BTreeSet::new());
 
     install_fast(&mut run, "v1");
     assert_eq!(asked.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
     // Installed, larp's official release is still the one Play starts.
     assert_eq!(run.settled().builds.chosen, 0);
 
@@ -642,7 +665,7 @@ fn play_with_the_chosen_builds_files_gone_is_refused_with_its_name() {
     run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
 
-    fs::remove_dir_all(fixture.data().join("tools/build-fast")).expect("remove Fast's files");
+    fs::remove_dir_all(fixture.data().join(folder("fast"))).expect("remove Fast's files");
     run.handle(Event::Play);
     let refused = run.until("Play refused", |screen| {
         matches!(screen.stage, Stage::Failed(_))
@@ -835,11 +858,17 @@ fn a_newer_release_is_offered_and_its_update_replaces_the_build_once_whole() {
     });
     assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(
-        fs::read(fixture.data().join("tools/build-fast/v2/files/bin/run.exe")).expect("v2's exe"),
+        fs::read(
+            fixture
+                .data()
+                .join(folder("fast"))
+                .join("v2/files/bin/run.exe")
+        )
+        .expect("v2's exe"),
         b"run v2"
     );
     assert!(
-        !fixture.data().join("tools/build-fast/v1").exists(),
+        !fixture.data().join(folder("fast")).join("v1").exists(),
         "v1 stays"
     );
 }
@@ -893,8 +922,8 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     });
     assert_eq!(removed.builds.chosen, 1);
     assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
-    assert!(!fixture.data().join("tools/build-fast").exists());
-    assert!(fixture.data().join("tools/build-wide").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
+    assert!(fixture.data().join(folder("wide")).exists());
     assert_eq!(
         removed.builds.cards.get(2).map(|card| card.installed),
         Some(true)
@@ -983,7 +1012,7 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
             ..listed("fast", "Fast")
         })
     );
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
     assert!(
         !matches!(after.stage, Stage::Blocked(_)),
         "{:?}",
@@ -1040,7 +1069,7 @@ fn while_play_gets_ready_builds_do_not_change_and_say_why() {
     assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was asked");
     assert_eq!(settled.builds.cards.get(1), Some(&listed("fast", "Fast")));
     assert!(!settled.builds.checking);
-    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert_eq!(fixture.warned(), BTreeSet::new());
 
     run.handle(Event::CancelGetting);
     let ended = run.until("the setup ended", |screen| {
@@ -1130,7 +1159,7 @@ fn an_install_looking_up_its_release_shows_the_work_and_can_be_cancelled() {
             ..listed("fast", "Fast")
         })
     );
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
     assert!(
         !matches!(after.stage, Stage::Blocked(_)),
         "{:?}",
@@ -1186,7 +1215,7 @@ fn a_failed_install_says_why_and_keeps_the_build_as_it_was() {
             ..listed("fast", "Fast")
         })
     );
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
 }
 
 /// With the folders held by another launcher, the Builds page says why it cannot change.
@@ -1227,8 +1256,8 @@ fn the_builds_page_says_why_when_another_launcher_holds_the_folders() {
     ));
     let settled = second.settled();
     assert_eq!(settled.builds.cards.get(1).and_then(|card| card.work), None);
-    assert!(!fixture.data().join("tools/build-fast").exists());
-    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert!(!fixture.data().join(folder("fast")).exists());
+    assert_eq!(fixture.warned(), BTreeSet::new());
     drop(second);
     drop(first);
 }
@@ -1418,10 +1447,10 @@ fn a_stale_consent_after_a_list_refresh_installs_nothing_and_a_fresh_one_install
     let screen = direct.screen();
     assert_eq!(asked.load(Ordering::SeqCst), 0, "a host was asked");
     assert!(direct.worker.shelf.work.is_none());
-    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert_eq!(fixture.warned(), BTreeSet::new());
     assert_eq!(fixture.settings().build, None);
-    assert!(!fixture.data().join("tools/build-fast").exists());
-    assert!(!fixture.data().join("tools/build-other").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
+    assert!(!fixture.data().join(folder("other")).exists());
     let card = &screen.builds.cards[1];
     assert_eq!(card.id, BuildRef::Id("other".to_owned()));
     assert!(card.ask_first);
@@ -1450,12 +1479,9 @@ fn a_stale_consent_after_a_list_refresh_installs_nothing_and_a_fresh_one_install
     });
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["other".to_owned()])
-    );
-    assert!(fixture.data().join("tools/build-other").exists());
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert_eq!(fixture.warned(), BTreeSet::from(["other".to_owned()]));
+    assert!(fixture.data().join(folder("other")).exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
 }
 
 /// A card-maker refresh that drops a build from the offered cards leaves a question about
@@ -1510,6 +1536,7 @@ fn a_stale_consent_after_a_card_maker_refresh_acts_on_nothing_and_a_current_one_
 
     // The card maker changes to NVIDIA: Pad is no longer offered and Plain still is.
     direct.worker.known_card = Some(card(Maker::Nvidia));
+    direct.worker.report.as_mut().unwrap().card = Some(card(Maker::Nvidia));
     let screen = direct.screen();
     assert_eq!(screen.builds.cards.len(), 2);
     assert_eq!(screen.builds.cards[1].id, BuildRef::Id("plain".to_owned()));
@@ -1534,10 +1561,10 @@ fn a_stale_consent_after_a_card_maker_refresh_acts_on_nothing_and_a_current_one_
     let screen = direct.screen();
     assert_eq!(asked.load(Ordering::SeqCst), asked_before);
     assert!(direct.worker.shelf.work.is_none());
-    assert!(fixture.data().join("tools/build-pad/v1").exists());
-    assert!(fixture.data().join("tools/build-plain/v1").exists());
+    assert!(fixture.data().join(folder("pad")).join("v1").exists());
+    assert!(fixture.data().join(folder("plain")).join("v1").exists());
     assert_eq!(
-        fixture.settings().warned_builds,
+        fixture.warned(),
         BTreeSet::from(["pad".to_owned(), "plain".to_owned()])
     );
     assert_eq!(screen.builds.cards[1].id, BuildRef::Id("plain".to_owned()));
@@ -1557,10 +1584,10 @@ fn a_stale_consent_after_a_card_maker_refresh_acts_on_nothing_and_a_current_one_
             .iter()
             .any(|card| card.id == BuildRef::Id("plain".to_owned()) && !card.installed)
     });
-    assert!(!fixture.data().join("tools/build-plain").exists());
-    assert!(fixture.data().join("tools/build-pad/v1").exists());
+    assert!(!fixture.data().join(folder("plain")).exists());
+    assert!(fixture.data().join(folder("pad")).join("v1").exists());
     assert_eq!(
-        fixture.settings().warned_builds,
+        fixture.warned(),
         BTreeSet::from(["pad".to_owned(), "plain".to_owned()])
     );
 }
@@ -1596,7 +1623,7 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
     ));
     assert_eq!(asked.load(Ordering::SeqCst), 0);
     assert!(direct.worker.shelf.work.is_none());
-    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert_eq!(fixture.warned(), BTreeSet::new());
     // And after the card shows its new source.
     let screen = direct.screen();
     let fresh = consent_for(&screen, "fast");
@@ -1622,16 +1649,29 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
     });
     assert_eq!(screen.builds.cards[1].id, BuildRef::Id("fast".to_owned()));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
     // A remove consent goes stale the same way when the source changes under it.
     direct.swap_list(updates(&fixture.folders.config, &[moved_again]));
     direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), fresh));
     assert!(direct.worker.shelf.work.is_none());
-    assert!(fixture.data().join("tools/build-fast/v1").exists());
+    let previous = fixture.data().join(folder("fast-moved"));
+    assert!(previous.join("v1").exists());
     let screen = direct.screen();
+    assert_eq!(screen.builds.cards[1], listed("fast", "Fast"));
+    let fresh = consent_for(&screen, "fast");
+    direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), fresh));
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(
+        fs::read(previous.join("v1/files/bin/run.exe")).unwrap(),
+        b"run v1"
+    );
+    let mut original = fast();
+    original["repository"] = json!("https://forge.example/maker/fast-moved");
+    direct.swap_list(updates(&fixture.folders.config, &[original]));
+    direct.worker.look_at_builds();
+    let screen = direct.pump("Fast available again", |screen| {
+        screen.builds.cards[1].installed
+    });
     let fresh = consent_for(&screen, "fast");
     direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), fresh));
     direct.pump("Fast removed from the moved source", |screen| {
@@ -1641,7 +1681,7 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
             .get(1)
             .is_some_and(|card| !card.installed)
     });
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!previous.exists());
     drop(direct);
 
     // The executable changed under the same id.
@@ -1700,13 +1740,11 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
     assert!(
         fixture
             .data()
-            .join("tools/build-fast/v1/files/bin/other.exe")
+            .join(folder("other-exe"))
+            .join("v1/files/bin/other.exe")
             .exists()
     );
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
     drop(direct);
 
     // The install target (the data folder) changed.
@@ -1731,7 +1769,7 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
     ));
     assert_eq!(asked.load(Ordering::SeqCst), 0);
     assert!(direct.worker.shelf.work.is_none());
-    assert_eq!(fixture.settings().warned_builds, BTreeSet::new());
+    assert_eq!(fixture.warned(), BTreeSet::new());
     let screen = direct.screen();
     let fresh = consent_for(&screen, "fast");
     assert_ne!(fresh, stale);
@@ -1750,10 +1788,11 @@ fn a_stale_consent_after_the_source_executable_or_target_changes_does_nothing() 
     assert_eq!(screen.builds.cards[1].version.as_deref(), Some("v1"));
     assert!(
         other_data
-            .join("tools/build-fast/v1/files/bin/run.exe")
+            .join(folder("fast"))
+            .join("v1/files/bin/run.exe")
             .exists()
     );
-    assert!(!fixture.data().join("tools/build-fast").exists());
+    assert!(!fixture.data().join(folder("fast")).exists());
 }
 
 /// The fixture's data folder as the worker resolves it, with the test root canonical.
@@ -1831,7 +1870,10 @@ impl Recording {
                     .lock()
                     .expect("the call log")
                     .push(Recorded::of(build, None));
-                Ok(release.clone())
+                Ok(Release {
+                    source: engine_builds::Source::of(build).key(),
+                    ..release.clone()
+                })
             },
         )
     }
@@ -1942,14 +1984,12 @@ fn a_consent_taken_before_a_reorder_installs_only_its_build() {
     assert!(
         fixture
             .data()
-            .join("tools/build-fast/v1/files/bin/run.exe")
+            .join(folder("fast"))
+            .join("v1/files/bin/run.exe")
             .exists()
     );
-    assert!(!fixture.data().join("tools/build-wide").exists());
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert!(!fixture.data().join(folder("wide")).exists());
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
 }
 
 /// A consent taken before only a build's display name changes still installs that build; a
@@ -2007,14 +2047,12 @@ fn a_consent_taken_before_a_rename_acts_and_a_changed_source_needs_a_fresh_one()
     assert!(
         fixture
             .data()
-            .join("tools/build-fast/v1/files/bin/run.exe")
+            .join(folder("fast"))
+            .join("v1/files/bin/run.exe")
             .exists()
     );
-    assert!(!fixture.data().join("tools/build-wide").exists());
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert!(!fixture.data().join(folder("wide")).exists());
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
 
     // Wide's repository changes under the consent taken before.
     let mut moved = wide_build;
@@ -2036,11 +2074,8 @@ fn a_consent_taken_before_a_rename_acts_and_a_changed_source_needs_a_fresh_one()
     );
     assert!(!screen.builds.cards[2].installed);
     assert_eq!(screen.builds.cards[2].problem, None);
-    assert!(!fixture.data().join("tools/build-wide").exists());
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert!(!fixture.data().join(folder("wide")).exists());
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
 
     let fresh = consent_for(&screen, "wide");
     direct.handle(Event::InstallBuild(
@@ -2068,11 +2103,12 @@ fn a_consent_taken_before_a_rename_acts_and_a_changed_source_needs_a_fresh_one()
     assert!(
         fixture
             .data()
-            .join("tools/build-wide/v1/files/bin/run.exe")
+            .join(folder("wide-moved"))
+            .join("v1/files/bin/run.exe")
             .exists()
     );
     assert_eq!(
-        fixture.settings().warned_builds,
+        fixture.warned(),
         BTreeSet::from(["fast".to_owned(), "wide".to_owned()])
     );
 }
@@ -2110,10 +2146,7 @@ fn the_warning_is_remembered_for_that_build_alone() {
             .is_some_and(|card| card.installed)
     });
     assert!(screen.builds.cards[2].ask_first);
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
     direct.handle(Event::InstallBuild(
         BuildRef::Id("wide".to_owned()),
         wide_consent.clone(),
@@ -2121,11 +2154,8 @@ fn the_warning_is_remembered_for_that_build_alone() {
     ));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert!(direct.worker.shelf.work.is_none());
-    assert!(!fixture.data().join("tools/build-wide").exists());
-    assert_eq!(
-        fixture.settings().warned_builds,
-        BTreeSet::from(["fast".to_owned()])
-    );
+    assert!(!fixture.data().join(folder("wide")).exists());
+    assert_eq!(fixture.warned(), BTreeSet::from(["fast".to_owned()]));
     direct.handle(Event::InstallBuild(
         BuildRef::Id("wide".to_owned()),
         wide_consent,
@@ -2140,10 +2170,835 @@ fn the_warning_is_remembered_for_that_build_alone() {
     });
     assert!(!screen.builds.cards[2].ask_first);
     assert_eq!(
-        fixture.settings().warned_builds,
+        fixture.warned(),
         BTreeSet::from(["fast".to_owned(), "wide".to_owned()])
     );
-    assert!(fixture.data().join("tools/build-wide").exists());
+    assert!(fixture.data().join(folder("wide")).exists());
+}
+
+const RELEASES: &str = "/forge.example/api/v1/repos/maker/fast/releases";
+
+fn looking_on(forge: &Forge, asked: &Arc<AtomicUsize>) -> Arc<LookUp> {
+    let (pace, asked) = (forge.pace(), Arc::clone(asked));
+    Arc::new(move |build, cancel| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        engine_builds::Newest::default()
+            .look_up_with(&pace, build, cancel)
+            .cloned()
+    })
+}
+
+fn installing_from(forge: &Forge) -> Arc<InstallBuild> {
+    let conduct = forge.conduct();
+    Arc::new(move |data, build, release, cancel, progress| {
+        engine_builds::install_with(&conduct, data.path(), build, release, cancel, progress)
+    })
+}
+
+// Only the shared dependencies stand in for a finished setup. The chosen build goes through
+// the real folder of links and Job::play constructs the plan passed to the start callback.
+fn prepare_chosen(
+    data: &DataFolder,
+    files: &Files,
+    _: &Host,
+    _: &fetch::Cancel,
+    _: &mut dyn FnMut(setup::Event),
+) -> Result<Ready, SetupError> {
+    let game = data.path().join("game");
+    let tools = data.path().join("tools");
+    let sdl = tools.join("shared");
+    fs::create_dir_all(&sdl).expect("make the controller folder");
+    fs::write(sdl.join("SDL3.dll"), "controller").expect("write the shared library");
+    fs::create_dir_all(&game).expect("make the writable folder");
+    let build = files.build.as_ref().expect("a selected build");
+    let larp_exe = setup::prepare_build(data, build, &sdl)?;
+    Ok(Ready {
+        larp_exe,
+        proton: tools.join("proton"),
+        umu_run: tools.join("umu-run"),
+        umu_folders: game.join("umu"),
+        prefix: game.join("prefix"),
+        saves: game.join("data"),
+        caches: game.join("cache"),
+        read_only: vec![tools],
+        game,
+    })
+}
+
+fn planned_after_restart(fixture: &Fixture, entry: &Value, expected: &[u8]) {
+    let mut settings = fixture.settings();
+    assert_eq!(settings.build.as_deref(), Some("fast"));
+    settings.sandbox_off = true;
+    settings
+        .save(&fixture.folders.config)
+        .expect("save fixture settings");
+    let mut run = Run::start(Parts {
+        prepare: prepare_chosen,
+        start: |start, desktop, _| {
+            let path = start.variables[std::ffi::OsStr::new("SIXSTAR_LARP")]
+                .to_str()
+                .expect("Unicode executable path")
+                .strip_prefix("Z:")
+                .expect("Wine drive")
+                .replace('\\', "/");
+            let exe = Path::new(&path);
+            assert!(exe.starts_with(start.data_folder.join("tools/.setup/makers")));
+            assert_eq!(
+                fs::read(exe.with_file_name("SDL3.dll")).expect("SDL3"),
+                b"controller"
+            );
+            assert_eq!(start.arguments, ["cmd", "/c", "sixstar-start.cmd"]);
+            let payload = fs::read(exe).expect("the planned executable");
+            fs::write(desktop.host.person_home.join("planned"), payload).expect("record the plan");
+            Err(launch::StartError::AlreadyRunning)
+        },
+        ..parts(
+            fixture,
+            Some(Maker::Nvidia),
+            updates(&fixture.folders.config, std::slice::from_ref(entry)),
+            Arc::new(|_, _| panic!("offline start asked the maker")),
+            installing(&[]),
+        )
+    });
+    let screen = run.until("selected installation reloaded", |s| {
+        s.stage == Stage::Ready && s.builds.cards.get(1).is_some_and(|card| card.installed)
+    });
+    assert_eq!(screen.builds.chosen, 1);
+    assert!(!screen.builds.cards[1].ask_first);
+    run.handle(Event::Play);
+    run.until("stopped at the planned start", |s| {
+        matches!(s.stage, Stage::Failed(_))
+    });
+    assert_eq!(
+        fs::read(fixture.root.path().join("planned")).expect("the captured plan"),
+        expected
+    );
+}
+
+#[test]
+fn each_source_change_invalidates_both_the_answer_and_the_open_question() {
+    let fixture = Fixture::new();
+    let mut settings = fixture.settings();
+    settings.warned_builds.insert("fast".into());
+    settings.save(&fixture.folders.config).unwrap();
+    let mut original = fast();
+    original["tag_prefix"] = json!("v");
+    original["archive_name"] = json!("build-{tag}.zip");
+    original["archive_parts"] = json!(2);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let forge = Forge::start();
+    let archive = zip_of(&[("bin/run.exe", b"joined")]);
+    let (one, two) = archive.split_at(archive.len() / 2);
+    let assets = [
+        ("build-v1.zip.002", two.len() as u64, forge.address("/two")),
+        ("other.zip", 99, forge.address("/other")),
+        ("build-v1.zip.001", one.len() as u64, forge.address("/one")),
+    ];
+    let found = release("v1", false, "2026-12-13T03:38:44Z", &assets);
+    forge.put(RELEASES, Response::Body(json!([found]).to_string()));
+    forge.put("/one", Response::File(one.to_vec()));
+    forge.put("/two", Response::File(two.to_vec()));
+    let lists = |value: &Value| updates(&fixture.folders.config, std::slice::from_ref(value));
+    let mut direct = Direct::start(
+        &fixture,
+        None,
+        lists(&original),
+        looking_on(&forge, &asked),
+        installing_from(&forge),
+    );
+    let id = BuildRef::Id("fast".into());
+    let screen = direct.screen();
+    assert_eq!(screen.builds.cards[1], listed("fast", "Fast"));
+    let token = consent_for(&screen, "fast");
+    direct.handle(Event::InstallBuild(id.clone(), token.clone(), false));
+    assert!(direct.worker.shelf.work.is_none());
+    assert!(fixture.warned().is_empty());
+    direct.handle(Event::InstallBuild(id.clone(), token, true));
+    direct.pump("confirmed source installed", |s| {
+        s.builds.cards[1].installed
+    });
+    let kept = fixture.settings().warned_sources;
+    assert_eq!(
+        serde_json::to_value(&kept).unwrap(),
+        json!({"fast": {
+            "id": "fast", "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe", "tag_prefix": "v",
+            "archive_name": "build-{tag}.zip", "archive_parts": 2,
+        }})
+    );
+    let mut renamed = original.clone();
+    renamed["name"] = json!("Renamed");
+    direct.swap_list(lists(&renamed));
+    let screen = direct.screen();
+    assert!(screen.builds.cards[1].installed);
+    assert!(!screen.builds.cards[1].ask_first);
+    for (field, value) in [
+        ("id", json!("second")),
+        ("repository", json!("https://forge.example/new/fast")),
+        ("executable", json!("second.exe")),
+        ("tag_prefix", json!("v1")),
+        ("archive_name", json!("build-v1.zip")),
+        ("archive_parts", json!(3)),
+    ] {
+        direct.swap_list(lists(&original));
+        let old = consent_for(&direct.screen(), "fast");
+        let mut changed = original.clone();
+        changed[field] = value;
+        direct.swap_list(lists(&changed));
+        direct.handle(Event::InstallBuild(id.clone(), old.clone(), true));
+        assert!(direct.worker.shelf.work.is_none(), "{field}");
+        let screen = direct.screen();
+        let new_id = changed["id"].as_str().unwrap();
+        let token = consent_for(&screen, new_id);
+        assert_ne!(token, old, "{field}");
+        assert_eq!(screen.builds.cards[1], listed(new_id, "Fast"), "{field}");
+        let choice = BuildRef::Id(new_id.to_owned());
+        direct.handle(Event::ChooseBuild(choice.clone()));
+        direct.handle(Event::InstallBuild(choice, token, false));
+        assert!(direct.worker.shelf.work.is_none(), "{field}");
+        assert_eq!(fixture.settings().build, None);
+        assert_eq!(fixture.settings().warned_sources, kept, "{field}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(forge.asked(), [RELEASES, "/one", "/two"]);
+    direct.swap_list(lists(&renamed));
+    direct.handle(Event::ChooseBuild(id));
+    drop(direct);
+    planned_after_restart(&fixture, &renamed, b"joined");
+    assert_eq!(forge.asked(), [RELEASES, "/one", "/two"]);
+}
+
+#[test]
+fn an_old_check_cannot_supply_files_after_a_selector_or_target_change() {
+    for target in [false, true] {
+        let fixture = Fixture::new();
+        let old = served("v1", 100);
+        let script = scripted(0, |_| panic!("unexpected second lookup"));
+        let mut direct = Direct::start(
+            &fixture,
+            None,
+            updates(&fixture.folders.config, &[fast()]),
+            Arc::clone(&script.look_up),
+            installing(&[]),
+        );
+        direct.handle(Event::CheckBuilds);
+        script.started.recv_timeout(WAIT).unwrap();
+        if target {
+            direct
+                .worker
+                .change_data_folder(Some(fixture.root.path().join("new")));
+        } else {
+            let mut changed = fast();
+            changed["archive_name"] = json!("other.zip");
+            direct.swap_list(updates(&fixture.folders.config, &[changed]));
+        }
+        assert_eq!(direct.screen().builds.cards[1], listed("fast", "Fast"));
+        script.answer.send(Ok(old.release)).unwrap();
+        let screen = direct.pump("old answer", |s| !s.builds.checking);
+        assert_eq!(screen.builds.cards[1], listed("fast", "Fast"));
+        assert_eq!(fixture.warned(), BTreeSet::new());
+    }
+}
+
+#[test]
+fn a_cancel_keeps_only_the_confirmed_source_and_the_previous_files_across_restart() {
+    for step in ["question", "lookup", "transfer"] {
+        let fixture = Fixture::new();
+        let first = served_of("v1", 100, &[("bin/run.exe", b"one")]);
+        let second = served_of("v1", 100, &[("bin/run.exe", b"two")]);
+        let mut replacement = fast();
+        replacement["repository"] = json!("https://forge.example/maker/fast-moved");
+        let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+        let id = BuildRef::Id("fast".into());
+        let mut direct = Direct::start(
+            &fixture,
+            None,
+            lists(&fast()),
+            finding(&first.release, &Arc::default()),
+            installing(&[&first]),
+        );
+        let old = consent_for(&direct.screen(), "fast");
+        direct.handle(Event::InstallBuild(id.clone(), old, true));
+        direct.pump("A installed", |s| s.builds.cards[1].installed);
+        let previous = fixture.settings().warned_sources;
+        let before = fixture
+            .data()
+            .join(folder("fast"))
+            .join("v1/files/bin/run.exe");
+        let after = fixture
+            .data()
+            .join(folder("fast-moved"))
+            .join("v1/files/bin/run.exe");
+        direct.swap_list(lists(&replacement));
+        let token = consent_for(&direct.screen(), "fast");
+        let source = engine_builds::Source::of(&direct.worker.offered("fast").unwrap());
+        if step != "question" {
+            let (reached, wait) = mpsc::channel();
+            let (resume, gate) = mpsc::channel();
+            let gate = Mutex::new(Some(gate));
+            if step == "lookup" {
+                direct.worker.parts.look_up = Arc::new(move |_, cancel| {
+                    let gate = gate.lock().unwrap().take().unwrap();
+                    reached.send(()).unwrap();
+                    gate.recv_timeout(WAIT).unwrap();
+                    assert!(cancel.is_cancelled());
+                    Err(LookupError::Cancelled)
+                });
+            } else {
+                direct.worker.parts.look_up = finding(&second.release, &Arc::default());
+                let install = installing(&[&second]);
+                direct.worker.parts.install_build =
+                    Arc::new(move |data, build, release, cancel, report| {
+                        install(data, build, release, cancel, &mut |p| {
+                            report(p);
+                            if p.step == Step::Downloading && p.done > 0 {
+                                let gate = gate.lock().unwrap().take();
+                                if let Some(gate) = gate {
+                                    reached.send(()).unwrap();
+                                    gate.recv_timeout(WAIT).unwrap();
+                                }
+                            }
+                        })
+                    });
+            }
+            direct.handle(Event::InstallBuild(id.clone(), token, true));
+            wait.recv_timeout(WAIT).unwrap();
+            direct.handle(Event::CancelBuild);
+            resume.send(()).unwrap();
+            direct.wait("confirmed work stopped", |w| w.shelf.work.is_none());
+            assert_eq!(fixture.settings().warned_sources.get("fast"), Some(&source));
+        } else {
+            // Dismissing the question emits no event. An unconfirmed request cannot act either.
+            direct.handle(Event::InstallBuild(id.clone(), token, false));
+            assert!(direct.worker.shelf.work.is_none());
+            assert_eq!(fixture.settings().warned_sources, previous);
+        }
+        drop(direct);
+        let mut reopened = Direct::start(
+            &fixture,
+            None,
+            lists(&replacement),
+            finding(&second.release, &Arc::default()),
+            installing(&[&second]),
+        );
+        assert_eq!(fs::read(&before).unwrap(), b"one");
+        assert!(!after.exists());
+        let screen = reopened.screen();
+        assert_eq!(
+            screen.builds.cards[1],
+            BuildCard {
+                ask_first: step == "question",
+                ..listed("fast", "Fast")
+            }
+        );
+        let token = consent_for(&screen, "fast");
+        reopened.handle(Event::InstallBuild(id.clone(), token.clone(), false));
+        if step == "question" {
+            assert!(reopened.worker.shelf.work.is_none());
+            reopened.handle(Event::InstallBuild(id, token, true));
+        }
+        reopened.pump("B installed", |s| s.builds.cards[1].installed);
+        assert_eq!(fixture.settings().warned_sources.get("fast"), Some(&source));
+        assert_eq!(fs::read(after).unwrap(), b"two");
+        assert_eq!(fs::read(before).unwrap(), b"one");
+        reopened.swap_list(lists(&fast()));
+        assert!(reopened.screen().builds.cards[1].ask_first);
+    }
+}
+
+#[test]
+fn the_saved_choice_cannot_override_the_current_system_or_card() {
+    let fixture = Fixture::new();
+    let restricted = entry("fast", "Fast", &["amd"], &[]);
+    let served = served("v1", 100);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Amd),
+        updates(&fixture.folders.config, std::slice::from_ref(&restricted)),
+        finding(&served.release, &Arc::default()),
+        installing(&[&served]),
+    );
+    let id = BuildRef::Id("fast".into());
+    let token = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(id.clone(), token, true));
+    direct.pump("installed", |s| s.builds.cards[1].installed);
+    direct.handle(Event::ChooseBuild(id));
+    let confirmed = fixture.settings();
+    assert_eq!(confirmed.build.as_deref(), Some("fast"));
+    let mut windows = restricted.clone();
+    windows["systems"] = json!(["windows"]);
+    for (entry, maker) in [
+        (&windows, Some(Maker::Amd)),
+        (&restricted, Some(Maker::Nvidia)),
+        (&restricted, Some(Maker::Other)),
+        (&restricted, None),
+    ] {
+        direct.swap_list(updates(
+            &fixture.folders.config,
+            std::slice::from_ref(entry),
+        ));
+        direct.worker.report.as_mut().unwrap().card = maker.map(card);
+        let screen = direct.screen();
+        assert_eq!(screen.builds.chosen, 1);
+        assert_eq!(screen.builds.cards[1].source, BuildSource::Unlisted);
+        assert!(!screen.builds.cards[1].can_start());
+        direct.handle(Event::Play);
+        assert!(direct.worker.job.is_none());
+        assert!(matches!(direct.screen().stage, Stage::Failed(_)));
+        assert_eq!(fixture.prepared(), None);
+        assert_eq!(fixture.settings().build, confirmed.build);
+        assert_eq!(fixture.settings().warned_sources, confirmed.warned_sources);
+    }
+    direct.handle(Event::ChooseBuild(BuildRef::Official));
+    assert_eq!(fixture.settings().build, None);
+    assert_eq!(direct.screen().builds.chosen, 0);
+}
+
+/// The system check asks again when the window comes to the front, and its newest answer decides:
+/// a card it no longer names, or another maker's, takes the restricted choice's start away.
+#[test]
+fn a_new_check_without_the_allowed_card_refuses_the_saved_choice_until_the_card_is_back() {
+    for next in [None, Some(Maker::Nvidia)] {
+        let fixture = Fixture::new();
+        let restricted = entry("fast", "Fast", &["amd"], &[]);
+        let served = served("v1", 100);
+        let maker = Arc::new(Mutex::new(Some(Maker::Amd)));
+        let mut parts = parts(
+            &fixture,
+            None,
+            updates(&fixture.folders.config, &[restricted]),
+            finding(&served.release, &Arc::default()),
+            installing(&[&served]),
+        );
+        let (asked, rest) = (Arc::clone(&maker), Arc::clone(&parts.check));
+        parts.check = Arc::new(move |needs: &Needs| Report {
+            card: asked.lock().unwrap().map(card),
+            ..rest(needs)
+        });
+        let mut run = Run::start(parts);
+        install_fast(&mut run, "v1");
+        run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+        run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+
+        *maker.lock().unwrap() = next;
+        run.launcher.came_to_front();
+        let screen = run.until("the choice is not offered", |screen| {
+            screen.builds.cards.get(1).map(|card| card.source) == Some(BuildSource::Unlisted)
+        });
+        assert_eq!(screen.builds.chosen, 1);
+        assert!(!screen.builds.cards[1].can_start());
+        run.handle(Event::Play);
+        run.until("Play refused", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        assert_eq!(fixture.prepared(), None);
+        assert_eq!(fixture.settings().build.as_deref(), Some("fast"));
+
+        *maker.lock().unwrap() = Some(Maker::Amd);
+        run.launcher.came_to_front();
+        run.until("offered and installed again", |screen| {
+            screen.builds.cards.get(1) == Some(&installed("v1"))
+        });
+    }
+}
+
+/// While no check has named the card, the chosen build's card names the build and reports no
+/// problem; the first answer decides whether it is offered.
+#[test]
+fn the_chosen_build_reports_no_problem_before_the_first_check_answers() {
+    let fixture = Fixture::new();
+    let mut settings = fixture.settings();
+    settings.build = Some("fast".to_owned());
+    settings.save(&fixture.folders.config).unwrap();
+    let restricted = entry("fast", "Fast", &["amd"], &[]);
+    let mut elsewhere = restricted.clone();
+    elsewhere["systems"] = json!(["windows"]);
+    let mut direct = Direct::start(
+        &fixture,
+        None,
+        updates(&fixture.folders.config, std::slice::from_ref(&restricted)),
+        Arc::new(|_, _| panic!("a host was asked")),
+        installing(&[]),
+    );
+    let refused = BuildCard {
+        name: "fast".to_owned(),
+        line: String::new(),
+        source: BuildSource::Unlisted,
+        ask_first: false,
+        problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
+        ..listed("fast", "Fast")
+    };
+    assert_eq!(direct.screen().builds.cards[1], refused);
+    let answered = direct.worker.report.take();
+    let screen = direct.screen();
+    assert_eq!(screen.stage, Stage::Checking);
+    assert_eq!(screen.builds.chosen, 1);
+    assert_eq!(
+        screen.builds.cards[1],
+        BuildCard {
+            source: BuildSource::Unlisted,
+            ask_first: false,
+            ..listed("fast", "Fast")
+        }
+    );
+    direct.swap_list(updates(&fixture.folders.config, &[elsewhere]));
+    assert_eq!(direct.screen().builds.cards[1], refused);
+    direct.swap_list(updates(&fixture.folders.config, &[restricted]));
+    direct.worker.report = answered;
+    assert_eq!(direct.screen().builds.cards[1], refused);
+}
+
+#[test]
+fn a_successful_late_transfer_cannot_supply_the_new_source_after_a_restart() {
+    let fixture = Fixture::new();
+    let a = fast();
+    let mut b = a.clone();
+    b["repository"] = json!("https://forge.example/maker/fast-moved");
+    let lists = |entry: &Value| updates(&fixture.folders.config, std::slice::from_ref(entry));
+    let first = served_of("v1", 100, &[("bin/run.exe", b"one")]);
+    let second = served_of("v1", 100, &[("bin/run.exe", b"two")]);
+    assert_eq!(first.release.size, second.release.size);
+    let (pause, held) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let gate = Mutex::new(Some(gate));
+    let install = installing(&[&first]);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&a),
+        finding(&first.release, &Arc::default()),
+        Arc::new(move |data, build, release, cancel, progress| {
+            install(data, build, release, cancel, &mut |p| {
+                progress(p);
+                if p.step == Step::Downloading
+                    && p.done > 0
+                    && let Some(gate) = gate.lock().unwrap().take()
+                {
+                    pause.send(()).unwrap();
+                    gate.recv_timeout(WAIT).unwrap();
+                }
+            })
+        }),
+    );
+    let id = BuildRef::Id("fast".into());
+    let stale = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::InstallBuild(id.clone(), stale, true));
+    held.recv_timeout(WAIT).unwrap();
+    let old = fixture
+        .data()
+        .join(folder("fast"))
+        .join("v1/files/bin/run.exe");
+    let new = fixture.data().join(folder("fast-moved"));
+    let original = fixture.settings().warned_sources;
+    direct.swap_list(lists(&b));
+    let hidden = direct.screen();
+    assert!(hidden.builds.hidden_work.is_some());
+    assert_eq!(hidden.builds.cards[1], listed("fast", "Fast"));
+    assert!(!new.exists());
+    resume.send(()).unwrap();
+    let after = direct.wait("the old operation completed", |w| w.shelf.work.is_none());
+    assert_eq!(after.builds.cards[1], listed("fast", "Fast"));
+    assert_eq!(fs::read(&old).unwrap(), b"one");
+    assert!(!new.exists());
+    assert_eq!(fixture.settings().warned_sources, original);
+    let Message::BuildsSeen(look, seen) = direct.messages.recv_timeout(WAIT).unwrap() else {
+        panic!("missing completion scan");
+    };
+    direct.worker.builds_seen(look, seen);
+    assert_eq!(direct.screen().builds.cards[1], listed("fast", "Fast"));
+    drop(direct);
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        lists(&b),
+        finding(&second.release, &Arc::default()),
+        installing(&[&second]),
+    );
+    let after = direct.screen();
+    assert_eq!(after.builds.cards[1], listed("fast", "Fast"));
+    let token = consent_for(&after, "fast");
+    direct.handle(Event::ChooseBuild(id.clone()));
+    direct.handle(Event::RemoveBuild(id.clone(), token.clone()));
+    direct.handle(Event::InstallBuild(id.clone(), token.clone(), false));
+    assert!(direct.worker.shelf.work.is_none());
+    assert_eq!(fixture.settings().build, None);
+    assert_eq!(fixture.settings().warned_sources, original);
+    assert!(!new.exists());
+    direct.handle(Event::InstallBuild(id.clone(), token, true));
+    let done = direct.pump("the replacement source", |s| s.builds.cards[1].installed);
+    assert_eq!(done.builds.cards[1], installed("v1"));
+    assert_ne!(fixture.settings().warned_sources, original);
+    assert_eq!(fs::read(&old).unwrap(), b"one");
+    assert_eq!(fs::read(new.join("v1/files/bin/run.exe")).unwrap(), b"two");
+    direct.handle(Event::ChooseBuild(id.clone()));
+    drop(direct);
+    planned_after_restart(&fixture, &b, b"two");
+    let mut direct = Direct::start(
+        &fixture,
+        None,
+        lists(&b),
+        finding(&second.release, &Arc::default()),
+        installing(&[]),
+    );
+    let token = consent_for(&direct.screen(), "fast");
+    direct.handle(Event::RemoveBuild(id, token));
+    direct.wait("B removed", |w| w.shelf.work.is_none());
+    assert!(!new.exists());
+    assert_eq!(fs::read(old).unwrap(), b"one");
+}
+
+#[test]
+fn a_refused_newest_release_withdraws_both_install_and_update_until_a_valid_lookup() {
+    for existing in [false, true] {
+        let fixture = Fixture::new();
+        let forge = Forge::start();
+        let entry = fast();
+        let older = zip_of(&[("bin/run.exe", b"old")]);
+        let candidate = zip_of(&[("bin/run.exe", b"candidate")]);
+        let newer = zip_of(&[("bin/run.exe", b"latest")]);
+        let put = |tag: &str, fraction: &str, path: &str, bytes: &[u8]| {
+            forge.put(path, Response::File(bytes.to_vec()));
+            release(
+                tag,
+                false,
+                &format!("2026-12-13T03:38:44.{fraction}Z"),
+                &[("engine.zip", bytes.len() as u64, forge.address(path))],
+            )
+        };
+        let v0 = put("v0", "10", "/old", &older);
+        let v1 = put("v1", "11", "/candidate", &candidate);
+        let v2 = put("v2", "12", "/latest", &newer);
+        let make = || {
+            Direct::start(
+                &fixture,
+                None,
+                updates(&fixture.folders.config, std::slice::from_ref(&entry)),
+                looking_on(&forge, &Arc::default()),
+                installing_from(&forge),
+            )
+        };
+        let id = BuildRef::Id("fast".into());
+        if existing {
+            forge.put(RELEASES, Response::Body(json!([v0]).to_string()));
+            let mut direct = make();
+            let token = consent_for(&direct.screen(), "fast");
+            direct.handle(Event::InstallBuild(id.clone(), token, true));
+            direct.pump("the older installation", |s| s.builds.cards[1].installed);
+            direct.handle(Event::ChooseBuild(id.clone()));
+        }
+        let mut direct = make();
+        let mut duplicate = v2.clone();
+        duplicate["assets"] = json!([v2["assets"][0], v2["assets"][0]]);
+        let mut missing = v2.clone();
+        missing["assets"] = json!([]);
+        let tied = put("v3", "1200", "/tie", &newer);
+        let check = |direct: &mut Direct, reply| {
+            forge.put(RELEASES, reply);
+            direct.handle(Event::CheckBuilds);
+            assert!(direct.screen().builds.checking);
+            direct.pump("the check ended", |s| !s.builds.checking)
+        };
+        let offer = Some(BuildOffer {
+            version: "v1".into(),
+            size: candidate.len() as u64,
+        });
+        for refused in [
+            json!([v1, missing]),
+            json!([duplicate, v1]),
+            json!([tied, v2, v1]),
+        ] {
+            let offered = check(&mut direct, Response::Body(json!([v1]).to_string()));
+            assert_eq!(offered.builds.cards[1].offer, offer);
+            let token = consent_for(&offered, "fast");
+            for failure in [Response::Status(503), Response::Body("not JSON".into())] {
+                let screen = check(&mut direct, failure);
+                assert_eq!(screen.builds.cards[1].offer, offer);
+                assert!(screen.builds.cards[1].problem.is_some());
+            }
+            let denied = check(&mut direct, Response::Body(refused.to_string()));
+            assert_eq!(denied.builds.cards[1].offer, None);
+            assert!(denied.builds.cards[1].problem.is_some());
+            direct.handle(Event::InstallBuild(id.clone(), token, !existing));
+            direct.wait("no stale transfer", |w| w.shelf.work.is_none());
+            let paths: Vec<_> = forge
+                .asked()
+                .into_iter()
+                .filter(|p| p != RELEASES)
+                .collect();
+            assert_eq!(paths, if existing { vec!["/old"] } else { vec![] });
+            assert_eq!(direct.screen().builds.cards[1].installed, existing);
+        }
+        if existing {
+            drop(direct);
+            planned_after_restart(&fixture, &entry, b"old");
+            direct = make();
+        }
+        let screen = check(&mut direct, Response::Body(json!([v2, v1]).to_string()));
+        assert_eq!(
+            screen.builds.cards[1].offer,
+            Some(BuildOffer {
+                version: "v2".into(),
+                size: newer.len() as u64
+            })
+        );
+        let token = consent_for(&screen, "fast");
+        direct.handle(Event::InstallBuild(id, token, false));
+        direct.pump("the fresh offer installed", |s| {
+            s.builds.cards[1] == installed("v2")
+        });
+        let paths: Vec<_> = forge
+            .asked()
+            .into_iter()
+            .filter(|p| p != RELEASES)
+            .collect();
+        assert_eq!(
+            paths,
+            if existing {
+                vec!["/old", "/latest"]
+            } else {
+                vec!["/latest"]
+            }
+        );
+        assert_eq!(
+            fs::read(
+                fixture
+                    .data()
+                    .join(folder("fast"))
+                    .join("v2/files/bin/run.exe")
+            )
+            .unwrap(),
+            b"latest"
+        );
+    }
+}
+
+#[test]
+fn a_scan_and_a_removal_belong_to_one_folder_and_one_published_installation() {
+    for populated in [false, true] {
+        for late in [false, true] {
+            let fixture = Fixture::new();
+            let first = served("v1", 100);
+            let second = served("v2", 200);
+            let mut direct = Direct::start(
+                &fixture,
+                Some(Maker::Nvidia),
+                updates(&fixture.folders.config, &[fast()]),
+                finding(&first.release, &Arc::default()),
+                installing(&[&first]),
+            );
+            let id = BuildRef::Id("fast".into());
+            let initial = consent_for(&direct.screen(), "fast");
+            direct.handle(Event::InstallBuild(id.clone(), initial, true));
+            direct.pump("first installed", |s| s.builds.cards[1].installed);
+            let scan = |direct: &Direct| {
+                let Message::BuildsSeen(look, seen) = direct.messages.recv_timeout(WAIT).unwrap()
+                else {
+                    panic!("expected a scan");
+                };
+                (look, seen)
+            };
+            let (look, seen) = scan(&direct);
+            direct.worker.builds_seen(look, seen);
+            let original = consent_for(&direct.screen(), "fast");
+            let other = fixture.root.path().join("other");
+            fs::create_dir_all(&other).unwrap();
+            let build = direct.worker.offered("fast").unwrap();
+            let put = |which: &Served| {
+                engine_builds::install_with(
+                    &fetch::Conduct::through(which.server.door),
+                    &other,
+                    &build,
+                    &which.release,
+                    &fetch::Cancel::default(),
+                    &mut |_| {},
+                )
+                .unwrap()
+            };
+            if populated {
+                put(&second);
+            }
+            let refused = fixture.root.path().join("file");
+            fs::write(&refused, "not a folder").unwrap();
+            direct.worker.change_data_folder(Some(refused));
+            assert!(direct.worker.data_folder_problem.is_some());
+            assert_eq!(direct.screen().builds.cards[1], installed("v1"));
+            assert_eq!(fixture.settings().data_folder, None);
+            let (old, old_seen) = scan(&direct);
+            direct.worker.change_data_folder(Some(other.clone()));
+            let (new, new_seen) = scan(&direct);
+            let pending = direct.screen();
+            let interim = consent_for(&pending, "fast");
+            assert_ne!(interim, original);
+            assert_eq!(pending.builds.cards[0], BuildCard::official(None, false));
+            assert!(!pending.builds.cards[1].installed);
+            direct.handle(Event::ChooseBuild(id.clone()));
+            for token in [&original, &interim] {
+                direct.handle(Event::RemoveBuild(id.clone(), token.clone()));
+                assert!(direct.worker.shelf.work.is_none());
+            }
+            assert_eq!(fixture.settings().build, None);
+            if late {
+                direct.worker.builds_seen(new, new_seen);
+                direct.worker.builds_seen(old, old_seen);
+            } else {
+                direct.worker.builds_seen(old, old_seen);
+                assert_eq!(direct.screen().builds, pending.builds);
+                direct.worker.builds_seen(new, new_seen);
+            }
+            let current = direct.screen();
+            assert_eq!(
+                current.builds.cards[0],
+                BuildCard::official(Some(OFFICIAL.into()), false)
+            );
+            assert_eq!(current.builds.cards[1].installed, populated);
+            assert_eq!(
+                current.builds.cards[1].version.as_deref(),
+                populated.then_some("v2")
+            );
+            let current_token = consent_for(&current, "fast");
+            direct.handle(Event::RemoveBuild(id.clone(), original));
+            assert!(direct.worker.shelf.work.is_none());
+            if populated {
+                direct.handle(Event::RemoveBuild(id.clone(), interim));
+                assert!(direct.worker.shelf.work.is_none());
+                let replaced = served_of("v2", 200, &[("bin/run.exe", b"replacement")]);
+                let active = put(&replaced);
+                direct.handle(Event::RemoveBuild(id.clone(), current_token.clone()));
+                direct.wait("stale removal refused", |w| w.shelf.work.is_none());
+                assert_eq!(
+                    fs::read(active.root.join("bin/run.exe")).unwrap(),
+                    b"replacement"
+                );
+                direct.worker.look_at_builds();
+                let latest = direct.worker.shelf.looks;
+                loop {
+                    let (look, seen) = scan(&direct);
+                    direct.worker.builds_seen(look, seen);
+                    if look == latest {
+                        break;
+                    }
+                }
+                let fresh = consent_for(&direct.screen(), "fast");
+                assert_ne!(fresh, current_token);
+                direct.handle(Event::RemoveBuild(id, fresh));
+                direct.wait("current removal", |w| w.shelf.work.is_none());
+                assert_eq!(engine_builds::installed(&other, &build), None);
+            } else {
+                direct.handle(Event::ChooseBuild(id));
+                assert_eq!(fixture.settings().build, None);
+            }
+            assert_eq!(
+                fs::read(
+                    fixture
+                        .data()
+                        .join(folder("fast"))
+                        .join("v1/files/bin/run.exe")
+                )
+                .unwrap(),
+                b"run v1"
+            );
+        }
+    }
 }
 
 /// A check started before a failed install never clears its failure; a retry installs.
@@ -2244,7 +3099,8 @@ fn a_late_check_does_not_clear_a_failed_installs_problem_and_a_retry_installs() 
     assert!(
         fixture
             .data()
-            .join("tools/build-fast/v1/files/bin/run.exe")
+            .join(folder("fast"))
+            .join("v1/files/bin/run.exe")
             .exists()
     );
 }
@@ -2305,7 +3161,8 @@ fn a_check_that_answers_before_an_install_offers_its_release_and_the_install_use
     assert!(
         fixture
             .data()
-            .join("tools/build-fast/v2/files/bin/run.exe")
+            .join(folder("fast"))
+            .join("v2/files/bin/run.exe")
             .exists()
     );
 }
@@ -2479,9 +3336,11 @@ fn a_late_check_around_an_update_leaves_its_result_alone_and_a_later_check_appli
         .expect("the check's look-up began");
     let screen = direct.screen();
     assert!(screen.builds.checking);
+    let current = consent_for(&screen, "fast");
+    assert_ne!(current, consent);
     direct.handle(Event::InstallBuild(
         BuildRef::Id("fast".to_owned()),
-        consent,
+        current,
         false,
     ));
     reached.recv_timeout(WAIT).expect("the update ran");
@@ -2511,7 +3370,7 @@ fn a_late_check_around_an_update_leaves_its_result_alone_and_a_later_check_appli
     });
     assert_eq!(updated.builds.cards[1].problem, None);
     assert!(
-        !fixture.data().join("tools/build-fast/v1").exists(),
+        !fixture.data().join(folder("fast")).join("v1").exists(),
         "v1 stays"
     );
     direct.handle(Event::CheckBuilds);
@@ -2566,7 +3425,9 @@ fn a_late_check_around_a_removal_leaves_it_removed_and_a_later_check_applies() {
         .expect("the check's look-up began");
     let screen = direct.screen();
     assert!(screen.builds.checking);
-    direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), consent));
+    let current = consent_for(&screen, "fast");
+    assert_ne!(current, consent);
+    direct.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), current));
     let removed = direct.pump("Fast removed", |screen| {
         screen
             .builds
@@ -2753,8 +3614,8 @@ fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched
     assert!(!after.builds.busy);
     assert_eq!(after.builds.hidden_work, None);
     assert_eq!(after.builds.unavailable, None);
-    assert!(fixture.data().join("tools/build-fast/v1").exists());
-    assert!(!other_data.join("tools/build-fast").exists());
+    assert!(fixture.data().join(folder("fast")).join("v1").exists());
+    assert!(!other_data.join(folder("fast")).exists());
 
     // A fresh install in the new target installs there.
     let screen = direct.screen();
@@ -2774,7 +3635,8 @@ fn an_install_finishing_after_the_target_changed_leaves_the_new_target_untouched
     assert_eq!(installed.builds.cards[1].version.as_deref(), Some("v1"));
     assert!(
         other_data
-            .join("tools/build-fast/v1/files/bin/run.exe")
+            .join(folder("fast"))
+            .join("v1/files/bin/run.exe")
             .exists()
     );
 }
@@ -2925,10 +3787,7 @@ fn an_install_whose_source_changes_keeps_hidden_progress_and_recovers() {
         assert_eq!(ended.builds.cards[1].work, None, "{change}");
         assert_eq!(ended.builds.cards[1].problem, None, "{change}");
         assert!(!ended.builds.cards[1].installed, "{change}");
-        assert!(
-            !fixture.data().join("tools/build-fast").exists(),
-            "{change}"
-        );
+        assert!(!fixture.data().join(folder("fast")).exists(), "{change}");
 
         let screen = direct.screen();
         let current = consent_for(&screen, "fast");
@@ -2964,10 +3823,16 @@ fn an_install_whose_source_changes_keeps_hidden_progress_and_recovers() {
             "{change}"
         );
         let new_executable = moved["executable"].as_str().expect("the moved executable");
+        let source = if change == "repository" {
+            "fast-moved"
+        } else {
+            "other-exe"
+        };
         assert!(
             fixture
                 .data()
-                .join("tools/build-fast/v1/files")
+                .join(folder(source))
+                .join("v1/files")
                 .join(new_executable)
                 .exists(),
             "{change}"

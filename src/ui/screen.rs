@@ -217,7 +217,7 @@ pub enum BuildSource {
     Official,
     /// Its maker's newest release in the repository the signed list in use names.
     Maker,
-    /// The chosen build, which the signed list in use names no more: it cannot be installed, and
+    /// The chosen build, which this computer is not offered: it cannot be installed or started, and
     /// shows only while it is the chosen one.
     Unlisted,
 }

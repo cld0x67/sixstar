@@ -36,7 +36,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     show_builds(
         &window.global::<BuildsView<'_>>(),
         &screen.builds,
-        screen.platform == Platform::Linux,
+        screen.platform,
     );
     show_more(&view, &screen.more, screen.platform == Platform::Linux);
     show_unsaved(&view, screen);
@@ -45,7 +45,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
 
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
 /// at a time: while one is under way, no other can be asked for.
-fn show_builds(view: &BuildsView<'_>, builds: &Builds, selectable: bool) {
+fn show_builds(view: &BuildsView<'_>, builds: &Builds, platform: Platform) {
     let card_work = builds.cards.iter().any(|card| {
         matches!(
             card.work,
@@ -62,6 +62,13 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds, selectable: bool) {
             .enumerate()
             .map(|(index, card)| {
                 let consent = builds.consents.get(index).map_or("", String::as_str);
+                let selectable = match platform {
+                    Platform::Linux => true,
+                    Platform::Windows => {
+                        changeable && builds.chosen != 0 && card.id == BuildRef::Official
+                    }
+                    Platform::MacOs => false,
+                };
                 build_card(card, consent, changeable, selectable)
             })
             .collect(),

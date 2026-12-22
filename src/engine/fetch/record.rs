@@ -119,7 +119,7 @@ pub(super) fn read_pieces<E>(
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Record {
     /// The SHA-256 of the file that was downloaded, and what was made of it.
-    sha256: Sha256,
+    pub(super) sha256: Sha256,
     kind: Kind,
     /// Every entry by its name below the files folder; the tests of the fetch part read it where
     /// the system's files carry no modes.
@@ -200,7 +200,7 @@ pub(super) fn read(version: &Path) -> Option<Record> {
 
 /// Looks at every name first, because a missing file is found at once that way, then reads the
 /// files. A file that cannot be read counts as changed.
-fn unchanged(
+pub(super) fn unchanged(
     files: &Path,
     entries: &[(OsString, Entry)],
     reporter: &mut Reporter<'_>,

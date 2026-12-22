@@ -496,6 +496,12 @@ pub struct Build {
     /// (`bin/start.exe`): relative, without `.` or `..`, and no character Windows refuses in a file
     /// name.
     pub executable: String,
+    /// Only stable releases whose tags start with this literal belong to this series.
+    pub tag_prefix: Option<String>,
+    /// Exact package name, with at most one `{tag}` for the selected release's tag.
+    pub archive_name: Option<String>,
+    /// When present, the package is split into `.001` through this number.
+    pub archive_parts: Option<u16>,
     /// At least one.
     pub systems: Vec<System>,
     /// Only cards of these makers get it; empty means every card.
@@ -762,6 +768,19 @@ struct RawBuild {
     makers: Vec<CardMaker>,
     #[serde(default)]
     not_makers: Vec<CardMaker>,
+    #[serde(default, deserialize_with = "present")]
+    tag_prefix: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    archive_name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    archive_parts: Option<u16>,
+}
+
+// Only omission means no selector. A null must not widen the search.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 /// Like a build, a mod with a field this launcher does not know is left out.
@@ -1081,6 +1100,31 @@ fn build(entry: &str) -> Result<Build, Fault> {
     if !is_inside(&raw.executable) {
         return Err(Fault::Executable(excerpt(&raw.executable)));
     }
+    if let Some(prefix) = &raw.tag_prefix
+        && (!crate::engine::fetch::is_plain_name(prefix) || prefix.starts_with('-'))
+    {
+        return Err(Fault::Word {
+            field: "tag_prefix",
+            text: excerpt(prefix),
+        });
+    }
+    if let Some(template) = &raw.archive_name {
+        let example = template.replacen("{tag}", "v", 1);
+        if template.len() > MAX_PATH
+            || !is_word(&example)
+            || !crate::engine::builds::is_archive(&example)
+        {
+            return Err(Fault::Word {
+                field: "archive_name",
+                text: excerpt(template),
+            });
+        }
+    }
+    if let Some(count) = raw.archive_parts
+        && (raw.archive_name.is_none() || !(2..=999).contains(&count))
+    {
+        return Err(Fault::Shape(format!("archive_parts: {count}")));
+    }
     if raw.systems.is_empty() {
         return Err(Fault::NoSystem);
     }
@@ -1093,6 +1137,9 @@ fn build(entry: &str) -> Result<Build, Fault> {
         line: text("line under the name", raw.line, MAX_SENTENCE)?,
         repository: raw.repository,
         executable: raw.executable,
+        tag_prefix: raw.tag_prefix,
+        archive_name: raw.archive_name,
+        archive_parts: raw.archive_parts,
         systems: raw.systems,
         makers: raw.makers,
         not_makers: raw.not_makers,

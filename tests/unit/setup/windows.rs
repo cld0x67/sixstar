@@ -374,6 +374,14 @@ fn a_list_without_a_larp_for_windows_or_for_the_card_says_so() {
         |_| {},
     )
     .expect("the update thread");
+    assert_eq!(
+        Files::for_start_chosen(&updates, None, Some("fast")),
+        Err(FilesError::BuildNotInstalled { id: "fast".into() })
+    );
+    assert_eq!(
+        Files::for_start_chosen(&updates, None, None),
+        Err(FilesError::NoLarpForCard)
+    );
     // The list's Windows releases differ by maker: a card of no maker gets none.
     let for_card = updates.with_start(None, |list, kept| Files::from_list(list, &kept));
     assert_eq!(for_card, Err(FilesError::NoLarpForCard));

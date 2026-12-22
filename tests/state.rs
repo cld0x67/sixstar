@@ -315,6 +315,7 @@ fn the_chosen_build_and_the_answered_warnings_come_back_and_an_older_file_has_of
     assert_eq!(loaded.settings.build.as_deref(), Some("fast"));
     let warned = BTreeSet::from(["fast".to_owned(), "wide".to_owned()]);
     assert_eq!(loaded.settings.warned_builds, warned);
+    assert!(loaded.settings.warned_sources.is_empty());
     loaded.settings.save(&config).expect("save it again");
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
@@ -331,6 +332,61 @@ fn the_chosen_build_and_the_answered_warnings_come_back_and_an_older_file_has_of
             .expect("parse the saved file");
     assert_eq!(saved.get("build"), None);
     assert_eq!(saved.get("warned_builds"), None);
+    assert_eq!(saved.get("warned_sources"), None);
+}
+
+/// A confirmed source comes back as the one the list names. One with a field only a newer launcher
+/// knows stays in the file as it is, costs no other setting, and confirms nothing here.
+#[test]
+fn a_confirmed_source_comes_back_and_a_newer_launchers_source_confirms_nothing() {
+    use sixstar::engine::builds::Source;
+    use sixstar::engine::list::{Build, System};
+
+    let root = scratch("confirmed-source");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let file = config.join("settings.json");
+    let build = Build {
+        id: "fast".to_owned(),
+        name: "Fast".to_owned(),
+        line: "A build of the test's own.".to_owned(),
+        repository: "https://forge.example/maker/fast".to_owned(),
+        executable: "bin/run.exe".to_owned(),
+        tag_prefix: Some("engine-".to_owned()),
+        archive_name: Some("fast-{tag}.zip".to_owned()),
+        archive_parts: Some(4),
+        systems: vec![System::Linux],
+        makers: vec![],
+        not_makers: vec![],
+    };
+    let source = serde_json::json!({
+        "id": "fast",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "tag_prefix": "engine-",
+        "archive_name": "fast-{tag}.zip",
+        "archive_parts": 4,
+    });
+    let mut newer = source.clone();
+    newer["archive_sum"] = serde_json::json!("sums.txt");
+    for (written, confirms) in [(source, true), (newer, false)] {
+        let settings = serde_json::json!({
+            "version": 1, "sound": false, "build": "fast", "warned_sources": {"fast": written},
+        });
+        fs::write(&file, settings.to_string()).expect("write the settings");
+        let loaded = Settings::load(&config);
+        assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+        assert!(!loaded.settings.sound);
+        assert_eq!(
+            loaded.settings.warned_sources.get("fast") == Some(&Source::of(&build)),
+            confirms
+        );
+        loaded.settings.save(&config).expect("save it again");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).expect("read the saved file"))
+                .expect("parse the saved file");
+        assert_eq!(saved["warned_sources"]["fast"], written);
+    }
 }
 
 // The XDG base directory rule is Linux's.

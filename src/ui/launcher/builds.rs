@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
-use crate::engine::builds::{self, InstallError, Installed, LookupError, Release};
+use crate::engine::builds::{self, InstallError, Installed, LookupError, Release, Source};
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::list::Build;
 #[cfg(target_os = "linux")]
@@ -20,23 +20,6 @@ use crate::ui::screen::{BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork,
 use crate::ui::words;
 
 use super::{Kind, Message, Unopened, Worker, deliver, progress_shown};
-
-/// What a build's release is taken from: the repository the list named and the executable inside
-/// it. A release or failure belongs to the entry it was found for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Source {
-    repository: String,
-    executable: String,
-}
-
-impl Source {
-    fn of(build: &Build) -> Self {
-        Self {
-            repository: build.repository.clone(),
-            executable: build.executable.clone(),
-        }
-    }
-}
 
 /// What a card showed an install or removal was asked for: the build's source and the data
 /// folder its files go into.
@@ -69,7 +52,7 @@ pub(super) struct Shelf {
     problems: BTreeMap<String, Problem>,
     /// The builds the check under way has still to ask, by id, with their source and the build's
     /// stamp when the check started.
-    looking: BTreeMap<String, (Source, u64)>,
+    looking: BTreeMap<String, (Consent, u64)>,
     /// The check of the repositories under way, by its number, with its cancel.
     check: Option<(u64, Cancel)>,
     work: Option<Work>,
@@ -78,8 +61,8 @@ pub(super) struct Shelf {
     /// Counts the changes to each build's state; a check answer older than a change to its build
     /// is not applied.
     stamps: BTreeMap<String, u64>,
-    /// The consent each build's card showed, by id, with its token.
-    consents: BTreeMap<String, (u64, Consent)>,
+    /// The question on a card can remove only the installation the card showed.
+    consents: BTreeMap<String, (u64, Consent, Option<Installed>)>,
     /// Counts the consent tokens made; a stale token never names a current card.
     consent_next: u64,
     /// The build sheet is open over Play's right column.
@@ -88,6 +71,7 @@ pub(super) struct Shelf {
 
 /// What the data folder holds of the builds.
 pub(super) struct Seen {
+    target: PathBuf,
     /// The version in use of each build that has one, by id.
     installed: BTreeMap<String, Installed>,
     /// The version of larp's official release that the next start uses, and whether it is there.
@@ -129,8 +113,13 @@ pub(super) enum Worked {
 }
 
 impl Worker {
-    /// The builds of the list in use that this computer is offered, in the list's order, and the
-    /// chosen one wherever the list names it.
+    // A failed query can keep the official package but cannot authorize a restricted build.
+    #[cfg(target_os = "linux")]
+    pub(super) fn current_build_card(&self) -> Option<&crate::engine::hardware::Card> {
+        self.report.as_ref()?.card.as_ref()
+    }
+
+    /// A saved choice outside the current offer gets an unavailable card, not an exception.
     fn offered_builds(&self) -> Vec<Build> {
         let Some(updates) = &self.updates else {
             return Vec::new();
@@ -142,20 +131,34 @@ impl Worker {
         }
         #[cfg(target_os = "linux")]
         {
-            let maker = self.known_card.as_ref().and_then(CardMaker::of);
-            let chosen = self.more.build.as_deref();
+            let maker = self.current_build_card().and_then(CardMaker::of);
             updates.with_lists(|lists| {
                 lists
                     .current()
                     .builds
                     .iter()
-                    .filter(|build| {
-                        build.is_for(System::Linux, maker) || Some(build.id.as_str()) == chosen
-                    })
+                    .filter(|build| build.is_for(System::Linux, maker))
                     .cloned()
                     .collect()
             })
         }
+    }
+
+    /// The list's entry of the chosen build while no system check has named the card yet: it may
+    /// still be offered, so its card names it and reports no problem.
+    #[cfg(target_os = "linux")]
+    fn awaited_build(&self, id: &str) -> Option<Build> {
+        if self.report.is_some() {
+            return None;
+        }
+        self.updates.as_ref()?.with_lists(|lists| {
+            lists
+                .current()
+                .builds
+                .iter()
+                .find(|build| build.id == id && build.systems.contains(&System::Linux))
+                .cloned()
+        })
     }
 
     /// The build the list in use offers for `id`, if it still offers it.
@@ -178,6 +181,14 @@ impl Worker {
             .into_iter()
             .find(|build| build.id == id)
             .map_or_else(|| id.to_owned(), |build| build.name)
+    }
+
+    pub(super) fn build_target_changed(&mut self) {
+        self.stop_build_check();
+        self.shelf.seen = None;
+        self.shelf.consents.clear();
+        self.shelf.newest.clear();
+        self.shelf.problems.clear();
     }
 
     /// Looks beside the window at what the data folder holds of the builds.
@@ -216,6 +227,7 @@ impl Worker {
                 Message::BuildsSeen(
                     look,
                     Seen {
+                        target: data_folder,
                         installed,
                         official,
                     },
@@ -225,16 +237,20 @@ impl Worker {
     }
 
     pub(super) fn builds_seen(&mut self, look: u64, seen: Seen) {
-        if look == self.shelf.looks {
+        if look == self.shelf.looks && Some(&seen.target) == self.data_folder().as_ref() {
             self.shelf.seen = Some(seen);
         }
     }
 
-    fn is_installed(&self, id: &str) -> bool {
-        self.shelf
-            .seen
-            .as_ref()
-            .is_some_and(|seen| seen.installed.contains_key(id))
+    fn installed_build(&self, build: &Build) -> Option<&Installed> {
+        let source = Source::of(build);
+        if self.more.warned_sources.get(&build.id) != Some(&source) {
+            return None;
+        }
+        let seen = self.shelf.seen.as_ref()?;
+        let installed = seen.installed.get(&build.id)?;
+        (installed.source == source.key() && Some(&seen.target) == self.data_folder().as_ref())
+            .then_some(installed)
     }
 
     fn stamp(&self, id: &str) -> u64 {
@@ -258,14 +274,18 @@ impl Worker {
     /// The token the card of `build` shows and has shown while its consent is unchanged.
     fn card_consent(&mut self, build: &Build) -> String {
         let now = self.consent_now(build);
-        if let Some((token, stored)) = self.shelf.consents.get(&build.id)
+        if let Some((token, stored, shown)) = self.shelf.consents.get(&build.id)
             && *stored == now
+            && shown.as_ref() == self.installed_build(build)
         {
             return token.to_string();
         }
         self.shelf.consent_next = self.shelf.consent_next.wrapping_add(1);
         let token = self.shelf.consent_next;
-        self.shelf.consents.insert(build.id.clone(), (token, now));
+        let shown = self.installed_build(build).cloned();
+        self.shelf
+            .consents
+            .insert(build.id.clone(), (token, now, shown));
         token.to_string()
     }
 
@@ -276,9 +296,11 @@ impl Worker {
             return None;
         };
         let entry = self.offered(id)?;
-        let (token, stored) = self.shelf.consents.get(id)?;
-        let now = self.consent_now(&entry);
-        (*stored == now && token.to_string() == consent).then_some(entry)
+        let (token, stored, shown) = self.shelf.consents.get(id)?;
+        (*stored == self.consent_now(&entry)
+            && shown.as_ref() == self.installed_build(&entry)
+            && token.to_string() == consent)
+            .then_some(entry)
     }
 
     fn remember_newest(&mut self, id: &str, source: &Source, release: Release) {
@@ -299,13 +321,17 @@ impl Worker {
     /// Play brings itself, or an installed build the list in use still names. The build sheet
     /// closes once the choice is good.
     pub(super) fn choose_build(&mut self, build: BuildRef) {
+        #[cfg(windows)]
+        if self.more.build.is_none() || self.builds_unavailable().is_some() {
+            return;
+        }
         let choice = match build {
             BuildRef::Official => None,
             BuildRef::Id(id) => {
                 let Some(entry) = self.offered(&id) else {
                     return;
                 };
-                if !self.is_installed(&entry.id) {
+                if self.installed_build(&entry).is_none() {
                     return;
                 }
                 Some(entry.id)
@@ -397,19 +423,21 @@ impl Worker {
         };
         let id = entry.id.clone();
         // The window asks first; an install that gets here unasked does nothing.
-        if !warned && !self.more.warned_builds.contains(&id) {
+        let source = Source::of(&entry);
+        let confirmed = self.more.warned_sources.get(&id) == Some(&source);
+        if !warned && !confirmed {
             return;
         }
         self.bump_stamp(&id);
         let Some(data) = self.judged_for(&entry) else {
             return;
         };
-        if self.more.warned_builds.insert(id.clone()) {
+        if !confirmed {
+            self.more.warned_sources.insert(id.clone(), source.clone());
             self.touched = true;
             self.save();
         }
         self.shelf.problems.remove(&id);
-        let source = Source::of(&entry);
         let known = self
             .shelf
             .newest
@@ -463,9 +491,9 @@ impl Worker {
             return;
         };
         let id = entry.id.clone();
-        if !self.is_installed(&id) {
+        let Some(expected) = self.installed_build(&entry).cloned() else {
             return;
-        }
+        };
         self.bump_stamp(&id);
         let Some(data) = self.judged_for(&entry) else {
             return;
@@ -473,8 +501,9 @@ impl Worker {
         self.shelf.problems.remove(&id);
         let number = self.next_build_number();
         let sender = self.sender.clone();
+        let selected = entry.clone();
         let work = move || {
-            let removed = builds::remove(&data, &id);
+            let removed = builds::remove_confirmed(data.path(), &selected, &expected);
             drop(data);
             deliver(
                 &sender,
@@ -634,7 +663,7 @@ impl Worker {
     }
 
     /// Why a look-up of the build `id` found nothing to offer, under its card while the list
-    /// still names the source it was asked for; the release found before stays.
+    /// still names the source it was asked for.
     fn lookup_failed(&mut self, id: &str, source: &Source, error: &LookupError) {
         if matches!(error, LookupError::Cancelled) {
             return;
@@ -642,6 +671,10 @@ impl Worker {
         self.log("the look-up of a build", error);
         if !self.source_matches(id, source) {
             return;
+        }
+        // A cached older package is not a substitute for a release we could not select.
+        if error.withdraws_offer() {
+            self.shelf.newest.remove(id);
         }
         let sentence = words::lookup_error(error, &self.build_name(id));
         self.shelf.problems.insert(
@@ -667,12 +700,12 @@ impl Worker {
         if offered.is_empty() {
             return;
         }
-        let looking: BTreeMap<String, (Source, u64)> = offered
+        let looking = offered
             .iter()
             .map(|build| {
                 let id = build.id.clone();
                 let stamp = self.stamp(&id);
-                (id, (Source::of(build), stamp))
+                (id, (self.consent_now(build), stamp))
             })
             .collect();
         let number = self.next_build_number();
@@ -721,10 +754,11 @@ impl Worker {
         if self.shelf.check.as_ref().map(|(check, _)| *check) != Some(number) {
             return;
         }
-        let Some((source, baseline)) = self.shelf.looking.remove(&id) else {
+        let Some((consent, baseline)) = self.shelf.looking.remove(&id) else {
             return;
         };
-        if source.repository.as_str() != repository {
+        let source = consent.source;
+        if source.repository != repository || consent.target != self.data_folder() {
             return;
         }
         let fresh = self.stamp(&id) == baseline && self.source_matches(&id, &source);
@@ -778,7 +812,7 @@ impl Worker {
         let mut work_shown = false;
         for build in &offered {
             let source = Source::of(build);
-            let installed = seen.and_then(|seen| seen.installed.get(&build.id));
+            let installed = self.installed_build(build);
             let offer = self
                 .shelf
                 .newest
@@ -803,7 +837,9 @@ impl Worker {
                     .looking
                     .get(&build.id)
                     .is_some_and(|(asked, baseline)| {
-                        *asked == source && *baseline == self.stamp(&build.id)
+                        asked.source == source
+                            && asked.target == target
+                            && *baseline == self.stamp(&build.id)
                     })
                     .then_some(BuildWork::LookingUp),
             };
@@ -815,7 +851,7 @@ impl Worker {
                 version: installed.map(|installed| installed.version.clone()),
                 installed: installed.is_some(),
                 offer,
-                ask_first: !self.more.warned_builds.contains(&build.id),
+                ask_first: self.more.warned_sources.get(&build.id) != Some(&source),
                 work,
                 problem: self
                     .shelf
@@ -826,22 +862,33 @@ impl Worker {
             });
             ids.push(Some(build.id.clone()));
         }
-        // A chosen build that the list names no more still shows as the one Play starts, so that
-        // Play is never taken to start another.
+        // A chosen build that this computer is not offered still shows as the one Play starts, so
+        // that Play is never taken to start another.
         if let Some(id) = &self.more.build
             && !ids.iter().flatten().any(|known| known == id)
         {
+            #[cfg(target_os = "linux")]
+            let awaited = self.awaited_build(id);
+            #[cfg(windows)]
+            let awaited: Option<Build> = None;
+            let problem = awaited
+                .is_none()
+                .then(|| words::BUILD_NOT_LISTED.to_owned());
+            let (name, line) = awaited.map_or_else(
+                || (id.clone(), String::new()),
+                |build| (build.name, build.line),
+            );
             cards.push(BuildCard {
                 id: BuildRef::Id(id.clone()),
-                name: id.clone(),
-                line: String::new(),
+                name,
+                line,
                 source: BuildSource::Unlisted,
                 version: None,
                 installed: false,
                 offer: None,
                 ask_first: false,
                 work: None,
-                problem: Some(words::BUILD_NOT_LISTED.to_owned()),
+                problem,
             });
             ids.push(Some(id.clone()));
             consents.push(String::new());

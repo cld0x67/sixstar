@@ -690,6 +690,29 @@ fn a_build_whose_executable_moved_is_reported_with_both_paths() {
 }
 
 #[test]
+fn each_change_of_archive_selection_is_reported() {
+    let mut old = measured_before();
+    old["builds"] = json!([{
+        "id": "fast", "name": "Fast", "line": "Made for speed.",
+        "repository": "https://forge.example/maker/fast", "executable": "fast.exe",
+        "systems": ["linux"], "tag_prefix": "v", "archive_name": "a.zip", "archive_parts": 2,
+    }]);
+    let mut new = old.clone();
+    new["builds"][0]["tag_prefix"] = json!("v2-");
+    new["builds"][0]["archive_name"] = json!("a-{tag}.zip");
+    new["builds"][0]["archive_parts"] = json!(3);
+    assert_eq!(
+        crate::report::changes(&parsed(&old), "", &parsed(&new), ""),
+        [
+            "serial: 4 -> 4",
+            "build fast tag_prefix: \"v\" -> \"v2-\"",
+            "build fast archive_name: \"a.zip\" -> \"a-{tag}.zip\"",
+            "build fast archive_parts: 2 -> 3",
+        ]
+    );
+}
+
+#[test]
 fn an_existing_temporary_file_is_left_alone() {
     let home = Scratch::new("temp-file");
     let out = home.path().join("out");

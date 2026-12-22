@@ -7,7 +7,7 @@
 //! game's paths. Below the data folder:
 //!
 //! - `tools/<name>/<version>/` what [`fetch`] brought; `tools/.setup/` larp's folder of links per
-//!   larp and `SDL3.dll`, each build's per version in `builds/<id>/`, and the settings that the
+//!   larp and `SDL3.dll`, each build's per version in `makers/<source>/`, and the settings that the
 //!   prefix gets.
 //! - `game/prefix/` the prefix, which holds nothing the game keeps; `game/data/` the game's saves
 //!   and settings; `game/cache/` its shader caches; `game/umu/` umu's folders, with a copy of
@@ -373,7 +373,7 @@ pub(crate) fn prepare_build_in(
     sdl3: &Path,
 ) -> Result<PathBuf, SetupError> {
     larp::prepare_build(
-        &builds::prepared_folder(data_folder, &build.id),
+        &builds::prepared_folder(data_folder, build.source),
         &build.version,
         &build.root,
         &build.executable,

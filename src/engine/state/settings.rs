@@ -89,10 +89,12 @@ pub struct Settings {
     /// The build Play starts, by its id in the signed list; `None` is larp's official release.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
-    /// The builds from a maker's release, by id, whose warning that SixStar does not check them
-    /// the person answered with install: it is asked once per build.
+    /// Older launchers saved ids alone. Keep them without treating them as consent.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub warned_builds: BTreeSet<String>,
+    /// The source the person confirmed for each build id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub warned_sources: BTreeMap<String, crate::engine::builds::Source>,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -131,6 +133,7 @@ impl Default for Settings {
             start_maximized: false,
             build: None,
             warned_builds: BTreeSet::new(),
+            warned_sources: BTreeMap::new(),
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),

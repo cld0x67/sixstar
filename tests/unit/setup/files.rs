@@ -825,6 +825,9 @@ fn a_start_whose_versions_cannot_be_kept_still_starts() {
     assert!(!config.join("updates.json").exists());
 }
 
+const FAST_FILES: &str =
+    "tools/maker-0270732ba77ca4a202e5daac5bd19ea4ae7449cf14b1b4b311094939890f0e8d/v1/files";
+
 /// No chosen build leaves larp's official files as they are; a chosen build takes
 /// larp's place only where the list in use names it and its version in use is whole, and is
 /// refused by its name otherwise, never swapped for another.
@@ -852,19 +855,25 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
         Files::for_start(&updates, Some(&nvidia), &state::Proton::tested()).expect("larp's files");
     assert_eq!(official.build, None);
 
+    let choose = |id: Option<&str>| {
+        let mut settings = state::Settings::default();
+        settings.build = id.map(str::to_owned);
+        let source = updates.with_lists(|lists| builds::Source::of(&lists.current().builds[0]));
+        settings.warned_sources.insert("fast".into(), source);
+        official
+            .clone()
+            .choose_build(&updates, &data, Some(&nvidia), &settings)
+    };
+    assert_eq!(choose(None), Ok(official.clone()));
     assert_eq!(
-        official.clone().choose_build(&updates, &data, None),
-        Ok(official.clone())
-    );
-    assert_eq!(
-        official.clone().choose_build(&updates, &data, Some("fast")),
+        choose(Some("fast")),
         Err(FilesError::BuildNotInstalled {
             id: "fast".to_owned(),
             name: Some("Fast".to_owned()),
         })
     );
     assert_eq!(
-        official.clone().choose_build(&updates, &data, Some("gone")),
+        choose(Some("gone")),
         Err(FilesError::BuildNotInstalled {
             id: "gone".to_owned(),
             name: None,
@@ -878,15 +887,17 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
     archive.write_all(b"run").expect("write the executable");
     let archive = archive.finish().expect("end the archive").into_inner();
     let server = Server::of(&archive);
+    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
     let release = Release {
         version: "v1".to_owned(),
         published: 100,
+        fraction: String::new(),
         asset: "fast.zip".to_owned(),
         size: archive.len() as u64,
-        address: server.address("fast.zip"),
+        source: builds::Source::of(&build).key(),
+        download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
         archive: Archive::Zip,
     };
-    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
     builds::install_with(
         &Conduct::through(server.door),
         &data,
@@ -896,22 +907,28 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
         &mut |_| {},
     )
     .expect("install Fast");
-    let chosen = official
-        .clone()
-        .choose_build(&updates, &data, Some("fast"))
-        .expect("Fast in larp's place");
+    let chosen = choose(Some("fast")).expect("Fast in larp's place");
     assert_eq!(
         chosen,
         Files {
             build: Some(builds::Installed {
+                source: release.source,
+                sha256: sha256(&archive),
+                fraction: String::new(),
                 id: "fast".to_owned(),
                 version: "v1".to_owned(),
                 published: 100,
-                root: data.join("tools/build-fast/v1/files"),
+                root: data.join(FAST_FILES),
                 executable: PathBuf::from("bin/run.exe"),
             }),
             ..official.clone()
         }
+    );
+    assert_eq!(
+        chosen
+            .clone()
+            .choose_build(&updates, &data, Some(&nvidia), &state::Settings::default(),),
+        Ok(official.clone())
     );
     // What the first Play downloads: the shared parts, without larp's release.
     let Proton::Download(proton) = &official.proton else {
@@ -927,9 +944,9 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
     );
 
     // Its files gone from the disk, it is refused again.
-    fs::remove_dir_all(data.join("tools/build-fast")).expect("remove Fast's files");
+    fs::remove_dir_all(data.join(FAST_FILES)).expect("remove Fast's files");
     assert_eq!(
-        official.clone().choose_build(&updates, &data, Some("fast")),
+        choose(Some("fast")),
         Err(FilesError::BuildNotInstalled {
             id: "fast".to_owned(),
             name: Some("Fast".to_owned()),
@@ -958,17 +975,13 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
         "systems": ["linux"],
     }]);
     let updates = updates(&folder.0, &list.to_string(), None);
-    let official = Files::for_start_chosen(&updates, None, &state::Proton::tested(), &data, None)
+    let mut settings = state::Settings::default();
+    let official = Files::for_start_chosen(&updates, None, &settings, &data)
         .expect("larp's files without a card");
     assert_eq!(official.build, None);
+    settings.build = Some("fast".to_owned());
     assert_eq!(
-        Files::for_start_chosen(
-            &updates,
-            None,
-            &state::Proton::tested(),
-            &data,
-            Some("fast"),
-        ),
+        Files::for_start_chosen(&updates, None, &settings, &data),
         Err(FilesError::BuildNotInstalled {
             id: "fast".to_owned(),
             name: Some("Fast".to_owned()),
@@ -981,15 +994,17 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
     archive.write_all(b"run").expect("write the executable");
     let archive = archive.finish().expect("end the archive").into_inner();
     let server = Server::of(&archive);
+    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
     let release = Release {
         version: "v1".to_owned(),
         published: 100,
+        fraction: String::new(),
         asset: "fast.zip".to_owned(),
         size: archive.len() as u64,
-        address: server.address("fast.zip"),
+        source: builds::Source::of(&build).key(),
+        download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
         archive: Archive::Zip,
     };
-    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
     builds::install_with(
         &Conduct::through(server.door),
         &data,
@@ -999,32 +1014,63 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
         &mut |_| {},
     )
     .expect("install Fast");
-    let chosen = Files::for_start_chosen(
-        &updates,
-        None,
-        &state::Proton::tested(),
-        &data,
-        Some("fast"),
-    )
-    .expect("Fast in larp's place without a card");
+    settings.warned_builds.insert("fast".into());
+    assert_eq!(
+        Files::for_start_chosen(&updates, None, &settings, &data),
+        Err(FilesError::BuildNotInstalled {
+            id: "fast".to_owned(),
+            name: Some("Fast".to_owned()),
+        })
+    );
+    settings
+        .warned_sources
+        .insert("fast".into(), builds::Source::of(&build));
+    let chosen = Files::for_start_chosen(&updates, None, &settings, &data)
+        .expect("Fast in larp's place without a card");
     assert_eq!(
         chosen.build,
         Some(builds::Installed {
+            source: release.source,
+            sha256: sha256(&archive),
+            fraction: String::new(),
             id: "fast".to_owned(),
             version: "v1".to_owned(),
             published: 100,
-            root: data.join("tools/build-fast/v1/files"),
+            root: data.join(FAST_FILES),
             executable: PathBuf::from("bin/run.exe"),
         })
     );
+
+    // Confirmed and installed, it still starts only on a card its entry in use is for.
+    list["builds"][0]["makers"] = json!(["amd"]);
+    let config = folder.0.join("restricted");
+    let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the restricted list");
+    let restricted =
+        Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+    for (maker, allowed) in [
+        (Some(Maker::Amd), true),
+        (Some(Maker::Nvidia), false),
+        (Some(Maker::Other), false),
+        (None, false),
+    ] {
+        let card = maker.map(card);
+        let files = Files::for_start_chosen(&restricted, card.as_ref(), &settings, &data);
+        if allowed {
+            assert_eq!(files.map(|files| files.build), Ok(chosen.build.clone()));
+        } else {
+            assert_eq!(
+                files,
+                Err(FilesError::BuildNotInstalled {
+                    id: "fast".to_owned(),
+                    name: None,
+                }),
+                "{maker:?}"
+            );
+        }
+    }
+    settings.build = Some("gone".into());
     assert_eq!(
-        Files::for_start_chosen(
-            &updates,
-            None,
-            &state::Proton::tested(),
-            &data,
-            Some("gone"),
-        ),
+        Files::for_start_chosen(&updates, None, &settings, &data),
         Err(FilesError::BuildNotInstalled {
             id: "gone".to_owned(),
             name: None,

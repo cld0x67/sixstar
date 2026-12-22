@@ -47,53 +47,53 @@ impl Files {
         })
     }
 
-    /// What [`super::prepare`] brings for a start that may start a build of its own: larp's
-    /// official release for `card` and `proton`, or the build `build` names in larp's place, as
-    /// the list in use names it and as it is installed in `data_folder`. Reads the build's record
-    /// there, and asks no host.
+    /// The official start or the confirmed build the current list offers for this card.
     ///
     /// # Errors
     ///
-    /// [`FilesError::BuildNotInstalled`] where `build` names a build the list in use names no more
-    /// or whose version in use is not whole: the start never falls back to another build; every
-    /// error [`Files::for_start`] gives also comes through.
+    /// [`FilesError`] if the official parts or the selected installation are unavailable.
     pub fn for_start_chosen(
         updates: &Updates,
         card: Option<&Card>,
-        proton: &state::Proton,
+        settings: &state::Settings,
         data_folder: &Path,
-        build: Option<&str>,
     ) -> Result<Self, FilesError> {
-        Self::for_start(updates, card, proton)?.choose_build(updates, data_folder, build)
+        Self::for_start(updates, card, &settings.proton)?.choose_build(
+            updates,
+            data_folder,
+            card,
+            settings,
+        )
     }
 
-    /// Puts the build of this id in larp's place, as the list in use names it and as it is
-    /// installed in `data_folder`; `None` keeps larp's official release. Reads the build's record
-    /// there, and asks no host.
+    /// Puts only the chosen source's installation in larp's place. Reads no network.
     ///
     /// # Errors
     ///
-    /// [`FilesError::BuildNotInstalled`] where the list names no such build or its version in use
-    /// is not whole: the start never falls back to another build.
+    /// [`FilesError::BuildNotInstalled`] if the choice is unavailable or unconfirmed.
     pub fn choose_build(
         mut self,
         updates: &Updates,
         data_folder: &Path,
-        id: Option<&str>,
+        card: Option<&Card>,
+        settings: &state::Settings,
     ) -> Result<Self, FilesError> {
-        let Some(id) = id else {
+        let Some(id) = settings.build.as_deref() else {
+            self.build = None;
             return Ok(self);
         };
+        let maker = card.and_then(CardMaker::of);
         let listed = updates.with_lists(|lists| {
             lists
                 .current()
                 .builds
                 .iter()
-                .find(|build| build.id == id)
+                .find(|build| build.id == id && build.is_for(System::Linux, maker))
                 .cloned()
         });
         match listed
             .as_ref()
+            .filter(|build| settings.warned_sources.get(id) == Some(&builds::Source::of(build)))
             .and_then(|build| builds::installed(data_folder, build))
         {
             Some(installed) => {

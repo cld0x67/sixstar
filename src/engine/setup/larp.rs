@@ -44,7 +44,10 @@ pub(super) fn prepare_build(
 ) -> Result<PathBuf, SetupError> {
     let exe = folders.join(name).join(executable);
     let beside = exe.with_file_name(SDL3);
-    if exe.is_file() && fs::read_link(beside).is_ok_and(|target| target == sdl3.join(SDL3)) {
+    if exe.is_file()
+        && fs::read_link(&exe).is_ok_and(|target| target == root.join(executable))
+        && fs::read_link(beside).is_ok_and(|target| target == sdl3.join(SDL3))
+    {
         return Ok(exe);
     }
     place(folders, name, root, executable, sdl3)

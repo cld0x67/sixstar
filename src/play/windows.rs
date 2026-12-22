@@ -64,6 +64,16 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
 /// cannot happen.
 fn plan(play: bool) -> Result<Planned, String> {
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
+    plan_with(play, &folders, |needs| {
+        hardware::check(&Computer::this(), needs)
+    })
+}
+
+fn plan_with(
+    play: bool,
+    folders: &Folders,
+    ask: impl FnOnce(&Needs) -> hardware::Report,
+) -> Result<Planned, String> {
     let loaded = Settings::load(&folders.config);
     let lists = Lists::open(&folders.config);
     let chosen = loaded
@@ -77,16 +87,13 @@ fn plan(play: bool) -> Result<Planned, String> {
     let mut state = State::open(folders.clone()).map_err(|error| error.to_string())?;
     let settings = state.settings().clone();
     // larp's own folder is checked by the setup below before the start uses it.
-    let report = hardware::check(
-        &Computer::this(),
-        &Needs {
-            sandbox: Sandbox::Off,
-            data_folder: state.data_folder().to_owned(),
-            to_download: 0,
-            for_shaders: 0,
-            larp: None,
-        },
-    );
+    let report = ask(&Needs {
+        sandbox: Sandbox::Off,
+        data_folder: state.data_folder().to_owned(),
+        to_download: 0,
+        for_shaders: 0,
+        larp: None,
+    });
     let blocking: Vec<String> = report
         .problems
         .iter()
@@ -109,7 +116,8 @@ fn plan(play: bool) -> Result<Planned, String> {
         |_| {},
     )
     .map_err(|error| error.to_string())?;
-    let files = Files::for_start(&updates, card).map_err(|error| error.to_string())?;
+    let files = Files::for_start_chosen(&updates, card, settings.build.as_deref())
+        .map_err(|error| error.to_string())?;
     let missing = setup::still_to_download(state.data_folder(), &files);
     if missing > 0 {
         return Err(not_set_up(missing));
@@ -188,4 +196,130 @@ fn game_exe(settings: &Settings, data: &DataFolder) -> Result<PathBuf, String> {
     )
     .map(|joined| joined.exe)
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use sixstar::engine::fetch;
+    use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Report};
+
+    use super::*;
+
+    fn available(needs: &Needs) -> Report {
+        assert_eq!(needs.larp, None);
+        Report {
+            cards: vec![],
+            card: Some(Card {
+                name: "Test card".into(),
+                maker: Maker::Nvidia,
+                kind: Kind::Own,
+                video_memory: 16 << 30,
+                driver: Driver {
+                    id: DriverId::Other,
+                    name: "driver".into(),
+                    version: "1".into(),
+                    number: [1, 0, 0],
+                },
+                missing: vec![],
+                full_ray_tracing: true,
+                uuid: None,
+            }),
+            wayland: None,
+            memory: Some(32 << 30),
+            threads: Some(16),
+            display: None,
+            problems: vec![],
+        }
+    }
+
+    #[test]
+    fn both_windows_commands_require_the_explicit_official_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let exe = game.join("game.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        let mut settings = Settings::default();
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe.clone());
+        settings.build = Some("unsupported".into());
+        settings.save(&folders.config).unwrap();
+        let lists = Lists::open(&folders.config);
+        let list = lists.current();
+        let official = list
+            .larp
+            .iter()
+            .find(|l| {
+                l.system == sixstar::engine::list::System::Windows && l.maker == CardMaker::Nvidia
+            })
+            .unwrap();
+        let place = |name: &str, version: &str, file: &sixstar::engine::list::File| {
+            let folder = folders.data.join("tools").join(name).join(version);
+            let files = folder.join("files");
+            fs::create_dir_all(&files).unwrap();
+            let record = serde_json::json!({"sha256": fetch::Sha256::from(file.sha256), "kind":"Zip", "entries":[]});
+            fs::write(folder.join("record.json"), record.to_string()).unwrap();
+            files
+        };
+        let larp = place("larp", &official.version, &official.file);
+        let sdl = place("sdl3", &list.sdl3.version, &list.sdl3.files[0]);
+        fs::write(sdl.join("SDL3.dll"), b"controller").unwrap();
+        let bin = larp.join("bin");
+        for dir in ["shader-replace", "D3D12", "dlss", "fsr"] {
+            fs::create_dir_all(bin.join(dir)).unwrap();
+        }
+        for name in [
+            "D3D12/D3D12Core.dll",
+            "msvcp140.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+        ] {
+            fs::write(bin.join(name), b"library").unwrap();
+        }
+        fs::write(bin.join("larp.exe"), b"official").unwrap();
+        for play in [false, true] {
+            let error = plan_with(play, &folders, available)
+                .err()
+                .expect("alternative refused");
+            assert_eq!(
+                error,
+                setup::FilesError::BuildNotInstalled {
+                    id: "unsupported".into()
+                }
+                .to_string()
+            );
+            assert_eq!(Settings::load(&folders.config).settings, settings);
+            for path in ["tools/.setup", "game", "logs", "game.lock"] {
+                assert!(!folders.data.join(path).exists(), "{path}");
+            }
+        }
+        settings.build = None;
+        settings.save(&folders.config).unwrap();
+        for play in [false, true] {
+            let planned = plan_with(play, &folders, available).unwrap();
+            let start = planned.start;
+            assert_eq!(
+                start.program,
+                start
+                    .data_folder
+                    .join("tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe")
+            );
+            assert_eq!(fs::read(&start.program).unwrap(), b"official");
+            assert_eq!(
+                fs::read(start.program.with_file_name("SDL3.dll")).unwrap(),
+                b"controller"
+            );
+            assert_eq!(
+                &start.arguments[..3],
+                [OsStr::new("run"), exe.as_os_str(), OsStr::new("--execute")]
+            );
+            assert!(!start.data_folder.join("game.lock").exists());
+        }
+    }
 }

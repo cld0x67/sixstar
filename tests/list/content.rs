@@ -1145,6 +1145,9 @@ fn builds_and_mods_come_back_as_written() {
                 line: text("A larp fork made for speed."),
                 repository: text("https://forge.example/maker/fast"),
                 executable: text("bin/fast.exe"),
+                tag_prefix: None,
+                archive_name: None,
+                archive_parts: None,
                 systems: vec![System::Linux, System::Windows],
                 makers: vec![],
                 not_makers: vec![CardMaker::Amd],
@@ -1155,6 +1158,9 @@ fn builds_and_mods_come_back_as_written() {
                 line: text("The fast build, made for Radeon cards."),
                 repository: text("https://git.forge.example/other.maker/Fast-AMD"),
                 executable: text("bin/fast.exe"),
+                tag_prefix: None,
+                archive_name: None,
+                archive_parts: None,
                 systems: vec![System::Windows],
                 makers: vec![CardMaker::Amd, CardMaker::Intel],
                 not_makers: vec![],
@@ -1165,6 +1171,9 @@ fn builds_and_mods_come_back_as_written() {
                 line: text("A larp fork made for speed."),
                 repository: text("https://forge.example/maker/fast"),
                 executable: text("bin/fast.exe"),
+                tag_prefix: None,
+                archive_name: None,
+                archive_parts: None,
                 systems: vec![System::MacOs, System::Linux],
                 makers: vec![],
                 not_makers: vec![],
@@ -1712,6 +1721,97 @@ fn broken_build_or_mod_costs_itself_alone() {
             offer_left_out(sort, entry, path, Some(value.clone())),
             None,
             "the control: {sort} {path} {value}"
+        );
+    }
+}
+
+#[test]
+fn each_archive_selector_is_literal_bounded_and_local_to_one_build() {
+    let mut entry = build("engine");
+    let mut full = list(11);
+    for (prefix, name, count) in [
+        (Some("engine-"), None, None),
+        (None, Some("Engine.zip"), None),
+        (Some("v"), Some("Engine-{tag}.zip"), Some(2)),
+        (None, Some("{tag}.tar.gz"), Some(999)),
+    ] {
+        let mut selected = entry.clone();
+        if let Some(prefix) = prefix {
+            selected["tag_prefix"] = json!(prefix);
+        }
+        if let Some(name) = name {
+            selected["archive_name"] = json!(name);
+        }
+        if let Some(count) = count {
+            selected["archive_parts"] = json!(count);
+        }
+        full["builds"] = json!([selected, build("neighbor")]);
+        let read = Bench::read(&full);
+        assert_eq!(read.left_out, []);
+        let [kept, neighbor] = read.builds.as_slice() else {
+            panic!("{selected}");
+        };
+        assert_eq!(
+            (
+                kept.tag_prefix.as_deref(),
+                kept.archive_name.as_deref(),
+                kept.archive_parts,
+            ),
+            (prefix, name, count)
+        );
+        assert_eq!(neighbor.id, "neighbor");
+        assert_eq!(neighbor.archive_name, None);
+        // An entry with a field unknown to the reader is skipped, not broadened.
+        selected["future_selector"] = json!("next");
+        full["builds"] = json!([selected, build("neighbor")]);
+        assert_eq!(Bench::read(&full).builds, std::slice::from_ref(neighbor));
+    }
+    for field in ["/archive_name", "/tag_prefix"] {
+        for bad in [
+            json!(null),
+            json!(false),
+            json!(1),
+            json!([]),
+            json!({}),
+            json!(""),
+            json!("../a.zip"),
+            json!("C:\\a.zip"),
+            json!("*.zip"),
+            json!("a?.zip"),
+            json!("$(cmd).zip"),
+            json!("a;cmd.zip"),
+            json!("https://host/a.zip"),
+            json!("a{tag}{tag}.zip"),
+            json!("{other}.zip"),
+            json!("x".repeat(256)),
+        ] {
+            assert!(
+                offer_left_out("builds", &entry, field, Some(bad.clone())).is_some(),
+                "{field}: {bad}"
+            );
+        }
+    }
+    for (field, bad) in [
+        ("/tag_prefix", json!("{tag}")),
+        ("/archive_parts", json!(2)),
+        ("/archive_name", json!("setup.exe")),
+    ] {
+        assert!(offer_left_out("builds", &entry, field, Some(bad)).is_some());
+    }
+    entry["archive_name"] = json!("engine.zip");
+    for bad in [
+        json!(null),
+        json!(true),
+        json!("2"),
+        json!(-1),
+        json!(0),
+        json!(1),
+        json!(2.5),
+        json!(1000),
+    ] {
+        assert!(
+            offer_left_out("builds", &entry, "/archive_parts", Some(bad.clone())).is_some(),
+            "{bad}"
         );
     }
 }

@@ -488,7 +488,12 @@ impl<'a> Part<'a> {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Source>(&bytes).ok())
             .filter(|source| source.sha256 == job.sha256 && source.size == job.size)
-            .filter(|source| job.sha256.is_some() || source.version.is_some());
+            .filter(|source| {
+                job.sha256.is_some()
+                    || (length < job.size
+                        && source.version.is_some()
+                        && job.addresses.contains(&source.address))
+            });
         let fits = source.is_some() && length <= job.size;
         let mut part = Self {
             job,

@@ -197,13 +197,7 @@ fn chosen_files(
     settings: &Settings,
     data_folder: &Path,
 ) -> Result<Files, FilesError> {
-    Files::for_start_chosen(
-        updates,
-        card,
-        &settings.proton,
-        data_folder,
-        settings.build.as_deref(),
-    )
+    Files::for_start_chosen(updates, card, settings, data_folder)
 }
 
 /// What larp is started with, from the settings with the bench's changes over them. Downloads
@@ -1287,32 +1281,52 @@ mod tests {
         assert!(!chosen.exists(), "the data folder was made anew");
     }
 
-    fn install_fast(data: &Path) {
-        let folder = data.join("tools/build-fast");
+    const FAST: &str = "0270732ba77ca4a202e5daac5bd19ea4ae7449cf14b1b4b311094939890f0e8d";
+    const SECOND: &str = "bad0fcae07199e1ffe922a94e84bd0ff84ff97753488a7b3572ffbafd1115786";
+
+    fn install_fast(data: &Path, key: &str, repository: &str, payload: &[u8]) -> Settings {
+        let folder = data.join(format!("tools/maker-{key}"));
         fs::create_dir_all(folder.join("v1/files/bin")).expect("the build's files");
-        fs::write(folder.join("v1/files/bin/run.exe"), b"run").expect("the executable");
+        fs::write(folder.join("v1/files/bin/run.exe"), payload).expect("the executable");
         fs::write(
             folder.join("v1/record.json"),
             r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
         )
         .expect("the version's record");
+        let source = serde_json::json!({
+            "id": "fast", "repository": format!("https://forge.example/maker/{repository}"),
+            "executable": "bin/run.exe", "tag_prefix": null, "archive_name": null, "archive_parts": null,
+        });
         fs::write(
             folder.join(".installed.json"),
-            r#"{"version":"v1","published":100}"#,
+            serde_json::json!({
+                "version":"v1", "published":100, "fraction":"", "source":source,
+                "alternate":false, "sha256":"0".repeat(64),
+            })
+            .to_string(),
         )
         .expect("the installed record");
+        serde_json::from_value(
+            serde_json::json!({"build":"fast", "warned_sources":{"fast":source}}),
+        )
+        .expect("the settings of the confirmed source")
     }
 
     fn with_fast(config: &Path) -> Lists {
+        with_source(config, "fast", "linux", &[])
+    }
+
+    fn with_source(config: &Path, repo: &str, system: &str, makers: &[&str]) -> Lists {
         let mut list: serde_json::Value =
             serde_json::from_str(fixture::BUILT_IN).expect("the built-in list");
         list["builds"] = serde_json::json!([{
             "id": "fast",
             "name": "Fast",
             "line": "A build of the test's own.",
-            "repository": "https://forge.example/maker/fast",
+            "repository": format!("https://forge.example/maker/{repo}"),
             "executable": "bin/run.exe",
-            "systems": ["linux"],
+            "systems": [system],
+            "makers": makers,
         }]);
         let lists = Lists::open(config);
         Lists::open_from(config, lists.trusted_key(), &list.to_string()).expect("the test's list")
@@ -1372,9 +1386,26 @@ mod tests {
                 fixture.assert_no_start();
             };
             refused(Lists::open, "fast");
-            install_fast(&fixture.data());
+            let data = fixture.data();
+            let proof = install_fast(&data, FAST, "fast", b"run");
+            settings.warned_builds.insert("fast".into());
+            fixture.write_settings(&settings);
+            refused(with_fast, "Fast");
+            settings.warned_sources = proof.warned_sources;
+            fixture.write_settings(&settings);
             refused(Lists::open, "fast");
-            fs::remove_file(fixture.path("data/tools/build-fast/v1/files/bin/run.exe"))
+            refused(|p| with_source(p, "fast", "windows", &[]), "fast");
+            refused(|p| with_source(p, "fast", "linux", &["intel"]), "fast");
+            refused(|p| with_source(p, "second", "linux", &[]), "Fast");
+            let folder = data.join(format!("tools/maker-{FAST}"));
+            fs::write(
+                folder.join(".installed.json"),
+                r#"{"version":"v1","published":100}"#,
+            )
+            .unwrap();
+            refused(with_fast, "Fast");
+            install_fast(&data, FAST, "fast", b"run");
+            fs::remove_file(folder.join("v1/files/bin/run.exe"))
                 .expect("take away the listed executable");
             refused(with_fast, "Fast");
         }
@@ -1388,28 +1419,37 @@ mod tests {
             set LARP_RC=%ERRORLEVEL%\r\n\
             echo [larp exited with code %LARP_RC%] >> \"%SIXSTAR_LOG%\"\r\n\
             exit /b %LARP_RC%\r\n";
-        for (choice, prepared, source) in [
-            (
-                None,
-                "data/tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe",
-                "data/tools/larp/v1.3.1/files/bin/larp.exe",
-            ),
-            (
-                Some("fast"),
-                "data/tools/.setup/builds/fast/v1/bin/run.exe",
-                "data/tools/build-fast/v1/files/bin/run.exe",
-            ),
-        ] {
+        for choice in [None, Some(FAST), Some(SECOND)] {
             for play in [false, true] {
                 let fixture = Fixture::new();
                 fixture.set_up("exit 1");
-                install_fast(&fixture.data());
+                let data = fixture.data();
+                let first = install_fast(&data, FAST, "fast", b"one");
+                let second = install_fast(&data, SECOND, "second", b"two");
                 let mut settings = sandbox_off_settings(&fixture);
-                settings.build = choice.map(str::to_owned);
+                let mut open: fn(&Path) -> Lists = with_fast;
+                let (prepared, source) = if let Some(key) = choice {
+                    settings.build = Some("fast".into());
+                    settings.warned_sources = if key == SECOND {
+                        open = |p| with_source(p, "second", "linux", &[]);
+                        second.warned_sources
+                    } else {
+                        first.warned_sources
+                    };
+                    (
+                        format!("data/tools/.setup/makers/{key}/v1/bin/run.exe"),
+                        format!("data/tools/maker-{key}/v1/files/bin/run.exe"),
+                    )
+                } else {
+                    (
+                        "data/tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe".to_owned(),
+                        "data/tools/larp/v1.3.1/files/bin/larp.exe".to_owned(),
+                    )
+                };
                 fixture.write_settings(&settings);
                 let program = fixture.path("data/tools/umu/1.4.4/files/umu/umu-run");
                 let batch = fixture.path("data/game/sixstar-start.cmd");
-                let executable = fixture.path(prepared);
+                let executable = fixture.path(&prepared);
                 let joined = fixture.path("data/game/joined/game.exe");
                 let paths = [
                     ("SIXSTAR_LARP", win(&executable)),
@@ -1419,7 +1459,7 @@ mod tests {
                     ("LARP_RESOLUTION", "3840x2160".to_owned()),
                 ];
                 let mut started = false;
-                let (code, printed, said) = command_on(&fixture, play, with_fast, |planned| {
+                let (code, printed, said) = command_on(&fixture, play, open, |planned| {
                     started = true;
                     let start = &planned.start;
                     assert_eq!(start.program, program);
@@ -1446,7 +1486,11 @@ mod tests {
                     fs::read_link(&joined).unwrap(),
                     fixture.path("disk/Game Folder/game.exe")
                 );
-                assert_eq!(fs::read_link(&executable).unwrap(), fixture.path(source));
+                assert_eq!(fs::read_link(&executable).unwrap(), fixture.path(&source));
+                if let Some(key) = choice {
+                    let expected = if key == SECOND { b"two" } else { b"one" };
+                    assert_eq!(fs::read(&executable).unwrap(), expected);
+                }
                 assert_eq!(
                     fs::read_link(executable.with_file_name("SDL3.dll")).unwrap(),
                     fixture.path("data/tools/sdl3/3.4.22/files/SDL3.dll")
@@ -1483,7 +1527,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a test folder");
         let config = folder.path().join("config");
         let data = folder.path().join("data");
-        install_fast(&data);
+        let proof = install_fast(&data, FAST, "fast", b"run");
         let updates = Updates::start(with_fast(&config), &config, None, false, |_| {})
             .expect("the update thread");
         let card = card("A card", Maker::Nvidia, 16_000);
@@ -1491,15 +1535,19 @@ mod tests {
         let official = chosen_files(&updates, Some(&card), &settings, &data).expect("larp's files");
         assert_eq!(official.build, None);
         settings.build = Some("fast".to_owned());
+        settings.warned_sources = proof.warned_sources;
         let chosen =
             chosen_files(&updates, Some(&card), &settings, &data).expect("Fast in larp's place");
         assert_eq!(
             chosen.build,
             Some(sixstar::engine::builds::Installed {
+                source: FAST.parse().unwrap(),
+                sha256: [0; 32].into(),
+                fraction: String::new(),
                 id: "fast".to_owned(),
                 version: "v1".to_owned(),
                 published: 100,
-                root: data.join("tools/build-fast/v1/files"),
+                root: data.join(format!("tools/maker-{FAST}/v1/files")),
                 executable: PathBuf::from("bin/run.exe"),
             })
         );
@@ -1518,7 +1566,8 @@ mod tests {
             })
         );
         settings.build = Some("fast".to_owned());
-        std::fs::remove_dir_all(data.join("tools/build-fast")).expect("remove Fast's files");
+        std::fs::remove_dir_all(data.join(format!("tools/maker-{FAST}")))
+            .expect("remove Fast's files");
         assert_eq!(
             chosen_files(&updates, None, &settings, &data).map(|files| files.build),
             Err(sixstar::engine::setup::FilesError::BuildNotInstalled {

@@ -468,6 +468,90 @@ mod windows {
         assert_eq!(screen.page, Page::Settings(Section::Folders));
     }
 
+    #[test]
+    #[expect(clippy::result_large_err, reason = "the Windows setup callback type")]
+    fn a_saved_alternative_never_prepares_the_official_windows_program() {
+        let home = Home::new("windows-alternative");
+        let mut kept = Settings::default();
+        kept.game_folder = Some(home.game_folder("my-game"));
+        kept.game_exe = Some(home.exe("my-game/game.exe"));
+        kept.build = Some("fast".into());
+        kept.save(&home.folders().config).unwrap();
+        let check = nvidia_check(Vec::new());
+        let mut run = Run::start_with(
+            &home,
+            &check,
+            Setup {
+                prepare: |_, _, _, _| panic!("prepared the wrong program"),
+                ..Setup::default()
+            },
+        );
+        let screen = run.until("the check answered", |screen| screen.stage == Stage::Ready);
+        assert_eq!(screen.builds.chosen, 1);
+        assert_eq!(
+            screen.builds.cards[1].source,
+            sixstar::ui::BuildSource::Unlisted
+        );
+        assert!(!screen.builds.cards[1].installed);
+        assert!(check.wait_asked(1).iter().all(|needs| needs.larp.is_none()));
+        run.handle(Event::Play);
+        run.until("Play refused", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        assert_eq!(home.settings().build.as_deref(), Some("fast"));
+        run.handle(Event::ChooseBuild(sixstar::ui::BuildRef::Official));
+        let recovered = run.until("official selected", |screen| {
+            screen.builds.chosen == 0 && screen.builds.cards.len() == 1
+        });
+        assert_eq!(
+            recovered.builds.cards[0].id,
+            sixstar::ui::BuildRef::Official
+        );
+        assert_eq!(home.settings().build, None);
+        drop(run);
+        let mut run = Run::start_with(
+            &home,
+            &check,
+            Setup {
+                prepare: |data, files, cancel, told| {
+                    assert_eq!(files.maker, CardMaker::Nvidia);
+                    let mut ready = ready_nowhere(data, files, cancel, told)?;
+                    ready.larp = setup::prepared_larp(data.path(), files);
+                    ready.larp_exe = ready.larp.join("bin/larp.exe");
+                    fs::create_dir_all(ready.larp.join("bin")).unwrap();
+                    fs::write(&ready.larp_exe, b"official").unwrap();
+                    Ok(ready)
+                },
+                start: |start| {
+                    assert_eq!(
+                        start.program,
+                        start
+                            .data_folder
+                            .join("tools/.setup/larp/v1.3.1+3.4.22/bin/larp.exe")
+                    );
+                    fs::write(
+                        start.data_folder.join("plan"),
+                        fs::read(&start.program).unwrap(),
+                    )
+                    .unwrap();
+                    Err(launch::StartError::AlreadyRunning)
+                },
+                ..Setup::default()
+            },
+        );
+        let screen = run.until("official after restart", |s| s.stage == Stage::Ready);
+        assert_eq!(screen.builds.chosen, 0);
+        assert_eq!(screen.builds.cards.len(), 1);
+        run.handle(Event::Play);
+        run.until("official plan captured", |s| {
+            matches!(s.stage, Stage::Failed(_))
+        });
+        assert_eq!(
+            fs::read(home.folders().data.join("plan")).unwrap(),
+            b"official"
+        );
+    }
+
     /// Gets larp ready until the person cancels: the plan, then 41 of larp's 100 MiB.
     #[expect(clippy::result_large_err, reason = "it has the type of Windows' setup")]
     fn downloads_until_cancelled(

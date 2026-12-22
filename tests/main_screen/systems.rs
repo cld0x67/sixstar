@@ -86,6 +86,44 @@ fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u
     );
 }
 
+#[test]
+fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_action() {
+    use sixstar::ui::{BuildCard, BuildRef, BuildSource, Page};
+
+    let mut screen = on(Platform::Windows, screens::found());
+    screen.page = Page::Builds;
+    screen.builds.cards = vec![
+        BuildCard::official(None, false),
+        BuildCard {
+            id: BuildRef::Id("old".into()),
+            name: "Old".into(),
+            source: BuildSource::Unlisted,
+            ..BuildCard::official(None, false)
+        },
+    ];
+    screen.builds.chosen = 1;
+    let opened = Opened::new(&screen, SIZES[1]);
+    let select = "Select larp (official)";
+    assert!(opened.control(select).enabled);
+    assert!(!opened.control("Check for updates of the builds").enabled);
+    assert!(!opened.nodes().iter().any(|node| node.name == "Select Old"));
+    opened.headless.click(opened.control(select).edges.centre());
+    assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
+    screen.builds.unavailable = Some("Busy".into());
+    opened.display(&screen);
+    assert!(
+        !opened
+            .nodes()
+            .iter()
+            .any(|node| node.name == select && node.enabled)
+    );
+    screen.builds.unavailable = None;
+    screen.platform = Platform::MacOs;
+    opened.display(&screen);
+    assert!(!opened.nodes().iter().any(|node| node.name == select));
+    assert_eq!(opened.events(), []);
+}
+
 /// Windows and macOS say in every state and at both sizes that the game runs
 /// there without a sandbox (with the system's name), and that nobody played it there.
 #[test]

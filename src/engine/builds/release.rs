@@ -1,5 +1,5 @@
 //! Asks a build's repository for its newest release, as GitHub's and Forgejo's release lists
-//! answer, and picks the release's one archive by what its name says, never by a name of its own.
+//! answer. Select the release before looking for its package: never downgrade on a bad match.
 
 use std::error::Error;
 use std::time::Duration;
@@ -9,8 +9,8 @@ use reqwest::{Client, StatusCode, redirect};
 use serde::Deserialize;
 use tokio::runtime::{self, Runtime};
 
-use super::{LookupError, Release};
-use crate::engine::fetch::{Archive, Cancel, is_plain_name};
+use super::{LookupError, Release, Source};
+use crate::engine::fetch::{Archive, Asset, Cancel, Download, MAX_TEXT, Split, is_plain_name};
 use crate::engine::list::{Build, Date};
 
 /// The host whose repositories keep their releases at an API host of their own; every other host
@@ -19,7 +19,7 @@ const GITHUB: &str = "github.com";
 const GITHUB_API: &str = "https://api.github.com/repos";
 const FORGE_API: &str = "api/v1/repos";
 /// A page of releases with their notes stays far below this.
-const MAX_ANSWER: usize = 8 << 20;
+pub(super) const MAX_ANSWER: usize = 8 << 20;
 /// The largest file a list may name.
 const MAX_SIZE: u64 = 10_000_000_000;
 /// The parts of an archive's name that say it is for a system no build runs on here, or that it
@@ -79,38 +79,60 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             detail,
         })?
         .get(&address, cancel)?;
+    let releases: Vec<RawRelease> =
+        serde_json::from_slice(&body).map_err(|error| LookupError::Unreadable {
+            address: address.clone(),
+            detail: error.to_string(),
+            refused: false,
+        })?;
     let unreadable = |detail: String| LookupError::Unreadable {
         address: address.clone(),
         detail,
+        refused: true,
     };
-    let releases: Vec<RawRelease> =
-        serde_json::from_slice(&body).map_err(|error| unreadable(error.to_string()))?;
-    let mut newest: Option<(u64, RawRelease)> = None;
+    let mut newest: Option<((u64, String), RawRelease)> = None;
+    let mut tied = false;
     for release in releases {
-        if release.draft || release.prerelease {
+        if release.draft
+            || release.prerelease
+            || build
+                .tag_prefix
+                .as_ref()
+                .is_some_and(|prefix| !release.tag_name.starts_with(prefix))
+        {
             continue;
         }
         let published = release
             .published_at
             .as_deref()
-            .and_then(seconds)
+            .and_then(publication)
             .ok_or_else(|| unreadable(format!("the release {:?} has no date", release.tag_name)))?;
-        if newest.as_ref().is_none_or(|(known, _)| published > *known) {
-            newest = Some((published, release));
+        match newest.as_ref() {
+            Some((known, _)) if published < *known => {}
+            Some((known, _)) if published == *known => tied = true,
+            _ => {
+                newest = Some((published, release));
+                tied = false;
+            }
         }
     }
-    let Some((published, release)) = newest else {
+    let Some(((published, fraction), release)) = newest else {
         return Err(LookupError::NoRelease {
             repository: repository.clone(),
         });
     };
+    if tied {
+        return Err(unreadable(
+            "multiple releases share the latest publication time".into(),
+        ));
+    }
     if !is_plain_name(&release.tag_name) {
         return Err(LookupError::BadVersion {
             repository: repository.clone(),
             version: release.tag_name,
         });
     }
-    let (asset, archive) = package(&release).map_err(|names| {
+    let (asset, size, archive, download) = package(&release, build).map_err(|names| {
         let (build, repository, version) = (
             build.name.clone(),
             repository.clone(),
@@ -131,17 +153,18 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             }
         }
     })?;
-    if !(1..=MAX_SIZE).contains(&asset.size) {
+    if !(1..=MAX_SIZE).contains(&size) {
         return Err(unreadable(format!(
-            "the archive {:?} has {} bytes",
-            asset.name, asset.size
+            "the archive {asset:?} has {size} bytes"
         )));
     }
     Ok(Release {
         published,
-        asset: asset.name.clone(),
-        size: asset.size,
-        address: asset.browser_download_url.clone(),
+        fraction,
+        asset,
+        size,
+        source: Source::of(build).key(),
+        download,
         archive,
         version: release.tag_name,
     })
@@ -164,9 +187,25 @@ fn releases_of(repository: &str) -> Option<String> {
 
 /// The release's one archive for the build and its kind; else the names of the archives it could
 /// be, none when there is none.
-fn package(release: &RawRelease) -> Result<(&RawAsset, Archive), Vec<String>> {
+fn package(
+    release: &RawRelease,
+    build: &Build,
+) -> Result<(String, u64, Archive, Download), Vec<String>> {
+    let selected = build
+        .archive_name
+        .as_ref()
+        .map(|name| name.replace("{tag}", &release.tag_name));
+    if let Some(count) = build.archive_parts {
+        let name = selected.ok_or_else(Vec::new)?;
+        let (_, archive) = archive_of(&name).ok_or_else(Vec::new)?;
+        let (size, split) = numbered(&release.assets, &name, count).ok_or_else(Vec::new)?;
+        return Ok((name, size, archive, Download::Split(split)));
+    }
     let mut found = release.assets.iter().filter_map(|asset| {
         let (stem, archive) = archive_of(&asset.name)?;
+        if let Some(name) = &selected {
+            return (*name == asset.name).then_some((asset, archive));
+        }
         let mut parts = stem
             .split(|character: char| !character.is_ascii_alphanumeric())
             .map(str::to_ascii_lowercase);
@@ -175,7 +214,12 @@ fn package(release: &RawRelease) -> Result<(&RawAsset, Archive), Vec<String>> {
         (!elsewhere).then_some((asset, archive))
     });
     match (found.next(), found.next()) {
-        (Some(one), None) => Ok(one),
+        (Some((one, archive)), None) => Ok((
+            one.name.clone(),
+            one.size,
+            archive,
+            Download::Single(one.browser_download_url.clone()),
+        )),
         (None, _) => Err(Vec::new()),
         (Some(first), Some(second)) => Err([first, second]
             .into_iter()
@@ -183,6 +227,58 @@ fn package(release: &RawRelease) -> Result<(&RawAsset, Archive), Vec<String>> {
             .map(|(asset, _)| asset.name.clone())
             .collect()),
     }
+}
+
+pub(crate) fn is_archive(name: &str) -> bool {
+    archive_of(name).is_some()
+}
+
+fn numbered(assets: &[RawAsset], name: &str, count: u16) -> Option<(u64, Split)> {
+    let mut parts = vec![None; usize::from(count)];
+    let mut sums = None;
+    let mut size = 0_u64;
+    for asset in assets {
+        let file = || Asset {
+            address: asset.browser_download_url.clone(),
+            size: asset.size,
+        };
+        if asset.name == "SHA256SUMS.txt" {
+            if sums.is_some() || !(1..=MAX_TEXT).contains(&asset.size) {
+                return None;
+            }
+            sums = Some(file());
+            continue;
+        }
+        if asset.name == name {
+            return None;
+        }
+        let Some(number) = asset
+            .name
+            .strip_prefix(name)
+            .and_then(|s| s.strip_prefix('.'))
+        else {
+            continue;
+        };
+        if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        if number.len() != 3 || asset.size == 0 {
+            return None;
+        }
+        let index = number.parse::<usize>().ok()?.checked_sub(1)?;
+        if parts.get_mut(index)?.replace(file()).is_some() {
+            return None;
+        }
+        size = size.checked_add(asset.size)?;
+    }
+    Some((
+        size,
+        Split {
+            name: name.to_owned(),
+            parts: parts.into_iter().collect::<Option<_>>()?,
+            sums,
+        },
+    ))
 }
 
 /// The name without its archive ending, and the kind of archive that ending names.
@@ -202,9 +298,9 @@ fn ends_with(name: &str, ending: &str) -> bool {
         .is_some_and(|tail| tail.eq_ignore_ascii_case(ending))
 }
 
-/// Seconds since 1970 of a time as the forges write it: `2026-12-16T01:11:11Z`, also with a
-/// fraction of a second or an offset such as `+01:00`.
-fn seconds(text: &str) -> Option<u64> {
+/// Compare decimal fractions as digits, without rounding to a clock's precision. Trailing
+/// zeroes do not change the instant, including when the whole fraction is zero.
+fn publication(text: &str) -> Option<(u64, String)> {
     let (day, time) = text.split_once('T')?;
     let day = Date::try_from(day.to_owned()).ok()?;
     if day.year < 1970 {
@@ -217,17 +313,25 @@ fn seconds(text: &str) -> Option<u64> {
             (clock, zone_seconds(zone)?)
         }
     };
-    let clock = clock
-        .split_once('.')
-        .map_or(clock, |(whole, _fraction)| whole);
+    let (clock, fraction) = match clock.split_once('.') {
+        Some((whole, digits))
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (whole, digits.trim_end_matches('0'))
+        }
+        Some(_) => return None,
+        None => (clock, ""),
+    };
     let [hours, minutes, seconds] = two_digit_parts(clock)?;
     if hours > 23 || minutes > 59 || seconds > 60 {
         return None;
     }
-    day.days()
+    let published = day
+        .days()
         .checked_mul(86_400)?
         .checked_add(hours * 3600 + minutes * 60 + seconds)?
-        .checked_add_signed(offset.checked_neg()?)
+        .checked_add_signed(offset.checked_neg()?)?;
+    Some((published, fraction.to_owned()))
 }
 
 /// `+01:00` as `3600`.
@@ -328,12 +432,14 @@ impl Network {
             let unreadable = |error: reqwest::Error| LookupError::Unreadable {
                 address: address.to_owned(),
                 detail: detail_of(&error),
+                refused: false,
             };
             while let Some(piece) = response.chunk().await.map_err(unreadable)? {
                 if body.len().saturating_add(piece.len()) > MAX_ANSWER {
                     return Err(LookupError::Unreadable {
                         address: address.to_owned(),
                         detail: format!("the answer is longer than {MAX_ANSWER} bytes"),
+                        refused: false,
                     });
                 }
                 body.extend_from_slice(&piece);

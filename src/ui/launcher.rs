@@ -1024,21 +1024,24 @@ impl Worker {
                 }
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Checked(report, downloads) => {
-                    let maker_before = self.known_card.as_ref().and_then(CardMaker::of);
+                    let maker_before = self
+                        .report
+                        .as_ref()
+                        .and_then(|last| last.card.as_ref())
+                        .and_then(CardMaker::of);
+                    let current = report.card.as_ref().and_then(CardMaker::of);
                     if let Some(card) = report.card.clone() {
                         self.known_card = Some(card);
                     }
-                    // The maker of the card the game runs on, as last known: a check that names
-                    // no card keeps the maker an earlier one named.
+                    // A missing card keeps the official package, not the old card's offers.
                     let maker = self.known_card.as_ref().and_then(CardMaker::of);
-                    // The builds offered, and larp's release, follow the card's maker.
-                    if maker != maker_before {
+                    self.report = Some(report);
+                    if current != maker_before {
                         self.look_at_builds();
                     }
                     if let Some(updates) = &self.updates {
                         updates.set_maker(maker);
                     }
-                    self.report = Some(report);
                     self.downloads = downloads;
                     // A maker other than the one the check began with picks another larp, whose
                     // size the check judges the space on.
@@ -1317,6 +1320,7 @@ impl Worker {
         settings.start_maximized = more.start_maximized;
         settings.build.clone_from(&more.build);
         settings.warned_builds.clone_from(&more.warned_builds);
+        settings.warned_sources.clone_from(&more.warned_sources);
         // A change of Settings names its control after this.
         self.unsaved_spot = None;
         match state.save() {
@@ -1353,39 +1357,32 @@ impl Worker {
         let sender = self.sender.clone();
         // The card of the last check picks larp's release, whose size the space is judged on.
         let card = self.known_card.clone();
+        #[cfg(target_os = "linux")]
+        let card = if self.more.build.is_some() {
+            self.current_build_card().cloned()
+        } else {
+            card
+        };
         let updates = self.updates.clone();
         #[cfg(target_os = "linux")]
-        let (sandbox_off, trial, proton, hdr, build) = {
+        let (sandbox_off, trial, hdr) = {
             let sandbox_off = self.sandbox_off();
             self.checked_sandbox_off = Some(sandbox_off);
             self.checked_proton = Some(self.more.proton.clone());
-            (
-                sandbox_off,
-                Arc::clone(&self.parts.trial),
-                self.more.proton.clone(),
-                self.more.hdr,
-                self.more.build.clone(),
-            )
+            (sandbox_off, Arc::clone(&self.parts.trial), self.more.hdr)
         };
-        // What the start brings for the game on `card`, as the list in use names it. On Linux
-        // the chosen build is taken where it is installed, else larp's own.
+        let settings = self.more.clone();
+        let chosen_build = settings.build.is_some();
         let files_for = move |card: Option<&Card>, data_folder: &Path| {
             let updates = updates.as_ref()?;
-            #[cfg(windows)]
-            let _ = data_folder;
             #[cfg(target_os = "linux")]
-            let files = {
-                let official = Files::for_start(updates, card, &proton).ok()?;
-                Some(
-                    official
-                        .clone()
-                        .choose_build(updates, data_folder, build.as_deref())
-                        .unwrap_or(official),
-                )
-            };
+            let files = Files::for_start_chosen(updates, card, &settings, data_folder);
             #[cfg(windows)]
-            let files = Files::for_start(updates, card).ok();
-            files
+            let files = {
+                let _ = data_folder;
+                Files::for_start_chosen(updates, card, settings.build.as_deref())
+            };
+            files.ok()
         };
         self.spawn("check", move || {
             let files = files_for(card.as_ref(), &data_folder);
@@ -1411,9 +1408,9 @@ impl Worker {
             };
             let report = ask(&needs);
             // The card this check found picks larp's release, so a larp that differs by card
-            // maker is counted from the first answer; a check that names no card keeps the one an
-            // earlier check named, as Play does.
-            let card = report.card.as_ref().or(card.as_ref());
+            // maker is counted from the first answer. Only official files keep the last maker.
+            let previous = if chosen_build { None } else { card.as_ref() };
+            let card = report.card.as_ref().or(previous);
             let downloads = files_for(card, &needs.data_folder).map(|files| {
                 packages(&files)
                     .into_iter()
@@ -1806,24 +1803,27 @@ impl Worker {
             updates.game_started();
         }
         #[cfg(target_os = "linux")]
-        let chosen = settings.build.as_deref();
-        #[cfg(target_os = "linux")]
         let files = match kind {
             Kind::Game => {
-                Files::for_start_chosen(&updates, card, &settings.proton, data.path(), chosen)
+                let current = if settings.build.is_some() {
+                    self.current_build_card()
+                } else {
+                    card
+                };
+                Files::for_start_chosen(&updates, current, &settings, data.path())
             }
             // The tools start no build: a chosen one that is gone leaves them larp's own.
             Kind::Reset | Kind::Winecfg => {
                 Files::for_start(&updates, card, &settings.proton).map(|files| {
                     let official = files.clone();
                     files
-                        .choose_build(&updates, data.path(), chosen)
+                        .choose_build(&updates, data.path(), self.current_build_card(), &settings)
                         .unwrap_or(official)
                 })
             }
         };
         #[cfg(windows)]
-        let files = Files::for_start(&updates, card);
+        let files = Files::for_start_chosen(&updates, card, settings.build.as_deref());
         let files = match files {
             Ok(files) => files,
             Err(error) => {
@@ -2350,6 +2350,7 @@ impl Worker {
                 {
                     self.held.clear();
                     self.downloads = None;
+                    self.build_target_changed();
                 }
                 self.more.data_folder = chosen;
                 // Saves the choice; State::judge records the folder as used and claims it once both

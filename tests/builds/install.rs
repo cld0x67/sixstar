@@ -47,15 +47,21 @@ fn release_at(address: String, version: &str, published: u64, archive: &[u8]) ->
     Release {
         version: version.to_owned(),
         published,
+        fraction: String::new(),
         asset: "fast-win64.zip".to_owned(),
         size: archive.len() as u64,
-        address,
+        source: key("fast").parse().unwrap(),
+        download: Download::Single(address),
         archive: Archive::Zip,
     }
 }
 
 fn fast() -> Build {
     build("fast", REPOSITORY, EXECUTABLE)
+}
+
+fn fast_folder(data: &Path) -> PathBuf {
+    data.join(format!("tools/maker-{}", key("fast")))
 }
 
 fn install_quick(
@@ -78,19 +84,23 @@ fn install_quick(
 fn install_version(data: &Path, build: &Build, version: &str, published: u64) -> Installed {
     let archive = wrapped(version);
     let server = Server::of(&archive);
-    let release = release_at(server.address("fast.zip"), version, published, &archive);
+    let mut release = release_at(server.address("fast.zip"), version, published, &archive);
+    release.source = Source::of(build).key();
     install_quick(data, &server, build, &release).expect("install a version")
 }
 
 /// The installed version that `install_version` leaves for `version`.
 fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Installed {
     Installed {
+        source: key(id).parse().unwrap(),
+        sha256: sha256_of(&wrapped(version)).into(),
         id: id.to_owned(),
         version: version.to_owned(),
         published,
+        fraction: String::new(),
         root: data
             .join("tools")
-            .join(format!("build-{id}"))
+            .join(format!("maker-{}", key(id)))
             .join(version)
             .join("files")
             .join(format!("Fast {version}")),
@@ -101,8 +111,8 @@ fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Install
 /// Everything below the data folder but the build `id`'s own folders.
 fn all_but(data: &Path, id: &str) -> BTreeMap<String, String> {
     let own = [
-        format!("tools/build-{id}"),
-        format!("tools/.setup/builds/{id}"),
+        format!("tools/maker-{}", key(id)),
+        format!("tools/.setup/makers/{}", key(id)),
     ];
     tree(data)
         .into_iter()
@@ -135,13 +145,7 @@ fn a_build_installs_without_a_listed_sha256_and_leaves_larp_other_builds_and_sav
     let forge = Forge::start();
     let other_repository = "https://example.org/someone/other";
     let other = build("other", other_repository, EXECUTABLE);
-    let other_release = serve(
-        &forge,
-        other_repository,
-        "v9",
-        "2026-12-11T19:04:15Z",
-        &wrapped("v9"),
-    );
+    let other_release = serve(&forge, &other, "v9", "2026-12-11T19:04:15Z", &wrapped("v9"));
     install_with(
         &forge.conduct(),
         &data,
@@ -155,7 +159,7 @@ fn a_build_installs_without_a_listed_sha256_and_leaves_larp_other_builds_and_sav
 
     let release = serve(
         &forge,
-        REPOSITORY,
+        &fast(),
         "v1.4.0",
         "2026-12-13T03:38:44Z",
         &wrapped("v1.4.0"),
@@ -174,7 +178,7 @@ fn a_build_installs_without_a_listed_sha256_and_leaves_larp_other_builds_and_sav
     let expected_installed = installed_as(&data, "fast", "v1.4.0", V1_4_0);
     assert_eq!(installed, expected_installed);
     assert_eq!(
-        tree(&data.join("tools/build-fast/v1.4.0/files")),
+        tree(&fast_folder(&data).join("v1.4.0/files")),
         expected(&[
             ("Fast v1.4.0", "folder"),
             ("Fast v1.4.0/bin", "folder"),
@@ -390,7 +394,7 @@ fn a_failed_update_keeps_the_version_before_and_a_completed_one_replaces_it() {
     let data = Scratch::new("update");
     let first = install_version(&data, &fast(), "v1", V1_4_0);
     // The start's folder of links for the version before, as the setup leaves it.
-    let prepared = data.join("tools/.setup/builds/fast");
+    let prepared = data.join("tools/.setup/makers").join(key("fast"));
     fs::create_dir_all(prepared.join("v1/bin")).expect("make the prepared folder");
 
     let broken = b"not an archive at all".to_vec();
@@ -470,7 +474,7 @@ fn the_executable_is_found_at_the_top_or_in_the_one_folder_and_nowhere_else() {
         let server = Server::of(&archive);
         let release = release_at(server.address("fast.zip"), "v1", V1_4_0, &archive);
         let result = install_quick(&data, &server, &fast(), &release);
-        let files = data.join("tools/build-fast/v1/files");
+        let files = fast_folder(&data).join("v1/files");
         match (outcome, result) {
             (Ok(folder), Ok(installed)) => {
                 assert_eq!(installed.root, files.join(folder), "{what}");
@@ -514,13 +518,14 @@ fn removing_a_build_removes_its_files_alone() {
     let other = build("other", "https://example.org/someone/other", EXECUTABLE);
     install_version(&data, &other, "v9", 1);
     install_version(&data, &fast(), "v1", V1_4_0);
-    fs::create_dir_all(data.join("tools/.setup/builds/fast/v1/bin")).expect("a prepared folder");
-    fs::create_dir_all(data.join("tools/.setup/builds/other/v9/bin")).expect("a prepared folder");
+    let prepared = data.join("tools/.setup/makers");
+    fs::create_dir_all(prepared.join(key("fast")).join("v1/bin")).expect("a prepared folder");
+    fs::create_dir_all(prepared.join(key("other")).join("v9/bin")).expect("a prepared folder");
     let before = all_but(&data, "fast");
 
-    builds::remove_in(&data, "fast").expect("remove the build");
-    assert!(!data.join("tools/build-fast").exists());
-    assert!(!data.join("tools/.setup/builds/fast").exists());
+    builds::remove_in(&data, &fast()).expect("remove the build");
+    assert!(!fast_folder(&data).exists());
+    assert!(!prepared.join(key("fast")).exists());
     assert_eq!(all_but(&data, "fast"), before);
     assert_eq!(builds::installed(&data, &fast()), None);
     assert_eq!(
@@ -528,11 +533,11 @@ fn removing_a_build_removes_its_files_alone() {
         Some(installed_as(&data, "other", "v9", 1))
     );
     // A build that is not there is removed already.
-    builds::remove_in(&data, "fast").expect("remove it again");
+    builds::remove_in(&data, &fast()).expect("remove it again");
     assert_eq!(all_but(&data, "fast"), before);
     // An id that names no folder of one build's own removes nothing.
     for id in ["", ".", "..", "../other", "other/../..", ".hidden"] {
-        let result = builds::remove_in(&data, id);
+        let result = builds::remove_in(&data, &build(id, REPOSITORY, EXECUTABLE));
         assert!(
             matches!(&result, Err(InstallError::BadId { id: named }) if named == id),
             "{id:?}: {result:?}"
@@ -579,20 +584,24 @@ fn one_install_at_a_time_and_a_leftover_blocks_no_later_one() {
             "another build",
             install_quick(&data, &server, &slow, &release).map(|_| ()),
         ),
-        ("a removal", builds::remove_in(&data, "fast")),
+        ("a removal", builds::remove_in(&data, &fast())),
     ] {
         assert!(
             matches!(result, Err(InstallError::Busy)),
             "{what}: {result:?}"
         );
     }
-    assert!(!data.join("tools/build-slow").exists());
+    assert!(
+        !data
+            .join(format!("tools/maker-{}", Source::of(&slow).key()))
+            .exists()
+    );
 
     cancel.cancel();
     let first = running.join().expect("the first install");
     assert!(matches!(first, Err(InstallError::Cancelled)), "{first:?}");
     assert!(
-        data.join("tools/build-fast/.v1.work").exists(),
+        fast_folder(&data).join(".v1.work").exists(),
         "the leftover of the cancelled install"
     );
     let whole = Server::of(&archive);
@@ -600,7 +609,7 @@ fn one_install_at_a_time_and_a_leftover_blocks_no_later_one() {
     let installed =
         install_quick(&data, &whole, &fast(), &release).expect("install after the leftover");
     assert_eq!(installed, installed_as(&data, "fast", "v1", V1_4_0));
-    assert!(!data.join("tools/build-fast/.v1.work").exists());
+    assert!(!fast_folder(&data).join(".v1.work").exists());
 }
 
 /// The steps an install takes after its download, each left half done as a kill leaves it: the
@@ -614,9 +623,10 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
     let release = release_at(server.address("fast.zip"), "v2", V1_4_0 + 1, &archive);
     // Killed once the new version was complete, before the record named it.
     let unpinned = Unpinned {
-        name: "build-fast".to_owned(),
+        name: format!("maker-{}", key("fast")),
         version: "v2".to_owned(),
-        address: release.address.clone(),
+        alternate: false,
+        download: release.download.clone(),
         size: release.size,
         archive: Archive::Zip,
     };
@@ -636,7 +646,7 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
     assert_eq!(builds::installed(&data, &fast()), Some(second.clone()));
 
     // Killed after the record named the new version, before the old one was deleted.
-    let old = data.join("tools/build-fast/v1");
+    let old = fast_folder(&data).join("v1");
     fs::create_dir_all(old.join("files")).expect("a version left behind");
     assert_eq!(builds::installed(&data, &fast()), Some(second.clone()));
     install_quick(&data, &server, &fast(), &release).expect("install again");
@@ -650,13 +660,13 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
 fn a_version_half_removed_by_a_kill_is_made_whole_by_the_next_install() {
     let data = Scratch::new("half-removed");
     let first = install_version(&data, &fast(), "v1", V1_4_0);
-    fs::remove_file(data.join("tools/build-fast/.installed.json")).expect("the build's record");
+    fs::remove_file(fast_folder(&data).join(".installed.json")).expect("the build's record");
     fs::remove_file(first.root.join("notes.txt")).expect("a file of the version");
     assert_eq!(builds::installed(&data, &fast()), None);
 
     let again = install_version(&data, &fast(), "v1", V1_4_0);
     assert_eq!(
-        tree(&data.join("tools/build-fast/v1/files")),
+        tree(&fast_folder(&data).join("v1/files")),
         expected(&[
             ("Fast v1", "folder"),
             ("Fast v1/bin", "folder"),

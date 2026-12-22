@@ -1,0 +1,695 @@
+use super::*;
+use crate::engine::fetch::Step;
+
+const REPO: &str = "https://forge.example/maker/engine";
+const DATE: &str = "2026-12-13T03:38:44Z";
+const OLD: &str = "2026-12-11T19:04:15Z";
+const NEW: &str = "2026-12-15T21:37:43Z";
+const EXE: &str = "bin/run.exe";
+
+fn engine() -> Build {
+    Build {
+        tag_prefix: Some("engine-".into()),
+        archive_name: Some("pack-{tag}.zip".into()),
+        ..build("fast", REPO, EXE)
+    }
+}
+
+fn lookup(forge: &Forge, build: &Build, releases: &Value) -> Result<Release, LookupError> {
+    let path = releases_path(&build.repository);
+    forge.put(&path, Answer::Body(releases.to_string()));
+    Newest::default()
+        .look_up_with(&forge.pace(), build, &Cancel::default())
+        .cloned()
+}
+
+#[test]
+fn only_the_newest_engine_can_supply_the_exact_archive() {
+    let forge = Forge::start();
+    let selected = ("pack-engine-1.zip", 17, forge.address("/right"));
+    let other = ("other.zip", 18, forge.address("/other"));
+    let older = release(
+        "engine-9",
+        false,
+        OLD,
+        &[("pack-engine-9.zip", 5, forge.address("/old"))],
+    );
+    let mut draft = release("engine-3", false, NEW, &[]);
+    draft["draft"] = json!(true);
+    let preview = release("engine-2", true, NEW, &[]);
+    let launcher = release(
+        "launcher-engine-1",
+        false,
+        NEW,
+        std::slice::from_ref(&other),
+    );
+    let mut assets = [other.clone(), selected.clone()];
+    for _ in 0..2 {
+        let newest = release("engine-1", false, DATE, &assets);
+        let found = lookup(
+            &forge,
+            &engine(),
+            &json!([launcher, older, draft, newest, preview]),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                found.version.as_str(),
+                found.published,
+                found.asset.as_str(),
+                found.size
+            ),
+            ("engine-1", 1_797_133_124, "pack-engine-1.zip", 17)
+        );
+        assert_eq!(found.download, Download::Single(forge.address("/right")));
+        assets.reverse();
+    }
+    for broken in [vec![], vec![other], vec![selected.clone(), selected]] {
+        let newest = release("engine-1", false, DATE, &broken);
+        assert!(matches!(
+            lookup(&forge, &engine(), &json!([newest, older])),
+            Err(LookupError::NoArchive { version, .. } | LookupError::SeveralArchives { version, .. }) if version == "engine-1"
+        ));
+    }
+    assert!(matches!(
+        lookup(&forge, &engine(), &json!([launcher, draft, preview])),
+        Err(LookupError::NoRelease { .. })
+    ));
+    let mut prefix = engine();
+    prefix.archive_name = None;
+    assert_eq!(
+        lookup(&forge, &prefix, &json!([launcher, older]))
+            .unwrap()
+            .asset,
+        "pack-engine-9.zip"
+    );
+    assert_eq!(forge.asked(), vec![releases_path(REPO); 7]);
+}
+
+#[test]
+fn only_a_unique_latest_instant_can_replace_an_installed_release() {
+    let forge = Forge::start();
+    let data = Scratch::new("fractional");
+    let build = build("fast", REPO, EXE);
+    let archive = zip_of(&[(EXE, b"first", false)]);
+    forge.put("/first", Answer::File(archive.clone()));
+    let one = |tag: &str, date: &str, path: &str| {
+        release(
+            tag,
+            false,
+            date,
+            &[("engine.zip", archive.len() as u64, forge.address(path))],
+        )
+    };
+    let first = one("v9", "2026-12-13T03:38:44.250Z", "/first");
+    let equal = one("v8", "2026-12-13T04:38:44.25+01:00", "/same");
+    let later = one("v1", "2026-12-13T01:38:44.25000000001-02:00", "/newer");
+    let older = one("v7", "2026-12-13T03:38:44.24999999999Z", "/older");
+    let found = lookup(&forge, &build, &json!([first])).unwrap();
+    let before = install_from(&data, &forge, &build, &found, &mut |_| {}).unwrap();
+    let reopened = installed(&data, &build).unwrap();
+    assert_eq!(reopened, before);
+    for other in [&equal, &older] {
+        let found = lookup(&forge, &build, &json!([other])).unwrap();
+        assert_eq!(offer(&found, Some(&reopened)), None);
+    }
+    for releases in [
+        json!([first, later]),
+        json!([later, first]),
+        json!([first, equal, later]),
+        json!([later, equal, first]),
+    ] {
+        let found = lookup(&forge, &build, &releases).unwrap();
+        assert_eq!(found.download, Download::Single(forge.address("/newer")));
+        assert_eq!(
+            offer(&found, Some(&reopened)),
+            Some(Offer {
+                version: "v1".into(),
+                size: archive.len() as u64,
+            })
+        );
+    }
+    // A release that is not offered ties with nothing.
+    let series = Build {
+        tag_prefix: Some("v".into()),
+        ..build.clone()
+    };
+    let other_series = one("tool-1", "2026-12-13T03:38:44.25Z", "/tool");
+    let mut draft = equal.clone();
+    draft["draft"] = json!(true);
+    let mut preview = equal.clone();
+    preview["prerelease"] = json!(true);
+    let found = lookup(
+        &forge,
+        &series,
+        &json!([draft, other_series, first, preview]),
+    )
+    .unwrap();
+    assert_eq!(found.version, "v9");
+    let mut cache = Newest::default();
+    for releases in [json!([first, older, equal]), json!([equal, first, older])] {
+        forge.put(
+            &releases_path(REPO),
+            Answer::Body(json!([older]).to_string()),
+        );
+        cache
+            .look_up_with(&forge.pace(), &build, &Cancel::default())
+            .unwrap();
+        forge.put(&releases_path(REPO), Answer::Body(releases.to_string()));
+        assert!(matches!(
+            cache.look_up_with(&forge.pace(), &build, &Cancel::default()),
+            Err(LookupError::Unreadable { .. })
+        ));
+        assert_eq!(cache.get("fast"), None);
+    }
+    for date in [
+        "2026-12-13T03:38:44.Z",
+        "2026-12-13T03:38:44.2.5Z",
+        "2026-12-13T03:38:44.aZ",
+    ] {
+        assert!(matches!(
+            lookup(&forge, &build, &json!([one("v2", date, "/bad"), older])),
+            Err(LookupError::Unreadable { .. })
+        ));
+    }
+    assert_eq!(installed(&data, &build), Some(before));
+}
+
+fn split() -> Build {
+    Build {
+        archive_name: Some("engine.zip".into()),
+        archive_parts: Some(2),
+        ..engine()
+    }
+}
+
+#[test]
+fn the_selected_parts_form_exactly_one_contiguous_bounded_set() {
+    let forge = Forge::start();
+    let find = |names: &[(&str, u64)]| {
+        let assets: Vec<_> = names
+            .iter()
+            .map(|&(name, size)| (name, size, forge.address(name)))
+            .collect();
+        lookup(
+            &forge,
+            &split(),
+            &json!([release("engine-1", false, DATE, &assets)]),
+        )
+    };
+    let first = ("engine.zip.001", 9);
+    let last = ("engine.zip.002", 11);
+    let extra = ("engine.zip.003", 1);
+    for bad in [
+        vec![last],
+        vec![first],
+        vec![first, extra],
+        vec![first, last, extra],
+        vec![first, last, last],
+        vec![first, last, ("engine.zip.000", 5)],
+        vec![first, last, ("engine.zip.03", 5)],
+        vec![first, last, ("engine.zip", 20)],
+        vec![first, (last.0, 0)],
+        vec![first, (last.0, 9_999_999_992)],
+        vec![first, (last.0, u64::MAX)],
+        vec![first, last, ("SHA256SUMS.txt", 1_048_577)],
+        vec![first, last, ("SHA256SUMS.txt", 1), ("SHA256SUMS.txt", 1)],
+    ] {
+        assert!(
+            matches!(
+                find(&bad),
+                Err(LookupError::NoArchive { .. }
+                    | LookupError::SeveralArchives { .. }
+                    | LookupError::Unreadable { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+    let largest = find(&[(last.0, 9_999_999_991), first, ("other.zip", 111)]).unwrap();
+    assert_eq!(
+        (largest.asset.as_str(), largest.size),
+        ("engine.zip", 10_000_000_000)
+    );
+    assert_eq!(forge.asked(), vec![releases_path(REPO); 14]);
+}
+
+fn install_from(
+    data: &Path,
+    forge: &Forge,
+    build: &Build,
+    release: &Release,
+    report: &mut dyn FnMut(Progress),
+) -> Result<Installed, InstallError> {
+    install_with(
+        &forge.conduct(),
+        data,
+        build,
+        release,
+        &Cancel::default(),
+        report,
+    )
+}
+
+#[test]
+fn joined_bytes_are_checked_before_unpacking_when_the_maker_names_a_sum() {
+    let archive = zip_of(&[(EXE, b"run", true)]);
+    let mut digest = [0; 32];
+    digest
+        .copy_from_slice(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &archive).as_ref());
+    let sum = Sha256::from(digest);
+    let good = format!("{sum}  engine.zip\n");
+    let wrong = format!("{}  engine.zip\n", "a".repeat(64));
+    let other = format!("{}  other.zip\n", "b".repeat(64));
+    let (first, last) = archive.split_at(19);
+    for (case, sums) in [
+        ("valid", Some(format!("{other}{good}"))),
+        ("absent", None),
+        ("unrelated", Some(other)),
+        ("wrong", Some(wrong)),
+        ("bad", Some("bad  engine.zip\n".into())),
+        ("duplicate", Some(good.repeat(2))),
+        ("corrupt", Some(good.clone())),
+        ("short", Some(good.clone())),
+        ("oversized", Some(good.clone())),
+        ("cut", Some(good.clone())),
+        ("interrupted", Some(good)),
+    ] {
+        let data = Scratch::new(case);
+        let forge = Forge::start();
+        forge.put("/one", Answer::File(first.to_vec()));
+        let mut bytes = last.to_vec();
+        match case {
+            "short" => {
+                bytes.pop();
+            }
+            "oversized" => bytes.push(0),
+            "corrupt" => bytes[0] ^= 1,
+            _ => {}
+        }
+        match case {
+            "interrupted" => {}
+            "cut" => forge.put("/two", Answer::Cut(bytes, 5)),
+            _ => forge.put("/two", Answer::File(bytes)),
+        }
+        let mut assets = vec![
+            ("engine.zip.002", last.len() as u64, forge.address("/two")),
+            ("engine.zip.001", first.len() as u64, forge.address("/one")),
+        ];
+        if let Some(text) = sums {
+            assets.push(("SHA256SUMS.txt", text.len() as u64, forge.address("/sums")));
+            forge.put("/sums", Answer::Body(text));
+        }
+        let release = lookup(
+            &forge,
+            &split(),
+            &json!([release("engine-1", false, DATE, &assets)]),
+        )
+        .unwrap();
+        assert_eq!(release.size, archive.len() as u64);
+        let mut shown = Vec::new();
+        let result = install_from(&data, &forge, &split(), &release, &mut |p| shown.push(p));
+        let loaded: Vec<_> = shown
+            .iter()
+            .filter(|p| matches!(p.step, Step::Downloading | Step::Waiting))
+            .collect();
+        assert!(loaded.iter().all(|p| p.total == release.size), "{case}");
+        assert!(loaded.is_sorted_by_key(|p| p.done), "{case}: {loaded:?}");
+        let mut steps: Vec<_> = shown.iter().map(|p| p.step).collect();
+        steps.dedup();
+        if matches!(case, "valid" | "absent" | "unrelated") {
+            let found = result.unwrap();
+            assert_eq!(fs::read(found.root.join(EXE)).unwrap(), b"run");
+            assert_eq!(installed(&data, &split()), Some(found));
+            assert_eq!(
+                steps,
+                [Step::Downloading, Step::Checking, Step::Unpacking],
+                "{case}"
+            );
+            assert_eq!(loaded.last().unwrap().done, release.size);
+            let mut requests = vec![releases_path(REPO)];
+            if case != "absent" {
+                requests.push("/sums".into());
+            }
+            requests.extend(["/one".to_owned(), "/two".to_owned()]);
+            assert_eq!(forge.asked(), requests);
+        } else {
+            let Err(InstallError::Fetch { source, .. }) = result else {
+                panic!("{case}: {result:?}");
+            };
+            assert!(
+                match case {
+                    "wrong" | "corrupt" => matches!(*source, FetchError::WrongSha256 { .. }),
+                    "short" | "oversized" => matches!(*source, FetchError::WrongSize { .. }),
+                    "cut" => matches!(*source, FetchError::Cut { .. }),
+                    "interrupted" => matches!(*source, FetchError::Status { status: 404, .. }),
+                    _ => matches!(*source, FetchError::Archive { .. }),
+                },
+                "{case}: {source:?}"
+            );
+            assert!(!steps.contains(&Step::Unpacking), "{case}");
+            assert_eq!(installed(&data, &split()), None);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn same_version_other_source_cannot_use_or_remove_the_previous_bytes() {
+    let data = Scratch::new("source-change");
+    let forge = Forge::start();
+    let a = engine();
+    let mut b = a.clone();
+    b.repository = "https://forge.example/second/engine".into();
+    let archive_a = zip_of(&[(EXE, b"A", false)]);
+    let archive_b = zip_of(&[(EXE, b"B", false)]);
+    assert_eq!(archive_a.len(), archive_b.len());
+    let find = |build: &Build, bytes: &[u8]| {
+        forge.put("/same", Answer::File(bytes.to_vec()));
+        let assets = [(
+            "pack-engine-1.zip",
+            bytes.len() as u64,
+            forge.address("/same"),
+        )];
+        lookup(
+            &forge,
+            build,
+            &json!([release("engine-1", false, DATE, &assets)]),
+        )
+        .unwrap()
+    };
+    let sdl = data.join("sdl");
+    fs::create_dir_all(&sdl).unwrap();
+    fs::write(sdl.join("SDL3.dll"), "shared").unwrap();
+    let saves = data.join("game/data");
+    fs::create_dir_all(&saves).unwrap();
+    fs::write(saves.join("slot"), "save").unwrap();
+    let before = find(&a, &archive_a);
+    let first = install_from(&data, &forge, &a, &before, &mut |_| {}).unwrap();
+    let prepare = |found| crate::engine::setup::prepare_build_in(&data, found, &sdl).unwrap();
+    let old = prepare(&first);
+    assert_eq!(fs::read(&old).unwrap(), b"A");
+    assert_eq!(installed(&data, &b), None);
+    let after = find(&b, &archive_b);
+    let wrong = install_from(&data, &forge, &b, &before, &mut |_| {});
+    assert!(matches!(wrong, Err(InstallError::Source { .. })));
+    let cancel = Cancel::default();
+    let stopped = install_with(&forge.conduct(), &data, &b, &after, &cancel, &mut |p| {
+        if p.step == Step::Downloading && p.done > 0 {
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(stopped, Err(InstallError::Cancelled)));
+    assert_eq!(installed(&data, &b), None);
+    assert_eq!(installed(&data, &a), Some(first.clone()));
+    assert_eq!(forge.server.starts(), [0, 0, 0, 0]);
+    let folder = data.join("tools").join(format!("maker-{}", after.source));
+    let blocked = folder.join(".installed.json.new");
+    fs::create_dir_all(&blocked).unwrap();
+    assert!(matches!(
+        install_from(&data, &forge, &b, &after, &mut |_| {}),
+        Err(InstallError::File { .. })
+    ));
+    assert_eq!(installed(&data, &b), None);
+    assert_eq!(fs::read(&old).unwrap(), b"A");
+    fs::remove_dir(blocked).unwrap();
+    let second = install_from(&data, &forge, &b, &after, &mut |_| {}).unwrap();
+    let new = prepare(&second);
+    assert_ne!(old, new);
+    assert_eq!(fs::read(&new).unwrap(), b"B");
+    assert_eq!(fs::read(&old).unwrap(), b"A");
+    assert_eq!(installed(&data, &b), Some(second));
+    remove_in(&data, &b).unwrap();
+    assert_eq!(installed(&data, &b), None);
+    assert!(!new.exists());
+    assert_eq!(installed(&data, &a), Some(first));
+    assert_eq!(fs::read(old).unwrap(), b"A");
+    assert_eq!(fs::read(saves.join("slot")).unwrap(), b"save");
+}
+
+#[cfg(target_os = "linux")]
+fn prepared(data: &Path, entry: &Build) -> PathBuf {
+    let sdl = data.join("shared");
+    fs::create_dir_all(&sdl).unwrap();
+    fs::write(sdl.join("SDL3.dll"), b"shared").unwrap();
+    let reopened = installed(data, entry).expect("the installation survived");
+    crate::engine::setup::prepare_build_in(data, &reopened, &sdl).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_partial_archive_resumes_only_for_the_same_source_and_address() {
+    let first = zip_of(&[(EXE, b"AAAA", false)]);
+    let second = zip_of(&[(EXE, b"BBBB", false)]);
+    assert_eq!(first.len(), second.len());
+    let cut = first.len() / 2;
+    assert_ne!(&first[..cut], &second[..cut]);
+    for (case, change_repo, change_url) in [
+        ("resume", false, false),
+        ("repository", true, false),
+        ("address", false, true),
+    ] {
+        let data = Scratch::new(case);
+        let forge = Forge::start();
+        let a = build("fast", REPO, EXE);
+        let mut b = a.clone();
+        if change_repo {
+            b.repository = "https://forge.example/second/engine".into();
+        }
+        let path = "/same";
+        let next = if change_url { "/changed" } else { path };
+        let find = |entry, path| {
+            let files = [("build.zip", first.len() as u64, forge.address(path))];
+            lookup(&forge, entry, &json!([release("v1", false, DATE, &files)])).unwrap()
+        };
+        forge.put(path, Answer::Cut(first.clone(), cut));
+        let old = find(&a, path);
+        let cancel = Cancel::default();
+        let result = install_with(&forge.conduct(), &data, &a, &old, &cancel, &mut |p| {
+            if p.step == Step::Waiting {
+                assert_eq!(p.done, cut as u64);
+                cancel.cancel();
+            }
+        });
+        assert!(matches!(result, Err(InstallError::Cancelled)));
+        let partial = data.join(format!("tools/maker-{}/.v1.work/download", old.source));
+        assert_eq!(fs::read(&partial).unwrap(), &first[..cut]);
+        assert_eq!(installed(&data, &a), None);
+        let resume = !change_repo && !change_url;
+        forge.put(
+            next,
+            Answer::File(if resume {
+                first.clone()
+            } else {
+                second.clone()
+            }),
+        );
+        let new = find(&b, next);
+        install_from(&data, &forge, &b, &new, &mut |_| {}).unwrap();
+        let requests = forge.server.requests();
+        assert_eq!(
+            forge.asked(),
+            [
+                releases_path(REPO),
+                path.into(),
+                releases_path(&b.repository),
+                next.into()
+            ]
+        );
+        assert_eq!(requests[3].from, resume.then_some(cut));
+        assert_eq!(requests[3].if_range.as_deref(), resume.then_some("\"v1\""));
+        assert_eq!(
+            fs::read(prepared(&data, &b)).unwrap(),
+            if resume { b"AAAA" } else { b"BBBB" }
+        );
+        if change_repo {
+            assert_eq!(fs::read(partial).unwrap(), &first[..cut]);
+            assert_eq!(installed(&data, &a), None);
+        }
+    }
+}
+
+#[test]
+fn rejected_complete_bytes_are_not_a_resumable_download() {
+    let archive = zip_of(&[(EXE, b"fixed", false)]);
+    let entry = build("fast", REPO, EXE);
+    for next in ["/same", "/changed"] {
+        let data = Scratch::new("retry-rejected");
+        let forge = Forge::start();
+        let find = |path| {
+            let files = [("build.zip", archive.len() as u64, forge.address(path))];
+            lookup(&forge, &entry, &json!([release("v1", false, DATE, &files)])).unwrap()
+        };
+        forge.put("/same", Answer::File(vec![0; archive.len()]));
+        let rejected = install_from(&data, &forge, &entry, &find("/same"), &mut |_| {});
+        assert!(
+            matches!(rejected, Err(InstallError::Fetch { source, .. }) if matches!(*source, FetchError::Archive { .. }))
+        );
+        assert_eq!(installed(&data, &entry), None);
+        forge.put(next, Answer::File(archive.clone()));
+        let fixed = install_from(&data, &forge, &entry, &find(next), &mut |_| {}).unwrap();
+        assert_eq!(
+            forge.asked(),
+            [
+                releases_path(REPO),
+                "/same".into(),
+                releases_path(REPO),
+                next.into()
+            ]
+        );
+        assert_eq!(forge.server.starts(), [0; 4]);
+        assert_eq!(fs::read(fixed.root.join(EXE)).unwrap(), b"fixed");
+        assert_eq!(installed(&data, &entry), Some(fixed));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reinstalling_the_same_tag_publishes_the_record_and_its_whole_payload_together() {
+    let data = Scratch::new("reinstall");
+    let forge = Forge::start();
+    let entry = build("fast", REPO, EXE);
+    let save = data.join("game/data/slot");
+    fs::create_dir_all(save.parent().unwrap()).unwrap();
+    fs::write(&save, b"save").unwrap();
+    let first = zip_of(&[(EXE, b"old", false), ("bin/old.dll", b"old lib", false)]);
+    let next = zip_of(&[(EXE, b"new", false), ("bin/new.dll", b"new lib", false)]);
+    let previous = serve(&forge, &entry, "v1", OLD, &first);
+    let before = install_from(&data, &forge, &entry, &previous, &mut |_| {}).unwrap();
+    let original = prepared(&data, &entry);
+    let folder = data.join(format!("tools/maker-{}", previous.source));
+    let record = fs::read(folder.join(INSTALLED)).unwrap();
+    let intact = || {
+        for _ in 0..2 {
+            assert_eq!(installed(&data, &entry), Some(before.clone()));
+            assert_eq!(fs::read(folder.join(INSTALLED)).unwrap(), record);
+            assert_eq!(prepared(&data, &entry), original);
+            assert_eq!(fs::read(&original).unwrap(), b"old");
+            assert_eq!(
+                fs::read(original.with_file_name("old.dll")).unwrap(),
+                b"old lib"
+            );
+            assert!(!original.with_file_name("new.dll").is_symlink());
+            assert_eq!(fs::read(&save).unwrap(), b"save");
+        }
+    };
+    let missing = zip_of(&[("bin/wrong.exe", b"wrong", false)]);
+    let twice = zip_of(&[(EXE, b"one", false), ("bin/bin/run.exe", b"two", false)]);
+    for (bytes, duplicate) in [(&missing, false), (&twice, true)] {
+        let bad = serve(&forge, &entry, "v1", DATE, bytes);
+        let error = install_from(&data, &forge, &entry, &bad, &mut |_| {}).unwrap_err();
+        assert!(matches!(
+            (duplicate, error),
+            (false, InstallError::NoExecutable { .. })
+                | (true, InstallError::TwoExecutables { .. })
+        ));
+        intact();
+    }
+    let replacement = serve(&forge, &entry, "v1", DATE, &next);
+    let cancel = Cancel::default();
+    let stopped = install_with(
+        &forge.conduct(),
+        &data,
+        &entry,
+        &replacement,
+        &cancel,
+        &mut |p| {
+            if p.step == Step::Unpacking && p.done == p.total {
+                cancel.cancel();
+            }
+        },
+    );
+    assert!(matches!(stopped, Err(InstallError::Cancelled)));
+    intact();
+    let blocked = folder.join(INSTALLED_NEW);
+    fs::create_dir_all(&blocked).unwrap();
+    assert!(matches!(
+        install_from(&data, &forge, &entry, &replacement, &mut |_| {}),
+        Err(InstallError::File { .. })
+    ));
+    intact();
+    fs::remove_dir(blocked).unwrap();
+    let live = folder.join("v1");
+    let kept = data.join("kept");
+    copy_tree(&live, &kept);
+    let new = install_from(&data, &forge, &entry, &replacement, &mut |_| {}).unwrap();
+    // Killed after the record named the new files: the old ones and their links are still there.
+    assert!(!live.exists());
+    copy_tree(&kept, &live);
+    assert_eq!(fs::read(&original).unwrap(), b"old");
+    for _ in 0..2 {
+        assert_eq!(installed(&data, &entry), Some(new.clone()));
+        let exe = prepared(&data, &entry);
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert_eq!(fs::read(exe.with_file_name("new.dll")).unwrap(), b"new lib");
+        assert!(!exe.with_file_name("old.dll").is_symlink());
+        assert_eq!(fs::read(&save).unwrap(), b"save");
+    }
+    assert_eq!(new.published, 1_797_133_124);
+    // The next install clears what the kill left, and the same files stay where they are.
+    let again = install_from(&data, &forge, &entry, &replacement, &mut |_| {}).unwrap();
+    assert_eq!(again, new);
+    assert!(!before.root.exists());
+    assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"new");
+}
+
+#[cfg(target_os = "linux")]
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_record_that_proves_no_installation_is_replaced_by_a_fresh_install() {
+    let forge = Forge::start();
+    let entry = build("fast", REPO, EXE);
+    let archive = zip_of(&[(EXE, b"fresh", false)]);
+    let release = serve(&forge, &entry, "v1", DATE, &archive);
+    let good = |data: &Path| {
+        let found = install_from(data, &forge, &entry, &release, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(found.root.join(EXE)).unwrap(), b"fresh");
+        found
+    };
+    let data = Scratch::new("record");
+    good(&data);
+    let path = data
+        .join(format!("tools/maker-{}", release.source))
+        .join(INSTALLED);
+    let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let with = |pointer: &str, value: Value| {
+        let mut changed = record.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        changed.to_string()
+    };
+    let mut newer = record.clone();
+    newer["source"]["future"] = json!("series");
+    for damaged in [
+        r#"{"version":"v1","published":100}"#.to_owned(),
+        String::new(),
+        "{".to_owned(),
+        newer.to_string(),
+        with(
+            "/source/repository",
+            json!("https://forge.example/second/engine"),
+        ),
+        with("/version", json!("../v1")),
+        with("/fraction", json!("50")),
+        with("/fraction", json!("x")),
+        with("/sha256", json!("0".repeat(64))),
+    ] {
+        fs::write(&path, &damaged).unwrap();
+        assert_eq!(installed(&data, &entry), None, "{damaged}");
+        let fresh = good(&data);
+        assert_eq!(installed(&data, &entry), Some(fresh), "{damaged}");
+    }
+    fs::write(&path, "{").unwrap();
+    remove_in(&data, &entry).unwrap();
+    assert!(!path.exists());
+}

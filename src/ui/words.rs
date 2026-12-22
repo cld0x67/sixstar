@@ -1076,7 +1076,9 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             full()
         }
         InstallError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
-        InstallError::Cancelled | InstallError::BadId { .. } => BUILD_FAULT.to_owned(),
+        InstallError::Cancelled | InstallError::BadId { .. } | InstallError::Source { .. } => {
+            BUILD_FAULT.to_owned()
+        }
     }
 }
 
@@ -1091,6 +1093,7 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
         }
         InstallError::Cancelled
         | InstallError::BadId { .. }
+        | InstallError::Source { .. }
         | InstallError::Fetch { .. }
         | InstallError::NoExecutable { .. }
         | InstallError::TwoExecutables { .. } => BUILD_FAULT.to_owned(),
@@ -1614,6 +1617,7 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
 #[cfg(windows)]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
+        (setup::FilesError::BuildNotInstalled { .. }, _) => BUILD_NOT_LISTED.to_owned(),
         (setup::FilesError::NoLarpForCard | setup::FilesError::NoLarpForWindows, Some(maker))
             if maker != Maker::Other =>
         {

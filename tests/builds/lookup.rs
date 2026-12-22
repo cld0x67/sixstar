@@ -78,9 +78,11 @@ fn the_newest_release_that_is_no_test_release_is_found_on_github_and_forgejo() {
         Release {
             version: "v1.4.0".to_owned(),
             published: V1_4_0,
+            fraction: "25".into(),
             asset: "fast-win64.zip".to_owned(),
             size: 12_385_730,
-            address: zip.clone(),
+            source: Source::of(&fast).key(),
+            download: Download::Single(zip.clone()),
             archive: Archive::Zip,
         }
     );
@@ -94,9 +96,11 @@ fn the_newest_release_that_is_no_test_release_is_found_on_github_and_forgejo() {
         Release {
             version: "V4.8".to_owned(),
             published: V4_8,
+            fraction: String::new(),
             asset: "FastTwoV4.8.zip".to_owned(),
             size: 235_390_282,
-            address: zip,
+            source: Source::of(&two).key(),
+            download: Download::Single(zip),
             archive: Archive::Zip,
         }
     );
@@ -119,9 +123,12 @@ fn the_newest_release_that_is_no_test_release_is_found_on_github_and_forgejo() {
 
 fn installed_at(version: &str, published: u64) -> Installed {
     Installed {
+        source: [2; 32].into(),
         id: "fast".to_owned(),
         version: version.to_owned(),
         published,
+        fraction: String::new(),
+        sha256: [3; 32].into(),
         root: PathBuf::from("files"),
         executable: PathBuf::from("fast.exe"),
     }
@@ -132,9 +139,11 @@ fn a_release_newer_than_the_installed_version_is_offered_with_its_version_and_si
     let release = Release {
         version: "v1.4.0".to_owned(),
         published: V1_4_0,
+        fraction: String::new(),
         asset: "fast-win64.zip".to_owned(),
         size: 12_385_730,
-        address: "https://example.org/fast-win64.zip".to_owned(),
+        source: [2; 32].into(),
+        download: Download::Single("https://example.org/fast-win64.zip".to_owned()),
         archive: Archive::Zip,
     };
     let offered = Some(Offer {
@@ -301,7 +310,10 @@ fn the_package_is_the_releases_one_archive_whatever_its_maker_names_it() {
             (chosen, archive),
             "{names:?}"
         );
-        assert_eq!(found.address, forge.address(&format!("/files/{chosen}")));
+        assert_eq!(
+            found.download,
+            Download::Single(forge.address(&format!("/files/{chosen}")))
+        );
     }
 
     let none = with_assets(

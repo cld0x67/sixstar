@@ -5,6 +5,7 @@
 //! it in `.<version>.work/`, where the next call goes on from it after a cut line or a kill.
 
 mod download;
+mod multipart;
 mod record;
 #[cfg(unix)]
 mod system;
@@ -68,19 +69,37 @@ pub enum Kind {
     },
 }
 
-/// One version of a build as its maker's newest release gives it. No list pins its SHA-256: the
-/// release names its size, and the archive's own checks and the unpacking rules are all that
-/// stand behind its bytes, so only a build source makes one.
+/// A maker's package. Even a checksum from that maker is not a signed-list pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unpinned {
-    /// Plain names, as a [`Package`]'s.
     pub(crate) name: String,
     pub(crate) version: String,
-    pub(crate) address: String,
-    /// The size the release names.
+    pub(crate) alternate: bool,
+    pub(crate) download: Download,
     pub(crate) size: u64,
     pub(crate) archive: Archive,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Download {
+    Single(String),
+    Split(Split),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub(crate) name: String,
+    pub(crate) parts: Vec<Asset>,
+    pub(crate) sums: Option<Asset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Asset {
+    pub(crate) address: String,
+    pub(crate) size: u64,
+}
+
+pub(crate) const MAX_TEXT: u64 = 1 << 20;
 
 /// The kinds of [`Kind`] that unpack into folders the unpacking rules judge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,14 +206,44 @@ pub fn is_complete(data_folder: &Path, package: &Package) -> bool {
     job.check().is_ok() && record::made_from(&version, &job).is_some()
 }
 
-/// The folder of a version's files when the version under `tools/<name>/` is complete, whatever
-/// it was made from. Changes nothing.
-pub(crate) fn complete_files(data_folder: &Path, name: &str, version: &str) -> Option<PathBuf> {
-    if !is_plain_name(name) || !is_plain_name(version) {
+/// A maker can replace the package without changing its tag. Only the installed record
+/// selects which of the two folders is live, including after an interrupted replacement.
+pub(crate) fn build_slot(version: &str, alternate: bool) -> String {
+    if alternate {
+        format!(".next@{version}")
+    } else {
+        version.to_owned()
+    }
+}
+
+pub(crate) fn complete_files(folder: &Path, sha256: Sha256) -> Option<PathBuf> {
+    let files = folder.join(record::FILES_FOLDER);
+    if !fs::symlink_metadata(folder).ok()?.is_dir()
+        || !fs::symlink_metadata(&files).ok()?.is_dir()
+        || record::read(folder)?.sha256 != sha256
+    {
         return None;
     }
-    let version = data_folder.join(TOOLS_FOLDER).join(name).join(version);
-    record::read(&version).map(|_| version.join(record::FILES_FOLDER))
+    Some(files)
+}
+
+/// An explicit reinstall still downloads the archive. Keep the previous path only if the
+/// download agrees and every file it would place is already there unchanged.
+pub(crate) fn same_build(
+    current: &Path,
+    candidate: &Path,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<bool, FetchError> {
+    let Some(record) = record::read(candidate) else {
+        return Ok(false);
+    };
+    let mut reporter = Reporter::new(cancel, progress, Conduct::RELEASED.report_every);
+    record::unchanged(
+        &current.join(record::FILES_FOLDER),
+        &record.entries,
+        &mut reporter,
+    )
 }
 
 /// How patient a call is. Only a test build has the door to a server without HTTPS.
@@ -245,26 +294,37 @@ pub(crate) fn fetch_with(
         conduct,
         data_folder,
         &package.job(),
-        existing,
+        Destination::Pinned(existing),
         cancel,
         progress,
     )
+    .map(|(files, _)| files)
 }
 
-/// Leaves a build's version complete under `tools/` as [`fetch`] leaves a package, and gives the
-/// folder that holds its files. A version that is there already is read against its record first,
-/// because a removal that a kill ends early can leave the record beside part of the files.
+#[derive(Clone, Copy)]
+enum Destination {
+    Pinned(Existing),
+    Maker { alternate: bool },
+}
+
+/// A complete version without a signed digest cannot stand in for the release being installed.
+/// Fetch into the inactive folder; the caller publishes it only after checking the layout.
 pub(crate) fn fetch_unpinned(
     conduct: &Conduct,
     data_folder: &Path,
     build: &Unpinned,
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
-) -> Result<PathBuf, FetchError> {
+) -> Result<(PathBuf, Sha256), FetchError> {
+    let (addresses, split) = match &build.download {
+        Download::Single(address) => (std::slice::from_ref(address), None),
+        Download::Split(split) => ([].as_slice(), Some(split)),
+    };
     let job = Job {
         name: &build.name,
         version: &build.version,
-        addresses: std::slice::from_ref(&build.address),
+        addresses,
+        split,
         size: build.size,
         sha256: None,
         kind: build.archive.kind(),
@@ -275,7 +335,9 @@ pub(crate) fn fetch_unpinned(
         conduct,
         data_folder,
         &job,
-        Existing::Check,
+        Destination::Maker {
+            alternate: build.alternate,
+        },
         cancel,
         progress,
     )
@@ -285,28 +347,42 @@ fn run(
     conduct: &Conduct,
     data_folder: &Path,
     job: &Job<'_>,
-    existing: Existing,
+    destination: Destination,
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
-) -> Result<PathBuf, FetchError> {
+) -> Result<(PathBuf, Sha256), FetchError> {
     job.check()?;
     let mut reporter = Reporter::new(cancel, progress, conduct.report_every);
-    let places = Places::make(data_folder, job)?;
+    let mut places = Places::make(data_folder, job)?;
     let _claim = VersionClaim::acquire(&places, job)?;
-    places.undo_half_switch()?;
-    if record::holds(&places.version, job, existing, &mut reporter)? {
-        places.clear_work();
-        return Ok(places.files());
+    match destination {
+        Destination::Pinned(existing) => {
+            places.undo_half_switch()?;
+            if let Some(sum) = job.sha256
+                && record::holds(&places.version, job, existing, &mut reporter)?
+            {
+                places.clear_work();
+                return Ok((places.files(), sum));
+            }
+        }
+        Destination::Maker { alternate } => {
+            places.version = places.folder.join(build_slot(job.version, alternate));
+        }
     }
     make_folder(&places.work)?;
-    let sha256 = download::download(conduct, job, &places, &mut reporter)?;
+    let sha256 = match job.split {
+        Some(split) => multipart::join(conduct, job, split, &places, &mut reporter)?,
+        None => download::download(conduct, job, &places, &mut reporter)?,
+    };
     if let Err(error) = unpack_and_switch(job, sha256, &places, &mut reporter) {
-        // Half of a version takes space for nothing. The next call deletes what stays here.
-        if let Err(_leftover) = fs::remove_dir_all(&places.new) {}
+        if job.sha256.is_none() {
+            places.clear_work();
+        } else if let Err(_leftover) = fs::remove_dir_all(&places.new) {
+        }
         return Err(error);
     }
     places.clear_work();
-    Ok(places.files())
+    Ok((places.files(), sha256))
 }
 
 /// `sha256` is the download's own, as the download proved or measured it.
@@ -329,6 +405,7 @@ struct Job<'a> {
     name: &'a str,
     version: &'a str,
     addresses: &'a [String],
+    split: Option<&'a Split>,
     size: u64,
     /// What the download has to prove; nothing for an [`Unpinned`] build.
     sha256: Option<Sha256>,
@@ -342,6 +419,7 @@ impl Package {
             name: &self.name,
             version: &self.version,
             addresses: &self.addresses,
+            split: None,
             size: self.size,
             sha256: Some(self.sha256),
             kind: self.kind.clone(),
@@ -363,7 +441,7 @@ impl Job<'_> {
                 });
             }
         }
-        if self.addresses.is_empty() {
+        if self.addresses.is_empty() && self.split.is_none_or(|split| split.parts.is_empty()) {
             return Err(FetchError::NoAddress {
                 name: self.name.to_owned(),
             });
@@ -384,7 +462,7 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
 }
 
 /// Where one version and the work on it lie.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Places {
     /// `tools/<name>/`
     folder: PathBuf,

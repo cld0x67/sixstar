@@ -143,6 +143,20 @@ const BUILD_FIELDS: &[Field<Build>] = &[
     ("line", |build| quote(&build.line)),
     ("repository", |build| build.repository.clone()),
     ("executable", |build| quote(&build.executable)),
+    ("tag_prefix", |build| {
+        build.tag_prefix.as_deref().map_or_else(String::new, quote)
+    }),
+    ("archive_name", |build| {
+        build
+            .archive_name
+            .as_deref()
+            .map_or_else(String::new, quote)
+    }),
+    ("archive_parts", |build| {
+        build
+            .archive_parts
+            .map_or_else(String::new, |n| n.to_string())
+    }),
     ("systems", |build| {
         names(build.systems.iter().map(|&system| system_name(system)))
     }),
@@ -184,9 +198,10 @@ fn diff_by_id<T>(
     out: &mut Vec<String>,
 ) {
     let summary = |entry: &T| {
-        let parts = fields
-            .iter()
-            .map(|(name, value)| format!("{name} {}", value(entry)));
+        let parts = fields.iter().filter_map(|(name, value)| {
+            let text = value(entry);
+            (!text.is_empty()).then(|| format!("{name} {text}"))
+        });
         parts.collect::<Vec<_>>().join(", ")
     };
     let old_ids: Vec<&str> = before.iter().map(id).collect();
