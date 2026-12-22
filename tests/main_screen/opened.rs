@@ -163,24 +163,32 @@ impl Opened {
     /// Presses Tab until the keyboard is on this control. The rail's rows come first and are
     /// passed: one of them has the name of Play's bar.
     pub(crate) fn tab_to(&self, name: &str) {
-        for _ in self.places().into_iter().chain(self.controls()) {
-            self.headless.press(Key::Tab);
-            if !self.focus_is_in_rail() && self.focused().as_deref() == Some(name) {
-                return;
-            }
-        }
-        panic!("Tab never reaches {name}");
+        self.tab_until(name, || {
+            !self.focus_is_in_rail() && self.focused().as_deref() == Some(name)
+        });
     }
 
     /// Presses Tab until the keyboard is on the rail's row of this place.
     pub(crate) fn tab_to_place(&self, name: &str) {
-        for _ in self.places().into_iter().chain(self.controls()) {
+        self.tab_until(name, || {
+            self.focus_is_in_rail() && self.focused().as_deref() == Some(name)
+        });
+    }
+
+    /// Presses Tab until `is_there`, and panics once the keyboard comes to a control again: it has
+    /// been all around then, or is caught. The controls in view do not tell how long that takes,
+    /// because Tab also stops at those a box has scrolled out of view.
+    fn tab_until(&self, wanted: &str, is_there: impl Fn() -> bool) {
+        let mut passed = Vec::new();
+        loop {
             self.headless.press(Key::Tab);
-            if self.focus_is_in_rail() && self.focused().as_deref() == Some(name) {
+            if is_there() {
                 return;
             }
+            let stop = tree::focus_item(&self.window);
+            assert!(!passed.contains(&stop), "Tab never reaches {wanted}");
+            passed.push(stop);
         }
-        panic!("Tab never reaches {name} in the rail");
     }
 
     /// Presses Tab until the keyboard has left the rail, and names the control it is on then.

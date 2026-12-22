@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use sixstar::engine::state::Settings;
-use sixstar::ui::{Access, Event, FolderBox, Origin, Screen, Section, Slot, Stage, Which};
+use sixstar::ui::{
+    Access, Event, ExtraFolder, FolderBox, Origin, Page, Screen, Section, Slot, Stage, Which,
+};
 use slint::ComponentHandle;
 use slint::platform::{Key, WindowEvent};
 
@@ -305,6 +307,83 @@ fn a_box_keeps_its_text_behind_another_window_and_beside_its_own_arrow() {
     }
 }
 
+/// Folders with this box open, as the launcher shows it when no chooser answers.
+fn typing_folder(folder: FolderBox) -> Screen {
+    let mut open = screens::settings(Section::Folders);
+    open.more.folders.typing = Some((folder, NO_CHOOSER.to_owned()));
+    open
+}
+
+/// The arrow beside a box asks for the chooser once more. When that one answers, the launcher takes
+/// the box away, and a path half typed in it does not come after the chosen one.
+#[test]
+fn a_chosen_path_outlives_one_half_typed() {
+    let found = screens::found();
+    let folders = screens::settings(Section::Folders);
+    let chosen = || screens::filled("/mnt/chosen", Origin::Chosen);
+    let mut data = folders.clone();
+    data.more.folders.data_folder = Some("/mnt/chosen".into());
+    let mut extra = folders.clone();
+    extra.more.folders.extra.push(ExtraFolder {
+        path: "/mnt/chosen".into(),
+        writable: false,
+        problem: None,
+    });
+    let opened = Opened::new(&found, SIZES[0]);
+    for (shown, open, button, field, choose, after) in [
+        (
+            &found,
+            typing(Which::Folder, &found),
+            "Change game folder",
+            "Change game folder",
+            Event::ChooseFolder,
+            Screen {
+                folder: chosen(),
+                ..found.clone()
+            },
+        ),
+        (
+            &found,
+            typing(Which::Exe, &found),
+            "Change game exe",
+            "Change game exe",
+            Event::ChooseExe,
+            Screen {
+                exe: chosen(),
+                ..found.clone()
+            },
+        ),
+        (
+            &folders,
+            typing_folder(FolderBox::Data),
+            "Change data folder",
+            "Change data folder",
+            Event::ChooseDataFolder,
+            data,
+        ),
+        (
+            &folders,
+            typing_folder(FolderBox::Extra),
+            "Add folder",
+            "Choose folder",
+            Event::AddExtraFolder,
+            extra,
+        ),
+    ] {
+        opened.display(shown);
+        opened.clear_focus();
+        opened.headless.click(opened.control(button).edges.centre());
+        opened.display(&open);
+        opened.headless.type_text("/mnt/oth");
+        let edges = opened.control(field).edges;
+        opened.headless.click((edges.right - 8.0, edges.centre().1));
+        assert_eq!(opened.events(), [choose.clone(), choose], "{button}");
+        opened.display(&after);
+        assert_eq!(opened.events(), [], "{button}");
+        assert_eq!(opened.focused().as_deref(), Some(button));
+    }
+}
+
 /// The two lines that say why there is a box move neither the fields nor Play.
 #[test]
 fn a_box_that_opens_moves_nothing_on_play() {
@@ -327,27 +406,26 @@ fn a_box_that_opens_moves_nothing_on_play() {
     }
 }
 
-/// Without a chooser the two buttons of Folders open the box that Play's fields have.
+/// Without a chooser the two buttons of Folders open the box that Play's fields have: over the
+/// whole width of the row, and left in the same ways, also where a screen reader pressed what comes
+/// next and the keyboard stayed.
 #[test]
 fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
     let folders = screens::settings(Section::Folders);
-    let typing = |folder| {
-        let mut open = folders.clone();
-        open.more.folders.typing = Some((folder, NO_CHOOSER.to_owned()));
-        open
-    };
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
     fs::create_dir_all(&dir).expect("create the picture directory");
     let opened = Opened::new(&folders, SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
-        for (folder, button, name, path, choose) in [
+        for (folder, button, name, path, choose, other, choose_other) in [
             (
                 FolderBox::Data,
                 "Change data folder",
                 "Data folder",
                 "/mnt/games/sixstar",
                 Event::ChooseDataFolder,
+                "Add folder",
+                Event::AddExtraFolder,
             ),
             (
                 FolderBox::Extra,
@@ -355,6 +433,8 @@ fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
                 "Extra folders",
                 "",
                 Event::AddExtraFolder,
+                "Change data folder",
+                Event::ChooseDataFolder,
             ),
         ] {
             let what = format!("{name} at {width}x{height}");
@@ -363,7 +443,7 @@ fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
                 opened.clear_focus();
                 opened.headless.click(opened.control(button).edges.centre());
                 assert_eq!(opened.events(), std::slice::from_ref(&choose), "{what}");
-                opened.display(&typing(folder));
+                opened.display(&typing_folder(folder));
                 assert_eq!(opened.focused().as_deref(), Some(name), "{what}");
                 assert_eq!(opened.field(name).value, path, "{what}");
             };
@@ -378,6 +458,15 @@ fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
             let why = opened.text(NO_CHOOSER);
             assert!(!why.is_cut && !why.is_clipped, "{what}: {why:?}");
             opened.assert_tidy_in_view(&what);
+            // The data folder's field is as wide as the section. In a field the text stands 8 from
+            // its left edge, and ends 28 from its right one, where the caret takes up to 2 more.
+            let row = opened.control("Change data folder").edges;
+            let room = opened.field(name).edges;
+            assert!(
+                (room.left - row.left - 8.0).abs() <= 0.1
+                    && (27.9..=30.1).contains(&(row.right - room.right)),
+                "{what}: {room:?} in {row:?}"
+            );
             opened
                 .headless
                 .picture(width, height)
@@ -392,6 +481,24 @@ fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
             closes(&typed, "a click elsewhere");
 
             open();
+            opened.headless.type_text("/mnt/other");
+            opened.display(&Screen {
+                page: Page::Settings(Section::Updates),
+                ..typing_folder(folder)
+            });
+            assert_eq!(opened.events(), typed, "{what}: another section");
+
+            open();
+            opened.headless.type_text("/mnt/other");
+            opened.invoke(other);
+            opened.settle();
+            let [typed] = typed;
+            assert_eq!(opened.events(), [choose_other, typed], "{what}: {other}");
+
+            open();
+            opened.headless.click(opened.field(name).edges.centre());
+            assert_eq!(opened.events(), [], "{what}: a click in the box");
+            assert_eq!(opened.focused().as_deref(), Some(name), "{what}");
             opened.headless.type_text("/mnt/other");
             opened.headless.press(Key::Escape);
             closes(&[Event::StopTypingFolder(folder)], "Escape");

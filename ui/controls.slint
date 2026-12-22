@@ -497,8 +497,10 @@ export component PathEntry inherits PathField {
         name: root.box-name;
         text: root.typed-from;
 
+        // The launcher can take the box away first, as for a path chosen after all. The keyboard
+        // then goes back to the field, which is no way out: the text would replace what was chosen.
         function leave(again: bool) {
-            if (!self.left) {
+            if (root.typing && !self.left) {
                 self.left = true;
                 if (self.text == "" || (self.text == root.typed-from && !again)) {
                     root.stop-typing();

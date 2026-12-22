@@ -5,7 +5,7 @@ use std::rc::Rc;
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, nearest_accessible_item,
 };
-use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Flickable, FocusReason,
     ImageItem, Opacity, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
@@ -163,6 +163,15 @@ pub(crate) fn focused(window: &impl ComponentHandle) -> Option<Node> {
     window_inner.ensure_tree_instantiated();
     let item = window_inner.focus_item.borrow().upgrade()?;
     Some(Node::of(&nearest_accessible_item(item)))
+}
+
+/// What the keyboard is on, to compare with where it was: names repeat, and places move as a box
+/// scrolls.
+pub(crate) fn focus_item(window: &impl ComponentHandle) -> ItemWeak {
+    WindowInner::from_pub(window.window())
+        .focus_item
+        .borrow()
+        .clone()
 }
 
 /// Takes the keyboard off whatever it is on, so that the next Tab starts at the first control.

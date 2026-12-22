@@ -274,7 +274,8 @@ fn the_dots_under_a_preset_are_whole_at_any_height() {
     for height in (560..=680).step_by(3) {
         opened.headless.resize(760, height);
         opened.settle();
-        let name = opened.text("Very High").edges;
+        // The star marks a preset the person chose.
+        let name = opened.text("Very High *").edges;
         let page = scroll_boxes(&opened.window)
             .into_iter()
             .find(|page| page.contains(name))

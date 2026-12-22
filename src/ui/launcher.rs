@@ -2077,10 +2077,6 @@ impl Worker {
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
         }
-        // Another section takes the place of Folders and of its box.
-        if matches!(page, Page::Settings(section) if section != Section::Folders) {
-            self.typing_folder = None;
-        }
         #[cfg(target_os = "linux")]
         if page != self.screen.page {
             self.discard_mod();

@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import {
-    ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
-    PathEntry, SelectedBar, SwitchBox, TextBox, TextButton
+    ArrowButton, Asking, BoxLeaving, Control, FittedText, FocusSpot, Hairline, Motion, Press,
+    Question, PathEntry, SelectedBar, SwitchBox, TextBox, TextButton
 } from "controls.slint";
 import { MainView } from "main-page.slint";
 import { BuildsView, Scroller } from "builds.slint";
@@ -791,6 +791,14 @@ component FoldersSection inherits VerticalLayout {
     in property <bool> shown;
     private property <length> row-height: Size.at(40, 47);
 
+    /// Only one of the two boxes is open at a time. A screen reader presses the other one's button
+    /// with the keyboard still in this one, which is left before the other takes its place.
+    function leave-other-box(open: bool) {
+        if (open) {
+            BoxLeaving.ask();
+        }
+    }
+
     VerticalLayout {
         padding-top: 7 * Size.px;
         padding-bottom: 7 * Size.px;
@@ -809,7 +817,10 @@ component FoldersSection inherits VerticalLayout {
             // A refused folder is judged once more.
             takes-again: self.problem;
             in-front: root.shown;
-            choose => { SettingsView.choose-data-folder(); }
+            choose => {
+                root.leave-other-box(entry.typing);
+                SettingsView.choose-data-folder();
+            }
             typed(text) => { SettingsView.typed-folder(FolderBoxView.data, text); }
             stop-typing => { SettingsView.stop-typing-folder(FolderBoxView.data); }
 
@@ -856,6 +867,7 @@ component FoldersSection inherits VerticalLayout {
             name: "Add folder";
             enabled: MainView.sandboxed;
             activated => {
+                root.leave-other-box(change.typing);
                 SettingsView.add-extra-folder();
             }
         }
@@ -867,7 +879,9 @@ component FoldersSection inherits VerticalLayout {
         height: self.visible ? why.y + why.preferred-height + 10 * Size.px : 0px;
 
         entry := PathEntry {
+            x: 0;
             y: 0;
+            width: parent.width;
             height: Size.at(26, 30);
             name: "Choose folder";
             accessible-description: SettingsView.typing-note;
@@ -1602,7 +1616,8 @@ export component SettingsPage inherits Rectangle {
             }
             if SettingsView.section == SectionView.proton && MainView.sandboxed: ProtonSection { }
             if SettingsView.section == SectionView.folders: FoldersSection {
-                shown: root.visible && !root.logs;
+                // Another section leaves an open box, as another page does.
+                shown: root.visible && !root.logs && SettingsView.section == SectionView.folders;
             }
             if SettingsView.section == SectionView.updates: UpdatesSection { }
             if SettingsView.section == SectionView.sources: SourcesSection { }
