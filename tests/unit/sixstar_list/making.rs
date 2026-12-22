@@ -395,6 +395,125 @@ fn larp_sums_are_read_from_the_address_that_served_the_file() {
 }
 
 #[test]
+fn a_larp_whose_official_address_is_missing_is_checked_with_the_address_that_served_it() {
+    let home = Scratch::new("larp-served-sums");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let missing = format!("{GITHUB_HOST}absent-larp.zip");
+    let served = format!("https://files.example{LARP_PATH}");
+    let mut draft_value = draft();
+    draft_value["larp"][0]["file"]["addresses"] = json!([missing, served]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("the second address serves the file");
+
+    let list = read_json(&out.join("sixstar.json"));
+    assert_eq!(
+        list["larp"][0]["file"]["addresses"],
+        json!([missing, served])
+    );
+    let paths: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    assert!(
+        paths.contains(&"/github/absent-larp.zip".to_owned()),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&LARP_PATH.to_owned()), "{paths:?}");
+    assert!(paths.contains(&LARP_SUMS.to_owned()), "{paths:?}");
+    assert!(
+        !paths.contains(&"/github/SHA256SUMS.txt".to_owned()),
+        "{paths:?}"
+    );
+}
+
+#[test]
+fn a_larp_sums_file_missing_at_one_serving_address_is_found_at_the_other() {
+    let home = Scratch::new("larp-sums-one-missing");
+    let out = home.path().join("out");
+    let server = Server::new();
+    serve(&server);
+    let one = "/releases/one/larp-v1.3.2-linux-linux-FULL.zip";
+    let two = "/releases/two/larp-v1.3.2-linux-linux-FULL.zip";
+    let two_sums = "/releases/two/SHA256SUMS.txt";
+    server.put(one, LARP_BYTES);
+    server.put(two, LARP_BYTES);
+    server.put(
+        two_sums,
+        format!(
+            "{}  larp-v1.3.2-linux-linux-FULL.zip\n",
+            LARP_SHA.to_uppercase()
+        )
+        .as_bytes(),
+    );
+    let mut draft_value = draft();
+    draft_value["larp"][0]["file"]["addresses"] = json!([
+        format!("https://files.example{one}"),
+        format!("https://files.example{two}"),
+    ]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let local = Local::new(&server);
+
+    run_with(&options(&draft_path, &out), &local).expect("the second folder has the sums");
+
+    let paths: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    assert!(
+        paths.contains(&"/releases/one/SHA256SUMS.txt".to_owned()),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&two_sums.to_owned()), "{paths:?}");
+}
+
+#[test]
+fn an_sdl_fallback_must_serve_the_same_file() {
+    let home = Scratch::new("sdl-fallback");
+    let server = Server::new();
+    serve(&server);
+    server.put("/files/SDL3-other.zip", b"sdl3-byteZ");
+    assert_eq!(b"sdl3-byteZ".len(), SDL3_BYTES.len());
+    let mut draft_value = draft();
+    draft_value["sdl3"]["files"][0]["addresses"] = json!([
+        format!("https://files.example{SDL3_PATH}"),
+        "https://files.example/files/SDL3-other.zip".to_owned(),
+    ]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+
+    let failure = run_with(&options(&draft_path, &out), &local)
+        .expect_err("the fallback serves other bytes")
+        .to_string();
+    assert_eq!(
+        failure,
+        format!(
+            "https://files.example/files/SDL3-other.zip serves another file than https://files.example{SDL3_PATH}: a launcher that falls back to it would refuse the file"
+        )
+    );
+    assert!(!out.join("sixstar.json").exists());
+
+    server.put("/files/SDL3-other.zip", SDL3_BYTES);
+    let out = home.path().join("out-same");
+    run_with(&options(&draft_path, &out), &local).expect("the fallback matches");
+    let list = read_json(&out.join("sixstar.json"));
+    assert_eq!(
+        list["sdl3"]["files"][0]["addresses"],
+        json!([
+            format!("https://files.example{SDL3_PATH}"),
+            "https://files.example/files/SDL3-other.zip".to_owned(),
+        ])
+    );
+    assert_eq!(list["sdl3"]["files"][0]["sha256"], json!(SDL3_SHA));
+}
+
+#[test]
 fn addresses_that_serve_different_files_are_refused() {
     let home = Scratch::new("addresses-differ");
     let out = home.path().join("out");

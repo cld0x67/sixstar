@@ -45,8 +45,13 @@ fn prepare(data: &Path) -> Ready {
     let lists = Lists::open(&host.config);
     let updates =
         Updates::start(lists, &host.config, None, false, |_| {}).expect("the update thread");
-    let files =
-        Files::for_start(&updates, None, &state::Proton::tested()).expect("the files of the list");
+    let files = Files::for_start(
+        &updates,
+        None,
+        &state::Proton::tested(),
+        &state::Sources::default(),
+    )
+    .expect("the files of the list");
     let data = judged(data, &host);
     setup::prepare(&data, &files, &host, &Cancel::default(), &mut |_| {}).expect("the setup")
 }

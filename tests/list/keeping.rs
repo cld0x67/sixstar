@@ -213,6 +213,34 @@ fn naming_the_same_next_key_again_keeps_one_list() {
 }
 
 #[test]
+fn only_the_last_host_proof_survives_hostless_updates() {
+    let mut bench = Bench::new();
+    let mut named = list(11);
+    named["hosts"] = json!(["https://next.example/list/"]);
+    bench.accept(&named).unwrap();
+    let path = kept(&bench.folder);
+    let records = || -> Vec<Value> { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    let proof = records()[0].clone();
+    for serial in 12..16 {
+        let plain = list(serial);
+        bench.accept(&plain).unwrap();
+        let saved = records();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0], proof);
+        assert_eq!(saved[1]["list"], plain.to_string());
+        bench.restart();
+        assert_eq!(bench.lists.current().serial, serial);
+        assert_eq!(bench.lists.current().hosts, Vec::<String>::new());
+    }
+    let mut changed = list(16);
+    changed["hosts"] = json!(["https://replacement.example/list/"]);
+    bench.accept(&changed).unwrap();
+    let saved = records();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["list"], changed.to_string());
+}
+
+#[test]
 fn list_that_cannot_be_kept_does_not_count() {
     let (parent, key) = (Folder::new(), Key::new());
     let file = parent.path().join("file");

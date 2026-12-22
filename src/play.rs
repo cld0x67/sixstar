@@ -12,7 +12,7 @@ use std::env;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(any(target_os = "linux", windows))]
 use std::thread;
@@ -24,7 +24,7 @@ use sixstar::engine::fetch::Cancel;
 #[cfg(target_os = "linux")]
 use sixstar::engine::find::join::{self, Originals};
 #[cfg(target_os = "linux")]
-use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
+use sixstar::engine::hardware::{self, Card, Computer, Needs, Report, Sandbox};
 #[cfg(target_os = "linux")]
 use sixstar::engine::host_environment;
 #[cfg(target_os = "linux")]
@@ -48,7 +48,7 @@ use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::state::{Profile, Settings};
 #[cfg(target_os = "linux")]
-use sixstar::engine::update::Updates;
+use sixstar::engine::update::{Event as UpdateEvent, Updates};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::watch::{self, Status, Verdict};
 
@@ -166,6 +166,49 @@ fn run(play: bool) -> Result<u8, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, String> {
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
+    let chosen = choose(
+        &folders,
+        play,
+        bench,
+        env::home_dir,
+        |needs| hardware::check(&Computer::this(), needs),
+        Updates::start_with_hosts,
+    )?;
+    finish_plan(play, bench, chosen)
+}
+
+/// What the command start uses after its system check, before the judgement of the data folder.
+#[cfg(target_os = "linux")]
+struct Chosen {
+    state: State,
+    settings: Settings,
+    host: Host,
+    computer: preset::Computer,
+    card: Option<Card>,
+    wayland: Option<PathBuf>,
+    updates: Updates,
+    files: Files,
+    missing: u64,
+}
+
+/// Chooses the list, the files and the hosts of a command start from the settings and the supplied
+/// system check.
+#[cfg(target_os = "linux")]
+fn choose(
+    folders: &Folders,
+    play: bool,
+    bench: Option<&Changes>,
+    home: impl FnOnce() -> Option<PathBuf>,
+    ask: impl FnOnce(&Needs) -> Report,
+    start: impl FnOnce(
+        Lists,
+        &Path,
+        Option<CardMaker>,
+        bool,
+        Vec<String>,
+        fn(UpdateEvent),
+    ) -> io::Result<Updates>,
+) -> Result<Chosen, String> {
     let loaded = Settings::load(&folders.config);
     // Opening the settings moves an unreadable file aside, which no bench may do.
     if bench.is_some()
@@ -193,7 +236,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     if play && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
         return Err("the game is already running: stop it first".to_owned());
     }
-    let mut state = State::open(folders.clone()).map_err(|error| error.to_string())?;
+    let state = State::open(folders.clone()).map_err(|error| error.to_string())?;
     let mut settings = state.settings().clone();
     if let Some(changes) = bench {
         changes.apply(&mut settings);
@@ -203,28 +246,57 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         &settings,
         state.data_folder(),
         || Sandbox::tried(sandbox::check()),
-        |needs| hardware::check(&Computer::this(), needs),
+        ask,
     )?;
     let computer = preset::Computer::of(&report);
 
     let host = Host {
-        person_home: env::home_dir().ok_or("there is no home folder")?,
-        config: folders.config,
+        person_home: home().ok_or("there is no home folder")?,
+        config: folders.config.clone(),
     };
-    let card = report.card.as_ref();
+    let card = report.card.clone();
+    let card_ref = card.as_ref();
+    let hosts: Vec<String> = settings.sources.valid_hosts().map(str::to_owned).collect();
     // The versions the person kept lie beside the kept list. With the daily check off and no check
     // asked for, no host is asked.
-    let updates = Updates::start(
+    let started = start(
         lists,
         &host.config,
-        card.and_then(CardMaker::of),
+        card_ref.and_then(CardMaker::of),
         false,
+        hosts,
         |_| {},
-    )
-    .map_err(|error| error.to_string())?;
-    let files =
-        Files::for_start(&updates, card, &settings.proton).map_err(|error| error.to_string())?;
+    );
+    let updates = started.map_err(|error| error.to_string())?;
+    let files = Files::for_start(&updates, card_ref, &settings.proton, &settings.sources)
+        .map_err(|error| error.to_string())?;
     let missing = setup::still_to_download(state.data_folder(), &files);
+    Ok(Chosen {
+        state,
+        settings,
+        host,
+        computer,
+        card,
+        wayland: report.wayland,
+        updates,
+        files,
+        missing,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Planned, String> {
+    let Chosen {
+        mut state,
+        settings,
+        host,
+        computer,
+        card,
+        wayland,
+        updates,
+        files,
+        missing,
+    } = chosen;
     if missing > 0 {
         return Err(not_set_up(missing));
     }
@@ -249,13 +321,13 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     let processors = thread::available_parallelism().map_or(4, usize::from);
     let start = launch::plan(&Inputs {
         settings: &settings,
-        card,
+        card: card.as_ref(),
         preset: &preset,
         ready: &ready,
         game: &joined,
         data_folder: data.path(),
         log: log.path(),
-        wayland: report.wayland.as_deref(),
+        wayland: wayland.as_deref(),
         processors,
     })
     .map_err(|error| error.to_string())?;
@@ -547,14 +619,352 @@ pub(crate) fn say(line: &str) {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::cell::RefCell;
+    use std::fs;
     use std::path::PathBuf;
 
     use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
     use sixstar::engine::launch::KeptAwake;
-    use sixstar::engine::list::{Choice, Preset, Size, Source, When};
+    use sixstar::engine::list::{Choice, Larp, Preset, Size, Source, System, When};
+    use sixstar::engine::state::SourcePart;
     use sixstar::engine::watch::{Crash, Ending};
 
     use super::*;
+
+    const PERSONAL_LARP: [&str; 2] = [
+        "https://larp-one.example/larp.zip",
+        "https://larp-two.example/larp.zip",
+    ];
+    const PERSONAL_SDL3: [&str; 2] = [
+        "https://sdl-one.example/sdl.zip",
+        "https://sdl-two.example/sdl.zip",
+    ];
+    const PERSONAL_HOSTS: [&str; 2] = [
+        "https://host-one.example/list/",
+        "https://host-two.example/list/",
+    ];
+
+    fn command_folders(root: &Path) -> (Folders, PathBuf) {
+        let folders = Folders {
+            config: root.join("config"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(&folders.config).expect("the config folder");
+        fs::create_dir_all(&folders.data).expect("the data folder");
+        (folders, root.join("home"))
+    }
+
+    fn supplied_report(card: Option<Card>) -> Report {
+        Report {
+            cards: card.iter().cloned().collect(),
+            card,
+            wayland: None,
+            memory: Some(64 << 30),
+            threads: Some(24),
+            display: None,
+            problems: Vec::new(),
+        }
+    }
+
+    fn built_in_files() -> (List, Larp) {
+        let folder = tempfile::tempdir().expect("a folder for the list");
+        let list = Lists::open(folder.path()).current().clone();
+        let larp = Larp::for_card(&list.larp, System::Linux, Some(CardMaker::Nvidia))
+            .expect("a Linux larp")
+            .clone();
+        (list, larp)
+    }
+
+    /// What the update starter consumed in one start.
+    struct Started {
+        daily: bool,
+        hosts: Vec<String>,
+    }
+
+    fn personal_plan(
+        folders: &Folders,
+        home: &Path,
+        report: &Report,
+        play: bool,
+    ) -> Result<(Chosen, Option<Started>), String> {
+        let seen = RefCell::new(None);
+        let chosen = choose(
+            folders,
+            play,
+            None,
+            || Some(home.to_owned()),
+            |needs| {
+                assert_eq!(needs.sandbox, Sandbox::Off);
+                report.clone()
+            },
+            |lists, folder, maker, daily, hosts, told| {
+                let started = Started { daily, hosts };
+                let answer = Updates::start_with_hosts(
+                    lists,
+                    folder,
+                    maker,
+                    started.daily,
+                    started.hosts.clone(),
+                    told,
+                );
+                let mut slot = seen.borrow_mut();
+                assert!(slot.is_none(), "the update starter was called twice");
+                *slot = Some(started);
+                answer
+            },
+        )?;
+        Ok((chosen, seen.into_inner()))
+    }
+
+    fn assert_data_folder_empty(folders: &Folders) {
+        assert!(
+            fs::read_dir(&folders.data)
+                .expect("read the data folder")
+                .next()
+                .is_none(),
+            "the data folder changed"
+        );
+    }
+
+    #[test]
+    fn linux_commands_plan_the_persons_larp_sdl3_and_list_hosts_in_order_without_downloading() {
+        let (list, larp) = built_in_files();
+        let sdl3 = list.sdl3.files.first().expect("an sdl3").clone();
+        let root = tempfile::tempdir().expect("a folder for the command");
+        let (folders, home) = command_folders(root.path());
+        let mut settings = Settings::default();
+        settings.sandbox_off = true;
+        settings.sound = false;
+        for address in PERSONAL_LARP {
+            settings
+                .sources
+                .add_address(SourcePart::Larp, address)
+                .expect("a larp address");
+        }
+        for address in PERSONAL_SDL3 {
+            settings
+                .sources
+                .add_address(SourcePart::Sdl3, address)
+                .expect("an sdl3 address");
+        }
+        for host in PERSONAL_HOSTS {
+            settings.sources.add_host(host).expect("a list host");
+        }
+        settings.save(&folders.config).expect("save the settings");
+        let report = supplied_report(Some(card("A graphics card", Maker::Nvidia, 16_384)));
+        for play in [false, true] {
+            let (chosen, started) = personal_plan(&folders, &home, &report, play)
+                .unwrap_or_else(|error| panic!("{play}: {error}"));
+            let started = started.expect("the update thread started");
+            assert!(!started.daily, "{play}");
+            let expected_hosts: Vec<String> = PERSONAL_HOSTS
+                .iter()
+                .map(|host| (*host).to_owned())
+                .collect();
+            assert_eq!(started.hosts, expected_hosts, "{play}");
+            assert_eq!(
+                chosen.card.as_ref().map(|card| card.maker),
+                Some(Maker::Nvidia)
+            );
+            let mut larp_addresses: Vec<String> = PERSONAL_LARP
+                .iter()
+                .map(|address| (*address).to_owned())
+                .collect();
+            larp_addresses.extend(larp.file.addresses.iter().cloned());
+            assert_eq!(chosen.files.larp.addresses, larp_addresses, "{play}");
+            let mut sdl3_addresses: Vec<String> = PERSONAL_SDL3
+                .iter()
+                .map(|address| (*address).to_owned())
+                .collect();
+            sdl3_addresses.extend(sdl3.addresses.iter().cloned());
+            assert_eq!(chosen.files.sdl3.addresses, sdl3_addresses, "{play}");
+            assert_eq!(chosen.files.larp.size, larp.file.size, "{play}");
+            assert_eq!(chosen.files.sdl3.size, sdl3.size, "{play}");
+            assert!(chosen.missing > 0, "{play}");
+            let missing = chosen.missing;
+            let refused = finish_plan(play, None, chosen);
+            assert_eq!(refused.err(), Some(not_set_up(missing)), "{play}");
+            assert_data_folder_empty(&folders);
+        }
+    }
+
+    #[test]
+    fn clearing_the_persons_sources_changes_the_linux_plans_not_their_sizes() {
+        let (list, larp) = built_in_files();
+        let sdl3 = list.sdl3.files.first().expect("an sdl3").clone();
+        let root = tempfile::tempdir().expect("a folder for the command");
+        let (folders, home) = command_folders(root.path());
+        let report = supplied_report(Some(card("A graphics card", Maker::Nvidia, 16_384)));
+        let expected_hosts: Vec<String> = PERSONAL_HOSTS
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect();
+        for play in [false, true] {
+            let mut settings = Settings::default();
+            settings.sandbox_off = true;
+            settings.sound = false;
+            for address in PERSONAL_LARP {
+                settings
+                    .sources
+                    .add_address(SourcePart::Larp, address)
+                    .expect("a larp address");
+            }
+            for address in PERSONAL_SDL3 {
+                settings
+                    .sources
+                    .add_address(SourcePart::Sdl3, address)
+                    .expect("an sdl3 address");
+            }
+            for host in PERSONAL_HOSTS {
+                settings.sources.add_host(host).expect("a list host");
+            }
+            settings.save(&folders.config).expect("save the settings");
+            let (with_sources, started) = personal_plan(&folders, &home, &report, play)
+                .unwrap_or_else(|error| panic!("{play}: {error}"));
+            let started = started.expect("the update thread started");
+            assert!(!started.daily, "{play}");
+            assert_eq!(started.hosts, expected_hosts, "{play}");
+            let (larp_size, sdl3_size) =
+                (with_sources.files.larp.size, with_sources.files.sdl3.size);
+            let planned_larp = with_sources.files.larp.addresses.clone();
+            let planned_sdl3 = with_sources.files.sdl3.addresses.clone();
+            let missing_with = with_sources.missing;
+            assert_eq!(
+                finish_plan(play, None, with_sources).err(),
+                Some(not_set_up(missing_with))
+            );
+            assert_data_folder_empty(&folders);
+
+            settings.sources.clear();
+            settings
+                .save(&folders.config)
+                .expect("save the cleared settings");
+            let (without_sources, started) = personal_plan(&folders, &home, &report, play)
+                .unwrap_or_else(|error| panic!("{play}: {error}"));
+            let started = started.expect("the update thread started");
+            assert!(!started.daily, "{play}");
+            assert_eq!(started.hosts, Vec::<String>::new(), "{play}");
+            assert_eq!(without_sources.files.larp.size, larp_size, "{play}");
+            assert_eq!(without_sources.files.sdl3.size, sdl3_size, "{play}");
+            assert_eq!(
+                without_sources.files.larp.addresses, larp.file.addresses,
+                "{play}"
+            );
+            assert_eq!(
+                without_sources.files.sdl3.addresses, sdl3.addresses,
+                "{play}"
+            );
+            assert_ne!(without_sources.files.larp.addresses, planned_larp, "{play}");
+            assert_ne!(without_sources.files.sdl3.addresses, planned_sdl3, "{play}");
+            let missing = without_sources.missing;
+            assert_eq!(missing, missing_with, "{play}");
+            assert_eq!(
+                finish_plan(play, None, without_sources).err(),
+                Some(not_set_up(missing))
+            );
+            assert_data_folder_empty(&folders);
+        }
+    }
+
+    #[test]
+    fn malformed_stored_sources_are_left_out_of_the_linux_plan() {
+        let (list, larp) = built_in_files();
+        let sdl3 = list.sdl3.files.first().expect("an sdl3").clone();
+        let root = tempfile::tempdir().expect("a folder for the command");
+        let (folders, home) = command_folders(root.path());
+        let raw = serde_json::json!({
+            "version": 1,
+            "sandbox_off": true,
+            "sound": false,
+            "sources": {
+                "larp": [
+                    "https://larp-one.example/larp.zip",
+                    "http://bad.example/larp.zip",
+                    "https://larp-two.example/larp.zip",
+                ],
+                "sdl3": [
+                    "https://sdl-one.example/sdl.zip",
+                    "https://user@bad.example/sdl.zip",
+                    "https://sdl-two.example/sdl.zip",
+                ],
+                "hosts": [
+                    "https://host-one.example/list/",
+                    "https://bad.example/list",
+                    "https://host-two.example/list/",
+                ],
+            },
+        });
+        fs::write(folders.config.join("settings.json"), raw.to_string())
+            .expect("write the settings");
+        let report = supplied_report(Some(card("A graphics card", Maker::Nvidia, 16_384)));
+        let mut larp_addresses: Vec<String> = PERSONAL_LARP
+            .iter()
+            .map(|address| (*address).to_owned())
+            .collect();
+        larp_addresses.extend(larp.file.addresses.iter().cloned());
+        let mut sdl3_addresses: Vec<String> = PERSONAL_SDL3
+            .iter()
+            .map(|address| (*address).to_owned())
+            .collect();
+        sdl3_addresses.extend(sdl3.addresses.iter().cloned());
+        let expected_hosts: Vec<String> = PERSONAL_HOSTS
+            .iter()
+            .map(|host| (*host).to_owned())
+            .collect();
+        for play in [false, true] {
+            let (chosen, started) = personal_plan(&folders, &home, &report, play)
+                .unwrap_or_else(|error| panic!("{play}: {error}"));
+            let started = started.expect("the update thread started");
+            assert!(!started.daily, "{play}");
+            assert_eq!(started.hosts, expected_hosts, "{play}");
+            assert_eq!(chosen.files.larp.addresses, larp_addresses, "{play}");
+            assert_eq!(chosen.files.sdl3.addresses, sdl3_addresses, "{play}");
+            let missing = chosen.missing;
+            assert_eq!(
+                finish_plan(play, None, chosen).err(),
+                Some(not_set_up(missing))
+            );
+            assert_data_folder_empty(&folders);
+        }
+    }
+
+    #[test]
+    fn a_blocking_hardware_fact_refuses_the_linux_command_without_writing() {
+        let root = tempfile::tempdir().expect("a folder for the command");
+        let (folders, home) = command_folders(root.path());
+        let mut settings = Settings::default();
+        settings.sandbox_off = true;
+        settings.sound = false;
+        settings.save(&folders.config).expect("save the settings");
+        let report = Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: vec![Problem::NoGraphicsCard],
+        };
+        assert!(personal_plan(&folders, &home, &report, false).is_err());
+        assert_data_folder_empty(&folders);
+    }
+
+    #[test]
+    fn an_unknown_proton_choice_refuses_the_linux_command_before_any_download() {
+        let root = tempfile::tempdir().expect("a folder for the command");
+        let (folders, home) = command_folders(root.path());
+        let mut settings = Settings::default();
+        settings.sandbox_off = true;
+        settings.sound = false;
+        settings.proton = sixstar::engine::state::Proton::Unknown {
+            kind: "newer".to_owned(),
+            unknown: serde_json::Map::new(),
+        };
+        settings.save(&folders.config).expect("save the settings");
+        let report = supplied_report(Some(card("A graphics card", Maker::Nvidia, 16_384)));
+        assert!(personal_plan(&folders, &home, &report, false).is_err());
+        assert_data_folder_empty(&folders);
+    }
 
     fn built_in() -> List {
         let folder = tempfile::tempdir().expect("a folder for the test");

@@ -384,7 +384,7 @@ fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
     two_files["larp"] = json!([larp("v1.3.1", "partial", 1000), nvidia]);
     let larp_of = |built_in: &Value, maker| {
         let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
-        let settings = (vec![gone()], pace(DAY), Conduct::RELEASED);
+        let settings = (Vec::new(), pace(DAY), Conduct::RELEASED);
         let updates =
             Updates::start_with(lists, folder.path(), maker, false, false, settings, |_| {})
                 .unwrap();

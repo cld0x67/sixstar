@@ -318,7 +318,11 @@ fn open(
     daily: bool,
     day: Duration,
 ) -> (Updates, Receiver<Event>) {
-    let lists = Lists::open_from(folder.path(), &key.public, &list(10).to_string()).unwrap();
+    let mut built_in = list(10);
+    if !hosts.is_empty() {
+        built_in["hosts"] = json!(hosts);
+    }
+    let lists = Lists::open_from(folder.path(), &key.public, &built_in.to_string()).unwrap();
     let (sender, events) = mpsc::channel();
     let told = move |event| {
         if let Err(_gone) = sender.send(event) {}
@@ -329,7 +333,7 @@ fn open(
         Some(CardMaker::Amd),
         daily,
         false,
-        (hosts.to_vec(), pace(day), Conduct::RELEASED),
+        (Vec::new(), pace(day), Conduct::RELEASED),
         told,
     )
     .unwrap();

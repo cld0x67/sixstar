@@ -209,6 +209,7 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
             stale: date_text(list.stale_after),
         });
     }
+    let hosts = effective_hosts(&list, &before_list);
 
     let draft_next_key = root
         .get("next_key")
@@ -258,12 +259,12 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
         Some(name)
     };
 
-    check_hosts(serial, remote)?;
+    check_hosts(serial, &hosts, remote)?;
     let entries = download_entries(&root, &pointers)?;
     let mut cache: HashMap<String, Result<Fetched, String>> = HashMap::new();
     let mut larp_files: Vec<(Vec<String>, Fetched)> = Vec::new();
     for entry in &entries {
-        let fetched = measure(entry, remote, &mut cache)?;
+        let (fetched, served) = measure(entry, remote, &mut cache)?;
         let Some(file) = root
             .pointer_mut(&entry.pointer)
             .and_then(Value::as_object_mut)
@@ -276,13 +277,13 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
         file.insert("size".to_owned(), json!(fetched.size));
         file.insert("sha256".to_owned(), json!(fetched.sha256.to_string()));
         if entry.part == Part::Larp {
-            larp_files.push((entry.addresses.clone(), fetched));
+            larp_files.push((served, fetched));
         }
     }
 
     let mut sums_cache: HashMap<String, Result<String, String>> = HashMap::new();
-    for (addresses, fetched) in &larp_files {
-        check_larp_sums(addresses, fetched, remote, &mut sums_cache)?;
+    for (served, fetched) in &larp_files {
+        check_larp_sums(served, fetched, remote, &mut sums_cache)?;
     }
 
     let mut text = serde_json::to_string_pretty(&root)
@@ -307,11 +308,23 @@ pub(crate) fn run_with(options: &Options, remote: &dyn Remote) -> Result<String,
     Ok(report::render(
         &before_label,
         &changed,
+        &hosts,
         &list_path,
         handover_path.as_deref(),
         serial,
         &key_path,
     ))
+}
+
+/// The hosts the new list is read from: its own, else those before it, else the approved default.
+fn effective_hosts(after: &List, before: &List) -> Vec<String> {
+    if !after.hosts.is_empty() {
+        after.hosts.clone()
+    } else if !before.hosts.is_empty() {
+        before.hosts.clone()
+    } else {
+        vec![report::DEFAULT_HOST.to_owned()]
+    }
 }
 
 /// The text, the label and the path of the list before; `None` when it is the built-in list.
@@ -462,8 +475,8 @@ fn download_entries(root: &Value, pointers: &[(String, Part)]) -> Result<Vec<Dow
 
 /// Refuses a serial that the list the launchers take from the hosts has already: a launcher that
 /// took that list refuses this one.
-fn check_hosts(serial: u64, remote: &dyn Remote) -> Result<(), Failure> {
-    for host in report::SOURCE_HOSTS {
+fn check_hosts(serial: u64, hosts: &[String], remote: &dyn Remote) -> Result<(), Failure> {
+    for host in hosts {
         let address = format!("{host}sixstar.json");
         let served = remote
             .served(&address)
@@ -490,13 +503,15 @@ fn check_hosts(serial: u64, remote: &dyn Remote) -> Result<(), Failure> {
 
 /// The file from every address of the entry: the first that answers gives its size and SHA-256,
 /// and each other that answers has to bring the same file, because the launcher falls back to it.
+/// The addresses that answered come back with the file.
 fn measure(
     entry: &Download,
     remote: &dyn Remote,
     cache: &mut HashMap<String, Result<Fetched, String>>,
-) -> Result<Fetched, Failure> {
+) -> Result<(Fetched, Vec<String>), Failure> {
     let mut attempts = Vec::new();
     let mut measured: Option<Fetched> = None;
+    let mut served = Vec::new();
     for address in &entry.addresses {
         let outcome = match cache.get(address) {
             Some(cached) => cached.clone(),
@@ -513,6 +528,7 @@ fn measure(
                 continue;
             }
         };
+        served.push(address.clone());
         match &measured {
             None => measured = Some(fetched),
             Some(first) if first.size == fetched.size && first.sha256 == fetched.sha256 => {}
@@ -525,7 +541,7 @@ fn measure(
         }
     }
     if let Some(fetched) = measured {
-        return Ok(fetched);
+        return Ok((fetched, served));
     }
     let what = entry
         .addresses

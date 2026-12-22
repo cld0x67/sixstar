@@ -14,8 +14,45 @@ fn program_carries_a_list_and_trusts_no_key_of_a_test() {
     let folder = Folder::new();
     let mut lists = Lists::open(folder.path());
     assert!(lists.refused_at_start().is_none());
-    assert_eq!(lists.current().left_out, []);
-    assert_eq!(lists.current().proton.version, "GE-Proton11-19");
+    let current = lists.current();
+    assert_eq!(current.left_out, []);
+    assert_eq!(current.proton.version, "GE-Proton11-19");
+    assert_eq!(
+        current.hosts,
+        vec!["https://raw.githubusercontent.com/cld0x67/sixstar/list/".to_owned()]
+    );
+    for larp in &current.larp {
+        assert_eq!(
+            larp.file.addresses.len(),
+            2,
+            "{}",
+            larp.file.addresses.len()
+        );
+        assert!(
+            larp.file.addresses[0]
+                .starts_with("https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/"),
+            "{}",
+            larp.file.addresses[0]
+        );
+        assert!(
+            larp.file.addresses[1]
+                .starts_with("https://github.com/larpcity/larp/releases/download/v1.3.1/"),
+            "{}",
+            larp.file.addresses[1]
+        );
+    }
+    assert_eq!(current.proton.files[0].addresses.len(), 1);
+    for file in &current.umu.files {
+        assert_eq!(file.addresses.len(), 1);
+    }
+    assert_eq!(current.d3dcompiler.files[0].addresses.len(), 1);
+    assert_eq!(
+        current.sdl3.files[0].addresses,
+        vec![
+            "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip".to_owned(),
+            "https://libsdl.org/release/SDL3-3.4.22-win32-x64.zip".to_owned()
+        ]
+    );
     let text = list(11).to_string();
     let refused = lists.accept(text.as_bytes(), &Key::new().sign(text.as_bytes()));
     assert!(matches!(refused, Err(Refused::ForeignKey)), "{refused:?}");

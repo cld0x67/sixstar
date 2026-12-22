@@ -6,6 +6,7 @@ use std::fs;
 use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
 use sixstar::engine::list::{CardMaker, Lists};
 use sixstar::engine::setup::{Files, FilesError};
+use sixstar::engine::state::{SourcePart, Sources};
 use sixstar::engine::update::Updates;
 
 const RELEASES: &str = "https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/";
@@ -57,7 +58,12 @@ fn each_maker_gets_its_windows_release_and_a_card_of_another_maker_none() {
         assert_eq!(CardMaker::of(&card), list_maker, "{maker:?}");
         let updates = Updates::start(Lists::open(&config), &config, list_maker, false, |_| {})
             .expect("the update thread");
-        let found = Files::for_start(&updates, Some(&card)).map(|files| {
+        let found = Files::for_start(
+            &updates,
+            Some(&card),
+            &sixstar::engine::state::Sources::default(),
+        )
+        .map(|files| {
             (
                 files.larp.addresses.first().cloned().unwrap_or_default(),
                 files.maker,
@@ -69,5 +75,58 @@ fn each_maker_gets_its_windows_release_and_a_card_of_another_maker_none() {
     assert_eq!(
         FilesError::NoLarpForCard.to_string(),
         "the signed list names no larp for this graphics card on Windows"
+    );
+}
+
+#[test]
+fn a_persons_win_sources_come_before_the_built_in_windows_files() {
+    let folder = tempfile::tempdir().expect("a folder for the test");
+    let config = folder.path().join("config");
+    fs::create_dir_all(&config).expect("make the config folder");
+    let updates = Updates::start(
+        Lists::open(&config),
+        &config,
+        Some(CardMaker::Nvidia),
+        false,
+        |_| {},
+    )
+    .expect("the update thread");
+    let mut sources = Sources::default();
+    sources
+        .add_address(SourcePart::Larp, "https://personal.example/larp.zip")
+        .expect("a larp address");
+    sources
+        .add_address(SourcePart::Sdl3, "https://personal.example/sdl3.zip")
+        .expect("an SDL3 address");
+    sources
+        .add_address(SourcePart::Proton, "https://personal.example/proton.tar.gz")
+        .expect("a Proton address");
+    let card = card(Maker::Nvidia);
+
+    let files = Files::for_start(&updates, Some(&card), &sources).expect("the files");
+    assert_eq!(
+        files.larp.addresses,
+        [
+            "https://personal.example/larp.zip".to_owned(),
+            format!("{RELEASES}larp-v1.3.1-windows-FULL.zip"),
+            "https://github.com/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip"
+                .to_owned(),
+        ]
+    );
+    assert_eq!(
+        files.sdl3.addresses,
+        [
+            "https://personal.example/sdl3.zip".to_owned(),
+            "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip".to_owned(),
+            "https://libsdl.org/release/SDL3-3.4.22-win32-x64.zip".to_owned(),
+        ]
+    );
+    assert!(
+        !files
+            .larp
+            .addresses
+            .iter()
+            .chain(files.sdl3.addresses.iter())
+            .any(|address| address.contains("proton"))
     );
 }

@@ -203,6 +203,73 @@ fix 1 (frame-generation) is left out: the setting LARP_FRAME_RATE does not take 
 }
 
 #[test]
+fn a_draft_whose_host_is_not_an_https_base_is_refused_before_any_request() {
+    for bad in [
+        "http://raw.example/list/",
+        "https://raw.example/list",
+        "https://user@raw.example/list/",
+        "https://raw.example:8443/list/",
+        "https://raw.example/list/?x=/",
+    ] {
+        let home = Scratch::new("bad-host");
+        let server = Server::new();
+        serve(&server);
+        let mut draft_value = draft();
+        draft_value["hosts"] = json!([bad]);
+        let draft_path = write_json(home.path(), "draft.json", &draft_value);
+        let out = home.path().join("out");
+        let local = Local::new(&server);
+
+        let failure = run_with(&options(&draft_path, &out), &local)
+            .expect_err("a host that is not an https base")
+            .to_string();
+        assert_eq!(
+            failure,
+            format!(
+                "the launcher of today would not accept this list: the hosts entry of the list cannot be used: the list host \"{bad}\" is not a plain https address ending in /"
+            )
+        );
+        assert_eq!(server.requests(), Vec::<(String, String)>::new());
+        assert!(!out.join("sixstar.json").exists());
+    }
+}
+
+#[test]
+fn every_host_is_checked_for_a_serial_already_served() {
+    let home = Scratch::new("host-serial");
+    let server = Server::new();
+    serve(&server);
+    server.put("/mirror/sixstar.json", before(1).to_string().as_bytes());
+    let mut draft_value = draft();
+    draft_value["hosts"] = json!([GITHUB_HOST, MIRROR_HOST]);
+    let draft_path = write_json(home.path(), "draft.json", &draft_value);
+    let out = home.path().join("out");
+    let local = Local::new(&server);
+
+    let failure = run_with(&options(&draft_path, &out), &local)
+        .expect_err("a host has the new serial already")
+        .to_string();
+    assert_eq!(
+        failure,
+        "https://mirror.example/list/sixstar.json serves serial 1 already, and a launcher that took it refuses serial 1: pass --before with that list and its .minisig beside it"
+    );
+    let asked: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect();
+    assert!(
+        asked.contains(&"/github/sixstar.json".to_owned()),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&"/mirror/sixstar.json".to_owned()),
+        "{asked:?}"
+    );
+    assert!(!out.join("sixstar.json").exists());
+}
+
+#[test]
 fn a_draft_whose_build_or_mod_would_be_left_out_is_refused_with_the_reasons() {
     let home = Scratch::new("offer-left-out");
     let server = Server::new();

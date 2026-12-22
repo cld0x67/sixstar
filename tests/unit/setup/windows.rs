@@ -16,6 +16,7 @@ use zip::write::SimpleFileOptions;
 use super::*;
 use crate::engine::fetch::Kind;
 use crate::engine::list::Lists;
+use crate::engine::state::Sources;
 use crate::engine::test_server::{Server, head, send_file};
 
 /// larp's complete Windows package, below its one folder.
@@ -375,12 +376,14 @@ fn a_list_without_a_larp_for_windows_or_for_the_card_says_so() {
     )
     .expect("the update thread");
     // The list's Windows releases differ by maker: a card of no maker gets none.
-    let for_card = updates.with_start(None, |list, kept| Files::from_list(list, &kept));
+    let for_card = updates.with_start(None, |list, kept| {
+        Files::from_list(list, &kept, &Sources::default())
+    });
     assert_eq!(for_card, Err(FilesError::NoLarpForCard));
     let for_windows = updates.with_start(None, |list, kept| {
         let mut list = list.clone();
         list.larp.retain(|larp| larp.system != System::Windows);
-        Files::from_list(&list, &kept)
+        Files::from_list(&list, &kept, &Sources::default())
     });
     assert_eq!(for_windows, Err(FilesError::NoLarpForWindows));
     assert_eq!(

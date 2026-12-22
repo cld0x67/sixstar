@@ -13,6 +13,7 @@ mod folders;
 mod instance;
 mod log;
 mod settings;
+mod sources;
 
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -24,6 +25,7 @@ pub use log::{LogError, PastRun, RunLog, past_runs};
 pub use settings::{
     ExtraFolder, Loaded, Profile, Proton, Recovered, SaveError, Section, Settings, Unreadable,
 };
+pub use sources::{SourceError, SourcePart, Sources};
 
 /// The launcher's files for one run: the settings, the folders and the claims on them.
 #[derive(Debug)]

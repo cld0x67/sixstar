@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress, Sha256, Step};
 use crate::engine::hardware::Card;
 use crate::engine::list::{self, CardMaker, Component, List, System};
-use crate::engine::state::DataFolder;
+use crate::engine::state::{DataFolder, SourcePart, Sources};
 use crate::engine::update::{Updates, Use};
 
 const GAME: &str = "game";
@@ -162,21 +162,30 @@ pub enum SetupError {
 
 impl Files {
     /// What [`prepare`] brings for the next start: the Windows larp that `updates` keeps for
-    /// `card`, and `SDL3.dll` from the list in use.
+    /// `card`, and `SDL3.dll` from the list in use, with the person's addresses for each part
+    /// before the list's own.
     ///
     /// Reads no file and asks no host.
     ///
     /// # Errors
     ///
     /// [`FilesError`] when the list names nothing this launcher can take for a part.
-    pub fn for_start(updates: &Updates, card: Option<&Card>) -> Result<Self, FilesError> {
+    pub fn for_start(
+        updates: &Updates,
+        card: Option<&Card>,
+        sources: &Sources,
+    ) -> Result<Self, FilesError> {
         updates.with_start(card.and_then(CardMaker::of), |list, kept| {
-            Self::from_list(list, &kept)
+            Self::from_list(list, &kept, sources)
         })
     }
 
     /// The files of `list` with the larp of `kept`.
-    pub(crate) fn from_list(list: &List, kept: &Use) -> Result<Self, FilesError> {
+    pub(crate) fn from_list(
+        list: &List,
+        kept: &Use,
+        sources: &Sources,
+    ) -> Result<Self, FilesError> {
         let larp = kept.larp.as_ref().ok_or_else(|| {
             if list.larp.iter().any(|larp| larp.system == System::Windows) {
                 FilesError::NoLarpForCard
@@ -185,9 +194,15 @@ impl Files {
             }
         })?;
         Ok(Self {
-            larp: package("larp", &larp.version, &larp.file)?,
+            larp: package("larp", &larp.version, &larp.file, SourcePart::Larp, sources)?,
             maker: larp.maker,
-            sdl3: package("sdl3", &list.sdl3.version, first(&list.sdl3)?)?,
+            sdl3: package(
+                "sdl3",
+                &list.sdl3.version,
+                first(&list.sdl3)?,
+                SourcePart::Sdl3,
+                sources,
+            )?,
         })
     }
 }
@@ -334,7 +349,13 @@ fn first(component: &Component) -> Result<&list::File, FilesError> {
 }
 
 /// An archive of the list as [`fetch`] takes it.
-fn package(name: &str, version: &str, file: &list::File) -> Result<Package, FilesError> {
+fn package(
+    name: &str,
+    version: &str,
+    file: &list::File,
+    part: SourcePart,
+    sources: &Sources,
+) -> Result<Package, FilesError> {
     let kind = match file.kind {
         list::Kind::Zip => fetch::Kind::Zip,
         list::Kind::Tar => fetch::Kind::Tar,
@@ -351,12 +372,19 @@ fn package(name: &str, version: &str, file: &list::File) -> Result<Package, File
     Ok(Package {
         name: name.to_owned(),
         version: version.to_owned(),
-        addresses: file.addresses.clone(),
+        addresses: addresses(file, part, sources),
         size: file.size,
         sha256: Sha256::from(file.sha256),
         kind,
         unpacked_size: file.size.saturating_mul(UNPACKED_PER_DOWNLOADED),
     })
+}
+
+/// The person's addresses for `part`, in order, before the list's own.
+fn addresses(file: &list::File, part: SourcePart, sources: &Sources) -> Vec<String> {
+    let mut addresses: Vec<String> = sources.valid_addresses(part).map(str::to_owned).collect();
+    addresses.extend(file.addresses.iter().cloned());
+    addresses
 }
 
 /// The folder of the release that holds `bin\larp.exe`: the files themselves, or the one folder

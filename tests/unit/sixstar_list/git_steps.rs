@@ -9,7 +9,6 @@ use crate::run_with;
 use super::*;
 
 const GITHUB: &str = "https://github.com/cld0x67/sixstar";
-const CODEBERG: &str = "https://codeberg.org/uwuclxdy/sixstar";
 
 fn git_output(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
     Command::new("git")
@@ -32,15 +31,15 @@ fn git_bytes(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Vec<u8> {
     output.stdout
 }
 
-/// Runs the report's indented command lines in `checkout`, with the two hosts swapped for the
-/// local bare repositories.
-fn run_printed_steps(report: &str, checkout: &Path, gh: &str, cb: &str, envs: &[(&str, &str)]) {
+/// Runs the report's indented command lines in `checkout`, with the project's repository
+/// swapped for the local bare repository.
+fn run_printed_steps(report: &str, checkout: &Path, gh: &str, envs: &[(&str, &str)]) {
     let quote = |path: &str| format!("'{}'", path.replace('\\', "/").replace('\'', "'\\''"));
-    let (gh, cb) = (quote(gh), quote(cb));
+    let gh = quote(gh);
     let mut script = String::new();
     for line in report.lines() {
         if let Some(command) = line.strip_prefix("     ") {
-            script.push_str(&command.replace(GITHUB, &gh).replace(CODEBERG, &cb));
+            script.push_str(&command.replace(GITHUB, &gh));
             script.push('\n');
         }
     }
@@ -131,7 +130,7 @@ fn the_printed_git_steps_publish_from_a_checkout_with_a_host_branch() {
     let list_bytes = fs::read(&list_path).unwrap();
     fs::write(checkout.join("sixstar.json.minisig"), "new signature\n").unwrap();
 
-    run_printed_steps(&report, &checkout, &gh_text, &cb_text, &envs);
+    run_printed_steps(&report, &checkout, &gh_text, &envs);
 
     assert_eq!(
         git(&checkout, &["branch", "--show-current"], &envs).trim(),
@@ -139,52 +138,53 @@ fn the_printed_git_steps_publish_from_a_checkout_with_a_host_branch() {
     );
     assert!(!checkout.join(".sixstar-list-1").exists());
     assert_eq!(fs::read(&list_path).unwrap(), list_bytes);
-    for bare in [&gh, &cb] {
-        let bare_text = bare.display().to_string();
-        let names = git(
-            &checkout,
-            &["--git-dir", &bare_text, "ls-tree", "--name-only", "list"],
-            &envs,
-        );
-        for name in [
-            "sixstar.json",
-            "sixstar.json.minisig",
-            "sixstar-key-AAAA.json",
-            "sixstar-key-AAAA.json.minisig",
-        ] {
-            assert!(names.lines().any(|line| line == name), "{names}");
-        }
-        assert_eq!(
-            git_bytes(
-                &checkout,
-                &["--git-dir", &bare_text, "show", "list:sixstar.json"],
-                &envs,
-            ),
-            list_bytes
-        );
-        assert_eq!(
-            git_bytes(
-                &checkout,
-                &[
-                    "--git-dir",
-                    &bare_text,
-                    "show",
-                    "list:sixstar-key-AAAA.json"
-                ],
-                &envs,
-            ),
-            b"old handover\n"
-        );
-        assert_eq!(
-            git(
-                &checkout,
-                &["--git-dir", &bare_text, "log", "-1", "--format=%s", "list"],
-                &envs,
-            )
-            .trim(),
-            "chore(list): publish serial 1"
-        );
+    let names = git(
+        &checkout,
+        &["--git-dir", &gh_text, "ls-tree", "--name-only", "list"],
+        &envs,
+    );
+    for name in [
+        "sixstar.json",
+        "sixstar.json.minisig",
+        "sixstar-key-AAAA.json",
+        "sixstar-key-AAAA.json.minisig",
+    ] {
+        assert!(names.lines().any(|line| line == name), "{names}");
     }
+    assert_eq!(
+        git_bytes(
+            &checkout,
+            &["--git-dir", &gh_text, "show", "list:sixstar.json"],
+            &envs,
+        ),
+        list_bytes
+    );
+    assert_eq!(
+        git_bytes(
+            &checkout,
+            &["--git-dir", &gh_text, "show", "list:sixstar-key-AAAA.json"],
+            &envs,
+        ),
+        b"old handover\n"
+    );
+    assert_eq!(
+        git(
+            &checkout,
+            &["--git-dir", &gh_text, "log", "-1", "--format=%s", "list"],
+            &envs,
+        )
+        .trim(),
+        "chore(list): publish serial 1"
+    );
+    assert_eq!(
+        git(
+            &checkout,
+            &["--git-dir", &cb_text, "show", "list:sixstar.json"],
+            &envs,
+        )
+        .trim(),
+        "old list"
+    );
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_list_made_after_the_printed_steps_must_follow_the_list_the_hosts_serve() {
     let first_path = write_json(home.path(), "first.json", &draft());
     let report = run_with(&options(&first_path, &out), &local).expect("the first list");
     fs::write(out.join("sixstar.json.minisig"), "first signature\n").unwrap();
-    run_printed_steps(&report, &checkout, &gh_text, &cb_text, &envs);
+    run_printed_steps(&report, &checkout, &gh_text, &envs);
     let published = git_bytes(
         &checkout,
         &["--git-dir", &gh_text, "show", "list:sixstar.json"],
@@ -261,18 +261,22 @@ fn a_list_made_after_the_printed_steps_must_follow_the_list_the_hosts_serve() {
 #[test]
 fn a_host_that_answers_no_readable_list_refuses_the_list() {
     let home = Scratch::new("host-down");
-    let draft_path = write_json(home.path(), "draft.json", &draft());
+    let draft_path = write_json(home.path(), "draft.json", &{
+        let mut value = draft();
+        value["hosts"] = json!([MIRROR_HOST]);
+        value
+    });
 
     let server = Server::new();
     serve(&server);
-    server.put("/codeberg/sixstar.json", b"{\"format\": \"\\u001b[31m\"}");
+    server.put("/mirror/sixstar.json", b"{\"format\": \"\\u001b[31m\"}");
     let out = home.path().join("out-junk");
     let failure = run_with(&options(&draft_path, &out), &Local::new(&server))
         .expect_err("a host serving no list")
         .to_string();
     assert_eq!(
         failure,
-        "the list at https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/sixstar.json is not one the launcher of today reads"
+        "the list at https://mirror.example/list/sixstar.json is not one the launcher of today reads"
     );
     assert!(!out.join("sixstar.json").exists());
 

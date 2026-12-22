@@ -483,7 +483,12 @@ fn before_build_22000_nothing_is_known_and_the_nvidia_card_and_its_larp_stay_cho
         |_| {},
     )
     .expect("the update thread");
-    let files = Files::for_start(&updates, Some(&expected)).expect("the files of the list");
+    let files = Files::for_start(
+        &updates,
+        Some(&expected),
+        &sixstar::engine::state::Sources::default(),
+    )
+    .expect("the files of the list");
     assert_eq!(
         (
             files.larp.addresses.first().map(String::as_str),

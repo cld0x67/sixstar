@@ -25,6 +25,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use super::sources::Sources;
+
 const FILE: &str = "settings.json";
 const TEMP_FILE: &str = "settings.json.tmp";
 const KEPT_SUFFIX: &str = ".unreadable";
@@ -86,6 +88,8 @@ pub struct Settings {
     pub interface_size: u16,
     /// Whether the window opens maximized.
     pub start_maximized: bool,
+    /// The addresses, list hosts and larp repository the person added.
+    pub sources: Sources,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -122,6 +126,7 @@ impl Default for Settings {
             daily_update_check: true,
             interface_size: INTERFACE_SIZE,
             start_maximized: false,
+            sources: Sources::default(),
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),
@@ -225,6 +230,7 @@ impl Settings {
             Section::Advanced => self.sandbox_off = false,
             Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
             Section::StartMaximized => self.start_maximized = false,
+            Section::Sources => self.sources.clear(),
         }
     }
 
@@ -427,6 +433,8 @@ pub enum Section {
     InterfaceSize,
     /// Whether the window opens maximized.
     StartMaximized,
+    /// The addresses, list hosts and larp repository the person added.
+    Sources,
 }
 
 /// What a load found: the settings, and why the file could not be read when it could not.

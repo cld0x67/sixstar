@@ -11,7 +11,7 @@ use serde_json::Value;
 use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
 use sixstar::engine::setup::{self, Files};
-use sixstar::engine::state::{Proton, Settings};
+use sixstar::engine::state::{Proton, Settings, Sources};
 use sixstar::engine::update::Updates;
 
 use crate::fixture::{BUILT_IN, Fixture, environment, win};
@@ -135,8 +135,6 @@ fn play_and_print_start_name_what_is_missing_and_start_nothing() {
     assert_eq!(fixture.log_text(), "");
 }
 
-/// A data folder without the files of the signed list: all of them, 919963378 bytes, are still to
-/// download, and neither command downloads.
 #[test]
 fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing() {
     let fixture = Fixture::new();
@@ -218,7 +216,8 @@ fn start_files(fixture: &Fixture) -> Files {
     let config = fixture.path("home/.config/sixstar");
     let updates = Updates::start(Lists::open(&config), &config, None, false, |_| {})
         .expect("the update thread");
-    Files::for_start(&updates, None, &Proton::tested()).expect("the files of the list")
+    Files::for_start(&updates, None, &Proton::tested(), &Sources::default())
+        .expect("the files of the list")
 }
 
 /// `--play`, `print-start` and `bench` with each choice of game paths and a data folder at, in or

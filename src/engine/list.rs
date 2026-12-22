@@ -4,9 +4,9 @@
 //! over its raw bytes, and that is checked before one of them is read as JSON. What a signed list
 //! may say is bounded by the rules in `content` and the table in `setting`.
 //!
-//! The accepted list lies in the caller's folder together with its signature, and with every
-//! earlier list that handed over to another key. Each start checks them again from the key the
-//! launcher was built with, so the folder is trusted no more than a host is.
+//! The accepted list lies in the caller's folder with its signature, every key handover and the
+//! last list that named hosts. Each start checks them again from the key the launcher was built
+//! with, so the folder is trusted no more than a host is.
 
 mod built_in;
 mod content;
@@ -20,10 +20,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use content::Key;
+pub(in crate::engine) use content::excerpt;
 pub use content::{
     Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
     LauncherFile, LeftOut, List, Measurement, Mod, ModFile, Need, Preset, Recompile, Remedy, Size,
-    Source, System, When,
+    Source, System, When, is_address, is_host_base, is_repository_link,
 };
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,8 @@ pub struct Lists {
     /// Signs the next list.
     key: Key,
     current: List,
+    /// The official list hosts in use, kept from the last list that named any.
+    hosts: Vec<String>,
     /// What `current` was read from.
     text: String,
     /// What the kept file holds; empty while the built-in list is in use.
@@ -87,11 +90,13 @@ impl Lists {
         let key = content::public_key("key", key)?;
         let current = List::read(built_in)?;
         let key = current.next_key().cloned().unwrap_or(key);
+        let hosts = current.hosts.clone();
         let mut lists = Self {
             folder: folder.to_owned(),
             first_key: key.clone(),
             key,
             current,
+            hosts,
             text: built_in.to_owned(),
             kept: Vec::new(),
             refused_at_start: None,
@@ -105,6 +110,11 @@ impl Lists {
 
     pub fn current(&self) -> &List {
         &self.current
+    }
+
+    /// The official list hosts in use: the last list's that named any, or the built-in list's.
+    pub(crate) fn hosts(&self) -> &[String] {
+        &self.hosts
     }
 
     /// The key the next list has to be signed with, as a list names it in `next_key`. A list
@@ -132,11 +142,12 @@ impl Lists {
             Ordering::Greater => {}
         }
         let mut kept = self.kept.clone();
-        kept.retain(|signed| signed.hands_over);
+        kept.retain(|signed| signed.hands_over || (new.hosts.is_empty() && signed.names_hosts));
         kept.push(Signed {
             list: text.to_owned(),
             signature: String::from_utf8_lossy(signature).into_owned(),
             hands_over: false,
+            names_hosts: !new.hosts.is_empty(),
         });
         write_kept(&self.folder, &kept).map_err(|source| Refused::NotKept {
             path: self.folder.clone(),
@@ -186,18 +197,39 @@ impl Lists {
             return Ok(());
         };
         let mut key = self.key.clone();
-        // A launcher built with a later key cannot check the first handovers and needs none.
-        kept.retain_mut(|signed| {
-            let next = signed
-                .read(&key.public)
-                .ok()
-                .and_then(|list| list.next_key().cloned());
-            signed.hands_over = next.is_some();
-            key = next.unwrap_or_else(|| key.clone());
-            signed.hands_over
-        });
+        let mut previous = None;
+        let mut hosts = None;
+        let mut extra = false;
+        let mut ordered = true;
+        for signed in &mut kept {
+            // A later built-in key can skip the prefix it no longer verifies. Never use its hosts.
+            let Ok(list) = signed.read(&key.public) else {
+                ordered &= previous.is_none();
+                continue;
+            };
+            ordered &= previous.is_none_or(|serial| serial < list.serial);
+            previous = Some(list.serial);
+            if let Some(next) = list.next_key().filter(|next| next.public != key.public) {
+                signed.hands_over = true;
+                key = next.clone();
+            } else {
+                // The only other predecessor the writer keeps proves the inherited hosts.
+                ordered &= !extra && !list.hosts.is_empty();
+                extra = true;
+            }
+            if list.serial > self.current.serial && !list.hosts.is_empty() {
+                signed.names_hosts = true;
+                hosts = Some(list.hosts);
+            }
+        }
         let newest = last.read(&key.public)?;
         if newest.serial > self.current.serial {
+            ordered &= previous.is_none_or(|serial| serial < newest.serial);
+            let inherit = ordered && newest.hosts.is_empty();
+            if inherit && let Some(hosts) = hosts {
+                self.hosts = hosts;
+            }
+            kept.retain(|signed| signed.hands_over || (inherit && signed.names_hosts));
             kept.push(last);
             self.key = key;
             self.start_using(newest, kept);
@@ -209,12 +241,16 @@ impl Lists {
     fn start_using(&mut self, new: List, mut kept: Vec<Signed>) {
         if let Some(last) = kept.last_mut() {
             self.text.clone_from(&last.list);
+            last.names_hosts = !new.hosts.is_empty();
             last.hands_over = new
                 .next_key()
                 .is_some_and(|next| next.public != self.key.public);
         }
         if let Some(next) = new.next_key() {
             self.key = next.clone();
+        }
+        if !new.hosts.is_empty() {
+            self.hosts.clone_from(&new.hosts);
         }
         self.kept = kept;
         self.current = new;
@@ -267,6 +303,8 @@ struct Signed {
     /// Whether the lists after it are signed with another key than this one.
     #[serde(skip)]
     hands_over: bool,
+    #[serde(skip)]
+    names_hosts: bool,
 }
 
 impl Signed {

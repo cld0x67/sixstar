@@ -82,6 +82,33 @@ fn each_untrusted_list_is_refused_for_its_own_reason() {
 /// The builds and mods of a list count only under its signature and its number, as the rest of it
 /// does.
 #[test]
+fn the_hosts_count_only_as_signed() {
+    let mut bench = Bench::new();
+    let mut listed = list(11);
+    listed["hosts"] = json!(["https://one.example/list/"]);
+    let bytes = listed.to_string().into_bytes();
+    let signature = bench.key.sign(&bytes);
+    let mut changed = listed;
+    changed["hosts"] = json!(["https://two.example/list/"]);
+    let changed = changed.to_string().into_bytes();
+
+    let refused = bench.lists.accept(&changed, &signature).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "the list is not the one that was signed"
+    );
+    assert_eq!(bench.lists.current().serial, 10);
+    assert_eq!(
+        bench.lists.accept(&bytes, &signature).unwrap(),
+        Accepted::New
+    );
+    assert_eq!(
+        bench.lists.current().hosts,
+        vec!["https://one.example/list/".to_owned()]
+    );
+}
+
+#[test]
 fn builds_and_mods_count_only_as_signed() {
     let offering = |serial: u64| {
         let mut list = list(serial);

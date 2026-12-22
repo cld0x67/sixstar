@@ -10,17 +10,11 @@ use sixstar::engine::list::{
     Measurement, Mod, Preset, Recompile, Remedy, Source, System, When,
 };
 
-/// The addresses `src/engine/update.rs` asks, in the same order. The test compares both.
-pub(crate) const SOURCE_HOSTS: [&str; 2] = [
-    "https://raw.githubusercontent.com/cld0x67/sixstar/list/",
-    "https://codeberg.org/uwuclxdy/sixstar/raw/branch/list/",
-];
+/// The approved GitHub list host, used when neither list names a host.
+pub(crate) const DEFAULT_HOST: &str = "https://raw.githubusercontent.com/cld0x67/sixstar/list/";
 
-/// The repositories the two hosts serve the list branch from.
-const PUSH_HOSTS: [&str; 2] = [
-    "https://github.com/cld0x67/sixstar",
-    "https://codeberg.org/uwuclxdy/sixstar",
-];
+/// The project's repository; the printed git steps use it, never a host base.
+const REPOSITORY: &str = "https://github.com/cld0x67/sixstar";
 
 /// The lines the report prints for the new list against the one before.
 pub(crate) fn changes(
@@ -49,6 +43,14 @@ pub(crate) fn changes(
         &quote(before_next_key),
         &quote(after_next_key),
     );
+    if !after.hosts.is_empty() {
+        push(
+            &mut out,
+            "hosts",
+            &names(before.hosts.iter()),
+            &names(after.hosts.iter()),
+        );
+    }
 
     match (&before.launcher, &after.launcher) {
         (None, None) => {}
@@ -686,11 +688,12 @@ fn diff_fixes(before: &[Fix], after: &[Fix], out: &mut Vec<String>) {
     }
 }
 
-/// The whole report: the change list, what was written, how to put it on both hosts, and the
+/// The whole report: the change list, what was written, how to put it on the hosts, and the
 /// minisign command(s) last.
 pub(crate) fn render(
     before_label: &str,
     changed: &[String],
+    hosts: &[String],
     list_path: &Path,
     handover: Option<&Path>,
     serial: u64,
@@ -709,12 +712,13 @@ pub(crate) fn render(
         put(&mut out, format_args!("  {}\n", path.display()));
     }
     out.push('\n');
-    out.push_str("Put the files on both hosts (nothing was pushed):\n");
-    out.push_str("  The launcher reads them at the root of a branch named list:\n");
-    put(&mut out, format_args!("    GitHub: {}\n", SOURCE_HOSTS[0]));
-    put(
-        &mut out,
-        format_args!("    Codeberg: {}\n", SOURCE_HOSTS[1]),
+    out.push_str("Put the files on every host the list names (nothing was pushed):\n");
+    out.push_str("  The launcher reads them at these list addresses:\n");
+    for host in hosts {
+        put(&mut out, format_args!("    {host}\n"));
+    }
+    out.push_str(
+        "  The commit steps below use the project's GitHub repository; put the same files on any other host's list branch the same way.\n",
     );
     let mut files = Vec::from(file_names(list_path));
     let mut to_sign = vec![list_path.to_owned()];
@@ -734,7 +738,7 @@ pub(crate) fn render(
     put(
         &mut out,
         format_args!(
-            "  2. In a checkout of the sixstar repository with a clean working tree, from its top folder, move the files above aside, start branch list-{serial} from the hosts' list branch (or new when there is none), put them at its root, and commit:\n"
+            "  2. In a checkout of the sixstar repository with a clean working tree, from its top folder, move the files above aside, start branch list-{serial} from the list branch (or new when there is none), put them at its root, and commit:\n"
         ),
     );
     let staging = format!(".sixstar-list-{serial}");
@@ -751,13 +755,7 @@ pub(crate) fn render(
             sources.join(" ")
         ),
     );
-    put(
-        &mut out,
-        format_args!(
-            "     git fetch {} list || git fetch {} list\n",
-            PUSH_HOSTS[0], PUSH_HOSTS[1]
-        ),
-    );
+    put(&mut out, format_args!("     git fetch {REPOSITORY} list\n"));
     put(
         &mut out,
         format_args!(
@@ -765,13 +763,10 @@ pub(crate) fn render(
             files.join(" ")
         ),
     );
-    out.push_str("  3. Push the branch to both hosts:\n");
+    out.push_str("  3. Push the branch to the project's repository:\n");
     put(
         &mut out,
-        format_args!(
-            "     git push {} list-{serial}:list && git push {} list-{serial}:list\n",
-            PUSH_HOSTS[0], PUSH_HOSTS[1]
-        ),
+        format_args!("     git push {REPOSITORY} list-{serial}:list\n"),
     );
     out.push('\n');
     out.push_str("Run to sign (sixstar-list never touches a key):\n");
