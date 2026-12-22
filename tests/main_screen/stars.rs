@@ -199,8 +199,9 @@ fn the_weave_cools_then_stays_blue_above_six_white_stars_and_through_the_push() 
                 }
             }
             let push = frame(154);
-            // The upper-left side of the expanding hexagon, away from the row and the tips.
-            let [red, green, blue] = mark(&push, -380.0, -220.0);
+            // Beside the upper-left side of the expanding hexagon, in the glow of its white
+            // edge and away from the row and the tips.
+            let [red, green, blue] = mark(&push, -400.0, -232.0);
             assert!(
                 blue.saturating_sub(red) > 90 && green > red,
                 "{what}: warm or missing rim: {red} {green} {blue}"
@@ -289,8 +290,8 @@ fn opening_beats_at_window_and_display_sizes() {
                 "ready",
                 with_readiness(screens::found(), true, 100, 100),
                 &[
-                    0, 5, 19, 29, 43, 70, 82, 92, 98, 104, 111, 120, 130, 137, 148, 154, 165, 171,
-                    173, 180,
+                    0, 5, 19, 29, 43, 70, 82, 92, 98, 104, 111, 120, 130, 137, 141, 143, 148, 151,
+                    154, 157, 159, 165, 171, 173, 180,
                 ],
             ),
         ] {
@@ -311,6 +312,214 @@ fn opening_beats_at_window_and_display_sizes() {
             })
             .join()
             .expect("draw the opening");
+        }
+    }
+}
+
+/// The woven star at one frame of the push, from the motion score: how far its centre lies below
+/// the window's, its radius and its turn. Lengths are in 1/1080 of the window's height.
+struct Woven {
+    frame: u64,
+    below: f32,
+    radius: f32,
+    degrees: f32,
+}
+
+const PUSH: [Woven; 4] = [
+    Woven {
+        frame: 141,
+        below: -31.42,
+        radius: 99.91,
+        degrees: 30.862,
+    },
+    Woven {
+        frame: 143,
+        below: -26.68,
+        radius: 130.4,
+        degrees: 31.782,
+    },
+    Woven {
+        frame: 148,
+        below: -11.99,
+        radius: 312.81,
+        degrees: 34.845,
+    },
+    Woven {
+        frame: 154,
+        below: -0.3,
+        radius: 1129.39,
+        degrees: 38.16,
+    },
+];
+
+impl Woven {
+    /// The pixel at a place on one of the star's six equal arms, in radii from its centre with
+    /// the arm's outer edge upright at -0.516 and at 0.516.
+    fn pixel(&self, picture: &Picture, arm: u16, (across, along): (f32, f32)) -> Rgb {
+        let (sin, cos) = 60.0_f32
+            .mul_add(f32::from(arm), self.degrees)
+            .to_radians()
+            .sin_cos();
+        let k = picture.height as f32 / 1080.0;
+        let x = self.radius * cos.mul_add(across, -sin * along);
+        let y = self
+            .radius
+            .mul_add(sin.mul_add(across, cos * along), self.below);
+        picture.pixel(
+            x.mul_add(k, picture.width as f32 / 2.0) as usize,
+            y.mul_add(k, picture.height as f32 / 2.0) as usize,
+        )
+    }
+
+    /// How far a pixel lies outside the star's central hexagon, negative inside. The hexagon's
+    /// corners lie 0.448 radii from the centre and its sides 0.388.
+    fn outside(&self, picture: &Picture, x: usize, y: usize) -> f32 {
+        let unit = 1080.0 / picture.height as f32;
+        let x = (picture.width as f32).mul_add(-0.5, x as f32 + 0.5) * unit;
+        let y = (picture.height as f32)
+            .mul_add(-0.5, y as f32 + 0.5)
+            .mul_add(unit, -self.below);
+        let furthest = (0..6_u16)
+            .map(|side| {
+                let (sin, cos) = 60.0_f32
+                    .mul_add(f32::from(side), self.degrees)
+                    .to_radians()
+                    .sin_cos();
+                cos.mul_add(x, sin * y)
+            })
+            .fold(f32::MIN, f32::max);
+        0.388_f32.mul_add(-self.radius, furthest)
+    }
+}
+
+/// The opening drawn at each frame of [`PUSH`].
+fn pushed(screen: Screen, width: u16, height: u16) -> Vec<Picture> {
+    thread::spawn(move || {
+        let opened = Opened::opening(&screen, (width, height));
+        let mut elapsed = Duration::ZERO;
+        PUSH.iter()
+            .map(|star| {
+                opened
+                    .headless
+                    .advance(at(star.frame).checked_sub(elapsed).unwrap());
+                elapsed = at(star.frame);
+                opened.headless.picture(width, height)
+            })
+            .collect()
+    })
+    .join()
+    .expect("draw the push")
+}
+
+#[test]
+fn the_page_shows_only_inside_the_hexagon_and_keeps_its_light_and_dark() {
+    let empty = pushed(screens::empty(), 1000, 680);
+    let found = pushed(screens::found(), 1000, 680);
+    for (star, (empty, found)) in PUSH.iter().zip(empty.iter().zip(&found)) {
+        let frame = star.frame;
+        let mut shown = 0;
+        let mut greens = [u8::MAX, u8::MIN];
+        for (x, y) in (0..680).flat_map(|y| (0..1000).map(move |x| (x, y))) {
+            let outside = star.outside(found, x, y);
+            let [red, green, blue] = found.pixel(x, y);
+            if outside > 1.0 {
+                assert_eq!(
+                    found.pixel(x, y),
+                    empty.pixel(x, y),
+                    "{frame}: the page at {x},{y}"
+                );
+                assert!(red <= blue, "{frame}: warm light at {x},{y}");
+            }
+            shown += usize::from(found.pixel(x, y) != empty.pixel(x, y));
+            if outside < -0.1 * star.radius {
+                greens = [greens[0].min(green), greens[1].max(green)];
+            }
+        }
+        assert!(shown > 100, "{frame}: {shown} pixels show the page");
+        // The page is a fifth lit at 141 and two fifths lit at 143.
+        let [dark, bright] = greens;
+        let contrast = match frame {
+            141 => 25,
+            143 => 60,
+            _ => 100,
+        };
+        assert!(
+            bright - dark >= contrast,
+            "{frame}: a blank page, {dark} to {bright}"
+        );
+    }
+}
+
+#[test]
+fn the_push_lights_the_ribbons_along_their_edges_and_the_ground_beside_them() {
+    let [_, _, star, _] = &PUSH;
+    for (width, height) in [(1000, 680), (2560, 1440)] {
+        let pictures = pushed(screens::found(), width, height);
+        let [_, _, picture, _] = pictures.as_slice() else {
+            panic!("{} pictures", pictures.len());
+        };
+        for arm in 0..6 {
+            let what = format!("{width}x{height}, arm {arm}");
+            let pixel = |across, along| star.pixel(picture, arm, (across, along));
+            let [red, green, blue] = pixel(0.45, -0.6);
+            assert!(
+                red < 105 && (110..=155).contains(&green) && blue == 255,
+                "{what}: face {red} {green} {blue}"
+            );
+            let edge = (500..=515_u16)
+                .map(|across| pixel(f32::from(across) / 1000.0, -0.6))
+                .max()
+                .expect("sixteen pixels across the edge");
+            assert!(edge[0] >= 130 && edge[2] == 255, "{what}: edge {edge:?}");
+            let ground = pixel(0.545, -0.6);
+            assert!(
+                ground[2] >= 95 && ground[0] < 60,
+                "{what}: no glow {ground:?}"
+            );
+            assert_eq!(pixel(0.66, -0.6), DARK, "{what}: light far from the edge");
+            // Along the middle of the ribbon to where it dives under the next one.
+            let crossing = (0..=60_u8)
+                .map(|along| pixel(0.4475, f32::from(along) / 100.0)[1])
+                .min();
+            assert!(
+                crossing.is_some_and(|green| green < 108),
+                "{what}: closed crossing {crossing:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_expanding_hexagon_has_a_thin_white_edge_between_two_blue_glows() {
+    let [_, _, _, star] = &PUSH;
+    for (width, height) in [(1000, 680), (2560, 1440)] {
+        let pictures = pushed(screens::found(), width, height);
+        let picture = pictures.last().expect("the picture halfway out");
+        // The lower sides, clear of the white row and of the page's own white.
+        for arm in [0, 2] {
+            let what = format!("{width}x{height}, side {arm}");
+            // In 1/1080 of the window's height from the side's middle.
+            let across = |offset: i16| {
+                let place = f32::from(offset).mul_add(star.radius.recip(), 0.388);
+                star.pixel(picture, arm, (place, 0.0))
+            };
+            let line: Vec<_> = (-135..=135).map(across).collect();
+            let peak = line.iter().map(|pixel| pixel[0]).max();
+            assert!(peak >= Some(225), "{what}: no white core, {peak:?}");
+            let wide = line.iter().filter(|pixel| pixel[0] >= 180).count();
+            assert!(wide <= 40, "{what}: a core {wide} of 1080 wide");
+            for (near, far, fall) in [(-45, -135, 50), (45, 135, 15)] {
+                let [red, _, blue] = across(near);
+                assert!(
+                    blue >= 200 && blue - red >= 70,
+                    "{what}: glow at {near}: {red} {blue}"
+                );
+                let far = across(far)[2];
+                assert!(
+                    far + fall <= blue,
+                    "{what}: the glow holds from {blue} to {far}"
+                );
+            }
         }
     }
 }

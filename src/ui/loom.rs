@@ -2,6 +2,8 @@
 //! baked; the lens samples the window itself, without the foreground stars.
 
 use std::cell::{OnceCell, RefCell};
+use std::ops::Range;
+use std::thread;
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
@@ -14,6 +16,14 @@ type Ink = [f32; 3];
 const DARK: Ink = [31., 31., 43.];
 const PEARL: Ink = [249., 248., 255.];
 const BLUE: Ink = [51., 113., 255.];
+// The light of the push, from the ribbons' halo and outline to the aperture's glow and core.
+const HALO: Ink = [24., 74., 225.];
+const OUTLINE: Ink = [186., 214., 255.];
+const GLOW: Ink = [92., 160., 255.];
+const CORE: Ink = [240., 247., 255.];
+// In radii of the star: the corner of its central hexagon, and how far that edge's glow falls.
+const APERTURE: f32 = 0.448;
+const GLOW_REACH: f32 = 0.14;
 // Largest surface the lens snapshots: covers 8K (8192 by 4320), about 137 MiB RGBA.
 const SNAPSHOT_PIXELS: u64 = 36_000_000;
 const GRID: u32 = 720;
@@ -164,6 +174,24 @@ impl Pose {
             angle: ease(t, 154., 175.).mul_add(9., angle),
         }
     }
+
+    /// Maps an offset from the star's centre onto its upright contours, in radii.
+    fn upright(&self) -> impl Fn(f32, f32) -> (f32, f32) + use<> {
+        let (sin, cos) = (self.angle + 30.).to_radians().sin_cos();
+        let radius = self.radius;
+        move |x, y| {
+            (
+                sin.mul_add(y, cos * x) / radius,
+                sin.mul_add(-x, cos * y) / radius,
+            )
+        }
+    }
+}
+
+/// Signed distance from the aperture's edge in the upright star, negative inside.
+fn hexagon(u: f32, v: f32) -> f32 {
+    let (u, v) = (u.abs(), v.abs());
+    APERTURE.mul_add(-0.866_025_4, u.max(u.mul_add(0.5, 0.866_025_4 * v)))
 }
 
 struct Contours {
@@ -253,46 +281,80 @@ impl Contours {
 
     fn ribbons(&self, canvas: &mut Canvas<'_>, frame: f32, t: f32, pose: &Pose) {
         let blue = ease(frame, 83., 95.);
-        let approach = 1.11 * (1. - ease(t, 1., 19.));
-        let heat = (0.9 * ease(t, 27., 42.)).mul_add(1. - ease(t, 51., 79.), approach);
+        let gather = 1. - ease(t, 1., 19.);
+        let push = ease(t, 147., 161.);
+        let heat = (0.9 * ease(t, 27., 42.)).mul_add(1. - ease(t, 51., 79.), 1.11 * gather);
         let fade = 1. - ease(t, 165., 176.);
         let cool = mix([174., 156., 226.], PEARL, ease(t, 19., 42.));
+        let halo = mix([52., 72., 220.], HALO, push);
+        let trace = mix([255., 250., 240.], OUTLINE, blue);
         let angle = pose.angle.to_radians();
-        let (sin, cos) = (pose.angle + 30.).to_radians().sin_cos();
-        let aa = (canvas.unit * 512. / pose.radius).max(1.);
+        let upright = pose.upright();
+        // What the star grows while a shutter is open softens its edges, in texels.
+        let growth = 1. - Pose::at(t - 0.42).radius / pose.radius;
+        let smear = 90. * growth.max(0.);
+        let texel = canvas.unit * 512. / pose.radius;
+        let aa = texel.max(1.).max(smear);
+        let thin = (1.4 * texel).max(9.);
+        let outline = thin + smear;
+        let lit = (0.55 * gather).max(push) * fade * (thin / outline).sqrt();
+        // The baked light still holds 11 of 255 where its map ends.
+        let floor = 0.045 * gather.max(push);
         let shutter = 0.24 * ease(t, 83., 95.) * (1. - ease(t, 140., 154.));
+        let rim = ease(t, 158., 166.) * (1. - ease(t, 171., 176.));
+        let core = (2. * canvas.unit / pose.radius).max(0.025);
+        let core_ink = mix(GLOW, CORE, rim);
         canvas.paint(pose.x, pose.y, pose.radius * 1.12, |x, y, ink| {
-            let u = sin.mul_add(y, cos * x) / pose.radius;
-            let v = sin.mul_add(-x, cos * y) / pose.radius;
+            let (u, v) = upright(x, y);
             let [distance, glow, soft] = sample(&self.weave, u * 512., v * 512.);
             let distance = distance.mul_add(255., -128.) * 0.5;
-            if glow <= 0. && distance < -aa {
+            let edge = hexagon(u, v).abs();
+            let on_rim = rim > 0. && edge < GLOW_REACH;
+            if glow <= 0. && distance < -aa && !on_rim {
                 return ink;
             }
+            let glow = (glow - floor).max(0.);
             let face = (distance / aa + 0.5).clamp(0., 1.);
             let coverage = (soft - face).mul_add(shutter, face);
-            let (halo, pearl) = if heat > 0. {
+            let (mut ink, mut ribbon) = if heat > 0. {
                 let tint = colour(x / pose.radius, y / pose.radius);
                 let edge = 1. - ease(distance, 0., 5.);
                 let hot = mix(light(tint, PEARL, 0.29), [255., 238., 212.], edge);
+                let [r, g, b] = tint;
+                let peach = [
+                    r.mul_add(0.19, 199.),
+                    g.mul_add(0.576, 96.),
+                    b.mul_add(0.456, 127.),
+                ];
                 (
                     light(ink, tint, heat * glow * fade),
-                    mix(cool, hot, heat.min(1.)),
+                    mix(cool, mix(hot, peach, gather), heat.min(1.)),
                 )
             } else {
-                (
-                    light(ink, [52., 72., 220.], blue * glow * fade * 0.31),
-                    cool,
-                )
+                let power = push.mul_add(0.69, 0.31);
+                (light(ink, halo, blue * glow * fade * power), cool)
             };
-            if blue <= 0. || coverage <= 0. {
-                return mix(halo, pearl, coverage * fade);
+            if blue > 0. && coverage > 0. {
+                let slope = u.mul_add(-0.39, v.mul_add(-0.42, 0.54));
+                let wave = (u.mul_add(3., 2. * angle) - v).sin();
+                let highlight = ease(wave.mul_add(0.21, slope), 0., 1.);
+                let cobalt = light(BLUE, [47., 39., 0.], ease(highlight, 0.68, 1.));
+                ribbon = mix(ribbon, cobalt, blue);
             }
-            let slope = u.mul_add(-0.39, v.mul_add(-0.42, 0.54));
-            let wave = (u.mul_add(3., 2. * angle) - v).sin();
-            let highlight = ease(wave.mul_add(0.21, slope), 0., 1.);
-            let cobalt = light(BLUE, [47., 39., 0.], ease(highlight, 0.68, 1.));
-            mix(halo, mix(pearl, cobalt, blue), coverage * fade)
+            ink = mix(ink, ribbon, coverage * fade);
+            // The outline runs four texels inside the edge, which leaves the crossings open.
+            let aside = (distance - 4.).abs();
+            if lit > 0. && aside < outline {
+                ink = mix(ink, trace, lit * (1. - ease(aside, 0., outline)));
+            }
+            if on_rim {
+                let fall = 1. - ease(edge, 0., GLOW_REACH);
+                let glowing = mix(ink, GLOW, rim * fall * fall);
+                // Raise only the darker channels: white beneath the glow stays white.
+                ink = std::array::from_fn(|i| ink[i].max(glowing[i]));
+                ink = mix(ink, core_ink, rim * (1. - ease(edge, 0., core)));
+            }
+            ink
         });
     }
 }
@@ -412,6 +474,14 @@ impl<'a> Rows<'a> {
     }
 }
 
+/// How the page is swept toward the optical axis in one frame.
+struct Sweep {
+    shutter: f32,
+    zoom: f32,
+    // The longest path a page pixel takes to a visible one.
+    extent: f32,
+}
+
 struct Projection {
     pixels: Page,
     columns: Vec<Tap>,
@@ -419,11 +489,12 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(page: &Page, w: f32, h: f32, blur: f32, zoom: f32, canvas: &Canvas<'_>) -> Self {
+    fn new(page: &Page, full: (f32, f32), pitch: f32, sweep: &Sweep, canvas: &Canvas<'_>) -> Self {
+        let (w, h) = (full.0 / pitch, full.1 / pitch);
         let cx = w / 2.;
         let cy = h * AXIS_Y;
-        let shutter = 0.52 * blur;
-        let extent = shutter * cx.hypot(h - cy) / zoom;
+        let &Sweep { shutter, zoom, .. } = sweep;
+        let extent = sweep.extent / pitch;
         // Integrate only on the bounded grid. Finer detail follows the same
         // shutter centre (the integral of .8u + .2u^2), never the resting page.
         let (pixels, scale) = if page.width().max(page.height()) > GRID || extent <= 1. {
@@ -456,7 +527,6 @@ impl Projection {
         let mut result = Page::new(page.width(), page.height());
         let w = page.width() as usize;
         let h = page.height() as usize;
-        let mut sums = vec![0_u64; w];
         let rays: Vec<_> = scales
             .map(|scale| {
                 let columns: Vec<_> = (0..w)
@@ -466,8 +536,8 @@ impl Projection {
             })
             .collect();
         let count = rays.len() as u64;
-        for (y, row) in result.make_mut_slice().chunks_exact_mut(w).enumerate() {
-            sums.fill(0);
+        share_rows(result.make_mut_slice(), w, |y, row| {
+            let mut sums = [0_u64; GRID as usize];
             for (scale, columns) in &rays {
                 let v = (y as f32 + 0.5 - cy).mul_add(*scale, cy - 0.5);
                 let rows = Rows::new(page, Tap::at(v, h));
@@ -482,9 +552,25 @@ impl Projection {
                 });
                 *pixel = Rgba8Pixel::new(r, g, b, 255);
             }
-        }
+        });
         result
     }
+}
+
+/// Draws each row of `pixels` once, sharing the rows out between the processors.
+fn share_rows<P: Send>(pixels: &mut [P], width: usize, draw: impl Fn(usize, &mut [P]) + Sync) {
+    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let share = (pixels.len() / width).div_ceil(workers).max(32);
+    let draw = &draw;
+    thread::scope(|scope| {
+        for (band, lines) in pixels.chunks_mut(share * width).enumerate() {
+            scope.spawn(move || {
+                for (row, line) in lines.chunks_exact_mut(width).enumerate() {
+                    draw(band * share + row, line);
+                }
+            });
+        }
+    });
 }
 
 struct Canvas<'a> {
@@ -494,117 +580,166 @@ struct Canvas<'a> {
     pixels: &'a mut [Rgb8Pixel],
 }
 
+/// The pixels a square around a pose can touch, with its centre in pixels.
+struct Area {
+    x: f32,
+    y: f32,
+    rows: Range<usize>,
+    columns: Range<usize>,
+}
+
 impl Canvas<'_> {
-    fn paint(&mut self, cx: f32, cy: f32, radius: f32, shade: impl Fn(f32, f32, Ink) -> Ink) {
-        let unit = self.unit;
-        let origin_x = (self.width as f32 - 1.).mul_add(0.5, cx / unit);
-        let origin_y = (self.height as f32 - 1.).mul_add(0.5, cy / unit);
-        let left = ((origin_x - radius / unit) as usize).min(self.width);
-        let end = ((origin_x + radius / unit).ceil() as usize).min(self.width);
-        for (row, line) in self.pixels.chunks_exact_mut(self.width).enumerate() {
-            let y = (row as f32 - origin_y) * unit;
-            if y.abs() > radius {
-                continue;
-            }
-            for (column, pixel) in line[left..end].iter_mut().enumerate() {
-                let x = ((left + column) as f32 - origin_x) * unit;
-                let [r, g, b] = shade(x, y, rgb(*pixel));
-                *pixel = Rgb8Pixel::new(r.round() as u8, g.round() as u8, b.round() as u8);
-            }
+    fn area(&self, cx: f32, cy: f32, radius: f32) -> Area {
+        let x = (self.width as f32 - 1.).mul_add(0.5, cx / self.unit);
+        let y = (self.height as f32 - 1.).mul_add(0.5, cy / self.unit);
+        let reach = radius / self.unit;
+        let within = |pixel: f32, length: usize| (pixel as usize).min(length);
+        Area {
+            x,
+            y,
+            rows: within((y - reach).ceil(), self.height)..within(y + reach + 1., self.height),
+            columns: within(x - reach, self.width)..within((x + reach).ceil(), self.width),
         }
+    }
+
+    fn draw_rows(&mut self, rows: Range<usize>, draw: impl Fn(usize, &mut [Rgb8Pixel]) + Sync) {
+        let width = self.width;
+        let pixels = &mut self.pixels[rows.start * width..rows.end * width];
+        share_rows(pixels, width, |row, line| draw(rows.start + row, line));
+    }
+
+    fn paint(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        shade: impl Fn(f32, f32, Ink) -> Ink + Sync,
+    ) {
+        let unit = self.unit;
+        let Area {
+            x: origin_x,
+            y: origin_y,
+            rows,
+            columns,
+        } = self.area(cx, cy, radius);
+        self.draw_rows(rows, |row, line| {
+            let y = (row as f32 - origin_y) * unit;
+            for (column, pixel) in line[columns.clone()].iter_mut().enumerate() {
+                let x = ((columns.start + column) as f32 - origin_x) * unit;
+                *pixel = opaque(shade(x, y, rgb(*pixel)));
+            }
+        });
     }
 
     fn reveal(&mut self, lens: &Lens, t: f32, pose: &Pose) {
         let blur = (1. - ease(t, 165., 186.)).powf(1.6);
-        let zoom = (1. - ease(t, 158., 185.)).powf(1.25).mul_add(0.27, 1.);
+        let close = (1. - ease(t, 158., 185.)).powf(1.25).mul_add(0.27, 1.);
         let exposure = blur.powf(1.4).mul_add(0.82, 1.);
         let page = &lens.levels[0];
+        let w = page.width() as f32;
+        let h = page.height() as f32;
+        let corner = (w / 2.).hypot(h * (1. - AXIS_Y));
+        let whole = t >= 176.;
+        let aperture = APERTURE * pose.radius;
+        let (zoom, reach) = if whole {
+            (close, corner)
+        } else {
+            // The page's own middle can be one flat button or bare ground. It opens so far
+            // away that the aperture frames most of its width, then nears until the lens
+            // takes over.
+            let axis = 1080. * (AXIS_Y - 0.5);
+            let lowest = aperture + (pose.y - axis).abs();
+            let far = lowest * h / (540. * w);
+            let near = ease(t, 162., 171.);
+            (
+                far.powf(1. - near) * close.powf(near),
+                corner.min(lowest * h / 1080.),
+            )
+        };
+        // A distant page streaks as much less as it is smaller.
+        let shutter = 0.52 * blur * zoom / close;
+        let extent = shutter * reach / zoom;
         // Each halving adds the variance of four adjacent pixels (5/4) at
         // the preceding pitch. The sum to pitch p is 5*(p*p - 1)/12.
-        let sigma = 9.6 * page.height() as f32 / 1080.;
+        let sigma = 9.6 * h / 1080.;
         let defocus = 0.5 * (2.4 * sigma * sigma).mul_add(blur, 1.).log2();
         // Above the integration budget, keep the footprint of the radial
         // sweep (variance length^2/12) until it fits the finer levels.
-        let w = page.width() as f32;
-        let h = page.height() as f32;
-        let extent = 0.52 * blur * (w / 2.).hypot(h * (1. - AXIS_Y)) / zoom;
         let grid = (w.max(h) / GRID as f32).log2().ceil();
         let sweep = 0.5 * (extent / 5.).mul_add(extent, 1.).log2();
         // Keep even the finer footprint wide enough for adjacent samples
-        // to overlap at the far corner of an ultrawide window.
-        let spacing = (2. * extent / MAX_RAYS as f32).max(1.).log2();
+        // to overlap at the far corner of an ultrawide window, and for
+        // adjacent pixels to overlap on a distant page.
+        let spacing = (2. * extent / MAX_RAYS as f32).max(1. / zoom).max(1.);
         let last = lens.levels.len() - 1;
-        let detail = defocus.max(sweep.min(grid)).max(spacing).min(last as f32);
+        let detail = defocus
+            .max(sweep.min(grid))
+            .max(spacing.log2())
+            .min(last as f32);
         let level = detail.floor() as usize;
+        let sweep = Sweep {
+            shutter,
+            zoom,
+            extent,
+        };
         let [fine, coarse] = [level, (level + 1).min(last)].map(|index| {
             let pitch = (1_u32 << index) as f32;
-            let width = page.width() as f32 / pitch;
-            let height = page.height() as f32 / pitch;
-            Projection::new(&lens.levels[index], width, height, blur, zoom, self)
+            Projection::new(&lens.levels[index], (w, h), pitch, &sweep, self)
         });
         let weight = (detail.fract() * 4096.).round() as u64;
         let exposed: [_; 256] = std::array::from_fn(|c| (c as f32 * exposure).round() as u8);
-        let (sin, cos) = pose.angle.to_radians().sin_cos();
-        let feather = 2. + (0.04 * pose.radius).min(97.);
-        let rim = ease(t, 158., 166.) * (1. - ease(t, 171., 177.));
-        let opacity = ease(t, 155., 166.);
-        let radius = 0.448 * pose.radius;
-        let unit = self.unit;
-        let bounds = if t < 176. {
-            self.pixels.fill(Rgb8Pixel::new(31, 31, 43));
-            feather.mul_add(3., radius)
-        } else {
-            self.width.max(self.height) as f32 * unit
+        let projected = |a: &Rows<'_>, b: &Rows<'_>, column: usize| {
+            let p = a.sample(fine.columns[column]);
+            let q = b.sample(coarse.columns[column]);
+            let sum = p * (4096 - weight) + q * weight;
+            let colour = unpacked((sum + CHANNELS * 2048) >> 12);
+            let [r, g, b] = [colour.r, colour.g, colour.b].map(|c| exposed[usize::from(c)]);
+            Rgb8Pixel::new(r, g, b)
         };
-        let cx = (self.width as f32 - 1.).mul_add(0.5, pose.x / unit);
-        let cy = (self.height as f32 - 1.).mul_add(0.5, pose.y / unit);
-        let left = ((cx - bounds / unit) as usize).min(self.width);
-        let end = ((cx + bounds / unit).ceil() as usize).min(self.width);
-        for (row, line) in self.pixels.chunks_exact_mut(self.width).enumerate() {
-            let y = (row as f32 - cy) * unit;
-            if y.abs() > bounds {
-                continue;
-            }
-            let a = Rows::new(&fine.pixels, fine.rows[row]);
-            let b = Rows::new(&coarse.pixels, coarse.rows[row]);
-            for (column, pixel) in line.iter_mut().enumerate().take(end).skip(left) {
-                let projected = || {
-                    let p = a.sample(fine.columns[column]);
-                    let q = b.sample(coarse.columns[column]);
-                    let sum = p * (4096 - weight) + q * weight;
-                    let colour = unpacked((sum + CHANNELS * 2048) >> 12);
-                    let [r, g, b] = [colour.r, colour.g, colour.b].map(|c| exposed[usize::from(c)]);
-                    Rgb8Pixel::new(r, g, b)
-                };
-                if t >= 177. {
-                    *pixel = projected();
-                    continue;
+        let sources = |row: usize| {
+            (
+                Rows::new(&fine.pixels, fine.rows[row]),
+                Rows::new(&coarse.pixels, coarse.rows[row]),
+            )
+        };
+        if whole {
+            self.draw_rows(0..self.height, |row, line| {
+                let (a, b) = sources(row);
+                for (column, pixel) in line.iter_mut().enumerate() {
+                    *pixel = projected(&a, &b, column);
                 }
-                let x = (column as f32 - cx) * unit;
-                let u = y.mul_add(sin, x * cos).abs();
-                let v = x.mul_add(-sin, y * cos).abs();
-                let d = radius.mul_add(-0.866_025_4, v.max(v.mul_add(0.5, 0.866_025_4 * u)));
-                let mask = if t >= 176. {
-                    1.
-                } else {
-                    opacity * (1. - ease(d, -1.7 * feather, 1.7 * feather))
-                };
-                let ink = if mask > 0. {
-                    mix(DARK, rgb(projected()), mask)
-                } else {
-                    DARK
-                };
-                let edge = (d / feather).abs();
-                let lit = light(ink, [63., 155., 255.], rim * (1. - ease(edge, 0., 2.7)));
-                let [r, g, b] = lit.map(|c| c.round() as u8);
-                *pixel = Rgb8Pixel::new(r, g, b);
-            }
+            });
+            return;
         }
+        self.pixels.fill(opaque(DARK));
+        let unit = self.unit;
+        let opacity = ease(t, 155., 166.);
+        let feather = (1.5 * unit / pose.radius).max(0.012);
+        let upright = pose.upright();
+        let area = self.area(pose.x, pose.y, aperture);
+        self.draw_rows(area.rows, |row, line| {
+            let (a, b) = sources(row);
+            let y = (row as f32 - area.y) * unit;
+            for (column, pixel) in line[area.columns.clone()].iter_mut().enumerate() {
+                let column = area.columns.start + column;
+                let (u, v) = upright((column as f32 - area.x) * unit, y);
+                let edge = hexagon(u, v);
+                if edge < 0. {
+                    let mask = opacity * (1. - ease(edge, -feather, 0.));
+                    *pixel = opaque(mix(DARK, rgb(projected(&a, &b, column)), mask));
+                }
+            }
+        });
     }
 }
 
 fn rgb(pixel: Rgb8Pixel) -> Ink {
     [pixel.r, pixel.g, pixel.b].map(f32::from)
+}
+
+fn opaque(ink: Ink) -> Rgb8Pixel {
+    let [r, g, b] = ink.map(|channel| channel.round() as u8);
+    Rgb8Pixel::new(r, g, b)
 }
 
 fn sample(map: &Map, x: f32, y: f32) -> Ink {
@@ -702,8 +837,60 @@ mod tests {
         canvas.reveal(&lens, 165., &Pose::at(165.));
         // A linear ramp at the focus is invariant under a centred blur and zoom.
         // Its green value is 44.5 before exposure and the aperture fade.
-        let focus = canvas.pixels[245 * 720 + 360];
-        assert!(focus.g.abs_diff(80) <= 3, "off axis: {focus:?}");
+        // The axis runs between rows 244 and 245: their mean holds at any zoom.
+        let [above, below] = [244, 245].map(|row| u16::from(canvas.pixels[row * 720 + 360].g));
+        let focus = u16::midpoint(above, below);
+        assert!(focus.abs_diff(80) <= 3, "off axis: {above} and {below}");
+    }
+
+    #[test]
+    fn the_opening_aperture_frames_a_lit_band_and_the_dark_page_around_it() {
+        // A bright band across the page's middle, as deep as a button.
+        let mut page = Page::new(720, 540);
+        let (rows, _) = page.make_mut_slice().as_chunks_mut::<720>();
+        for (y, row) in rows.iter_mut().enumerate() {
+            let level = if (222..276).contains(&y) { 250 } else { 40 };
+            row.fill(Rgba8Pixel::new(level, level, level, 255));
+        }
+        let mut lens = Lens::default();
+        lens.focus_on(Some(page));
+        let mut output = Map::new(720, 540);
+        let mut canvas = Canvas {
+            width: 720,
+            height: 540,
+            unit: 2.,
+            pixels: output.make_mut_slice(),
+        };
+        let ground = Rgb8Pixel::new(31, 31, 43);
+        // From the score: the star's centre and radius in units of two to a pixel, and
+        // a floor for the contrast of a page 2, 9, 43 and 98 percent lit.
+        for (phase, below, radius, contrast) in [
+            (156., -34.77, 81.27, 3),
+            (157., -33.33, 89.19, 12),
+            (160., -26.67, 130.47, 60),
+            (165., -12.10, 310.54, 150),
+        ] {
+            canvas.reveal(&lens, phase, &Pose::at(phase));
+            let mut column = Vec::new();
+            for (y, row) in canvas.pixels.as_chunks::<720>().0.iter().enumerate() {
+                let v = (y as f32 - 269.5).mul_add(2., -below) / radius;
+                for (x, &pixel) in row.iter().enumerate() {
+                    let u = (x as f32 - 359.5) * 2. / radius;
+                    assert!(
+                        u.hypot(v) < 0.45 || pixel == ground,
+                        "{phase}: page at {x},{y}"
+                    );
+                }
+                if v.abs() < 0.3 {
+                    column.push(row[360].g);
+                }
+            }
+            let dark = column.iter().min().unwrap();
+            let bright = column.iter().max().unwrap();
+            assert!(bright - dark >= contrast, "{phase}: {dark} to {bright}");
+            // The band ends inside the aperture on both sides.
+            assert!(column[0] < *bright && column.last().unwrap() < bright);
+        }
     }
 
     #[test]
