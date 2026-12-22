@@ -334,6 +334,111 @@ fn opening_beats_at_window_and_display_sizes() {
     }
 }
 
+/// The fast part of the push, its return to full resolution at 163 with the frames beside it, and
+/// the page it lands on, for a look by eye.
+#[test]
+fn the_zoom_moves_in_every_frame_and_lands_on_the_reduced_motion_page() {
+    let dir = pictures();
+    let screen = with_readiness(screens::found(), true, 100, 100);
+    for (width, height) in [(1000, 680), (2560, 1440)] {
+        let shown = screen.clone();
+        let reduced = thread::spawn(move || {
+            let headless = HeadlessWindow::install();
+            let window = AppWindow::new().expect("create the window");
+            context::with_existing_context(|context| {
+                context.set_motion_preference(MotionPreference::Reduced);
+            })
+            .expect("a window is open");
+            window.display(&shown);
+            window.show().expect("show the window");
+            headless.picture(width, height)
+        })
+        .join()
+        .expect("draw the page without motion");
+        let shown = screen.clone();
+        let dir = dir.clone();
+        thread::spawn(move || {
+            let opened = Opened::opening(&shown, (width, height));
+            let mut elapsed = Duration::ZERO;
+            let mut draw = |frame, name: &str| {
+                opened
+                    .headless
+                    .advance(at(frame).checked_sub(elapsed).unwrap());
+                elapsed = at(frame);
+                let picture = opened.headless.picture(width, height);
+                picture.write(&dir.join(format!("zoom-{width}x{height}-{name}.ppm")));
+                picture
+            };
+            let mut previous = draw(149, "149");
+            for frame in [150, 154, 157, 162, 163, 164] {
+                let picture = draw(frame, &frame.to_string());
+                assert!(
+                    picture.difference(&previous).is_some(),
+                    "{width}x{height}: {frame} stands still"
+                );
+                previous = picture;
+            }
+            assert_eq!(draw(174, "settled").difference(&reduced), None);
+        })
+        .join()
+        .expect("draw the zoom");
+    }
+}
+
+#[test]
+fn a_page_that_changes_during_the_opening_shows_its_new_look_at_once() {
+    // At 130 the page has been drawn once already, while the mark stood still, and is about to
+    // be drawn again; at 149 the hexagon shows it.
+    for changed in [130, 149] {
+        let zoom = |screen: Screen, change: Option<u64>| {
+            thread::spawn(move || {
+                let opened = Opened::opening(&screen, (1000, 680));
+                let mut elapsed = Duration::ZERO;
+                let mut go = |frame| {
+                    opened
+                        .headless
+                        .advance(at(frame).checked_sub(elapsed).unwrap());
+                    elapsed = at(frame);
+                };
+                if let Some(frame) = change {
+                    go(43);
+                    opened.headless.picture(1000, 680);
+                    go(frame);
+                    opened.headless.picture(1000, 680);
+                    opened.window.display(&screens::found());
+                    go(frame + 1);
+                }
+                go(154);
+                opened.headless.picture(1000, 680)
+            })
+            .join()
+            .expect("draw the zoom")
+        };
+        let late = zoom(screens::empty(), Some(changed));
+        let fresh = zoom(screens::found(), None);
+        assert_eq!(late.difference(&fresh), None, "changed at {changed}");
+    }
+}
+
+#[test]
+fn a_window_without_a_surface_while_the_mark_stands_still_opens_all_the_same() {
+    let opened = Opened::opening(&screens::found(), (1000, 680));
+    opened.headless.resize(0, 0);
+    opened.headless.advance(at(43));
+    opened.headless.resize(1000, 680);
+    opened
+        .headless
+        .advance(at(100).checked_sub(at(43)).unwrap());
+    assert_eq!(opened.controls(), [], "the opening ended early");
+    opened
+        .headless
+        .advance(at(154).checked_sub(at(100)).unwrap());
+    let shown = opened.headless.picture(1000, 680);
+    let straight = pushed(screens::found(), 1000, 680);
+    let expected = straight.last().expect("the picture at 154");
+    assert_eq!(shown.difference(expected), None);
+}
+
 /// The woven star at one frame of the push, from the motion score: how far its centre lies below
 /// the window's, its radius and its turn. Lengths are in 1/1080 of the window's height.
 struct Woven {

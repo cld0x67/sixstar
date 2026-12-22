@@ -1,8 +1,9 @@
-//! The opening uses the same pixels on both renderers. Only the contour fields are
+//! The opening uses the same drawing on both renderers. Only the contour fields are
 //! baked; the lens samples the window itself, without the foreground stars.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -28,6 +29,11 @@ const APERTURE: f32 = 0.448;
 const GLOW_REACH: f32 = 0.14;
 // Largest surface the lens snapshots: covers 8K (8192 by 4320), about 137 MiB RGBA.
 const SNAPSHOT_PIXELS: u64 = 36_000_000;
+// While the zoom is this fast, its shutter and its focus soften every edge by more than a
+// drawn pixel, so a larger window draws no more pixels than one of the launcher's own size.
+const PUSH: Range<f32> = 164.0..180.0;
+const PUSH_PIXELS: f32 = 1000. * 680.;
+const LONGEST_SIDE: f32 = 3840.;
 const GRID: u32 = 720;
 const MAX_RAYS: usize = 64;
 const AXIS_Y: f32 = 0.5 - 50. / 1080.;
@@ -68,11 +74,17 @@ pub(super) fn display(window: &AppWindow) {
             }
             width * height <= SNAPSHOT_PIXELS
         });
+        // Whether the renderer enlarges an image smoothly. The one that draws on the graphics
+        // card does, and it alone takes a notifier; the other repeats the nearest pixel.
+        let smooths = Rc::new(OnceCell::new());
         let weak = window.as_weak();
+        let known = Rc::clone(&smooths);
         opening.on_capture(move || {
             let Some(window) = weak.upgrade() else {
                 return Image::default();
             };
+            // The window has its final renderer only once it has been drawn.
+            known.get_or_init(|| window.window().set_rendering_notifier(|_, _| {}).is_ok());
             // A minimized window has no surface. If the renderer can't supply a
             // snapshot, hand control to the actual page instead of a blank image.
             let size = window.window().size();
@@ -93,14 +105,14 @@ pub(super) fn display(window: &AppWindow) {
                 // Dropping the drawing callback also drops the decoded contour maps.
                 window
                     .global::<Opening<'_>>()
-                    .on_draw(|_, _, _, _, _| Image::default());
+                    .on_draw(|_, _, _, _, _, _, _| Image::default());
             }
         });
         let maps = OnceCell::new();
         let lens = RefCell::new(Lens::default());
         let weak = window.as_weak();
         let drawn = Cell::new(false);
-        opening.on_draw(move |frame, phase, width, height, page| {
+        opening.on_draw(move |frame, phase, width, height, left, top, page| {
             if !drawn.replace(true) {
                 // The timer runs once this frame is on the screen.
                 let weak = weak.clone();
@@ -118,7 +130,12 @@ pub(super) fn display(window: &AppWindow) {
             if phase > 155. {
                 lens.focus_on(page.to_rgba8());
             }
-            art.draw(frame, phase, width, height, &lens)
+            let stage = Stage {
+                size: [width, height],
+                inset: [left, top],
+            };
+            let smooths = smooths.get().copied().unwrap_or(false);
+            Image::from_rgb8(art.draw(frame, phase, stage, &lens, smooths))
         });
     }
     opening.set_needs_page(true);
@@ -207,6 +224,72 @@ fn hexagon(u: f32, v: f32) -> f32 {
     APERTURE.mul_add(-0.866_025_4, u.max(u.mul_add(0.5, 0.866_025_4 * v)))
 }
 
+/// The part of the window that one drawing covers, in the window's pixels: all of `size` but
+/// `inset` pixels of bare ground at the left and right, and at the top and bottom.
+#[derive(Clone, Copy)]
+struct Stage {
+    size: [f32; 2],
+    inset: [f32; 2],
+}
+
+impl Stage {
+    /// How many of the window's pixels one pixel of the picture stands for, along each side:
+    /// more than one only on a display too large to fill.
+    fn shown_step(self) -> f32 {
+        let [width, height] = [0, 1].map(|i| 2.0_f32.mul_add(-self.inset[i], self.size[i]));
+        (width.max(height) / LONGEST_SIDE).max(1.)
+    }
+
+    /// The same for one drawn pixel.
+    fn drawn_step(self, t: f32) -> f32 {
+        let [width, height] = self.size;
+        let push = if PUSH.contains(&t) {
+            (width * height / PUSH_PIXELS).sqrt()
+        } else {
+            1.
+        };
+        push.max(self.shown_step())
+    }
+
+    fn axes(self, step: f32) -> [Axis; 2] {
+        [0, 1].map(|i| Axis::new(self.size[i], self.inset[i], step))
+    }
+}
+
+/// One side of a [`Stage`], covered by `length` pixels that each span `step` of the window's.
+#[derive(Clone, Copy)]
+struct Axis {
+    size: f32,
+    inset: f32,
+    step: f32,
+    length: u32,
+}
+
+impl Axis {
+    fn new(size: f32, inset: f32, step: f32) -> Self {
+        let size = size.round().max(1.);
+        let inset = inset.round();
+        let covered = 2.0_f32.mul_add(-inset, size).max(1.);
+        let length = (covered / step).round().max(1.);
+        Self {
+            size,
+            inset,
+            step: covered / length,
+            length: length as u32,
+        }
+    }
+
+    /// Where the centre of a pixel lies in the window, whose first pixel is centred on 0.
+    fn place(self, index: usize) -> f32 {
+        self.inset + (index as f32 + 0.5).mul_add(self.step, -0.5)
+    }
+
+    /// The pixel centred on a place in the window, between two pixels as a fraction.
+    fn index(self, place: f32) -> f32 {
+        (place - self.inset) / self.step - (0.5 - 0.5 / self.step)
+    }
+}
+
 struct Contours {
     frame: Map,
     letter: Map,
@@ -228,22 +311,16 @@ impl Contours {
         }
     }
 
-    fn draw(&self, frame: f32, t: f32, width: f32, height: f32, lens: &Lens) -> Image {
+    /// The picture of one frame. `smooths` says that whoever shows it enlarges it smoothly, so
+    /// that it may come out smaller than its stage.
+    fn draw(&self, frame: f32, t: f32, stage: Stage, lens: &Lens, smooths: bool) -> Map {
         let pose = Pose::at(t);
-        // The contours and paths keep the window's own resolution up to 4K; the
-        // defocused page lens samples on a bounded grid inside `reveal`.
-        let limit = 3840.;
-        let scale = (limit / width.max(height).max(1.)).min(1.);
-        let w = (width * scale).round().max(1.) as u32;
-        let h = (height * scale).round().max(1.) as u32;
-        let unit = 1080. / h as f32;
-        let mut pixels = Map::new(w, h);
-        let mut canvas = Canvas {
-            width: w as usize,
-            height: h as usize,
-            unit,
-            pixels: pixels.make_mut_slice(),
-        };
+        // Outside the push the contours and paths keep the window's own resolution up to 4K;
+        // the defocused page lens samples on a bounded grid inside `reveal`.
+        let step = stage.drawn_step(t);
+        let [across, down] = stage.axes(step);
+        let mut pixels = Map::new(across.length, down.length);
+        let mut canvas = Canvas::new(across, down, pixels.make_mut_slice());
         if t > 155. && !lens.levels.is_empty() {
             canvas.reveal(lens, t, &pose);
         } else {
@@ -255,7 +332,12 @@ impl Contours {
         if t < 176. {
             self.ribbons(&mut canvas, frame, t, &pose);
         }
-        Image::from_rgb8(pixels)
+        let shown = stage.shown_step();
+        if smooths || step <= shown {
+            return pixels;
+        }
+        let [across, down] = stage.axes(shown);
+        enlarge(&pixels, across.length, down.length)
     }
 
     fn mark(&self, canvas: &mut Canvas<'_>, t: f32) {
@@ -306,7 +388,8 @@ impl Contours {
         // What the star grows while a shutter is open softens its edges, in texels.
         let growth = 1. - Pose::at(t - 0.42).radius / pose.radius;
         let smear = 90. * growth.max(0.);
-        let texel = canvas.unit * 512. / pose.radius;
+        let pitch = canvas.pitch();
+        let texel = pitch * 512. / pose.radius;
         let aa = texel.max(1.).max(smear);
         let thin = (1.4 * texel).max(9.);
         let outline = thin + smear;
@@ -315,7 +398,7 @@ impl Contours {
         let floor = 0.045 * gather.max(push);
         let shutter = 0.24 * ease(t, 83., 95.) * (1. - ease(t, 140., 154.));
         let rim = ease(t, 158., 166.) * (1. - ease(t, 171., 176.));
-        let core = (2. * canvas.unit / pose.radius).max(0.025);
+        let core = (2. * pitch / pose.radius).max(0.025);
         let core_ink = mix(GLOW, CORE, rim);
         canvas.paint(pose.x, pose.y, pose.radius * 1.12, |x, y, ink| {
             let (u, v) = upright(x, y);
@@ -408,13 +491,13 @@ fn halve(source: &Page) -> Page {
     let stride = source.width() as usize;
     let last_row = source.height() as usize - 1;
     let pixels = source.as_slice();
-    for (y, row) in next.make_mut_slice().chunks_exact_mut(width).enumerate() {
+    share_rows(next.make_mut_slice(), width, |y, row| {
         let y = 2 * y;
         let rows = [y.saturating_sub(1), y, y + 1, y + 2]
             .map(|i| &pixels[i.min(last_row) * stride..][..stride]);
         let column = |x: usize| {
             let x = x.min(stride - 1);
-            rows.iter().map(|line| packed(line[x])).sum::<u64>()
+            rows.iter().map(|line| line[x].packed()).sum::<u64>()
         };
         let mut pair = column(0) * 2;
         for (x, pixel) in row.iter_mut().enumerate() {
@@ -422,8 +505,29 @@ fn halve(source: &Page) -> Page {
             *pixel = unpacked((pair + right + CHANNELS * 8) >> 4);
             pair = right;
         }
-    }
+    });
     next
+}
+
+/// Fills in between the pixels of `small`, as a graphics card does for an image it enlarges.
+fn enlarge(small: &Map, width: u32, height: u32) -> Map {
+    let taps = |length: u32, samples: u32| -> Vec<Tap> {
+        let step = samples as f32 / length as f32;
+        (0..length)
+            .map(|i| Tap::at((i as f32 + 0.5).mul_add(step, -0.5), samples as usize))
+            .collect()
+    };
+    let columns = taps(width, small.width());
+    let rows = taps(height, small.height());
+    let mut large = Map::new(width, height);
+    share_rows(large.make_mut_slice(), width as usize, |y, line| {
+        let source = Rows::new(small, rows[y]);
+        for (pixel, &x) in line.iter_mut().zip(&columns) {
+            let Rgba8Pixel { r, g, b, .. } = unpacked(source.sample(x));
+            *pixel = Rgb8Pixel::new(r, g, b);
+        }
+    });
+    large
 }
 
 // Three independent lanes. Two six-bit interpolation weights applied to an
@@ -431,8 +535,20 @@ fn halve(source: &Page) -> Page {
 const CHANNELS: u64 = 1 | (1 << 21) | (1 << 42);
 const MASK: u64 = CHANNELS * 255;
 
-fn packed(pixel: Rgba8Pixel) -> u64 {
-    u64::from(pixel.r) | (u64::from(pixel.g) << 21) | (u64::from(pixel.b) << 42)
+trait Packed: Copy + Sync {
+    fn packed(self) -> u64;
+}
+
+impl Packed for Rgb8Pixel {
+    fn packed(self) -> u64 {
+        u64::from(self.r) | (u64::from(self.g) << 21) | (u64::from(self.b) << 42)
+    }
+}
+
+impl Packed for Rgba8Pixel {
+    fn packed(self) -> u64 {
+        Rgb8Pixel::new(self.r, self.g, self.b).packed()
+    }
 }
 
 fn unpacked(value: u64) -> Rgba8Pixel {
@@ -464,14 +580,14 @@ impl Tap {
     }
 }
 
-struct Rows<'a> {
-    top: &'a [Rgba8Pixel],
-    bottom: &'a [Rgba8Pixel],
+struct Rows<'a, P> {
+    top: &'a [P],
+    bottom: &'a [P],
     y: Tap,
 }
 
-impl<'a> Rows<'a> {
-    fn new(page: &'a Page, y: Tap) -> Self {
+impl<'a, P: Packed> Rows<'a, P> {
+    fn new(page: &'a SharedPixelBuffer<P>, y: Tap) -> Self {
         let stride = page.width() as usize;
         let row = |i: usize| &page.as_slice()[i * stride..][..stride];
         Self {
@@ -482,7 +598,7 @@ impl<'a> Rows<'a> {
     }
 
     fn sample(&self, x: Tap) -> u64 {
-        let line = |row: &[Rgba8Pixel]| x.blend(packed(row[x.low]), packed(row[x.high]));
+        let line = |row: &[P]| x.blend(row[x.low].packed(), row[x.high].packed());
         ((self.y.blend(line(self.top), line(self.bottom)) + CHANNELS * 2048) >> 12) & MASK
     }
 }
@@ -520,18 +636,18 @@ impl Projection {
             });
             (Self::integrate(page, cx, cy, scales), 1.)
         };
-        let axis = |length: usize, span: f32, centre: f32, samples: u32| {
-            let step = span / length as f32;
-            (0..length)
+        let taps = |axis: Axis, span: f32, centre: f32, samples: u32| {
+            let step = span / axis.size;
+            (0..axis.length as usize)
                 .map(|i| {
-                    let d = (i as f32 + 0.5).mul_add(step, -centre);
+                    let d = (axis.place(i) + 0.5).mul_add(step, -centre);
                     Tap::at(d.mul_add(scale, centre - 0.5), samples as usize)
                 })
                 .collect()
         };
         Self {
-            columns: axis(canvas.width, w, cx, page.width()),
-            rows: axis(canvas.height, h, cy, page.height()),
+            columns: taps(canvas.across, w, cx, page.width()),
+            rows: taps(canvas.down, h, cy, page.height()),
             pixels,
         }
     }
@@ -602,13 +718,14 @@ fn share_rows<P: Send>(pixels: &mut [P], width: usize, draw: impl Fn(usize, &mut
 }
 
 struct Canvas<'a> {
-    width: usize,
-    height: usize,
+    across: Axis,
+    down: Axis,
+    // The height of one of the window's pixels in the score's 1080 lines.
     unit: f32,
     pixels: &'a mut [Rgb8Pixel],
 }
 
-/// The pixels a square around a pose can touch, with its centre in pixels.
+/// The pixels a square around a pose can touch, with its centre as a place in the window.
 struct Area {
     x: f32,
     y: f32,
@@ -616,22 +733,39 @@ struct Area {
     columns: Range<usize>,
 }
 
-impl Canvas<'_> {
+impl<'a> Canvas<'a> {
+    fn new(across: Axis, down: Axis, pixels: &'a mut [Rgb8Pixel]) -> Self {
+        Self {
+            across,
+            down,
+            unit: 1080. / down.size,
+            pixels,
+        }
+    }
+
+    /// The height of a drawn pixel in the score's 1080 lines.
+    fn pitch(&self) -> f32 {
+        self.unit * self.down.step
+    }
+
     fn area(&self, cx: f32, cy: f32, radius: f32) -> Area {
-        let x = (self.width as f32 - 1.).mul_add(0.5, cx / self.unit);
-        let y = (self.height as f32 - 1.).mul_add(0.5, cy / self.unit);
+        let &Self { across, down, .. } = self;
+        let x = (across.size - 1.).mul_add(0.5, cx / self.unit);
+        let y = (down.size - 1.).mul_add(0.5, cy / self.unit);
         let reach = radius / self.unit;
-        let within = |pixel: f32, length: usize| (pixel as usize).min(length);
+        let within = |pixel: f32, axis: Axis| (pixel as usize).min(axis.length as usize);
         Area {
             x,
             y,
-            rows: within((y - reach).ceil(), self.height)..within(y + reach + 1., self.height),
-            columns: within(x - reach, self.width)..within((x + reach).ceil(), self.width),
+            rows: within(down.index(y - reach).ceil(), down)
+                ..within(down.index(y + reach) + 1., down),
+            columns: within(across.index(x - reach), across)
+                ..within(across.index(x + reach).ceil(), across),
         }
     }
 
     fn draw_rows(&mut self, rows: Range<usize>, draw: impl Fn(usize, &mut [Rgb8Pixel]) + Sync) {
-        let width = self.width;
+        let width = self.across.length as usize;
         let pixels = &mut self.pixels[rows.start * width..rows.end * width];
         share_rows(pixels, width, |row, line| draw(rows.start + row, line));
     }
@@ -643,7 +777,7 @@ impl Canvas<'_> {
         radius: f32,
         shade: impl Fn(f32, f32, Ink) -> Ink + Sync,
     ) {
-        let unit = self.unit;
+        let (across, down, unit) = (self.across, self.down, self.unit);
         let Area {
             x: origin_x,
             y: origin_y,
@@ -651,9 +785,9 @@ impl Canvas<'_> {
             columns,
         } = self.area(cx, cy, radius);
         self.draw_rows(rows, |row, line| {
-            let y = (row as f32 - origin_y) * unit;
+            let y = (down.place(row) - origin_y) * unit;
             for (column, pixel) in line[columns.clone()].iter_mut().enumerate() {
-                let x = ((columns.start + column) as f32 - origin_x) * unit;
+                let x = (across.place(columns.start + column) - origin_x) * unit;
                 *pixel = opaque(shade(x, y, rgb(*pixel)));
             }
         });
@@ -698,7 +832,8 @@ impl Canvas<'_> {
         // Keep even the finer footprint wide enough for adjacent samples
         // to overlap at the far corner of an ultrawide window, and for
         // adjacent pixels to overlap on a distant page.
-        let spacing = (2. * extent / MAX_RAYS as f32).max(1. / zoom).max(1.);
+        let pitch = self.down.step * h / self.down.size;
+        let spacing = (2. * extent / MAX_RAYS as f32).max(pitch / zoom).max(1.);
         let last = lens.levels.len() - 1;
         let detail = defocus
             .max(sweep.min(grid))
@@ -716,7 +851,7 @@ impl Canvas<'_> {
         });
         let weight = (detail.fract() * 4096.).round() as u64;
         let exposed: [_; 256] = std::array::from_fn(|c| (c as f32 * exposure).round() as u8);
-        let projected = |a: &Rows<'_>, b: &Rows<'_>, column: usize| {
+        let projected = |a: &Rows<'_, _>, b: &Rows<'_, _>, column: usize| {
             let p = a.sample(fine.columns[column]);
             let q = b.sample(coarse.columns[column]);
             let sum = p * (4096 - weight) + q * weight;
@@ -731,7 +866,7 @@ impl Canvas<'_> {
             )
         };
         if whole {
-            self.draw_rows(0..self.height, |row, line| {
+            self.draw_rows(0..self.down.length as usize, |row, line| {
                 let (a, b) = sources(row);
                 for (column, pixel) in line.iter_mut().enumerate() {
                     *pixel = projected(&a, &b, column);
@@ -740,17 +875,17 @@ impl Canvas<'_> {
             return;
         }
         self.pixels.fill(opaque(DARK));
-        let unit = self.unit;
+        let (across, down, unit) = (self.across, self.down, self.unit);
         let opacity = ease(t, 155., 166.);
-        let feather = (1.5 * unit / pose.radius).max(0.012);
+        let feather = (1.5 * self.pitch() / pose.radius).max(0.012);
         let upright = pose.upright();
         let area = self.area(pose.x, pose.y, aperture);
         self.draw_rows(area.rows, |row, line| {
             let (a, b) = sources(row);
-            let y = (row as f32 - area.y) * unit;
+            let y = (down.place(row) - area.y) * unit;
             for (column, pixel) in line[area.columns.clone()].iter_mut().enumerate() {
                 let column = area.columns.start + column;
-                let (u, v) = upright((column as f32 - area.x) * unit, y);
+                let (u, v) = upright((across.place(column) - area.x) * unit, y);
                 let edge = hexagon(u, v);
                 if edge < 0. {
                     let mask = opacity * (1. - ease(edge, -feather, 0.));
@@ -789,6 +924,152 @@ fn sample(map: &Map, x: f32, y: f32) -> Ink {
 mod tests {
     use super::*;
 
+    /// A canvas over every pixel of `output`.
+    fn whole(output: &mut Map) -> Canvas<'_> {
+        let [across, down] =
+            [output.width(), output.height()].map(|length| Axis::new(length as f32, 0., 1.));
+        Canvas::new(across, down, output.make_mut_slice())
+    }
+
+    /// A lens on a page of white and dark lines, three pixels thick.
+    fn ruled(width: u32, height: u32) -> Lens {
+        let mut page = Page::new(width, height);
+        for (i, pixel) in (0_u32..).zip(page.make_mut_slice()) {
+            *pixel = if i % width % 120 < 3 {
+                Rgba8Pixel::new(20, 10, 30, 255)
+            } else if i / width % 90 < 3 {
+                Rgba8Pixel::new(255, 255, 255, 255)
+            } else {
+                Rgba8Pixel::new(96, 54, 104, 255)
+            };
+        }
+        let mut lens = Lens::default();
+        lens.focus_on(Some(page));
+        lens
+    }
+
+    #[test]
+    fn a_large_window_draws_the_push_with_the_pixels_of_a_small_one() {
+        let drawn = |size, inset, t| {
+            let stage = Stage { size, inset };
+            stage.axes(stage.drawn_step(t)).map(|axis| axis.length)
+        };
+        for (size, push) in [
+            ([760., 560.], [760, 560]),
+            ([1000., 680.], [1000, 680]),
+            ([1250., 850.], [1000, 680]),
+            ([1920., 1080.], [1099, 618]),
+            ([2560., 1440.], [1099, 618]),
+            ([3840., 2160.], [1099, 618]),
+        ] {
+            let all = size.map(|side| side as u32);
+            for (t, expected) in [
+                (163.99, all),
+                (164., push),
+                (179.99, push),
+                (180., all),
+                (185., all),
+            ] {
+                assert_eq!(drawn(size, [0.; 2], t), expected, "{size:?} at {t}");
+            }
+        }
+        assert_eq!(drawn([2160.; 2], [405.; 2], 148.), [1350; 2]);
+        // An 8K window is never drawn whole.
+        assert_eq!(drawn([7680., 4320.], [0.; 2], 180.), [3840, 2160]);
+        assert_eq!(drawn([7680., 4320.], [0.; 2], 170.), [1099, 618]);
+        // A width a hair under its pixels, as a fractional display scale gives it.
+        assert_eq!(drawn([1249.9999, 850.], [0.; 2], 150.), [1250, 850]);
+    }
+
+    #[test]
+    fn an_enlarged_picture_runs_evenly_between_its_pixels() {
+        let mut small = Map::new(2, 2);
+        for (pixel, level) in small.make_mut_slice().iter_mut().zip([0, 64, 128, 192]) {
+            *pixel = Rgb8Pixel::new(level, 0, 255);
+        }
+        let large = enlarge(&small, 4, 4);
+        let rows = [
+            [0, 16, 48, 64],
+            [32, 48, 80, 96],
+            [96, 112, 144, 160],
+            [128, 144, 176, 192],
+        ];
+        let expected: Vec<_> = rows
+            .as_flattened()
+            .iter()
+            .map(|&level| Rgb8Pixel::new(level, 0, 255))
+            .collect();
+        assert_eq!(large.as_slice(), expected);
+    }
+
+    #[test]
+    fn the_stage_around_the_weave_leaves_out_only_bare_ground() {
+        let art = Contours::load();
+        let ground = Rgb8Pixel::new(31, 31, 43);
+        for (width, height, top) in [(760, 560, 105), (1000, 680, 127), (1250, 851, 159)] {
+            let lens = ruled(width, height);
+            for t in [83., 96., 115., 148., 153.9, 154., 156., 160., 163.99] {
+                let stage_width = if t < 154. { height } else { width };
+                let left = (stage_width - height) / 2 + top;
+                let size = [stage_width, height].map(|side| side as f32);
+                let draw = |inset| art.draw(120., t, Stage { size, inset }, &lens, false);
+                let all = draw([0.; 2]);
+                let middle = draw([left, top].map(|side| side as f32));
+                assert_eq!(
+                    [middle.width(), middle.height()],
+                    [stage_width - 2 * left, height - 2 * top]
+                );
+                let mut kept = middle.as_slice().iter();
+                for (i, pixel) in (0_u32..).zip(all.as_slice()) {
+                    let (x, y) = (i % stage_width, i / stage_width);
+                    let inside =
+                        (left..stage_width - left).contains(&x) && (top..height - top).contains(&y);
+                    let shown = if inside {
+                        kept.next().unwrap()
+                    } else {
+                        &ground
+                    };
+                    assert_eq!(shown, pixel, "{width}x{height} at {t}: {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_push_looks_the_same_drawn_small_and_enlarged() {
+        let art = Contours::load();
+        let (width, height) = (1920, 1080);
+        let lens = ruled(width, height);
+        let stage = Stage {
+            size: [1920., 1080.],
+            inset: [0.; 2],
+        };
+        // Repeating the nearest pixel instead is off by 43, 14 and 11.
+        for (t, most) in [(164., 20), (170., 8), (179.9, 8)] {
+            let mut full = Map::new(width, height);
+            let mut canvas = whole(&mut full);
+            let pose = Pose::at(t);
+            canvas.reveal(&lens, t, &pose);
+            if t < 176. {
+                art.ribbons(&mut canvas, 150., t, &pose);
+            }
+            let shown = art.draw(150., t, stage, &lens, false);
+            assert_eq!([shown.width(), shown.height()], [width, height]);
+            let furthest = (shown.as_slice().iter().zip(full.as_slice()))
+                .map(|(a, b)| {
+                    let channels = [(a.r, b.r), (a.g, b.g), (a.b, b.b)];
+                    channels.map(|(a, b)| a.abs_diff(b)).into_iter().max()
+                })
+                .max()
+                .flatten();
+            assert!(furthest <= Some(most), "{t}: {furthest:?}");
+            // A renderer that enlarges smoothly gets the small picture itself.
+            let small = art.draw(150., t, stage, &lens, true);
+            assert_eq!([small.width(), small.height()], [1099, 618]);
+            assert_eq!(enlarge(&small, width, height).as_slice(), shown.as_slice());
+        }
+    }
+
     #[test]
     fn contraction_reverses_at_the_last_tip_before_the_push() {
         for (phase, radius) in [(153., 73.619), (154., 73.14), (155., 75.785)] {
@@ -802,12 +1083,7 @@ mod tests {
         for (width, height) in [(1, 1), (1, 9), (9, 1), (719, 17), (720, 17), (721, 17)] {
             let mut page = Page::new(width, height);
             let mut output = Map::new(width, height);
-            let mut canvas = Canvas {
-                width: width as usize,
-                height: height as usize,
-                unit: 1080. / height as f32,
-                pixels: output.make_mut_slice(),
-            };
+            let mut canvas = whole(&mut output);
             for (r, g, b) in [(255, 0, 128), (0, 255, 1), (17, 53, 255)] {
                 page.make_mut_slice().fill(Rgba8Pixel::new(r, g, b, 255));
                 for phase in [185., 186.] {
@@ -854,12 +1130,7 @@ mod tests {
             row.fill(Rgba8Pixel::new(0, green, 0, 255));
         }
         let mut output = Map::new(720, 540);
-        let mut canvas = Canvas {
-            width: 720,
-            height: 540,
-            unit: 2.,
-            pixels: output.make_mut_slice(),
-        };
+        let mut canvas = whole(&mut output);
         let mut lens = Lens::default();
         lens.focus_on(Some(page));
         canvas.reveal(&lens, 165., &Pose::at(165.));
@@ -883,12 +1154,7 @@ mod tests {
         let mut lens = Lens::default();
         lens.focus_on(Some(page));
         let mut output = Map::new(720, 540);
-        let mut canvas = Canvas {
-            width: 720,
-            height: 540,
-            unit: 2.,
-            pixels: output.make_mut_slice(),
-        };
+        let mut canvas = whole(&mut output);
         let ground = Rgb8Pixel::new(31, 31, 43);
         // From the score: the star's centre and radius in units of two to a pixel, and
         // a floor for the contrast of a page 2, 9, 43 and 98 percent lit.
@@ -929,12 +1195,7 @@ mod tests {
             row[444..447].fill(Rgba8Pixel::new(255, 255, 255, 255));
         }
         let mut output = Map::new(720, 486);
-        let mut canvas = Canvas {
-            width: 720,
-            height: 486,
-            unit: 1080. / 486.,
-            pixels: output.make_mut_slice(),
-        };
+        let mut canvas = whole(&mut output);
         // At the horizontal focus line the stroke 85 px right of centre
         // projects from about 95 to 150 px at the height of the push.
         let mut lens = Lens::default();

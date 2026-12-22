@@ -17,7 +17,10 @@ export global Opening {
     callback can-open() -> bool;
     callback capture() -> image;
     callback release-art();
-    pure callback draw(frame: float, phase: float, width: float, height: float, page: image) -> image;
+    /// Draws a stage of `width` by `height` pixels without its outermost `left` and `top` pixels
+    /// on each side.
+    pure callback draw(frame: float, phase: float, width: float, height: float,
+        left: float, top: float, page: image) -> image;
 
     public pure function ease(t: float, start: float, end: float) -> float {
         let u = clamp((t - start) / (end - start), 0, 1);
