@@ -58,7 +58,15 @@ fn losing_the_lock_after_the_plan_prevents_a_loading_view_change() {
 /// At the first report nothing was written yet; at the second one a download already was.
 #[test]
 fn a_tools_folder_that_changes_during_a_setup_gets_no_write_and_no_start() {
-    for (at, replaced) in [(0, false), (0, true), (1, false), (1, true)] {
+    for (at, replaced, chained) in [
+        (0, false, false),
+        (0, true, false),
+        (1, false, false),
+        (1, true, false),
+        (0, false, true),
+        (1, false, true),
+        (1, true, true),
+    ] {
         let fixture = Fixture::new("moved-tools");
         let root = &fixture.scratch.0;
         let [first, second, aside] = ["first", "second", "aside"].map(|name| root.join(name));
@@ -66,7 +74,13 @@ fn a_tools_folder_that_changes_during_a_setup_gets_no_write_and_no_start() {
         fs::create_dir_all(second.join(".mods")).unwrap();
         fs::write(second.join(".mods/keep"), b"unrelated").unwrap();
         let link = fixture.data.join("tools");
-        symlink(&first, &link).unwrap();
+        let hop = root.join("hop");
+        if chained {
+            symlink(&hop, &link).unwrap();
+            symlink(&first, &hop).unwrap();
+        } else {
+            symlink(&first, &link).unwrap();
+        }
         let mut files = fixture.files();
         let ready = fixture.prepare(&files, &mut Vec::new()).unwrap();
         assert!(ready.larp_exe.starts_with(&first));
@@ -97,6 +111,9 @@ fn a_tools_folder_that_changes_during_a_setup_gets_no_write_and_no_start() {
                     if replaced {
                         fs::rename(&first, &aside).unwrap();
                         fs::rename(&second, &first).unwrap();
+                    } else if chained {
+                        fs::remove_file(&hop).unwrap();
+                        symlink(&second, &hop).unwrap();
                     } else {
                         fs::remove_file(&link).unwrap();
                         symlink(&second, &link).unwrap();

@@ -69,7 +69,7 @@ pub enum Error {
     Edited(String),
     #[error("the mod {name:?} has lost its file {file:?}: remove it and add it again")]
     Missing { name: String, file: String },
-    #[error("{} is a link, which is not followed", .0.display())]
+    #[error("{} is a link that cannot be followed", .0.display())]
     Linked(PathBuf),
     #[error("the link {} leads to {}, which is no folder", link.display(), target.display())]
     LostTools { link: PathBuf, target: PathBuf },

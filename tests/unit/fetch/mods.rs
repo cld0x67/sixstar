@@ -233,7 +233,7 @@ fn replacing_the_store_during_a_download_never_redirects_publication_or_cleanup(
 
 #[test]
 fn a_tools_folder_that_changes_during_a_download_gets_no_mod() {
-    for replaced in [false, true] {
+    for (replaced, chained) in [(false, false), (true, false), (false, true), (true, true)] {
         let root = Scratch::new("mod-tools-move");
         let data = data(&root);
         let place = root.canonicalize().unwrap();
@@ -242,7 +242,13 @@ fn a_tools_folder_that_changes_during_a_download_gets_no_mod() {
         fs::create_dir_all(second.join(".mods")).unwrap();
         fs::write(second.join(".mods/keep"), b"not a mod").unwrap();
         let link = data.path().join("tools");
-        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let hop = place.join("hop");
+        if chained {
+            std::os::unix::fs::symlink(&hop, &link).unwrap();
+            std::os::unix::fs::symlink(&first, &hop).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&first, &link).unwrap();
+        }
         let server = Server::of(b"first");
         let entry = package(&server, b"first", Kind::Plain, &["kit.asi"]);
         let mut moved = false;
@@ -259,6 +265,9 @@ fn a_tools_folder_that_changes_during_a_download_gets_no_mod() {
                     if replaced {
                         fs::rename(&first, &aside).unwrap();
                         fs::rename(&second, &first).unwrap();
+                    } else if chained {
+                        fs::remove_file(&hop).unwrap();
+                        std::os::unix::fs::symlink(&second, &hop).unwrap();
                     } else {
                         fs::remove_file(&link).unwrap();
                         std::os::unix::fs::symlink(&second, &link).unwrap();

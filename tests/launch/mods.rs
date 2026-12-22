@@ -595,9 +595,19 @@ fn a_tools_folder_moved_behind_a_link_plays_both_ways_and_a_lost_one_is_named() 
 /// The last moment a start can still be refused: everything is ready, and the game is not started.
 #[test]
 fn a_tools_folder_that_changes_after_the_setup_starts_nothing() {
-    for replaced in [false, true] {
+    for (replaced, chained) in [(false, false), (true, false), (false, true)] {
         let fixture = installed();
         let place = move_tools_behind_a_link(&fixture);
+        let (link, aside, hop) = (
+            fixture.path("data/tools"),
+            fixture.path("aside"),
+            fixture.path("hop"),
+        );
+        if chained {
+            std::os::unix::fs::symlink(&place, &hop).unwrap();
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&hop, &link).unwrap();
+        }
         let planned = plan_on(
             true,
             None,
@@ -614,7 +624,6 @@ fn a_tools_folder_that_changes_after_the_setup_starts_nothing() {
         .expect("a start behind the link");
         assert!(executable(&planned.start).starts_with(&place));
         assert!(planned.start.program.starts_with(&place));
-        let (link, aside) = (fixture.path("data/tools"), fixture.path("aside"));
         // The same files at both places: only which folder it is tells them apart.
         let copied = std::process::Command::new("cp")
             .arg("-a")
@@ -625,6 +634,9 @@ fn a_tools_folder_that_changes_after_the_setup_starts_nothing() {
         if replaced {
             fs::rename(&place, &aside).unwrap();
             fs::rename(fixture.path("other"), &place).unwrap();
+        } else if chained {
+            fs::rename(&hop, &aside).unwrap();
+            std::os::unix::fs::symlink(fixture.path("other"), &hop).unwrap();
         } else {
             fs::rename(&link, &aside).unwrap();
             std::os::unix::fs::symlink(fixture.path("other"), &link).unwrap();
@@ -642,6 +654,9 @@ fn a_tools_folder_that_changes_after_the_setup_starts_nothing() {
         if replaced {
             fs::rename(&place, fixture.path("other")).unwrap();
             fs::rename(&aside, &place).unwrap();
+        } else if chained {
+            fs::remove_file(&hop).unwrap();
+            fs::rename(&aside, &hop).unwrap();
         } else {
             fs::remove_file(&link).unwrap();
             fs::rename(&aside, &link).unwrap();

@@ -1220,7 +1220,7 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         }
         Error::Linked(path) => {
             return format!(
-                "{} is a link that SixStar doesn't follow. Use the real file or folder instead.",
+                "{} is a link that can't be used. Use the real file or folder instead.",
                 mod_place(path)
             );
         }

@@ -364,19 +364,47 @@ fn an_empty_mods_folder_made_by_hand_gives_way_to_an_enabled_mod() {
     }
 }
 
-/// A link there leads the game to files nobody checked.
+/// A link at the mods place a person made by hand, beside the executable or at the root: it
+/// loads while no mod is on and stays as it is, and with a mod on Play names the conflict.
 #[test]
-fn a_mods_link_made_by_hand_is_named() {
-    let fixture = Fixture::new();
-    let build = build(&fixture, "square", "square.exe");
-    let place = view(&fixture, &build);
-    let own = write(&fixture.root, "own/own.asi", b"own");
-    symlink(own.parent().unwrap(), &place).unwrap();
-    assert!(matches!(
-        prepare(&fixture, &build),
-        Err(SetupError::Mods(Error::Linked(path))) if path == place
-    ));
-    assert_eq!(fs::read(own).unwrap(), b"own");
+fn a_mods_link_made_by_hand_starts_until_a_mod_is_on() {
+    for (id, exe, path) in [
+        ("square", "square.exe", "mods"),
+        ("round", "bin/core.exe", "bin/mods"),
+        ("tall", "bin/core.exe", "mods"),
+    ] {
+        let fixture = Fixture::new();
+        let build = build(&fixture, id, exe);
+        let started = prepare(&fixture, &build).unwrap();
+        let ready = started
+            .ancestors()
+            .nth(Path::new(exe).components().count())
+            .unwrap();
+        let place = ready.join(path);
+        let own = write(&fixture.root, "own/own.asi", b"own");
+        let target = own.parent().unwrap();
+        symlink(target, &place).unwrap();
+        assert_eq!(prepare(&fixture, &build).unwrap(), started);
+        assert_eq!(fs::read_link(&place).unwrap(), target.to_path_buf());
+        assert_eq!(fs::read(&own).unwrap(), b"own");
+        let store = fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        assert!(matches!(
+            prepare(&fixture, &build),
+            Err(SetupError::Mods(Error::OwnFolder(at))) if at == place
+        ));
+        let off = mods::set_enabled(&fixture.data, &store.installed()[0], false).unwrap();
+        assert_eq!(prepare(&fixture, &build).unwrap(), started);
+        assert_eq!(fs::read_link(&place).unwrap(), target.to_path_buf());
+        assert_eq!(fs::read(&own).unwrap(), b"own");
+        mods::set_enabled(&fixture.data, &off.installed()[0], true).unwrap();
+        let moved = fixture.root.join("moved");
+        fs::rename(&place, &moved).unwrap();
+        assert_eq!(
+            fs::read(view(&fixture, &build).join("one.asi")).unwrap(),
+            b"one"
+        );
+        assert_eq!(fs::read(moved.join("own.asi")).unwrap(), b"own");
+    }
 }
 
 /// The loading view is one folder for a release without mods of its own, reached through a link,

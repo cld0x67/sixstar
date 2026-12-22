@@ -527,8 +527,6 @@ fn a_tools_link_that_leads_to_no_folder_of_its_own_is_named() {
     let far = root.join("far");
     fs::create_dir_all(far.join("inner")).unwrap();
     let file = write(root, "file", b"a file");
-    let hop = root.join("hop");
-    symlink(&far, &hop).unwrap();
     let game = fixture.data.path().join("game");
     fs::create_dir_all(&game).unwrap();
     let link = fixture.data.path().join("tools");
@@ -536,11 +534,9 @@ fn a_tools_link_that_leads_to_no_folder_of_its_own_is_named() {
     let lost = |error: &Error, path: &Path| matches!(error, Error::LostTools { link: at, target } if *at == link && target == path);
     let linked = |error: &Error, path: &Path| matches!(error, Error::Linked(at) if at == path);
     let taken = |error: &Error, path: &Path| matches!(error, Error::TakenTools(at) if at == path);
-    let cases: [(PathBuf, PathBuf, Named<'_>); 8] = [
+    let cases: [(PathBuf, PathBuf, Named<'_>); 6] = [
         (root.join("absent"), root.join("absent"), &lost),
         (file.clone(), file.clone(), &lost),
-        (hop.clone(), hop.clone(), &linked),
-        (hop.join("inner"), hop.clone(), &linked),
         (link.clone(), link.clone(), &linked),
         (root.join("original"), root.join("original"), &taken),
         (game.clone(), game, &taken),
@@ -578,12 +574,110 @@ fn a_tools_link_that_leads_to_no_folder_of_its_own_is_named() {
         fs::remove_file(&link).unwrap();
     }
     assert_eq!(fs::read(file).unwrap(), b"a file");
+    // A loop going through another link names the link at `tools`.
+    let back = root.join("back");
+    symlink(&link, &back).unwrap();
+    symlink(&back, &link).unwrap();
+    let chosen = mods::inspect(&mod_file).unwrap();
+    for error in [
+        chosen
+            .import(&fixture.data, &Cancel::default())
+            .unwrap_err(),
+        match prepared(&fixture.data, root) {
+            Err(SetupError::Mods(error)) => error,
+            other => panic!("a loop: {other:?}"),
+        },
+    ] {
+        assert!(linked(&error, &link), "{error:?}");
+    }
+    fs::remove_file(&back).unwrap();
+    fs::remove_file(&link).unwrap();
     // Pointed at a folder of its own again, by a path below the data folder's own parent.
     symlink("../far/inner", &link).unwrap();
     fixture.add(&mod_file);
     let view = prepared_view(&fixture.data, root);
     assert!(view.starts_with(far.join("inner")));
     assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+}
+
+/// The way from `tools` may go through a link to a link and through a linked folder above the
+/// target; the folder it ends in is held for the operation, between operations too.
+#[test]
+fn a_tools_link_through_more_links_is_followed_once_and_held() {
+    for (through, inner) in [
+        ("a link to a link", None),
+        ("a linked folder above the target", Some("inner")),
+    ] {
+        let fixture = Fixture::new();
+        let root = &fixture.root;
+        let far = root.join("far");
+        fs::create_dir_all(far.join("inner")).unwrap();
+        let hop = root.join("hop");
+        symlink(&far, &hop).unwrap();
+        let link = fixture.data.path().join("tools");
+        let place = match inner {
+            None => {
+                symlink(&hop, &link).unwrap();
+                far
+            }
+            Some(inner) => {
+                symlink(hop.join(inner), &link).unwrap();
+                far.join(inner)
+            }
+        };
+        let mod_file = write(root, "one.dll", b"one");
+        fixture.add(&mod_file);
+        let view = prepared_view(&fixture.data, root);
+        assert!(view.starts_with(&place), "{through}: {}", view.display());
+        assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+        assert_eq!(
+            fs::read_link(&view).unwrap(),
+            place.join(".mods/current/active"),
+            "{through}"
+        );
+        assert_eq!(
+            mods::remove(&fixture.data, &fixture.store().installed()[0]).unwrap(),
+            Store::default()
+        );
+        assert_eq!(fixture.store(), Store::default());
+    }
+    // A link in the middle moved to another folder between two operations: only the store at
+    // the new final folder counts, and the old one stays as it was.
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    let far = root.join("far");
+    let second = root.join("second");
+    for folder in [&far, &second] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let hop = root.join("hop");
+    symlink(&far, &hop).unwrap();
+    symlink(&hop, fixture.data.path().join("tools")).unwrap();
+    let mod_file = write(root, "one.dll", b"one");
+    let kept = fixture.add(&mod_file);
+    assert_eq!(kept.installed().len(), 1);
+    let view = prepared_view(&fixture.data, root);
+    assert!(view.starts_with(&far));
+    assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+    let untouched = entries(&far);
+    fs::remove_file(&hop).unwrap();
+    symlink(&second, &hop).unwrap();
+    assert_eq!(fixture.store(), Store::default());
+    let on = fixture.add(&mod_file);
+    assert_eq!(on.installed().len(), 1);
+    let view = prepared_view(&fixture.data, root);
+    assert!(view.starts_with(&second));
+    assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+    assert_eq!(
+        fs::read_link(&view).unwrap(),
+        second.join(".mods/current/active")
+    );
+    assert_eq!(entries(&far), untouched);
+    assert_eq!(
+        mods::remove(&fixture.data, &on.installed()[0]).unwrap(),
+        Store::default()
+    );
+    assert_eq!(fixture.store(), Store::default());
 }
 
 /// Everything below a folder, by its path.
@@ -603,7 +697,7 @@ fn entries(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The one link at `tools` is followed; each part of the store that is one is refused.
+/// The way through links at `tools` is followed; each part of the store that is a link is refused.
 #[test]
 fn a_link_in_the_store_or_in_a_mod_is_named_also_behind_a_linked_tools_folder() {
     for behind_a_link in [false, true] {

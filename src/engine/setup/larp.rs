@@ -81,6 +81,7 @@ pub(super) fn prepare_build(
     }
     let ready = folders.join(name);
     let exe = ready.join(executable);
+    tools.check()?;
     let mut path = tools.path().to_owned();
     for part in folders.strip_prefix(&path).map_err(|_| mods::Error::Path)? {
         let parent = mods::directory(&path).map_err(|source| on_disk(&path, source))?;
@@ -140,7 +141,6 @@ pub(super) fn prepare_build(
             if beside == Owner::Launcher {
                 layout.refresh(&view, &release, &current, &target)?;
             }
-            target.check()?;
             slot.check()?;
             return Ok(exe);
         }
@@ -205,11 +205,11 @@ fn owner(view: &Path, release: &Path, current: Option<&Path>) -> Result<Owner, S
     };
     if meta.is_symlink() {
         let target = fs::read_link(view).map_err(|source| on_disk(view, source))?;
-        return if target == release || Some(target.as_path()) == current {
-            Ok(Owner::Launcher)
+        return Ok(if target == release || Some(target.as_path()) == current {
+            Owner::Launcher
         } else {
-            Err(mods::Error::Linked(view.to_owned()).into())
-        };
+            Owner::Person
+        });
     }
     if !meta.is_dir() {
         return Ok(Owner::Person);
@@ -388,6 +388,7 @@ impl ModLayout {
         slot: &Slot<'_>,
     ) -> Result<(), SetupError> {
         if self.matches(view)? {
+            slot.check()?;
             return Ok(());
         }
         let parent = view.parent().ok_or(mods::Error::Path)?;

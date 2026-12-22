@@ -468,6 +468,7 @@ impl Transaction {
         data.check_location().map_err(Error::GameState)?;
         let guard = lock(data.path())?;
         let tools = tools.made()?;
+        tools.check()?;
         let root = tools.store();
         match fs::DirBuilder::new().create(&root) {
             Ok(()) => directory(tools.path())?.sync_all()?,
