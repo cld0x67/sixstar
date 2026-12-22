@@ -45,6 +45,9 @@ mod rest;
 mod search;
 #[cfg(target_os = "linux")]
 mod settings;
+#[cfg(windows)]
+#[path = "../support/stand_in.rs"]
+mod stand_in;
 mod systems;
 #[cfg(target_os = "linux")]
 #[path = "../sandbox/trees.rs"]

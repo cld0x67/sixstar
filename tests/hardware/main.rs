@@ -19,4 +19,7 @@ mod program;
 #[cfg(target_os = "linux")]
 mod specs;
 #[cfg(windows)]
+#[path = "../support/stand_in.rs"]
+mod stand_in;
+#[cfg(windows)]
 mod windows;

@@ -37,6 +37,9 @@ mod recording;
 mod signals;
 #[cfg(target_os = "linux")]
 mod sound;
+#[cfg(windows)]
+#[path = "../support/stand_in.rs"]
+mod stand_in;
 #[cfg(target_os = "linux")]
 mod start;
 #[cfg(target_os = "linux")]

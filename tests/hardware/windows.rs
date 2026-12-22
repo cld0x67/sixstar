@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,8 +21,9 @@ use sixstar::engine::setup::Files;
 use sixstar::engine::update::Updates;
 use tempfile::TempDir;
 
+use crate::stand_in;
+
 const GIB: u64 = 1 << 30;
-const STAND_IN: &str = "tests/hardware/windows_stand_in.rs";
 const RUNTIME: [&str; 3] = ["MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"];
 const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
@@ -92,38 +93,14 @@ fn answer(build: Option<u32>, adapters: &[Adapter]) -> String {
     json!({"Adapters": {"build": build, "adapters": adapters}}).to_string()
 }
 
-/// The stand-in, built once for the host under a name its source decides, so that an edit builds
-/// it anew.
+/// The desks place byte-sized runtime DLLs beside the stand-in as larp's package does, so the
+/// stand-in must not load the system runtime from there.
 fn stand_in() -> PathBuf {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(STAND_IN);
-    let text = fs::read(&source).expect("read the stand-in's source");
-    let key = text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("stand-in-{key:016x}.exe"));
-    if !built.is_file() {
-        let fresh = built.with_file_name(format!("stand-in-{key:016x}-{}.exe", process::id()));
-        // The desks place byte-sized runtime DLLs beside the stand-in as larp's package does, so
-        // the stand-in must not load the system runtime from there.
-        let status = Command::new("rustc")
-            .args([
-                "--edition",
-                "2024",
-                "-C",
-                "target-feature=+crt-static",
-                "-o",
-            ])
-            .arg(&fresh)
-            .arg(&source)
-            .status()
-            .expect("start rustc");
-        assert!(status.success(), "rustc: {status}");
-        // Another test may have built the same program meanwhile.
-        if fs::rename(&fresh, &built).is_err() {
-            assert!(built.is_file(), "the stand-in is nowhere");
-        }
-    }
-    built
+    stand_in::built(
+        "tests/hardware/windows_stand_in.rs",
+        "stand-in",
+        &["-C", "target-feature=+crt-static"],
+    )
 }
 
 /// A computer in a folder: a stand-in for the launcher beside its orders, a `System32` with the

@@ -6,7 +6,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,33 +18,13 @@ use sixstar::engine::state::Settings;
 use sixstar::engine::watch::{Crash, Verdict};
 use tempfile::TempDir;
 
-const PROBE: &str = "tests/launch/windows_probe.rs";
+use crate::stand_in;
+
 /// The folder of a fixture that a launcher started by a test reads.
 const ROOT: &str = "SIXSTAR_TEST_ROOT";
 
-/// The probe, built once for the host under a name its source decides.
 fn probe() -> PathBuf {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(PROBE);
-    let text = fs::read(&source).expect("read the probe's source");
-    let key = text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let built = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("probe-{key:016x}.exe"));
-    if !built.is_file() {
-        let fresh = built.with_file_name(format!("probe-{key:016x}-{}.exe", process::id()));
-        let status = Command::new("rustc")
-            .args(["--edition", "2024", "-o"])
-            .arg(&fresh)
-            .arg(&source)
-            .status()
-            .expect("start rustc");
-        assert!(status.success(), "rustc: {status}");
-        // Another test may have built the same program meanwhile.
-        if fs::rename(&fresh, &built).is_err() {
-            assert!(built.is_file(), "the probe is nowhere");
-        }
-    }
-    built
+    stand_in::built("tests/launch/windows_probe.rs", "probe", &[])
 }
 
 /// A data folder with a finished setup whose `larp.exe` is the probe, and a game folder.

@@ -460,7 +460,7 @@ mod windows {
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
-    use std::process::{self, Command};
+    use std::process;
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -486,7 +486,7 @@ mod windows {
     use crate::official::{
         answer, asked_for, larp_package, place_larp_folder, place_packages, wait_requested, write,
     };
-    use crate::{FakeCheck, Home, Run, Setup};
+    use crate::{FakeCheck, Home, Run, Setup, stand_in};
 
     /// The larp folder of the packages that the built-in list names for an NVIDIA card: their
     /// versions, then the first 16 digits of their checksums.
@@ -727,38 +727,10 @@ mod windows {
         built("tests/launch/windows_probe.rs", "probe")
     }
 
-    /// A stand-in of other tests, built once for the host under a name its source decides. It
-    /// loads no runtime of the system's, which may lie beside it as a few bytes.
+    /// A stand-in of other tests. It loads no runtime of the system's, which may lie beside it as
+    /// a few bytes.
     fn built(source: &str, name: &str) -> PathBuf {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(source);
-        let text = fs::read(&source).expect("read the stand-in's source");
-        let key = text.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-        let built =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("launcher-{name}-{key:016x}.exe"));
-        if !built.is_file() {
-            let fresh =
-                built.with_file_name(format!("launcher-{name}-{key:016x}-{}.exe", process::id()));
-            let status = Command::new("rustc")
-                .args([
-                    "--edition",
-                    "2024",
-                    "-C",
-                    "target-feature=+crt-static",
-                    "-o",
-                ])
-                .arg(&fresh)
-                .arg(&source)
-                .status()
-                .expect("start rustc");
-            assert!(status.success(), "rustc: {status}");
-            // Another test may have built the same program meanwhile.
-            if fs::rename(&fresh, &built).is_err() {
-                assert!(built.is_file(), "the {name} is nowhere");
-            }
-        }
-        built
+        stand_in::built(source, name, &["-C", "target-feature=+crt-static"])
     }
 
     /// Play starts larp, here the probe that stands in for it, through Windows' start; a
