@@ -70,6 +70,7 @@ impl Fixture {
         let game = root.path().join("game");
         fs::create_dir_all(&game).expect("make the game folder");
         fs::write(game.join("game.exe"), b"MZ").expect("write the game's exe");
+        fs::write(game.join(find::CONFIG_FILE), b"<config/>").expect("write the game's config");
         let folders = Folders {
             config: root.path().join("config"),
             data: root.path().join("data"),
