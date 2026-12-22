@@ -23,6 +23,8 @@ use crate::engine::fetch::{
 use crate::engine::list::{self, Build};
 #[cfg(target_os = "linux")]
 use crate::engine::mods::{self, Tools};
+#[cfg(target_os = "linux")]
+use crate::engine::setup::{self, SetupError};
 use crate::engine::state::DataFolder;
 
 pub(crate) use release::{Pace, is_archive};
@@ -32,6 +34,7 @@ const INSTALLED: &str = ".installed.json";
 const INSTALLED_NEW: &str = ".installed.json.new";
 const CLAIM: &str = ".builds.lock";
 /// Below the tools.
+#[cfg(target_os = "linux")]
 const PREPARED: &str = ".setup/makers";
 
 /// The signed fields that identify which code the person agreed to install.
@@ -311,7 +314,8 @@ pub(crate) fn install_with(
     write_record(&folder, &record, cancel)?;
     place.check()?;
     clear_others(&folder, &slot);
-    clear_others(&prepared_folder(place.path(), key), &record.version);
+    // As above, a leftover goes with the next install.
+    if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
     // As [`installed`] names it, whatever a link at `tools` leads to.
     let root = match root.strip_prefix(place.path()) {
         Ok(inside) => data_folder.join(TOOLS).join(inside),
@@ -335,7 +339,7 @@ fn remove_in(data_folder: &Path, build: &Build) -> Result<(), InstallError> {
     let name = folder_name(build, key)?;
     let place = Place::find(data_folder)?;
     let _claim = Claim::acquire(place.path())?;
-    remove_files(&place, &name, key)
+    remove_files(&place, &name, key, Path::new(&build.executable))
 }
 
 /// Removes the installation a person was shown, and refuses when another one is published by now.
@@ -355,21 +359,27 @@ pub(crate) fn remove_confirmed(
             id: build.id.clone(),
         });
     }
-    remove_files(&place, &name, key)
+    remove_files(&place, &name, key, Path::new(&build.executable))
 }
 
 /// The caller holds the claim.
-fn remove_files(place: &Place, name: &str, key: Sha256) -> Result<(), InstallError> {
+fn remove_files(
+    place: &Place,
+    name: &str,
+    key: Sha256,
+    executable: &Path,
+) -> Result<(), InstallError> {
     let folder = place.path().join(name);
     place.check()?;
     // Without its record the build counts as not installed, whatever a kill leaves of the rest.
     remove_file(&folder.join(INSTALLED))?;
     remove_folder(&folder)?;
     place.check()?;
-    remove_folder(&prepared_folder(place.path(), key))
+    place.clear_prepared(key, executable, None)
 }
 
 /// Where the folders that `tools` starts this source's versions from lie.
+#[cfg(target_os = "linux")]
 pub(crate) fn prepared_folder(tools: &Path, key: Sha256) -> PathBuf {
     tools.join(PREPARED).join(key.to_string())
 }
@@ -398,6 +408,23 @@ impl Place {
     fn check(&self) -> Result<(), InstallError> {
         self.0.check().map_err(|error| refused(self.path(), error))
     }
+
+    /// Takes the start folders of the source's versions away, but the one of `kept` and any that
+    /// holds a file of the person's.
+    fn clear_prepared(
+        &self,
+        key: Sha256,
+        executable: &Path,
+        kept: Option<&str>,
+    ) -> Result<(), InstallError> {
+        let folder = prepared_folder(self.path(), key);
+        setup::clear_prepared(&folder, executable, kept).map_err(|error| match error {
+            SetupError::File { path, source } => InstallError::File { path, source },
+            SetupError::DiskFull { path } => InstallError::DiskFull { path },
+            SetupError::Mods(error) => refused(&folder, error),
+            other => on_disk(&folder, io::Error::other(other)),
+        })
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -418,6 +445,20 @@ impl Place {
         reason = "only Linux follows a link at `tools`"
     )]
     fn check(&self) -> Result<(), InstallError> {
+        Ok(())
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "only Linux starts a maker's build and has a folder for it"
+    )]
+    fn clear_prepared(
+        &self,
+        _key: Sha256,
+        _executable: &Path,
+        _kept: Option<&str>,
+    ) -> Result<(), InstallError> {
         Ok(())
     }
 }

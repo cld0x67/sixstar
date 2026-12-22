@@ -235,7 +235,7 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         let path = path.to_owned();
         move |source| StartError::File { path, source }
     };
-    let lock = GameLock::take(&start.data_folder)
+    let lock = GameLock::take_for_game(&start.data_folder)
         .map_err(file(&start.data_folder))?
         .ok_or(StartError::AlreadyRunning)?;
     for name in ["LARP_CACHE_DIR", "LARP_DATA_DIR"] {

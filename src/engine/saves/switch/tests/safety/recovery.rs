@@ -571,6 +571,96 @@ fn a_broken_safety_copy_never_releases_the_original_or_allows_a_start() {
     }
 }
 
+/// Gives the one record in the store what a restart of the computer gives its drive, another
+/// device number, wherever the record holds one, and the name that goes with its bytes. Returns the
+/// record as it was.
+fn restarted(base: &Path) -> serde_json::Value {
+    let holder = fs::read_dir(base)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_file() || path.join("switch.json").is_file())
+        .unwrap();
+    let record = if holder.is_file() {
+        holder.clone()
+    } else {
+        holder.join("switch.json")
+    };
+    let written: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let mut next = written.clone();
+    for name in ["installed", "parent", "work", "previous"] {
+        if let Some([device, _number]) = next[name].as_array_mut().map(Vec::as_mut_slice) {
+            *device = (device.as_u64().unwrap() + 1).into();
+        }
+    }
+    let bytes = serde_json::to_vec(&next).unwrap();
+    fs::write(&record, &bytes).unwrap();
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
+    let digest: [u8; 32] = digest.as_ref().try_into().unwrap();
+    let digest = crate::engine::fetch::Sha256::from(digest);
+    let name = holder.file_name().unwrap().to_str().unwrap();
+    let (kind, _old) = name.rsplit_once('-').unwrap();
+    let end = if record == holder { ".json" } else { "" };
+    fs::rename(&holder, base.join(format!("{kind}-{digest}{end}"))).unwrap();
+    written
+}
+
+#[test]
+fn a_restore_cut_off_before_a_restart_of_the_computer_is_finished_or_undone_after_it() {
+    #[derive(Clone, Copy, Debug)]
+    enum Cut {
+        Installed,
+        Verified,
+        Cleaned,
+    }
+    for cut in [Cut::Installed, Cut::Verified, Cut::Cleaned] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v1");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        fs::write(&drive.slot, b"current").unwrap();
+        // Nothing after the cut happens, the undoing of the call itself included.
+        let mut is_cut = false;
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let failure = during(
+            move |step, path| {
+                is_cut |= match cut {
+                    Cut::Installed => committing(step, path),
+                    Cut::Verified => publication(step, path).is_err(),
+                    Cut::Cleaned => step == Step::Unlink && path.ends_with("old/saves/slot"),
+                };
+                if is_cut {
+                    seen.set(true);
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            },
+            || store.restore(&chosen),
+        );
+        failure.unwrap_err();
+        assert!(reached.get(), "{cut:?}");
+        let base = store.base();
+        drop(store);
+        let record = restarted(&base);
+        for name in ["installed", "parent", "work", "previous"] {
+            assert!(record[name].is_u64(), "{cut:?}: {name} is {}", record[name]);
+        }
+        let (decision, active) = match cut {
+            Cut::Installed => (Recovery::RolledBack, "current"),
+            Cut::Verified | Cut::Cleaned => (Recovery::Restored, "wanted"),
+        };
+        let reopened = drive.store();
+        assert_eq!(
+            reopened.inspect().unwrap().recovery,
+            Some(decision),
+            "{cut:?}"
+        );
+        assert_eq!(fs::read(&drive.slot).unwrap(), active.as_bytes());
+        assert_eq!(reopened.inspect().unwrap().recovery, None);
+        drop(reopened.before(&build, true).unwrap());
+    }
+}
+
 #[test]
 fn rollback_cannot_put_the_original_into_a_replaced_parent() {
     for replace in [false, true] {

@@ -53,6 +53,9 @@ pub struct DataFolder {
     claim: Arc<instance::DataClaim>,
     #[cfg(target_os = "linux")]
     against: Arc<Against>,
+    /// The mark of [`Self::mark_setup`], let go with the last copy of this judgement.
+    #[cfg(any(target_os = "linux", windows))]
+    setup: Arc<std::sync::OnceLock<Arc<fs::File>>>,
 }
 
 /// What a data folder was judged against.
@@ -82,6 +85,30 @@ impl DataFolder {
             return Err(io::ErrorKind::InvalidData.into());
         }
         self.claim.verify(&self.path)
+    }
+
+    /// Shows other launchers that this one gets a game ready, as [`super::launch::holder`] tells
+    /// them, from now until the last copy of this judgement is gone. A Play keeps one until its game
+    /// has ended, so nothing in between looks as if nobody played.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn mark_setup(&self) -> io::Result<()> {
+        let mut known = self
+            .claim
+            .setup
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mark = match known.upgrade() {
+            Some(mark) => mark,
+            None => {
+                let mark = super::launch::lock::mark_setup(&self.path)?
+                    .ok_or(ErrorKind::WouldBlock)
+                    .map(Arc::new)?;
+                *known = Arc::downgrade(&mark);
+                mark
+            }
+        };
+        self.setup.get_or_init(|| mark);
+        Ok(())
     }
 
     /// A move followed by a new folder at the old name does not transfer the claim.
@@ -306,6 +333,8 @@ impl State {
             claim,
             #[cfg(target_os = "linux")]
             against,
+            #[cfg(any(target_os = "linux", windows))]
+            setup: Arc::default(),
         })
     }
 

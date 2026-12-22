@@ -394,9 +394,8 @@ fn a_cancel_ends_an_update_within_a_second_and_the_version_before_stays() {
 fn a_failed_update_keeps_the_version_before_and_a_completed_one_replaces_it() {
     let data = Scratch::new("update");
     let first = install_version(&data, &fast(), "v1", V1_4_0);
-    // The start's folder of links for the version before, as the setup leaves it.
-    let prepared = data.join("tools/.setup/makers").join(key("fast"));
-    fs::create_dir_all(prepared.join("v1/bin")).expect("make the prepared folder");
+    #[cfg(target_os = "linux")]
+    let started = start_folder(&data, &first);
 
     let broken = b"not an archive at all".to_vec();
     let server = Server::of(&broken);
@@ -420,7 +419,25 @@ fn a_failed_update_keeps_the_version_before_and_a_completed_one_replaces_it() {
     assert_eq!(builds::installed(&data, &fast()), Some(second));
     assert_eq!(versions(&data, "fast"), ["v2"]);
     assert!(!first.root.exists());
-    assert!(!prepared.join("v1").exists());
+    #[cfg(target_os = "linux")]
+    assert!(!started.exists());
+}
+
+/// The folder of links a start of the installed version makes, as the setup leaves it.
+#[cfg(target_os = "linux")]
+fn start_folder(data: &Path, installed: &Installed) -> PathBuf {
+    let sdl3 = data.join("tools/sdl3");
+    fs::create_dir_all(&sdl3).expect("make the folder");
+    fs::write(sdl3.join("SDL3.dll"), "sdl3").expect("write SDL3.dll");
+    let tools = Tools::find(data).expect("the tools folder");
+    let exe = crate::engine::setup::prepare_build_in(&tools, installed, &sdl3)
+        .expect("make the start folder");
+    let folder = data
+        .join("tools/.setup/makers")
+        .join(installed.source.to_string())
+        .join(&installed.version);
+    assert_eq!(exe, folder.join(EXECUTABLE));
+    folder
 }
 
 #[test]
@@ -519,14 +536,17 @@ fn removing_a_build_removes_its_files_alone() {
     let other = build("other", "https://example.org/someone/other", EXECUTABLE);
     install_version(&data, &other, "v9", 1);
     install_version(&data, &fast(), "v1", V1_4_0);
-    let prepared = data.join("tools/.setup/makers");
-    fs::create_dir_all(prepared.join(key("fast")).join("v1/bin")).expect("a prepared folder");
-    fs::create_dir_all(prepared.join(key("other")).join("v9/bin")).expect("a prepared folder");
+    #[cfg(target_os = "linux")]
+    let [_, started] = [&other, &fast()].map(|build| {
+        let installed = builds::installed(&data, build).expect("the installed build");
+        start_folder(&data, &installed)
+    });
     let before = all_but(&data, "fast");
 
     builds::remove_in(&data, &fast()).expect("remove the build");
     assert!(!fast_folder(&data).exists());
-    assert!(!prepared.join(key("fast")).exists());
+    #[cfg(target_os = "linux")]
+    assert!(!started.parent().expect("the build's folder").exists());
     assert_eq!(all_but(&data, "fast"), before);
     assert_eq!(builds::installed(&data, &fast()), None);
     assert_eq!(

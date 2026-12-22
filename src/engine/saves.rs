@@ -5,6 +5,7 @@ mod store;
 mod switch;
 mod tree;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -207,6 +208,11 @@ impl Set {
 
     fn path(&self, data: &Path) -> PathBuf {
         self.root(data).join(format!("{:08X}", self.title))
+    }
+
+    /// Every build plays the shared set, and a private one belongs to its build alone.
+    fn owns(&self, backup: &Backup) -> bool {
+        backup.private == self.private && (!self.private || backup.build.id == self.build)
     }
 }
 
@@ -502,9 +508,27 @@ impl Saves {
             saves: self.clone(),
             build: build.clone(),
             automatic,
+            others: if automatic {
+                self.other_titles()
+            } else {
+                BTreeSet::new()
+            },
             lock: lock.release()?,
             _turn: turn,
         })
+    }
+
+    /// The folders of every title beside this one. One that cannot be read is left out: it is no
+    /// reason to refuse a start.
+    fn other_titles(&self) -> BTreeSet<tree::Identity> {
+        let title = self.title();
+        let beside = self.disk.children(&self.root()).unwrap_or_default();
+        let mut others = self.disk.folders(beside);
+        // Not by its name: a drive that ignores case can spell it another way.
+        for own in self.disk.folders(vec![title]) {
+            others.remove(&own);
+        }
+        others
     }
 
     fn validate(&self, build: &Build) -> Result<()> {
@@ -553,6 +577,8 @@ pub struct Session {
     saves: Saves,
     build: Build,
     automatic: bool,
+    /// The folders of the other titles beside this one when the game started.
+    others: BTreeSet<tree::Identity>,
     lock: std::fs::File,
     _turn: Turn,
 }
@@ -571,6 +597,9 @@ impl Session {
         disk.replace_file(&temp, &path)
     }
 
+    /// The backup after the game, or `None` where none is due: automatic ones are off, there is no
+    /// progress, or the newest backup of this save set holds the very same files.
+    ///
     /// # Errors
     ///
     /// Only a confirmed exit permits a backup. Never re-resolve the person's current selection.
@@ -579,7 +608,17 @@ impl Session {
             return Ok(None);
         }
         let _lock = GameLock::acquire(self.lock)?.ok_or(Error::Busy)?;
+        // A game may delete its folders and make them anew, so what they were before it says
+        // nothing now. Only another title's in their place is no progress of this one.
+        self.saves.disk.begin()?;
+        let now = self.saves.disk.folders(vec![self.saves.title()]);
+        if !now.is_disjoint(&self.others) {
+            return Err(Error::Changed);
+        }
         self.saves.recover()?;
+        if self.saves.is_backed_up()? {
+            return Ok(None);
+        }
         self.saves.save(&self.build, Kind::AfterGame)
     }
 }

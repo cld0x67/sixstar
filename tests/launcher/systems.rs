@@ -816,6 +816,7 @@ mod windows {
                 .all(|screen| matches!(screen.stage, Stage::Running(_))),
             "{meanwhile:?}"
         );
+        write(&slot, b"after");
 
         run.handle(Event::Stop);
         let screen = run.until("the game ended", |screen| {
@@ -1269,6 +1270,7 @@ mod windows {
                 memory: Some(32 << 30),
                 threads: Some(24),
                 space: Some(500 << 30),
+                shader_space: None,
                 system_folder: Some(computer.join("System32")),
                 gpu_preferences: BTreeMap::new(),
                 page_file: Some(PageFile::SystemManaged {

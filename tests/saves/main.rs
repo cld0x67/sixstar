@@ -429,6 +429,201 @@ fn uncertain_recovery_at_game_end_cannot_publish_or_rotate_a_backup() {
     );
 }
 
+/// The folder of before stays aside, so that no drive gives its number to the new one.
+#[test]
+fn a_game_that_makes_its_save_folders_anew_still_gets_its_backup() {
+    for remade in ["a slot", "a version of it", "the title", "every title"] {
+        let drive = Drive::new();
+        seed(&drive.shared());
+        let store = saves(&mut drive.open());
+        let session = store.before(&build(), true).unwrap();
+        session.started().unwrap();
+        let folder = match remade {
+            "a slot" => drive.shared().join(SLOT),
+            "a version of it" => drive.shared().join(SLOT).join("v1"),
+            "the title" => drive.shared(),
+            _ => store.root(),
+        };
+        fs::rename(&folder, drive.game.with_file_name("aside")).unwrap();
+        seed(&drive.shared());
+        write(&drive.shared().join(SLOT).join("v1/0"), b"anew");
+        let saved = session.ended().unwrap().expect(remade);
+        assert_eq!(saved.kind, Kind::AfterGame);
+        assert_eq!(tree(&saved.contents()), tree(&drive.shared()));
+        assert_eq!(store.list().unwrap()[0], saved);
+    }
+}
+
+#[test]
+fn another_titles_folder_or_a_link_in_place_of_the_saves_gets_no_backup() {
+    let mut swaps = vec!["title", "folder"];
+    if cfg!(unix) {
+        swaps.extend(["linked title", "linked folder"]);
+    }
+    for swap in swaps {
+        let drive = Drive::new();
+        seed(&drive.shared());
+        let other = drive.shared().with_file_name("0000002A");
+        seed(&other);
+        write(&other.join(SLOT).join("v1/0"), b"another title's");
+        let theirs = tree(&other);
+        let store = saves(&mut drive.open());
+        let session = store.before(&build(), true).unwrap();
+        session.started().unwrap();
+        let before = store.root().join("aside");
+        let (ours, taken) = if swap.ends_with("title") {
+            (drive.shared(), other.clone())
+        } else {
+            (drive.shared().join("saves"), other.join("saves"))
+        };
+        fs::rename(&ours, before).unwrap();
+        if swap.starts_with("linked") {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&taken, &ours).unwrap();
+        } else {
+            fs::rename(&taken, &ours).unwrap();
+        }
+        let refused = session.ended();
+        assert!(
+            matches!(refused, Err(Error::Changed | Error::Unsafe)),
+            "{swap}: {refused:?}"
+        );
+        if swap.starts_with("linked") {
+            assert_eq!(tree(&other), theirs, "{swap}");
+        }
+        let base = drive.folders.data.join("save-store").join(TITLE);
+        let kept = fs::read_dir(base.join("backups")).unwrap().count();
+        assert_eq!(kept, 1, "{swap}: the copy before the version alone");
+    }
+}
+
+/// The newest backup counts whatever made it and whichever build played, and only one of the same
+/// set does.
+#[test]
+fn a_game_that_changed_nothing_adds_no_backup() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let official = saves(&mut state);
+    state.settings_mut().build = Some("ridge".into());
+    let other = saves(&mut state);
+    let ridge = Build {
+        id: Some("ridge".into()),
+        name: "Ridge".into(),
+        version: "r1".into(),
+    };
+    let settings = drive.shared().join("settings.ini");
+    let play = |store: &Saves, build: &Build, change: Option<&[u8]>| {
+        let session = store.before(build, true).unwrap();
+        session.started().unwrap();
+        if let Some(bytes) = change {
+            fs::write(&settings, bytes).unwrap();
+        }
+        session.ended().unwrap()
+    };
+    // The copies before the two versions are the newest here.
+    assert_eq!(play(&official, &build(), None), None);
+    assert_eq!(play(&other, &ridge, None), None);
+    let kinds = || -> Vec<Kind> {
+        let rows = official.list().unwrap();
+        rows.into_iter().map(|row| row.kind).collect()
+    };
+    assert_eq!(kinds(), [Kind::BeforeVersion, Kind::BeforeVersion]);
+    // The other build's game, then a backup by hand.
+    let played = play(&other, &ridge, Some(b"later")).unwrap();
+    assert_eq!(played.kind, Kind::AfterGame);
+    assert_eq!(play(&official, &build(), None), None);
+    let manual = official.backup(&build(), Kind::Manual).unwrap().unwrap();
+    assert_eq!(play(&other, &ridge, None), None);
+    assert_eq!(official.list().unwrap()[..2], [manual, played]);
+    // By hand one is made also of the same bytes.
+    let newest = official.backup(&build(), Kind::Manual).unwrap().unwrap();
+
+    // Bytes that only another set's newest backup holds are not backed up for this one.
+    let own = other.separate().unwrap();
+    fs::write(own.title().join("settings.ini"), b"its own").unwrap();
+    let private = own.backup(&ridge, Kind::Manual).unwrap().unwrap();
+    let shared = play(&official, &build(), Some(b"its own")).unwrap();
+    assert_eq!(tree(&shared.contents()), tree(&private.contents()));
+    assert_eq!(
+        official.list().unwrap()[..3],
+        [shared.clone(), private, newest]
+    );
+
+    // A damaged backup holds nothing.
+    fs::write(shared.contents().join("settings.ini"), b"broken").unwrap();
+    let again = play(&official, &build(), None).unwrap();
+    assert_eq!(
+        fs::read(again.contents().join("settings.ini")).unwrap(),
+        b"its own"
+    );
+}
+
+/// The shared set, and a set of its own of each of two builds.
+#[test]
+fn a_new_backup_pushes_out_only_older_ones_of_its_own_set() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let shared = saves(&mut state);
+    let game = shared.backup(&build(), Kind::AfterGame).unwrap().unwrap();
+    let fill = |store: &Saves, build: &Build, count: u8| -> Vec<_> {
+        let made = (0..count).map(|number| {
+            fs::write(store.title().join("settings.ini"), [number]).unwrap();
+            store.backup(build, Kind::Manual).unwrap().unwrap()
+        });
+        let mut made: Vec<_> = made.collect();
+        made.reverse();
+        made
+    };
+    let rows = |store: &Saves, private: bool, id: Option<&str>| -> Vec<_> {
+        let rows = store.list().unwrap().into_iter();
+        rows.filter(|row| row.private == private && (!private || row.build.id.as_deref() == id))
+            .collect()
+    };
+    let of_shared = fill(&shared, &build(), 4);
+    let mut own = Vec::new();
+    for id in ["ridge", "delta"] {
+        state.settings_mut().build = Some(id.to_owned());
+        let store = saves(&mut state).separate().unwrap();
+        let build = Build {
+            id: Some(id.to_owned()),
+            name: id.to_owned(),
+            version: "r1".into(),
+        };
+        let made = fill(&store, &build, 7);
+        assert_eq!(rows(&store, true, Some(id)), made[..5], "{id}");
+        own.push((id, store, build, made));
+    }
+    // Neither set of the builds took anything from another one.
+    let expected: Vec<_> = of_shared.iter().chain([&game]).cloned().collect();
+    assert_eq!(rows(&shared, false, None), expected);
+    assert_eq!(shared.list().unwrap().len(), 15);
+
+    // A restore in a set keeps the one chosen, and its safety copy pushes out one of that set.
+    let (id, store, build, made) = &own[0];
+    shared.restore(&made[4]).unwrap();
+    assert_eq!(
+        fs::read(store.title().join("settings.ini")).unwrap(),
+        [2],
+        "the third of seven"
+    );
+    let after = rows(store, true, Some(*id));
+    assert_eq!(after[0].kind, Kind::Safety);
+    assert_eq!(after[1..], [&made[..3], &made[4..5]].concat());
+    // Any build plays the shared set, whose newest backup after a game stays.
+    let mut played = build.clone();
+    played.name = "Ridge".into();
+    state.settings_mut().build = Some((*id).to_owned());
+    let by_build = saves(&mut state).shared();
+    let newest = fill(&by_build, &played, 1);
+    let after = rows(&shared, false, None);
+    assert_eq!(after[..1], newest);
+    assert_eq!(after[1..], [&of_shared[..3], &[game]].concat());
+    let (id, store, _, made) = &own[1];
+    assert_eq!(rows(store, true, Some(*id)), made[..5]);
+}
+
 #[test]
 fn what_a_person_does_in_the_store_never_stops_a_start() {
     for change in [

@@ -92,7 +92,7 @@ fn reopening_at_every_switch_boundary_preserves_bytes_or_exact_absence() {
                     absent: if absent { 2 } else { 0 },
                     original: store.active().unwrap(),
                     replacement: chosen.verify(disk).unwrap(),
-                    installed: crate::engine::find::identity(&new).unwrap(),
+                    installed: crate::engine::find::identity(&new).unwrap().1,
                     parent: disk
                         .id(title.ancestors().nth(if absent { 2 } else { 1 }).unwrap())
                         .unwrap(),

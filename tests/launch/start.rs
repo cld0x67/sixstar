@@ -486,6 +486,7 @@ fn killed_launcher_leaves_its_game_without_sandbox_the_only_one() {
     drop(launcher.wait());
     let name = game_entry(&fixture);
     let left = with_environment(&name);
+    let holder = launch::holder(&fixture.data()).expect("ask the locks");
     let second = launch::start(&sandbox_off(&fixture), &fixture.desktop(), |_| {});
     let second_started = second.is_ok();
     if let Ok(game) = second {
@@ -502,6 +503,7 @@ fn killed_launcher_leaves_its_game_without_sandbox_the_only_one() {
     wait_until("the game ends", || with_environment(&name).is_empty());
     assert!(!left.is_empty(), "the game outlives its killed launcher");
     assert!(!second_started, "a second game started beside the first");
+    assert_eq!(holder, Some(launch::Holder::Game));
     lock_frees(&fixture);
 }
 

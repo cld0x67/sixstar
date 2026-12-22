@@ -851,6 +851,98 @@ fn reinstalling_the_same_tag_publishes_the_record_and_its_whole_payload_together
     assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"new");
 }
 
+/// A person's mods beside the executable, in a folder made by hand, and a note at the top of the
+/// start folder, through everything the Builds page can do to that build.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
+    let data = Scratch::new("own-files");
+    let forge = Forge::start();
+    let entry = build("fast", REPO, EXE);
+    let install = |version: &str, date: &str, files: &[Packed<'_>]| {
+        let found = serve(&forge, &entry, version, date, &zip_of(files));
+        install_from(&data, &forge, &entry, &found, &mut |_| {}).unwrap()
+    };
+    install(
+        "v1",
+        OLD,
+        &[(EXE, b"old", false), ("bin/old.dll", b"old lib", false)],
+    );
+    let exe = prepared(&data, &entry);
+    let first = exe.ancestors().nth(2).unwrap().to_owned();
+    let folders = first.parent().unwrap().to_owned();
+    let names = || -> Vec<String> {
+        tree(&folders)
+            .into_keys()
+            .filter(|k| !k.contains('/'))
+            .collect()
+    };
+    let (own, note) = (first.join("bin/mods/own.asi"), first.join("note.txt"));
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, b"own").unwrap();
+    fs::write(&note, b"mine").unwrap();
+    let kept = || {
+        assert_eq!(fs::read(&own).unwrap(), b"own");
+        assert_eq!(fs::read(&note).unwrap(), b"mine");
+    };
+    assert_eq!(prepared(&data, &entry), exe);
+    kept();
+
+    // The same tag packed anew: the same folder starts it, with the person's files in it.
+    install(
+        "v1",
+        DATE,
+        &[(EXE, b"again", false), ("bin/new.dll", b"new lib", false)],
+    );
+    kept();
+    for _ in 0..2 {
+        assert_eq!(prepared(&data, &entry), exe);
+        assert_eq!(fs::read(&exe).unwrap(), b"again");
+        let library = |name: &str| fs::read(exe.with_file_name(name)).ok();
+        assert_eq!(library("new.dll").as_deref(), Some(&b"new lib"[..]));
+        assert!(!exe.with_file_name("old.dll").is_symlink());
+        assert_eq!(names(), ["v1"]);
+        kept();
+    }
+
+    // Updates: the folder stays where it is, and one that holds links alone goes.
+    for (version, date, bytes) in [
+        ("v2", NEW, &b"second"[..]),
+        ("v3", "2026-12-16T00:00:00Z", b"third"),
+    ] {
+        let updated = install(version, date, &[(EXE, bytes, false)]);
+        assert_eq!(installed(&data, &entry), Some(updated));
+        kept();
+        let started = prepared(&data, &entry);
+        assert_eq!(started, folders.join(version).join(EXE));
+        assert_eq!(fs::read(started).unwrap(), bytes);
+        assert_eq!(names(), ["v1", version]);
+    }
+
+    remove_in(&data, &entry).unwrap();
+    assert_eq!(installed(&data, &entry), None);
+    assert_eq!(names(), ["v1"]);
+    kept();
+
+    // Installed again after that, with other files under the old tag.
+    install(
+        "v1",
+        OLD,
+        &[(EXE, b"last", false), ("bin/last.dll", b"lib", false)],
+    );
+    assert_eq!(prepared(&data, &entry), exe);
+    assert_eq!(fs::read(&exe).unwrap(), b"last");
+    assert_eq!(fs::read(exe.with_file_name("last.dll")).unwrap(), b"lib");
+    assert!(!exe.with_file_name("new.dll").is_symlink());
+    kept();
+
+    // Without the person's files nothing is left of the build.
+    fs::remove_dir_all(own.parent().unwrap()).unwrap();
+    fs::remove_file(&note).unwrap();
+    remove_in(&data, &entry).unwrap();
+    assert!(!folders.exists());
+}
+
 /// Behind a link at `tools` an install and a removal stay in the folder they found, and once the
 /// link leads elsewhere nothing is published or deleted at either place.
 #[cfg(target_os = "linux")]

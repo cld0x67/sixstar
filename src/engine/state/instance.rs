@@ -143,6 +143,9 @@ pub(super) struct DataClaim {
     pub(super) root: (u64, u64),
     #[cfg(any(target_os = "linux", windows))]
     pub(super) saving: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What says to other launchers that this one gets a game ready, while a judgement keeps it.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) setup: std::sync::Mutex<std::sync::Weak<File>>,
 }
 
 /// Whether a launcher has claimed the data folder before: the lock file stays after the claim.
@@ -214,6 +217,8 @@ impl DataClaim {
             root,
             #[cfg(any(target_os = "linux", windows))]
             saving: std::sync::Arc::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            setup: std::sync::Mutex::default(),
         };
         claim
             .verify(data_folder)

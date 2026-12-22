@@ -32,7 +32,7 @@ pub use bench::{Benched, Cut, Timing, Told, Usage, bench};
 pub use game::{Desktop, Game, Outcome, StartError, Stopper, start};
 #[cfg(target_os = "linux")]
 pub(crate) use lock::GameLock;
-pub use lock::is_running;
+pub use lock::{Holder, holder, is_running};
 #[cfg(target_os = "linux")]
 pub use plan::{Fence, Inputs, Isolation, PlanError, Route, Start, Switch, plan};
 pub use signals::{Signals, stop_on_signals};

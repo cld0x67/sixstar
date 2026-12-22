@@ -6,7 +6,7 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -33,7 +33,9 @@ use crate::engine::state::DataFolder;
 const MAX_RECORD: u64 = 16 << 20;
 const MAX_ENTRIES: usize = 65_536;
 const MAX_DEPTH: usize = 64;
-type Identity = (u64, u64);
+/// The drive's number and the entry's on it, which tell two entries apart only until the computer
+/// restarts.
+pub(super) type Identity = (u64, u64);
 
 #[derive(Clone, Copy)]
 enum Access {
@@ -102,8 +104,9 @@ impl Folder {
     }
 }
 
-/// The claim outlives a turn. Children may legitimately have changed between turns, but never
-/// between two uses of a directory in one turn, except at our own renames and removals.
+/// The claim outlives a turn. Children may legitimately have changed between turns and while a game
+/// ran, but never between two uses of a directory in one look, except at our own renames and
+/// removals. [`Self::begin`] starts a look.
 #[derive(Debug)]
 pub(super) struct Disk {
     path: PathBuf,
@@ -247,8 +250,31 @@ impl Disk {
         Ok(folder)
     }
 
-    pub(super) fn id(&self, path: &Path) -> Result<Identity> {
-        Ok(self.folder(path)?.id()?)
+    /// What a record on the disk may name a folder by: its inode number, or its file index on
+    /// Windows. A drive can get another device number at the next start of the computer, and a
+    /// record that held one would refuse to finish or undo what a power cut left.
+    pub(super) fn id(&self, path: &Path) -> Result<u64> {
+        let (_drive, number) = self.folder(path)?.id()?;
+        Ok(number)
+    }
+
+    /// The folders at and below `roots`, for a comparison within one run. What cannot be read is
+    /// left out.
+    pub(super) fn folders(&self, roots: Vec<PathBuf>) -> BTreeSet<Identity> {
+        let mut found = BTreeSet::new();
+        let mut todo = roots;
+        while let Some(path) = todo.pop() {
+            if found.len() >= MAX_ENTRIES {
+                break;
+            }
+            if let Ok(Some(entry)) = self.entry(&path)
+                && entry.directory
+            {
+                found.insert(entry.id);
+                todo.extend(self.children(&path).unwrap_or_default());
+            }
+        }
+        found
     }
 
     fn entry(&self, path: &Path) -> Result<Option<Entry>> {

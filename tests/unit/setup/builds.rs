@@ -67,18 +67,31 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
         "the release stays as it was fetched"
     );
 
-    // Made once, the folder is taken as it is; another `SDL3.dll` makes it anew.
-    fs::write(folder.join("marker"), "made before").expect("mark the folder");
-    assert_eq!(prepare_build_in(&tools, &fast, &sdl3).expect("again"), exe);
-    assert!(folder.join("marker").exists());
+    // Another `SDL3.dll` makes the folder anew, or takes the old one's place beside a file that a
+    // person put into it.
     let newer = data.join("tools/sdl3/3.4.24/files");
     write_all(&newer, &[("SDL3.dll", "newer sdl3")]);
     assert_eq!(prepare_build_in(&tools, &fast, &newer).expect("anew"), exe);
-    assert!(!folder.join("marker").exists());
+    let controller = |sdl3: &Path| {
+        assert_eq!(
+            kinds(&folder).get("bin/SDL3.dll"),
+            Some(&link(sdl3.join("SDL3.dll")))
+        );
+    };
+    controller(&newer);
+    fs::write(folder.join("marker"), "made before").expect("mark the folder");
+    assert_eq!(prepare_build_in(&tools, &fast, &newer).expect("again"), exe);
+    assert_eq!(prepare_build_in(&tools, &fast, &sdl3).expect("back"), exe);
+    controller(&sdl3);
     assert_eq!(
-        kinds(&folder).get("bin/SDL3.dll"),
-        Some(&link(newer.join("SDL3.dll")))
+        fs::read(folder.join("marker")).expect("the person's file"),
+        b"made before"
     );
+    let beside: Vec<_> = fs::read_dir(&prepared)
+        .expect("list the prepared folders")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(beside, ["v1"]);
 
     // An executable at the top of its release: the `D3D12` beside it is left out too.
     let top = data.join("tools/build-top/v2/files");
@@ -121,8 +134,10 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
 fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
     use std::ffi::OsStr;
 
+    use crate::engine::builds::Source;
     use crate::engine::find::join::Joined;
     use crate::engine::launch::{Inputs, plan};
+    use crate::engine::list;
 
     let fixture = Fixture::new("shared-title");
     let mut files = fixture.files();
@@ -145,7 +160,24 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
         files.build = build.map(|id| {
             let release = fixture.data.join(format!("tools/build-{id}/v1/files"));
             write_all(&release, &[("run.exe", id)]);
-            installed(id, "v1", &release, "run.exe")
+            // As an installation names it: two entries of the list differ in their ids at least.
+            let source = Source::of(&list::Build {
+                id: id.to_owned(),
+                name: "A build".to_owned(),
+                line: String::new(),
+                repository: "https://example.org/maker/build".to_owned(),
+                executable: "run.exe".to_owned(),
+                tag_prefix: None,
+                archive_name: None,
+                archive_parts: None,
+                systems: vec![list::System::Linux],
+                makers: Vec::new(),
+                not_makers: Vec::new(),
+            });
+            Build {
+                source: source.key(),
+                ..installed(id, "v1", &release, "run.exe")
+            }
         });
         let ready = fixture.prepare(&files, &mut Vec::new()).unwrap();
         let start = plan(&Inputs {

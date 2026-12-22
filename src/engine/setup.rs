@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 pub use files::{FilesError, OtherCards};
 use inside::Folder;
+pub(crate) use larp::clear_prepared;
 pub(crate) use prefix::windows_path;
 
 use crate::engine::builds;
@@ -352,9 +353,7 @@ pub fn prepare(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
-    data_folder
-        .check_location()
-        .map_err(mods::Error::GameState)?;
+    begin(data_folder)?;
     prepare_with(
         &Conduct::released(),
         &Tools::judged(data_folder)?,
@@ -419,9 +418,7 @@ pub fn reset_windows_folder(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Reset, SetupError> {
-    data_folder
-        .check_location()
-        .map_err(mods::Error::GameState)?;
+    begin(data_folder)?;
     reset_with(
         &Conduct::released(),
         &Tools::judged(data_folder)?,
@@ -444,9 +441,7 @@ pub fn winecfg(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<(), SetupError> {
-    data_folder
-        .check_location()
-        .map_err(mods::Error::GameState)?;
+    begin(data_folder)?;
     winecfg_with(
         &Conduct::released(),
         &Tools::judged(data_folder)?,
@@ -456,6 +451,16 @@ pub fn winecfg(
         cancel,
         report,
     )
+}
+
+/// Tells other launchers of this setup before it takes the game's lock, which a game holds too.
+fn begin(data_folder: &DataFolder) -> Result<(), SetupError> {
+    data_folder
+        .check_location()
+        .map_err(mods::Error::GameState)?;
+    // Only what others are told depends on the mark.
+    if let Err(_unmarked) = data_folder.mark_setup() {}
+    Ok(())
 }
 
 /// Where a call looks for what it needs. Only a test build changes it.

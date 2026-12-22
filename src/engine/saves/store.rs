@@ -177,7 +177,7 @@ impl Saves {
         if self.active()?.as_ref() != Some(&published) {
             return Err(Error::Changed);
         }
-        self.rotate(None)?;
+        self.rotate(&self.set, None)?;
         Ok(Some(backup))
     }
 
@@ -203,11 +203,18 @@ impl Saves {
             .ok_or(Error::Changed)
     }
 
-    /// Only a new backup, already read back, may push an old one out. Only sound ones count: a
-    /// damaged one never takes the place of one that can be restored. One that cannot be read or
-    /// moved stays where it is: a restore already made waits for this, and so does every start.
-    pub(super) fn rotate(&self, keep: Option<&str>) -> Result<()> {
-        let list = self.backups()?;
+    fn backups_of(&self, set: &Set) -> Result<Vec<Backup>> {
+        let mut list = self.backups()?;
+        list.retain(|backup| set.owns(backup));
+        Ok(list)
+    }
+
+    /// Only a new backup, already read back, may push an old one out, and only one of its own set.
+    /// Only sound ones count: a damaged one never takes the place of one that can be restored. One
+    /// that cannot be read or moved stays where it is: a restore already made waits for this, and
+    /// so does every start.
+    pub(super) fn rotate(&self, set: &Set, keep: Option<&str>) -> Result<()> {
+        let list = self.backups_of(set)?;
         if list.len() <= KEEP {
             return Ok(());
         }
@@ -265,7 +272,20 @@ impl Saves {
         }) else {
             return Ok(false);
         };
-        let Ok(copy) = newest.verify(&self.disk) else {
+        self.holds_active(newest)
+    }
+
+    /// Whether the newest backup of this set, whatever made it, holds the saves as they are now.
+    pub(super) fn is_backed_up(&self) -> Result<bool> {
+        match self.backups_of(&self.set)?.first() {
+            Some(newest) => self.holds_active(newest),
+            None => Ok(false),
+        }
+    }
+
+    /// A damaged backup holds nothing.
+    fn holds_active(&self, backup: &Backup) -> Result<bool> {
+        let Ok(copy) = backup.verify(&self.disk) else {
             return Ok(false);
         };
         Ok(self.active()? == Some(copy))

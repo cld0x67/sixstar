@@ -78,15 +78,28 @@ struct Amount {
     counted: u64,
 }
 
+/// The folder of the data folder that takes the downloads.
+pub(super) const TOOLS: &str = "tools";
+
+/// The bytes the person can still write where a start puts something.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Space {
+    /// On the drive of [`TOOLS`]; `None` where nobody could read it.
+    pub(super) downloads: Option<u64>,
+    /// On the drive of the data folder itself, where that is another one.
+    pub(super) shaders: Option<u64>,
+}
+
 /// What this start of the game asks of the computer.
 #[derive(Debug, Clone)]
 pub struct Needs {
     pub sandbox: Sandbox,
     /// The launcher's data folder; it does not have to exist yet.
     pub data_folder: PathBuf,
-    /// Bytes still to be downloaded and unpacked there.
+    /// Bytes still to be downloaded and unpacked into its `tools`, wherever a link leads there.
     pub to_download: u64,
-    /// Bytes the game's shaders will still take there: [`SHADER_SPACE`] before the first start.
+    /// Bytes the game's shaders will still take in the data folder: [`SHADER_SPACE`] before the
+    /// first start.
     pub for_shaders: u64,
     /// The prepared larp folder that Play starts, which holds `bin\larp.exe`, where it lies once a
     /// release is unpacked: the check reads larp's package, the Visual C++ runtime beside it and
@@ -617,22 +630,22 @@ pub(super) fn about_memory(found: Option<u64>) -> Option<Problem> {
     }
 }
 
-/// Too little space for the download, or too little left after it for the shaders, where `found`
-/// bytes are free.
-pub(super) fn about_space(found: Option<u64>, needs: &Needs) -> Option<Problem> {
-    let found = found?;
-    match found.checked_sub(needs.to_download) {
-        None => Some(Problem::TooLittleSpace {
+/// Too little space for the download, or too little for the shaders, which on the same drive is
+/// what the download leaves.
+pub(super) fn about_space(space: Space, needs: &Needs) -> Option<Problem> {
+    let found = space.downloads?;
+    let Some(after) = found.checked_sub(needs.to_download) else {
+        return Some(Problem::TooLittleSpace {
             found,
             needed: needs.to_download,
             missing: needs.to_download.saturating_sub(found),
-        }),
-        Some(left) if left < needs.for_shaders => Some(Problem::LowSpaceForShaders {
-            left,
-            needed: needs.for_shaders,
-        }),
-        Some(_) => None,
-    }
+        });
+    };
+    let left = space.shaders.unwrap_or(after);
+    (left < needs.for_shaders).then_some(Problem::LowSpaceForShaders {
+        left,
+        needed: needs.for_shaders,
+    })
 }
 
 #[cfg(target_os = "linux")]

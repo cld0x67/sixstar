@@ -151,6 +151,7 @@ impl Desk {
                     memory: Some(32 * GIB),
                     threads: Some(24),
                     space: Some(500 * GIB),
+                    shader_space: None,
                     system_folder: Some(system),
                     gpu_preferences: BTreeMap::new(),
                     page_file: Some(PageFile::SystemManaged {

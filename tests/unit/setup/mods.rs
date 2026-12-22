@@ -55,6 +55,44 @@ fn losing_the_lock_after_the_plan_prevents_a_loading_view_change() {
     );
 }
 
+/// Asked from beside a Play whose setup ends, here with an error: the released program takes no
+/// address without HTTPS.
+#[test]
+fn a_setup_is_shown_as_one_until_its_play_is_over() {
+    use crate::engine::launch::{Holder, holder};
+
+    let fixture = Fixture::new("shown-setup");
+    let files = fixture.files();
+    let mut state = State::open(Folders {
+        config: fixture.host().config,
+        data: fixture.data.clone(),
+    })
+    .unwrap();
+    state.settings_mut().game_folder = Some(fixture.scratch.0.join("original"));
+    state.settings_mut().game_exe = Some(fixture.scratch.0.join("original/test.exe"));
+    let data = state.judge().unwrap();
+    let asked = || holder(&fixture.data).unwrap();
+    assert_eq!(asked(), None);
+    let mut seen = Vec::new();
+    super::prepare(
+        &data,
+        &files,
+        &fixture.host(),
+        &Cancel::default(),
+        &mut |_| seen.push(asked()),
+    )
+    .unwrap_err();
+    assert!(!seen.is_empty(), "the setup got as far as its plan");
+    let setup = Some(Holder::Setup);
+    assert!(seen.iter().all(|now| *now == setup), "{seen:?}");
+    assert_eq!(asked(), setup, "between the setup and the game");
+    drop(data);
+    let start = std::time::Instant::now();
+    while asked().is_some() {
+        assert!(start.elapsed().as_secs() < 20, "still {:?}", asked());
+    }
+}
+
 /// At the first report nothing was written yet; at the second one a download already was.
 #[test]
 fn a_tools_folder_that_changes_during_a_setup_gets_no_write_and_no_start() {

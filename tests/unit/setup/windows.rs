@@ -17,7 +17,7 @@ use super::*;
 use crate::engine::fetch::Kind;
 use crate::engine::launch;
 use crate::engine::list::Lists;
-use crate::engine::state::{Settings, Sources};
+use crate::engine::state::{Folders, Settings, Sources, State};
 use crate::engine::test_server::{Server, head, send_file};
 
 /// larp's complete Windows package, below its one folder.
@@ -395,7 +395,7 @@ fn the_larp_folder_before_stays_until_a_new_one_is_whole() {
     assert_eq!(listing(&first.larp), before);
     assert!(!fixture.larp_folder(&broken).exists());
 
-    // A larp folder that lost a part is built again whole, beside it, and takes its place.
+    // A larp folder that lost a part is made whole again.
     fs::remove_dir_all(first.larp.join("bin").join("fsr")).expect("take a part away");
     let again = fixture
         .prepare(&fixture.files("v1", &COMPLETE))
@@ -415,6 +415,74 @@ fn the_larp_folder_before_stays_until_a_new_one_is_whole() {
         })
         .collect();
     assert_eq!(left, [folder_name(&whole)]);
+}
+
+/// Asked from beside a Play whose setup ends, here with an error: the released program takes no
+/// address without HTTPS.
+#[test]
+fn a_setup_is_shown_as_one_until_its_play_is_over() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let folder = TempDir::with_prefix("claimed-").expect("a folder for the test");
+    let root = folder.path();
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("make the game's folder");
+    let mut state = State::open(Folders {
+        config: root.join("config"),
+        data: root.join("claimed"),
+    })
+    .expect("open the state");
+    state.settings_mut().game_exe = Some(game.join("game.exe"));
+    state.settings_mut().game_folder = Some(game);
+    let data = state.judge().expect("judge the data folder");
+    let claimed = data.path().to_owned();
+    let asked = || launch::holder(&claimed).expect("ask the locks");
+    assert_eq!(asked(), None);
+    let mut seen = Vec::new();
+    let result = prepare(&data, &files, &Cancel::default(), &mut |_| {
+        seen.push(asked());
+    });
+    assert!(result.is_err(), "{result:?}");
+    assert!(!seen.is_empty(), "the setup got as far as its plan");
+    let setup = Some(launch::Holder::Setup);
+    assert!(seen.iter().all(|now| *now == setup), "{seen:?}");
+    assert_eq!(asked(), setup, "between the setup and the game");
+    drop(data);
+    let start = Instant::now();
+    while asked().is_some() {
+        assert!(start.elapsed() < Duration::from_secs(20), "still held");
+    }
+}
+
+/// A virus scanner takes a part of larp away; the next setup brings it back around the mod, the
+/// library and the log that came into the folder since.
+#[test]
+fn a_larp_folder_that_lost_a_part_keeps_what_a_person_put_into_it() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let larp = fixture.prepare(&files).0.expect("the first setup").larp;
+    let bin = larp.join("bin");
+    let own = [
+        (bin.join("mods").join("own.asi"), "own"),
+        (larp.join("logs").join("play.log"), "a run"),
+    ];
+    for (path, content) in &own {
+        fs::create_dir_all(path.parent().expect("a folder")).expect("make the folder");
+        fs::write(path, content).expect("write the file");
+    }
+    let library = bin.join("dlss").join("nvngx_dlss.dll");
+    replace_file(&library, b"a newer one");
+    let whole = contents(&larp);
+    fs::remove_dir_all(bin.join("fsr")).expect("take a folder away");
+    fs::remove_file(bin.join("vcruntime140.dll")).expect("take a file away");
+
+    let again = fixture.prepare(&files).0.expect("the setup again");
+    assert_eq!(again.larp, larp);
+    assert_eq!(contents(&larp), whole);
+    let beside = fs::read_dir(larp.parent().expect("the larp folders"))
+        .expect("list the larp folders")
+        .count();
+    assert_eq!(beside, 1);
 }
 
 /// The folder's name tells packages of the same versions apart by their checksums, and stays far

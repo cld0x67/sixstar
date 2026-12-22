@@ -989,6 +989,42 @@ fn too_little_space_gives_the_missing_amount() {
     assert_eq!(asked, needed);
 }
 
+/// `tools` leads to the memory drive, which no folder for tests shares with the computer's disks.
+/// The amount asked for fits on one of the two drives alone.
+#[test]
+fn the_downloads_count_on_the_drive_a_link_at_tools_leads_to() {
+    let free = |folder: &Path| {
+        let space = rustix::fs::statvfs(folder).unwrap();
+        space.f_bavail * space.f_frsize
+    };
+    let mut desk = Desk::new();
+    let far = tempfile::tempdir_in("/dev/shm").unwrap();
+    let (tools, data) = (free(far.path()), free(desk.path()));
+    assert!(
+        tools.abs_diff(data) > 64 * MIB,
+        "too alike: {tools} and {data} free"
+    );
+    let between = tools.midpoint(data);
+    fs::create_dir_all(&desk.needs.data_folder).unwrap();
+    symlink(far.path(), desk.needs.data_folder.join("tools")).unwrap();
+
+    desk.needs.to_download = between;
+    let refused = desk
+        .problems()
+        .iter()
+        .any(|problem| matches!(problem, Problem::TooLittleSpace { .. }));
+    assert_eq!(refused, tools < between, "{tools} and {data} free");
+
+    // The shaders go into the data folder itself, whatever the downloads leave on the other drive.
+    desk.needs.to_download = 1;
+    desk.needs.for_shaders = between;
+    let short = desk
+        .problems()
+        .iter()
+        .any(|problem| matches!(problem, Problem::LowSpaceForShaders { .. }));
+    assert_eq!(short, data < between, "{tools} and {data} free");
+}
+
 #[test]
 fn ntsync_is_advice_with_the_reason_it_is_missing() {
     let desk = Desk::new();

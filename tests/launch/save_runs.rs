@@ -313,18 +313,20 @@ fn a_replaced_config_invalidates_the_command_plan_before_protection() {
     fs::write(config, original).unwrap();
     assert_eq!(play_to_end(&plan(&fixture, true, None).unwrap()), Ok(0));
     assert!(fixture.path("data/game/started").is_file());
+    // The game changed nothing, so the copy before its version holds its saves already.
     assert_eq!(
         backups(&fixture),
-        [
-            (Kind::AfterGame, b"before".to_vec()),
-            (Kind::BeforeVersion, b"before".to_vec()),
-        ]
+        [(Kind::BeforeVersion, b"before".to_vec())]
     );
 }
 
 #[test]
 fn private_command_uses_the_selected_set_and_refuses_its_disappearance() {
-    let fixture = setup(true, "echo '[larp exited with code 0]'");
+    let fixture = setup(
+        true,
+        "printf played > ../save-store/00000000/sets/larp/00000000/saves/slot; \
+         echo '[larp exited with code 0]'",
+    );
     let mut state = State::open(folders(&fixture)).unwrap();
     let shared = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
     let private = shared.separate().unwrap();
@@ -343,7 +345,7 @@ fn private_command_uses_the_selected_set_and_refuses_its_disappearance() {
     assert_eq!(
         backups(&fixture),
         [
-            (Kind::AfterGame, b"own".to_vec()),
+            (Kind::AfterGame, b"played".to_vec()),
             (Kind::BeforeVersion, b"own".to_vec()),
         ]
     );

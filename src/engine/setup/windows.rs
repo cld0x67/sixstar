@@ -285,6 +285,8 @@ pub fn prepare(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
+    // Only what other launchers are told depends on the mark.
+    if let Err(_unmarked) = data_folder.mark_setup() {}
     prepare_with(
         &fetch::Conduct::RELEASED,
         data_folder.path(),
@@ -394,15 +396,7 @@ pub(crate) fn prepare_with(
 
     report(Event::Preparing { part: Part::Larp });
     let release = release_root(&larp_files)?;
-    if let Some((missing, _)) = PACKAGE
-        .into_iter()
-        .find(|(path, folder)| !is_there(&release.join(path), *folder))
-    {
-        return Err(SetupError::Incomplete {
-            part: Part::Larp,
-            missing: PathBuf::from(missing),
-        });
-    }
+    check_parts(&release)?;
     let sdl3 = sdl3_files.join(SDL3);
     if !sdl3.is_file() {
         return Err(SetupError::Incomplete {
@@ -529,9 +523,21 @@ fn is_there(path: &Path, folder: bool) -> bool {
 
 /// Whether every part of larp's complete package is below `larp`.
 fn has_every_part(larp: &Path) -> bool {
-    PACKAGE
+    check_parts(larp).is_ok()
+}
+
+/// Names the first part of larp's complete package that is not below `larp`.
+fn check_parts(larp: &Path) -> Result<(), SetupError> {
+    match PACKAGE
         .into_iter()
-        .all(|(path, folder)| is_there(&larp.join(path), folder))
+        .find(|(path, folder)| !is_there(&larp.join(path), *folder))
+    {
+        Some((missing, _)) => Err(SetupError::Incomplete {
+            part: Part::Larp,
+            missing: PathBuf::from(missing),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// What [`fetch`]'s record of a version says of each entry of the package, as far as a prepared
@@ -675,8 +681,8 @@ fn sha256_of(path: &Path) -> io::Result<Sha256> {
 }
 
 /// Makes the larp folder below `folders` for this larp and this `SDL3.dll`, when it is not whole
-/// there yet. A folder of this name is built beside it first and takes its place only once it is
-/// whole; another larp's folder is never touched.
+/// there yet. It is built whole beside its place first, and where a folder of this name lost a
+/// part, only what is missing goes into it; another larp's folder is never touched.
 fn larp_folder(
     folders: &Path,
     name: &str,
@@ -698,24 +704,35 @@ fn larp_folder(
     if cancel.is_cancelled() {
         return Err(SetupError::Cancelled);
     }
-    let old = folders.join(format!(".{name}.old"));
-    remove(&old)?;
-    match fs::rename(&ready, &old) {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => {
-            return Err(on_disk(&ready, source));
-        }
-        Ok(()) | Err(_) => {}
+    fill(&work, &ready)?;
+    remove(&work)?;
+    // Something of the person's can stand where a part belongs.
+    check_parts(&ready)?;
+    if !ready.join(BIN).join(SDL3).is_file() {
+        return Err(SetupError::Incomplete {
+            part: Part::ControllerSupport,
+            missing: PathBuf::from(SDL3),
+        });
     }
-    if let Err(source) = fs::rename(&work, &ready) {
-        // The folder that was there goes back; the next call builds the new one again.
-        if old.exists()
-            && let Err(_still_aside) = fs::rename(&old, &ready)
-        {}
-        return Err(on_disk(&ready, source));
-    }
-    // What is left of the old folder goes with the next call.
-    if let Err(_leftover) = fs::remove_dir_all(&old) {}
     Ok(ready)
+}
+
+/// Moves into `ready` what it lacks of `work`, each file or whole folder with one rename. What is
+/// there stays: larp writes into this folder, and a person can put a mod or a library there.
+fn fill(work: &Path, ready: &Path) -> Result<(), SetupError> {
+    let there = match fs::symlink_metadata(ready) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return fs::rename(work, ready).map_err(|source| on_disk(ready, source));
+        }
+        there => there.map_err(|source| on_disk(ready, source))?,
+    };
+    if there.is_dir() && work.is_dir() {
+        for entry in fs::read_dir(work).map_err(|source| on_disk(work, source))? {
+            let entry = entry.map_err(|source| on_disk(work, source))?;
+            fill(&entry.path(), &ready.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Puts every file of `from` into `into`, keeping the folders.

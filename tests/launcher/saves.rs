@@ -168,7 +168,7 @@ fn changing_the_title_during_window_preparation_requires_a_fresh_play() {
     say(
         &home,
         "stand-in.sh",
-        "touch started; echo '[larp exited with code 0]'",
+        "touch started; printf played > data/0000002A/saves/slot; echo '[larp exited with code 0]'",
     );
     let mut setup = parts();
     setup.prepare = |data, files, host, cancel, report| {
@@ -225,10 +225,10 @@ fn changing_the_title_during_window_preparation_requires_a_fresh_play() {
         rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
         [Kind::AfterGame, Kind::BeforeVersion]
     );
-    for row in rows {
+    for (row, bytes) in rows.iter().zip(["played", "second"]) {
         assert_eq!(
             fs::read(row.contents().join("saves/slot")).unwrap(),
-            b"second"
+            bytes.as_bytes()
         );
     }
 }

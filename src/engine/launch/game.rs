@@ -142,7 +142,7 @@ pub fn start(
     desktop: &Desktop,
     told: impl FnMut(Reach) + Send + 'static,
 ) -> Result<Game, StartError> {
-    let lock = GameLock::take(&start.data_folder)
+    let lock = GameLock::take_for_game(&start.data_folder)
         .map_err(|source| StartError::File {
             path: start.data_folder.clone(),
             source,
@@ -237,7 +237,7 @@ pub fn start(
                 .stdout(log)
                 .stderr(errors)
                 .process_group(0)
-                .preserved_fds(vec![held])
+                .preserved_fds(held)
                 .spawn()
                 .map_err(StartError::Start)?;
             (

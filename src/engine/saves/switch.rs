@@ -20,10 +20,11 @@ struct Switch {
     original: Option<Tree>,
     replacement: Tree,
     /// A stray journal must never remove a different directory, even with identical contents.
-    installed: (u64, u64),
-    parent: (u64, u64),
-    work: (u64, u64),
-    previous: Option<(u64, u64)>,
+    /// These four are what [`tree::Disk::id`] gives.
+    installed: u64,
+    parent: u64,
+    work: u64,
+    previous: Option<u64>,
     chosen: Option<String>,
     safety: Option<String>,
 }
@@ -198,7 +199,7 @@ impl Switch {
                 store.read_switch(&record, digest)?;
                 self.validate_decision(store, true)
                     .map_err(|_| Error::Recovery)?;
-                store.rotate(self.chosen.as_deref())?;
+                store.rotate(&self.set, self.chosen.as_deref())?;
             }
         } else {
             self.rollback(store, work).map_err(|_| Error::Recovery)?;
@@ -520,7 +521,7 @@ impl Saves {
             disk.remove(path)?;
         }
         // More than five are left alone: a crash can leave the sixth, and so can a person who puts
-        // one back to restore it. The next backup retires the oldest.
+        // one back to restore it. The next backup of that set retires the oldest.
         Ok((interrupted || empty).then_some(Recovery::Interrupted))
     }
 }

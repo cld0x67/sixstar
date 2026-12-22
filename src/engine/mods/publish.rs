@@ -122,6 +122,23 @@ where
     Ok(())
 }
 
+/// Drops the note of a cut-off switch once neither of the folders it names is left, as the next one
+/// made there would be refused for it. Any other file stays.
+pub(in crate::engine) fn forget_if_gone(marker: &Path) -> Result<(), Error> {
+    let Ok(Some(pending)) = recorded::<Pending>(marker) else {
+        return Ok(());
+    };
+    let root = marker.parent().ok_or(Error::Path)?;
+    let path = root.join(&pending.name);
+    if note(&path)? == marker
+        && occupant(&path)?.is_none()
+        && occupant(&sibling(root, &pending.saved, ".prior-")?)?.is_none()
+    {
+        forget(marker, &pending)?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Pending {

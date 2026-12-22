@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Signal, set_parent_process_death_signal};
 
 use super::cards::{Maker, abandon};
-use super::check::{NamespaceRule, PIPEWIRE, PYTHON, SOUND_PROGRAMS};
+use super::check::{NamespaceRule, PIPEWIRE, PYTHON, SOUND_PROGRAMS, Space, TOOLS};
 use super::display;
 use crate::engine::list::Size;
 
@@ -153,8 +153,7 @@ pub(super) struct Facts {
     pub(super) threads: Option<u32>,
     /// The session's largest output, in pixels.
     pub(super) display: Option<Size>,
-    /// Bytes the person can still write where the data folder lies.
-    pub(super) space: Option<u64>,
+    pub(super) space: Space,
     /// Those of [`SOUND_PROGRAMS`] that are there.
     pub(super) programs: Vec<&'static str>,
     pub(super) ntsync: bool,
@@ -523,11 +522,26 @@ fn threads(computer: &Computer) -> Option<u32> {
     text.split(',').map(online).sum()
 }
 
-fn space(folder: &Path) -> Option<u64> {
-    let space = folder
-        .ancestors()
-        .find_map(|folder| rustix::fs::statvfs(folder).ok())?;
-    Some(space.f_bavail.saturating_mul(space.f_frsize))
+/// `tools` can be a link to a folder on another drive.
+fn space(data_folder: &Path) -> Space {
+    let drive = |folder: &Path| {
+        folder.ancestors().find_map(|folder| {
+            let space = rustix::fs::statvfs(folder).ok()?;
+            let device = fs::metadata(folder).ok()?.dev();
+            Some((device, space.f_bavail.saturating_mul(space.f_frsize)))
+        })
+    };
+    let rest = drive(data_folder);
+    match (drive(&data_folder.join(TOOLS)), rest) {
+        (Some((tools, downloads)), Some((data, shaders))) if tools != data => Space {
+            downloads: Some(downloads),
+            shaders: Some(shaders),
+        },
+        _ => Space {
+            downloads: rest.map(|(_device, free)| free),
+            shaders: None,
+        },
+    }
 }
 
 fn has_program(computer: &Computer, name: &str) -> bool {

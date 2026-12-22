@@ -9,10 +9,10 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::windows::io::AsHandle;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use super::ASK;
 use super::cards::{
     Card, CardsError, Driver, DriverId, Feature, Kind, LONGEST_ANSWER, Maker, PATIENCE, REST, pick,
 };
-use super::check::{self, Needs, Problem, Report};
+use super::check::{self, Needs, Problem, Report, Space, TOOLS};
 use crate::windows::{self as system, Command, Hive, Job};
 
 /// Starts the line with the answer.
@@ -120,8 +120,11 @@ pub struct Facts {
     pub memory: Option<u64>,
     /// The threads this process may run on at once.
     pub threads: Option<u32>,
-    /// Bytes the person can still write where the data folder lies.
+    /// Bytes the person can still write where the data folder's `tools` lies, which takes the
+    /// downloads.
     pub space: Option<u64>,
+    /// Those on the drive of the data folder itself, where `tools` leads to another one.
+    pub shader_space: Option<u64>,
     /// Windows' `System32`, where an installed Visual C++ runtime lies.
     pub system_folder: Option<PathBuf>,
     /// The values of Windows' Graphics settings (`UserGpuPreferences`), under the exact path of the
@@ -300,7 +303,11 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         None => {}
     }
     problems.extend(check::about_memory(facts.memory));
-    problems.extend(check::about_space(facts.space, needs));
+    let space = Space {
+        downloads: facts.space,
+        shaders: facts.shader_space,
+    };
+    problems.extend(check::about_space(space, needs));
     problems.extend(about_larp(needs, &facts, card.as_ref(), cards.len()));
     problems.extend(about_windows(&facts, card.as_ref()));
     if no_card {
@@ -388,12 +395,14 @@ impl Facts {
         {
             gpu_preferences.insert(larp, value.to_string_lossy().into_owned());
         }
+        let Space { downloads, shaders } = space(&needs.data_folder);
         Self {
             memory: system::memory(),
             threads: std::thread::available_parallelism()
                 .ok()
                 .and_then(|threads| u32::try_from(threads.get()).ok()),
-            space: space(&needs.data_folder),
+            space: downloads,
+            shader_space: shaders,
             system_folder: system::system_folder(),
             gpu_preferences,
             page_file: page_file(),
@@ -768,11 +777,41 @@ fn read_heap(text: &str) -> Option<Heap> {
     None
 }
 
-/// The bytes free where `folder` lies, or would lie.
-fn space(folder: &Path) -> Option<u64> {
-    folder
+/// The bytes free where the data folder lies, or would lie, and where a junction at its `tools`
+/// leads.
+fn space(data_folder: &Path) -> Space {
+    let rest = data_folder
         .ancestors()
-        .find_map(|folder| fs4::available_space(folder).ok())
+        .find_map(|folder| fs4::available_space(folder).ok());
+    let elsewhere = drive(&data_folder.join(TOOLS))
+        .filter(|tools| drive(data_folder).is_some_and(|data| data != *tools))
+        .and_then(|drive| fs4::available_space(format!("{drive}:\\")).ok());
+    match elsewhere {
+        Some(downloads) => Space {
+            downloads: Some(downloads),
+            shaders: rest,
+        },
+        None => Space {
+            downloads: rest,
+            shaders: None,
+        },
+    }
+}
+
+/// The letter of the drive `folder` leads to, or would lie on.
+fn drive(folder: &Path) -> Option<char> {
+    let place = folder
+        .ancestors()
+        .find_map(|folder| fs::canonicalize(folder).ok())?;
+    match place.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                Some(char::from(letter).to_ascii_uppercase())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// How `PagingFiles` keeps the page files: one line each, `<path> <initial MB> <largest MB>`.
