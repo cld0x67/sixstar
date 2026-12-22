@@ -54,6 +54,13 @@ fn choose(opened: &Opened) -> i32 {
     *number
 }
 
+/// The question stands in the window with its Cancel on the keyboard, as the base's question
+/// tests read theirs.
+fn cancel_focused(opened: &Opened) {
+    assert!(opened.control("Cancel").enabled);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+}
+
 fn warning(request: i32) -> Screen {
     let mut screen = page(vec![]);
     screen.mods.warning = Some(ModWarning {
@@ -105,7 +112,7 @@ fn the_first_tab_draws_the_ring_and_the_whole_toggle_reports_once() {
     );
     opened.invoke("Remove Night lights, Local");
     opened.settle();
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    cancel_focused(&opened);
     opened.invoke("Remove");
     assert_eq!(
         opened.events(),
@@ -141,7 +148,7 @@ fn cancel_and_escape_return_to_add_without_accepting_or_reopening() {
     for key in [Key::Escape, Key::Return] {
         let number = choose(&opened);
         opened.display(&warning(number));
-        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        cancel_focused(&opened);
         opened.headless.press(key);
         opened.settle();
         assert_eq!(opened.focused().as_deref(), Some("Add mod +"));
@@ -163,7 +170,7 @@ fn closing_over_a_warning_discards_it_without_a_confirmation() {
     let opened = Opened::new(&page(vec![]), SIZES[1]);
     let request = choose(&opened);
     opened.display(&warning(request));
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    cancel_focused(&opened);
     opened.headless.close();
     assert_eq!(opened.events(), [Event::Mod(ModAction::Discard(request))]);
 }
@@ -223,7 +230,7 @@ fn a_folder_round_trip_consumes_the_request_before_a_late_warning() {
     assert!(opened.control("Add mod +").enabled);
     screen.mods.warning = warning(fresh).mods.warning;
     opened.display(&screen);
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    cancel_focused(&opened);
     opened.invoke("Add and enable");
     opened.display(&screen);
     assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(fresh))]);
@@ -254,7 +261,7 @@ fn leaving_discards_the_request_before_a_queued_screen_can_take_focus() {
     opened.display(&late);
     assert_eq!((opened.words(), opened.focused()), before);
     opened.display(&warning(fresh));
-    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    cancel_focused(&opened);
     opened.invoke("Add and enable");
     assert_eq!(opened.events(), [Event::Mod(ModAction::Confirm(fresh))]);
 }

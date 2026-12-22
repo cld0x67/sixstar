@@ -12,7 +12,10 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{Part, SetupError, TOOLS, on_disk};
 use crate::engine::launch::GameLock;
-use crate::engine::mods::{self, publish::Slot};
+use crate::engine::mods::{
+    self,
+    publish::{self, Slot},
+};
 
 const BIN: &str = "bin";
 const EXE: &str = "larp.exe";
@@ -122,7 +125,15 @@ pub(super) fn prepare_build(
         ModLayout::check_previous(&view, &release, data)?;
         target.check()?;
     }
-    place(folders, &slot, root, executable, &controller, &layout)?;
+    place(
+        &ready,
+        folders,
+        &slot,
+        root,
+        executable,
+        &controller,
+        &layout,
+    )?;
     Ok(started)
 }
 
@@ -293,31 +304,38 @@ impl ModLayout {
         }
         Self::check_previous(view, release, data)?;
         let parent = view.parent().ok_or(mods::Error::Path)?;
-        let next = match self {
+        let (next, expected) = match self {
             // Even after the last removal the store publishes an empty active directory.
             // Losing that whole directory is not a request to remove a prepared view.
             Self::Empty => return Err(mods::Error::Store.into()),
             Self::Link(target) => {
-                tempfile::Builder::new()
+                let next = tempfile::Builder::new()
                     .prefix(".view-")
                     .make_in(parent, |path| symlink(target, path))
                     .map_err(|source| on_disk(view, source))?
                     .keep()
                     .map_err(|error| on_disk(view, error.error))?
-                    .1
+                    .1;
+                let id = publish::path_identity(&next)?;
+                (next, id)
             }
             Self::Together(links) => {
-                let next = tempfile::TempDir::with_prefix_in(".view-", parent)
-                    .map_err(|source| on_disk(parent, source))?
-                    .keep();
-                Self::populate(&next, links).map_err(|source| on_disk(view, source))?;
-                next
+                let dir = tempfile::TempDir::with_prefix_in(".view-", parent)
+                    .map_err(|source| on_disk(parent, source))?;
+                Self::populate(dir.path(), links).map_err(|source| on_disk(view, source))?;
+                let folder = mods::directory(dir.path()).map_err(|source| on_disk(view, source))?;
+                let id = publish::identity(&folder).map_err(|source| on_disk(view, source))?;
+                (dir.keep(), id)
             }
         };
         if !self.matches(&next)? {
             return Err(mods::Error::Changed.into());
         }
-        if let Some(old) = slot.switch(&next)? {
+        let old = slot.switch(&next, expected)?;
+        if publish::path_identity(view)? != expected {
+            return Err(mods::Error::Changed.into());
+        }
+        if let Some(old) = old {
             Self::check_previous(&old, release, data)?;
             if fs::symlink_metadata(&old)
                 .map_err(|e| on_disk(&old, e))?
@@ -366,6 +384,7 @@ fn entries(folder: &Path) -> Result<Vec<fs::DirEntry>, SetupError> {
 }
 
 fn place(
+    ready: &Path,
     folders: &Path,
     slot: &Slot<'_>,
     release: &Path,
@@ -403,7 +422,10 @@ fn place(
             .map_err(|source| on_disk(folder, source))?;
     }
     mods::same_origin(&work, &stage)?;
-    if let Some(old) = slot.switch(&work)? {
+    let staged = publish::identity(&stage).map_err(|source| on_disk(&work, source))?;
+    let old = slot.switch(&work, staged)?;
+    mods::same_origin(ready, &stage)?;
+    if let Some(old) = old {
         // A prepared folder can contain a person's own files. A release change must not
         // turn an extra file into permission to delete it with the superseded links.
         retire(&old, executable.parent().ok_or(mods::Error::Path)?)?;

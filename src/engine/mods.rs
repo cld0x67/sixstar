@@ -121,8 +121,8 @@ impl Installed {
 }
 
 impl Origin {
-    fn of(entry: &list::Mod) -> Self {
-        // The licence, the credits and the addresses may change while the files stay the same.
+    /// The licence, the credits and the addresses may change while the files stay the same.
+    fn package(entry: &list::Mod) -> Sha256 {
         let mut hash = fetch::Hasher::new();
         for part in &entry.files {
             hash.update(&part.file.sha256);
@@ -142,9 +142,29 @@ impl Origin {
             }
             hash.update(&[0]);
         }
+        hash.finish()
+    }
+
+    fn of(entry: &list::Mod) -> Self {
         Self::Listed {
             id: entry.id.clone(),
-            package: hash.finish(),
+            package: Self::package(entry),
+        }
+    }
+}
+
+/// One listed package by its id and the files it installs, independent of the list it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ListedKey {
+    id: String,
+    package: Sha256,
+}
+
+impl ListedKey {
+    pub(crate) fn of(entry: &list::Mod) -> Self {
+        Self {
+            id: entry.id.clone(),
+            package: Origin::package(entry),
         }
     }
 }

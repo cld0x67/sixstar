@@ -217,12 +217,15 @@ impl Removal {
                 return Err(Error::Changed);
             }
             let backup = publish::sibling(&root, &self.backup, "removed-")?;
-            if identity(&directory(&backup)?)? != self.copy {
+            let copy = directory(&backup)?;
+            let copy_id = identity(&copy)?;
+            if copy_id != self.copy {
                 return Err(Error::Changed);
             }
             // The displaced directory can be only partly cleared. Do not recursively
             // remove it: it may also contain a file that interrupted the cleanup.
-            drop(slot.switch(&backup)?);
+            drop(slot.switch(&backup, copy_id)?);
+            files::same_origin(&package, &copy)?;
         }
         check_package(&root, item)?;
         #[cfg(test)]
@@ -230,10 +233,12 @@ impl Removal {
         let current = root.join(CURRENT);
         let view = Slot::open(data, lock, &current)?;
         if !view.has(self.previous) {
-            if !view.has(self.current) || identity(&directory(&previous)?)? != self.previous {
+            let previous_dir = directory(&previous)?;
+            if !view.has(self.current) || identity(&previous_dir)? != self.previous {
                 return Err(Error::Changed);
             }
-            drop(view.switch(&previous)?);
+            drop(view.switch(&previous, self.previous)?);
+            files::same_origin(&current, &previous_dir)?;
         }
         #[cfg(test)]
         publish::fault::point(publish::fault::Point::Restored)?;
@@ -513,9 +518,13 @@ impl Transaction {
             Ok(())
         };
         if let Err(error) = cleanup() {
+            // An error at the undo step still restores the package the store names.
             #[cfg(test)]
-            publish::fault::point(publish::fault::Point::Undo)?;
+            let undo = publish::fault::point(publish::fault::Point::Undo);
+            #[cfg(not(test))]
+            let undo: io::Result<()> = Ok(());
             recover(data, &self.lock)?;
+            undo?;
             return Err(error);
         }
         check()?;
@@ -580,7 +589,9 @@ impl Transaction {
             package.keep = true;
         }
         work.keep = true;
-        let displaced = slot.switch(work.path())?;
+        let staged = identity(&work.folder)?;
+        let displaced = slot.switch(work.path(), staged)?;
+        files::same_origin(&self.root.join(CURRENT), &work.folder)?;
         if self.current.is_none() {
             File::create_new(self.root.join(ESTABLISHED))?.sync_all()?;
         }

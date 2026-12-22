@@ -21,8 +21,13 @@ pub(in crate::engine) mod fault;
 /// a record that held one would refuse to undo what a power cut left.
 pub(super) type Identity = u64;
 
-pub(super) fn identity(file: &File) -> io::Result<Identity> {
+pub(in crate::engine) fn identity(file: &File) -> io::Result<Identity> {
     Ok(file.metadata()?.ino())
+}
+
+/// The identity of the object at `path`, or `Changed` when nothing stands there.
+pub(in crate::engine) fn path_identity(path: &Path) -> Result<Identity, Error> {
+    occupant(path)?.ok_or(Error::Changed)
 }
 
 fn occupant(path: &Path) -> Result<Option<Identity>, Error> {
@@ -246,13 +251,23 @@ impl<'a> Slot<'a> {
         same_origin(self.path.parent().ok_or(Error::Path)?, &self.parent)
     }
 
-    /// Returns the displaced object at its new name. No caller can discard it before
+    /// Switches in the folder at `next`, which must still have the identity `expected` its caller
+    /// checked, and returns the displaced object at its new name. No caller can discard it before
     /// both the switch and the parent directory are durable.
-    pub(in crate::engine) fn switch(&self, next: &Path) -> Result<Option<PathBuf>, Error> {
+    pub(in crate::engine) fn switch(
+        &self,
+        next: &Path,
+        expected: Identity,
+    ) -> Result<Option<PathBuf>, Error> {
         if next.parent() != self.path.parent() || next == self.path {
             return Err(Error::Path);
         }
-        let after = occupant(next)?.ok_or(Error::Changed)?;
+        #[cfg(test)]
+        fault::replace(fault::Replace::BeforeCheck, next);
+        if occupant(next)? != Some(expected) {
+            return Err(Error::Changed);
+        }
+        let after = expected;
         let flags = if self.exists() {
             RenameFlags::EXCHANGE
         } else {
@@ -262,6 +277,8 @@ impl<'a> Slot<'a> {
         #[cfg(test)]
         fault::before(&self.path);
         self.check()?;
+        #[cfg(test)]
+        fault::replace(fault::Replace::BeforeRename, next);
         let previous = if flagged(
             &self.parent,
             leaf(next)?,
@@ -273,7 +290,32 @@ impl<'a> Slot<'a> {
         } else {
             return self.fallback(next, after);
         };
-        self.confirm(after, previous.as_deref())?;
+        if let Err(error) = self.confirm(after, previous.as_deref()) {
+            if self.before.is_some() {
+                let moved = occupant(&self.path).ok().flatten() != Some(after)
+                    && occupant(next).ok().flatten() == self.before;
+                if moved {
+                    let _ = renameat_with(
+                        &self.parent,
+                        leaf(next)?,
+                        &self.parent,
+                        leaf(&self.path)?,
+                        RenameFlags::EXCHANGE,
+                    );
+                    drop(self.parent.sync_all());
+                }
+            } else if occupant(&self.path).ok().flatten() != Some(after) {
+                let _ = renameat_with(
+                    &self.parent,
+                    leaf(&self.path)?,
+                    &self.parent,
+                    leaf(next)?,
+                    RenameFlags::NOREPLACE,
+                );
+                drop(self.parent.sync_all());
+            }
+            return Err(error);
+        }
         Ok(previous)
     }
 
@@ -353,6 +395,16 @@ impl<'a> Slot<'a> {
             self.insert_plainly(next, expected)?;
         }
         if occupant(&self.path)? != Some(expected) {
+            if self.before.is_none() {
+                let _ = renameat_with(
+                    &self.parent,
+                    name,
+                    &self.parent,
+                    source,
+                    RenameFlags::NOREPLACE,
+                );
+                drop(self.parent.sync_all());
+            }
             return Err(Error::Changed);
         }
         Ok(())

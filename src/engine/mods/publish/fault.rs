@@ -46,7 +46,14 @@ thread_local! {
     static PLAIN: Cell<usize> = const { Cell::new(0) };
     static STOP: RefCell<String> = const { RefCell::new(String::new()) };
     static OCCUPY: Cell<bool> = const { Cell::new(false) };
+    static REPLACE: Cell<Option<Replace>> = const { Cell::new(None) };
     static BROKEN: Cell<Option<Point>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::engine) enum Replace {
+    BeforeCheck,
+    BeforeRename,
 }
 
 pub(in crate::engine) fn reset() {
@@ -57,6 +64,7 @@ pub(in crate::engine) fn reset() {
     PLAIN.set(0);
     STOP.with_borrow_mut(String::clear);
     OCCUPY.set(false);
+    REPLACE.set(None);
 }
 
 pub(in crate::engine) fn deny(flags: RenameFlags, error: Errno) {
@@ -74,6 +82,21 @@ pub(in crate::engine) fn fail_removed() {
 
 pub(in crate::engine) fn occupy() {
     OCCUPY.set(true);
+}
+
+pub(in crate::engine) fn replace_at(when: Replace) {
+    REPLACE.set(Some(when));
+}
+
+pub(super) fn replace(when: Replace, path: &Path) {
+    if REPLACE.get() != Some(when) {
+        return;
+    }
+    REPLACE.set(None);
+    let aside = path.with_extension("aside");
+    fs::rename(path, &aside).unwrap();
+    fs::DirBuilder::new().create(path).unwrap();
+    fs::write(path.join("keep"), b"unrelated").unwrap();
 }
 
 pub(super) fn before(path: &Path) {

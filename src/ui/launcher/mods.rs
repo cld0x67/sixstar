@@ -9,7 +9,7 @@ use std::thread;
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::launch;
 use crate::engine::list::Mod;
-use crate::engine::mods::{self, Error, Installed, Selection, Store};
+use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
 use crate::engine::state::{DataFolder, State};
 use crate::ui::portal::{Choice, PortalError};
 use crate::ui::screen::{BuildWork, ModAction, ModCard, ModWarning, Mods, Page};
@@ -26,7 +26,7 @@ pub(super) struct Library {
     selection: Option<Request>,
     last_request: i32,
     work: Option<Work>,
-    problems: HashMap<String, String>,
+    problems: HashMap<ProblemKey, String>,
     problem: Option<String>,
     #[cfg(test)]
     pub(super) server: Option<std::net::SocketAddr>,
@@ -46,11 +46,26 @@ enum Step {
 
 struct Work {
     key: String,
+    listed: Option<ListedKey>,
     cancel: Cancel,
     label: String,
     progress: Option<u8>,
     downloading: bool,
     thread: thread::JoinHandle<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProblemKey {
+    Action(String),
+    Listed(ListedKey),
+}
+
+fn problem_key(listed: Option<&ListedKey>, key: &str) -> Option<ProblemKey> {
+    match listed {
+        Some(id) => Some(ProblemKey::Listed(id.clone())),
+        None if key.is_empty() => None,
+        None => Some(ProblemKey::Action(key.to_owned())),
+    }
 }
 
 pub(super) enum Reply {
@@ -119,8 +134,14 @@ impl Library {
             ),
             (None, None) => unreachable!("a card has an offer or an installation"),
         };
+        let listed_key = listed.map(ListedKey::of);
         let mut problems = Vec::new();
-        if let Some(problem) = self.problems.get(&key) {
+        if let Some(problem) = self.problems.get(&ProblemKey::Action(key.clone())) {
+            problems.push(problem.clone());
+        }
+        if let Some(id) = &listed_key
+            && let Some(problem) = self.problems.get(&ProblemKey::Listed(id.clone()))
+        {
             problems.push(problem.clone());
         }
         if let Some(item) = installed.filter(|item| !item.enabled()) {
@@ -139,9 +160,15 @@ impl Library {
                 problems.push(format!("{owner} ({origin}) already uses {}.", clash.path));
             }
         }
-        let work = self.work.as_ref().filter(|work| work.key == key);
+        let work = self.work.as_ref().filter(|work| match &work.listed {
+            Some(id) => listed_key.as_ref() == Some(id),
+            None => work.key == key,
+        });
+        let action = work
+            .filter(|work| work.listed.is_some())
+            .map_or(key, |work| work.key.clone());
         ModCard {
-            key,
+            key: action,
             name,
             source: source.to_owned(),
             line,
@@ -152,6 +179,18 @@ impl Library {
             progress: work.and_then(|work| work.progress),
             cancel: work.is_some_and(|work| work.downloading),
         }
+    }
+
+    fn orphan_problems(&self, offered: &[ListedKey]) -> Vec<(ProblemKey, String)> {
+        self.problems
+            .iter()
+            .filter_map(|(key, problem)| match key {
+                ProblemKey::Listed(id) if !offered.contains(id) => {
+                    Some((key.clone(), problem.clone()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn cards(&self, serial: u64, offers: &[Mod]) -> Vec<ModCard> {
@@ -239,16 +278,23 @@ impl Worker {
             self.library
                 .load(self.state.as_ref().map(State::data_folder));
         }
+        let (cards, offered) = match self.updates.as_ref() {
+            None => (self.library.cards(0, &[]), Vec::new()),
+            Some(updates) => updates.with_lists(|lists| {
+                let list = lists.current();
+                let offered: Vec<ListedKey> = list.mods.iter().map(ListedKey::of).collect();
+                let cards = self.library.cards(list.serial, &list.mods);
+                (cards, offered)
+            }),
+        };
+        for (key, sentence) in self.library.orphan_problems(&offered) {
+            self.library.problems.remove(&key);
+            self.library.problem = Some(match self.library.problem.take() {
+                Some(older) => format!("{older} {sentence}"),
+                None => sentence,
+            });
+        }
         let library = &self.library;
-        let cards = self.updates.as_ref().map_or_else(
-            || library.cards(0, &[]),
-            |updates| {
-                updates.with_lists(|lists| {
-                    let list = lists.current();
-                    library.cards(list.serial, &list.mods)
-                })
-            },
-        );
         let mut shown = Mods {
             cards,
             problem: library.problem.clone(),
@@ -484,10 +530,13 @@ impl Worker {
                     Err(error) => {
                         self.log("changing the mods", &error);
                         let sentence = words::mod_error(&error);
-                        if work.key.is_empty() {
-                            self.library.problem = Some(sentence);
-                        } else {
-                            self.library.problems.insert(work.key, sentence);
+                        match problem_key(work.listed.as_ref(), &work.key) {
+                            Some(target) => {
+                                self.library.problems.insert(target, sentence);
+                            }
+                            None => {
+                                self.library.problem = Some(sentence);
+                            }
                         }
                         // A directory sync can fail after the new index becomes visible.
                         if let Some(folder) = &self.library.folder {
@@ -510,6 +559,10 @@ impl Worker {
     }
 
     fn change_mod(&mut self, key: String, change: Change) {
+        let listed = match &change {
+            Change::Install(entry) => Some(ListedKey::of(entry)),
+            Change::Import(_) | Change::Enable(..) | Change::Remove(_) => None,
+        };
         let Some(state) = self.state.as_mut() else {
             return;
         };
@@ -523,15 +576,20 @@ impl Worker {
         let data = match data {
             Ok(data) => data,
             Err(problem) => {
-                if key.is_empty() {
-                    self.library.problem = Some(problem);
-                } else {
-                    self.library.problems.insert(key, problem);
+                match problem_key(listed.as_ref(), &key) {
+                    Some(target) => {
+                        self.library.problems.insert(target, problem);
+                    }
+                    None => {
+                        self.library.problem = Some(problem);
+                    }
                 }
                 return;
             }
         };
-        self.library.problems.remove(&key);
+        if let Some(target) = problem_key(listed.as_ref(), &key) {
+            self.library.problems.remove(&target);
+        }
         self.library.problem = None;
         let cancel = Cancel::default();
         let stop = cancel.clone();
@@ -559,6 +617,7 @@ impl Worker {
             Ok(thread) => {
                 self.library.work = Some(Work {
                     key,
+                    listed,
                     cancel,
                     label,
                     progress: None,
@@ -568,7 +627,15 @@ impl Worker {
             }
             Err(error) => {
                 self.log("changing the mods", &error);
-                self.library.problem = Some(words::FAULT.to_owned());
+                let fault = words::FAULT.to_owned();
+                match problem_key(listed.as_ref(), &key) {
+                    Some(target) => {
+                        self.library.problems.insert(target, fault);
+                    }
+                    None => {
+                        self.library.problem = Some(fault);
+                    }
+                }
             }
         }
     }

@@ -1,6 +1,7 @@
 //! Deliver chooser and inspection replies at precise points in the worker's event stream.
 
 use std::fs;
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -168,6 +169,79 @@ fn refresh(worker: &mut Worker, key: &Key, serial: u64, offers: &[Value]) {
     let updates = worker.updates.as_ref().unwrap();
     assert_eq!(updates.accept(&bytes, &signature).unwrap(), Accepted::New);
     worker.show();
+}
+
+/// A download server that accepts one request and waits until the test releases it.
+fn held(
+    worker: &mut Worker,
+) -> (
+    mpsc::Sender<()>,
+    mpsc::Receiver<()>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    worker.library.server = Some(listener.local_addr().unwrap());
+    let (connected, accepted) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let holding = std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let _ = connected.send(());
+            let _held = released.recv_timeout(Duration::from_secs(30));
+            drop(stream);
+        }
+    });
+    (release, accepted, holding)
+}
+
+#[test]
+fn a_list_refresh_keeps_an_in_flight_install_on_its_own_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let key = Key::new("mod-list");
+    let lists = Lists::open_from(&root.join("config"), &key.public, LIST).unwrap();
+    let (mut worker, rx) = worker(&root, lists);
+    let (release, accepted, holding) = held(&mut worker);
+    let listed = entry("light", b"listed");
+    refresh(&mut worker, &key, 1, std::slice::from_ref(&listed));
+    let install = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(install)));
+    worker.show();
+    accepted.recv_timeout(Duration::from_secs(30)).unwrap();
+    refresh(&mut worker, &key, 2, std::slice::from_ref(&listed));
+    let card = &worker.screen.mods.cards[0];
+    assert!(card.work.is_some(), "the busy state stays on its entry");
+    assert!(card.cancel, "the download can still be cancelled");
+    drop(release);
+    holding.join().unwrap();
+    finish(&mut worker, &rx);
+    assert!(
+        worker.screen.mods.cards[0].problem.is_some(),
+        "the failure sentence stays on its entry"
+    );
+    refresh(&mut worker, &key, 3, &[]);
+    assert_eq!(worker.screen.mods.cards, Vec::new());
+    assert!(worker.screen.mods.problem.is_some());
+}
+
+#[test]
+fn a_failed_install_whose_entry_left_the_list_is_named_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let key = Key::new("mod-list");
+    let lists = Lists::open_from(&root.join("config"), &key.public, LIST).unwrap();
+    let (mut worker, rx) = worker(&root, lists);
+    let (release, accepted, holding) = held(&mut worker);
+    refresh(&mut worker, &key, 1, &[entry("light", b"listed")]);
+    let install = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Install(install)));
+    worker.show();
+    accepted.recv_timeout(Duration::from_secs(30)).unwrap();
+    refresh(&mut worker, &key, 2, &[]);
+    assert_eq!(worker.screen.mods.cards, Vec::new());
+    drop(release);
+    holding.join().unwrap();
+    finish(&mut worker, &rx);
+    assert!(worker.screen.mods.problem.is_some());
 }
 
 #[test]

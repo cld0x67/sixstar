@@ -466,6 +466,95 @@ fn an_error_during_a_removal_keeps_the_whole_mod_installed() {
     }
 }
 
+#[test]
+fn a_replaced_staging_folder_is_not_switched_in() {
+    for when in [fault::Replace::BeforeCheck, fault::Replace::BeforeRename] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        let builds = builds(&data);
+        let on = import(&root, &data);
+        observe(&data, &builds, &on, true);
+        fault::reset();
+        fault::replace_at(when);
+        assert!(matches!(
+            mods::set_enabled(&data, &on.installed()[0], false),
+            Err(mods::Error::Changed)
+        ));
+        assert_eq!(Store::read(data.path()).unwrap(), on);
+        for _ in 0..2 {
+            observe(&data, &builds, &on, true);
+        }
+        let off = mods::set_enabled(&data, &on.installed()[0], false).unwrap();
+        observe(&data, &builds, &off, false);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let prepared = builds(&data);
+    fault::reset();
+    fault::replace_at(fault::Replace::BeforeCheck);
+    assert!(matches!(
+        prepare_build(&data, &prepared[0], &data.path().join("tools")),
+        Err(SetupError::Mods(mods::Error::Changed))
+    ));
+    for build in &prepared {
+        start(&data, build);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let prepared = builds(&data);
+    let source = root.join("bundle");
+    fs::create_dir_all(source.join("cfg")).unwrap();
+    fs::write(source.join("extra.asi"), b"code").unwrap();
+    fs::write(source.join("cfg/color"), b"cyan").unwrap();
+    fault::reset();
+    fault::replace_at(fault::Replace::BeforeRename);
+    assert!(matches!(
+        mods::inspect(&source)
+            .unwrap()
+            .import(&data, &Cancel::default()),
+        Err(mods::Error::Changed)
+    ));
+    assert_eq!(Store::read(data.path()).unwrap(), Store::default());
+    let on = mods::inspect(&source)
+        .unwrap()
+        .import(&data, &Cancel::default())
+        .unwrap();
+    observe(&data, &prepared, &on, true);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let prepared = builds(&data);
+    fault::reset();
+    fault::replace_at(fault::Replace::BeforeRename);
+    assert!(matches!(
+        prepare_build(&data, &prepared[0], &data.path().join("tools")),
+        Err(SetupError::Mods(mods::Error::Changed))
+    ));
+    for build in &prepared {
+        start(&data, build);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let prepared = builds(&data);
+    let on = import(&root, &data);
+    observe(&data, &prepared, &on, true);
+    let off = mods::set_enabled(&data, &on.installed()[0], false).unwrap();
+    fault::reset();
+    fault::replace_at(fault::Replace::BeforeRename);
+    assert!(matches!(
+        prepare_build(&data, &prepared[0], &data.path().join("tools")),
+        Err(SetupError::Mods(mods::Error::Changed))
+    ));
+    observe(&data, &prepared, &off, false);
+}
+
 fn inode(path: &Path) -> u64 {
     fs::symlink_metadata(path).unwrap().ino()
 }
