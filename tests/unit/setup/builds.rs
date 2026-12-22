@@ -116,6 +116,76 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
     assert!(!prepared.join("v3").exists());
 }
 
+#[test]
+fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
+    use std::ffi::OsStr;
+
+    use crate::engine::find::join::Joined;
+    use crate::engine::launch::{Inputs, plan};
+
+    let fixture = Fixture::new("shared-title");
+    let mut files = fixture.files();
+    let game = Joined {
+        folder: fixture.home.join("original"),
+        exe: fixture.home.join("original/start.exe"),
+        read_only: vec![fixture.home.join("original")],
+        kept: Vec::new(),
+    };
+    let mut settings = crate::engine::state::Settings::default();
+    settings.sandbox_off = true;
+    let mut previous = None;
+    for (build, cache, value) in [
+        (None, "larp", "first"),
+        (Some("fast"), "build-66617374", "second"),
+        (Some("wide"), "build-77696465", "third"),
+        (None, "larp", "last"),
+    ] {
+        settings.build = build.map(str::to_owned);
+        files.build = build.map(|id| {
+            let release = fixture.data.join(format!("tools/build-{id}/v1/files"));
+            write_all(&release, &[("run.exe", id)]);
+            installed(id, "v1", &release, "run.exe")
+        });
+        let ready = fixture.prepare(&files, &mut Vec::new()).unwrap();
+        let start = plan(&Inputs {
+            settings: &settings,
+            card: None,
+            preset: &[],
+            ready: &ready,
+            game: &game,
+            data_folder: &fixture.data,
+            log: &fixture.data.join("logs/session.log"),
+            wayland: None,
+            processors: 4,
+        })
+        .unwrap();
+        let data = fixture.data.join("game/data");
+        let expected = fixture.data.join("game/cache").join(cache);
+        for (name, path) in [("LARP_DATA_DIR", &data), ("LARP_CACHE_DIR", &expected)] {
+            let windows = format!("Z:{}", path.to_str().unwrap().replace('/', "\\"));
+            assert_eq!(start.variables[OsStr::new(name)], OsStr::new(&windows));
+        }
+        let slot = ready.saves.join("0000A1B2/saves/slot");
+        if let Some(previous) = previous {
+            assert_eq!(fs::read_to_string(&slot).unwrap(), previous);
+        }
+        fs::create_dir_all(slot.parent().unwrap()).unwrap();
+        fs::write(slot, value).unwrap();
+        previous = Some(value);
+        let shader = ready.caches.join("pipelines");
+        if value == "last" {
+            assert_eq!(fs::read(&shader).unwrap(), b"first");
+        } else {
+            assert!(!shader.try_exists().unwrap());
+            fs::write(&shader, value).unwrap();
+            assert_eq!(
+                fs::read(expected.join("pipelines")).unwrap(),
+                value.as_bytes()
+            );
+        }
+    }
+}
+
 /// With a build chosen, the setup names that build in larp's place, fetches the
 /// shared parts and never larp's release, and the start's executable is the build's in its
 /// folder of links; the game's folders are the ones larp's start uses.
@@ -212,7 +282,7 @@ fn a_chosen_build_is_made_ready_in_larps_place_and_larps_release_is_not_fetched(
             umu_folders: fixture.data.join("game/umu"),
             prefix: fixture.data.join("game/prefix"),
             saves: fixture.data.join("game/data"),
-            caches: fixture.data.join("game/cache"),
+            caches: fixture.data.join("game/cache/build-66617374"),
         }
     );
 }

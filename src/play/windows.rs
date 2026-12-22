@@ -29,6 +29,9 @@ const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first
 struct Planned {
     start: Start,
     updates: Updates,
+    saves: sixstar::engine::saves::Saves,
+    release: sixstar::engine::saves::Build,
+    automatic: bool,
     _log: RunLog,
     _state: State,
 }
@@ -45,10 +48,17 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         "starting the game; its log is {}",
         planned.start.log.display()
     ));
+    let session = planned
+        .saves
+        .before(&planned.release, planned.automatic)
+        .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
     let game = planned
         .start
         .start_for_person(&planned.updates)
         .map_err(|error| error.to_string())?;
+    if let Err(error) = session.started() {
+        say(&format!("cannot record the version played: {error}"));
+    }
     let signals = match launch::stop_on_signals(game.stopper()) {
         Ok(signals) => signals,
         Err(error) => {
@@ -59,6 +69,9 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         }
     };
     let outcome = watch_to_end(game);
+    if let Err(error) = session.ended() {
+        say(&format!("the after-game backup was not saved: {error}"));
+    }
     say(&ending(&outcome));
     Ok(exit_code(&outcome.ending.verdict, signals.received()))
 }
@@ -183,7 +196,12 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         StartError::GameNotChosen => CHOOSE.to_owned(),
         error => error.to_string(),
     })?;
-    let ready = ready_without_downloads(&data, &files)?;
+    let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
+        .map_err(|error| error.to_string())?;
+    saves.check().map_err(|error| error.to_string())?;
+    let mut ready = ready_without_downloads(&data, &files)?;
+    ready.saves = saves.root();
+    let release = sixstar::engine::saves::Build::chosen(&files, &updates);
     let exe = game_exe(&settings, &data)?;
     let (_, preset) = updates.with_lists(|lists| {
         preset(
@@ -208,6 +226,9 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
     Ok(Planned {
         start,
         updates,
+        saves,
+        release,
+        automatic: settings.automatic_backups,
         _log: log,
         _state: state,
     })
@@ -263,6 +284,7 @@ mod tests {
     use std::ffi::OsStr;
 
     use sixstar::engine::fetch;
+    use sixstar::engine::find::CONFIG_FILE;
     use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Problem};
     use sixstar::engine::list::{Larp, List, System};
     use sixstar::engine::state::SourcePart;
@@ -299,6 +321,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         let exe = game.join("game.exe");
         fs::write(&exe, b"MZ").unwrap();
+        fs::write(game.join(CONFIG_FILE), b"<Game/>").unwrap();
         let mut settings = Settings::default();
         settings.game_folder = Some(game);
         settings.game_exe = Some(exe.clone());
@@ -420,6 +443,7 @@ mod tests {
         let game = root.path().join("game");
         fs::create_dir_all(&game).expect("the game folder");
         fs::write(game.join("game.exe"), b"MZ").expect("the game's exe");
+        fs::write(game.join(CONFIG_FILE), b"<Game/>").expect("the game's config");
         let mut settings = Settings::default();
         settings.sound = false;
         settings.daily_update_check = false;
@@ -532,6 +556,11 @@ mod tests {
 
         fs::write(&versions_path, versions.to_string()).expect("write the versions");
         let planned = plan(true).expect("the version started last starts");
+        // The saves are kept for the version that starts, not for the one that waits.
+        assert_eq!(
+            planned.release,
+            sixstar::engine::saves::Build::official("v1.3.1")
+        );
         assert_eq!(
             fs::read(&planned.start.program).expect("larp's exe"),
             b"official"

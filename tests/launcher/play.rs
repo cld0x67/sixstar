@@ -27,6 +27,9 @@ use sixstar::engine::state::{DataFolder, Profile, Section, Settings, SourcePart}
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
 
+#[path = "saves.rs"]
+mod saves;
+
 use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
@@ -223,7 +226,7 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
     for folder in [
         "game/prefix",
         "game/data",
-        "game/cache",
+        "game/cache/larp",
         "game/umu",
         "logs",
         "tools/.setup/larp/1/bin/shader-replace",
@@ -256,7 +259,7 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
         umu_folders: data.join("game/umu"),
         prefix: data.join("game/prefix"),
         saves: data.join("game/data"),
-        caches: data.join("game/cache"),
+        caches: data.join("game/cache/larp"),
     }
 }
 
@@ -685,6 +688,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
         ("no-logs", D12),
     ] {
         say(&home, "setup.txt", setup);
+        run.saves_read();
         run.handle(Event::Play);
         let shown = run.until(sentence, |screen| {
             screen.stage == Stage::Failed(sentence.to_owned())
@@ -1192,6 +1196,7 @@ fn how_the_game_ended_and_a_second_start_are_said() {
         "stand-in.sh",
         "echo 'the last line'\necho '[larp exited with code 3]'\nexit 3",
     );
+    run.saves_read();
     run.handle(Event::Play);
     let shown = run.until("crashed", |screen| {
         matches!(screen.stage, Stage::Crashed(_))
@@ -1205,7 +1210,8 @@ fn how_the_game_ended_and_a_second_start_are_said() {
         "{lines:?}"
     );
 
-    // Another start holds the game's lock of this data folder.
+    // Another start holds the game's lock of this data folder. Reading the saves takes it too.
+    run.saves_read();
     let lock = fs::File::options()
         .read(true)
         .write(true)

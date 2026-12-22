@@ -65,7 +65,7 @@ fn common(fixture: &Fixture) -> BTreeMap<String, String> {
         ("WINEPREFIX", path("data/game/prefix")),
         ("UMU_FOLDERS_PATH", path("data/game/umu")),
         ("UMU_RUNTIME_UPDATE", "0".to_owned()),
-        ("LARP_CACHE_DIR", windows("data/game/cache")),
+        ("LARP_CACHE_DIR", windows("data/game/cache/larp")),
         ("LARP_DATA_DIR", windows("data/game/data")),
         (
             "LARP_SHADER_REPLACE",
@@ -254,6 +254,7 @@ fn start_runs_umu_with_the_batch_file_and_the_sandbox_as_set() {
             }),
             wayland: fixture.path("run/wayland-0"),
             game: fixture.path("data/game"),
+            saves: Box::default(),
             read_only: vec![fixture.path("data/tools"), fixture.path("disk/Game Folder")],
             extra: vec![
                 ExtraFolder {
@@ -1516,6 +1517,38 @@ fn clothing_workaround_reaches_the_start_only_when_set() {
         .plan(&settings, Some(&nvidia_card), &[])
         .expect("a start");
     assert_eq!(variables(&by_person), with(nvidia(&fixture), &workaround));
+}
+
+#[test]
+fn a_private_start_passes_the_actual_set_through_both_containers() {
+    let fixture = Fixture::new();
+    let mut ready = fixture.ready();
+    ready.saves = fixture.path("data/save-store/0000A1B2/sets/larp");
+    let start = fixture
+        .plan_with(
+            &sound_off(),
+            None,
+            &[],
+            &ready,
+            &fixture.joined(),
+            crate::fixture::PROCESSORS,
+        )
+        .unwrap();
+    let vars = variables(&start);
+    assert_eq!(vars["LARP_DATA_DIR"], win(&ready.saves));
+    assert_eq!(
+        vars["PRESSURE_VESSEL_FILESYSTEMS_RW"],
+        format!(
+            "{}:{}:{}",
+            ready.game.display(),
+            ready.saves.display(),
+            fixture.log().display()
+        )
+    );
+    let Isolation::Sandbox(fence) = start.isolation else {
+        panic!("the sandbox must be on");
+    };
+    assert_eq!(fence.saves.private, Some(ready.saves));
 }
 
 /// A build from its maker's release starts as larp's official release does, with its own

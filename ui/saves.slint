@@ -1,0 +1,267 @@
+import { Size, Theme } from "theme.slint";
+import { Control, Heading, SwitchBox, TextButton } from "controls.slint";
+import { Scroller } from "builds.slint";
+import { QuestionBox } from "settings.slint";
+
+export struct BackupView {
+    id: string,
+    date: string,
+    size: string,
+    detail: string,
+    set: string,
+}
+
+export global SavesView {
+    in property <string> request;
+    in property <bool> automatic;
+    in property <bool> private-set;
+    in property <bool> ready;
+    in property <bool> missing;
+    in property <bool> retry;
+    in property <bool> available;
+    in property <string> build;
+    in property <string> stored;
+    in property <string> status;
+    in property <string> total;
+    in property <[BackupView]> rows;
+    in property <string> rows-signature;
+    in-out property <bool> asking;
+    in-out property <bool> listed;
+    in-out property <BackupView> chosen;
+    in-out property <string> asked;
+    in-out property <string> asked-signature;
+    callback change-automatic(string, bool);
+    callback change-private(string, bool);
+    callback backup(string);
+    callback refresh(string);
+    callback restore(string, string);
+}
+
+component Line inherits Text {
+    color: Theme.body;
+    font-size: Size.at(13, 14);
+    letter-spacing: Theme.dashes(self.text);
+    vertical-alignment: center;
+    wrap: word-wrap;
+}
+
+component Toggle inherits Control {
+    in property <bool> on;
+    height: Size.at(32, 36);
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    ring-x: box.x;
+    ring-y: box.y;
+    ring-width: box.width;
+    ring-height: box.height;
+    Text {
+        x: 0;
+        width: box.x - 12 * Size.px;
+        height: parent.height;
+        text: root.name;
+        color: root.enabled ? Theme.white : Theme.body;
+        font-size: Size.at(14, 15);
+        font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    box := SwitchBox {
+        x: parent.width - self.width;
+        y: (parent.height - self.height) / 2;
+        on: root.on;
+        hover: root.has-hover;
+        pressed: root.pressed;
+        opacity: root.enabled ? 1 : 0.55;
+    }
+}
+
+component BackupCard inherits Rectangle {
+    in property <BackupView> receipt;
+    in property <bool> latest;
+    height: Size.at(50, 60);
+    background: restore.has-hover || restore.has-focus ? Theme.arrow : Theme.card.with-alpha(90%);
+    border-width: Size.edge;
+    border-color: restore.has-hover ? Theme.pink : Theme.white.with-alpha(20%);
+    border-radius: 2 * Size.px;
+    if root.latest: Rectangle {
+        x: 0;
+        width: 3 * Size.px;
+        background: Theme.pink;
+    }
+    Line {
+        x: Size.at(10, 16);
+        width: parent.width * 0.32;
+        height: parent.height;
+        text: root.receipt.date;
+        color: Theme.white;
+        font-size: Size.at(12, 14);
+        font-weight: 600;
+    }
+    Line {
+        x: parent.width * 0.35;
+        width: parent.width * 0.13;
+        height: parent.height;
+        text: root.receipt.size;
+        font-size: Size.at(12, 13);
+    }
+    VerticalLayout {
+        x: parent.width * 0.49;
+        y: (parent.height - self.height) / 2;
+        width: restore.x - self.x - 14 * Size.px;
+        height: self.preferred-height;
+        spacing: 2 * Size.px;
+        Text {
+            text: root.receipt.detail;
+            color: Theme.white;
+            font-size: Size.at(13, 14);
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+        }
+        Text {
+            text: root.receipt.set;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+        }
+    }
+    restore := TextButton {
+        property <bool> asking: SavesView.asking && SavesView.chosen.id == root.receipt.id;
+        x: parent.width - self.width - Size.at(12, 18);
+        y: (parent.height - self.height) / 2;
+        // PLACEHOLDER(copy): receipt action and accessible name.
+        text: "RESTORE";
+        name: "Restore " + root.receipt.set + " from " + root.receipt.date;
+        enabled: SavesView.ready || SavesView.missing;
+        activated => {
+            SavesView.chosen = root.receipt;
+            SavesView.listed = true;
+            SavesView.asked = SavesView.request;
+            SavesView.asked-signature = SavesView.rows-signature;
+            SavesView.asking = true;
+        }
+        changed asking => {
+            if (!SavesView.asking && self.enabled && SavesView.listed && SavesView.chosen.id == root.receipt.id) {
+                self.take-focus();
+            }
+        }
+    }
+}
+
+export component SavesPage inherits Rectangle {
+    changed visible => {
+        if (!self.visible) { SavesView.asking = false; }
+    }
+    Scroller {
+        visible: !SavesView.asking;
+        active: root.visible && !SavesView.asking;
+        ring-room: 6 * Size.px;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: self.preferred-height;
+            padding-top: Size.at(8, 14);
+            padding-bottom: 8 * Size.px;
+            spacing: Size.at(6, 8);
+            HorizontalLayout {
+                spacing: 16 * Size.px;
+                Line {
+                    text: SavesView.status;
+                    horizontal-stretch: 1;
+                    color: SavesView.retry || SavesView.missing ? Theme.error : Theme.body;
+                    accessible-live-region: AccessibleLiveness.polite;
+                }
+                TextButton {
+                    property <bool> asking: SavesView.asking;
+                    changed asking => {
+                        if (!self.asking && root.visible && !(SavesView.listed && (SavesView.ready || SavesView.missing))) {
+                            if (self.enabled) {
+                                self.take-focus();
+                            } else if (automatic.enabled) {
+                                automatic.take-focus();
+                            }
+                        }
+                    }
+                    // PLACEHOLDER(copy): try again after a read failure, or make a manual backup.
+                    text: SavesView.retry ? "TRY AGAIN" : "BACK UP NOW";
+                    name: SavesView.retry ? "Try again" : "Back up now";
+                    enabled: SavesView.retry || SavesView.ready;
+                    activated => {
+                        if (SavesView.retry) { SavesView.refresh(SavesView.request); }
+                        else { SavesView.backup(SavesView.request); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 18 * Size.px;
+                automatic := Toggle {
+                    width: Size.at(230, 254);
+                    // PLACEHOLDER(copy): automatic backup preference.
+                    name: "Back up after each game";
+                    on: SavesView.automatic;
+                    enabled: SavesView.available;
+                    activated => { SavesView.change-automatic(SavesView.request, !self.on); }
+                }
+                Line {
+                    horizontal-stretch: 1;
+                    text: SavesView.total;
+                    font-size: Size.at(12, 13);
+                }
+            }
+            for row[index] in SavesView.rows: BackupCard {
+                receipt: row;
+                latest: index == 0;
+            }
+            if SavesView.rows.length == 0 && SavesView.ready: Rectangle {
+                height: Size.at(50, 60);
+                background: Theme.card.with-alpha(85%);
+                border-width: Size.edge;
+                border-color: Theme.white.with-alpha(20%);
+                Line {
+                    x: 16 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    // PLACEHOLDER(copy): no completed backup.
+                    text: "No backups yet. Save in the game first.";
+                }
+            }
+            Line {
+                // PLACEHOLDER(copy): safety copy.
+                text: "Restoring a backup keeps a copy of your current saves first.";
+                font-size: Size.at(12, 13);
+            }
+            Heading {
+                // PLACEHOLDER(copy): save sets.
+                text: "SAVE SETS";
+            }
+            Toggle {
+                // PLACEHOLDER(copy): only the chosen build changes sets.
+                name: "Separate saves for " + SavesView.build;
+                on: SavesView.private-set;
+                enabled: SavesView.ready || SavesView.missing;
+                activated => { SavesView.change-private(SavesView.request, !self.on); }
+            }
+            Line {
+                // PLACEHOLDER(copy): the shared set and stored private sets.
+                text: SavesView.stored == "" ? "Shared saves" : "Shared saves  /  " + SavesView.stored;
+            }
+        }
+    }
+    if SavesView.asking: QuestionBox {
+        // PLACEHOLDER(copy): ask about the receipt that opened this question, even during refresh.
+        text: "Restore " + SavesView.chosen.set + " from " + SavesView.chosen.date + "? Your current saves will be backed up first.";
+        safe-text: "CANCEL";
+        safe-name: "Cancel";
+        risky-text: "RESTORE";
+        risky-name: "Restore";
+        risky-enabled: SavesView.ready || SavesView.missing;
+        answered(restore) => {
+            SavesView.asking = false;
+            if (restore) { SavesView.restore(SavesView.asked, SavesView.chosen.id); }
+        }
+    }
+}

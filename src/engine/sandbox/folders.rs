@@ -91,6 +91,21 @@ pub(super) fn resolve(sandbox: &Sandbox, wayland: Option<&Path>) -> Result<Vec<M
     }
 
     refuse_protected(sandbox, wayland, &mounts)?;
+    if let Some(path) = &sandbox.saves.private {
+        let active = Mount::new(path, true)?;
+        let store = sandbox.game.with_file_name("save-store");
+        let shared = sandbox.game.join("data");
+        let safe = crate::engine::saves::private_mount(&store, path);
+        let same = fs::canonicalize(&shared).ok().as_ref() == Some(&shared);
+        if !safe || active.real != *path || !same {
+            return Err(Error::Protected {
+                folder: path.clone(),
+                protected: store,
+            });
+        }
+        refuse_system(sandbox, wayland, slice::from_ref(&active))?;
+        mounts.push(active);
+    }
     if let Some(((_, folder), (_, other))) = overlaps(&mounts, &fixed).next() {
         return Err(Error::Overlap {
             folder: folder.given.clone(),
@@ -171,6 +186,33 @@ fn refuse_protected(
     wayland: Option<&Path>,
     mounts: &[Mount],
 ) -> Result<(), Error> {
+    refuse_system(sandbox, wayland, mounts)?;
+    let store = sandbox.game.with_file_name("save-store");
+    let claim = sandbox.game.with_file_name("instance.lock");
+    let occupied = store.try_exists().unwrap_or(true) || claim.try_exists().unwrap_or(true);
+    let other = sandbox.saves.other_data_folders.iter().flat_map(|data| {
+        [data.join("save-store"), data.join("game/data")].map(|path| (path, true))
+    });
+    for (protected, protect_parent) in iter::once((store, occupied)).chain(other) {
+        refuse_unclear(&protected)?;
+        let real = without_links(&protected);
+        for mount in mounts {
+            if mount.real.starts_with(&real)
+                || protect_parent && real.starts_with(&mount.real)
+                || mount.given.starts_with(&protected)
+                || mount.leads_through(&real)
+            {
+                return Err(Error::Protected {
+                    folder: mount.given.clone(),
+                    protected,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn refuse_system(sandbox: &Sandbox, wayland: Option<&Path>, mounts: &[Mount]) -> Result<(), Error> {
     // The person's own come first: they say more about a folder that shows several of these.
     let not_whole = [sandbox.person_home.as_path()]
         .into_iter()
@@ -264,6 +306,7 @@ mod tests {
             person_home: home.clone(),
             config: home.join(".config/launcher"),
             game: data.join("game"),
+            saves: super::super::SaveMounts::default(),
             read_only: vec![data.join("tools"), root.join("disk/original")],
             extra: Vec::new(),
             controllers: Vec::new(),

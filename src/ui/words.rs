@@ -714,11 +714,14 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
         }
         Error::Missing(path) => format!("{} not found.", shown(path)),
         Error::Unreadable { path, .. } => format!("Can't open {}.", shown(path)),
+        // PLACEHOLDER(copy): an extra may not expose the backup store, even read-only.
         Error::Protected { folder, protected } => {
             let what = if protected == home {
                 "your whole home folder"
             } else if protected == config {
                 "SixStar's settings"
+            } else if protected.ends_with("save-store") || protected.ends_with("game/data") {
+                "your saves and backups"
             } else {
                 "system files"
             };

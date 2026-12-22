@@ -44,6 +44,13 @@ const NAMESPACES: [&str; 7] = [
     "--die-with-parent",
 ];
 
+/// The active private set and all the data folders left behind by earlier choices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveMounts {
+    pub private: Option<PathBuf>,
+    pub other_data_folders: Vec<PathBuf>,
+}
+
 /// What runs, and everything it may reach. A path here is a full path on the host, and the game
 /// finds it under the same name.
 #[derive(Debug, Clone)]
@@ -52,8 +59,10 @@ pub struct Sandbox {
     pub person_home: PathBuf,
     /// The launcher's settings. No folder below may hold it or lie in it.
     pub config: PathBuf,
-    /// The one folder the game always may write; its `HOME` is the folder `home` in there.
+    /// The game can write here, except for the shared data hidden during a private run.
     pub game: PathBuf,
+    /// No user-supplied extra grants access to the private set or its store.
+    pub saves: SaveMounts,
     /// Tools, the original game folder and the exe: never written. Links in `game` that point into
     /// them work.
     pub read_only: Vec<PathBuf>,

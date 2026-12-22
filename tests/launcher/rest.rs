@@ -66,6 +66,7 @@ fn the_fix_after_a_crash_changes_one_setting_and_starts_again() {
     let before = home.settings();
 
     fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+    run.saves_read();
     run.handle(Event::ApplyFix);
     let again = run.until("the second crash", |screen| {
         matches!(screen.stage, Stage::Crashed(_)) && screen.crash.fix.is_none()
@@ -105,6 +106,7 @@ fn the_fix_changes_the_extra_variable_that_would_win_over_it() {
     ready(&mut run);
     run.handle(Event::Play);
     assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    run.saves_read();
     run.handle(Event::ApplyFix);
     run.until("the second crash", |screen| {
         matches!(screen.stage, Stage::Crashed(_)) && screen.crash.fix.is_none()
@@ -134,12 +136,14 @@ fn no_fix_after_a_stop_a_failed_start_or_another_choice() {
     assert_eq!(stopped.crash, CrashNews::default());
 
     say(&home, "setup.txt", "offline");
+    run.saves_read();
     run.handle(Event::Play);
     let failed = run.until("offline", |screen| matches!(screen.stage, Stage::Failed(_)));
     assert_eq!(failed.crash, CrashNews::default());
 
     say(&home, "setup.txt", "");
     say(&home, "stand-in.sh", NATIVE_CRASH);
+    run.saves_read();
     run.handle(Event::Play);
     assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
     // The person picks another exe: the crash was not that game's.
@@ -766,6 +770,7 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
         .replace(" 610 draws", " 61 draws")
         .replace("[larp exited with code 0]\nLINE", "LINE\nexec sleep 600");
     say(&home, "stand-in.sh", &title);
+    run.saves_read();
     run.handle(Event::Play);
     let shown = running(&mut run, Phase::Starting);
     assert_eq!(shown.last_game, None, "the game before");

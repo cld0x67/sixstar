@@ -54,7 +54,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
         to_come,
         [
             Page::Mods,
-            Page::Saves,
             Page::Settings(Section::Graphics),
             Page::Settings(Section::Sources),
             Page::Settings(Section::Storage),
@@ -68,7 +67,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
     }
     let hidden = [
         "Mods",
-        "Saves",
         "Graphics",
         "Sources",
         "Storage",

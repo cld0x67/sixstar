@@ -157,10 +157,11 @@ pub(crate) fn nodes(window: &impl ComponentHandle) -> Vec<Node> {
 
 /// The node a screen reader stands on, where the keyboard is.
 pub(crate) fn focused(window: &impl ComponentHandle) -> Option<Node> {
-    let item = WindowInner::from_pub(window.window())
-        .focus_item
-        .borrow()
-        .upgrade()?;
+    let window_inner = WindowInner::from_pub(window.window());
+    // What the next picture would do first: make a question or row that came in since the
+    // last one, whose creation puts the keyboard where it belongs.
+    window_inner.ensure_tree_instantiated();
+    let item = window_inner.focus_item.borrow().upgrade()?;
     Some(Node::of(&nearest_accessible_item(item)))
 }
 

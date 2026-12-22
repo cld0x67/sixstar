@@ -471,8 +471,9 @@ mod windows {
     };
     use sixstar::engine::launch;
     use sixstar::engine::list::{CardMaker, Lists};
+    use sixstar::engine::saves::{self, Saves};
     use sixstar::engine::setup::{self, Files, Part, Planned, Ready, SetupError};
-    use sixstar::engine::state::{DataFolder, Profile, Settings, Sources};
+    use sixstar::engine::state::{DataFolder, Profile, Settings, Sources, State};
     use sixstar::engine::update::Updates;
     use sixstar::ui::{
         Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, RaiseShaderHeap,
@@ -706,12 +707,16 @@ mod windows {
         reason = "it has the type of Windows' setup"
     )]
     fn ready_at_once(
-        _data: &DataFolder,
+        data: &DataFolder,
         _files: &Files,
         _cancel: &Cancel,
         _told: &mut dyn FnMut(setup::Event),
     ) -> Result<Ready, SetupError> {
-        Ok(READY.get().expect("the test placed larp").clone())
+        // The start makes the caches in the data folder alone, as the setup lays them out.
+        Ok(Ready {
+            caches: data.path().join("game/cache/larp"),
+            ..READY.get().expect("the test placed larp").clone()
+        })
     }
 
     static READY: OnceLock<Ready> = OnceLock::new();
@@ -764,19 +769,18 @@ mod windows {
         let bin = larp.join("bin");
         fs::create_dir_all(&bin).expect("create larp's folder");
         fs::copy(probe(), bin.join("larp.exe")).expect("place the probe");
-        let saves = larp.join("game-data");
         READY
             .set(Ready {
                 larp_exe: bin.join("larp.exe"),
                 larp: larp.clone(),
                 maker: CardMaker::Nvidia,
                 caches: larp.join("game-cache"),
-                saves,
+                saves: larp.join("game-data"),
             })
             .expect("one start of this test");
         let check = nvidia_check(Vec::new());
         // `sleep` in the exe's name keeps the probe running until it is ended.
-        let (_home, mut run) = ready_to_play(
+        let (home, mut run) = ready_to_play(
             "windows-start",
             "sleep-game.exe",
             &check,
@@ -786,6 +790,12 @@ mod windows {
                 ..Setup::default()
             },
         );
+        let slot = home
+            .folders()
+            .data
+            .join("game/data/00000000/saves")
+            .join("slot");
+        write(&slot, b"before");
 
         run.handle(Event::Play);
         let screen = run.until("the game runs", |screen| {
@@ -813,6 +823,23 @@ mod windows {
         });
         assert_eq!(screen.stage, Stage::Stopped);
         drop(run);
+        // The saves were copied before the first start of this version and after the game.
+        let mut state = State::open(home.folders()).expect("the folders are let go");
+        let data = state.judge().expect("the data folder");
+        let kept = Saves::open(data, state.settings()).expect("the saves");
+        let kinds: Vec<_> = kept
+            .list()
+            .expect("the backups")
+            .into_iter()
+            .map(|backup| (backup.kind, backup.build.version))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (saves::Kind::AfterGame, "v1.3.1".to_owned()),
+                (saves::Kind::BeforeVersion, "v1.3.1".to_owned()),
+            ]
+        );
         drop(fs::remove_dir_all(&larp));
     }
 

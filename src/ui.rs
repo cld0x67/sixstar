@@ -7,6 +7,7 @@ mod loom;
 mod pages;
 #[cfg(target_os = "linux")]
 mod portal;
+mod saves;
 mod screen;
 mod view;
 mod words;
@@ -32,6 +33,7 @@ pub use launcher::{Launcher, Log, Parts};
 pub use launcher::{ResetWindowsFolder, Trial, Winecfg};
 #[cfg(target_os = "linux")]
 pub use portal::{Portal, PortalError};
+pub use saves::{BackupRow, SaveAction, SaveState, SavesPage};
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
     Choice, CopiedReport, CrashNews, Elevate, Ending, Event, ExtraFolder, FolderSettings, Getting,

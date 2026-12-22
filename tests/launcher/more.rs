@@ -409,6 +409,8 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
     let music = home.root.join("music");
     fs::create_dir_all(&music).expect("create a folder");
     let around = home.root.join("around");
+    let store = home.folders().data.join("save-store");
+    fs::create_dir_all(&store).expect("create the save store");
     let mut kept = Settings::default();
     kept.game_folder = Some(game.clone());
     kept.game_exe = Some(exe);
@@ -418,6 +420,7 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
         ExtraFolder::new(locked.join("inner"), false),
         ExtraFolder::new(home.root.clone(), false),
         ExtraFolder::new(home.folders().config, false),
+        ExtraFolder::new(store.clone(), false),
         ExtraFolder::new("/etc".into(), false),
         ExtraFolder::new(around.clone(), true),
         ExtraFolder::new(music, false),
@@ -452,6 +455,10 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
             )),
             Some(format!(
                 "{root}/config would expose SixStar's settings to the game. Choose a subfolder."
+            )),
+            Some(format!(
+                "{} would expose your saves and backups to the game. Choose a subfolder.",
+                store.display()
             )),
             Some("/etc would expose system files to the game. Choose a subfolder.".to_owned()),
             Some(format!(

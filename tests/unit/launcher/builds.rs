@@ -335,10 +335,11 @@ impl Run {
     }
 
     /// The screen once every event handed in before it is done: the launcher takes them in
-    /// order, and going to another place and back shows a screen after them.
+    /// order, and going to another place and back shows a screen after them. Mods starts nothing
+    /// of its own, where Saves reads the saves.
     fn settled(&mut self) -> Screen {
-        self.handle(Event::OpenSaves);
-        self.until("the Saves page", |screen| screen.page == Page::Saves);
+        self.handle(Event::OpenMods);
+        self.until("the Mods page", |screen| screen.page == Page::Mods);
         self.handle(Event::Back);
         self.until("Play", |screen| screen.page == Page::Main)
     }
@@ -880,9 +881,129 @@ fn a_newer_release_is_offered_and_its_update_replaces_the_build_once_whole() {
     );
 }
 
+#[test]
+fn manual_receipts_use_the_install_even_before_the_card_and_survive_removal() {
+    use crate::engine::saves::{Build as SavedBuild, Kind, Saves};
+    use crate::ui::{SaveAction, SaveState};
+
+    let fixture = Fixture::new();
+    let release = served("v7", 100);
+    let parts = || {
+        parts(
+            &fixture,
+            Some(Maker::Nvidia),
+            updates(&fixture.folders.config, &[fast()]),
+            finding(&release.release, &Arc::default()),
+            installing(&[&release]),
+        )
+    };
+    let mut run = Run::start(parts());
+    run.ready();
+    install_fast(&mut run, "v7");
+    run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
+    run.until("Fast chosen", |screen| screen.builds.chosen == 1);
+    drop(run);
+    let (sender, receiver) = mpsc::channel();
+    let mut worker = Worker::new(parts(), Box::new(|_| {}), sender);
+    worker.open_state();
+    let slot = fixture.data().join("game/data/00000000/saves/slot");
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    fs::write(&slot, b"first").unwrap();
+    worker.event(Event::OpenSaves);
+    worker.show();
+    let receive = |worker: &mut Worker| loop {
+        if let Message::Saves(number, answer) = receiver.recv_timeout(WAIT).unwrap() {
+            worker.saves_answered(number, *answer);
+            worker.show();
+            assert_eq!(worker.screen.saves.state, SaveState::Ready);
+            break;
+        }
+    };
+    receive(&mut worker);
+    assert_eq!(worker.screen.builds.chosen, 1);
+    assert_eq!(worker.screen.builds.cards[1].version, None);
+    let manual = |worker: &mut Worker| {
+        let request = worker.screen.saves.request;
+        worker.event(Event::Saves(request, SaveAction::Backup));
+        receive(worker);
+        let state = worker.state.as_mut().unwrap();
+        let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+        store.list().unwrap()
+    };
+    let build = |version: &str| SavedBuild {
+        id: Some("fast".into()),
+        name: "Fast".into(),
+        version: version.into(),
+    };
+    let first = manual(&mut worker);
+    assert_eq!(first[0].kind, Kind::Manual);
+    assert_eq!(first[0].build, build("v7"));
+    worker.look_at_builds();
+    loop {
+        if let Message::BuildsSeen(number, seen) = receiver.recv_timeout(WAIT).unwrap() {
+            worker.builds_seen(number, seen);
+            worker.show();
+            break;
+        }
+    }
+    assert_eq!(worker.screen.builds.cards[1], installed("v7"));
+    let data = worker.state.as_mut().unwrap().judge().unwrap();
+    let entry = worker
+        .updates
+        .as_ref()
+        .unwrap()
+        .with_lists(|lists| lists.current().builds[0].clone());
+    engine_builds::remove(&data, &entry).unwrap();
+    fs::write(&slot, b"second").unwrap();
+    let after = manual(&mut worker);
+    assert_eq!(after[1..], first);
+    assert_eq!(after[0].kind, Kind::Manual);
+    assert_eq!(after[0].build, build("unknown"));
+    assert_eq!(
+        fs::read(after[0].contents().join("saves/slot")).unwrap(),
+        b"second"
+    );
+    assert_eq!(
+        fs::read(after[1].contents().join("saves/slot")).unwrap(),
+        b"first"
+    );
+    worker.event(Event::ChooseBuild(BuildRef::Official));
+    worker.show();
+    receive(&mut worker);
+    let absent = manual(&mut worker);
+    assert_eq!(absent[0].build, SavedBuild::official("unknown"));
+    assert_eq!(absent[1..], after);
+    let official = Files::for_start(
+        worker.updates.as_deref().unwrap(),
+        None,
+        &worker.more.proton,
+        &worker.more.sources,
+    )
+    .unwrap()
+    .larp;
+    let folder = fixture.data().join("tools/larp").join(OFFICIAL);
+    fs::create_dir_all(folder.join("files/bin")).unwrap();
+    fs::write(folder.join("files/bin/larp.exe"), b"MZ").unwrap();
+    let record = json!({"sha256": official.sha256, "kind": "Zip", "entries": []});
+    fs::write(folder.join("record.json"), record.to_string()).unwrap();
+    assert!(fetch::is_complete(fixture.data(), &official));
+    fs::write(&slot, b"official").unwrap();
+    let present = manual(&mut worker);
+    assert_eq!(present[0].build, SavedBuild::official(OFFICIAL));
+    assert_eq!(present[1..], absent);
+    assert_eq!(
+        fs::read(present[0].contents().join("saves/slot")).unwrap(),
+        b"official"
+    );
+    worker.quit();
+}
+
 /// REMOVE removes only that build's files, keeps the saves, the other builds and the choice.
 #[test]
 fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
+    use crate::engine::saves::Saves;
+    use crate::engine::state::State;
+
     let fixture = Fixture::new();
     let v1 = served("v1", 100);
     let wide = entry("wide", "Wide", &[], &[]);
@@ -910,9 +1031,25 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     });
     run.handle(Event::ChooseBuild(BuildRef::Id("fast".to_owned())));
     run.until("Fast chosen", |screen| screen.builds.chosen == 1);
-    let saves = fixture.data().join("game/data");
+    let saves = fixture.data().join("game/data/00000000/saves");
     fs::create_dir_all(&saves).expect("make the saves");
     fs::write(saves.join("save-1"), b"a save").expect("write a save");
+    run.handle(Event::OpenSaves);
+    let saves_page = run.until("saves page", |screen| {
+        screen.page == crate::ui::Page::Saves && screen.saves.state == crate::ui::SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        saves_page.saves.request,
+        crate::ui::SaveAction::Private(true),
+    ));
+    let private = run.until("Fast's own saves", |screen| {
+        screen.saves.private && screen.saves.state == crate::ui::SaveState::Ready
+    });
+    assert_eq!(private.saves.stored, ["Fast"]);
+    let own = fixture
+        .data()
+        .join("save-store/00000000/sets/build-66617374/00000000/saves/save-1");
+    assert_eq!(fs::read(&own).expect("the copied save"), b"a save");
 
     let consent = run.consent("fast");
     run.handle(Event::RemoveBuild(BuildRef::Id("fast".to_owned()), consent));
@@ -936,6 +1073,13 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
         Some(true)
     );
     assert_eq!(fs::read(saves.join("save-1")).expect("the save"), b"a save");
+    install_fast(&mut run, "v1");
+    drop(run);
+    let mut state = State::open(fixture.folders).unwrap();
+    let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    assert!(store.is_private());
+    assert_eq!(store.inspect().unwrap().stored, ["fast"]);
+    assert_eq!(fs::read(&own).expect("the stored save"), b"a save");
 }
 
 /// A cancelled install leaves the build as it was; while it runs Play waits and

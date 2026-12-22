@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{Access, Event, Page, ProtonSwitch, Section};
+use sixstar::ui::{Access, Event, Page, ProtonSwitch, SaveState, SavesPage, Section};
 use slint::ComponentHandle;
 use slint::platform::Key;
 
@@ -240,6 +240,11 @@ fn the_sandbox_row_still_asks_and_the_disabled_row_does_nothing() {
     let state = Event::SandboxOff(false);
     assert_switch(&opened, sandbox, sandbox, false, &state);
     page.page = Page::Saves;
+    page.saves = SavesPage {
+        state: SaveState::Reading,
+        automatic: false,
+        ..SavesPage::default()
+    };
     opened.display(&page);
     opened.clear_focus();
     let name = "Back up after each game";

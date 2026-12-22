@@ -507,6 +507,12 @@ impl Run {
         screen
     }
 
+    /// Waits until the saves are read. The window greys Play out until then, and a press sent
+    /// without it is refused.
+    pub(crate) fn saves_read(&mut self) {
+        self.until("the saves read", |screen| !screen.saves.reading);
+    }
+
     /// The next screen shown.
     pub(crate) fn next(&mut self) -> Screen {
         let screen = self.screens.recv_timeout(WAIT).expect("a screen");

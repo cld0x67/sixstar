@@ -7,9 +7,10 @@ use crate::common::tree::{Edges, Node};
 use crate::opened::Opened;
 
 /// The rail's rows, top to bottom, with what each asks for.
-pub(crate) const RAIL: [(&str, Event); 3] = [
+pub(crate) const RAIL: [(&str, Event); 4] = [
     ("Play", Event::Back),
     ("Builds", Event::OpenBuilds),
+    ("Saves", Event::OpenSaves),
     ("Settings", Event::OpenSettings),
 ];
 const RIGHT_COLUMN: [(&str, Event); 10] = [

@@ -311,6 +311,18 @@ fn a_press_makes_one_request_for_the_official_larp() {
     assert!(bench.messages.try_recv().is_err(), "one press, one request");
 }
 
+/// A read of the saves covers the advice for a moment: the fix asked for before it still runs.
+#[test]
+fn a_read_of_the_saves_takes_no_asked_fix_back() {
+    let mut bench = Bench::new();
+    let (data, larp_exe) = (bench.data(), bench.larp_exe());
+    bench.press();
+    bench.worker.saves.reading = true;
+    assert_eq!(bench.screen().stage, Stage::CheckingSaves);
+    bench.feed();
+    wait_requested(&data, &larp_exe, 2048);
+}
+
 /// An advice whose target changed before the press stands no more, and a press asks for nothing.
 #[test]
 fn a_press_after_the_target_changed_asks_for_nothing() {

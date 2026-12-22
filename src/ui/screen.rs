@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use super::saves::{SaveAction, SavesPage};
+
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screen {
@@ -16,6 +18,7 @@ pub struct Screen {
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
+    pub saves: SavesPage,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
     /// The place in front; the others keep what they show.
@@ -50,6 +53,7 @@ impl Default for Screen {
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
             picture: Picture::default(),
             builds: Builds::default(),
+            saves: SavesPage::default(),
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
@@ -337,9 +341,8 @@ impl Section {
 
 /// The places whose part of the program is still to come, each with what it waits for. The window
 /// leaves out every way to them; a place comes back once it leaves this list.
-pub const TO_COME: [(Page, &str); 8] = [
+pub const TO_COME: [(Page, &str); 7] = [
     (Page::Mods, "installing and removing the curated mods"),
-    (Page::Saves, "backing up and restoring the game's saves"),
     (
         Page::Settings(Section::Graphics),
         "larp's settings one by one, and presets of the person's own",
@@ -810,6 +813,8 @@ pub enum Stage {
     Advised(String),
     /// The system check has not answered yet.
     Checking,
+    /// A save operation is reading the store; Play waits for it.
+    CheckingSaves,
     /// Something besides the two files is missing: one sentence naming it and how to fix it.
     Blocked(String),
     /// Everything the start needs is being brought into the data folder; Cancel stops it.
@@ -960,6 +965,7 @@ pub enum Event {
     OpenBuilds,
     OpenMods,
     OpenSaves,
+    Saves(u64, SaveAction),
     OpenLogs,
     /// To Settings, on the part it showed last.
     OpenSettings,

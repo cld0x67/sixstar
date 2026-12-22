@@ -1,0 +1,325 @@
+//! Backup identity covers both the file inventory and the set it belongs to. Ordering comes from
+//! the store, not from the wall clock, the folder enumeration order or a row number in the window.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use super::tree::{Disk, Tree};
+use super::{Build, Error, Result, Saves, Set, Sha256};
+use crate::engine::list::Date;
+
+const KEEP: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Manual,
+    BeforeVersion,
+    AfterGame,
+    Safety,
+}
+
+/// A listing is a receipt, not permission to restore from an arbitrary path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backup {
+    pub kind: Kind,
+    pub build: Build,
+    pub private: bool,
+    pub seconds: u64,
+    pub bytes: u64,
+    order: u64,
+    directory: PathBuf,
+    digest: Sha256,
+}
+
+impl Backup {
+    pub fn contents(&self) -> PathBuf {
+        self.directory.join("files")
+    }
+
+    pub fn identity(&self) -> String {
+        self.digest.to_string()
+    }
+
+    pub fn date(&self) -> String {
+        date(self.seconds)
+    }
+
+    pub(super) fn verify(&self, disk: &Disk) -> Result<Tree> {
+        self.verify_at(disk, &self.directory)
+    }
+
+    pub(super) fn verify_at(&self, disk: &Disk, directory: &Path) -> Result<Tree> {
+        if !disk.directory(directory)? {
+            return Err(Error::Integrity);
+        }
+        let (saved, hash) = disk.load::<Record>(&directory.join("record.json"))?;
+        if hash != self.digest {
+            return Err(Error::Integrity);
+        }
+        saved.files.verify(disk, &directory.join("files"))?;
+        Ok(saved.files)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    set: Set,
+    build: Build,
+    seconds: u64,
+    order: u64,
+    kind: Kind,
+    files: Tree,
+}
+
+impl Record {
+    fn receipt(self, folder: &Path, digest: Sha256) -> Result<Backup> {
+        self.build.validate()?;
+        if self.set.build != self.build.id
+            || self.order == 0
+            || self.seconds > 253_402_300_799
+            || self.kind != Kind::Safety && !self.files.progress()
+        {
+            return Err(Error::Integrity);
+        }
+        let label = self.build.id.as_deref().unwrap_or("larp");
+        let tag = if self.kind == Kind::BeforeVersion {
+            self.build.version.as_str()
+        } else {
+            label
+        };
+        let when = date(self.seconds).replace([' ', ':'], "-");
+        let name = format!("{:020}-{when}-{tag}-{digest}", self.order);
+        Ok(Backup {
+            kind: self.kind,
+            build: self.build,
+            private: self.set.private,
+            seconds: self.seconds,
+            bytes: self.files.size()?,
+            order: self.order,
+            directory: folder.join(name),
+            digest,
+        })
+    }
+}
+
+impl Saves {
+    pub(super) fn backups(&self) -> Result<Vec<Backup>> {
+        let folder = self.base().join("backups");
+        let mut list = Vec::new();
+        if self.disk.missing(&folder)?.is_some() {
+            return Ok(list);
+        }
+        for path in self.disk.children(&folder)? {
+            match self.read_backup(&path) {
+                Ok(backup) if backup.directory == path => list.push(backup),
+                // Renamed, copied, damaged or put here by hand: no backup to offer, and nothing
+                // the launcher may remove or wait for.
+                Ok(_) | Err(Error::Integrity | Error::Unsafe) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        // A backup put back by hand can share its number with one made meanwhile.
+        list.sort_unstable_by(|a, b| (b.order, &b.directory).cmp(&(a.order, &a.directory)));
+        Ok(list)
+    }
+
+    pub(super) fn read_backup(&self, path: &Path) -> Result<Backup> {
+        if !self.disk.directory(path)? {
+            return Err(Error::Integrity);
+        }
+        let (saved, digest) = self.disk.load::<Record>(&path.join("record.json"))?;
+        if saved.set.title != self.id() {
+            return Err(Error::Integrity);
+        }
+        saved.receipt(&self.base().join("backups"), digest)
+    }
+
+    pub(super) fn stage_backup(&self, build: &Build, kind: Kind, path: &Path) -> Result<Backup> {
+        self.validate(build)?;
+        let backups = self.base().join("backups");
+        self.disk.ensure(&backups)?;
+        let order = self
+            .backups()?
+            .first()
+            .map_or(0, |backup| backup.order)
+            .checked_add(1)
+            .ok_or(Error::Integrity)?;
+        self.disk.create(path)?;
+        let saved = Record {
+            set: self.set.clone(),
+            build: build.clone(),
+            seconds: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| Error::Integrity)?
+                .as_secs(),
+            order,
+            kind,
+            files: Tree::copy(&self.disk, &self.title(), &path.join("files"))?,
+        };
+        let hash = self.disk.record(&path.join("record.json"), &saved)?;
+        saved.receipt(&backups, hash)
+    }
+
+    pub(super) fn save(&self, build: &Build, kind: Kind) -> Result<Option<Backup>> {
+        self.validate(build)?;
+        if !self.active()?.is_some_and(|tree| tree.progress()) {
+            return Ok(None);
+        }
+        let stage = self.base().join("writing");
+        self.disk.ensure(&self.base())?;
+        let backup = self.stage_backup(build, kind, &stage)?;
+        self.disk.rename(&stage, &backup.directory)?;
+        let published = backup.verify(&self.disk)?;
+        if self.active()?.as_ref() != Some(&published) {
+            return Err(Error::Changed);
+        }
+        self.rotate(None)?;
+        Ok(Some(backup))
+    }
+
+    pub(super) fn publish_safety(&self, path: &Path, expected: &str) -> Result<()> {
+        if self.disk.directory(path)? {
+            let backup = self.read_backup(path)?;
+            if backup.identity() != expected || backup.kind != Kind::Safety {
+                return Err(Error::Recovery);
+            }
+            backup.verify_at(&self.disk, path)?;
+            self.disk.rename(path, &backup.directory)?;
+        }
+        self.lookup(expected)
+            .and_then(|backup| backup.verify(&self.disk))
+            .map_err(|_| Error::Recovery)?;
+        Ok(())
+    }
+
+    pub(super) fn lookup(&self, id: &str) -> Result<Backup> {
+        self.backups()?
+            .into_iter()
+            .find(|backup| backup.identity() == id)
+            .ok_or(Error::Changed)
+    }
+
+    /// Only a new backup, already read back, may push an old one out. Only sound ones count: a
+    /// damaged one never takes the place of one that can be restored.
+    pub(super) fn rotate(&self, keep: Option<&str>) -> Result<()> {
+        let list = self.backups()?;
+        if list.len() <= KEEP {
+            return Ok(());
+        }
+        let mut sound = Vec::new();
+        for backup in list {
+            match backup.verify(&self.disk) {
+                Ok(_) => sound.push(backup),
+                Err(Error::Integrity | Error::Unsafe) => self.set_aside(&backup)?,
+                Err(error) => return Err(error),
+            }
+        }
+        let trash = self.base().join("retired");
+        while sound.len() > KEEP {
+            let old = oldest(&sound, keep)?.clone();
+            // The record and the files are the launcher's; a third entry is a person's.
+            if self.disk.children(&old.directory)?.len() > 2 {
+                self.set_aside(&old)?;
+            } else {
+                self.disk.rename(&old.directory, &trash)?;
+                self.disk.remove(&trash)?;
+            }
+            sound.retain(|backup| *backup != old);
+        }
+        Ok(())
+    }
+
+    /// Moves a backup out of the list without removing a byte of it.
+    fn set_aside(&self, backup: &Backup) -> Result<()> {
+        let folder = self.base().join("set-aside");
+        self.disk.ensure(&folder)?;
+        let name = backup
+            .directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unsafe)?;
+        let mut target = folder.join(name);
+        let mut number = 1_u32;
+        while self.disk.directory(&target)? {
+            number = number.checked_add(1).ok_or(Error::Integrity)?;
+            target = folder.join(format!("{number}-{name}"));
+        }
+        self.disk.rename(&backup.directory, &target)
+    }
+
+    /// Whether the newest backup is the copy an earlier try at this version made of these very
+    /// saves. Another one like it would only push an older backup out.
+    pub(super) fn protected_for(&self, build: &Build) -> Result<bool> {
+        let list = self.backups()?;
+        let Some(newest) = list.first().filter(|newest| {
+            newest.kind == Kind::BeforeVersion
+                && newest.private == self.is_private()
+                && newest.build == *build
+        }) else {
+            return Ok(false);
+        };
+        let Ok(copy) = newest.verify(&self.disk) else {
+            return Ok(false);
+        };
+        Ok(self.active()? == Some(copy))
+    }
+}
+
+fn oldest<'a>(list: &'a [Backup], keep: Option<&str>) -> Result<&'a Backup> {
+    let game = list.iter().find(|row| row.kind == Kind::AfterGame);
+    list.iter()
+        .rev()
+        .find(|row| Some(*row) != game && keep != Some(row.identity().as_str()))
+        .ok_or(Error::Integrity)
+}
+
+/// Invert the calendar the signed list already uses. No locale or time-zone state enters a receipt.
+fn date(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let mut year = 1970_u16;
+    let mut end = 10_000_u16;
+    while end - year > 1 {
+        let mid = year.midpoint(end);
+        let january = Date {
+            year: mid,
+            month: 1,
+            day: 1,
+        };
+        if january.days() <= days {
+            year = mid;
+        } else {
+            end = mid;
+        }
+    }
+    let mut date = Date {
+        year,
+        month: 12,
+        day: 1,
+    };
+    while date.month > 1 && date.days() > days {
+        date.month -= 1;
+    }
+    let day = days - date.days() + 1;
+    let hour = seconds / 3600 % 24;
+    let minute = seconds / 60 % 60;
+    let second = seconds % 60;
+    format!(
+        "{year:04}-{:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC",
+        date.month
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::date;
+
+    #[test]
+    fn utc_dates_include_leap_day_and_midnight() {
+        assert_eq!(date(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(date(951_827_696), "2000-02-29 12:34:56 UTC");
+        assert_eq!(date(1_704_067_200), "2024-01-01 00:00:00 UTC");
+    }
+}

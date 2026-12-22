@@ -86,6 +86,25 @@ fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u
     );
 }
 
+/// Saves stands in the rail where SixStar starts the game, and not on macOS, where it starts none.
+#[test]
+fn the_way_to_saves_stands_on_linux_and_windows_alone() {
+    let opened = Opened::new(&on(Platform::Linux, screens::found()), SIZES[0]);
+    for (platform, expected) in [
+        (
+            Platform::Linux,
+            ["Play", "Builds", "Saves", "Settings"].as_slice(),
+        ),
+        (Platform::Windows, &["Play", "Builds", "Saves", "Settings"]),
+        (Platform::MacOs, &["Play", "Builds", "Settings"]),
+    ] {
+        opened.display(&on(platform, screens::found()));
+        opened.settle();
+        let rows: Vec<String> = opened.places().into_iter().map(|row| row.name).collect();
+        assert_eq!(rows, expected, "{platform:?}");
+    }
+}
+
 #[test]
 fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_action() {
     use sixstar::ui::{BuildCard, BuildRef, BuildSource, Page};

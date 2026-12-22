@@ -35,6 +35,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         Page::Logs => view.set_page(PageView::Logs),
     }
     show_places(&view, screen);
+    super::saves::display(window, &screen.saves);
     show_builds(
         &window.global::<BuildsView<'_>>(),
         &screen.builds,
@@ -49,7 +50,8 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
 /// system.
 fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     view.set_mods_here(Page::Mods.is_here());
-    view.set_saves_here(Page::Saves.is_here());
+    // macOS starts no game yet, so there are no saves to look after.
+    view.set_saves_here(Page::Saves.is_here() && screen.platform != Platform::MacOs);
     let sandboxed = screen.platform == Platform::Linux;
     let has_controls = |section| match section {
         // Linux's alone, where the game runs under Proton in the sandbox.
@@ -476,6 +478,7 @@ fn section(view: SectionView) -> Section {
 
 /// Calls `report` for everything a person does on these pages.
 pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
+    super::saves::on_event(window, report);
     let view = window.global::<SettingsView<'_>>();
     let with = |make: fn() -> Event| {
         let report = Rc::clone(report);

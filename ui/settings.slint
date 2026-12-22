@@ -1120,13 +1120,14 @@ component StartMaximizedSection inherits VerticalLayout {
 
 /// A question with two answers in place of the page; the safe one has the keyboard, and Escape
 /// gives it too.
-component QuestionBox inherits Rectangle {
+export component QuestionBox inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <string> safe-text;
     in property <string> safe-name;
     in property <string> risky-text;
     in property <string> risky-name;
+    in property <bool> risky-enabled: true;
 
     callback answered(risky: bool);
 
@@ -1197,6 +1198,7 @@ component QuestionBox inherits Rectangle {
                 TextButton {
                     text: root.risky-text;
                     name: root.risky-name;
+                    enabled: root.risky-enabled;
                     activated => {
                         root.answered(true);
                     }

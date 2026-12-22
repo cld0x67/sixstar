@@ -153,9 +153,11 @@ pub fn start(
         .get(OsStr::new("__GL_SHADER_DISK_CACHE_PATH"))
     {
         let cache = Path::new(cache);
-        fs::create_dir_all(cache).map_err(|source| StartError::File {
-            path: cache.to_owned(),
-            source,
+        crate::engine::saves::prepare_folder(&start.data_folder, cache).map_err(|source| {
+            StartError::File {
+                path: cache.to_owned(),
+                source,
+            }
         })?;
     }
     let log = OpenOptions::new()
@@ -594,6 +596,7 @@ fn sandbox(
         person_home: desktop.host.person_home.clone(),
         config: desktop.host.config.clone(),
         game: fence.game.clone(),
+        saves: (*fence.saves).clone(),
         read_only: fence.read_only.clone(),
         extra: fence
             .extra
@@ -653,6 +656,7 @@ mod tests {
             controllers: Some(Devices::host()),
             wayland: PathBuf::from("/run/user/1000/wayland-0"),
             game: PathBuf::from("/data/game"),
+            saves: Box::default(),
             read_only: vec![PathBuf::from("/data/tools")],
             extra: vec![ExtraFolder {
                 path: PathBuf::from("/data/logs"),
@@ -719,6 +723,7 @@ mod tests {
             controllers: Some(Devices::host()),
             wayland: PathBuf::from("/run/user/1000/wayland-0"),
             game: PathBuf::from("/data/game"),
+            saves: Box::default(),
             read_only: Vec::new(),
             extra: Vec::new(),
         };
