@@ -494,14 +494,23 @@ fn without_a_portal_the_folders_are_typed_and_judged_as_chosen_ones() {
         });
     };
 
-    opens(&mut run, Event::ChooseDataFolder, FolderBox::Data);
-    run.handle(Event::TypedFolder(FolderBox::Data, "bigger-disk".into()));
-    let shown = run.until("the refusal", |screen| {
-        screen.more.folders.data_folder_problem.is_some()
-    });
-    assert_eq!(shown.more.folders.data_folder_problem.as_deref(), Some(D1));
-    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
-    assert_eq!(shown.more.folders.typing, None);
+    for (typed, sentence) in [
+        ("bigger-disk".into(), D1),
+        (home.file("a-file", b"text"), D2),
+        (home.root.join("bigger-di"), D6),
+    ] {
+        opens(&mut run, Event::ChooseDataFolder, FolderBox::Data);
+        run.handle(Event::TypedFolder(FolderBox::Data, typed));
+        let shown = run.until("the refusal", |screen| {
+            screen.more.folders.typing.is_none()
+                && screen.more.folders.data_folder_problem.is_some()
+        });
+        assert_eq!(
+            shown.more.folders.data_folder_problem.as_deref(),
+            Some(sentence)
+        );
+        assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    }
 
     opens(&mut run, Event::ChooseDataFolder, FolderBox::Data);
     run.handle(Event::TypedFolder(FolderBox::Data, chosen.clone()));
@@ -527,6 +536,51 @@ fn without_a_portal_the_folders_are_typed_and_judged_as_chosen_ones() {
         home.settings().extra_folders,
         [ExtraFolder::new(shots, false)]
     );
+}
+
+/// Half a path that is left names no folder. It is not made and used in place of the one in use, and
+/// the refusal goes with the next good folder. The one the settings name and the recommended one are
+/// good before they are made.
+#[test]
+fn a_typed_data_folder_that_is_not_there_is_refused_and_the_one_in_use_stays() {
+    let home = Home::new("typed-missing-folder");
+    let recommended = home.folders().data;
+    let (named, chosen) = (home.root.join("bigger-disk"), home.root.join("other-disk"));
+    let half = home.root.join("bigger-di");
+    fs::create_dir_all(&chosen).expect("create the chosen folder");
+    let mut kept = Settings::default();
+    kept.data_folder = Some(named.clone());
+    keep(&home, &kept);
+    // A desktop with a chooser, for the one step that chooses.
+    let (mut run, _bus, _asked) = with_portal(&home, &[&chosen]);
+    run.until("Play", |screen| screen.stage == Stage::Ready);
+
+    let by_box = |folder: &Path| Event::TypedFolder(FolderBox::Data, folder.to_owned());
+    for (in_use, good, taken) in [
+        (&named, by_box(&named), &named),
+        (&named, Event::ChooseDataFolder, &chosen),
+        (&chosen, by_box(&recommended), &recommended),
+        (&recommended, by_box(&chosen), &chosen),
+    ] {
+        run.handle(by_box(&half));
+        let shown = run.until("the refusal", |screen| {
+            screen.more.folders.data_folder_problem.is_some()
+        });
+        assert_eq!(shown.more.folders.data_folder_problem.as_deref(), Some(D6));
+        // What the box starts from when it is opened again.
+        assert_eq!(shown.more.folders.data_folder.as_ref(), Some(in_use));
+        let in_file = |folder: &PathBuf| (folder != &recommended).then(|| folder.clone());
+        assert_eq!(home.settings().data_folder, in_file(in_use));
+        assert!(!half.exists(), "half a path was made");
+        run.until("Play as before", |screen| screen.stage == Stage::Ready);
+
+        run.handle(good);
+        let shown = run.until("the good folder", |screen| {
+            screen.more.folders.data_folder_problem.is_none()
+        });
+        assert_eq!(shown.more.folders.data_folder.as_ref(), Some(taken));
+        assert_eq!(home.settings().data_folder, in_file(taken));
+    }
 }
 
 #[test]

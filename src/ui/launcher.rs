@@ -72,8 +72,8 @@ use crate::engine::setup::{self, Files, Ready, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
 use crate::engine::state::{
-    self, DataFolder, ExtraFolder, FolderError, Folders, Profile, Section as Part, Settings,
-    StartError, State,
+    self, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Profile, Section as Part,
+    Settings, StartError, State,
 };
 use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
@@ -1825,11 +1825,19 @@ impl Worker {
             Event::ChooseExe => self.choose(Choice::Slot(Which::Exe)),
             Event::ChooseDataFolder => self.choose(Choice::DataFolder),
             Event::AddExtraFolder => self.choose(Choice::ExtraFolder),
-            Event::TypedFolder(folder, path) => {
-                let shown = self.shown_data_folder();
-                let held = shown.as_deref().filter(|_| folder == FolderBox::Data);
-                self.take_folder(folder, typed_path(held, path));
+            Event::TypedFolder(FolderBox::Data, path) => {
+                let path = typed_path(self.shown_data_folder().as_deref(), path);
+                match self.refuse_missing(&path) {
+                    Ok(()) => self.take_folder(FolderBox::Data, path),
+                    Err(error) => {
+                        self.stop_typing_folder(FolderBox::Data);
+                        self.log("the data folder typed", &error);
+                        let refused = words::start_error(&error, self.parts.home.as_deref());
+                        self.data_folder_problem = Some(refused);
+                    }
+                }
             }
+            Event::TypedFolder(FolderBox::Extra, path) => self.take_folder(FolderBox::Extra, path),
             Event::StopTypingFolder(folder) => self.stop_typing_folder(folder),
             Event::Typed(which, path) => {
                 let path = typed_path(self.slot(which).beneath().shown_path(), path);
@@ -3063,6 +3071,32 @@ impl Worker {
             }
             deliver(&sender, Message::Protons(builds));
         });
+    }
+
+    /// Refuses a data folder typed by hand that is not there, which a slip or half a path would
+    /// otherwise make as an empty one. The recommended folder and the one the settings name are made
+    /// at their first use. While nobody can change the data folder, nothing is refused either.
+    fn refuse_missing(&self, typed: &Path) -> Result<(), StartError> {
+        let Ok(folders) = &self.parts.folders else {
+            return Ok(());
+        };
+        let can_change =
+            self.state.is_some() || matches!(self.state_problem, Some(Unopened::DataFolder(_)));
+        // The judgement refuses a path that is not a full one, and says so.
+        if !can_change || !typed.is_absolute() {
+            return Ok(());
+        }
+        let data = state::resolve(typed);
+        let is_named = [Some(&folders.data), self.more.data_folder.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|named| state::resolve(named) == data);
+        match data.metadata() {
+            Err(source) if source.kind() == io::ErrorKind::NotFound && !is_named => {
+                Err(DataFolderError::Io { path: data, source }.into())
+            }
+            Ok(_) | Err(_) => Ok(()),
+        }
     }
 
     /// Tries `chosen` as the data folder, `None` for the recommended one: the settings name it, and
