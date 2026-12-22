@@ -15,6 +15,8 @@ use crate::engine::list::Build;
 #[cfg(target_os = "linux")]
 use crate::engine::list::{CardMaker, System};
 use crate::engine::setup::Files;
+#[cfg(target_os = "linux")]
+use crate::engine::setup::OtherCards;
 use crate::engine::state::DataFolder;
 use crate::ui::screen::{BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds};
 use crate::ui::words;
@@ -144,21 +146,28 @@ impl Worker {
         }
     }
 
-    /// The list's entry of the chosen build while no system check has named the card yet: it may
-    /// still be offered, so its card names it and reports no problem.
+    /// The list's entry of a chosen build this computer is not offered, and why it is not: nothing
+    /// is wrong while no system check has named the card, since it may still be offered.
     #[cfg(target_os = "linux")]
-    fn awaited_build(&self, id: &str) -> Option<Build> {
-        if self.report.is_some() {
-            return None;
-        }
-        self.updates.as_ref()?.with_lists(|lists| {
-            lists
-                .current()
-                .builds
-                .iter()
-                .find(|build| build.id == id && build.systems.contains(&System::Linux))
-                .cloned()
-        })
+    fn unoffered_build(&self, id: &str) -> (Option<Build>, Option<String>) {
+        let listed = self.updates.as_ref().and_then(|updates| {
+            updates.with_lists(|lists| {
+                lists
+                    .current()
+                    .builds
+                    .iter()
+                    .find(|build| build.id == id && build.systems.contains(&System::Linux))
+                    .cloned()
+            })
+        });
+        let Some(build) = listed else {
+            return (None, Some(words::BUILD_NOT_LISTED.to_owned()));
+        };
+        let problem = self.report.as_ref().and_then(|report| {
+            OtherCards::of(&build, report.card.as_ref())
+                .map(|cards| words::build_for_other_cards(&cards))
+        });
+        (Some(build), problem)
     }
 
     /// The build the list in use offers for `id`, if it still offers it.
@@ -866,13 +875,10 @@ impl Worker {
             && !ids.iter().flatten().any(|known| known == id)
         {
             #[cfg(target_os = "linux")]
-            let awaited = self.awaited_build(id);
+            let (listed, problem) = self.unoffered_build(id);
             #[cfg(windows)]
-            let awaited: Option<Build> = None;
-            let problem = awaited
-                .is_none()
-                .then(|| words::BUILD_NOT_LISTED.to_owned());
-            let (name, line) = awaited.map_or_else(
+            let (listed, problem) = (None::<Build>, Some(words::BUILD_NOT_LISTED.to_owned()));
+            let (name, line) = listed.map_or_else(
                 || (id.clone(), String::new()),
                 |build| (build.name, build.line),
             );

@@ -25,8 +25,12 @@ use crate::engine::hardware;
 use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
+#[cfg(target_os = "linux")]
+use crate::engine::list::CardMaker;
 use crate::engine::list::{Date, Recompile, Refused};
 use crate::engine::preset::{self, Short};
+#[cfg(target_os = "linux")]
+use crate::engine::setup::OtherCards;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
@@ -947,6 +951,45 @@ pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or remo
 // PLACEHOLDER(copy): on the card of the chosen build that the signed list no longer names.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
+
+/// On the card of the chosen build that the signed list keeps for other graphics cards.
+#[cfg(target_os = "linux")]
+pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
+    match cards {
+        OtherCards::Of(makers) => format!(
+            "This build needs {}. Pick another one.",
+            card_of_any(makers)
+        ),
+        // PLACEHOLDER(copy): on the card of the chosen build that isn't for this card's maker.
+        OtherCards::NotOf(maker) => format!(
+            "This build isn't for {} cards. Pick another one.",
+            listed_maker(*maker)
+        ),
+    }
+}
+
+/// "an AMD card", or "an AMD, NVIDIA or Intel card": every name here takes "an".
+#[cfg(target_os = "linux")]
+fn card_of_any(makers: &[CardMaker]) -> String {
+    let names: Vec<_> = makers.iter().map(|&maker| listed_maker(maker)).collect();
+    match names.split_last() {
+        Some((last, before)) if !before.is_empty() => {
+            format!("an {} or {last} card", before.join(", "))
+        }
+        _ => format!("an {} card", names.concat()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn listed_maker(maker: CardMaker) -> &'static str {
+    match maker {
+        CardMaker::Amd => maker_name(Maker::Amd),
+        CardMaker::Nvidia => maker_name(Maker::Nvidia),
+        CardMaker::Intel => maker_name(Maker::Intel),
+        CardMaker::Apple => "Apple",
+    }
+}
+
 // PLACEHOLDER(copy): a build's look-up, install or removal failed.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) const BUILD_FAULT: &str =
@@ -1577,6 +1620,25 @@ fn sound_error(error: &audio::Error) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
+        // PLACEHOLDER(copy): Play refused because the chosen build needs another maker's card.
+        (
+            setup::FilesError::BuildNotForCard {
+                name,
+                cards: OtherCards::Of(makers),
+            },
+            _,
+        ) => format!("{name} needs {}. Pick another build.", card_of_any(makers)),
+        // PLACEHOLDER(copy): Play refused because the chosen build isn't for this card's maker.
+        (
+            setup::FilesError::BuildNotForCard {
+                name,
+                cards: OtherCards::NotOf(maker),
+            },
+            _,
+        ) => format!(
+            "{name} isn't for {} cards. Pick another build.",
+            listed_maker(*maker)
+        ),
         (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => {
             no_larp_for(maker)
         }

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::engine::fetch::{
-    self, Archive, Cancel, Conduct, Download, FetchError, Progress, Sha256, Unpinned,
+    self, Archive, Cancel, Conduct, Download, FetchError, Progress, Sha256, Sums, Unpinned,
 };
 use crate::engine::list::{self, Build};
 use crate::engine::state::DataFolder;
@@ -83,6 +83,7 @@ pub struct Release {
     pub size: u64,
     pub(crate) source: Sha256,
     pub(crate) download: Download,
+    pub(crate) sums: Option<Sums>,
     pub(crate) archive: Archive,
 }
 
@@ -244,6 +245,7 @@ pub(crate) fn install_with(
         version: release.version.clone(),
         alternate,
         download: release.download.clone(),
+        sums: release.sums.clone(),
         size: release.size,
         archive: release.archive,
     };

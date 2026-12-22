@@ -28,7 +28,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use files::FilesError;
+pub use files::{FilesError, OtherCards};
 use inside::Folder;
 pub(crate) use prefix::windows_path;
 

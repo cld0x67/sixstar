@@ -10,7 +10,9 @@ use serde::Deserialize;
 use tokio::runtime::{self, Runtime};
 
 use super::{LookupError, Release, Source};
-use crate::engine::fetch::{Archive, Asset, Cancel, Download, MAX_TEXT, Split, is_plain_name};
+use crate::engine::fetch::{
+    Archive, Asset, Cancel, Download, MAX_TEXT, Split, Sums, is_plain_name,
+};
 use crate::engine::list::{Build, Date};
 
 /// The host whose repositories keep their releases at an API host of their own; every other host
@@ -22,6 +24,8 @@ const FORGE_API: &str = "api/v1/repos";
 pub(super) const MAX_ANSWER: usize = 8 << 20;
 /// The largest file a list may name.
 const MAX_SIZE: u64 = 10_000_000_000;
+/// The file of a release that lists the SHA-256 of its other files.
+const SUMS: &str = "SHA256SUMS.txt";
 /// The parts of an archive's name that say it is for a system no build runs on here, or that it
 /// holds the source: every build is a Windows program, started by Proton on Linux.
 const OTHER_SYSTEMS: [&str; 5] = ["linux", "macos", "mac", "osx", "darwin"];
@@ -132,25 +136,33 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             version: release.tag_name,
         });
     }
-    let (asset, size, archive, download) = package(&release, build).map_err(|names| {
+    let Package {
+        asset,
+        size,
+        archive,
+        download,
+        sums,
+    } = package(&release, build).map_err(|unfit| {
         let (build, repository, version) = (
             build.name.clone(),
             repository.clone(),
             release.tag_name.clone(),
         );
-        if names.is_empty() {
-            LookupError::NoArchive {
+        match unfit {
+            Unfit::NoArchive => LookupError::NoArchive {
                 build,
                 repository,
                 version,
-            }
-        } else {
-            LookupError::SeveralArchives {
+            },
+            Unfit::SeveralArchives(names) => LookupError::SeveralArchives {
                 build,
                 repository,
                 version,
                 names,
-            }
+            },
+            Unfit::Sums => unreadable(format!(
+                "the release {version:?} has no single {SUMS} of 1 to {MAX_TEXT} bytes"
+            )),
         }
     })?;
     if !(1..=MAX_SIZE).contains(&size) {
@@ -165,6 +177,7 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
         size,
         source: Source::of(build).key(),
         download,
+        sums,
         archive,
         version: release.tag_name,
     })
@@ -185,21 +198,42 @@ fn releases_of(repository: &str) -> Option<String> {
     })
 }
 
-/// The release's one archive for the build and its kind; else the names of the archives it could
-/// be, none when there is none.
-fn package(
-    release: &RawRelease,
-    build: &Build,
-) -> Result<(String, u64, Archive, Download), Vec<String>> {
+/// The release's one archive for the build, and the list its maker published to check it with.
+struct Package {
+    asset: String,
+    size: u64,
+    archive: Archive,
+    download: Download,
+    sums: Option<Sums>,
+}
+
+/// Why a release gives no package.
+enum Unfit {
+    NoArchive,
+    /// The names of the archives it could be.
+    SeveralArchives(Vec<String>),
+    /// It names a list of sums that cannot be read, or two.
+    Sums,
+}
+
+fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
     let selected = build
         .archive_name
         .as_ref()
         .map(|name| name.replace("{tag}", &release.tag_name));
     if let Some(count) = build.archive_parts {
-        let name = selected.ok_or_else(Vec::new)?;
-        let (_, archive) = archive_of(&name).ok_or_else(Vec::new)?;
-        let (size, split) = numbered(&release.assets, &name, count).ok_or_else(Vec::new)?;
-        return Ok((name, size, archive, Download::Split(split)));
+        let name = selected.ok_or(Unfit::NoArchive)?;
+        let (_, archive) = archive_of(&name).ok_or(Unfit::NoArchive)?;
+        let (size, split) = numbered(&release.assets, &name, count).ok_or(Unfit::NoArchive)?;
+        // Parts are an archive only as one whole set, a list of their sums included.
+        let sums = sums_for(&release.assets, &name).map_err(|_| Unfit::NoArchive)?;
+        return Ok(Package {
+            asset: name,
+            size,
+            archive,
+            download: Download::Split(split),
+            sums,
+        });
     }
     let mut found = release.assets.iter().filter_map(|asset| {
         let (stem, archive) = archive_of(&asset.name)?;
@@ -214,18 +248,34 @@ fn package(
         (!elsewhere).then_some((asset, archive))
     });
     match (found.next(), found.next()) {
-        (Some((one, archive)), None) => Ok((
-            one.name.clone(),
-            one.size,
+        (Some((one, archive)), None) => Ok(Package {
+            asset: one.name.clone(),
+            size: one.size,
             archive,
-            Download::Single(one.browser_download_url.clone()),
+            download: Download::Single(one.browser_download_url.clone()),
+            sums: sums_for(&release.assets, &one.name)?,
+        }),
+        (None, _) => Err(Unfit::NoArchive),
+        (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
+            [first, second]
+                .into_iter()
+                .chain(found)
+                .map(|(asset, _)| asset.name.clone())
+                .collect(),
         )),
-        (None, _) => Err(Vec::new()),
-        (Some(first), Some(second)) => Err([first, second]
-            .into_iter()
-            .chain(found)
-            .map(|(asset, _)| asset.name.clone())
-            .collect()),
+    }
+}
+
+/// The release's list of sums to check `archive` against, where its maker published one.
+fn sums_for(assets: &[RawAsset], archive: &str) -> Result<Option<Sums>, Unfit> {
+    let mut lists = assets.iter().filter(|asset| asset.name == SUMS);
+    match (lists.next(), lists.next()) {
+        (None, _) => Ok(None),
+        (Some(list), None) if (1..=MAX_TEXT).contains(&list.size) => Ok(Some(Sums {
+            list: list.file(),
+            archive: archive.to_owned(),
+        })),
+        (Some(_), _) => Err(Unfit::Sums),
     }
 }
 
@@ -235,20 +285,8 @@ pub(crate) fn is_archive(name: &str) -> bool {
 
 fn numbered(assets: &[RawAsset], name: &str, count: u16) -> Option<(u64, Split)> {
     let mut parts = vec![None; usize::from(count)];
-    let mut sums = None;
     let mut size = 0_u64;
     for asset in assets {
-        let file = || Asset {
-            address: asset.browser_download_url.clone(),
-            size: asset.size,
-        };
-        if asset.name == "SHA256SUMS.txt" {
-            if sums.is_some() || !(1..=MAX_TEXT).contains(&asset.size) {
-                return None;
-            }
-            sums = Some(file());
-            continue;
-        }
         if asset.name == name {
             return None;
         }
@@ -266,7 +304,7 @@ fn numbered(assets: &[RawAsset], name: &str, count: u16) -> Option<(u64, Split)>
             return None;
         }
         let index = number.parse::<usize>().ok()?.checked_sub(1)?;
-        if parts.get_mut(index)?.replace(file()).is_some() {
+        if parts.get_mut(index)?.replace(asset.file()).is_some() {
             return None;
         }
         size = size.checked_add(asset.size)?;
@@ -276,7 +314,6 @@ fn numbered(assets: &[RawAsset], name: &str, count: u16) -> Option<(u64, Split)>
         Split {
             name: name.to_owned(),
             parts: parts.into_iter().collect::<Option<_>>()?,
-            sums,
         },
     ))
 }
@@ -381,6 +418,15 @@ struct RawAsset {
     name: String,
     size: u64,
     browser_download_url: String,
+}
+
+impl RawAsset {
+    fn file(&self) -> Asset {
+        Asset {
+            address: self.browser_download_url.clone(),
+            size: self.size,
+        }
+    }
 }
 
 struct Network {

@@ -76,6 +76,7 @@ pub(crate) struct Unpinned {
     pub(crate) version: String,
     pub(crate) alternate: bool,
     pub(crate) download: Download,
+    pub(crate) sums: Option<Sums>,
     pub(crate) size: u64,
     pub(crate) archive: Archive,
 }
@@ -90,7 +91,13 @@ pub(crate) enum Download {
 pub(crate) struct Split {
     pub(crate) name: String,
     pub(crate) parts: Vec<Asset>,
-    pub(crate) sums: Option<Asset>,
+}
+
+/// The maker's own list of SHA-256 sums, and the archive's name in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sums {
+    pub(crate) list: Asset,
+    pub(crate) archive: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,6 +332,7 @@ pub(crate) fn fetch_unpinned(
         version: &build.version,
         addresses,
         split,
+        sums: build.sums.as_ref(),
         size: build.size,
         sha256: None,
         kind: build.archive.kind(),
@@ -370,10 +378,25 @@ fn run(
         }
     }
     make_folder(&places.work)?;
+    // Read first: a list that cannot be had or read costs no archive.
+    let listed = match job.sums {
+        Some(sums) => multipart::listed(conduct, job, sums, &places, &mut reporter)?,
+        None => None,
+    };
     let sha256 = match job.split {
         Some(split) => multipart::join(conduct, job, split, &places, &mut reporter)?,
         None => download::download(conduct, job, &places, &mut reporter)?,
     };
+    if let (Some(sums), Some(expected)) = (job.sums, listed)
+        && sha256 != expected
+    {
+        places.clear_work();
+        return Err(FetchError::WrongSha256 {
+            address: sums.archive.clone(),
+            expected,
+            found: sha256,
+        });
+    }
     if let Err(error) = unpack_and_switch(job, sha256, &places, &mut reporter) {
         if job.sha256.is_none() {
             places.clear_work();
@@ -406,6 +429,7 @@ struct Job<'a> {
     version: &'a str,
     addresses: &'a [String],
     split: Option<&'a Split>,
+    sums: Option<&'a Sums>,
     size: u64,
     /// What the download has to prove; nothing for an [`Unpinned`] build.
     sha256: Option<Sha256>,
@@ -420,6 +444,7 @@ impl Package {
             version: &self.version,
             addresses: &self.addresses,
             split: None,
+            sums: None,
             size: self.size,
             sha256: Some(self.sha256),
             kind: self.kind.clone(),

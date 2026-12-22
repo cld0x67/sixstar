@@ -352,6 +352,223 @@ fn joined_bytes_are_checked_before_unpacking_when_the_maker_names_a_sum() {
     }
 }
 
+/// What a lookup finds for a release `v2` of one archive at `/new`, beside a list at `/sums` of
+/// this many bytes.
+#[cfg(target_os = "linux")]
+fn listed_release(forge: &Forge, entry: &Build, archive: &[u8], list: Option<usize>) -> Release {
+    let mut assets = vec![("build.zip", archive.len() as u64, forge.address("/new"))];
+    if let Some(size) = list {
+        assets.insert(0, ("SHA256SUMS.txt", size as u64, forge.address("/sums")));
+    }
+    lookup(forge, entry, &json!([release("v2", false, NEW, &assets)])).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn sum_of(bytes: &[u8]) -> Sha256 {
+    let mut digest = [0; 32];
+    digest.copy_from_slice(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes).as_ref());
+    digest.into()
+}
+
+/// The bytes a person saw loaded only grow, and count the archive's alone.
+#[cfg(target_os = "linux")]
+fn assert_shows_the_archive_alone(shown: &[Progress], size: u64, case: &str) {
+    let loaded: Vec<_> = shown
+        .iter()
+        .filter(|p| matches!(p.step, Step::Downloading | Step::Waiting))
+        .collect();
+    assert!(loaded.iter().all(|p| p.total == size), "{case}: {loaded:?}");
+    assert!(loaded.is_sorted_by_key(|p| p.done), "{case}: {loaded:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn one_archive_is_checked_against_its_makers_list_before_it_is_unpacked() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Outcome {
+        Installed,
+        OtherDigest,
+        BadList,
+    }
+    use Outcome::{BadList, Installed, OtherDigest};
+
+    let archive = zip_of(&[(EXE, b"new", false)]);
+    let sum = sum_of(&archive);
+    let good = format!("{sum}  build.zip\n");
+    let other = format!("{}  other.zip\n", "b".repeat(64));
+    let text = |text: String| Some(text.into_bytes());
+    for (case, list, outcome) in [
+        ("named", text(format!("# sums\n\n{other}{good}")), Installed),
+        ("marked", text(format!("{sum} *build.zip\r\n")), Installed),
+        ("no list", None, Installed),
+        ("unrelated", text(other), Installed),
+        (
+            "part of a name",
+            text(good.replace("build", "a-build")),
+            Installed,
+        ),
+        (
+            "other digest",
+            text(format!("{}  build.zip\n", "a".repeat(64))),
+            OtherDigest,
+        ),
+        ("malformed", text("abc  build.zip\n".to_owned()), BadList),
+        ("two lines", text(good.repeat(2)), BadList),
+        (
+            "no text",
+            Some([good.as_bytes(), b"\xff\n"].concat()),
+            BadList,
+        ),
+    ] {
+        let data = Scratch::new("one-archive");
+        let forge = Forge::start();
+        let entry = build("fast", REPO, EXE);
+        let old = zip_of(&[(EXE, b"old", false)]);
+        let first = serve(&forge, &entry, "v1", OLD, &old);
+        let before = install_from(&data, &forge, &entry, &first, &mut |_| {}).unwrap();
+        forge.put("/new", Answer::File(archive.clone()));
+        let size = list.as_ref().map(Vec::len);
+        if let Some(bytes) = list {
+            forge.put("/sums", Answer::File(bytes));
+        }
+        let found = listed_release(&forge, &entry, &archive, size);
+        let looked = forge.asked().len();
+        let mut shown = Vec::new();
+        let result = install_from(&data, &forge, &entry, &found, &mut |p| shown.push(p));
+        assert_shows_the_archive_alone(&shown, archive.len() as u64, case);
+        let mut requests = Vec::new();
+        if size.is_some() {
+            requests.push("/sums");
+        }
+        if outcome != BadList {
+            requests.push("/new");
+        }
+        assert_eq!(forge.asked()[looked..], requests, "{case}");
+        let unpacked = shown.iter().any(|p| p.step == Step::Unpacking);
+        assert_eq!(unpacked, outcome == Installed, "{case}");
+        if outcome == Installed {
+            assert_eq!(installed(&data, &entry), Some(result.unwrap()), "{case}");
+            assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"new", "{case}");
+            continue;
+        }
+        let Err(InstallError::Fetch { source, .. }) = result else {
+            panic!("{case}: {result:?}");
+        };
+        match *source {
+            FetchError::WrongSha256 { found, .. } if outcome == OtherDigest => {
+                assert_eq!(found, sum, "{case}");
+            }
+            FetchError::Archive { .. } if outcome == BadList => {}
+            source => panic!("{case}: {source:?}"),
+        }
+        assert_eq!(installed(&data, &entry), Some(before), "{case}");
+        assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"old", "{case}");
+    }
+}
+
+/// A list that did not arrive is no missing list, and neither it nor an archive refused for its
+/// digest is in the way of the next try.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_list_not_delivered_or_an_archive_refused_for_it_is_mended_by_the_next_try() {
+    let archive = zip_of(&[(EXE, b"new", false)]);
+    let mut corrupt = archive.clone();
+    corrupt[0] ^= 1;
+    let list = format!("{}  build.zip\n", sum_of(&archive)).into_bytes();
+    let whole = || Answer::File(list.clone());
+    for (case, sums, first, asked) in [
+        ("missing", Answer::Status(404), &archive, &["/sums"][..]),
+        ("failing", Answer::Status(503), &archive, &["/sums"]),
+        (
+            "cut",
+            Answer::Cut(list.clone(), 5),
+            &archive,
+            &["/sums", "/sums", "/sums"],
+        ),
+        ("corrupt", whole(), &corrupt, &["/sums", "/new"]),
+    ] {
+        let data = Scratch::new("list-retry");
+        let forge = Forge::start();
+        let entry = build("fast", REPO, EXE);
+        forge.put("/sums", sums);
+        forge.put("/new", Answer::File(first.clone()));
+        let found = listed_release(&forge, &entry, &archive, Some(list.len()));
+        let mut shown = Vec::new();
+        let refused = install_from(&data, &forge, &entry, &found, &mut |p| shown.push(p));
+        assert_shows_the_archive_alone(&shown, archive.len() as u64, case);
+        let Err(InstallError::Fetch { source, .. }) = refused else {
+            panic!("{case}: {refused:?}");
+        };
+        assert!(
+            match case {
+                "missing" => matches!(*source, FetchError::Status { status: 404, .. }),
+                "failing" => matches!(*source, FetchError::Status { status: 503, .. }),
+                "cut" => matches!(*source, FetchError::Cut { .. }),
+                _ => matches!(*source, FetchError::WrongSha256 { .. }),
+            },
+            "{case}: {source:?}"
+        );
+        assert_eq!(forge.asked()[1..], *asked, "{case}");
+        assert_eq!(installed(&data, &entry), None, "{case}");
+
+        forge.put("/sums", whole());
+        forge.put("/new", Answer::File(archive.clone()));
+        let next = forge.asked().len();
+        let mended = install_from(&data, &forge, &entry, &found, &mut |_| {}).unwrap();
+        let requests: Vec<_> = forge.server.requests()[next..]
+            .iter()
+            .map(|request| (request.path.clone(), request.from))
+            .collect();
+        assert_eq!(
+            requests,
+            [("/sums".to_owned(), None), ("/new".to_owned(), None)],
+            "{case}"
+        );
+        assert_eq!(fs::read(mended.root.join(EXE)).unwrap(), b"new", "{case}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cut_archive_beside_a_list_resumes_and_shows_its_own_progress() {
+    let archive = zip_of(&[(EXE, b"new", false)]);
+    let list = format!("{}  build.zip\n", sum_of(&archive)).into_bytes();
+    let cut = archive.len() / 2;
+    let data = Scratch::new("list-resume");
+    let forge = Forge::start();
+    let entry = build("fast", REPO, EXE);
+    forge.put("/sums", Answer::File(list.clone()));
+    forge.put("/new", Answer::Cut(archive.clone(), cut));
+    let found = listed_release(&forge, &entry, &archive, Some(list.len()));
+    let cancel = Cancel::default();
+    let stopped = install_with(&forge.conduct(), &data, &entry, &found, &cancel, &mut |p| {
+        if p.step == Step::Waiting {
+            assert_eq!(p.done, cut as u64);
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(stopped, Err(InstallError::Cancelled)));
+
+    forge.put("/new", Answer::File(archive.clone()));
+    let mut shown = Vec::new();
+    let resumed = install_from(&data, &forge, &entry, &found, &mut |p| shown.push(p)).unwrap();
+    assert_shows_the_archive_alone(&shown, archive.len() as u64, "resumed");
+    let requests: Vec<_> = forge.server.requests()[1..]
+        .iter()
+        .map(|request| (request.path.clone(), request.from))
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            ("/sums".to_owned(), None),
+            ("/new".to_owned(), None),
+            ("/sums".to_owned(), None),
+            ("/new".to_owned(), Some(cut)),
+        ]
+    );
+    assert_eq!(fs::read(resumed.root.join(EXE)).unwrap(), b"new");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn same_version_other_source_cannot_use_or_remove_the_previous_bytes() {

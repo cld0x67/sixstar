@@ -3,6 +3,7 @@
 use std::net::TcpListener;
 
 use super::*;
+use crate::engine::fetch::Asset;
 use crate::engine::list::Lists;
 
 /// `2026-12-13T03:38:44Z` and the others below, as Python's `datetime.fromisoformat(..)
@@ -83,6 +84,13 @@ fn the_newest_release_that_is_no_test_release_is_found_on_github_and_forgejo() {
             size: 12_385_730,
             source: Source::of(&fast).key(),
             download: Download::Single(zip.clone()),
+            sums: Some(Sums {
+                list: Asset {
+                    address: forge.address("/files/sums"),
+                    size: 88,
+                },
+                archive: "fast-win64.zip".to_owned(),
+            }),
             archive: Archive::Zip,
         }
     );
@@ -101,6 +109,7 @@ fn the_newest_release_that_is_no_test_release_is_found_on_github_and_forgejo() {
             size: 235_390_282,
             source: Source::of(&two).key(),
             download: Download::Single(zip),
+            sums: None,
             archive: Archive::Zip,
         }
     );
@@ -144,6 +153,7 @@ fn a_release_newer_than_the_installed_version_is_offered_with_its_version_and_si
         size: 12_385_730,
         source: [2; 32].into(),
         download: Download::Single("https://example.org/fast-win64.zip".to_owned()),
+        sums: None,
         archive: Archive::Zip,
     };
     let offered = Some(Offer {
@@ -356,6 +366,59 @@ fn the_package_is_the_releases_one_archive_whatever_its_maker_names_it() {
         "{:?}",
         forge.asked()
     );
+}
+
+/// One archive beside lists of sums of these sizes, looked up after a release without a list was
+/// on offer.
+#[test]
+fn a_list_of_sums_that_cannot_be_the_makers_one_list_withdraws_the_release() {
+    let forge = Forge::start();
+    let repository = "https://example.org/maker/fast";
+    let path = releases_path(repository);
+    let fast = build("fast", repository, "fast.exe");
+    for (sizes, usable) in [
+        (&[1][..], true),
+        (&[1_048_576], true),
+        (&[0], false),
+        (&[1_048_577], false),
+        (&[88, 88], false),
+    ] {
+        let mut newest = Newest::default();
+        let mut look_up = |sizes: &[u64]| {
+            let mut assets = vec![("fast.zip", 9, forge.address("/files/fast.zip"))];
+            for &size in sizes {
+                assets.push(("SHA256SUMS.txt", size, forge.address("/files/sums")));
+            }
+            let list = json!([release("v1", false, "2026-12-13T03:38:44Z", &assets)]);
+            forge.put(&path, Answer::Body(list.to_string()));
+            newest
+                .look_up_with(&forge.pace(), &fast, &Cancel::default())
+                .cloned()
+        };
+        let without = look_up(&[]).expect("a release without a list");
+        assert_eq!(without.sums, None);
+        let found = look_up(sizes);
+        if usable {
+            let found = found.unwrap_or_else(|error| panic!("{sizes:?}: {error}"));
+            assert_eq!(
+                found.sums.map(|sums| sums.list.size),
+                sizes.first().copied()
+            );
+            // The list is no part of the source the person agreed to.
+            assert_eq!(found.source, without.source);
+        } else {
+            assert_eq!(
+                found.map_err(|error| error.to_string()),
+                Err(format!(
+                    "http://{}{path} sent no release list: the release \"v1\" has no single \
+                     SHA256SUMS.txt of 1 to 1048576 bytes",
+                    forge.server.door
+                )),
+                "{sizes:?}"
+            );
+            assert_eq!(newest.get("fast"), None, "{sizes:?}");
+        }
+    }
 }
 
 #[test]

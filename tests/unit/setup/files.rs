@@ -1325,6 +1325,7 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
         size: archive.len() as u64,
         source: builds::Source::of(&build).key(),
         download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
+        sums: None,
         archive: Archive::Zip,
     };
     builds::install_with(
@@ -1432,6 +1433,7 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
         size: archive.len() as u64,
         source: builds::Source::of(&build).key(),
         download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
+        sums: None,
         archive: Archive::Zip,
     };
     builds::install_with(
@@ -1470,31 +1472,74 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
         })
     );
 
-    // Confirmed and installed, it still starts only on a card its entry in use is for.
-    list["builds"][0]["makers"] = json!(["amd"]);
-    let config = folder.0.join("restricted");
-    let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the restricted list");
-    let restricted =
-        Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
-    for (maker, allowed) in [
-        (Some(Maker::Amd), true),
-        (Some(Maker::Nvidia), false),
-        (Some(Maker::Other), false),
-        (None, false),
+    // Confirmed and installed, it still starts only on a card its entry in use is for, and the
+    // refusal carries the cards of the entry.
+    let refused = |cards| {
+        Err(FilesError::BuildNotForCard {
+            name: "Fast".to_owned(),
+            cards,
+        })
+    };
+    let two = || OtherCards::Of(vec![CardMaker::Amd, CardMaker::Intel]);
+    let delisted = Err(FilesError::BuildNotInstalled {
+        id: "fast".to_owned(),
+        name: None,
+    });
+    for (case, systems, makers, not_makers, outcomes) in [
+        (
+            "only",
+            "linux",
+            json!(["amd", "intel"]),
+            json!([]),
+            [
+                Ok(chosen.build.clone()),
+                refused(two()),
+                refused(two()),
+                refused(two()),
+            ],
+        ),
+        (
+            "every-other",
+            "linux",
+            json!([]),
+            json!(["nvidia"]),
+            [
+                Ok(chosen.build.clone()),
+                refused(OtherCards::NotOf(CardMaker::Nvidia)),
+                Ok(chosen.build.clone()),
+                Ok(chosen.build),
+            ],
+        ),
+        (
+            "elsewhere",
+            "windows",
+            json!(["amd"]),
+            json!([]),
+            [
+                delisted.clone(),
+                delisted.clone(),
+                delisted.clone(),
+                delisted,
+            ],
+        ),
     ] {
-        let card = maker.map(card);
-        let files = Files::for_start_chosen(&restricted, card.as_ref(), &settings, &data);
-        if allowed {
-            assert_eq!(files.map(|files| files.build), Ok(chosen.build.clone()));
-        } else {
-            assert_eq!(
-                files,
-                Err(FilesError::BuildNotInstalled {
-                    id: "fast".to_owned(),
-                    name: None,
-                }),
-                "{maker:?}"
-            );
+        list["builds"][0]["systems"] = json!([systems]);
+        list["builds"][0]["makers"] = makers;
+        list["builds"][0]["not_makers"] = not_makers;
+        let config = folder.0.join(case);
+        let lists = Lists::open_from(&config, KEY, &list.to_string()).expect("the restricted list");
+        let restricted =
+            Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
+        let cards = [
+            Some(Maker::Amd),
+            Some(Maker::Nvidia),
+            Some(Maker::Other),
+            None,
+        ];
+        for (maker, outcome) in cards.into_iter().zip(outcomes) {
+            let card = maker.map(card);
+            let files = Files::for_start_chosen(&restricted, card.as_ref(), &settings, &data);
+            assert_eq!(files.map(|files| files.build), outcome, "{case}: {maker:?}");
         }
     }
     settings.build = Some("gone".into());

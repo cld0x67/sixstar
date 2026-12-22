@@ -183,6 +183,7 @@ fn served_of(version: &str, published: u64, entries: &[(&str, &[u8])]) -> Served
         size: archive.len() as u64,
         source: FAST.parse().expect("Fast's source key"),
         download: fetch::Download::Single(server.address(&asset)),
+        sums: None,
         archive: Archive::Zip,
     };
     Served { release, server }
@@ -2626,32 +2627,121 @@ fn the_chosen_build_reports_no_problem_before_the_first_check_answers() {
         Arc::new(|_, _| panic!("a host was asked")),
         installing(&[]),
     );
-    let refused = BuildCard {
-        name: "fast".to_owned(),
-        line: String::new(),
+    let awaited = BuildCard {
         source: BuildSource::Unlisted,
         ask_first: false,
-        problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
         ..listed("fast", "Fast")
+    };
+    let refused = BuildCard {
+        problem: Some("This build needs an AMD card. Pick another one.".to_owned()),
+        ..awaited.clone()
     };
     assert_eq!(direct.screen().builds.cards[1], refused);
     let answered = direct.worker.report.take();
     let screen = direct.screen();
     assert_eq!(screen.stage, Stage::Checking);
     assert_eq!(screen.builds.chosen, 1);
+    assert_eq!(screen.builds.cards[1], awaited);
+    direct.swap_list(updates(&fixture.folders.config, &[elsewhere]));
     assert_eq!(
-        screen.builds.cards[1],
+        direct.screen().builds.cards[1],
         BuildCard {
-            source: BuildSource::Unlisted,
-            ask_first: false,
-            ..listed("fast", "Fast")
+            name: "fast".to_owned(),
+            line: String::new(),
+            problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
+            ..awaited
         }
     );
-    direct.swap_list(updates(&fixture.folders.config, &[elsewhere]));
-    assert_eq!(direct.screen().builds.cards[1], refused);
     direct.swap_list(updates(&fixture.folders.config, &[restricted]));
     direct.worker.report = answered;
     assert_eq!(direct.screen().builds.cards[1], refused);
+}
+
+/// The chosen build's card and the line beside Play say which card the build is for, from its entry
+/// alone; only a build that is not for this card's maker names that maker. A build the list offers
+/// for no card here keeps the sentences of one that is gone.
+#[test]
+fn a_chosen_build_for_other_cards_says_which_and_a_delisted_one_that_it_is_gone() {
+    let only = |makers: &[&str]| entry("fast", "Fast", makers, &[]);
+    let mut elsewhere = only(&["amd"]);
+    elsewhere["systems"] = json!(["windows"]);
+    let amd = "This build needs an AMD card. Pick another one.";
+    let gone = "This build is no longer offered. Pick another one.";
+    for (listed, maker, sentence, named) in [
+        (only(&["amd"]), Some(Maker::Nvidia), Some(amd), "AMD"),
+        (only(&["amd"]), Some(Maker::Other), Some(amd), "AMD"),
+        (only(&["amd"]), None, Some(amd), "AMD"),
+        (
+            only(&["amd", "intel"]),
+            Some(Maker::Nvidia),
+            Some("This build needs an AMD or Intel card. Pick another one."),
+            "AMD or Intel",
+        ),
+        (
+            only(&["nvidia", "intel", "apple"]),
+            Some(Maker::Amd),
+            Some("This build needs an NVIDIA, Intel or Apple card. Pick another one."),
+            "NVIDIA, Intel or Apple",
+        ),
+        (
+            entry("fast", "Fast", &[], &["intel", "nvidia"]),
+            Some(Maker::Nvidia),
+            None,
+            "NVIDIA",
+        ),
+        (elsewhere, Some(Maker::Nvidia), Some(gone), ""),
+        (
+            entry("other", "Other", &[], &[]),
+            Some(Maker::Nvidia),
+            Some(gone),
+            "",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut settings = fixture.settings();
+        settings.build = Some("fast".to_owned());
+        settings.save(&fixture.folders.config).unwrap();
+        let case = format!("{listed} on {maker:?}");
+        let mut direct = Direct::start(
+            &fixture,
+            maker,
+            updates(&fixture.folders.config, &[listed]),
+            Arc::new(|_, _| panic!("a host was asked")),
+            installing(&[]),
+        );
+        let builds = direct.screen().builds;
+        let card = &builds.cards[builds.chosen];
+        assert_eq!(card.id, BuildRef::Id("fast".to_owned()), "{case}");
+        assert!(!card.can_start(), "{case}");
+        let problem = card.problem.as_deref().expect("the card says why");
+        match sentence {
+            Some(sentence) => assert_eq!(problem, sentence, "{case}"),
+            None => assert!(
+                problem.contains("NVIDIA") && !problem.contains("Intel") && problem != gone,
+                "{case}: {problem}"
+            ),
+        }
+        direct.handle(Event::Play);
+        let Stage::Failed(line) = direct.screen().stage else {
+            panic!("{case}: Play was not refused");
+        };
+        if named.is_empty() {
+            assert_eq!(
+                line, "fast is no longer offered. Pick another build.",
+                "{case}"
+            );
+        } else {
+            assert_eq!(card.name, "Fast", "{case}");
+            assert!(
+                line.starts_with("Fast ")
+                    && line.contains(named)
+                    && !line.contains("no longer offered"),
+                "{case}: {line}"
+            );
+        }
+        assert_eq!(fixture.prepared(), None, "{case}");
+        assert_eq!(fixture.settings().build.as_deref(), Some("fast"), "{case}");
+    }
 }
 
 #[test]
@@ -2876,6 +2966,69 @@ fn a_refused_newest_release_withdraws_both_install_and_update_until_a_valid_look
             b"latest"
         );
     }
+}
+
+/// The answer to the warning holds for the source, whatever its maker publishes to check it with.
+#[test]
+fn a_release_that_gains_or_loses_its_list_of_sums_asks_nobody_again() {
+    let fixture = Fixture::new();
+    let forge = Forge::start();
+    let archives = ["v1", "v2", "v3"].map(|tag| zip_of(&[("bin/run.exe", tag.as_bytes())]));
+    let mut digest = [0; 32];
+    digest.copy_from_slice(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &archives[1]).as_ref(),
+    );
+    let list = format!("{}  engine.zip\n", fetch::Sha256::from(digest));
+    forge.put("/sums", Response::Body(list.clone()));
+    let mut direct = Direct::start(
+        &fixture,
+        Some(Maker::Nvidia),
+        updates(&fixture.folders.config, &[fast()]),
+        looking_on(&forge, &Arc::default()),
+        installing_from(&forge),
+    );
+    let mut answer = None;
+    for (at, (tag, summed)) in [("v1", false), ("v2", true), ("v3", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let archive = &archives[at];
+        let path = format!("/{tag}");
+        forge.put(&path, Response::File(archive.clone()));
+        let mut assets = vec![("engine.zip", archive.len() as u64, forge.address(&path))];
+        if summed {
+            assets.push(("SHA256SUMS.txt", list.len() as u64, forge.address("/sums")));
+        }
+        let published = format!("2026-12-1{at}T03:38:44Z");
+        let releases = json!([release(tag, false, &published, &assets)]);
+        forge.put(RELEASES, Response::Body(releases.to_string()));
+        direct.handle(Event::CheckBuilds);
+        let offered = direct.pump("the release offered", |screen| {
+            !screen.builds.checking && screen.builds.cards[1].offer.is_some()
+        });
+        // Only the first install answers the warning; the later ones go ahead unasked.
+        let first = answer.is_none();
+        assert_eq!(offered.builds.cards[1].ask_first, first, "{tag}");
+        let token = consent_for(&offered, "fast");
+        direct.handle(Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            token,
+            first,
+        ));
+        direct.pump("the release installed", |screen| {
+            screen.builds.cards[1] == installed(tag)
+        });
+        let warned = fixture.settings().warned_sources;
+        let kept = answer.get_or_insert_with(|| warned.clone());
+        assert_eq!(*kept, warned, "{tag}");
+        let exe = fixture
+            .data()
+            .join(folder("fast"))
+            .join(format!("{tag}/files/bin/run.exe"));
+        assert_eq!(fs::read(exe).unwrap(), tag.as_bytes());
+    }
+    let sums = forge.asked().iter().filter(|path| *path == "/sums").count();
+    assert_eq!(sums, 1);
 }
 
 #[test]

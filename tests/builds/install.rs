@@ -52,6 +52,7 @@ fn release_at(address: String, version: &str, published: u64, archive: &[u8]) ->
         size: archive.len() as u64,
         source: key("fast").parse().unwrap(),
         download: Download::Single(address),
+        sums: None,
         archive: Archive::Zip,
     }
 }
@@ -627,6 +628,7 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
         version: "v2".to_owned(),
         alternate: false,
         download: release.download.clone(),
+        sums: None,
         size: release.size,
         archive: Archive::Zip,
     };

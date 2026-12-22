@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
-use crate::engine::list::{self, CardMaker, Component, List, System};
+use crate::engine::list::{self, Build, CardMaker, Component, List, System};
 use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
 
@@ -112,7 +112,8 @@ impl Files {
     ///
     /// # Errors
     ///
-    /// [`FilesError::BuildNotInstalled`] if the choice is unavailable or unconfirmed.
+    /// [`FilesError::BuildNotForCard`] if the list keeps the choice for other cards,
+    /// [`FilesError::BuildNotInstalled`] if it is unavailable or unconfirmed.
     pub fn choose_build(
         mut self,
         updates: &Updates,
@@ -124,15 +125,22 @@ impl Files {
             self.build = None;
             return Ok(self);
         };
-        let maker = card.and_then(CardMaker::of);
         let listed = updates.with_lists(|lists| {
             lists
                 .current()
                 .builds
                 .iter()
-                .find(|build| build.id == id && build.is_for(System::Linux, maker))
+                .find(|build| build.id == id && build.systems.contains(&System::Linux))
                 .cloned()
         });
+        if let Some(build) = &listed
+            && let Some(cards) = OtherCards::of(build, card)
+        {
+            return Err(FilesError::BuildNotForCard {
+                name: build.name.clone(),
+                cards,
+            });
+        }
         match listed
             .as_ref()
             .filter(|build| settings.warned_sources.get(id) == Some(&builds::Source::of(build)))
@@ -203,6 +211,29 @@ impl Files {
     }
 }
 
+/// Which cards the list keeps a build for, where the computer's is none of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherCards {
+    /// Only cards of these makers get the build.
+    Of(Vec<CardMaker>),
+    /// Every card but those of this maker, which made the computer's, gets the build.
+    NotOf(CardMaker),
+}
+
+impl OtherCards {
+    /// Nothing for a build the list offers for `card` on Linux, or keeps for other systems.
+    pub(crate) fn of(build: &Build, card: Option<&Card>) -> Option<Self> {
+        let maker = card.and_then(CardMaker::of);
+        if !build.systems.contains(&System::Linux) || build.is_for(System::Linux, maker) {
+            return None;
+        }
+        Some(match maker {
+            Some(maker) if build.not_makers.contains(&maker) => Self::NotOf(maker),
+            _ => Self::Of(build.makers.clone()),
+        })
+    }
+}
+
 /// Why the list in use, or the build chosen in its place, cannot give the start what it needs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilesError {
@@ -212,6 +243,8 @@ pub enum FilesError {
         name.as_deref().unwrap_or(id.as_str())
     )]
     BuildNotInstalled { id: String, name: Option<String> },
+    #[error("the build {name} chosen to start is not for this computer's graphics card")]
+    BuildNotForCard { name: String, cards: OtherCards },
     #[error("the signed list names no larp for Linux")]
     NoLarpForLinux,
     /// The list's larps for Linux differ by card maker, and none is for this card's.

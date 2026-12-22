@@ -1,4 +1,6 @@
-//! The maker's files stay in the claimed version's work folder until the joined archive passes.
+//! The files a maker publishes beside or instead of one archive: its numbered parts, and the list
+//! of sums that a single archive can have too. They stay in the claimed version's work folder
+//! until the whole archive passes.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -6,8 +8,77 @@ use std::io::{self, Read, Write};
 use super::record::{read_pieces, sha256_of};
 use super::{
     ArchiveError, Asset, Conduct, FetchError, Job, MAX_TEXT, Places, Progress, Reporter, Sha256,
-    Split, Step, download, on_disk,
+    Split, Step, Sums, download, on_disk,
 };
+
+/// The digest the maker's list names for the archive; nothing where it has no line for it.
+pub(super) fn listed(
+    conduct: &Conduct,
+    job: &Job<'_>,
+    sums: &Sums,
+    places: &Places,
+    reporter: &mut Reporter<'_>,
+) -> Result<Option<Sha256>, FetchError> {
+    let piece = piece_of(places);
+    let mut bytes = Vec::new();
+    // The list is no part of the download a person waits for.
+    load(conduct, job, &sums.list, None, &piece, reporter)?
+        .take(MAX_TEXT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| on_disk(&piece.download, source))?;
+    if bytes.len() as u64 != sums.list.size || sums.list.size > MAX_TEXT {
+        return Err(invalid_sums(job));
+    }
+    let text = str::from_utf8(&bytes).map_err(|_| invalid_sums(job))?;
+    checksum(text, &sums.archive).map_err(|_| invalid_sums(job))
+}
+
+/// Where a file beside the archive is loaded, apart from an archive that a later try goes on with.
+fn piece_of(places: &Places) -> Places {
+    Places {
+        download: places.work.join("piece"),
+        source: places.work.join("piece.json"),
+        ..places.clone()
+    }
+}
+
+/// Loads `asset` as the piece. `before` is what the earlier parts brought, nothing for a file that
+/// is no part.
+fn load(
+    conduct: &Conduct,
+    job: &Job<'_>,
+    asset: &Asset,
+    before: Option<u64>,
+    piece: &Places,
+    reporter: &mut Reporter<'_>,
+) -> Result<File, FetchError> {
+    // Only a retry within this download may resume: the next asset can be the same size.
+    remove(&piece.download)?;
+    let (cancel, every) = (reporter.cancel, reporter.every);
+    // A person sees one download, whose parts add up and are checked once joined.
+    let mut whole = |part: Progress| {
+        if part.step != Step::Checking {
+            (reporter.progress)(Progress {
+                step: part.step,
+                done: before.map_or(0, |before| before.saturating_add(part.done)),
+                total: job.size,
+            });
+        }
+    };
+    let part = Job {
+        addresses: std::slice::from_ref(&asset.address),
+        size: asset.size,
+        split: None,
+        sums: None,
+        kind: job.kind.clone(),
+        // A missing amount of space is told for the archive, never for the list before it.
+        unpacked_size: before.map_or(0, |_| job.unpacked_size),
+        ..*job
+    };
+    let mut shown = Reporter::new(cancel, &mut whole, every);
+    download::download(conduct, &part, piece, &mut shown)?;
+    File::open(&piece.download).map_err(|source| on_disk(&piece.download, source))
+}
 
 pub(super) fn join(
     conduct: &Conduct,
@@ -16,55 +87,13 @@ pub(super) fn join(
     places: &Places,
     reporter: &mut Reporter<'_>,
 ) -> Result<Sha256, FetchError> {
-    let mut piece = places.clone();
-    piece.download = places.work.join("piece");
-    piece.source = places.work.join("piece.json");
-    // `before` is what the earlier parts brought; the list of sums is no part.
-    let fetch = |asset: &Asset, before: Option<u64>, reporter: &mut Reporter<'_>| {
-        // Only a retry within this download may resume: the next asset can be the same size.
-        remove(&piece.download)?;
-        let (cancel, every) = (reporter.cancel, reporter.every);
-        // A person sees one download, whose parts add up and are checked once joined.
-        let mut whole = |part: Progress| {
-            if part.step != Step::Checking {
-                (reporter.progress)(Progress {
-                    step: part.step,
-                    done: before.map_or(0, |before| before.saturating_add(part.done)),
-                    total: job.size,
-                });
-            }
-        };
-        let part = Job {
-            addresses: std::slice::from_ref(&asset.address),
-            size: asset.size,
-            split: None,
-            kind: job.kind.clone(),
-            ..*job
-        };
-        let mut shown = Reporter::new(cancel, &mut whole, every);
-        download::download(conduct, &part, &piece, &mut shown)?;
-        File::open(&piece.download).map_err(|source| on_disk(&piece.download, source))
-    };
-    let expected = if let Some(sums) = &split.sums {
-        let mut bytes = Vec::new();
-        fetch(sums, None, reporter)?
-            .take(MAX_TEXT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|source| on_disk(&piece.download, source))?;
-        if bytes.len() as u64 != sums.size || sums.size > MAX_TEXT {
-            return Err(invalid_sums(job));
-        }
-        let text = str::from_utf8(&bytes).map_err(|_| invalid_sums(job))?;
-        checksum(text, &split.name).map_err(|_| invalid_sums(job))?
-    } else {
-        None
-    };
+    let piece = piece_of(places);
     let path = &places.download;
     remove(path)?;
     let mut joined = File::create_new(path).map_err(|source| on_disk(path, source))?;
     let mut size = 0_u64;
     for part in &split.parts {
-        let mut file = fetch(part, Some(size), reporter)?;
+        let mut file = load(conduct, job, part, Some(size), &piece, reporter)?;
         let mut copied = 0_u64;
         read_pieces(
             &mut file,
@@ -97,15 +126,6 @@ pub(super) fn join(
             address: split.name.clone(),
             expected: job.size,
             found: Some(read),
-        });
-    }
-    if let Some(expected) = expected
-        && found != expected
-    {
-        return Err(FetchError::WrongSha256 {
-            address: split.name.clone(),
-            expected,
-            found,
         });
     }
     reporter.finish()?;
