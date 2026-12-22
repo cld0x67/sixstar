@@ -1352,9 +1352,13 @@ fn many(chosen: usize) -> Screen {
     )
 }
 
-/// The one box that scrolls in the window.
+/// The one box that scrolls in the window. Play's closed match lists behind the sheet have no
+/// height, so they show nothing to scroll.
 fn list(opened: &Opened) -> Edges {
-    let boxes = scroll_boxes(&opened.window);
+    let boxes: Vec<_> = scroll_boxes(&opened.window)
+        .into_iter()
+        .filter(|list| list.bottom > list.top)
+        .collect();
     let [list] = boxes[..] else {
         panic!("not one scrolling box: {boxes:?}");
     };
