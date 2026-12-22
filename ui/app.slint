@@ -47,6 +47,17 @@ export component AppWindow inherits Window {
     private property <bool> show-page: self.capturing || self.opened;
     private property <image> blank;
 
+    // The opening's stage in pixels: a square until the push, then the whole window. Between the
+    // letter's fade and the fast part of the push the weave keeps to the middle five eighths of
+    // the height, and nothing but the window's own ground lies around it.
+    private property <bool> around-weave: self.phase >= 83 && self.phase < 164;
+    private property <float> stage-width:
+        (self.phase < 154 ? min(self.width, self.height) : self.width) / 1phx;
+    private property <float> stage-height: self.height / 1phx;
+    private property <float> stage-top: self.around-weave ? floor(self.stage-height * 3 / 16) : 0;
+    private property <float> stage-left: self.around-weave
+        ? max(0, floor((self.stage-width - self.stage-height) / 2 + self.stage-top)) : 0;
+
     animate clock { duration: 2883ms; easing: linear; }
 
     changed opened => {
@@ -60,13 +71,20 @@ export component AppWindow inherits Window {
         Opening.finished = true;
     }
 
+    // The first picture of the page takes longest: every letter, shape and texture in it is new
+    // to the renderer. The finished mark stands still from 42 to 48, where the wait hides.
+    private property <bool> prepared;
+    private property <bool> preparing: !self.prepared && self.phase >= 42 && self.phase < 48;
+
     // A draw can itself dispatch change handlers. Defer the snapshot to the event loop,
-    // coalescing changes to the page and its size, just before the aperture opens.
+    // coalescing changes to the page and its size, while the mark stands still and, where the
+    // page changed after that, just before the aperture opens.
     Timer {
         interval: 0ms;
-        running: !root.opened && Opening.needs-page && root.phase >= 148;
+        running: !root.opened && Opening.needs-page && (root.preparing || root.phase >= 148);
         triggered => {
             if (!root.opened && Opening.needs-page && !root.capturing) {
+                root.prepared = true;
                 Opening.needs-page = false;
                 if (!Opening.can-open()) {
                     root.opening-skipped = true;
@@ -74,7 +92,13 @@ export component AppWindow inherits Window {
                     root.capturing = true;
                     Opening.page = Opening.capture();
                     root.capturing = false;
-                    if (Opening.page.width == 0) { root.finish(); }
+                    if (Opening.page.width == 0) {
+                        if (root.phase >= 148) {
+                            root.finish();
+                        } else {
+                            Opening.needs-page = true;
+                        }
+                    }
                 }
             }
         }
@@ -366,12 +390,12 @@ export component AppWindow inherits Window {
 
     if !root.opened && !root.capturing: Image {
         x: (root.width - self.width) / 2;
-        y: 0;
-        width: root.phase < 154 ? min(root.width, root.height) : root.width;
-        height: root.height;
+        y: root.stage-top * 1phx;
+        width: (root.stage-width - 2 * root.stage-left) * 1phx;
+        height: (root.stage-height - 2 * root.stage-top) * 1phx;
         image-fit: fill;
-        source: Opening.draw(root.clock, root.phase, self.width / 1phx,
-            self.height / 1phx, Opening.page);
+        source: Opening.draw(root.clock, root.phase, root.stage-width, root.stage-height,
+            root.stage-left, root.stage-top, Opening.page);
     }
 
     // One row throughout. Its destination can move even on the last frame of the glide.

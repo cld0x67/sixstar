@@ -1,9 +1,11 @@
 import { Size, Theme } from "theme.slint";
+import { Opening } from "stars.slint";
 
 /// How Play's switches move between their looks, and with them every other control of the
 /// window.
 export global Motion {
-    out property <duration> duration: 120ms;
+    // The opening shows one picture of the page, which must not catch a look halfway.
+    out property <duration> duration: Opening.finished ? 120ms : 0ms;
     out property <easing> easing: ease-out;
 }
 
