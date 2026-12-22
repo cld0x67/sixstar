@@ -100,6 +100,10 @@ impl Bench {
             start: |_| Err(launch::StartError::AlreadyRunning),
             raise_shader_heap: asked_for,
             updates: Some(updates),
+            update_events: None,
+            clock: crate::ui::launcher::test_day,
+            download_folder: None,
+            person: crate::ui::launcher::test_person(),
             look_up: Arc::new(|_, _| Err(LookupError::Cancelled)),
             install_build: Arc::new(|_, _, _, _, _| Err(InstallError::Cancelled)),
         };

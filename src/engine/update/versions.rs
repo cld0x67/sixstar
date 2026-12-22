@@ -249,6 +249,14 @@ impl Versions {
         offers
     }
 
+    /// The version of a launcher newer than this one that the list has no file of for this system,
+    /// which is therefore no offer.
+    pub(super) fn launcher_without_file(current: &List) -> Option<String> {
+        let launcher = current.launcher.as_ref()?;
+        let has_file = launcher.files.iter().any(|file| file.system == SYSTEM);
+        (!has_file && is_newer(&launcher.version, OWN_VERSION)).then(|| launcher.version.clone())
+    }
+
     /// Keeps the person's yes over what the folder keeps now; one that cannot be kept changes
     /// nothing.
     pub(super) fn say_yes(
@@ -262,6 +270,22 @@ impl Versions {
         fresh.save(folder)?;
         *self = fresh;
         Ok(())
+    }
+
+    /// Forgets each yes that has a version before it to go back to, over what the folder keeps
+    /// now. One that cannot be kept still counts until the launcher ends, so that the version
+    /// before starts next.
+    pub(super) fn take_back(&mut self, lists: &Lists, folder: &Path) -> Result<(), NotSaved> {
+        let mut fresh = self.fresh(folder, lists);
+        let mut changed = false;
+        for held in [&mut fresh.larp, &mut fresh.proton] {
+            if held.in_use.is_some() {
+                changed |= held.trying.take().is_some();
+            }
+        }
+        let kept = if changed { fresh.save(folder) } else { Ok(()) };
+        *self = fresh;
+        kept
     }
 
     /// Keeps a start of `parts` over what the folder keeps now; one that cannot be kept changes

@@ -832,11 +832,10 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
 #[test]
 fn pictures_of_the_cards_the_sheet_and_the_builds_page_keep_their_sizes_and_contrast() {
     let opened = Opened::new(&three(), SIZES[0]);
-    // Only OPEN GRAPHICS under the preset waits for its row; the sheet covers it.
-    for (name, screen, marked) in [
-        ("play-cards", three(), vec!["Open graphics"]),
-        ("play-sheet-open", sheet(three()), vec![]),
-        ("builds-page-states", page(), vec![]),
+    for (name, screen) in [
+        ("play-cards", three()),
+        ("play-sheet-open", sheet(three())),
+        ("builds-page-states", page()),
     ] {
         opened.display(&screen);
         for (width, height) in SIZES {
@@ -860,7 +859,7 @@ fn pictures_of_the_cards_the_sheet_and_the_builds_page_keep_their_sizes_and_cont
                 .filter(|node| node.description == "Not built yet.")
                 .map(|node| node.name)
                 .collect();
-            assert_eq!(waiting, marked, "{what}");
+            assert_eq!(waiting, Vec::<String>::new(), "{what}");
         }
     }
 }

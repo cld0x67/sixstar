@@ -9,7 +9,7 @@ use crate::opened::Opened;
 
 /// The rail's words and the page's title, before anything of Play's own. The launcher's version
 /// stands between the word mark and the places.
-const RAIL: [&str; 6] = ["SIXSTAR", "Play", "Builds", "Mods", "Saves", "Settings"];
+const RAIL: [&str; 4] = ["SIXSTAR", "Play", "Builds", "Settings"];
 const TITLE: &str = "PLAY";
 /// The builds at the top of the right column: larp's official release alone, before its version
 /// is known.
@@ -21,12 +21,10 @@ const SWITCHES: [&str; 5] = [
     "Microphone",
     "Don't allow the game to access your microphone.",
 ];
-const PROFILE: [&str; 5] = [
+const PROFILE: [&str; 3] = [
     "GRAPHICS",
     "Balanced",
     "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.",
-    "NOT BUILT",
-    "OPEN GRAPHICS",
 ];
 const FOUND_SLOTS: [&str; 5] = [
     "Game folder",
@@ -58,17 +56,14 @@ const GETTING: [&str; 9] = [
     "Controller support",
     "Shader compiler",
 ];
-/// The panel after a crash: the log's last three lines, and the two buttons whose part of the
-/// program is still to come.
-const CRASH: [&str; 9] = [
+/// The panel after a crash nothing is known of: the log's last three lines, and the report's
+/// button.
+const CRASH: [&str; 6] = [
     "THE GAME STOPPED",
     "OPEN FULL LOG",
     "00:14:26 game   scene loaded",
     "00:14:41 game   stopped, exit 1",
     "00:14:41 save   log kept",
-    "APPLY FIX AND START",
-    "NOT BUILT",
-    "NOT BUILT",
     "COPY REPORT",
 ];
 const CHOOSE_ONE: &str = "Choose the game folder or exe. The other is auto-detected.";

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sixstar::engine::watch::{About, Card, Ended, Person, Watch};
+use sixstar::engine::watch::{About, Card, Ended, Person, Watch, without_sources};
 
 use crate::larp::{exited, info, presenting};
 use crate::{append, log};
@@ -30,6 +30,38 @@ fn card() -> Card {
 const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host name and the home \
                            folder are taken out where they were found; that is best effort, so read \
                            it before you share it.";
+
+/// Every web address goes, and of the person's own sources the host and the repository too, in any
+/// case and without their scheme; a word that only holds one of them stays.
+#[test]
+fn a_line_loses_its_addresses_and_the_persons_sources() {
+    let sources = [
+        "https://Mirror.zebra.example:8443/files/larp.zip",
+        "https://forge.example/zebra/stripes",
+    ];
+    for (line, wanted) in [
+        (
+            "from https://mirror.zebra.example:8443/files/larp.zip, then \"http://other.example/x\"",
+            "from <address>, then \"<address>\"",
+        ),
+        (
+            "MIRROR.ZEBRA.EXAMPLE:8443 and mirror.zebra.example answered",
+            "<address> and <address> answered",
+        ),
+        (
+            "built from zebra/stripes on forge.example",
+            "built from <address> on <address>",
+        ),
+        (
+            "notforge.example and larp.zip stay",
+            "notforge.example and larp.zip stay",
+        ),
+        ("", ""),
+    ] {
+        assert_eq!(without_sources(line, sources), wanted);
+    }
+    assert_eq!(without_sources("a plain line", []), "a plain line");
+}
 
 #[test]
 fn the_report_holds_the_versions_the_card_the_verdict_and_the_lines_without_the_person() {

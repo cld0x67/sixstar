@@ -11,6 +11,7 @@ const BEST_EFFORT: &str = "SixStar's report of a game. The user name, the host n
 const HOME: &str = "~";
 const USER: &str = "<user>";
 const HOST: &str = "<host>";
+const ADDRESS: &str = "<address>";
 
 /// What ran, as the caller knows it.
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +30,7 @@ pub struct Card {
     pub version: String,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl From<&crate::engine::hardware::Card> for Card {
     fn from(card: &crate::engine::hardware::Card) -> Self {
         Self {
@@ -38,6 +39,43 @@ impl From<&crate::engine::hardware::Card> for Card {
             version: card.driver.version.clone(),
         }
     }
+}
+
+/// The report's text without web addresses, and without the hosts and repositories of `sources`,
+/// the addresses the person added, however the log spells them: a private host or a repository of
+/// their own names the person as their user name does.
+#[must_use]
+pub fn without_sources<'a>(text: &str, sources: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = replace(text, ADDRESS, address_at);
+    for source in sources {
+        let address = source
+            .split_once("://")
+            .map_or(source, |(_, address)| address);
+        let (server, path) = address.split_once('/').unwrap_or((address, ""));
+        let host = server.split_once(':').map_or(server, |(host, _)| host);
+        let mut names = path.split('/').filter(|name| !name.is_empty());
+        let repository = names
+            .next()
+            .zip(names.next())
+            .map(|(owner, name)| format!("{owner}/{name}"));
+        for name in repository.as_deref().into_iter().chain([server, host]) {
+            if !name.is_empty() {
+                text = replace(&text, ADDRESS, |rest| word_at(rest, name));
+            }
+        }
+    }
+    text
+}
+
+/// The length of the web address at the start of `text`.
+fn address_at(text: &str) -> Option<usize> {
+    let scheme = ["https://", "http://"]
+        .into_iter()
+        .find_map(|scheme| starts_with_any_case(text, scheme))?;
+    let end = text[scheme..]
+        .find(|c: char| c.is_whitespace() || "\"'<>)],;".contains(c))
+        .map_or(text.len(), |end| scheme + end);
+    Some(end)
 }
 
 /// Whose names a report leaves out.

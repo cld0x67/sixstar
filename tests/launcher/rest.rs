@@ -1,0 +1,777 @@
+//! What the launcher makes of a crash, of the preset a person picks, of updates while a game runs
+//! and of a finished game, with the stand-ins of `play` in the place of the setup and larp.
+
+use std::fs;
+use std::sync::{Arc, Mutex, mpsc};
+
+use serde_json::Value;
+
+use sixstar::engine::hardware::{Maker, Needs, Report};
+use sixstar::engine::launch::{self, Start};
+use sixstar::engine::list::{Lists, Refused, Size};
+use sixstar::engine::state::{Profile, SourcePart};
+use sixstar::engine::update::{self, Checked, News, Refusal, Unanswered, Updates};
+use sixstar::ui::{
+    Check, CrashNews, Event, LogText, Page, Phase, Picture, Reason, Screen, Section, Source, Stage,
+};
+
+use crate::harness::card;
+use crate::play::{keep, parts, picked, ready, running, say};
+use crate::{FakeCheck, Home, Run, Setup as Parts};
+
+/// The lines larp ends with where native upscaling has no room in the Series S profile, as the
+/// built-in list's fix `series-s-native` matches them, and larp's exit code line.
+const NATIVE_CRASH: &str = "echo 'larp: unhandled exception 0x80000003 at \
+     larp-image-b99f876b74d4a77f.dll+0x2219650'\n\
+     echo 'rax 0x1 rdx 0x882000 rsi 0x2 rdi 0x882000 rsp 0x3'\n\
+     echo '[larp exited with code -2147483645]'\nexit 3";
+const SCALE: &str = "LARP_UPSCALER_SCALE";
+const BREAKPOINT: &str = "larp says: Engine breakpoint / assertion (int3)";
+const NO_ROOM: &str = "The Series S profile has no room for native 1080p upscaling.";
+
+fn crash(run: &mut Run) -> Screen {
+    run.until("crashed", |screen| {
+        matches!(screen.stage, Stage::Crashed(_))
+    })
+}
+
+/// A person whose own change is the one the crash comes from.
+fn native(home: &Home) {
+    let mut settings = picked(home);
+    settings.profile = Profile::named("balanced".to_owned());
+    settings
+        .profile_switches
+        .insert(SCALE.to_owned(), "native".to_owned());
+    keep(home, &settings);
+}
+
+/// C4-a, C4-b: the crash says larp's words and its cause; its button changes the one setting among
+/// the person's own, where Settings shows it, and starts the game again. Once the setting has the
+/// value, the same crash offers nothing.
+#[test]
+fn the_fix_after_a_crash_changes_one_setting_and_starts_again() {
+    let home = Home::new("rest-fix");
+    native(&home);
+    say(&home, "stand-in.sh", NATIVE_CRASH);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let known = CrashNews {
+        meaning: Some(BREAKPOINT.to_owned()),
+        cause: Some(NO_ROOM.to_owned()),
+        fix: Some(SCALE.to_owned()),
+        report: None,
+    };
+    assert_eq!(crash(&mut run).crash, known);
+    let before = home.settings();
+
+    fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+    run.handle(Event::ApplyFix);
+    let again = run.until("the second crash", |screen| {
+        matches!(screen.stage, Stage::Crashed(_)) && screen.crash.fix.is_none()
+    });
+    assert!(home.root.join("prepared").exists(), "it did not start");
+    assert_eq!(again.crash.meaning.as_deref(), Some(BREAKPOINT));
+    let row = again
+        .more
+        .advanced
+        .profile
+        .iter()
+        .find(|row| row.name == SCALE)
+        .expect("the changed setting among the settings");
+    assert_eq!(
+        (row.choices[row.chosen].as_str(), row.source),
+        ("quality", Source::Person)
+    );
+    let mut wanted = before;
+    wanted
+        .profile_switches
+        .insert(SCALE.to_owned(), "quality".to_owned());
+    assert_eq!(home.settings(), wanted, "another setting changed");
+}
+
+/// C4-b: the change goes where the person's own value counts, which is an extra variable's.
+#[test]
+fn the_fix_changes_the_extra_variable_that_would_win_over_it() {
+    let home = Home::new("rest-fix-variable");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    settings
+        .extra_variables
+        .insert(SCALE.to_owned(), "native".to_owned());
+    keep(&home, &settings);
+    say(&home, "stand-in.sh", NATIVE_CRASH);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    run.handle(Event::ApplyFix);
+    run.until("the second crash", |screen| {
+        matches!(screen.stage, Stage::Crashed(_)) && screen.crash.fix.is_none()
+    });
+    let kept = home.settings();
+    assert_eq!(
+        kept.extra_variables.get(SCALE).map(String::as_str),
+        Some("quality")
+    );
+    assert!(kept.profile_switches.is_empty());
+}
+
+/// C4-b: a game the person stopped has no fix, whatever its log says; neither has a start that
+/// failed before the game ran, nor a crash once Play would start something else.
+#[test]
+fn no_fix_after_a_stop_a_failed_start_or_another_choice() {
+    let home = Home::new("rest-no-fix");
+    native(&home);
+    let endless = NATIVE_CRASH.replace("exit 3", "exec sleep 600");
+    say(&home, "stand-in.sh", &endless);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    running(&mut run, Phase::Starting);
+    run.handle(Event::Stop);
+    let stopped = run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    assert_eq!(stopped.crash, CrashNews::default());
+
+    say(&home, "setup.txt", "offline");
+    run.handle(Event::Play);
+    let failed = run.until("offline", |screen| matches!(screen.stage, Stage::Failed(_)));
+    assert_eq!(failed.crash, CrashNews::default());
+
+    say(&home, "setup.txt", "");
+    say(&home, "stand-in.sh", NATIVE_CRASH);
+    run.handle(Event::Play);
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    // The person picks another exe: the crash was not that game's.
+    let other = home.exe("other/game.exe");
+    run.handle(Event::Typed(sixstar::ui::Which::Exe, other.clone()));
+    let shown = run.until("another exe", |screen| {
+        screen.exe.path() == Some(other.as_path()) && screen.crash.fix.is_none()
+    });
+    assert_eq!(shown.crash.meaning.as_deref(), Some(BREAKPOINT));
+}
+
+/// C4-c: the report holds the crash without the person's names, home folder and own addresses, and
+/// each press hands it over once.
+#[test]
+fn the_copied_report_leaves_out_the_persons_names_and_addresses() {
+    let home = Home::new("rest-report");
+    let mut settings = picked(&home);
+    let sources = &mut settings.sources;
+    sources
+        .add_address(SourcePart::Larp, "https://nas.stripes-lan.example/larp.zip")
+        .expect("an address");
+    sources
+        .set_larp_repository("https://github.com/zebra/striped-larp")
+        .expect("a repository");
+    keep(&home, &settings);
+    let inside = home.root.display();
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "cat <<'LINE'\nopened {inside}/saves/one.sav\nuser zebra on stripes\nfrom \
+             https://nas.stripes-lan.example/larp.zip via nas.stripes-lan.example\nbuilt from \
+             zebra/striped-larp at https://github.com/zebra/striped-larp/releases\nthe last \
+             line\n[larp exited with code -1073741819]\nLINE\nexit 5"
+        ),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    assert_eq!(crash(&mut run).crash.report, None);
+    run.handle(Event::CopyReport);
+    let first = run
+        .until("a report", |screen| screen.crash.report.is_some())
+        .crash
+        .report
+        .expect("the report");
+    for told in [
+        "Access violation",
+        "larp: v1.3.1",
+        "GE-Proton",
+        "the last line",
+    ] {
+        assert!(first.text.contains(told), "{told}: {}", first.text);
+    }
+    let text = first.text.to_lowercase();
+    for hidden in [
+        home.root.to_str().expect("a plain path"),
+        "zebra",
+        "stripes",
+        "nas.",
+        "github.com",
+        "striped-larp",
+    ] {
+        assert!(!text.contains(&hidden.to_lowercase()), "{hidden}: {text}");
+    }
+    run.handle(Event::CopyReport);
+    run.until("a second copy", |screen| {
+        screen
+            .crash
+            .report
+            .as_ref()
+            .is_some_and(|report| report.number != first.number && report.text == first.text)
+    });
+}
+
+/// C4-c: the full log opens on the run that crashed, though a later one lies beside it.
+#[test]
+fn the_full_log_opens_on_the_run_that_crashed() {
+    let home = Home::new("rest-full-log");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "echo 'this very run'\nexit 3");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    crash(&mut run);
+    fs::write(
+        home.folders().data.join("logs/sixstar-run-000009.log"),
+        "a later run\n",
+    )
+    .expect("write a later log");
+    run.handle(Event::OpenFullLog);
+    let shown = run.until("its log", |screen| {
+        screen.page == Page::Logs && matches!(screen.logs.text, LogText::Read(_))
+    });
+    let LogText::Read(lines) = &shown.logs.text else {
+        unreachable!()
+    };
+    assert_eq!(shown.logs.runs.len(), 2);
+    assert_eq!(lines.line(0), Some("this very run"));
+    assert_eq!(shown.logs.chosen, 1);
+}
+
+/// Writes down what a start would give larp, and starts nothing.
+fn planned(
+    start: &Start,
+    desktop: &launch::Desktop,
+    _: Box<dyn FnMut(sixstar::engine::audio::Reach) + Send>,
+) -> Result<launch::Game, launch::StartError> {
+    let mut lines: Vec<String> = start
+        .variables
+        .iter()
+        .map(|(name, value)| format!("{}={}", name.display(), value.display()))
+        .collect();
+    lines.push(start.larp_arguments.join(" "));
+    fs::write(
+        desktop.host.person_home.join("planned"),
+        lines.join("\n") + "\n",
+    )
+    .expect("write the plan down");
+    Err(launch::StartError::AlreadyRunning)
+}
+
+/// C5-b: each preset picked on Play is the one the window shows after a restart and the one the
+/// next start gives larp, on a card that would be given another.
+#[test]
+fn the_picked_preset_is_the_one_that_starts_after_a_restart() {
+    // The built-in list's presets in its order: larp's arguments, the output on a 4K display with
+    // a card of 16 GB, the upscaling and the textures.
+    let presets = [
+        (
+            "very-low",
+            "--console series-s --stream-budget 2400",
+            ["1280x720", "performance", "2 levels down"],
+        ),
+        (
+            "low",
+            "--console series-s --stream-budget 2400",
+            ["1920x1080", "performance", "2 levels down"],
+        ),
+        (
+            "balanced",
+            "--console series-s",
+            ["1920x1080", "balanced", "1 level down"],
+        ),
+        (
+            "high",
+            "--console series-s",
+            ["2560x1440", "quality", "full"],
+        ),
+        (
+            "very-high",
+            "--console series-x",
+            ["2560x1440", "quality", "full"],
+        ),
+    ];
+    for (index, (id, arguments, [output, scale, textures])) in presets.into_iter().enumerate() {
+        let home = Home::new(&format!("rest-preset-{id}"));
+        keep(&home, &picked(&home));
+        let check = FakeCheck::four_k(Maker::Amd, 16 << 10);
+        let setup = || Parts {
+            start: planned,
+            ..parts()
+        };
+        let mut run = Run::start_with(&home, &check, setup());
+        let first = run.until("the presets", |screen| screen.picture.profiles.len() == 5);
+        assert_eq!(first.picture.chosen, 4, "picked for the card");
+        assert_ne!(first.picture.reason, Reason::ChosenByPerson);
+        run.handle(Event::PickProfile(index));
+        run.until("the choice", |screen| {
+            screen.picture.reason == Reason::ChosenByPerson && screen.picture.chosen == index
+        });
+        assert_eq!(home.settings().profile, Profile::named(id.to_owned()));
+        drop(run);
+
+        let mut run = Run::start_with(&home, &check, setup());
+        run.until("the kept choice", |screen| {
+            screen.picture.reason == Reason::ChosenByPerson
+                && screen.picture.chosen == index
+                && matches!(screen.stage, Stage::Ready | Stage::Advised(_))
+        });
+        run.handle(Event::Play);
+        run.until("the start", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        let plan = fs::read_to_string(home.root.join("planned")).expect("the plan");
+        for wanted in [
+            format!("LARP_RESOLUTION={output}"),
+            format!("{SCALE}={scale}"),
+            format!("LARP_TEXTURE_DETAIL={textures}"),
+            "LARP_UPSCALER=fsr".to_owned(),
+            arguments.to_owned(),
+        ] {
+            assert!(
+                plan.lines().any(|line| line == wanted),
+                "{id}: {wanted}: {plan}"
+            );
+        }
+    }
+}
+
+/// C5-a to C5-f: the preset's name, line and reason, the computer it was picked for, its advice and
+/// its warning are about one preset and one card, and follow the pick.
+#[test]
+fn the_window_says_one_preset_for_one_computer() {
+    let home = Home::new("rest-picture");
+    keep(&home, &picked(&home));
+    let mut check = FakeCheck::four_k(Maker::Amd, 6 << 10);
+    check.threads = Some(8);
+    let mut run = Run::start_with(&home, &check, parts());
+    let shown = run.until("the preset", |screen| {
+        !screen.picture.profiles.is_empty() && screen.stage == Stage::Ready
+    });
+    let few_threads = "With 8 CPU threads, busy scenes can stutter.".to_owned();
+    let computer = "Your PC: A graphics card, 6\u{a0}GB VRAM, 8 threads, 3840x2160.".to_owned();
+    assert_eq!(
+        shown.picture,
+        Picture {
+            profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
+                .map(String::from)
+                .to_vec(),
+            chosen: 1,
+            reason: Reason::PickedFor {
+                card: "A graphics card".into(),
+                memory_gb: 6,
+            },
+            line: Some("1080p, textures much softer. Made for 6 GB cards.".into()),
+            short: None,
+            frames: None,
+            advice: vec![few_threads.clone()],
+            computer: Some(computer.clone()),
+        }
+    );
+    assert_eq!(shown.stage, Stage::Ready, "advice stops nothing");
+
+    // Very High needs 7519 MiB at 1440p.
+    run.handle(Event::PickProfile(4));
+    let shown = run.until("the choice", |screen| {
+        screen.picture.reason == Reason::ChosenByPerson
+    });
+    assert_eq!(
+        shown.picture.short.as_deref(),
+        Some("Only 6.0\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.")
+    );
+    assert_eq!(
+        (shown.picture.advice, shown.picture.computer),
+        (vec![few_threads], Some(computer))
+    );
+    let Stage::Advised(line) = &shown.stage else {
+        panic!("no warning beside Play: {:?}", shown.stage);
+    };
+    assert!(
+        line.contains("6.0\u{a0}GB") && line.contains("7.4\u{a0}GB"),
+        "{line}"
+    );
+
+    // Back to recommended goes back to the preset picked for the card.
+    run.handle(Event::Recommended(Section::Advanced));
+    run.until("recommended", |screen| {
+        screen.picture.chosen == 1 && screen.stage == Stage::Ready
+    });
+    assert_eq!(home.settings().profile, Profile::automatic());
+}
+
+/// C5-e: a check that finds another display, card and memory shows them without a restart, and what
+/// it could not read is left out.
+#[test]
+fn a_new_check_shows_the_computer_it_found() {
+    let home = Home::new("rest-computer");
+    keep(&home, &picked(&home));
+    let found = Arc::new(Mutex::new(Report {
+        cards: Vec::new(),
+        card: None,
+        wayland: None,
+        memory: None,
+        threads: Some(24),
+        display: Some(Size {
+            width: 1920,
+            height: 1080,
+        }),
+        problems: Vec::new(),
+    }));
+    let check: Arc<Check> = {
+        let found = Arc::clone(&found);
+        Arc::new(move |_: &Needs| found.lock().expect("the report").clone())
+    };
+    let setup = Parts {
+        check: Some(check),
+        ..parts()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    let shown = run.until("the first check", |screen| {
+        screen.picture.computer.is_some()
+    });
+    assert_eq!(
+        (shown.picture.chosen, shown.picture.reason),
+        (0, Reason::Unknown { card: None })
+    );
+    assert_eq!(
+        shown.picture.computer.as_deref(),
+        Some("Your PC: 24 threads, 1920x1080.")
+    );
+    {
+        let mut report = found.lock().expect("the report");
+        report.card = Some(card(Maker::Amd));
+        report.memory = Some(16 << 30);
+        report.display = Some(Size {
+            width: 3840,
+            height: 2160,
+        });
+    }
+    run.launcher.came_to_front();
+    let shown = run.until("the second check", |screen| screen.picture.chosen == 4);
+    assert_eq!(
+        shown.picture.computer.as_deref(),
+        Some("Your PC: A graphics card, 16\u{a0}GB VRAM, 16\u{a0}GB RAM, 24 threads, 3840x2160.")
+    );
+    assert_eq!(
+        shown.picture.advice,
+        ["With 16\u{a0}GB of RAM, busy scenes can stutter. Close other programs while playing."]
+    );
+}
+
+/// The update thread over the built-in list as `change` leaves it, asking no host.
+fn updates_over(home: &Home, change: impl FnOnce(&mut Value)) -> Arc<Updates> {
+    let config = home.folders().config;
+    let mut list: Value = serde_json::from_str(include_str!("../../src/engine/list/built-in.json"))
+        .expect("the built-in list");
+    change(&mut list);
+    let key = Lists::open(&config).trusted_key().to_owned();
+    let lists = Lists::open_from(&config, &key, &list.to_string()).expect("the changed list");
+    Arc::new(Updates::start(lists, &config, None, false, |_| {}).expect("the update thread"))
+}
+
+/// C5-b, C5-c, C5-f: a list without presets shows no picker; one that lost the chosen preset says
+/// so and picks for the card; a change its launcher cannot use is named beside its row; and the
+/// frames it measured are an estimate on another card.
+#[test]
+fn the_window_follows_the_presets_of_the_list() {
+    let home = Home::new("rest-lists");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("extra-high".to_owned());
+    settings
+        .profile_switches
+        .insert("LARP_GONE".to_owned(), "1".to_owned());
+    keep(&home, &settings);
+    let start = |updates| {
+        Run::start_with(
+            &home,
+            &FakeCheck::four_k(Maker::Amd, 8 << 10),
+            Parts {
+                updates: Some(updates),
+                ..parts()
+            },
+        )
+    };
+    let mut run = start(updates_over(&home, |list| {
+        list["presets"] = serde_json::json!([]);
+    }));
+    assert_eq!(ready(&mut run).picture, Picture::default());
+    drop(run);
+
+    let mut run = start(updates_over(&home, |list| {
+        list["presets"][2]["measured"] = serde_json::json!([{
+            "frames": 61.4, "lowest": 40.0, "video_memory": 5000, "ram": 9000,
+            "processor_load": 30.0, "machine": "a bench", "card": "Another card", "run": "one",
+        }]);
+    }));
+    let shown = run.until("the preset", |screen| !screen.picture.profiles.is_empty());
+    assert_eq!(shown.picture.chosen, 2);
+    assert_eq!(
+        shown.picture.advice.first().map(String::as_str),
+        Some("Extra High is no longer available. Balanced was picked for your card.")
+    );
+    assert_eq!(
+        shown.picture.frames.as_deref(),
+        Some("Estimate: 61 FPS average, measured on Another card.")
+    );
+    let left_out = shown.more.advanced.profile.last().expect("the change");
+    assert_eq!(
+        (left_out.name.as_str(), left_out.problem.as_deref()),
+        (
+            "LARP_GONE",
+            Some("Your change to LARP_GONE isn't supported in this version.")
+        )
+    );
+    // The choice stays the person's, for a list that has it again.
+    assert_eq!(
+        home.settings().profile,
+        Profile::named("extra-high".to_owned())
+    );
+}
+
+/// C5-c, C4-b: a setting changed under Advanced is the person's; the preset's own value takes the
+/// change away again.
+#[test]
+fn a_single_change_is_the_persons_until_the_presets_value_is_back() {
+    let home = Home::new("rest-single");
+    let mut settings = picked(&home);
+    settings.sandbox_off = false;
+    keep(&home, &settings);
+    let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 8 << 10), parts());
+    let shown = run.until("the settings", |screen| {
+        !screen.more.advanced.profile.is_empty()
+    });
+    let rows = &shown.more.advanced.profile;
+    let index = rows
+        .iter()
+        .position(|row| row.name == SCALE)
+        .expect("the upscaling");
+    let place = |value: &str| {
+        rows[index]
+            .choices
+            .iter()
+            .position(|choice| choice == value)
+            .expect("the value")
+    };
+    assert_eq!(rows[index].chosen, place("balanced"));
+    assert_eq!(rows[index].source, Source::Larp);
+    let changed = |source| {
+        move |screen: &Screen| {
+            screen
+                .more
+                .advanced
+                .profile
+                .get(index)
+                .is_some_and(|row| row.source == source)
+        }
+    };
+    run.handle(Event::PickProfileSetting(index, place("quality")));
+    let shown = run.until("the change", changed(Source::Person));
+    assert!(shown.more.advanced.changed);
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get(SCALE)
+            .map(String::as_str),
+        Some("quality")
+    );
+    run.handle(Event::PickProfileSetting(index, place("balanced")));
+    let shown = run.until("the preset's own", changed(Source::Larp));
+    assert!(!shown.more.advanced.changed);
+    assert!(home.settings().profile_switches.is_empty());
+}
+
+/// C6-a: Check now while a game runs waits for its end, and then asks the host.
+#[test]
+fn a_check_asked_for_during_a_game_comes_after_it() {
+    let home = Home::new("rest-check-later");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "exec sleep 600");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    running(&mut run, Phase::Starting);
+    run.handle(Event::CheckUpdates);
+    let news = |screen: &Screen| screen.more.updates.news.clone().unwrap_or_default();
+    run.until("it waits", |screen| {
+        news(screen) == "Updates are checked after the game ends."
+    });
+    run.handle(Event::Stop);
+    run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    run.until("asked", |screen| {
+        news(screen) == "No update server responded."
+    });
+}
+
+/// C6-a: each end of a check says its own sentence, as the update thread tells it.
+#[test]
+fn every_end_of_a_check_has_its_sentence() {
+    let home = Home::new("rest-check-ends");
+    let mut settings = picked(&home);
+    settings.daily_update_check = true;
+    keep(&home, &settings);
+    let (told, events) = mpsc::channel();
+    // The thread's own switch is off: only what this test tells reaches the page.
+    let updates = updates_over(&home, |_| {});
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Parts {
+            updates: Some(updates),
+            update_events: Some(events),
+            ..parts()
+        },
+    );
+    ready(&mut run);
+    let refused = |why| {
+        Checked::Refused(vec![Refusal {
+            host: "https://one.example/".to_owned(),
+            why,
+        }])
+    };
+    let news = |presets, fixes| {
+        Checked::New(News {
+            presets,
+            fixes,
+            offers: Vec::new(),
+        })
+    };
+    let hour_ago = crate::harness::test_day() - std::time::Duration::from_secs(3600);
+    for (checked, sentence) in [
+        (
+            news(true, 2),
+            "Updated today: new presets, 2 crash fixes! Applies from the next launch.",
+        ),
+        (
+            news(false, 1),
+            "Updated today: 1 crash fix! Applies from the next launch.",
+        ),
+        (
+            Checked::UpToDate { at: hour_ago },
+            "You're all up to date. Last checked 1 hour ago.",
+        ),
+        (
+            refused(Refused::BadSignature),
+            "The update list has an invalid signature and was ignored.",
+        ),
+        (
+            refused(Refused::TooLarge { limit: 1 }),
+            "Can't read the update list. Retrying tomorrow.",
+        ),
+        (
+            refused(Refused::NotKept {
+                path: home.root.clone(),
+                source: std::io::ErrorKind::PermissionDenied.into(),
+            }),
+            "Couldn't save updates to the settings folder.",
+        ),
+        (
+            Checked::NoAnswer {
+                daily: true,
+                hosts: vec![Unanswered {
+                    host: "https://one.example/".to_owned(),
+                    detail: "gone".to_owned(),
+                }],
+            },
+            "No update server responded. Retrying tomorrow.",
+        ),
+        (
+            refused(Refused::NewerFormat { format: 2 }),
+            "Latest updates require a newer SixStar. Download it from the SixStar page.",
+        ),
+    ] {
+        told.send(update::Event::Checking).expect("the launcher");
+        run.until("a check began", |screen| {
+            screen.more.updates.news.as_deref() == Some("Checking for updates.")
+        });
+        told.send(update::Event::Checked(checked))
+            .expect("the launcher");
+        run.until(sentence, |screen| {
+            screen.more.updates.news.as_deref() == Some(sentence)
+        });
+    }
+    // The last one stands beside Play too, and stops nothing.
+    run.until("beside Play", |screen| {
+        screen.stage
+            == Stage::Advised(
+                "Latest updates require a newer SixStar. Download it from the SixStar page."
+                    .to_owned(),
+            )
+    });
+}
+
+/// U9: a list past its day says since when nothing came, beside Play and among the updates.
+#[test]
+fn a_stale_list_says_since_when_no_updates_came() {
+    const SENTENCE: &str = "No updates received since 13 December 2026. Check your network, then \
+                            press Check now.";
+    let home = Home::new("rest-stale");
+    keep(&home, &picked(&home));
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Parts {
+            clock: || crate::harness::test_day() + std::time::Duration::from_hours(24 * 365),
+            ..parts()
+        },
+    );
+    let shown = run.until("the advice", |screen| {
+        screen.stage == Stage::Advised(SENTENCE.to_owned())
+    });
+    assert_eq!(shown.more.updates.news.as_deref(), Some(SENTENCE));
+}
+
+/// larp's lines of a game in its world: 10 s at 60 and 40 frames a second, and the most of the
+/// card's memory it used.
+const IN_THE_WORLD: &str = "cat <<'LINE'
+2026-12-14T21:00:00.000000Z  INFO larp_gpu::host: 61.0 fps, 16.4 ms/frame (1.0 ms), 520 draws/frame; dropped per frame: 0
+2026-12-14T21:00:05.000000Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (1.0 ms), 610 draws/frame; dropped per frame: 0
+2026-12-14T21:00:05.000000Z  INFO larp_gpu::host: card memory, the system's count: the card's own in use 9626 MB of a budget of 20000 MB, 1
+2026-12-14T21:00:10.000000Z  INFO larp_gpu::host: 40.0 fps, 25.0 ms/frame (1.0 ms), 610 draws/frame; dropped per frame: 0
+[larp exited with code 0]
+LINE";
+
+/// C7-a to C7-c: a game that reached its world says how it ran, from its own log; the line leaves
+/// when the next game starts, one that never got there has none, and nothing but larp's own log
+/// keeps the numbers.
+#[test]
+fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
+    let home = Home::new("rest-ran");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", IN_THE_WORLD);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    assert_eq!(ready(&mut run).last_game, None);
+    run.handle(Event::Play);
+    let shown = run.until("closed", |screen| screen.stage == Stage::Closed);
+    assert_eq!(
+        shown.last_game.as_deref(),
+        Some(
+            "Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
+             frames excluded."
+        )
+    );
+    let logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))
+        .expect("the logs")
+        .map(|entry| entry.expect("a log").file_name())
+        .collect();
+    assert_eq!(logs, ["sixstar-run-000001.log"], "the numbers lie beside");
+    let settings =
+        fs::read_to_string(home.folders().config.join("settings.json")).expect("the settings");
+    assert!(!settings.contains("FPS") && !settings.contains("9626"));
+
+    // The title alone draws a few dozen.
+    let title = IN_THE_WORLD
+        .replace(" 520 draws", " 52 draws")
+        .replace(" 610 draws", " 61 draws")
+        .replace("[larp exited with code 0]\nLINE", "LINE\nexec sleep 600");
+    say(&home, "stand-in.sh", &title);
+    run.handle(Event::Play);
+    let shown = running(&mut run, Phase::Starting);
+    assert_eq!(shown.last_game, None, "the game before");
+    run.handle(Event::Stop);
+    let shown = run.until("stopped", |screen| screen.stage == Stage::Stopped);
+    assert_eq!(shown.last_game, None);
+}

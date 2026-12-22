@@ -22,8 +22,15 @@ type Identity = (u64, u64);
 #[cfg(windows)]
 type Identity = same_file::Handle;
 
+/// What a read of the file gives.
+pub(super) enum Piece {
+    /// The file is read from its start: the lines given before are no longer in it, or come again.
+    Anew,
+    Line(String),
+}
+
 #[derive(Debug)]
-pub(crate) struct Lines {
+pub(super) struct Lines {
     path: PathBuf,
     /// The file read so far, by its identity, and the bytes of it read.
     file: Option<Identity>,
@@ -35,7 +42,7 @@ pub(crate) struct Lines {
 }
 
 impl Lines {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub(super) fn new(path: PathBuf) -> Self {
         Self {
             path,
             file: None,
@@ -49,9 +56,10 @@ impl Lines {
     /// Hands each line that ended since the last read to `each`, and says whether the file grew.
     ///
     /// A file that is shorter than what was read, or another file in its place, is read again from
-    /// its start. What the file holds beyond its size at the start of the read is left for the next
-    /// one, so that a file that grows fast cannot keep the caller here.
-    pub(crate) fn read(&mut self, mut each: impl FnMut(String)) -> bool {
+    /// its start, which [`Piece::Anew`] says before its lines come. What the file holds beyond its
+    /// size at the start of the read is left for the next one, so that a file that grows fast
+    /// cannot keep the caller here.
+    pub(super) fn read(&mut self, mut each: impl FnMut(Piece)) -> bool {
         match self.read_new(&mut each) {
             Ok(grew) => {
                 self.unreadable = None;
@@ -68,7 +76,7 @@ impl Lines {
         }
     }
 
-    fn read_new(&mut self, each: &mut impl FnMut(String)) -> io::Result<bool> {
+    fn read_new(&mut self, each: &mut impl FnMut(Piece)) -> io::Result<bool> {
         let mut file = File::open(&self.path)?;
         let metadata = file.metadata()?;
         #[cfg(unix)]
@@ -80,6 +88,7 @@ impl Lines {
             self.offset = 0;
             self.pending.clear();
             self.cut = false;
+            each(Piece::Anew);
         }
         let Some(mut left) = metadata.len().checked_sub(self.offset).filter(|&n| n > 0) else {
             return Ok(false);
@@ -101,10 +110,10 @@ impl Lines {
         Ok(true)
     }
 
-    fn take(&mut self, mut bytes: &[u8], each: &mut impl FnMut(String)) {
+    fn take(&mut self, mut bytes: &[u8], each: &mut impl FnMut(Piece)) {
         while let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
             self.keep(&bytes[..end]);
-            each(readable(&self.pending, self.cut));
+            each(Piece::Line(readable(&self.pending, self.cut)));
             self.pending.clear();
             self.cut = false;
             bytes = &bytes[end + 1..];
@@ -120,9 +129,9 @@ impl Lines {
     }
 
     /// Hands the unfinished last line to `each`, as when the file will not grow any more.
-    pub(crate) fn finish(&mut self, mut each: impl FnMut(String)) {
+    pub(super) fn finish(&mut self, mut each: impl FnMut(Piece)) {
         if !self.pending.is_empty() || self.cut {
-            each(readable(&self.pending, self.cut));
+            each(Piece::Line(readable(&self.pending, self.cut)));
         }
         self.pending.clear();
         self.cut = false;

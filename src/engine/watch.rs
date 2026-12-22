@@ -4,8 +4,9 @@
 //! processor time while it runs, and how it ended. This part reads the log and nothing else; it
 //! never stops a game, and a long silence is a fact for the person, never a reason.
 
+mod frames;
 mod larp;
-pub(crate) mod lines;
+mod lines;
 mod report;
 
 use std::collections::VecDeque;
@@ -13,8 +14,9 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub use frames::{Measure, Summary};
 pub use larp::Known;
-pub use report::{About, Card, Person};
+pub use report::{About, Card, Person, without_sources};
 
 /// How often the caller asks: what larp writes is known this long after at the latest.
 pub const INTERVAL: Duration = Duration::from_millis(250);
@@ -28,6 +30,7 @@ pub const LAST_LINES: usize = 200;
 pub struct Watch {
     lines: lines::Lines,
     said: larp::Said,
+    measure: Measure,
     last: VecDeque<String>,
     grew_at: Instant,
     processor_time_then: Duration,
@@ -107,6 +110,7 @@ impl Watch {
         Self {
             lines: lines::Lines::new(log),
             said: larp::Said::default(),
+            measure: Measure::default(),
             last: VecDeque::with_capacity(LAST_LINES),
             grew_at: now,
             processor_time_then: Duration::ZERO,
@@ -116,9 +120,13 @@ impl Watch {
     /// Reads what the log gained since the last ask. `processor_time` is the game's so far.
     pub fn poll(&mut self, now: Instant, processor_time: Duration) -> Status {
         let Self {
-            lines, said, last, ..
+            lines,
+            said,
+            measure,
+            last,
+            ..
         } = self;
-        let grew = lines.read(|line| take(said, last, line));
+        let grew = lines.read(|piece| take(said, measure, last, piece));
         if grew {
             self.grew_at = now;
             self.processor_time_then = processor_time;
@@ -136,23 +144,55 @@ impl Watch {
         }
     }
 
+    /// Whether the log said so far that the game reached its world.
+    #[must_use]
+    pub fn in_the_world(&self) -> bool {
+        self.measure.in_the_world()
+    }
+
     /// Reads the rest of the log, the unfinished last line too, and judges the run.
     #[must_use]
-    pub fn end(mut self, ended: Ended) -> Ending {
+    pub fn end(self, ended: Ended) -> Ending {
+        self.end_measured(ended).0
+    }
+
+    /// As [`Watch::end`], with what larp counted in the world; `None` for a game that never
+    /// reached it, or whose log gives no frame rate there.
+    #[must_use]
+    pub fn end_measured(mut self, ended: Ended) -> (Ending, Option<Summary>) {
         let Self {
-            lines, said, last, ..
+            lines,
+            said,
+            measure,
+            last,
+            ..
         } = &mut self;
-        lines.read(|line| take(said, last, line));
-        lines.finish(|line| take(said, last, line));
-        Ending {
+        lines.read(|piece| take(said, measure, last, piece));
+        lines.finish(|piece| take(said, measure, last, piece));
+        let ending = Ending {
             verdict: self.said.verdict(ended),
             last_lines: self.last.into(),
-        }
+        };
+        (ending, self.measure.summary())
     }
 }
 
-fn take(said: &mut larp::Said, last: &mut VecDeque<String>, line: String) {
+fn take(
+    said: &mut larp::Said,
+    measure: &mut Measure,
+    last: &mut VecDeque<String>,
+    piece: lines::Piece,
+) {
+    let line = match piece {
+        // Another log, or one cut short: what was counted before is not this log's.
+        lines::Piece::Anew => {
+            *measure = Measure::default();
+            return;
+        }
+        lines::Piece::Line(line) => line,
+    };
     said.line(&line);
+    measure.line(&line);
     if last.len() == LAST_LINES {
         last.pop_front();
     }

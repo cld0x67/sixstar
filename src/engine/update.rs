@@ -338,6 +338,12 @@ impl Updates {
         state.versions.offers(state.lists.current(), state.maker)
     }
 
+    /// The version of a newer launcher that is not among [`Updates::offers`] because the list has
+    /// no file of it for this system yet.
+    pub fn launcher_without_file(&self) -> Option<String> {
+        Versions::launcher_without_file(self.shared.lock().lists.current())
+    }
+
     /// What the next start uses.
     pub fn for_start(&self) -> Use {
         let maker = self.shared.lock().maker;
@@ -364,6 +370,16 @@ impl Updates {
             lists, versions, ..
         } = &mut *state;
         versions.say_yes(part, lists, &self.shared.folder)
+    }
+
+    /// What the person said yes to could not be fetched: the versions that started last are what
+    /// the next start uses again, and the newer ones are offered anew.
+    pub fn take_back(&self) -> Result<(), NotSaved> {
+        let mut state = self.shared.lock();
+        let State {
+            lists, versions, ..
+        } = &mut *state;
+        versions.take_back(lists, &self.shared.folder)
     }
 
     /// A game started with what [`Updates::for_start`] gave: that is what the start uses from now
@@ -661,4 +677,4 @@ enum Answer {
 
 #[cfg(test)]
 #[path = "../../tests/unit/update/mod.rs"]
-mod tests;
+pub(crate) mod tests;

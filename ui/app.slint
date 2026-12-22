@@ -9,12 +9,14 @@ import { Opening, StarRow } from "stars.slint";
 export { Opening } from "stars.slint";
 
 export {
-    Elevation, MainView, MatchView, Panel, PathView, SlotView, StepState, StepView, SwitchView
+    Elevation, MainView, MatchView, OfferView, Panel, PathView, SlotView, StepState, StepView,
+    SwitchView
 } from "main-page.slint";
 export { Asking, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
 export {
-    FolderView, PageView, ProfileSettingView, RunView, SectionView, SettingsView, SpotView
+    FolderView, PageView, PartView, ProfileSettingView, RunView, SectionView, SettingsView,
+    SpotView
 } from "settings.slint";
 export { Size } from "theme.slint";
 
@@ -49,6 +51,26 @@ export component AppWindow inherits Window {
     private property <image> blank;
 
     animate clock { duration: 2883ms; easing: linear; }
+
+    /// Puts `text` on the clipboard.
+    public function copy-text(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
+    }
+
+    // The one way a window's markup reaches the clipboard. Nobody sees it or gets to it.
+    clipboard := TextInput {
+        visible: false;
+        enabled: false;
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        single-line: false;
+        accessible-role: none;
+    }
 
     changed opened => {
         if (self.opened) {
@@ -200,7 +222,7 @@ export component AppWindow inherits Window {
                     font-size: Size.at(11, 12);
                 }
 
-                // PLACEHOLDER(copy): the names of the five places, in the rail and over their
+                // PLACEHOLDER(copy): the names of the places, in the rail and over their
                 // pages, and what a screen reader calls the rail.
                 VerticalLayout {
                     x: Size.at(10, 12);
@@ -236,7 +258,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    RailRow {
+                    if SettingsView.mods-here: RailRow {
                         height: Size.at(34, 42);
                         text: "Mods";
                         name: "Mods";
@@ -248,7 +270,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    RailRow {
+                    if SettingsView.saves-here: RailRow {
                         height: Size.at(34, 42);
                         text: "Saves";
                         name: "Saves";

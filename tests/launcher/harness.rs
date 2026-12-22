@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use sixstar::engine::builds::{InstallError, LookupError, Release};
 use sixstar::engine::fetch::{self, Progress};
@@ -32,7 +32,8 @@ use sixstar::engine::list::{Build, Lists};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::setup::SetupError;
 use sixstar::engine::state::{DataFolder, Folders, Settings};
-use sixstar::engine::update::Updates;
+use sixstar::engine::update::{self, Updates};
+use sixstar::engine::watch::Person;
 #[cfg(not(any(target_os = "linux", windows)))]
 use sixstar::ui::PortalError;
 #[cfg(windows)]
@@ -276,8 +277,12 @@ pub(crate) struct Setup {
     pub(crate) start: StartGame,
     #[cfg(windows)]
     pub(crate) raise_shader_heap: RaiseShaderHeap,
-    /// The test's own, to watch what the launcher tells it; else one that never asks a host.
+    /// The test's own, to watch what the launcher tells it; else one whose only host is this
+    /// computer, which answers nothing.
     pub(crate) updates: Option<Arc<Updates>>,
+    /// What the update thread tells the launcher in the place of the thread's own events.
+    pub(crate) update_events: Option<mpsc::Receiver<update::Event>>,
+    pub(crate) clock: fn() -> SystemTime,
     pub(crate) look_up: Arc<LookUp>,
     pub(crate) install_build: Arc<InstallBuild>,
 }
@@ -323,6 +328,8 @@ impl Default for Setup {
             #[cfg(windows)]
             raise_shader_heap: |_, mebibytes| Err(HeapError::Size { mebibytes }),
             updates: None,
+            update_events: None,
+            clock: test_day,
             look_up: Arc::new(
                 |_: &Build, _: &fetch::Cancel| -> Result<Release, LookupError> {
                     Err(LookupError::Cancelled)
@@ -339,6 +346,22 @@ impl Default for Setup {
     }
 }
 
+/// 2026-12-22, a day on which the built-in list is not stale.
+pub(crate) fn test_day() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_hours(499_416)
+}
+
+/// The built-in list with one host, at which nobody answers: a test that turns the daily check on
+/// reaches no server.
+pub(crate) fn lists_of_nobody(config: &Path) -> Lists {
+    let mut list: serde_json::Value =
+        serde_json::from_str(include_str!("../../src/engine/list/built-in.json"))
+            .expect("the built-in list");
+    list["hosts"] = serde_json::json!(["https://127.0.0.1/"]);
+    let key = Lists::open(config).trusted_key().to_owned();
+    Lists::open_from(config, &key, &list.to_string()).expect("the list with its own host")
+}
+
 impl Run {
     pub(crate) fn start(home: &Home, check: &FakeCheck) -> Self {
         Self::start_with(home, check, Setup::default())
@@ -352,10 +375,13 @@ impl Run {
         let (sender, screens) = mpsc::channel();
         let log = Arc::new(Mutex::new(Vec::new()));
         let config = home.folders().config;
-        // The daily check off and nobody asking: no host is asked.
+        // The daily check is off until a test turns it on.
+        let (told, events) = mpsc::channel();
+        let own = setup.updates.is_none().then_some(events);
         let updates = setup.updates.unwrap_or_else(|| {
+            let told = move |event| drop(told.send(event));
             Arc::new(
-                Updates::start(Lists::open(&config), &config, None, false, |_| {})
+                Updates::start(lists_of_nobody(&config), &config, None, false, told)
                     .expect("the update thread"),
             )
         });
@@ -411,6 +437,14 @@ impl Run {
             #[cfg(windows)]
             raise_shader_heap: setup.raise_shader_heap,
             updates: Some(updates),
+            update_events: setup.update_events.or(own),
+            clock: setup.clock,
+            download_folder: Some(home.root.join("downloads")),
+            person: Person {
+                user: "zebra".to_owned(),
+                host: "stripes".to_owned(),
+                home: home.root.clone(),
+            },
             look_up: setup.look_up,
             install_build: setup.install_build,
         };

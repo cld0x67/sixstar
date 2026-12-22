@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::ui::{
-    AdvancedSettings, Ending, ExtraFolder, FolderSettings, Getting, LogLines, LogText, Logs, More,
-    Origin, Page, Phase, Picture, ProfileSetting, Progress, ProtonBuild, ProtonSettings,
-    ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Source, Stage, Step, UpdateSettings,
-    WindowSettings,
+    AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, LogLines, LogText,
+    Logs, More, Offer, Offered, Origin, Page, Phase, Picture, ProfileSetting, Progress,
+    ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Source,
+    Stage, Step, UpdateSettings, WindowSettings,
 };
 
 pub(crate) const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
@@ -32,6 +32,7 @@ pub(crate) fn empty() -> Screen {
                 card: "Radeon RX 7900 XTX".into(),
                 memory_gb: 24,
             },
+            ..Picture::default()
         },
         ..Screen::default()
     }
@@ -101,6 +102,95 @@ pub(crate) fn crash() -> Screen {
     }
 }
 
+/// A crash larp documents and a fix is known for, which one setting ends.
+pub(crate) fn known_crash() -> Screen {
+    Screen {
+        crash: CrashNews {
+            meaning: Some("larp says: Engine breakpoint / assertion (int3)".into()),
+            cause: Some("The Series S profile has no room for native 1080p upscaling.".into()),
+            fix: Some("LARP_UPSCALER_SCALE".into()),
+            report: None,
+        },
+        ..crash()
+    }
+}
+
+/// A crash a person has to end themselves, in the longest words the built-in list has for one.
+pub(crate) fn crash_with_a_step() -> Screen {
+    Screen {
+        crash: CrashNews {
+            meaning: Some("larp says: DXGI_ERROR_DEVICE_REMOVED (GPU hung / driver reset)".into()),
+            cause: Some(
+                "NVIDIA's driver gives larp 512 MB for shaders, and the game fills it. Open a \
+                 terminal as administrator in larp's bin folder and run larp.exe nv-profile --mb \
+                 2048 on a card with 12 GB or more, or --mb 1024 on a card with 8 to 10 GB."
+                    .into(),
+            ),
+            fix: None,
+            report: None,
+        },
+        ..crash()
+    }
+}
+
+/// Everything Play can say of a preset at once, in the longest line the built-in list has for one.
+pub(crate) fn full_picture(screen: Screen) -> Screen {
+    let gigabytes = "\u{a0}GB";
+    Screen {
+        picture: Picture {
+            profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
+                .map(String::from)
+                .to_vec(),
+            chosen: 4,
+            reason: Reason::PickedFor {
+                card: "AMD Radeon RX 7900 XTX".into(),
+                memory_gb: 24,
+            },
+            line: Some(
+                "1440p on a 16:9 screen of 1440p or more, 4K on a 4K screen from 20 GB, full \
+                 textures. Made for cards with 16 GB and more."
+                    .into(),
+            ),
+            short: Some(format!(
+                "Only 6.0{gigabytes} of video memory; 8.4{gigabytes} is recommended."
+            )),
+            frames: Some("Estimate: 87 FPS average, measured on AMD Radeon RX 7900 XTX.".into()),
+            advice: vec![
+                format!(
+                    "With 16{gigabytes} of RAM, busy scenes can stutter. Close other programs \
+                     while playing."
+                ),
+                "With 8 CPU threads, busy scenes can stutter.".into(),
+            ],
+            computer: Some(format!(
+                "Your PC: AMD Radeon RX 7900 XTX, 24{gigabytes} VRAM, 64{gigabytes} RAM, 24 \
+                 threads, 3840x2160."
+            )),
+        },
+        ..screen
+    }
+}
+
+/// A newer larp to take, and how the last game ran, over the found main screen.
+pub(crate) fn offered() -> Screen {
+    let mut screen = found();
+    screen.more.updates.offers = vec![Offer {
+        what: Offered::Larp,
+        version: "v1.4.0".into(),
+        sentence: "A new version of larp (official) is available (v1.4.0)! Install update?".into(),
+        notes: "All shaders compile again on next launch (10-30min).".into(),
+        size: 2_900_000_000,
+        waits: false,
+        problem: None,
+    }];
+    screen.last_game = Some(
+        "Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. Generated frames \
+         excluded."
+            .into(),
+    );
+    screen
+}
+
 pub(crate) fn running() -> Screen {
     Screen {
         stage: Stage::Running(Running {
@@ -130,6 +220,7 @@ pub(crate) fn settings(section: Section) -> Screen {
         choices: choices.iter().copied().map(String::from).collect(),
         chosen,
         source,
+        problem: None,
     };
     Screen {
         page: Page::Settings(section),
@@ -168,6 +259,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                 news: Some("You're all up to date. Last checked today at 14:02.".into()),
                 daily: false,
                 changed: true,
+                ..UpdateSettings::default()
             },
             advanced: AdvancedSettings {
                 sandbox_off: false,

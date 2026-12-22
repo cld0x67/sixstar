@@ -1,0 +1,260 @@
+//! How a game ran, summed up from larp's own lines: its frames, and the video memory it used.
+//!
+//! The world begins with larp's first frame-rate line of 500 draws a frame or more: its title
+//! screen and loading draw a few dozen. Everything is read from larp's own lines after that one.
+//! larp counts a frame once per present of the title (`Meter::frame` in its `larp-gpu/src/host.rs`,
+//! on the path of frame generation too), so the frames that frame generation adds are in none of
+//! its counts.
+
+use std::fmt;
+
+/// A frame-rate line of this many draws a frame or more is a frame of the world.
+const WORLD_DRAWS: u64 = 500;
+/// What larp's lines about the card begin with, after their time and level.
+const HOST: &str = "larp_gpu::host: ";
+/// `<fps> fps, <ms> ms/frame (...), <draws> draws/frame; dropped per frame: ...`, every 5 s.
+const FPS: &str = " fps, ";
+const MS_PER_FRAME: &str = " ms/frame (";
+const DRAWS: &str = " draws/frame; dropped per frame: ";
+/// `times between presents over <n> frames: shortest <ms> ms, median <ms>, 95th percentile <ms>,
+/// 99th <ms>, longest <ms>; ...`, just before the frame-rate line of the same 5 s.
+const PRESENTS: &str = "times between presents over ";
+/// `card memory, the system's count: the card's own in use <MB> MB of a budget of <MB> MB, ...`,
+/// just after it.
+const MEMORY: &str = "card memory, the system's count: the card's own in use ";
+/// The share of frames below each time of a line of times between presents, in hundredths.
+const MEDIAN: u64 = 50;
+const P95: u64 = 95;
+const P99: u64 = 99;
+
+/// What larp counted in the world, in numbers alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    /// The time in the world that larp's frame-rate lines cover.
+    pub seconds: f64,
+    /// Frames a second over that time.
+    pub average: f64,
+    /// The lowest of larp's frame rates, each over about 5 s.
+    pub lowest: f64,
+    /// Frames a second at a time between frames that at most 1 % of the frames took longer than,
+    /// as far as larp's lines of times between presents bound it: the true 1 % low is no lower.
+    pub one_percent_low: Option<f64>,
+    /// The frames counted in larp's lines of times between presents.
+    pub frames: Option<u64>,
+    /// The most of the card's own memory in use, in MB.
+    pub video_memory: Option<u64>,
+}
+
+/// Sums up larp's lines from the world on, one line at a time, without terminal colours.
+#[derive(Debug, Default)]
+pub struct Measure {
+    /// larp's time of the last frame-rate line counted, the one that began the world first.
+    last: Option<f64>,
+    seconds: f64,
+    /// Frames a second times the seconds they were counted over, summed.
+    rated_frames: f64,
+    lowest: Option<f64>,
+    windows: Vec<Window>,
+    video_memory: Option<u64>,
+}
+
+impl Measure {
+    pub fn line(&mut self, line: &str) {
+        let Some((head, message)) = line.split_once(HOST) else {
+            return;
+        };
+        if let Some((fps, draws)) = frame_rate(message) {
+            let Some(at) = head.split_whitespace().next().and_then(seconds) else {
+                return;
+            };
+            match self.last {
+                None if draws >= WORLD_DRAWS => self.last = Some(at),
+                Some(last) if at > last => {
+                    let seconds = at - last;
+                    self.seconds += seconds;
+                    self.rated_frames = fps.mul_add(seconds, self.rated_frames);
+                    self.lowest = Some(self.lowest.map_or(fps, |lowest| lowest.min(fps)));
+                    self.last = Some(at);
+                }
+                None | Some(_) => {}
+            }
+        } else if self.in_the_world() {
+            if let Some(window) = presents(message) {
+                self.windows.push(window);
+            } else if let Some(used) = memory(message) {
+                self.video_memory = Some(self.video_memory.map_or(used, |most| most.max(used)));
+            }
+        }
+    }
+
+    /// Whether larp wrote the line that begins the world.
+    #[must_use]
+    pub fn in_the_world(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// What larp counted after the line that began the world, once it wrote a frame-rate line
+    /// after that one.
+    #[must_use]
+    pub fn summary(&self) -> Option<Summary> {
+        let lowest = self.lowest?;
+        Some(Summary {
+            seconds: self.seconds,
+            average: self.rated_frames / self.seconds,
+            lowest,
+            one_percent_low: one_percent_low(&self.windows),
+            frames: (!self.windows.is_empty())
+                .then(|| self.windows.iter().map(|window| window.frames).sum()),
+            video_memory: self.video_memory,
+        })
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const NOT_SAID: &str = "not in larp's lines";
+        writeln!(f, "measured: {:.1} s in the world", self.seconds)?;
+        writeln!(f, "average: {:.1} fps", self.average)?;
+        writeln!(f, "lowest: {:.1} fps over about 5 s", self.lowest)?;
+        match self.one_percent_low {
+            Some(fps) => writeln!(f, "1% low: {fps:.1} fps or more")?,
+            None => writeln!(f, "1% low: {NOT_SAID}")?,
+        }
+        match self.frames {
+            Some(frames) => writeln!(f, "frames: {frames}, without generated frames")?,
+            None => writeln!(f, "frames: {NOT_SAID}")?,
+        }
+        match self.video_memory {
+            Some(used) => writeln!(f, "video memory: {used} MB at most"),
+            None => writeln!(f, "video memory: {NOT_SAID}"),
+        }
+    }
+}
+
+/// One line of times between presents: the frames of about 5 s.
+#[derive(Debug, Clone, Copy)]
+struct Window {
+    frames: u64,
+    /// The median, the 95th and the 99th percentile and the longest, in ms.
+    times: [f64; 4],
+}
+
+impl Window {
+    /// At most how many of its frames took longer than `ms`. larp names the time at place
+    /// `round((n - 1) * share)` of the sorted times, which is no place before `floor`.
+    fn longer_than(&self, ms: f64) -> u64 {
+        let [median, p95, p99, longest] = self.times;
+        let last = self.frames - 1;
+        let after = |share: u64| last - last * share / 100;
+        if ms < median {
+            self.frames
+        } else if ms < p95 {
+            after(MEDIAN)
+        } else if ms < p99 {
+            after(P95)
+        } else if ms < longest {
+            after(P99)
+        } else {
+            0
+        }
+    }
+}
+
+/// The 1 % low that the lines bound: of the times they name, the shortest that at most 1 % of all
+/// frames can have taken longer than.
+fn one_percent_low(windows: &[Window]) -> Option<f64> {
+    let frames: u64 = windows.iter().map(|window| window.frames).sum();
+    let mut times: Vec<f64> = windows.iter().flat_map(|window| window.times).collect();
+    times.sort_by(f64::total_cmp);
+    // Fewer frames take longer than a longer time, so the times that fit come last.
+    let first = times.partition_point(|&ms| {
+        windows
+            .iter()
+            .map(|window| window.longer_than(ms))
+            .sum::<u64>()
+            * 100
+            > frames
+    });
+    let ms = *times.get(first)?;
+    (ms > 0.0).then(|| 1000.0 / ms)
+}
+
+/// Frames a second and draws a frame of a frame-rate line's message.
+fn frame_rate(message: &str) -> Option<(f64, u64)> {
+    let (fps, rest) = message.split_once(FPS)?;
+    let (_, rest) = rest.split_once(MS_PER_FRAME)?;
+    let (before, _) = rest.split_once(DRAWS)?;
+    let (_, draws) = before.rsplit_once(' ')?;
+    Some((amount(fps)?, draws.parse().ok()?))
+}
+
+fn presents(message: &str) -> Option<Window> {
+    let rest = message.strip_prefix(PRESENTS)?;
+    let (frames, rest) = rest.split_once(" frames: shortest ")?;
+    let (_, rest) = rest.split_once(" ms, median ")?;
+    let (median, rest) = rest.split_once(", 95th percentile ")?;
+    let (p95, rest) = rest.split_once(", 99th ")?;
+    let (p99, rest) = rest.split_once(", longest ")?;
+    let (longest, _) = rest.split_once(';')?;
+    let frames: u32 = frames.parse().ok()?;
+    let times = [
+        amount(median)?,
+        amount(p95)?,
+        amount(p99)?,
+        amount(longest)?,
+    ];
+    // larp writes the line for two frames or more, its times sorted.
+    let sorted = times.is_sorted_by(|shorter, longer| shorter <= longer);
+    (frames >= 2 && sorted).then_some(Window {
+        frames: u64::from(frames),
+        times,
+    })
+}
+
+fn memory(message: &str) -> Option<u64> {
+    let (used, _) = message
+        .trim_start()
+        .strip_prefix(MEMORY)?
+        .split_once(" MB")?;
+    used.parse().ok()
+}
+
+/// A number larp wrote with `{:.1}`: neither negative nor endless.
+fn amount(text: &str) -> Option<f64> {
+    let value: f64 = text.parse().ok()?;
+    (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+/// Seconds since 1970 of larp's time, `2026-12-14T10:47:20.002370Z`.
+fn seconds(stamp: &str) -> Option<f64> {
+    let (date, time) = stamp.strip_suffix('Z')?.split_once('T')?;
+    let mut date = date.splitn(3, '-');
+    let year: i32 = date.next()?.parse().ok()?;
+    let month: i32 = date.next()?.parse().ok()?;
+    let day: i32 = date.next()?.parse().ok()?;
+    let mut time = time.splitn(3, ':');
+    let hour: i32 = time.next()?.parse().ok()?;
+    let minute: i32 = time.next()?.parse().ok()?;
+    let second = amount(time.next()?)?;
+    let fits = (1970..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (0..24).contains(&hour)
+        && (0..60).contains(&minute)
+        && second < 61.0;
+    fits.then(|| {
+        f64::from(days_since_1970(year, month, day))
+            .mul_add(86_400.0, f64::from(hour * 3600 + minute * 60) + second)
+    })
+}
+
+/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar, after the well-known
+/// `days_from_civil` algorithm. A year from 1970 to 9999 keeps every step far inside `i32`.
+fn days_since_1970(year: i32, month: i32, day: i32) -> i32 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let of_era_days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    era * 146_097 + of_era_days - 719_468
+}

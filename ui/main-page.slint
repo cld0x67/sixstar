@@ -1,10 +1,10 @@
 import { Size, Theme } from "theme.slint";
 import {
-    ArrowButton, BalancedLine, Control, FittedText, Hairline, Heading, Motion, PathField, PlayBar, StepDot, SwitchRow,
-    TextButton, Unbuilt, UnbuiltMark
+    ArrowButton, BalancedLine, Control, FittedText, FocusSpot, Hairline, Heading, Motion, PathField, PlayBar, StepDot,
+    SwitchRow, TextButton
 } from "controls.slint";
 import { Stars } from "stars.slint";
-import { BuildSheet, BuildsView, PlayCards } from "builds.slint";
+import { BuildSheet, BuildsView, PlayCards, Scroller } from "builds.slint";
 
 /// A path cut into the pieces its short form is put together from.
 export struct PathView {
@@ -73,6 +73,22 @@ export enum Panel { none, getting, crash }
 /// The button beside the advice that runs its fix with administrator rights.
 export enum Elevation { none, offered, running }
 
+/// A newer larp or Proton that the person can take.
+export struct OfferView {
+    /// larp's official release; else Proton.
+    larp: bool,
+    version: string,
+    sentence: string,
+    /// What else to know before taking it, or that it waits for the game's end.
+    notes: string,
+    /// INSTALL with what it downloads; empty once it was taken.
+    install: string,
+    /// What a screen reader calls that button.
+    install-name: string,
+    /// Why the last press did not take it.
+    problem: string,
+}
+
 export global MainView {
     /// The game runs in the sandbox, as on Linux. Elsewhere the sandbox's switches and pages are
     /// left out.
@@ -103,6 +119,18 @@ export global MainView {
     in property <string> profile-reason;
     /// The person chose the preset shown: its name carries a `*`.
     in property <bool> profile-chosen;
+    /// The preset's own line, under its name.
+    in property <string> profile-line;
+    /// The card has less video memory than the preset needs.
+    in property <string> profile-short;
+    /// The frames measured for the preset, what the computer lacks for busy scenes, and the
+    /// computer itself, one sentence each.
+    in property <[string]> profile-facts;
+
+    /// The newer versions to take, of which Play shows the first.
+    in property <[OfferView]> offers;
+    /// How the last game ran.
+    in property <string> last-game;
 
     in property <Panel> panel;
     /// Above the list of a first start: how much is downloaded and how long it takes.
@@ -112,6 +140,16 @@ export global MainView {
     in property <[StepView]> steps;
     in property <float> progress;
     in property <[string]> log;
+    /// What larp documents for the crash, and its known cause.
+    in property <string> crash-meaning;
+    in property <string> crash-cause;
+    /// The button that changes the one setting that ends the crash; empty without one.
+    in property <string> fix-text;
+    in property <string> fix-name;
+    /// Counts the reports put on the clipboard.
+    in-out property <int> report-number;
+    /// Said once the crash's report is on the clipboard.
+    in property <string> report-copied;
 
     /// The filled part of each of the six stars, 0 to 1.
     in property <[float]> stars;
@@ -133,6 +171,9 @@ export global MainView {
     callback cancel();
     callback switch-access(index: int, on: bool);
     callback pick-profile(index: int);
+    /// The person takes the offer of this version, as [`OfferView`] names it.
+    callback take-offer(larp: bool, version: string);
+    callback apply-fix();
     callback copy-report();
     callback open-full-log();
     callback elevate();
@@ -517,7 +558,12 @@ component ProfilePicker inherits Rectangle {
     private property <length> arrow-size: Size.at(30, 36);
     private property <int> count: MainView.profiles.length;
 
-    height: reason.y + reason.height + (self.count > 1 ? 4 * Size.px + 24 * Size.px : 0px);
+    /// The height of the box it scrolls in.
+    in property <length> room;
+    private property <length> dots-y: short.y + short.height + (self.count > 1 ? 4 * Size.px : 0px);
+    private property <length> dots-height: 24 * Size.px;
+
+    height: facts.y + facts.height;
 
     if root.count > 1: ArrowButton {
         x: 0;
@@ -565,18 +611,56 @@ component ProfilePicker inherits Rectangle {
         }
     }
 
-    reason := BalancedLine {
+    line := BalancedLine {
         x: 0;
         y: name.height + 5 * Size.px;
+        room: parent.width;
+        height: self.text == "" ? 0px : self.preferred-height + 3 * Size.px;
+        text: MainView.profile-line;
+        font-size: Size.at(12, 12.5);
+        vertical-alignment: top;
+    }
+
+    reason := BalancedLine {
+        x: 0;
+        y: line.y + line.height;
         room: parent.width;
         text: MainView.profile-reason;
         font-size: Size.at(12, 12.5);
     }
 
+    // The card's memory is too small for the preset: the one box among these lines.
+    short := Rectangle {
+        x: 0;
+        y: reason.y + reason.height + (MainView.profile-short == "" ? 0px : 5 * Size.px);
+        width: parent.width;
+        height: MainView.profile-short == "" ? 0px : short-text.preferred-height + 12 * Size.px;
+        visible: MainView.profile-short != "";
+        background: Theme.card.with-alpha(86%);
+        border-radius: 2 * Size.px;
+
+        Rectangle {
+            x: 0;
+            width: 2 * Size.px;
+            background: Theme.error;
+        }
+
+        short-text := Text {
+            x: 10 * Size.px;
+            y: 6 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+            text: MainView.profile-short;
+            color: Theme.error;
+            font-size: Size.at(12, 12.5);
+            wrap: word-wrap;
+        }
+    }
+
     if root.count > 1: HorizontalLayout {
-        y: reason.y + reason.height + 4 * Size.px;
+        y: root.dots-y;
         width: self.preferred-width;
-        height: 24 * Size.px;
+        height: root.dots-height;
         accessible-role: radio-group;
         accessible-label: "Presets";
 
@@ -586,6 +670,31 @@ component ProfilePicker inherits Rectangle {
             activated => {
                 MainView.pick-profile(index);
             }
+            // The keyboard has no other way down to the facts: it brings as many of them into view
+            // as leave its dot there.
+            property <bool> reached: self.has-focus;
+            changed reached => {
+                if (self.reached) {
+                    FocusSpot.reveal(self.absolute-position.y,
+                        min(root.room, root.height - root.dots-y));
+                }
+            }
+        }
+    }
+
+    facts := VerticalLayout {
+        x: 0;
+        y: root.count > 1 ? root.dots-y + root.dots-height : root.dots-y;
+        width: parent.width;
+        height: self.preferred-height;
+
+        for fact in MainView.profile-facts: Text {
+            height: self.preferred-height + 3 * Size.px;
+            text: fact;
+            color: Theme.body;
+            font-size: Size.at(12, 12.5);
+            wrap: word-wrap;
+            vertical-alignment: bottom;
         }
     }
 }
@@ -718,16 +827,26 @@ component GettingPanel inherits Rectangle {
 /// A button that is one filled bar, for the one thing a panel offers first.
 component FilledButton inherits Control {
     in property <string> text;
-    private property <length> mark-room: self.not-built ? mark.width + 8 * Size.px : 0px;
+    /// The most it may take: a longer word, such as one that names a setting, gets smaller letters.
+    in property <length> room: 10000px;
+    private property <bool> tight: full.preferred-width + 24 * Size.px > self.room;
 
-    width: bar.width + self.mark-room;
+    width: label.preferred-width + 24 * Size.px;
     height: 24 * Size.px;
-    ring-width: bar.width;
 
-    bar := Rectangle {
-        x: 0;
-        width: label.preferred-width + 24 * Size.px;
-        background: root.pressed ? Theme.error : Theme.pink;
+    full := Text {
+        visible: false;
+        text: root.text;
+        font-family: Theme.display-font;
+        font-size: 14 * Size.px;
+        font-weight: 500;
+        letter-spacing: 0.09 * self.font-size;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        background: !root.usable ? Theme.muted
+            : root.pressed ? Theme.white : root.has-hover ? Theme.error : Theme.pink;
 
         animate background { duration: Motion.duration; easing: Motion.easing; }
 
@@ -735,37 +854,50 @@ component FilledButton inherits Control {
             text: root.text;
             color: Theme.ink;
             font-family: Theme.display-font;
-            font-size: 14 * Size.px;
+            font-size: (root.tight ? 12 : 14) * Size.px;
             font-weight: 500;
-            letter-spacing: 0.09 * self.font-size;
+            letter-spacing: root.tight ? 0px : 0.09 * self.font-size;
             accessible-role: none;
         }
     }
-
-    mark := UnbuiltMark {
-        visible: root.not-built;
-        x: parent.width - self.width;
-        y: (parent.height - self.height) / 2;
-    }
 }
 
-/// After the game died: the last lines of its log, and what to do with them. The box shows as
-/// many of the lines as the page has room for, the last ones first.
+/// A sentence of the panel after a crash, which takes no room while it is empty.
+component CrashLine inherits Text {
+    height: self.text == "" ? 0px : self.preferred-height + 6 * Size.px;
+    color: Theme.white;
+    font-size: 14 * Size.px;
+    line-height-factor: 18 / 16.8;
+    wrap: word-wrap;
+}
+
+/// After the game died: what is known of the crash, the last lines of its log, and what to do about
+/// it. The box shows as many of the lines as the page has room for, the last ones first, and gives
+/// all of its room to the sentences over it before those have to scroll.
 component CrashPanel inherits Rectangle {
     /// The room from its top down to what lies under it.
     in property <length> room;
     private property <length> pad: Size.at(8, 10);
     private property <length> line-pad: 4 * Size.px;
     private property <length> line: 17 * Size.px;
+    private property <bool> fixable: MainView.fix-text != "";
     /// The buttons stand in one row where the panel is wide enough for both.
-    private property <bool> one-row: fix.width + 18 * Size.px + copy.width <= self.width - 2 * self.pad - 3 * Size.px;
+    private property <bool> one-row: !self.fixable || fix.width + 18 * Size.px + copy.width <= body.inner-width;
     private property <length> buttons-height: self.one-row ? 24 * Size.px : 52 * Size.px;
-    /// What the panel takes beside the box of lines.
-    private property <length> around: 2 * self.pad + 24 * Size.px + 6 * Size.px + 8 * Size.px + self.buttons-height;
+    private property <length> sentences: meaning.height + cause.height;
+    /// Under the heading: what stands beside the box of lines.
+    private property <length> beside-box: self.sentences + 8 * Size.px + self.buttons-height + copied.height;
+    /// What the panel takes around the part that scrolls.
+    private property <length> around: 2 * self.pad + 24 * Size.px + 6 * Size.px;
     private property <int> rows: clamp(
-        floor((self.room - self.around - 2 * self.line-pad) / self.line), 1, max(1, MainView.log.length));
+        floor((self.room - self.around - self.beside-box - 2 * self.line-pad) / self.line),
+        self.sentences > 0px ? 0 : 1, max(1, MainView.log.length));
+    private property <length> content: self.beside-box + box.height;
 
-    height: self.around + box.height;
+    /// The button of the fix was pressed, which goes with the panel.
+    callback fixed();
+
+    height: self.around + min(self.content, max(24 * Size.px, self.room - self.around));
     background: Theme.card.with-alpha(86%);
     border-width: Size.edge;
     border-color: Theme.white.with-alpha(14%);
@@ -796,52 +928,155 @@ component CrashPanel inherits Rectangle {
         }
     }
 
-    box := Rectangle {
+    body := Scroller {
         x: root.pad + 3 * Size.px;
         y: root.pad + 24 * Size.px + 6 * Size.px;
         width: parent.width - self.x - root.pad;
-        height: root.rows * root.line + 2 * root.line-pad;
-        background: Theme.field;
-        border-width: Size.edge;
-        border-color: Theme.white.with-alpha(14%);
+        height: parent.height - self.y - root.pad;
+        active: root.visible;
+        ring-room: 6 * Size.px;
+        content-height: root.content;
 
-        for line[index] in MainView.log: Text {
-            /// Its place among the lines the box shows; below 0, it is one of those left out.
-            property <int> place: index - (MainView.log.length - root.rows);
-            x: 10 * Size.px;
-            y: root.line-pad + self.place * root.line;
-            width: parent.width - 2 * self.x;
-            height: root.line;
-            visible: self.place >= 0;
-            text: line;
+        meaning := CrashLine {
+            x: 0;
+            y: 0;
+            width: body.inner-width;
+            text: MainView.crash-meaning;
+        }
+
+        cause := CrashLine {
+            x: 0;
+            y: meaning.height;
+            width: body.inner-width;
+            text: MainView.crash-cause;
+        }
+
+        box := Rectangle {
+            x: 0;
+            y: root.sentences;
+            width: body.inner-width;
+            height: root.rows == 0 ? 0px : root.rows * root.line + 2 * root.line-pad;
+            visible: root.rows > 0;
+            background: Theme.field;
+            border-width: Size.edge;
+            border-color: Theme.white.with-alpha(14%);
+
+            for line[index] in MainView.log: Text {
+                /// Its place among the lines the box shows; below 0, it is one of those left out.
+                property <int> place: index - (MainView.log.length - root.rows);
+                x: 10 * Size.px;
+                y: root.line-pad + self.place * root.line;
+                width: parent.width - 2 * self.x;
+                height: root.line;
+                visible: self.place >= 0;
+                text: line;
+                color: Theme.body;
+                font-family: Theme.log-font;
+                font-size: 14 * Size.px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        fix := FilledButton {
+            visible: root.fixable;
+            x: 0;
+            y: box.y + box.height + 8 * Size.px;
+            room: body.inner-width;
+            text: MainView.fix-text;
+            name: MainView.fix-name;
+            enabled: root.fixable && MainView.play-enabled;
+            activated => {
+                root.fixed();
+                MainView.apply-fix();
+            }
+        }
+
+        copy := TextButton {
+            x: root.fixable && root.one-row ? fix.width + 18 * Size.px : 0;
+            y: root.one-row ? fix.y : fix.y + 28 * Size.px;
+            text: "COPY REPORT";
+            name: "Copy report";
+            activated => {
+                MainView.copy-report();
+            }
+        }
+
+        copied := Text {
+            x: 0;
+            y: copy.y + copy.height;
+            width: body.inner-width;
+            height: self.text == "" ? 0px : self.preferred-height + 5 * Size.px;
+            text: MainView.report-copied;
             color: Theme.body;
-            font-family: Theme.log-font;
-            font-size: 14 * Size.px;
-            overflow: elide;
-            vertical-alignment: center;
+            font-size: 13 * Size.px;
+            wrap: word-wrap;
+            vertical-alignment: bottom;
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+    }
+}
+
+/// The first newer version to take, over the slots: what it is, and the one button that takes it.
+component OfferNotice inherits Rectangle {
+    in property <OfferView> offer;
+    private property <length> pad: Size.at(6, 9);
+
+    /// Its button was pressed, which goes with it.
+    callback taken();
+
+    height: max(words.preferred-height, 24 * Size.px) + 2 * self.pad;
+    background: Theme.card.with-alpha(86%);
+    border-width: Size.edge;
+    border-color: Theme.pink.with-alpha(70%);
+    border-radius: 2 * Size.px;
+
+    Rectangle {
+        x: 0;
+        width: 3 * Size.px;
+        background: Theme.pink;
+    }
+
+    words := VerticalLayout {
+        x: 13 * Size.px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - self.x - root.pad
+            - (install.visible ? install.width + 12 * Size.px : 0px);
+        height: self.preferred-height;
+        spacing: 2 * Size.px;
+
+        Text {
+            text: root.offer.sentence;
+            color: Theme.white;
+            font-size: Size.at(13, 14);
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+
+        if root.offer.notes != "": Text {
+            text: root.offer.notes;
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
+        }
+
+        if root.offer.problem != "": Text {
+            text: root.offer.problem;
+            color: Theme.error;
+            font-size: Size.at(12, 13);
+            wrap: word-wrap;
         }
     }
 
-    fix := FilledButton {
-        x: box.x;
-        y: box.y + box.height + 8 * Size.px;
-        // PLACEHOLDER(copy): the button that applies a known fix and starts the game again.
-        text: "APPLY FIX AND START";
-        name: "Apply fix and start";
-        not-built: true;
-    }
-
-    copy := TextButton {
-        x: root.one-row ? fix.x + fix.width + 18 * Size.px : box.x;
-        y: root.one-row ? fix.y : fix.y + 28 * Size.px;
-        text: "COPY REPORT";
-        name: "Copy report";
-        // Its report is still to come: the press is told on, and nothing takes it up yet.
-        marked: true;
-        mark-after: true;
-        accessible-description: Unbuilt.reason;
+    install := FilledButton {
+        visible: root.offer.install != "";
+        x: parent.width - self.width - root.pad - 2 * Size.px;
+        y: (parent.height - self.height) / 2;
+        text: root.offer.install;
+        name: root.offer.install-name;
         activated => {
-            MainView.copy-report();
+            root.taken();
+            MainView.take-offer(root.offer.larp, root.offer.version);
         }
     }
 }
@@ -943,10 +1178,32 @@ export component MainPage inherits Rectangle {
     /// The row of the advice's button under the status.
     private property <length> elevate-room: MainView.elevation != Elevation.none
         ? elevate.height + Size.at(4, 6) : 0px;
+    /// Where the first slot stands without a notice over it.
+    private property <length> slots-top: self.top + Size.at(6, 14);
+    /// What the left column takes from there to its status line, and the line whole.
+    private property <length> left-height: folder.height + exe.height + play.height
+        + folder-matches.height + (folder-matches.matches.length > 0 ? 6 * Size.px : 0px)
+        + exe-matches.height + (exe-matches.matches.length > 0 ? 6 * Size.px : 0px)
+        + Size.at(12, 17) + Size.at(7, 10) + status.preferred-height + self.elevate-room;
+    /// The notice of a newer version stands where nothing under it loses its room: a panel, a list
+    /// to pick from and a long status come first.
+    private property <bool> noticed: MainView.offers.length > 0 && MainView.panel == Panel.none
+        && self.slots-top + self.left-height + notice.height + Size.at(7, 12) <= self.panel-bottom;
+
+    notice := OfferNotice {
+        visible: root.noticed;
+        x: root.left-x;
+        y: root.slots-top;
+        width: root.left-width;
+        offer: MainView.offers[0];
+        taken => {
+            play.take-focus();
+        }
+    }
 
     folder := SlotRow {
         x: root.left-x;
-        y: root.top + Size.at(6, 14);
+        y: root.slots-top + (root.noticed ? notice.height + Size.at(7, 12) : 0px);
         width: root.left-width;
         height: max(root.slot-height, self.needed-height);
         title: "Game folder";
@@ -1069,6 +1326,24 @@ export component MainPage inherits Rectangle {
         y: root.panel-top;
         width: root.left-width;
         room: root.panel-room;
+        fixed => {
+            play.take-focus();
+        }
+    }
+
+    // How the last game ran, over the stars, where the status leaves it room.
+    last-game := Text {
+        visible: MainView.last-game != "" && MainView.panel == Panel.none
+            && self.y >= status.y + status.height + root.elevate-room + Size.at(6, 10);
+        x: root.left-x;
+        y: root.panel-bottom - self.height;
+        width: root.left-width;
+        height: self.preferred-height;
+        text: MainView.last-game;
+        color: Theme.body;
+        font-size: Size.at(13, 14);
+        line-height-factor: 19 / 16.8;
+        wrap: word-wrap;
     }
 
     // The right column, which the build sheet takes the place of while it is open.
@@ -1178,22 +1453,24 @@ export component MainPage inherits Rectangle {
             strength: 26%;
         }
 
-        profile := ProfilePicker {
+        // A preset with a warning, its frames and the computer under it can be taller than what is
+        // left of the column. Its top as far above the arrows as their ring reaches.
+        presets := Scroller {
             visible: MainView.profiles.length > 0;
             x: root.right-x;
-            y: picture.y + picture.height + 12 * Size.px;
+            y: picture.y + picture.height + 12 * Size.px - self.ring-room;
             width: root.right-width;
-        }
+            height: max(0px, root.height - self.y - root.bottom-edge);
+            active: root.visible && !BuildsView.sheet;
+            ring-room: 6 * Size.px;
+            content-height: self.ring-room + profile.height;
 
-        TextButton {
-            visible: MainView.profiles.length > 0;
-            x: root.right-x;
-            y: profile.y + profile.height + Size.at(2, 8);
-            // PLACEHOLDER(copy): the button that opens the Graphics page from the preset.
-            text: "OPEN GRAPHICS";
-            name: "Open graphics";
-            not-built: true;
-            mark-after: true;
+            profile := ProfilePicker {
+                x: 0;
+                y: presets.ring-room;
+                width: presets.inner-width;
+                room: presets.height;
+            }
         }
     }
 

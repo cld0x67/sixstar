@@ -96,7 +96,7 @@ fn shaders_then_pictures(home: &Home) -> String {
     )
 }
 
-fn say(home: &Home, file: &str, text: &str) {
+pub(crate) fn say(home: &Home, file: &str, text: &str) {
     fs::write(home.root.join(file), text).expect("write what the stand-ins do");
 }
 
@@ -371,7 +371,7 @@ fn winecfg(
     Ok(())
 }
 
-fn parts() -> Parts {
+pub(crate) fn parts() -> Parts {
     Parts {
         prepare: prepared,
         reset,
@@ -383,7 +383,7 @@ fn parts() -> Parts {
 
 /// A person who picked a game folder and its exe, with the sandbox off so that the stand-in runs
 /// without one, and nothing of the computer's sound used.
-fn picked(home: &Home) -> Settings {
+pub(crate) fn picked(home: &Home) -> Settings {
     let mut settings = Settings::default();
     settings.game_folder = Some(home.game_folder("my-game"));
     settings.game_exe = Some(home.exe("my-game/game.exe"));
@@ -393,17 +393,17 @@ fn picked(home: &Home) -> Settings {
     settings
 }
 
-fn keep(home: &Home, settings: &Settings) {
+pub(crate) fn keep(home: &Home, settings: &Settings) {
     settings
         .save(&home.folders().config)
         .expect("save the settings");
 }
 
-fn ready(run: &mut Run) -> Screen {
+pub(crate) fn ready(run: &mut Run) -> Screen {
     run.until("ready to play", |screen| screen.stage == Stage::Ready)
 }
 
-fn running(run: &mut Run, phase: Phase) -> Screen {
+pub(crate) fn running(run: &mut Run, phase: Phase) -> Screen {
     run.until(
         &format!("running, {phase:?}"),
         |screen| matches!(&screen.stage, Stage::Running(running) if running.phase == phase),

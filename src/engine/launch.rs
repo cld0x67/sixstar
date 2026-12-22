@@ -27,7 +27,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub use awake::KeptAwake;
 #[cfg(target_os = "linux")]
-pub use bench::{Benched, Cut, Measure, Summary, Timing, Told, Usage, bench};
+pub use bench::{Benched, Cut, Timing, Told, Usage, bench};
 #[cfg(target_os = "linux")]
 pub use game::{Desktop, Game, Outcome, StartError, Stopper, start};
 pub use lock::is_running;
@@ -36,3 +36,6 @@ pub use plan::{Fence, Inputs, Isolation, PlanError, Route, Start, Switch, plan};
 pub use signals::{Signals, stop_on_signals};
 #[cfg(windows)]
 pub use windows::{Game, Inputs, Outcome, PlanError, Start, StartError, Stopper, plan, start};
+
+#[cfg(target_os = "linux")]
+pub use super::watch::{Measure, Summary};

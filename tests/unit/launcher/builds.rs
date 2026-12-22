@@ -281,6 +281,10 @@ fn parts(
         winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
         start: |_, _, _| Err(launch::StartError::AlreadyRunning),
         updates: Some(updates),
+        update_events: None,
+        clock: crate::ui::launcher::test_day,
+        download_folder: None,
+        person: crate::ui::launcher::test_person(),
         look_up,
         install_build,
     }
@@ -4036,6 +4040,7 @@ fn another_choice_takes_the_last_failure_away_and_leaves_a_crash() {
     direct.worker.after = Some(crate::ui::launcher::After {
         stage: crashed.clone(),
         failure: None,
+        crash: None,
     });
     look_afresh(&mut direct);
     install_directly(&mut direct, "fast", 1);

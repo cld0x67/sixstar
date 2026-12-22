@@ -14,28 +14,20 @@ use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
 /// What stands before a part's own words: the rail with the launcher's version, the title, and
-/// the list of Settings with its three groups.
-const HEAD: [&str; 24] = [
+/// the list of Settings with its three groups. The places that are still to come are not there.
+const HEAD: [&str; 16] = [
     "SIXSTAR",
     "Launcher 0.1.0",
     "Play",
     "Builds",
-    "Mods",
-    "Saves",
     "Settings",
     "SETTINGS",
     "GAME",
-    "Graphics",
     "Proton",
     "Folders",
     "Updates",
-    "Sources",
     "Advanced",
-    "Storage",
     "WINDOW",
-    "Key bindings",
-    "Release notes",
-    "Add to Steam",
     "Interface size",
     "Start maximized",
     "LOGS",
@@ -60,10 +52,20 @@ const FAULT: &str = "Internal error. Send the report from Logs.";
 /// A control's name and what it reports.
 type Reports = Vec<(&'static str, Event)>;
 
+/// The parts the list of Settings names, top to bottom.
+pub(crate) const LISTED: [Section; 6] = [
+    Section::Proton,
+    Section::Folders,
+    Section::Updates,
+    Section::Advanced,
+    Section::InterfaceSize,
+    Section::StartMaximized,
+];
+
 /// The rows of the list of Settings, top to bottom, with what each asks for: every part, then
 /// Logs.
 fn menu() -> Reports {
-    Section::ALL
+    LISTED
         .map(|section| (name(section), Event::ShowSection(section)))
         .into_iter()
         .chain([("Logs", Event::OpenLogs)])

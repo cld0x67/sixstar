@@ -34,11 +34,11 @@ pub use launcher::{ResetWindowsFolder, Trial, Winecfg};
 pub use portal::{Portal, PortalError};
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
-    Choice, Elevate, Ending, Event, ExtraFolder, FolderSettings, Getting, INTERFACE_SIZES,
-    LogLines, LogText, Logs, Match, More, Origin, Page, Phase, Picture, Platform, ProfileSetting,
-    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Run, Running, Screen,
-    Section, Slot, Source, Spot, Stage, Step, UntestedCard, UpdateSettings, Variable, Which,
-    WindowSettings,
+    Choice, CopiedReport, CrashNews, Elevate, Ending, Event, ExtraFolder, FolderSettings, Getting,
+    INTERFACE_SIZES, LauncherAction, LogLines, LogText, Logs, Match, More, NewLauncher, Offer,
+    Offered, Origin, Page, Phase, Picture, Platform, ProfileSetting, Progress, ProtonBuild,
+    ProtonSettings, ProtonSwitch, Readiness, Reason, Run, Running, Screen, Section, Slot, Source,
+    Spot, Stage, Step, TO_COME, UntestedCard, UpdateSettings, Variable, Which, WindowSettings,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

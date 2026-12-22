@@ -135,6 +135,23 @@ impl Sources {
         self.larp_repository.as_deref()
     }
 
+    /// Every address, list host and repository link the person added, usable or not.
+    pub fn every_address(&self) -> impl Iterator<Item = &str> + '_ {
+        [
+            &self.larp,
+            &self.proton,
+            &self.umu,
+            &self.runtime,
+            &self.sdl3,
+            &self.d3dcompiler,
+            &self.hosts,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&self.larp_repository)
+        .map(String::as_str)
+    }
+
     /// Returns every known source to its recommended empty value; fields a newer launcher wrote
     /// stay.
     pub fn clear(&mut self) {

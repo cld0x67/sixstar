@@ -9,12 +9,13 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
-    AppWindow, BuildCardView, BuildsView, FolderView, PageView, ProfileSettingView, RunView,
-    SectionView, SettingsView, SpotView,
+    AppWindow, BuildCardView, BuildsView, FolderView, PageView, PartView, ProfileSettingView,
+    RunView, SectionView, SettingsView, SpotView,
 };
 use crate::ui::screen::{
-    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, LogLines, LogText, Logs, More,
-    Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, LauncherAction, LogLines, LogText,
+    Logs, More, NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot,
+    Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -33,6 +34,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         }
         Page::Logs => view.set_page(PageView::Logs),
     }
+    show_places(&view, screen);
     show_builds(
         &window.global::<BuildsView<'_>>(),
         &screen.builds,
@@ -41,6 +43,40 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     show_more(&view, &screen.more, screen.platform == Platform::Linux);
     show_unsaved(&view, screen);
     show_logs(&view, &screen.logs, SystemTime::now());
+}
+
+/// The rows of the rail and of the list of Settings: those of the places that are here, on this
+/// system.
+fn show_places(view: &SettingsView<'_>, screen: &Screen) {
+    view.set_mods_here(Page::Mods.is_here());
+    view.set_saves_here(Page::Saves.is_here());
+    let sandboxed = screen.platform == Platform::Linux;
+    let has_controls = |section| match section {
+        // Linux's alone, where the game runs under Proton in the sandbox.
+        Section::Proton => sandboxed,
+        // The sandbox's switch, and the settings of a preset.
+        Section::Advanced => sandboxed || !screen.more.advanced.profile.is_empty(),
+        _ => true,
+    };
+    let parts = |sections: &[Section]| -> Vec<PartView> {
+        sections
+            .iter()
+            .filter(|&&section| Page::Settings(section).is_here() && has_controls(section))
+            .map(|&section| PartView {
+                name: words::section(section).into(),
+                section: section_view(section),
+            })
+            .collect()
+    };
+    let (window, game): (Vec<Section>, Vec<Section>) = Section::ALL
+        .into_iter()
+        .partition(|section| section.is_of_the_window());
+    replace(&view.get_game_parts(), parts(&game), |model| {
+        view.set_game_parts(model);
+    });
+    replace(&view.get_window_parts(), parts(&window), |model| {
+        view.set_window_parts(model);
+    });
 }
 
 /// The builds on Play's cards, in the build sheet and on the Builds page. One install or removal
@@ -165,7 +201,7 @@ fn build_card(
 
 /// Puts the sentence of a change that could not be saved beside its control.
 fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
-    let (spot, folder) = match screen.more.unsaved {
+    let (spot, row) = match screen.more.unsaved {
         Some(Spot::ProtonVersion) => (SpotView::ProtonVersion, 0),
         Some(Spot::Switch(ProtonSwitch::RawInput)) => (SpotView::RawInput, 0),
         Some(Spot::Switch(ProtonSwitch::NoFrame)) => (SpotView::NoFrame, 0),
@@ -176,17 +212,38 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
         Some(Spot::DailyCheck) => (SpotView::Daily, 0),
         Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
+        Some(Spot::ProfileSetting(index)) => {
+            (SpotView::ProfileSetting, i32::try_from(index).unwrap_or(-1))
+        }
         Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
         Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
         // Every section has one: the one of the section in front.
         Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
             (SpotView::Recommended, 0)
         }
-        None | Some(Spot::Recommended(_)) => (SpotView::None, 0),
+        // The line beside Play says it for the preset, which stands on the same page.
+        None | Some(Spot::Recommended(_) | Spot::Preset) => (SpotView::None, 0),
     };
     view.set_unsaved(words::NOT_SAVED.into());
     view.set_unsaved_at(spot);
-    view.set_unsaved_folder(folder);
+    view.set_unsaved_row(row);
+}
+
+/// The newer launcher on the Updates page.
+fn show_new_launcher(view: &SettingsView<'_>, launcher: Option<&NewLauncher>) {
+    let (action, name) = match launcher.map(|launcher| launcher.action) {
+        None | Some(LauncherAction::None) => (SharedString::new(), ""),
+        Some(LauncherAction::Get(size)) => (words::download(size).into(), words::DOWNLOAD_NAME),
+        Some(LauncherAction::Cancel) => ("CANCEL".into(), words::CANCEL_DOWNLOAD_NAME),
+    };
+    view.set_new_launcher(text(launcher.map(|launcher| launcher.sentence.as_str())));
+    view.set_new_launcher_line(text(launcher.and_then(|launcher| launcher.line.as_deref())));
+    view.set_new_launcher_failed(launcher.is_some_and(|launcher| launcher.failed));
+    view.set_new_launcher_action(action);
+    view.set_new_launcher_name(name.into());
+    view.set_new_launcher_cancels(
+        launcher.is_some_and(|launcher| launcher.action == LauncherAction::Cancel),
+    );
 }
 
 /// `sandboxed` on Linux, the one system whose sandbox shows the game extra folders.
@@ -259,7 +316,15 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     view.set_launcher_version(printable(&updates.launcher).into());
     view.set_larp_version(text(updates.larp.as_deref()));
     view.set_proton_version(text(updates.proton.as_deref()));
-    view.set_update_news(text(updates.news.as_deref()));
+    // One sentence a line.
+    let news: Vec<String> = updates
+        .news
+        .iter()
+        .flat_map(|news| news.lines())
+        .map(printable)
+        .collect();
+    view.set_update_news(news.join("\n").into());
+    show_new_launcher(view, updates.new_launcher.as_ref());
     view.set_daily(updates.daily);
     view.set_updates_changed(updates.changed);
 
@@ -281,6 +346,7 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                         .map_or_else(SharedString::new, |value| printable(value).into()),
                     chosen: i32::try_from(chosen).unwrap_or(0),
                     count: i32::try_from(setting.choices.len()).unwrap_or(i32::MAX),
+                    problem: text(setting.problem.as_deref()),
                 }
             })
             .collect(),
@@ -361,7 +427,7 @@ impl Model for LogModel {
     }
 }
 
-fn text(text: Option<&str>) -> SharedString {
+pub(super) fn text(text: Option<&str>) -> SharedString {
     text.map_or_else(SharedString::new, |text| printable(text).into())
 }
 
@@ -465,6 +531,8 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_choose_data_folder(with(|| Event::ChooseDataFolder));
     view.on_add_extra_folder(with(|| Event::AddExtraFolder));
     view.on_check_updates(with(|| Event::CheckUpdates));
+    view.on_get_launcher(with(|| Event::GetLauncher));
+    view.on_cancel_launcher(with(|| Event::CancelLauncher));
     view.on_pick_build(index(Event::PickProton));
     view.on_remove_variable(index(Event::RemoveVariable));
     view.on_remove_extra_folder(index(Event::RemoveExtraFolder));

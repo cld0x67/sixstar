@@ -590,10 +590,10 @@ fn a_kept_interface_size_between_the_steps_shows_the_nearest_one() {
     }
 }
 
-/// W13-h: Copy report is told on and nothing takes it up yet: no screen changes, and nothing is
+/// Copy report without a crash in front has nothing to copy: no screen changes, and nothing is
 /// written.
 #[test]
-fn copy_report_changes_nothing_yet() {
+fn copy_report_without_a_crash_changes_nothing() {
     let home = Home::new("copy-report");
     let mut run = Run::start(&home, &FakeCheck::default());
     let main = checked(&mut run);

@@ -11,12 +11,13 @@ use slint::{
 };
 
 use crate::markup::{
-    AppWindow, Asking, Elevation, MainView, MatchView, Panel, PathView, Question, SettingsView,
-    Size, SlotView, StepState, StepView, SwitchView,
+    AppWindow, Asking, Elevation, MainView, MatchView, OfferView, Panel, PathView, Question,
+    SettingsView, Size, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
-    Access, Elevate, Ending, Event, Getting, INTERFACE_SIZES, Origin, Phase, Picture, Platform,
-    Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step, Which,
+    Access, CrashNews, Elevate, Ending, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin,
+    Phase, Picture, Platform, Progress, Readiness, Reason, Running, Screen, Slot, Stage, Step,
+    Which,
 };
 use crate::ui::{pages, words};
 
@@ -119,6 +120,11 @@ impl AppWindow {
             profiles,
             chosen,
             reason,
+            line,
+            short,
+            frames,
+            advice,
+            computer,
         } = &screen.picture;
         replace(
             &view.get_profiles(),
@@ -133,8 +139,28 @@ impl AppWindow {
                 let card = printable(card);
                 slint::format!("Recommended for your {card}, {memory_gb}{NO_BREAK_SPACE}GB.")
             }
+            Reason::Unknown { card } => printable(&words::unknown_card(card.as_deref())).into(),
         });
         view.set_profile_chosen(matches!(reason, Reason::ChosenByPerson));
+        view.set_profile_line(pages::text(line.as_deref()));
+        view.set_profile_short(pages::text(short.as_deref()));
+        replace(
+            &view.get_profile_facts(),
+            frames
+                .iter()
+                .chain(advice)
+                .chain(computer)
+                .map(|fact| printable(fact).into())
+                .collect(),
+            |model| view.set_profile_facts(model),
+        );
+        replace(
+            &view.get_offers(),
+            screen.more.updates.offers.iter().map(offer_view).collect(),
+            |model| view.set_offers(model),
+        );
+        view.set_last_game(pages::text(screen.last_game.as_deref()));
+        self.show_crash(&screen.crash);
 
         let (panel, steps, log) = match &screen.stage {
             Stage::Getting(getting) => {
@@ -217,6 +243,32 @@ impl AppWindow {
         }
     }
 
+    /// What the panel after a crash says and offers. A report asked for goes on the clipboard here,
+    /// once.
+    fn show_crash(&self, crash: &CrashNews) {
+        let view = self.global::<MainView<'_>>();
+        view.set_crash_meaning(pages::text(crash.meaning.as_deref()));
+        view.set_crash_cause(pages::text(crash.cause.as_deref()));
+        let fix = |words: fn(&str) -> String| {
+            crash
+                .fix
+                .as_deref()
+                .map_or_else(SharedString::new, |setting| {
+                    printable(&words(setting)).into()
+                })
+        };
+        view.set_fix_text(fix(words::fix_button));
+        view.set_fix_name(fix(words::fix_name));
+        let copied = crash.report.as_ref().map(|_| words::REPORT_COPIED);
+        view.set_report_copied(pages::text(copied));
+        if let Some(report) = &crash.report
+            && report.number != view.get_report_number()
+        {
+            view.set_report_number(report.number);
+            self.invoke_copy_text(SharedString::from(&*report.text));
+        }
+    }
+
     /// Calls `report` on the window's thread for everything a person does. It must return at once:
     /// the window stands still until it does.
     pub fn on_event(&self, report: impl Fn(Event) + 'static) {
@@ -263,6 +315,14 @@ impl AppWindow {
             }
         });
         view.on_cancel(always(Event::CancelGetting));
+        view.on_take_offer({
+            let report = Rc::clone(&report);
+            move |larp, version| {
+                let what = if larp { Offered::Larp } else { Offered::Proton };
+                report(Event::TakeOffer(what, version.to_string()));
+            }
+        });
+        view.on_apply_fix(always(Event::ApplyFix));
         view.on_copy_report(always(Event::CopyReport));
         view.on_open_full_log(always(Event::OpenFullLog));
         view.on_elevate(always(Event::Elevate));
@@ -496,6 +556,35 @@ fn slot_note(slot: &Slot, which: Which) -> &str {
             | Slot::Typing { sentence },
             _,
         ) => sentence,
+    }
+}
+
+fn offer_view(offer: &Offer) -> OfferView {
+    let Offer {
+        what,
+        version,
+        sentence,
+        notes,
+        size,
+        waits,
+        problem,
+    } = offer;
+    OfferView {
+        larp: *what == Offered::Larp,
+        version: version.into(),
+        sentence: printable(sentence).into(),
+        notes: if *waits {
+            words::OFFER_WAITS.into()
+        } else {
+            printable(notes).into()
+        },
+        install: if *waits {
+            SharedString::new()
+        } else {
+            words::build_install(false, Some(*size)).into()
+        },
+        install_name: printable(&words::install_name(*what, version)).into(),
+        problem: pages::text(problem.as_deref()),
     }
 }
 

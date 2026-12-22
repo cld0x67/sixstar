@@ -22,7 +22,13 @@ export enum SectionView {
 /// A control of Settings.
 export enum SpotView {
     none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
-    daily, sandbox, interface-size, start-maximized, recommended
+    daily, sandbox, profile-setting, interface-size, start-maximized, recommended
+}
+
+/// A part of Settings as its list names it.
+export struct PartView {
+    name: string,
+    section: SectionView,
 }
 
 /// A folder the game may reach beside its own.
@@ -39,6 +45,8 @@ export struct ProfileSettingView {
     value: string,
     chosen: int,
     count: int,
+    /// Why the person's change does not reach the game.
+    problem: string,
 }
 
 /// One start of the game.
@@ -50,6 +58,12 @@ export struct RunView {
 export global SettingsView {
     in property <PageView> page;
     in property <SectionView> section;
+    /// The places and parts there is a way to: one whose part of the program is still to come has
+    /// none.
+    in property <bool> mods-here;
+    in property <bool> saves-here;
+    in property <[PartView]> game-parts;
+    in property <[PartView]> window-parts;
     in property <bool> sandbox-off;
 
     in property <[string]> builds;
@@ -84,6 +98,16 @@ export global SettingsView {
     in property <string> larp-version;
     in property <string> proton-version;
     in property <string> update-news;
+    /// A newer version of the launcher; empty without one.
+    in property <string> new-launcher;
+    /// How far its download is, or how it ended, and whether it failed.
+    in property <string> new-launcher-line;
+    in property <bool> new-launcher-failed;
+    /// Its button and what a screen reader calls it; empty where there is none.
+    in property <string> new-launcher-action;
+    in property <string> new-launcher-name;
+    /// The button stops the download instead of starting it.
+    in property <bool> new-launcher-cancels;
     in property <bool> daily;
     in property <bool> updates-changed;
 
@@ -100,8 +124,8 @@ export global SettingsView {
     /// Why the last change is not kept, beside the control it was made with.
     in property <string> unsaved;
     in property <SpotView> unsaved-at;
-    /// The extra folder whose writable switch `unsaved-at` names.
-    in property <int> unsaved-folder;
+    /// The extra folder whose writable switch, or the picture setting, that `unsaved-at` names.
+    in property <int> unsaved-row;
 
     in property <[RunView]> runs;
     in property <int> run;
@@ -134,6 +158,8 @@ export global SettingsView {
     callback extra-writable(index: int, on: bool);
     callback remove-extra-folder(index: int);
     callback check-updates();
+    callback get-launcher();
+    callback cancel-launcher();
     callback daily-check(on: bool);
     callback pick-profile-setting(index: int, choice: int);
     callback sandbox-off-asked(off: bool);
@@ -800,7 +826,7 @@ component FoldersSection inherits VerticalLayout {
         line: folder.writable ? "Writable" : "Read-only";
         problem: SettingsView.under(
             folder.problem,
-            index == SettingsView.unsaved-folder ? SpotView.writable : SpotView.none);
+            index == SettingsView.unsaved-row ? SpotView.writable : SpotView.none);
         least-height: Size.at(47, 60);
         controls-width: remove.width + 72 * Size.px;
         last: index == SettingsView.extra.length - 1;
@@ -875,6 +901,51 @@ component UpdatesSection inherits VerticalLayout {
         Hairline {
             y: parent.height - self.height;
             strength: 18%;
+        }
+    }
+
+    // What the person can take: larp and Proton, then the launcher itself.
+    for offer in MainView.offers: Row {
+        label: offer.sentence;
+        line: offer.notes;
+        problem: offer.problem;
+        least-height: Size.at(47, 60);
+        controls-width: offer.install == "" ? 0px : install.width + 16 * Size.px;
+
+        install := TextButton {
+            visible: offer.install != "";
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            text: offer.install;
+            name: offer.install-name;
+            // Its row goes once the offer is taken: the keyboard moves to the button of the checks.
+            activated => {
+                check.take-focus();
+                MainView.take-offer(offer.larp, offer.version);
+            }
+        }
+    }
+
+    if SettingsView.new-launcher != "": Row {
+        label: SettingsView.new-launcher;
+        line: SettingsView.new-launcher-failed ? "" : SettingsView.new-launcher-line;
+        problem: SettingsView.new-launcher-failed ? SettingsView.new-launcher-line : "";
+        least-height: Size.at(47, 60);
+        controls-width: SettingsView.new-launcher-action == "" ? 0px : launcher.width + 16 * Size.px;
+
+        launcher := TextButton {
+            visible: SettingsView.new-launcher-action != "";
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            text: SettingsView.new-launcher-action;
+            name: SettingsView.new-launcher-name;
+            activated => {
+                if (SettingsView.new-launcher-cancels) {
+                    SettingsView.cancel-launcher();
+                } else {
+                    SettingsView.get-launcher();
+                }
+            }
         }
     }
 
@@ -971,6 +1042,8 @@ component AdvancedSection inherits VerticalLayout {
         label: setting.name;
         label-wrap: char-wrap;
         line: setting.source;
+        problem: SettingsView.under(setting.problem,
+            index == SettingsView.unsaved-row ? SpotView.profile-setting : SpotView.none);
         least-height: Size.at(47, 60);
         controls-width: picker.width + 16 * Size.px;
         last: index == SettingsView.profile-settings.length - 1;
@@ -1326,30 +1399,13 @@ export component SettingsPage inherits Rectangle {
             text: "GAME";
         }
 
-        // PLACEHOLDER(copy): the names Graphics, Sources and Storage in the list. Proton is
-        // Linux's alone, where the game runs under it in the sandbox.
-        for entry in MainView.sandboxed ? [
-            { name: "Graphics", value: SectionView.graphics },
-            { name: "Proton", value: SectionView.proton },
-            { name: "Folders", value: SectionView.folders },
-            { name: "Updates", value: SectionView.updates },
-            { name: "Sources", value: SectionView.sources },
-            { name: "Advanced", value: SectionView.advanced },
-            { name: "Storage", value: SectionView.storage },
-        ] : [
-            { name: "Graphics", value: SectionView.graphics },
-            { name: "Folders", value: SectionView.folders },
-            { name: "Updates", value: SectionView.updates },
-            { name: "Sources", value: SectionView.sources },
-            { name: "Advanced", value: SectionView.advanced },
-            { name: "Storage", value: SectionView.storage },
-        ]: NavRow {
-            name: entry.name;
-            chosen: !root.logs && SettingsView.section == entry.value;
+        for part in SettingsView.game-parts: NavRow {
+            name: part.name;
+            chosen: !root.logs && SettingsView.section == part.section;
             shown: root.shown;
             asked: root.keyboard-to-section;
             activated => {
-                SettingsView.show-section(entry.value);
+                SettingsView.show-section(part.section);
             }
         }
 
@@ -1357,20 +1413,13 @@ export component SettingsPage inherits Rectangle {
             text: "WINDOW";
         }
 
-        // PLACEHOLDER(copy): the names of the five parts of the group WINDOW in the list.
-        for entry in [
-            { name: "Key bindings", value: SectionView.key-bindings },
-            { name: "Release notes", value: SectionView.release-notes },
-            { name: "Add to Steam", value: SectionView.add-to-steam },
-            { name: "Interface size", value: SectionView.interface-size },
-            { name: "Start maximized", value: SectionView.start-maximized },
-        ]: NavRow {
-            name: entry.name;
-            chosen: !root.logs && SettingsView.section == entry.value;
+        for part in SettingsView.window-parts: NavRow {
+            name: part.name;
+            chosen: !root.logs && SettingsView.section == part.section;
             shown: root.shown;
             asked: root.keyboard-to-section;
             activated => {
-                SettingsView.show-section(entry.value);
+                SettingsView.show-section(part.section);
             }
         }
 

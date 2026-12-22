@@ -466,7 +466,7 @@ fn changes() -> Vec<Change> {
     refused_build.more.proton.builds[1].refused = Some("Not usable on this card.".into());
     let mut recommended = advanced.clone();
     recommended.more.advanced.changed = false;
-    changes.extend([
+    changes.extend(vec![
         Change::flip(
             "proton: a switch turned off",
             proton.clone(),
@@ -1026,7 +1026,7 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
             ["Sandbox", "Next LARP_UPSCALER", "Back to recommended"].as_slice(),
         ),
         // Logs is a part of Settings now: its row in their list, and its starts below.
-        (logs.clone(), ["Storage"].as_slice()),
+        (logs.clone(), ["Advanced"].as_slice()),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {

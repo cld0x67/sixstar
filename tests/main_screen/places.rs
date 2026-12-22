@@ -59,8 +59,6 @@ fn the_window_is_the_rail_and_one_page_and_opens_on_play() {
             [
                 ("Play", Some(true), true),
                 ("Builds", Some(false), true),
-                ("Mods", Some(false), true),
-                ("Saves", Some(false), true),
                 ("Settings", Some(false), true),
             ],
             "{what}"
@@ -223,7 +221,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
                 "Change game exe",
                 "Play again",
                 "Open full log",
-                "Apply fix and start",
+                "Copy report",
             ],
             "The game crashed.",
         ),
@@ -241,7 +239,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
         "Controller",
         "Microphone",
         "Previous preset",
-        "Open graphics",
+        "Balanced",
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);
     for (state, screen, left, status) in states {
@@ -305,21 +303,15 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
 #[test]
 fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it() {
     let list = [
-        "Graphics",
         "Proton",
         "Folders",
         "Updates",
-        "Sources",
         "Advanced",
-        "Storage",
-        "Key bindings",
-        "Release notes",
-        "Add to Steam",
         "Interface size",
         "Start maximized",
         "Logs",
     ];
-    let shown = Section::ALL
+    let shown = crate::settings::LISTED
         .map(|section| (screens::settings(section), format!("{section:?}")))
         .into_iter()
         .chain([(screens::logs(SystemTime::now()), "Logs".to_owned())]);
@@ -472,12 +464,8 @@ fn waiting(opened: &Opened) -> Vec<Node> {
 fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str>)> {
     let settings = |section| screens::settings(section);
     vec![
-        ("play", screens::found(), vec!["Open graphics"]),
-        (
-            "play-after-a-crash",
-            screens::crash(),
-            vec!["Apply fix and start", "Copy report", "Open graphics"],
-        ),
+        ("play", screens::found(), vec![]),
+        ("play-after-a-crash", screens::crash(), vec![]),
         // The build cards, the sheet and the Builds page work.
         ("builds", on(Page::Builds, screens::found()), vec![]),
         ("mods", on(Page::Mods, screens::found()), vec![]),
@@ -550,17 +538,15 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                     "{what}: the mark on {}",
                     control.name
                 );
-                // Copy report is told on as before, and nothing takes it up yet.
-                let told_on = control.name == "Copy report";
-                assert_eq!(control.enabled, told_on, "{what}: {control:?}");
+                assert!(!control.enabled, "{what}: {control:?}");
                 opened.headless.click(control.edges.centre());
                 opened.invoke(&control.name);
-                let events = opened.events();
-                if told_on {
-                    assert_eq!(events, [Event::CopyReport, Event::CopyReport], "{what}");
-                } else {
-                    assert_eq!(events, [], "{what}: {} did something", control.name);
-                }
+                assert_eq!(
+                    opened.events(),
+                    [],
+                    "{what}: {} did something",
+                    control.name
+                );
             }
             // A mark stands on a control that waits, or on the card where a list will be.
             let on_cards = marks
@@ -588,10 +574,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 opened.headless.press(Key::Tab);
                 let on = opened.focused_node().expect("the keyboard on something");
                 in_rail += usize::from(on.is_place());
-                assert!(
-                    on.description != REASON || on.name == "Copy report",
-                    "{what}: Tab stands on {on:?}"
-                );
+                assert!(on.description != REASON, "{what}: Tab stands on {on:?}");
             }
             assert!(
                 in_rail >= opened.places().len(),

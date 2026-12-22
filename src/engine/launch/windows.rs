@@ -20,7 +20,7 @@ use crate::engine::list::{CardMaker, Fault, Place, Setting};
 use crate::engine::setup::Ready;
 use crate::engine::state::Settings;
 use crate::engine::update::Updates;
-use crate::engine::watch::{self, Ended, Ending, Status, Watch};
+use crate::engine::watch::{self, Ended, Ending, Status, Summary, Watch};
 use crate::windows::{Command, Job, Message, Process};
 
 /// What larp's package holds in `bin\` besides `larp.exe`, each named to larp by its variable.
@@ -105,9 +105,11 @@ pub struct Game {
 pub struct Stopper(Arc<Inner>);
 
 /// How a game ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub ending: Ending,
+    /// What larp counted in the world, when the game reached it.
+    pub ran: Option<Summary>,
     /// The run log, which holds all larp wrote.
     pub log: PathBuf,
     /// The copy of the run log where larp's own tools look for it, when it could be made.
@@ -344,10 +346,11 @@ impl Game {
         } else {
             Ended::ByItself { code }
         };
-        let ending = self.watch.end(ended);
+        let (ending, ran) = self.watch.end_measured(ended);
         let larp_log = mirror(&self.log, &self.larp);
         Outcome {
             ending,
+            ran,
             log: self.log,
             larp_log,
         }

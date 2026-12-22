@@ -476,7 +476,7 @@ mod windows {
     use sixstar::engine::update::Updates;
     use sixstar::ui::{
         Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, RaiseShaderHeap,
-        Running, Section, Stage, Step,
+        Reason, Running, Section, Stage, Step,
     };
 
     use super::keep_paths;
@@ -906,6 +906,67 @@ mod windows {
                 .expect("the start received its output");
             assert_eq!(received, output, "{mib}: {profile:?} {wayland} {extra:?}");
             crate::harness::assert_memory_advice(&stage, advice);
+        }
+    }
+
+    /// The preset picked on Play is the one the window shows after a restart and the one larp is
+    /// started with, on a card that would be given another; a check that no host answers says so.
+    #[test]
+    fn windows_starts_the_picked_preset_after_a_restart() {
+        let home = Home::new("windows-preset");
+        let mut settings = Settings::default();
+        settings.daily_update_check = false;
+        settings.game_folder = Some(home.game_folder("my-game"));
+        settings.game_exe = Some(home.exe("my-game/game.exe"));
+        settings
+            .save(&home.folders().config)
+            .expect("save the settings");
+        let check = FakeCheck::four_k(Maker::Nvidia, 16 << 10);
+        let setup = || Setup {
+            prepare: ready_nowhere,
+            start: |start| {
+                let words: Vec<_> = start
+                    .arguments
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                let textures = start.variables.get(OsStr::new("LARP_TEXTURE_DETAIL"));
+                fs::write(
+                    start.data_folder.join("planned"),
+                    format!("{} {textures:?}", words.join(" ")),
+                )
+                .expect("write the plan down");
+                Err(launch::StartError::AlreadyRunning)
+            },
+            ..Setup::default()
+        };
+        let mut run = Run::start_with(&home, &check, setup());
+        run.until("the presets", |screen| screen.picture.profiles.len() == 5);
+        run.handle(Event::PickProfile(1));
+        run.until("the choice", |screen| {
+            screen.picture.reason == Reason::ChosenByPerson && screen.picture.chosen == 1
+        });
+        drop(run);
+
+        let mut run = Run::start_with(&home, &check, setup());
+        run.until("the kept choice", |screen| {
+            screen.picture.chosen == 1 && matches!(screen.stage, Stage::Ready | Stage::Advised(_))
+        });
+        run.handle(Event::CheckUpdates);
+        run.until("no host", |screen| {
+            screen.more.updates.news.as_deref() == Some("No update server responded.")
+        });
+        run.handle(Event::Play);
+        run.until("the start", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        let plan = fs::read_to_string(home.folders().data.join("planned")).expect("the plan");
+        for wanted in [
+            "--console series-s",
+            "--stream-budget 2400",
+            "2 levels down",
+        ] {
+            assert!(plan.contains(wanted), "{wanted}: {plan}");
         }
     }
 

@@ -58,9 +58,21 @@ pub(super) enum Kind {
     Winecfg,
 }
 
+impl Kind {
+    pub(super) fn is_game(self) -> bool {
+        match self {
+            Self::Game => true,
+            #[cfg(target_os = "linux")]
+            Self::Reset | Self::Winecfg => false,
+        }
+    }
+}
+
 /// What a job tells the launcher's thread, which takes it by the job's number.
 pub(super) enum Told {
     Setup(setup::Event),
+    /// The setup did not bring everything; [`Told::Failed`] follows with the sentence.
+    Unready,
     /// The job ended without doing its work: the sentence that says why.
     Failed(String),
     /// The game's processes run.
@@ -119,8 +131,10 @@ pub(super) struct Job {
     /// The extra folders, whose refusal the Folders page explains.
     #[cfg(target_os = "linux")]
     pub(super) extra: Vec<std::path::PathBuf>,
+    #[cfg(target_os = "linux")]
     pub(super) report: Option<Report>,
-    pub(super) display: Option<Size>,
+    /// What the preset the window shows gives larp, with the person's changes; empty for the tools.
+    pub(super) preset: Vec<Setting>,
     pub(super) updates: Arc<Updates>,
     pub(super) calls: Calls,
     pub(super) log: Arc<Log>,
@@ -185,6 +199,7 @@ impl Job {
             },
         )
         .map_err(|error| {
+            self.tell(Told::Unready);
             self.failed(
                 "the setup",
                 &error,
@@ -198,7 +213,10 @@ impl Job {
         (self.calls.prepare)(&self.data, &self.files, &self.cancel, &mut |event| {
             self.tell(Told::Setup(event));
         })
-        .map_err(|error| self.failed("the setup", &error, words::setup_error(&error)))
+        .map_err(|error| {
+            self.tell(Told::Unready);
+            self.failed("the setup", &error, words::setup_error(&error))
+        })
     }
 
     /// Gets the start ready, starts the game as `--play` does and watches it until it ends.
@@ -216,7 +234,6 @@ impl Job {
                 words::join_error(&error, game_folder, &self.known()),
             )
         })?;
-        let preset = self.preset();
         let log = RunLog::create(&self.data)
             .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
         if let Some(error) = log.cleanup_error() {
@@ -226,7 +243,7 @@ impl Job {
         let start = launch::plan(&Inputs {
             settings: &self.settings,
             card,
-            preset: &preset,
+            preset: &self.preset,
             ready: &ready,
             game: &joined,
             data_folder: self.data.path(),
@@ -302,7 +319,6 @@ impl Job {
                 words::join_error(&error, game_folder, &self.known()),
             )
         })?;
-        let preset = self.preset();
         let log = RunLog::create(&self.data)
             .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
         if let Some(error) = log.cleanup_error() {
@@ -310,7 +326,7 @@ impl Job {
         }
         let start = launch::plan(&Inputs {
             settings: &self.settings,
-            preset: &preset,
+            preset: &self.preset,
             ready: &ready,
             exe: &exe,
             data_folder: self.data.path(),
@@ -350,31 +366,6 @@ impl Job {
             thread::sleep(watch::INTERVAL);
         }
         Told::Ended(game.wait())
-    }
-
-    /// The settings of the preset the person chose, or else of the one for this computer, with the
-    /// person's own changes over them.
-    fn preset(&self) -> Vec<Setting> {
-        let computer = preset_computer(self.report.as_ref(), self.display, window_threads());
-        self.updates.with_lists(|lists| {
-            let (_, launch) = pick_and_launch(
-                lists.current(),
-                &computer,
-                &self.settings.profile,
-                &self.settings.profile_switches,
-            );
-            for left_out in &launch.unusable {
-                (self.log)(&format!(
-                    "the change of {} is left out: {}",
-                    left_out.name, left_out.why
-                ));
-            }
-            launch
-                .settings
-                .into_iter()
-                .map(|applied| applied.setting)
-                .collect()
-        })
     }
 
     #[cfg(target_os = "linux")]

@@ -149,7 +149,12 @@ fn every_text_stands_out_from_what_is_behind_it() {
 #[test]
 fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
     let ink_on_pink = contrast([0x24, 0x24, 0x30], [0xFD, 0x8A, 0xB4]);
-    let opened = Opened::new(&screens::crash(), SIZES[0]);
+    // Without sentences over it, which could move the button out of the panel's view where a
+    // system's permanent lines take their room.
+    let mut screen = screens::known_crash();
+    screen.crash.meaning = None;
+    screen.crash.cause = None;
+    let opened = Opened::new(&screen, SIZES[0]);
     for (width, height) in [(760, 560), (1000, 680), (2560, 1440)] {
         opened.headless.resize(width, height);
         opened.headless.point_at((1.0, 1.0));
@@ -158,7 +163,7 @@ fn a_text_on_a_fill_of_its_own_is_read_against_that_fill() {
         let texts = opened.texts();
         let index = texts
             .iter()
-            .position(|text| text.text == "APPLY FIX AND START")
+            .position(|text| text.text == "CHANGE LARP_UPSCALER_SCALE AND PLAY AGAIN")
             .expect("the crash panel's first button");
         let measured = lowest_contrast(&opened, &picture, &texts, index);
         assert!(

@@ -19,7 +19,12 @@
 #[cfg(any(target_os = "linux", windows))]
 mod builds;
 #[cfg(any(target_os = "linux", windows))]
+mod crash;
+#[cfg(any(target_os = "linux", windows))]
+mod picture;
+#[cfg(any(target_os = "linux", windows))]
 mod play;
+mod updates;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -29,9 +34,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
 #[cfg(any(target_os = "linux", windows))]
 use std::time::Instant;
+use std::time::{Duration, SystemTime};
 
 #[cfg(target_os = "linux")]
 use crate::engine::audio::{Reach, Way};
@@ -52,7 +57,7 @@ use crate::engine::launch::{self, Game, Start};
 use crate::engine::list::{Build as ListBuild, Larp, Lists, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, Size};
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 use crate::engine::preset;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
@@ -63,10 +68,11 @@ use crate::engine::setup::{self, Files, Ready, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
 use crate::engine::state::{
-    self, DataFolder, ExtraFolder, FolderError, Folders, Section as Part, Settings, StartError,
-    State,
+    self, DataFolder, ExtraFolder, FolderError, Folders, Profile, Section as Part, Settings,
+    StartError, State,
 };
-use crate::engine::update::Updates;
+use crate::engine::update::{self, Updates};
+use crate::engine::watch::Person;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::watch::{Status, Verdict};
 #[cfg(windows)]
@@ -83,8 +89,17 @@ use crate::ui::{Portal, PortalError, words};
 #[cfg(any(target_os = "linux", windows))]
 use builds::{Seen, Shelf, Worked};
 #[cfg(any(target_os = "linux", windows))]
+use crash::Crashed;
+#[cfg(any(target_os = "linux", windows))]
 use play::{Calls, Job, Kind, Started, Told};
+use updates::{LauncherTold, News};
 
+/// The system this program runs on, as the signed list names it.
+const SYSTEM: System = match Platform::THIS {
+    Platform::Linux => System::Linux,
+    Platform::Windows => System::Windows,
+    Platform::MacOs => System::MacOs,
+};
 /// The graphics card the tested list names on Linux, without its driver tag.
 #[cfg(target_os = "linux")]
 const TESTED_CARD: &str = "AMD Radeon RX 7900 XTX";
@@ -203,6 +218,14 @@ pub struct Parts {
     pub raise_shader_heap: RaiseShaderHeap,
     /// The signed list and the versions the person kept; `None` without a config folder.
     pub updates: Option<Arc<Updates>>,
+    /// What the thread of `updates` tells, from its start on.
+    pub update_events: Option<mpsc::Receiver<update::Event>>,
+    /// Tells the time, which says how old the list and the last check are.
+    pub clock: fn() -> SystemTime,
+    /// Where a newer launcher goes; `None` where the system names no such folder.
+    pub download_folder: Option<PathBuf>,
+    /// Whose names a copied report leaves out.
+    pub person: Person,
     pub look_up: Arc<LookUp>,
     pub install_build: Arc<InstallBuild>,
 }
@@ -226,9 +249,12 @@ impl Parts {
         let folders = Folders::from_environment();
         // The daily check follows the setting the window opens with and is held from the start
         // while a game of the chosen data folder runs.
+        let (told, update_events) = mpsc::channel();
         let updates = folders.as_ref().ok().and_then(|folders| {
             let loaded = Settings::load(&folders.config);
-            open_updates(folders, &loaded.settings, |_| {})
+            // A window that closed hears no more of them.
+            let told = move |event| drop(told.send(event));
+            open_updates(folders, &loaded.settings, told)
                 .inspect_err(|error| log(&format!("the update thread: {error}")))
                 .ok()
         });
@@ -266,6 +292,10 @@ impl Parts {
                 hardware::raise_shader_heap(larp, mebibytes, hardware::elevate)
             },
             updates,
+            update_events: Some(update_events),
+            clock: SystemTime::now,
+            download_folder: update::download_folder(),
+            person: Person::this(),
             look_up: Arc::new(|build: &ListBuild, cancel: &fetch::Cancel| {
                 engine_builds::Newest::default()
                     .look_up(build, cancel)
@@ -325,8 +355,19 @@ impl Launcher {
     /// # Errors
     ///
     /// The system refused a thread.
-    pub fn start(parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
+    pub fn start(mut parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
+        // Ends with the update thread, whose side of the channel goes with it.
+        if let Some(events) = parts.update_events.take() {
+            let sender = sender.clone();
+            thread::Builder::new()
+                .name("update news".into())
+                .spawn(move || {
+                    for event in events {
+                        deliver(&sender, Message::Update(event));
+                    }
+                })?;
+        }
         let worker = Worker::new(parts, Box::new(show), sender.clone());
         let worker = thread::Builder::new()
             .name("launcher".into())
@@ -392,6 +433,10 @@ enum Message {
     /// them.
     #[cfg(any(target_os = "linux", windows))]
     Checked(Report, Option<Vec<Download>>),
+    /// What the update thread tells.
+    Update(update::Event),
+    /// What the download of a newer launcher of this number tells.
+    NewLauncher(u64, LauncherTold),
     /// The text of a log, by the number of the read; `None` where it could not be read.
     LogRead(u64, Option<LogLines>),
     /// The installed Protons the picker lists after the tested one.
@@ -662,11 +707,8 @@ struct Worker {
     /// The bytes a part holds that a download brought in since the start without finishing it.
     #[cfg(any(target_os = "linux", windows))]
     held: Vec<(setup::Part, u64)>,
-    /// The version of the Proton build the launcher was tested with.
-    #[cfg(target_os = "linux")]
-    tested_proton: String,
-    /// The larp releases the signed list names.
-    larps: Vec<Larp>,
+    /// The list in use where no update thread could start, which else holds it.
+    lists: Option<Lists>,
     /// The run logs on the Logs page, in its order.
     runs: Vec<PathBuf>,
     /// Counts the reads of a log; only the last one's text is shown.
@@ -699,6 +741,10 @@ struct Worker {
     #[cfg(target_os = "linux")]
     extra_judged: Option<(FolderInputs, Option<Vec<Option<String>>>)>,
     updates: Option<Arc<Updates>>,
+    news: News,
+    /// Counts the crash reports copied.
+    #[cfg(any(target_os = "linux", windows))]
+    copies: i32,
     /// The data folder whose game started outside the window, while the updates are held for it
     /// or the start of that game still holds the folders.
     #[cfg(any(target_os = "linux", windows))]
@@ -741,6 +787,8 @@ struct After {
     stage: Stage,
     /// Set for a Play that failed: its sentence leaves before the next Play once it no longer holds.
     failure: Option<Failure>,
+    /// Set for a game that crashed.
+    crash: Option<Crashed>,
 }
 
 /// What a sentence about a failed Play is about. It leaves once the person picks something else to
@@ -844,6 +892,8 @@ struct Underway {
     proton: Proton,
     cancel: fetch::Cancel,
     getting: Gotten,
+    /// What a game was started with; `None` for the tools.
+    run: Option<crash::Run>,
     /// The game's processes, once they run.
     started: Option<Started>,
     stopping: bool,
@@ -993,6 +1043,9 @@ impl Worker {
     fn new(parts: Parts, show: Box<dyn Fn(Screen) + Send>, sender: mpsc::Sender<Message>) -> Self {
         Self {
             updates: parts.updates.clone(),
+            news: News::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            copies: 0,
             #[cfg(any(target_os = "linux", windows))]
             external_game: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -1043,9 +1096,7 @@ impl Worker {
             downloads: None,
             #[cfg(any(target_os = "linux", windows))]
             held: Vec::new(),
-            #[cfg(target_os = "linux")]
-            tested_proton: String::new(),
-            larps: Vec::new(),
+            lists: None,
             runs: Vec::new(),
             log_read: 0,
             #[cfg(target_os = "linux")]
@@ -1072,23 +1123,10 @@ impl Worker {
     }
 
     fn run(mut self, receiver: &mpsc::Receiver<Message>) {
-        let current = |lists: &Lists| {
-            let list = lists.current();
-            (list.proton.version.clone(), list.larp.clone())
-        };
-        let listed = match (&self.updates, &self.parts.folders) {
-            (Some(updates), _) => Some(updates.with_lists(current)),
-            (None, Ok(folders)) => Some(current(&Lists::open(&folders.config))),
-            (None, Err(_)) => None,
-        };
-        if let Some((proton, larps)) = listed {
-            #[cfg(target_os = "linux")]
-            {
-                self.tested_proton = proton;
-            }
-            #[cfg(not(target_os = "linux"))]
-            drop(proton);
-            self.larps = larps;
+        if self.updates.is_none()
+            && let Ok(folders) = &self.parts.folders
+        {
+            self.lists = Some(Lists::open(&folders.config));
         }
         self.open_state();
         self.look_again();
@@ -1135,6 +1173,8 @@ impl Worker {
                 Message::Raised(fix, raised) => self.raised(*fix, raised),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Display(size) => self.display = Some(size),
+                Message::Update(event) => self.update_told(event),
+                Message::NewLauncher(number, told) => self.launcher_told(number, told),
                 Message::Chosen(choice, answer) => self.chosen(choice, answer),
                 Message::Found(search, found) => {
                     if search == self.search {
@@ -1249,6 +1289,7 @@ impl Worker {
                 if let Some(updates) = &self.updates {
                     updates.game_started();
                 }
+                self.cancel_launcher();
                 self.external_game = Some(chosen);
                 self.letting_go = None;
                 self.state_problem = Some(Unopened::Other(words::RUNNING_ELSEWHERE.to_owned()));
@@ -1265,6 +1306,7 @@ impl Worker {
             let ended_outside = !game_job && (released || held);
             if ended_outside && let Some(updates) = &self.updates {
                 updates.game_ended();
+                self.take_waiting_offers();
             }
             ended_outside
         };
@@ -1409,6 +1451,7 @@ impl Worker {
         settings.data_folder.clone_from(&more.data_folder);
         settings.extra_folders.clone_from(&more.extra_folders);
         settings.sandbox_off = more.sandbox_off;
+        settings.profile.clone_from(&more.profile);
         settings.profile_switches.clone_from(&more.profile_switches);
         settings.proton.clone_from(&more.proton);
         settings
@@ -1654,8 +1697,7 @@ impl Worker {
                         self.changed(spot);
                     }
                     Section::Advanced => {
-                        self.more.reset(Part::Advanced);
-                        self.more.profile_switches.clear();
+                        reset_advanced(&mut self.more);
                         self.changed(spot);
                     }
                 }
@@ -1706,6 +1748,20 @@ impl Worker {
                 self.more.sandbox_off = off;
                 self.changed(Spot::Sandbox);
             }
+            Event::CheckUpdates => self.check_updates(),
+            Event::TakeOffer(what, version) => self.take_offer(what, version),
+            Event::GetLauncher => self.get_launcher(),
+            Event::CancelLauncher => self.cancel_launcher(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::PickProfile(index) => self.pick_profile(index),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::PickProfileSetting(index, choice) => self.pick_profile_setting(index, choice),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::ApplyFix => self.apply_fix(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::CopyReport => self.copy_report(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::OpenFullLog => self.open_full_log(),
             #[cfg(any(target_os = "linux", windows))]
             Event::Play => self.begin(Kind::Game),
             #[cfg(target_os = "linux")]
@@ -1750,33 +1806,19 @@ impl Worker {
             Event::OpenBuildSheet => self.open_build_sheet(),
             #[cfg(any(target_os = "linux", windows))]
             Event::CloseBuildSheet => self.close_build_sheet(),
-            // Later rows connect the first five. Only Windows offers a fix that needs
-            // administrator rights.
+            // Only Windows offers a fix that needs administrator rights.
             #[cfg(target_os = "linux")]
-            Event::PickProfile(_)
-            | Event::CopyReport
-            | Event::OpenFullLog
-            | Event::CheckUpdates
-            | Event::PickProfileSetting(..)
-            | Event::Elevate => {}
-            // Later rows connect the first five. The Proton page, which the others come from, is
-            // left out on Windows.
+            Event::Elevate => {}
+            // The Proton page, which these come from, is left out on Windows.
             #[cfg(windows)]
-            Event::PickProfile(_)
-            | Event::CopyReport
-            | Event::OpenFullLog
-            | Event::CheckUpdates
-            | Event::PickProfileSetting(..)
-            | Event::PickProton(_)
-            | Event::ResetWindowsFolder
-            | Event::OpenWinecfg => {}
-            // Later rows connect the first five. The Proton page is left out on macOS, which
-            // starts no game yet and offers no fix that needs administrator rights.
+            Event::PickProton(_) | Event::ResetWindowsFolder | Event::OpenWinecfg => {}
+            // The Proton page is left out on macOS, which starts no game yet: there is no preset to
+            // pick, no crash, and no fix that needs administrator rights.
             #[cfg(not(any(target_os = "linux", windows)))]
             Event::PickProfile(_)
+            | Event::ApplyFix
             | Event::CopyReport
             | Event::OpenFullLog
-            | Event::CheckUpdates
             | Event::PickProfileSetting(..)
             | Event::PickProton(_)
             | Event::ResetWindowsFolder
@@ -1943,10 +1985,11 @@ impl Worker {
         };
         let settings = state.settings().clone();
         let card = self.known_card.as_ref();
-        if kind == Kind::Game {
+        if kind.is_game() {
             // No list is taken and no host asked from here until the game has ended, so the files
             // chosen below are the ones the start records.
             updates.game_started();
+            self.cancel_launcher();
         }
         #[cfg(target_os = "linux")]
         let files = match kind {
@@ -1976,6 +2019,12 @@ impl Worker {
                 self.look_at_builds();
                 return;
             }
+        };
+        let (preset, run) = if kind.is_game() {
+            let (preset, run) = self.planned(&files, &updates);
+            (preset, Some(run))
+        } else {
+            (Vec::new(), None)
         };
         match kind {
             Kind::Game => {
@@ -2021,11 +2070,12 @@ impl Worker {
                 .map(|folder| folder.path.clone())
                 .collect(),
             settings,
+            #[cfg(target_os = "linux")]
             report: self.report.clone().map(|mut report| {
                 report.card.clone_from(&self.known_card);
                 report
             }),
-            display: self.display,
+            preset,
             updates,
             calls: Calls {
                 prepare: self.parts.prepare,
@@ -2046,6 +2096,7 @@ impl Worker {
             proton,
             cancel,
             getting,
+            run,
             started: None,
             stopping: false,
             status: Status::default(),
@@ -2076,6 +2127,59 @@ impl Worker {
             }
             self.refused(kind, words::FAULT.to_owned(), Cause::Start);
         }
+    }
+
+    /// What a game started now gets of the preset the window shows, with the person's changes, and
+    /// what it is started with, for its end.
+    #[cfg(any(target_os = "linux", windows))]
+    fn planned(&self, files: &Files, updates: &Updates) -> (Vec<Setting>, crash::Run) {
+        let computer = self.computer();
+        let launch = updates.with_lists(|lists| {
+            let (_, launch) = play::pick_and_launch(
+                lists.current(),
+                &computer,
+                &self.more.profile,
+                &self.more.profile_switches,
+            );
+            launch
+        });
+        for left_out in &launch.unusable {
+            (self.parts.log)(&format!(
+                "the change of {} is left out: {}",
+                left_out.name, left_out.why
+            ));
+        }
+        let preset = launch
+            .settings
+            .iter()
+            .map(|applied| applied.setting.clone())
+            .collect();
+        #[cfg(target_os = "linux")]
+        let (larp, official, proton) = {
+            let proton = match &self.more.proton {
+                Proton::Installed { path, .. } => folder_name(path),
+                Proton::Tested { .. } | Proton::Unknown { .. } => self.next_versions().1,
+            };
+            match &files.build {
+                Some(build) => {
+                    let name = self.build_name(&build.id);
+                    (format!("{name} {}", build.version), false, proton)
+                }
+                None => (files.larp.version.clone(), true, proton),
+            }
+        };
+        #[cfg(windows)]
+        let (larp, official, proton) = (files.larp.version.clone(), true, "none".to_owned());
+        let run = crash::Run {
+            larp,
+            official,
+            proton,
+            card: self.known_card.clone(),
+            launch: play::with_page_settings(launch, &self.more),
+            computer,
+            choice: self.play_choice(),
+        };
+        (preset, run)
     }
 
     /// The files the game starts from with these settings: the chosen build's for the card the
@@ -2124,6 +2228,7 @@ impl Worker {
                         choice: self.play_choice(),
                         cause,
                     }),
+                    crash: None,
                 });
             }
             #[cfg(target_os = "linux")]
@@ -2254,6 +2359,7 @@ impl Worker {
         let Some(job) = self.job.as_ref().filter(|job| job.number == number) else {
             return;
         };
+        let job_is_game = job.kind.is_game();
         if let Told::Setup(event) = &told
             && self.counts(job, event)
         {
@@ -2269,6 +2375,13 @@ impl Worker {
             // reads the data folder in use, which may be another one by now, and takes the place
             // of one that began before.
             self.look_at_builds();
+        }
+        if matches!(told, Told::Unready)
+            && job_is_game
+            && let Some(updates) = &self.updates
+            && let Err(error) = updates.take_back()
+        {
+            self.log("going back to the versions before", &error);
         }
         let Some(job) = self.job.as_mut() else {
             return;
@@ -2286,7 +2399,12 @@ impl Worker {
                 }
                 job.getting.take(event);
             }
-            Told::Started(started) => job.started = Some(started),
+            Told::Started(started) => {
+                job.started = Some(started);
+                self.screen.last_game = None;
+            }
+            // Its sentence follows.
+            Told::Unready => {}
             #[cfg(target_os = "linux")]
             Told::Reach(Reach { way, reached }) => {
                 let lost = match way {
@@ -2306,6 +2424,9 @@ impl Worker {
                 job.status = status;
             }
             Told::Ended(outcome) => {
+                let run = job.run.take();
+                let crash = run.and_then(|run| self.crashed(run, &outcome));
+                self.screen.last_game = outcome.ran.as_ref().map(words::last_game);
                 let stage = match outcome.ending.verdict {
                     #[cfg(target_os = "linux")]
                     Verdict::Stopped => match &outcome.breach {
@@ -2320,6 +2441,7 @@ impl Worker {
                 self.after = Some(After {
                     stage,
                     failure: None,
+                    crash,
                 });
                 self.finish();
             }
@@ -2349,6 +2471,7 @@ impl Worker {
         {
             updates.game_ended();
         }
+        self.take_waiting_offers();
         if job.close_after {
             self.screen.close = true;
         }
@@ -2359,6 +2482,7 @@ impl Worker {
     /// The window is gone: the game it started ends with it, and so does anything getting ready.
     #[cfg(any(target_os = "linux", windows))]
     fn quit(&mut self) {
+        self.cancel_launcher();
         if let Some(job) = &self.job {
             job.cancel.cancel();
             if let Some(started) = &job.started
@@ -2369,15 +2493,23 @@ impl Worker {
         }
     }
 
-    /// The window is gone. macOS started nothing that would outlive it.
+    /// The window is gone. macOS started nothing else that would outlive it.
     #[cfg(not(any(target_os = "linux", windows)))]
-    fn quit(&self) {}
+    fn quit(&self) {
+        self.cancel_launcher();
+    }
 
     /// A change in Settings, made with the control at `spot`: kept like the others.
     fn changed(&mut self, spot: Spot) {
         self.touched = true;
         self.save();
         self.unsaved_spot = self.unsaved.then_some(spot);
+        // The running check follows the switch, whether or not the change could be saved.
+        if matches!(spot, Spot::DailyCheck | Spot::Recommended(Section::Updates))
+            && let Some(updates) = &self.updates
+        {
+            updates.set_daily(self.more.daily_update_check);
+        }
         // The sandbox's own conditions, the Proton build's size and what is still to download are
         // asked again when what the check judges changed.
         #[cfg(target_os = "linux")]
@@ -2674,6 +2806,7 @@ impl Worker {
                 self.state = Some(state);
                 self.state_problem = None;
                 self.data_folder_problem = None;
+                self.cancel_launcher();
                 // Bytes a download held and what the last check counted belong to the old folder.
                 #[cfg(any(target_os = "linux", windows))]
                 {
@@ -2774,38 +2907,55 @@ impl Worker {
         }
     }
 
+    /// The versions of larp's official release for this computer's card, and of the tested Proton,
+    /// that the next start uses: those the signed list names, until the person has others.
+    fn next_versions(&self) -> (Option<String>, String) {
+        #[cfg(any(target_os = "linux", windows))]
+        let maker = self.known_card.as_ref().and_then(CardMaker::of);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let maker = None;
+        match (&self.updates, &self.lists) {
+            (Some(updates), _) => updates.with_start(maker, |_, next| {
+                (next.larp.map(|larp| larp.version), next.proton.version)
+            }),
+            (None, Some(lists)) => {
+                let list = lists.current();
+                let larp = Larp::for_card(&list.larp, SYSTEM, maker);
+                (
+                    larp.map(|larp| larp.version.clone()),
+                    list.proton.version.clone(),
+                )
+            }
+            (None, None) => (None, String::new()),
+        }
+    }
+
     /// Settings as `more` holds them.
     fn more_shown(&self) -> More {
         let settings = &self.more;
         let recommended = |part: Part| {
             let mut recommended = settings.clone();
-            recommended.reset(part);
             if part == Part::Advanced {
-                recommended.profile_switches.clear();
+                reset_advanced(&mut recommended);
+            } else {
+                recommended.reset(part);
             }
             recommended == *settings
         };
+        let (larp_version, tested_proton) = self.next_versions();
         #[cfg(target_os = "linux")]
-        let (proton, proton_version) = self.proton_shown(!recommended(Part::Proton));
+        let (proton, proton_version) = self.proton_shown(!recommended(Part::Proton), tested_proton);
         // The Proton page is Linux's alone.
         #[cfg(not(target_os = "linux"))]
-        let (proton, proton_version) = (shown::ProtonSettings::default(), None);
-        // The larp the signed list names for this system and this computer's card.
-        #[cfg(any(target_os = "linux", windows))]
-        let card_maker = self
-            .report
-            .as_ref()
-            .and_then(|report| report.card.as_ref())
-            .and_then(CardMaker::of);
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let card_maker = None;
-        let system = match Platform::THIS {
-            Platform::Linux => System::Linux,
-            Platform::Windows => System::Windows,
-            Platform::MacOs => System::MacOs,
+        let (proton, proton_version) = {
+            drop(tested_proton);
+            (shown::ProtonSettings::default(), None)
         };
-        let larp_version =
-            Larp::for_card(&self.larps, system, card_maker).map(|larp| larp.version.clone());
+        #[cfg(any(target_os = "linux", windows))]
+        let profile = self.profile_settings();
+        // Nothing starts with a preset on macOS yet.
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let profile = Vec::new();
         #[cfg(target_os = "linux")]
         let verdicts = self.extra_verdicts();
         // No sandbox judges extra folders elsewhere.
@@ -2837,15 +2987,17 @@ impl Worker {
             updates: shown::UpdateSettings {
                 larp: larp_version,
                 proton: proton_version,
+                news: self.update_news(),
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
+                offers: self.offers_shown(),
+                new_launcher: self.new_launcher_shown(),
                 ..shown::UpdateSettings::default()
             },
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.
                 sandbox_off: Platform::THIS == Platform::Linux && settings.sandbox_off,
-                // The picture profile's settings come with the presets.
-                profile: Vec::new(),
+                profile,
                 changed: !recommended(Part::Advanced),
             },
             window: shown::WindowSettings {
@@ -2859,9 +3011,13 @@ impl Worker {
     }
 
     /// The Proton section as Settings hold it, `changed` from the recommended values, with the
-    /// version of the Proton in use.
+    /// version of the Proton in use. `tested` is the version of the one the signed list names.
     #[cfg(target_os = "linux")]
-    fn proton_shown(&self, changed: bool) -> (shown::ProtonSettings, Option<String>) {
+    fn proton_shown(
+        &self,
+        changed: bool,
+        tested: String,
+    ) -> (shown::ProtonSettings, Option<String>) {
         let settings = &self.more;
         let option = |name: &str| {
             settings
@@ -2875,7 +3031,7 @@ impl Worker {
             refused: build.refused.clone(),
         });
         let builds: Vec<ProtonBuild> = [ProtonBuild {
-            name: self.tested_proton.clone(),
+            name: tested,
             refused: None,
         }]
         .into_iter()
@@ -3427,6 +3583,7 @@ impl Worker {
             .iter()
             .filter(|problem| !matches!(problem, Problem::LowVideoMemory { .. }))
             .find_map(|problem| self.advice_on(problem))
+            .or_else(|| Some(Stage::Advised(self.update_advice()?).into()))
     }
 
     /// The advice on a problem of the last report.
@@ -3480,35 +3637,6 @@ impl Worker {
             return Some(Stage::Advised(words::NOT_SAVED.to_owned()));
         }
         self.recovered.clone().map(Stage::Advised)
-    }
-
-    /// The line for a card with less video memory than the preset needs at the size the game is
-    /// started with: the preset the person chose, else the one picked as Play picks it. It advises
-    /// and stops nothing, and says nothing where the card's memory is unknown.
-    #[cfg(any(target_os = "linux", windows))]
-    fn short_memory(&self) -> Option<String> {
-        let report = self.report.as_ref()?;
-        let threads = play::window_threads();
-        let computer = match (report.card.as_ref(), self.known_card.as_ref()) {
-            (None, Some(card)) => {
-                let mut report = report.clone();
-                report.card = Some(card.clone());
-                play::preset_computer(Some(&report), self.display, threads)
-            }
-            _ => play::preset_computer(Some(report), self.display, threads),
-        };
-        self.updates.as_ref()?.with_lists(|lists| {
-            let (picked, launch) = play::pick_and_launch(
-                lists.current(),
-                &computer,
-                &self.more.profile,
-                &self.more.profile_switches,
-            );
-            let picked = picked?;
-            let launch = play::with_page_settings(launch, &self.more);
-            let short = preset::short(&computer, picked.preset, &launch)?;
-            Some(words::short(&picked, &short))
-        })
     }
 
     /// What keeps Play from starting anything: the settings, then the system check and what it
@@ -3642,6 +3770,8 @@ impl Worker {
         #[cfg(any(target_os = "linux", windows))]
         {
             self.screen.builds = self.builds_shown();
+            self.screen.picture = self.picture_shown();
+            self.screen.crash = self.crash_shown();
         }
         self.screen.ready = self.readiness();
         #[cfg(target_os = "linux")]
@@ -3745,6 +3875,14 @@ fn same_build(one: &Proton, other: &Proton) -> bool {
     }
 }
 
+/// Sets back what the Advanced page holds: the sandbox, the preset picked for the computer and the
+/// single changes to it.
+fn reset_advanced(settings: &mut Settings) {
+    settings.reset(Part::Advanced);
+    settings.profile = Profile::automatic();
+    settings.profile_switches.clear();
+}
+
 /// Sets a Wayland driver option to 1, or removes it.
 fn switch_option(settings: &mut Settings, name: &str, on: bool) {
     if on {
@@ -3815,6 +3953,30 @@ fn folder_origin(place: FolderPlace) -> Origin {
     }
 }
 
+/// 2026-12-22, a day on which no list of the tests is stale.
+#[cfg(test)]
+pub(crate) fn test_day() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_hours(499_416)
+}
+
+/// The person the tests' reports leave out.
+#[cfg(test)]
+pub(crate) fn test_person() -> Person {
+    Person {
+        user: "zebra".to_owned(),
+        host: "stripes".to_owned(),
+        home: PathBuf::from("/home/zebra"),
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/launcher/updates.rs"]
+mod update_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../tests/unit/launcher/crash.rs"]
+mod crash_tests;
+
 #[cfg(all(test, windows))]
 #[path = "../../tests/unit/launcher/heap.rs"]
 mod heap_tests;
@@ -3878,6 +4040,10 @@ mod tests {
                 )
                 .unwrap(),
             )),
+            update_events: None,
+            clock: test_day,
+            download_folder: None,
+            person: test_person(),
             look_up: no_look_up(),
             install_build: no_install(),
         };
@@ -4879,7 +5045,7 @@ mod tests {
         (receiver, told)
     }
 
-    fn parts_on(root: &Path, folders: Folders, updates: Arc<Updates>) -> Parts {
+    pub(super) fn parts_on(root: &Path, folders: Folders, updates: Arc<Updates>) -> Parts {
         Parts {
             folders: Ok(folders),
             home: Some(root.to_owned()),
@@ -4902,6 +5068,10 @@ mod tests {
             winecfg: |_, _, _, _, _, _| Err(SetupError::Cancelled),
             start: |_, _, _| Err(launch::StartError::AlreadyRunning),
             updates: Some(updates),
+            update_events: None,
+            clock: test_day,
+            download_folder: None,
+            person: test_person(),
             look_up: no_look_up(),
             install_build: no_install(),
         }

@@ -65,16 +65,16 @@ impl Drop for Scratch {
 }
 
 /// A key pair without a password, in a folder of its own.
-struct Key {
+pub(crate) struct Key {
     folder: Scratch,
     /// As a list names it.
-    public: String,
+    pub(crate) public: String,
     /// The key number as `minisign` writes it in the comment of the public key.
     number: String,
 }
 
 impl Key {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let folder = Scratch::new("key");
         minisign(
             &folder,
@@ -92,7 +92,7 @@ impl Key {
         }
     }
 
-    fn sign(&self, list: &[u8]) -> Vec<u8> {
+    pub(crate) fn sign(&self, list: &[u8]) -> Vec<u8> {
         fs::write(self.folder.path().join("sixstar.json"), list).unwrap();
         minisign(
             &self.folder,
@@ -184,13 +184,13 @@ fn fix(id: &str) -> Value {
 }
 
 /// A host whose files a test puts there, and every request it got.
-struct Host {
+pub(crate) struct Host {
     files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     server: Server,
 }
 
 impl Host {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::answering(|_, _| None)
     }
 
@@ -214,7 +214,7 @@ impl Host {
         Self { files, server }
     }
 
-    fn put(&self, name: &str, bytes: &[u8]) {
+    pub(crate) fn put(&self, name: &str, bytes: &[u8]) {
         self.files
             .lock()
             .unwrap()
@@ -222,24 +222,24 @@ impl Host {
     }
 
     /// Puts the list under `name` with its signature beside it.
-    fn put_list(&self, name: &str, list: &Value, key: &Key) {
+    pub(crate) fn put_list(&self, name: &str, list: &Value, key: &Key) {
         let bytes = list.to_string().into_bytes();
         self.put(&format!("{name}.minisig"), &key.sign(&bytes));
         self.put(name, &bytes);
     }
 
-    fn address(&self) -> String {
+    pub(crate) fn address(&self) -> String {
         format!("http://{}/", self.server.door)
     }
 
-    fn paths(&self) -> Vec<String> {
+    pub(crate) fn paths(&self) -> Vec<String> {
         let requests = self.server.requests();
         requests.into_iter().map(|request| request.path).collect()
     }
 }
 
 /// The address of a port nothing listens on.
-fn gone() -> String {
+pub(crate) fn gone() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/", listener.local_addr().unwrap());
     drop(listener);

@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use slint::platform::software_renderer::SoftwareRenderer;
 use slint::platform::{
-    self, Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent, WindowProperties,
+    self, Clipboard, Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent,
+    WindowProperties,
 };
 use slint::{
     LogicalPosition, LogicalSize, PhysicalSize, PlatformError, Rgba8Pixel, SharedString, Window,
@@ -124,6 +125,7 @@ pub(crate) struct HeadlessWindow {
     size: Cell<PhysicalSize>,
     request: RefCell<Option<Request>>,
     clock: Cell<Duration>,
+    clipboard: RefCell<Option<String>>,
 }
 
 impl HeadlessWindow {
@@ -135,10 +137,16 @@ impl HeadlessWindow {
             size: Cell::default(),
             request: RefCell::default(),
             clock: Cell::default(),
+            clipboard: RefCell::default(),
         });
         platform::set_platform(Box::new(HeadlessPlatform(Rc::clone(&window))))
             .expect("one headless window per thread");
         window
+    }
+
+    /// What the window put on the clipboard since the last call.
+    pub(crate) fn copied(&self) -> Option<String> {
+        self.clipboard.take()
     }
 
     /// Gives the window this many screen pixels without drawing it.
@@ -292,5 +300,11 @@ impl Platform for HeadlessPlatform {
 
     fn duration_since_start(&self) -> Duration {
         self.0.clock.get()
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if clipboard == Clipboard::DefaultClipboard {
+            self.0.clipboard.replace(Some(text.to_owned()));
+        }
     }
 }

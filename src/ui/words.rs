@@ -15,7 +15,6 @@ use std::time::SystemTime;
 
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::builds::{InstallError, LookupError};
-#[cfg(any(target_os = "linux", windows))]
 use crate::engine::fetch::FetchError;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::find::join::JoinError;
@@ -26,15 +25,20 @@ use crate::engine::hardware;
 use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
-use crate::engine::preset::{Picked, Reason, Short};
+use crate::engine::list::{Date, Recompile, Refused};
+use crate::engine::preset::{self, Picked, Reason, Short};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::LogError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
+use crate::engine::update::{Checked, LauncherError};
+use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
-use crate::ui::screen::{BuildWork, Ending, Platform, Progress, Source, UntestedCard, Which};
+use crate::ui::screen::{
+    BuildWork, Ending, Offered, Platform, Progress, Section, Source, UntestedCard, Which,
+};
 #[cfg(target_os = "linux")]
 use crate::ui::view::printable;
 
@@ -974,7 +978,6 @@ pub(crate) fn build_not_installed(name: &str) -> String {
 }
 
 /// The host of an address, for a sentence that names where a download comes from.
-#[cfg(any(target_os = "linux", windows))]
 fn host_of(address: &str) -> Option<String> {
     let address = reqwest::Url::parse(address).ok()?;
     address.host_str().map(str::to_owned)
@@ -1309,7 +1312,6 @@ fn disk_full(label: &str) -> String {
 }
 
 /// G18 and J8.
-#[cfg(any(target_os = "linux", windows))]
 const DATA_FOLDER_UNWRITABLE: &str = "Can't write to the data folder. Choose a different one in \
                                       More settings.";
 
@@ -1642,6 +1644,409 @@ pub(crate) fn ending(ending: Ending) -> &'static str {
         Ending::Closed => "The game closed normally.",
         Ending::Crashed => "The game crashed.",
     }
+}
+
+/// R11: larp's own words for how it ended.
+pub(crate) fn meaning(known: watch::Known) -> String {
+    format!("larp says: {}", known.larp_words())
+}
+
+/// R12: the name of the button that changes the setting of this name, as Settings names it, and
+/// starts again.
+pub(crate) fn fix_name(setting: &str) -> String {
+    format!("Change {setting} and play again")
+}
+
+/// The same in a button's capitals, which leave the setting's name as it is.
+pub(crate) fn fix_button(setting: &str) -> String {
+    format!("CHANGE {setting} AND PLAY AGAIN")
+}
+
+/// R14, once the report of a crash is on the clipboard.
+pub(crate) const REPORT_COPIED: &str = "Copied, with your user name, computer name and home \
+                                        folder removed where found. Check it before sharing.";
+
+/// R16, or as much of it as larp's log told.
+pub(crate) fn last_game(ran: &watch::Summary) -> String {
+    let watch::Summary {
+        average, lowest, ..
+    } = ran;
+    match ran.video_memory {
+        Some(mebibytes) => format!(
+            "Last game: {average:.0} FPS average, {lowest:.0} FPS lowest, {} of video memory. \
+             Generated frames excluded.",
+            amount(mebibytes.saturating_mul(MIB))
+        ),
+        // PLACEHOLDER(copy): the last game's frames where larp's log names no video memory.
+        None => format!(
+            "Last game: {average:.0} FPS average, {lowest:.0} FPS lowest. Generated frames \
+             excluded."
+        ),
+    }
+}
+
+/// An amount of memory as it is sold: to the nearest whole GB.
+pub(crate) fn whole_gb(bytes: u64) -> u32 {
+    u32::try_from(bytes.saturating_add(GIB / 2) / GIB).unwrap_or(u32::MAX)
+}
+
+fn memory_sold(bytes: u64) -> String {
+    match whole_gb(bytes) {
+        0 => amount(bytes),
+        gigabytes => format!("{gigabytes}{NO_BREAK_SPACE}GB"),
+    }
+}
+
+/// P2 and P3.
+pub(crate) fn preset_advice(advice: preset::Advice) -> String {
+    match advice {
+        preset::Advice::LittleRam(ram) => format!(
+            "With {} of RAM, busy scenes can stutter. Close other programs while playing.",
+            memory_sold(ram)
+        ),
+        preset::Advice::FewThreads(threads) => {
+            format!("With {threads} CPU threads, busy scenes can stutter.")
+        }
+    }
+}
+
+/// U19: the chosen preset of the id `gone` is on the list no more, and `new` counts.
+pub(crate) fn preset_gone(gone: &str, new: &str) -> String {
+    // The list that named it is gone too: an id is the name in small letters.
+    let old: Vec<String> = gone
+        .split('-')
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(letters).collect()
+            })
+        })
+        .collect();
+    format!(
+        "{} is no longer available. {new} was picked for your card.",
+        old.join(" ")
+    )
+}
+
+/// Under the preset's name where no card decided it.
+pub(crate) fn unknown_card(card: Option<&str>) -> String {
+    // PLACEHOLDER(copy): why the lightest preset was picked.
+    match card {
+        Some(card) => format!("{card} of unknown memory: lightest preset."),
+        None => "Unknown card: lightest preset.".to_owned(),
+    }
+}
+
+/// The frames of the preset, marked as an estimate on another card than the one measured.
+pub(crate) fn frames(frames: &preset::Frames) -> String {
+    let preset::Frames {
+        frames,
+        card,
+        measured,
+        ..
+    } = frames;
+    // PLACEHOLDER(copy): the measured frames of the preset, on this card and on another one.
+    if *measured {
+        format!("{frames:.0} FPS average, measured on this card ({card}).")
+    } else {
+        format!("Estimate: {frames:.0} FPS average, measured on {card}.")
+    }
+}
+
+/// The low-memory box under the preset.
+pub(crate) fn low_memory(short: &Short) -> String {
+    // PLACEHOLDER(copy): the box for a card with less video memory than the preset needs.
+    format!(
+        "Only {} of video memory; {} is recommended.",
+        size(short.found, Round::Down),
+        size(u64::from(short.needed) << 20, Round::Up)
+    )
+}
+
+/// The computer the preset is picked for, as far as the check could read it; `None` when it read
+/// nothing.
+pub(crate) fn computer(computer: &preset::Computer) -> Option<String> {
+    // PLACEHOLDER(copy): the computer's card, its video memory, the RAM, the processor's threads
+    // and the display.
+    let card = computer.card.as_ref();
+    let facts: Vec<String> = [
+        card.map(|card| card.name.clone()),
+        card.and_then(|card| card.video_memory)
+            .map(|memory| format!("{} VRAM", memory_sold(memory))),
+        computer.ram.map(|ram| format!("{} RAM", memory_sold(ram))),
+        computer.threads.map(|threads| format!("{threads} threads")),
+        computer
+            .display
+            .map(|display| format!("{}x{}", display.width, display.height)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!facts.is_empty()).then(|| format!("Your PC: {}.", facts.join(", ")))
+}
+
+/// P4.
+pub(crate) fn unusable_change(setting: &str) -> String {
+    format!("Your change to {setting} isn't supported in this version.")
+}
+
+/// U1.
+pub(crate) const CHECKING_UPDATES: &str = "Checking for updates.";
+/// U6.
+pub(crate) const NEWER_SIXSTAR_NEEDED: &str =
+    "Latest updates require a newer SixStar. Download it from the SixStar page.";
+/// U8.
+pub(crate) const UPDATES_DAMAGED: &str =
+    "Saved updates are damaged. Using the built-in ones. Press Check now to get fresh ones.";
+/// U10.
+pub(crate) const UNKNOWN_SETTINGS: &str = "Some new presets or fixes require a newer SixStar.";
+/// U23.
+pub(crate) const ANSWER_NOT_SAVED: &str = "Couldn't save your answer.";
+/// U14.
+const ALL_SHADERS_AGAIN: &str = "All shaders compile again on next launch (10-30min).";
+/// U14, for a part of them.
+const SOME_SHADERS_AGAIN: &str = "Some shaders compile again on next launch.";
+/// U13, for a version larp calls a test build.
+const TEST_BUILD: &str = "larp marks it as a test build.";
+
+/// U9.
+pub(crate) fn no_updates_since(date: Date) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let Date { year, month, day } = date;
+    let date = usize::from(month)
+        .checked_sub(1)
+        .and_then(|month| MONTHS.get(month))
+        .map_or_else(
+            || format!("{year}-{month:02}-{day:02}"),
+            |month| format!("{day} {month} {year}"),
+        );
+    format!("No updates received since {date}. Check your network, then press Check now.")
+}
+
+/// How a check for updates ended, U2 to U7, U11 and U12. `waiting`: versions the person can take
+/// stand beside it, so not everything is up to date. `daily`: the next check comes by itself.
+/// `None` where those versions alone are the news.
+pub(crate) fn checked(
+    checked: &Checked,
+    waiting: bool,
+    daily: bool,
+    now: SystemTime,
+) -> Option<String> {
+    let retrying = |sentence: &str| {
+        if daily {
+            format!("{sentence} Retrying tomorrow.")
+        } else {
+            sentence.to_owned()
+        }
+    };
+    Some(match checked {
+        Checked::New(news) => {
+            let presets = news.presets.then(|| "new presets".to_owned());
+            let fixes = match news.fixes {
+                0 => None,
+                1 => Some("1 crash fix".to_owned()),
+                count => Some(format!("{count} crash fixes")),
+            };
+            // PLACEHOLDER(copy): what a newer list brought, in U2.
+            let what: Vec<String> = presets.into_iter().chain(fixes).collect();
+            let what = match (what.as_slice(), waiting) {
+                ([], true) => return None,
+                ([], false) => "the update list".to_owned(),
+                (what, _) => what.join(", "),
+            };
+            format!("Updated today: {what}! Applies from the next launch.")
+        }
+        Checked::UpToDate { at } => {
+            let when = ago(*at, now).to_lowercase();
+            if waiting {
+                // PLACEHOLDER(copy): nothing newer was found while a version waits to be taken.
+                format!("Last checked {when}.")
+            } else {
+                format!("You're all up to date. Last checked {when}.")
+            }
+        }
+        Checked::Refused(refusals) => {
+            let one = |is: fn(&Refused) -> bool| refusals.iter().any(|refusal| is(&refusal.why));
+            if one(|why| matches!(why, Refused::NewerFormat { .. })) {
+                NEWER_SIXSTAR_NEEDED.to_owned()
+            } else if one(|why| {
+                matches!(
+                    why,
+                    Refused::NotKept { .. } | Refused::KeptUnreadable { .. }
+                )
+            }) {
+                "Couldn't save updates to the settings folder.".to_owned()
+            } else if one(|why| {
+                matches!(
+                    why,
+                    Refused::NoSignature
+                        | Refused::BadSignature
+                        | Refused::ForeignKey
+                        | Refused::Changed
+                )
+            }) {
+                "The update list has an invalid signature and was ignored.".to_owned()
+            } else {
+                // PLACEHOLDER(copy): U5 with the daily check off, as U11 has it.
+                retrying("Can't read the update list.")
+            }
+        }
+        Checked::NoAnswer { .. } => retrying("No update server responded."),
+        Checked::AfterTheGame => "Updates are checked after the game ends.".to_owned(),
+    })
+}
+
+/// The name of what an offer brings.
+pub(crate) fn offered(what: Offered) -> &'static str {
+    match what {
+        Offered::Larp => OFFICIAL_BUILD,
+        Offered::Proton => "Proton",
+    }
+}
+
+/// U13.
+pub(crate) fn offer(what: Offered, version: &str) -> String {
+    format!(
+        "A new version of {} is available ({version})! Install update?",
+        offered(what)
+    )
+}
+
+/// U14 and what larp calls a test build, under U13.
+pub(crate) fn offer_notes(shaders: Recompile, test_build: bool) -> String {
+    let shaders = match shaders {
+        Recompile::Full => Some(ALL_SHADERS_AGAIN),
+        Recompile::Partial => Some(SOME_SHADERS_AGAIN),
+        Recompile::None => None,
+    };
+    [test_build.then_some(TEST_BUILD), shaders]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// PLACEHOLDER(copy): under an offer the person took while the game runs.
+pub(crate) const OFFER_WAITS: &str = "Installs after the game ends.";
+
+/// Beside Play once an offer is taken: Play brings it.
+pub(crate) fn offer_taken(what: Offered, version: &str) -> String {
+    // PLACEHOLDER(copy): what Play installs next.
+    format!("Press Play to install {} {version}.", offered(what))
+}
+
+/// What a screen reader calls the button of an offer.
+pub(crate) fn install_name(what: Offered, version: &str) -> String {
+    // PLACEHOLDER(copy): the name of an offer's button.
+    format!("Install {} {version}", offered(what))
+}
+
+/// U15.
+pub(crate) fn new_launcher(version: &str, news: &str) -> String {
+    format!("A new version of SixStar is available ({version})! {news}")
+}
+
+/// U15-download with its size.
+pub(crate) fn download(bytes: u64) -> String {
+    // PLACEHOLDER(copy): the button that downloads the newer launcher, naming the download.
+    format!("DOWNLOAD {}", size_of_download(bytes))
+}
+
+// PLACEHOLDER(copy): what a screen reader calls the two buttons of the newer launcher.
+pub(crate) const DOWNLOAD_NAME: &str = "Download the new SixStar";
+pub(crate) const CANCEL_DOWNLOAD_NAME: &str = "Cancel the download";
+
+/// The name of a part of Settings in its list.
+pub(crate) fn section(section: Section) -> &'static str {
+    // PLACEHOLDER(copy): the names Graphics, Sources, Storage and those of the parts about the
+    // window.
+    match section {
+        Section::Graphics => "Graphics",
+        Section::Proton => "Proton",
+        Section::Folders => "Folders",
+        Section::Updates => "Updates",
+        Section::Sources => "Sources",
+        Section::Advanced => "Advanced",
+        Section::Storage => "Storage",
+        Section::KeyBindings => "Key bindings",
+        Section::ReleaseNotes => "Release notes",
+        Section::AddToSteam => "Add to Steam",
+        Section::InterfaceSize => "Interface size",
+        Section::StartMaximized => "Start maximized",
+    }
+}
+
+/// U16.
+pub(crate) fn getting_launcher(version: &str, percent: u8) -> String {
+    format!("Getting SixStar {version}: {percent}%.")
+}
+
+/// U17, as it stands while the new launcher is a file beside this one.
+pub(crate) fn launcher_saved(version: &str, folder: &Path, home: Option<&Path>) -> String {
+    // PLACEHOLDER(copy): the approved sentence for a launcher that replaces its own file does not
+    // hold for one that is only downloaded.
+    format!(
+        "SixStar {version} saved to {}. Close this window and start the shiny new file.",
+        shown_path(folder, home)
+    )
+}
+
+/// U21.
+pub(crate) fn no_launcher_file(version: &str) -> String {
+    format!("No SixStar {version} download for this system yet.")
+}
+
+/// U18, U21 and U22, or why the download did not come. `None` for one the person cancelled.
+pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Option<String> {
+    Some(match error {
+        LauncherError::NoFile => FAULT.to_owned(),
+        LauncherError::Damaged { version, .. } => {
+            format!("The SixStar {version} download was corrupted and deleted.")
+        }
+        LauncherError::Place { path, .. } => {
+            let folder = path.parent().unwrap_or(path);
+            format!("Couldn't save to {}.", shown_path(folder, home))
+        }
+        LauncherError::Fetch { source, version } => match source {
+            FetchError::Cancelled => return None,
+            FetchError::NoConnection { address, .. } | FetchError::Status { address, .. } => {
+                host_of(address).map_or_else(
+                    || FAULT.to_owned(),
+                    |host| format!("{host} is unreachable. Check your network."),
+                )
+            }
+            // PLACEHOLDER(copy): the download of the newer launcher broke off.
+            FetchError::Cut { .. } => {
+                format!("The SixStar {version} download was cut off. Try again.")
+            }
+            FetchError::Busy { .. } => {
+                format!("Another SixStar window is getting SixStar {version}.")
+            }
+            FetchError::NoSpace { .. } | FetchError::DiskFull { .. } => {
+                "The data folder's drive is full.".to_owned()
+            }
+            FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+            FetchError::WrongSize { .. }
+            | FetchError::WrongSha256 { .. }
+            | FetchError::Archive { .. }
+            | FetchError::NotHttps { .. }
+            | FetchError::BadName { .. }
+            | FetchError::NoAddress { .. } => FAULT.to_owned(),
+        },
+    })
 }
 
 /// Who says that a profile's setting is right.
@@ -2633,6 +3038,97 @@ mod tests {
             "SixStar can't find its settings folder. Start it from your \
              desktop's menu."
         );
+    }
+
+    /// U17, U18 and U22, and a download that broke off; one the person cancelled says nothing.
+    #[test]
+    fn every_end_of_the_new_launchers_download_has_its_sentence() {
+        let home = Path::new("/home/someone");
+        assert_eq!(
+            launcher_saved("0.2.0", &home.join("Downloads"), Some(home)),
+            "SixStar 0.2.0 saved to ~/Downloads. Close this window and start the shiny new file."
+        );
+        let version = || "0.2.0".to_owned();
+        let address = || "https://one.example/sixstar".to_owned();
+        let fetch = |source| LauncherError::Fetch {
+            version: version(),
+            source,
+        };
+        for (error, sentence) in [
+            (
+                LauncherError::Damaged {
+                    version: version(),
+                    source: FetchError::Cancelled,
+                },
+                Some("The SixStar 0.2.0 download was corrupted and deleted."),
+            ),
+            (
+                LauncherError::Place {
+                    version: version(),
+                    path: home.join("Downloads/sixstar"),
+                    source: std::io::ErrorKind::PermissionDenied.into(),
+                },
+                Some("Couldn't save to ~/Downloads."),
+            ),
+            (
+                fetch(FetchError::NoConnection {
+                    address: address(),
+                    detail: "gone".to_owned(),
+                }),
+                Some("one.example is unreachable. Check your network."),
+            ),
+            (
+                fetch(FetchError::DiskFull {
+                    path: home.to_owned(),
+                }),
+                Some("The data folder's drive is full."),
+            ),
+            (fetch(FetchError::Cancelled), None),
+        ] {
+            assert_eq!(launcher_error(&error, Some(home)).as_deref(), sentence);
+        }
+    }
+
+    /// What the preset's lines and the last game's say where a fact is missing, or was measured on
+    /// this very card.
+    #[test]
+    fn missing_facts_are_left_out() {
+        let ran = watch::Summary {
+            seconds: 10.0,
+            average: 59.6,
+            lowest: 41.2,
+            one_percent_low: None,
+            frames: None,
+            video_memory: None,
+        };
+        assert_eq!(
+            last_game(&ran),
+            "Last game: 60 FPS average, 41 FPS lowest. Generated frames excluded."
+        );
+        assert_eq!(computer(&preset::Computer::default()), None);
+        let ram_alone = preset::Computer {
+            ram: Some(15 * GIB + (GIB / 2)),
+            ..preset::Computer::default()
+        };
+        assert_eq!(
+            computer(&ram_alone).as_deref(),
+            Some("Your PC: 16\u{a0}GB RAM.")
+        );
+        assert_eq!(
+            preset_advice(preset::Advice::LittleRam(512 << 20)),
+            "With 1\u{a0}GB of RAM, busy scenes can stutter. Close other programs while playing."
+        );
+        let measured = preset::Frames {
+            frames: 87.4,
+            card: "One card".to_owned(),
+            machine: "a bench".to_owned(),
+            measured: true,
+        };
+        assert_eq!(
+            frames(&measured),
+            "87 FPS average, measured on this card (One card)."
+        );
+        assert_eq!(unknown_card(None), "Unknown card: lightest preset.");
     }
 
     #[test]

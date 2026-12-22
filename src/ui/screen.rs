@@ -34,6 +34,10 @@ pub struct Screen {
     pub untested_card: Option<UntestedCard>,
     /// The button beside the advice in front that fixes it with administrator rights.
     pub elevate: Elevate,
+    /// What the panel after a crash says beside the log's lines and offers.
+    pub crash: CrashNews,
+    /// How the last game ran, in one sentence, until the next one starts.
+    pub last_game: Option<String>,
 }
 
 impl Default for Screen {
@@ -55,8 +59,32 @@ impl Default for Screen {
             platform: Platform::THIS,
             untested_card: None,
             elevate: Elevate::default(),
+            crash: CrashNews::default(),
+            last_game: None,
         }
     }
+}
+
+/// What is known of a crash.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CrashNews {
+    /// What larp documents for its exit code or its last words.
+    pub meaning: Option<String>,
+    /// The cause of a known crash, with what the person can do where no button does it.
+    pub cause: Option<String>,
+    /// The one setting whose change ends the crash, as Settings names it: a button changes it and
+    /// starts the game again.
+    pub fix: Option<String>,
+    /// The report the person asked for, which the window puts on the clipboard once.
+    pub report: Option<CopiedReport>,
+}
+
+/// A crash's report for the clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedReport {
+    /// Counts the copies, so that each is put on the clipboard once.
+    pub number: i32,
+    pub text: Arc<str>,
 }
 
 /// A system the launcher runs on. Only Linux runs the game in a sandbox.
@@ -287,6 +315,63 @@ impl Section {
         Self::InterfaceSize,
         Self::StartMaximized,
     ];
+
+    /// Whether it is about the window; every other one is about the game.
+    pub(crate) fn is_of_the_window(self) -> bool {
+        match self {
+            Self::KeyBindings
+            | Self::ReleaseNotes
+            | Self::AddToSteam
+            | Self::InterfaceSize
+            | Self::StartMaximized => true,
+            Self::Graphics
+            | Self::Proton
+            | Self::Folders
+            | Self::Updates
+            | Self::Sources
+            | Self::Advanced
+            | Self::Storage => false,
+        }
+    }
+}
+
+/// The places whose part of the program is still to come, each with what it waits for. The window
+/// leaves out every way to them; a place comes back once it leaves this list.
+pub const TO_COME: [(Page, &str); 8] = [
+    (Page::Mods, "installing and removing the curated mods"),
+    (Page::Saves, "backing up and restoring the game's saves"),
+    (
+        Page::Settings(Section::Graphics),
+        "larp's settings one by one, and presets of the person's own",
+    ),
+    (
+        Page::Settings(Section::Sources),
+        "adding download addresses, list hosts and a larp repository",
+    ),
+    (
+        Page::Settings(Section::Storage),
+        "counting and clearing what the data folder holds",
+    ),
+    (
+        Page::Settings(Section::KeyBindings),
+        "driving the window with keys and pads of the person's choice",
+    ),
+    (
+        Page::Settings(Section::ReleaseNotes),
+        "the notes of each version of the launcher",
+    ),
+    (
+        Page::Settings(Section::AddToSteam),
+        "adding the launcher to Steam's library",
+    ),
+];
+
+impl Page {
+    /// Whether the window shows a way to it.
+    #[must_use]
+    pub fn is_here(self) -> bool {
+        TO_COME.iter().all(|(page, _)| *page != self)
+    }
 }
 
 /// What Settings shows. Each section's `changed` says that it holds other values than the
@@ -314,6 +399,10 @@ pub enum Spot {
     Writable(usize),
     DailyCheck,
     Sandbox,
+    /// The preset on Play.
+    Preset,
+    /// The row at this index into [`AdvancedSettings::profile`].
+    ProfileSetting(usize),
     InterfaceSize,
     StartMaximized,
     /// The section's "Back to recommended".
@@ -430,7 +519,7 @@ pub struct ExtraFolder {
 pub struct UpdateSettings {
     /// This launcher's version.
     pub launcher: String,
-    /// The larp the signed list names for this computer's card, and the chosen Proton build;
+    /// The official larp the next start uses on this computer's card, and the chosen Proton build;
     /// `None` where there is none.
     pub larp: Option<String>,
     pub proton: Option<String>,
@@ -438,6 +527,55 @@ pub struct UpdateSettings {
     pub news: Option<String>,
     pub daily: bool,
     pub changed: bool,
+    /// The newer larp and Proton the person can take. Play shows the first of them too.
+    pub offers: Vec<Offer>,
+    pub new_launcher: Option<NewLauncher>,
+}
+
+/// What an [`Offer`] brings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offered {
+    /// larp's official release, whichever build is chosen.
+    Larp,
+    Proton,
+}
+
+/// A newer version that is installed only once the person takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub what: Offered,
+    pub version: String,
+    /// Its name and version, and the question.
+    pub sentence: String,
+    /// What else to know before taking it; empty where there is nothing.
+    pub notes: String,
+    /// The download, in bytes.
+    pub size: u64,
+    /// The person took it while a game runs: it waits for the game's end.
+    pub waits: bool,
+    /// Why the last press did not take it.
+    pub problem: Option<String>,
+}
+
+/// A newer version of this launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewLauncher {
+    pub sentence: String,
+    /// How far its download is, or how it ended.
+    pub line: Option<String>,
+    /// The line says why it failed.
+    pub failed: bool,
+    pub action: LauncherAction,
+}
+
+/// What the button beside a newer launcher does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LauncherAction {
+    /// There is no button: the file is there, or none can be had now.
+    None,
+    /// Downloads this many bytes.
+    Get(u64),
+    Cancel,
 }
 
 impl Default for UpdateSettings {
@@ -450,6 +588,8 @@ impl Default for UpdateSettings {
             news: None,
             daily: true,
             changed: false,
+            offers: Vec::new(),
+            new_launcher: None,
         }
     }
 }
@@ -470,6 +610,8 @@ pub struct ProfileSetting {
     /// Index into `choices`; one past the end stands for the last.
     pub chosen: usize,
     pub source: Source,
+    /// Why the person's change does not reach the game.
+    pub problem: Option<String>,
 }
 
 /// Who says that a profile's setting is right.
@@ -767,6 +909,16 @@ pub struct Picture {
     /// Index into `profiles`; one past the end stands for the last.
     pub chosen: usize,
     pub reason: Reason,
+    /// The chosen profile's own line, under its name.
+    pub line: Option<String>,
+    /// The warning that the card has less video memory than the profile needs.
+    pub short: Option<String>,
+    /// The frames measured for the profile, with the card they were measured on.
+    pub frames: Option<String>,
+    /// What the computer lacks for busy scenes, and a chosen profile that is gone.
+    pub advice: Vec<String>,
+    /// The computer the profile is picked for.
+    pub computer: Option<String>,
 }
 
 /// Why the profile was chosen.
@@ -777,6 +929,10 @@ pub enum Reason {
     PickedFor {
         card: String,
         memory_gb: u32,
+    },
+    /// The lightest one, as nobody could say which card there is, or how much memory this one has.
+    Unknown {
+        card: Option<String>,
     },
 }
 
@@ -797,6 +953,8 @@ pub enum Event {
     Allow(Access, bool),
     /// Index into [`Picture::profiles`].
     PickProfile(usize),
+    /// The button of [`CrashNews::fix`].
+    ApplyFix,
     CopyReport,
     OpenFullLog,
     OpenBuilds,
@@ -827,6 +985,11 @@ pub enum Event {
     RemoveExtraFolder(usize),
     CheckUpdates,
     DailyCheck(bool),
+    /// The person takes the offer of this version.
+    TakeOffer(Offered, String),
+    /// Downloads the newer launcher.
+    GetLauncher,
+    CancelLauncher,
     /// Indices into [`AdvancedSettings::profile`] and that setting's choices.
     PickProfileSetting(usize, usize),
     /// `true` only after the person confirmed it.

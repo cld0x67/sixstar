@@ -30,7 +30,7 @@ use crate::engine::sandbox::{
 };
 use crate::engine::setup::Host;
 use crate::engine::update::Updates;
-use crate::engine::watch::{About, Ended, Ending, Person, Status, Watch};
+use crate::engine::watch::{About, Ended, Ending, Person, Status, Summary, Watch};
 
 /// Names the processes of a game started without the sandbox, which can leave the process group
 /// it was started in. Only the launcher's start sets it.
@@ -72,7 +72,7 @@ pub enum StartError {
 pub struct Game {
     inner: Arc<Inner>,
     watch: Watch,
-    pub(super) log: PathBuf,
+    log: PathBuf,
     awake: Awake,
     pads_withheld: Option<WatchError>,
     /// The game's sound; it ends with the sandbox.
@@ -85,9 +85,11 @@ pub struct Game {
 pub struct Stopper(Arc<Inner>);
 
 /// How a game ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub ending: Ending,
+    /// What larp counted in the world, when the game reached it.
+    pub ran: Option<Summary>,
     /// The run log, which holds all larp wrote.
     pub log: PathBuf,
     /// Who kept the desktop awake; the log says it, the window does not.
@@ -290,6 +292,11 @@ impl Game {
         self.watch.poll(Instant::now(), processor_time)
     }
 
+    /// Whether the game had reached its world at the last [`Self::status`].
+    pub(super) fn in_the_world(&self) -> bool {
+        self.watch.in_the_world()
+    }
+
     /// What the game's processes use now: their processor time and the memory they hold, for a run
     /// nobody plays.
     pub(super) fn usage(&self) -> processes::Usage {
@@ -350,8 +357,10 @@ impl Game {
             Ended::ByItself { code }
         };
         let kept_awake = self.awake.answer();
+        let (ending, ran) = self.watch.end_measured(ended);
         Outcome {
-            ending: self.watch.end(ended),
+            ending,
+            ran,
             log: self.log,
             kept_awake,
             breach,

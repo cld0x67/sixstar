@@ -7,11 +7,9 @@ use crate::common::tree::{Edges, Node};
 use crate::opened::Opened;
 
 /// The rail's rows, top to bottom, with what each asks for.
-pub(crate) const RAIL: [(&str, Event); 5] = [
+pub(crate) const RAIL: [(&str, Event); 3] = [
     ("Play", Event::Back),
     ("Builds", Event::OpenBuilds),
-    ("Mods", Event::OpenMods),
-    ("Saves", Event::OpenSaves),
     ("Settings", Event::OpenSettings),
 ];
 const RIGHT_COLUMN: [(&str, Event); 10] = [
@@ -313,14 +311,11 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
 
     let opened = Opened::new(&screens::crash(), SIZES[0]);
     let told = |node: Node| (node.role, node.name, node.checked, node.enabled);
-    // The two that wait for a later part of the program stand in their place and are off; Copy
-    // report is told on and nothing takes it up yet.
     let expected = [
         (Button, "Change game folder", None, true),
         (Button, "Change game exe", None, true),
         (Button, "Play again", None, true),
         (Button, "Open full log", None, true),
-        (Button, "Apply fix and start", None, false),
         (Button, "Copy report", None, true),
         (Button, "Change build", None, true),
         (RadioButton, "larp (official)", Some(true), true),
@@ -332,7 +327,6 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
         (RadioButton, "Sharp", Some(false), true),
         (RadioButton, "Balanced", Some(true), true),
         (RadioButton, "Light", Some(false), true),
-        (Button, "Open graphics", None, false),
     ];
     assert_eq!(
         opened.controls().into_iter().map(told).collect::<Vec<_>>(),

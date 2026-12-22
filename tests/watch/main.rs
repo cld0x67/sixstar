@@ -3,6 +3,7 @@ mod growing;
 mod hard;
 mod larp;
 mod memory;
+mod ran;
 mod report;
 
 use std::fs::OpenOptions;

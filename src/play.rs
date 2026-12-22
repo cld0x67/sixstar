@@ -1528,6 +1528,7 @@ mod tests {
                 verdict: Verdict::Stopped,
                 last_lines: Vec::new(),
             },
+            ran: None,
             log: PathBuf::from("/data/logs/sixstar-run-000001.log"),
             kept_awake: KeptAwake::Nobody,
             breach,
