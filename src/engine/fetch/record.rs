@@ -233,14 +233,35 @@ pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Opt
     Ok(added.into_iter().min())
 }
 
+/// Whether the folder is an unpacking that was cut off. A version that [`remove_version`] takes away
+/// loses its files folder before its record, so without both it is what is left of such a one.
+pub(super) fn is_cut_off(folder: &Path) -> io::Result<bool> {
+    Ok(read(folder).is_none() && is_folder(&folder.join(FILES_FOLDER))?)
+}
+
 /// Deletes a version entry by entry, each file and link only as its record names it: what a person
-/// put there stays, also when it comes meanwhile, and so does everything without a readable record.
-/// The record goes after the last file, so that what a cut-off call leaves is told apart by the next
-/// one.
+/// put there stays, inside the files folder and beside it, also when it comes meanwhile, and so does
+/// every file without a readable record. The record goes once nothing else is left, so that what a
+/// cut-off call leaves is told apart by the next one.
 pub(in crate::engine) fn remove_version(version: &Path) -> io::Result<()> {
-    let files = version.join(FILES_FOLDER);
     let packed = packed(version).unwrap_or_default();
-    if is_folder(&files)? && !clear(&files, Path::new(""), &packed)? {
+    let none_packed = HashSet::new();
+    let mut is_clear = true;
+    for entry in fs::read_dir(version)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if entry.file_type()?.is_dir() {
+            let packed = if name == FILES_FOLDER {
+                &packed
+            } else {
+                &none_packed
+            };
+            is_clear &= clear(&entry.path(), Path::new(""), packed)?;
+        } else {
+            is_clear &= name == RECORD_FILE;
+        }
+    }
+    if !is_clear {
         return Ok(());
     }
     #[cfg(test)]

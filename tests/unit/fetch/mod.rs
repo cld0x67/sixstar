@@ -564,6 +564,84 @@ fn a_persons_file_in_a_replaced_version_is_kept_beside_it() {
     }
 }
 
+/// A replaced version is cut off before each of its last steps in turn. A person's file beside its
+/// files folder, there from the start or come right before that step, is kept by the next call; a
+/// version without one goes whole. It can take seconds, because each step needs three installs.
+#[test]
+fn a_persons_file_beside_the_files_of_a_replaced_version_outlives_a_kill_at_any_step() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for case in ["there", "comes", "an empty folder"] {
+        for step in 0.. {
+            let what = format!("{case}, step {step}");
+            let data = Scratch::new("own-file-beside");
+            let tool = data.join("tools/tool");
+            install(&data, "1.0", b"first edition");
+            match case {
+                "there" => fs::write(tool.join("1.0/note.txt"), b"own").expect("add a file"),
+                "an empty folder" => {
+                    fs::create_dir_all(tool.join("1.0/empty")).expect("add a folder");
+                }
+                _ => {}
+            }
+            let reached = Rc::new(Cell::new(false));
+            let act = {
+                let reached = Rc::clone(&reached);
+                let work = tool.join(".1.0.work");
+                let last = if case == "comes" { step + 1 } else { step };
+                let mut next = 0;
+                move || {
+                    let now = next;
+                    next += 1;
+                    if now == step {
+                        reached.set(true);
+                        if case == "comes" {
+                            // In `old` where the system cannot exchange two folders.
+                            let came = ["new", "old"].into_iter().any(|replaced| {
+                                fs::write(work.join(replaced).join("note.txt"), b"own").is_ok()
+                            });
+                            assert!(came, "no replaced version before step {step}");
+                        }
+                    }
+                    if now == last {
+                        return Err(io::Error::other("cut off"));
+                    }
+                    Ok(())
+                }
+            };
+            fault::BEFORE.set(Some(Box::new(act)));
+            install(&data, "1.0", b"second edition");
+            fault::BEFORE.set(None);
+            if !reached.get() {
+                // The file, its folder, and at the least one more for the version around them.
+                assert!(step >= 3, "{what}");
+                break;
+            }
+
+            let folder = install(&data, "1.0", b"second edition");
+            assert_eq!(
+                tree(&folder),
+                expected_tree(&[("tool.bin", "644 second edition")]),
+                "{what}"
+            );
+            let mut left = tree(&tool);
+            left.retain(|name, _| {
+                !name.starts_with("1.0") && name != ".1.0.lock" && !name.ends_with("/record.json")
+            });
+            let kept: &[_] = if case == "an empty folder" {
+                &[]
+            } else {
+                &[
+                    (".kept-1@1.0", "folder"),
+                    (".kept-1@1.0/note.txt", "644 own"),
+                ]
+            };
+            assert_eq!(left, expected_tree(kept), "{what}");
+        }
+    }
+}
+
 #[test]
 fn only_one_call_works_on_a_version() {
     let data = Scratch::new("busy");

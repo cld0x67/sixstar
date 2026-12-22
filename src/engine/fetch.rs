@@ -654,13 +654,15 @@ impl Places {
 
     /// Clears what was unpacked, and the version that the switch took out of its place, which lies
     /// there from then on, also after a kill. That one goes by its record, and what a person put
-    /// into it is set aside. Without a record it is an unpacking that was cut off, whose files are
-    /// all this launcher's.
+    /// into it is set aside. The files of an unpacking that was cut off are all this launcher's.
     fn clear_unpacked(&self) -> Result<(), FetchError> {
         // Between the two renames of [`system::exchange`] it is the only one.
         let replaced = exists(&self.version)?.then_some(&self.old);
         for folder in [Some(&self.new), replaced].into_iter().flatten() {
-            if record::read(folder).is_none() {
+            if !exists(folder)? {
+                continue;
+            }
+            if record::is_cut_off(folder).map_err(|source| on_disk(folder, source))? {
                 remove_folder(folder)?;
                 continue;
             }
