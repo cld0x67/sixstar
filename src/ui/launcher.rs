@@ -20,6 +20,8 @@
 mod builds;
 #[cfg(any(target_os = "linux", windows))]
 mod crash;
+#[cfg(target_os = "linux")]
+mod mods;
 #[cfg(any(target_os = "linux", windows))]
 mod picture;
 #[cfg(any(target_os = "linux", windows))]
@@ -320,7 +322,8 @@ fn open_updates(
         .data_folder
         .clone()
         .unwrap_or_else(|| folders.data.clone());
-    let held = game_runs(&chosen);
+    // Nobody can say that no game runs where the lock cannot be read.
+    let held = game_runs(&chosen).unwrap_or(true);
     let lists = Lists::open(&folders.config);
     let personal_hosts: Vec<String> = settings.sources.valid_hosts().map(str::to_owned).collect();
     let started = if held {
@@ -333,14 +336,21 @@ fn open_updates(
 
 /// Whether a game of the data folder `chosen` runs, from this window or from outside it.
 #[cfg(any(target_os = "linux", windows))]
-fn game_runs(chosen: &Path) -> bool {
-    chosen.is_absolute() && launch::is_running(chosen).unwrap_or(false)
+fn game_runs(chosen: &Path) -> io::Result<bool> {
+    if !chosen.is_absolute() || !chosen.is_dir() {
+        return Ok(false);
+    }
+    launch::is_running(chosen)
 }
 
 /// macOS starts no game yet.
 #[cfg(not(any(target_os = "linux", windows)))]
-fn game_runs(_chosen: &Path) -> bool {
-    false
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the other systems read their game's lock"
+)]
+fn game_runs(_chosen: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// The running connection. Dropping it ends its thread once the work under way is done.
@@ -478,6 +488,8 @@ enum Message {
     BuildWorked(u64, Worked),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
+    #[cfg(target_os = "linux")]
+    Mod(mods::Reply),
 }
 
 /// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
@@ -790,6 +802,8 @@ struct Worker {
     shelf: Shelf,
     #[cfg(any(target_os = "linux", windows))]
     saves: saves::Work,
+    #[cfg(target_os = "linux")]
+    library: mods::Library,
 }
 
 /// How the last game ended or why the last Play failed, as it stands beside Play.
@@ -1132,6 +1146,8 @@ impl Worker {
             shelf: Shelf::default(),
             #[cfg(any(target_os = "linux", windows))]
             saves: saves::Work::default(),
+            #[cfg(target_os = "linux")]
+            library: mods::Library::default(),
         }
     }
 
@@ -1156,6 +1172,8 @@ impl Worker {
                     return;
                 }
                 Message::Event(event) => self.event(event),
+                #[cfg(target_os = "linux")]
+                Message::Mod(reply) => self.mod_reply(reply),
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => {
                     #[cfg(any(target_os = "linux", windows))]
@@ -1290,18 +1308,38 @@ impl Worker {
             }
         };
         // A start from outside the window holds the folders while its game runs: the window says so
-        // instead of that another window is open. The window's own game holds that lock too.
+        // instead of that another window is open. Every job of the window takes that lock too, and so
+        // does its work on the saves.
         let chosen = Settings::load(&folders.config)
             .settings
             .data_folder
             .unwrap_or_else(|| folders.data.clone());
         #[cfg(any(target_os = "linux", windows))]
         let ended_outside = {
-            let own_game = self
-                .job
-                .as_ref()
-                .is_some_and(|job| job.kind == Kind::Game && job.data.is_at(&chosen));
-            if !own_game && game_runs(&chosen) {
+            let running = if self.held_data(&chosen).is_some() {
+                Ok(false)
+            } else {
+                game_runs(&chosen)
+            };
+            let running = match running {
+                Ok(running) => running,
+                Err(error) => {
+                    self.log("checking the game lock", &error);
+                    #[cfg(target_os = "linux")]
+                    {
+                        let why = words::mod_error(&crate::engine::mods::Error::GameState(error));
+                        self.state_problem = Some(Unopened::Other(why));
+                        if !self.touched {
+                            self.load(&Settings::load(&folders.config).settings);
+                        }
+                        return;
+                    }
+                    // The saves refuse that lock there, and Play with them.
+                    #[cfg(windows)]
+                    false
+                }
+            };
+            if running {
                 if let Some(updates) = &self.updates {
                     updates.game_started();
                 }
@@ -1392,7 +1430,7 @@ impl Worker {
         let Some(chosen) = self.external_game.as_ref() else {
             return;
         };
-        if launch::is_running(chosen).unwrap_or(false) {
+        if launch::is_running(chosen).unwrap_or(true) {
             return;
         }
         self.open_state();
@@ -1658,7 +1696,16 @@ impl Worker {
             Event::ShowSection(section) => self.open(Page::Settings(section)),
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
-            Event::OpenMods => self.open(Page::Mods),
+            Event::OpenMods => {
+                #[cfg(target_os = "linux")]
+                self.library.reload();
+                self.open(Page::Mods);
+            }
+            #[cfg(target_os = "linux")]
+            Event::Mod(action) => self.mod_action(action),
+            // Only Linux shows the page these come from.
+            #[cfg(not(target_os = "linux"))]
+            Event::Mod(_) => {}
             Event::OpenSaves => {
                 #[cfg(any(target_os = "linux", windows))]
                 self.current_saves();
@@ -1872,6 +1919,10 @@ impl Worker {
         self.close_build_sheet();
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
+        }
+        #[cfg(target_os = "linux")]
+        if page != self.screen.page {
+            self.discard_mod();
         }
         self.screen.page = page;
         if page == Page::Logs {
@@ -2363,7 +2414,7 @@ impl Worker {
         match self.stage_before_play() {
             Some(Stage::Blocked(sentence)) => return Some(sentence),
             Some(Stage::Checking) => return Some("Checking your system.".to_owned()),
-            Some(Stage::CheckingSaves) => return Some("Checking your saves.".to_owned()),
+            Some(Stage::CheckingSaves) => return Some(saves::CHECKING.to_owned()),
             _ => {}
         }
         match kind {
@@ -2543,6 +2594,8 @@ impl Worker {
     #[cfg(any(target_os = "linux", windows))]
     fn quit(&mut self) {
         self.cancel_launcher();
+        #[cfg(target_os = "linux")]
+        self.end_mod_work();
         self.finish_saves();
         if let Some(job) = &self.job {
             job.cancel.cancel();
@@ -2847,6 +2900,14 @@ impl Worker {
         if self.state.is_some() && unchanged {
             self.data_folder_problem = None;
             return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.discard_mod();
+            if self.changing_mod() {
+                self.data_folder_problem = self.mod_work();
+                return;
+            }
         }
         let in_use = self.more.data_folder.clone();
         // Written while this launcher holds the settings, or while nobody does after a start that
@@ -3277,6 +3338,7 @@ impl Worker {
         let now = match choice {
             Choice::Slot(which) => self.slot(which).path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
+            Choice::ModFile | Choice::ModFolder => None,
             Choice::ExtraFolder => self
                 .more
                 .extra_folders
@@ -3300,6 +3362,7 @@ impl Worker {
     fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
         self.choosing = false;
         match (choice, answer) {
+            (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.change_data_folder(Some(path)),
@@ -3775,9 +3838,10 @@ impl Worker {
             }
         }
         // An install or removal may replace or delete the folder a start would run from.
-        self.build_work_underway()
-            .map(Stage::Blocked)
-            .or_else(|| self.save_stage())
+        let work = self.build_work_underway();
+        #[cfg(target_os = "linux")]
+        let work = work.or_else(|| self.mod_work());
+        work.map(Stage::Blocked).or_else(|| self.save_stage())
     }
 
     /// macOS starts no game in this version: the steps that play it there without SixStar stand
@@ -3875,6 +3939,10 @@ impl Worker {
             self.screen.builds = self.builds_shown();
             self.screen.picture = self.picture_shown();
             self.screen.crash = self.crash_shown();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.screen.mods = self.mods_shown();
         }
         self.screen.ready = self.readiness();
         #[cfg(target_os = "linux")]
@@ -4083,6 +4151,11 @@ mod crash_tests;
 #[cfg(all(test, windows))]
 #[path = "../../tests/unit/launcher/heap.rs"]
 mod heap_tests;
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+#[path = "../../tests/unit/launcher/mods.rs"]
+mod mod_tests;
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]
@@ -4864,7 +4937,7 @@ mod tests {
         );
     }
 
-    fn home_folders(root: &Path) -> (Folders, Settings) {
+    pub(super) fn home_folders(root: &Path) -> (Folders, Settings) {
         let folders = Folders {
             config: root.join("config"),
             data: root.join("data"),

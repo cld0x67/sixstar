@@ -60,8 +60,15 @@ pub(super) fn download(
     }))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    pub(super) static SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 fn check_space(job: &Job<'_>, places: &Places, part: &Part<'_>) -> Result<(), FetchError> {
     let free = system::free_space(&places.work).map_err(|source| on_disk(&places.work, source))?;
+    #[cfg(all(test, target_os = "linux"))]
+    let free = SPACE.get().unwrap_or(free);
     let needed = job
         .size
         .saturating_sub(part.length)

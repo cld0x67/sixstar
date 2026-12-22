@@ -17,6 +17,7 @@ use crate::ui::{BackupRow, Page, SaveAction, SaveState, SavesPage, Stage};
 // PLACEHOLDER(copy): progress and recovery messages on Saves and Play.
 pub(super) const BACKED_UP: &str = "Saves backed up!";
 const BUSY: &str = "A game or save operation is still running.";
+pub(super) const CHECKING: &str = "Checking your saves.";
 const CHANGED: &str = "The saves changed. Choose the backup again.";
 const MISSING: &str =
     "Separate saves are missing. Open Saves to restore a backup or use shared saves.";
@@ -293,11 +294,15 @@ impl Worker {
             &self.job,
             Some(job) if job.kind == super::play::Kind::Game && job.started.is_some()
         );
+        let busy = self.job.is_some();
+        // A change of the mods holds the game's lock, which every look at the saves takes too.
+        #[cfg(target_os = "linux")]
+        let busy = busy || self.changing_mod();
         if playing {
             self.screen.saves.state = SaveState::Playing;
             self.screen.saves.notice = None;
             self.saves.refresh = true;
-        } else if self.job.is_some() {
+        } else if busy {
             self.screen.saves.state = SaveState::Busy;
             self.screen.saves.notice = None;
             self.saves.refresh = true;
@@ -311,6 +316,9 @@ impl Worker {
                 self.screen.saves.state = SaveState::Working;
                 return;
             }
+            // On the Mods page the read waits until the person leaves it: their click must not find
+            // the lock taken.
+            let on_mods = self.screen.page == Page::Mods;
             // A new folder has nothing to recover. Leave the first start and its build checks
             // alone until the page actually asks for the inventory.
             let unplayed = !self.more.has_private_saves(&context.data)
@@ -319,13 +327,23 @@ impl Worker {
                     .join("save-store")
                     .symlink_metadata()
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-            if self.screen.page != Page::Saves && (unplayed || self.screen.close) {
+            if self.screen.page != Page::Saves && (unplayed || on_mods || self.screen.close) {
                 self.saves.blocked = None;
                 self.screen.saves.state = SaveState::Reading;
             } else {
                 self.start_saves(SaveAction::Refresh);
             }
         }
+    }
+
+    /// Why a change of the mods waits: a look at the saves or a change of them holds the game's
+    /// lock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn save_work(&self) -> Option<String> {
+        if self.saves.writing || self.screen.saves.state == SaveState::Working {
+            return Some(BUSY.to_owned());
+        }
+        self.saves.reading.then(|| CHECKING.to_owned())
     }
 
     pub(super) fn save_stage(&self) -> Option<Stage> {
@@ -354,7 +372,10 @@ impl Worker {
         if self.job.is_some()
             || self.saves.reading
             || self.saves.writing
-            || self.screen.saves.state == SaveState::Working
+            || matches!(
+                self.screen.saves.state,
+                SaveState::Working | SaveState::Busy
+            )
         {
             self.screen.saves.notice = Some(BUSY.into());
             return;

@@ -4,6 +4,9 @@
 
 mod builds;
 mod files;
+mod mods;
+mod recovery;
+pub(crate) use files::Key;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -268,6 +271,10 @@ impl Fixture {
         fs::read_to_string(self.data.join("game/prefix/.sixstar-made")).expect("the prefix's mark")
     }
 
+    fn tools(&self) -> Tools {
+        Tools::find(&self.data).expect("the tools folder")
+    }
+
     fn host(&self) -> Host {
         Host {
             person_home: self.home.clone(),
@@ -394,7 +401,7 @@ impl Fixture {
     fn prepare(&self, files: &Files, events: &mut Vec<Event>) -> Result<Ready, SetupError> {
         prepare_with(
             &self.conduct(),
-            &self.data,
+            &Tools::find(&self.data)?,
             files,
             &self.host(),
             &Cancel::default(),
@@ -631,6 +638,7 @@ fn from_nothing_everything_is_brought_reported_and_prepared_in_the_sandbox() {
             prefix,
             saves: fixture.data.join("game/data"),
             caches: fixture.data.join("game/cache/larp"),
+            tools: fixture.tools(),
         }
     );
 }
@@ -650,7 +658,7 @@ fn a_finished_setup_changes_nothing_needs_no_network_and_takes_under_a_second() 
     let mut events = Vec::new();
     let second = prepare_with(
         &offline,
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         &Cancel::default(),
@@ -739,7 +747,7 @@ fn a_release_s_dlss_is_linked_with_the_rest_and_nothing_else_is_made() {
     };
     let second = prepare_with(
         &offline,
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         &Cancel::default(),
@@ -760,15 +768,15 @@ fn cancel_when(
 ) -> (Result<Ready, SetupError>, Duration) {
     let cancel = Cancel::default();
     let (sender, events) = std::sync::mpsc::channel();
-    let (conduct, data, host, files, inner) = (
+    let (conduct, tools, host, files, inner) = (
         fixture.conduct(),
-        fixture.data.clone(),
+        fixture.tools(),
         fixture.host(),
         files.clone(),
         cancel.clone(),
     );
     let setup = thread::spawn(move || {
-        prepare_with(&conduct, &data, &files, &host, &inner, &mut |event| {
+        prepare_with(&conduct, &tools, &files, &host, &inner, &mut |event| {
             drop(sender.send(event));
         })
     });
@@ -880,7 +888,7 @@ fn a_new_proton_and_larp_lie_beside_the_old_ones_the_saves_stay_and_going_back_w
             fetch: fetch::Conduct::through(closed_door()),
             ..fixture.conduct()
         },
-        &fixture.data,
+        &fixture.tools(),
         &old,
         &fixture.host(),
         &Cancel::default(),
@@ -916,7 +924,7 @@ fn winecfg_opens_on_the_game_prefix_in_the_sandbox_with_the_session() {
 
     winecfg_with(
         &fixture.conduct(),
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         Some(&wayland),
@@ -956,7 +964,7 @@ fn winecfg_without_the_sandbox_uses_the_launchers_own_home() {
 
     winecfg_with(
         &fixture.conduct(),
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         None,
@@ -999,7 +1007,7 @@ fn a_reset_makes_the_prefix_anew_and_keeps_saves_settings_and_shader_caches() {
 
     let reset = reset_with(
         &fixture.conduct(),
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         &Cancel::default(),
@@ -1053,7 +1061,7 @@ fn without_any_connection_the_setup_says_so_with_what_is_left_to_download() {
     };
     let result = prepare_with(
         &conduct,
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         &Cancel::default(),
@@ -1226,7 +1234,7 @@ fn without_python_3_10_the_setup_refuses_before_any_download() {
         };
         let result = prepare_with(
             &conduct,
-            &fixture.data,
+            &fixture.tools(),
             &files,
             &fixture.host(),
             &Cancel::default(),
@@ -1303,7 +1311,7 @@ fn a_connection_lost_after_the_first_bytes_is_no_longer_offline() {
     let conduct = fixture.conduct();
     let mut arrived = Fetcher {
         conduct: &conduct,
-        data_folder: &fixture.data,
+        tools: &fixture.tools(),
         cancel: &cancel,
         report: &mut report,
         received: false,
@@ -1326,7 +1334,7 @@ fn a_connection_lost_after_the_first_bytes_is_no_longer_offline() {
     for (received, offline_expected) in [(true, false), (false, true)] {
         let mut fetcher = Fetcher {
             conduct: &offline,
-            data_folder: &fixture.data,
+            tools: &fixture.tools(),
             cancel: &cancel,
             report: &mut report,
             received,
@@ -1461,7 +1469,7 @@ fn a_cancel_ends_the_copy_of_the_runtime() {
     cancel.cancel();
     let result = prepare_with(
         &fixture.conduct(),
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         &cancel,

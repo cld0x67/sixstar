@@ -364,6 +364,10 @@ impl Worker {
 
     /// Why nothing can be installed, updated, removed or looked up now.
     pub(super) fn builds_unavailable(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(reason) = self.mod_work() {
+            return Some(reason);
+        }
         let running = self
             .job
             .as_ref()
@@ -510,7 +514,7 @@ impl Worker {
         let sender = self.sender.clone();
         let selected = entry.clone();
         let work = move || {
-            let removed = builds::remove_confirmed(data.path(), &selected, &expected);
+            let removed = builds::remove_confirmed(&data, &selected, &expected);
             drop(data);
             deliver(
                 &sender,

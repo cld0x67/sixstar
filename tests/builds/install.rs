@@ -634,7 +634,7 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
     };
     fetch::fetch_unpinned(
         &Conduct::through(server.door),
-        &data,
+        &data.join("tools"),
         &unpinned,
         &Cancel::default(),
         &mut |_| {},

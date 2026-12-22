@@ -602,7 +602,8 @@ fn same_version_other_source_cannot_use_or_remove_the_previous_bytes() {
     fs::write(saves.join("slot"), "save").unwrap();
     let before = find(&a, &archive_a);
     let first = install_from(&data, &forge, &a, &before, &mut |_| {}).unwrap();
-    let prepare = |found| crate::engine::setup::prepare_build_in(&data, found, &sdl).unwrap();
+    let tools = Tools::find(&data).unwrap();
+    let prepare = |found| crate::engine::setup::prepare_build_in(&tools, found, &sdl).unwrap();
     let old = prepare(&first);
     assert_eq!(fs::read(&old).unwrap(), b"A");
     assert_eq!(installed(&data, &b), None);
@@ -649,7 +650,8 @@ fn prepared(data: &Path, entry: &Build) -> PathBuf {
     fs::create_dir_all(&sdl).unwrap();
     fs::write(sdl.join("SDL3.dll"), b"shared").unwrap();
     let reopened = installed(data, entry).expect("the installation survived");
-    crate::engine::setup::prepare_build_in(data, &reopened, &sdl).unwrap()
+    let tools = Tools::find(data).unwrap();
+    crate::engine::setup::prepare_build_in(&tools, &reopened, &sdl).unwrap()
 }
 
 #[cfg(target_os = "linux")]
@@ -847,6 +849,60 @@ fn reinstalling_the_same_tag_publishes_the_record_and_its_whole_payload_together
     assert_eq!(again, new);
     assert!(!before.root.exists());
     assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"new");
+}
+
+/// Behind a link at `tools` an install and a removal stay in the folder they found, and once the
+/// link leads elsewhere nothing is published or deleted at either place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linked_tools_folder_keeps_an_install_and_a_removal_where_they_began() {
+    use std::os::unix::fs::symlink;
+
+    let data = Scratch::new("linked-tools");
+    let forge = Forge::start();
+    let entry = build("fast", REPO, EXE);
+    let (place, other, link) = (data.join("place"), data.join("other"), data.join("tools"));
+    fs::create_dir_all(&place).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    symlink(&place, &link).unwrap();
+    let old = serve(&forge, &entry, "v1", OLD, &zip_of(&[(EXE, b"old", false)]));
+    let before = install_from(&data, &forge, &entry, &old, &mut |_| {}).unwrap();
+    assert_eq!(installed(&data, &entry), Some(before.clone()));
+    let folder = place.join(format!("maker-{}", old.source));
+    let files = folder.join("v1/files").join(EXE);
+    assert_eq!(fs::read(&files).unwrap(), b"old");
+    assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"old");
+
+    let record = fs::read(folder.join(INSTALLED)).unwrap();
+    let next = serve(&forge, &entry, "v2", DATE, &zip_of(&[(EXE, b"new", false)]));
+    let mut moved = false;
+    let stopped = install_from(&data, &forge, &entry, &next, &mut |p| {
+        if p.step == Step::Unpacking && !moved {
+            moved = true;
+            fs::remove_file(&link).unwrap();
+            symlink(&other, &link).unwrap();
+        }
+    });
+    assert!(moved);
+    assert!(
+        matches!(stopped, Err(InstallError::Tools(mods::Error::MovedTools))),
+        "{stopped:?}"
+    );
+    assert_eq!(fs::read(folder.join(INSTALLED)).unwrap(), record);
+    assert_eq!(fs::read(&files).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+
+    fs::remove_file(&link).unwrap();
+    symlink(&place, &link).unwrap();
+    assert_eq!(installed(&data, &entry), Some(before));
+    let after = install_from(&data, &forge, &entry, &next, &mut |_| {}).unwrap();
+    assert_eq!(installed(&data, &entry), Some(after));
+    assert!(!files.exists());
+    assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"new");
+    remove_in(&data, &entry).unwrap();
+    assert_eq!(installed(&data, &entry), None);
+    assert!(!folder.exists());
+    assert_eq!(fs::read_link(&link).unwrap(), place);
 }
 
 #[cfg(target_os = "linux")]

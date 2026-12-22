@@ -19,6 +19,7 @@ pub struct Screen {
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
     pub saves: SavesPage,
+    pub mods: Mods,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
     /// The place in front; the others keep what they show.
@@ -54,6 +55,7 @@ impl Default for Screen {
             picture: Picture::default(),
             builds: Builds::default(),
             saves: SavesPage::default(),
+            mods: Mods::default(),
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
@@ -124,6 +126,50 @@ pub enum Elevate {
     Offered,
     /// Windows asks for the rights, or the fix runs: pressed once is enough.
     Running,
+}
+
+/// The signed offers and the installed packages in the current data folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub cards: Vec<ModCard>,
+    /// A queued chooser status or failure belongs only to the request that produced it.
+    pub request: Option<i32>,
+    pub status: Option<String>,
+    pub problem: Option<String>,
+    pub warning: Option<ModWarning>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModCard {
+    pub key: String,
+    pub name: String,
+    pub line: String,
+    pub source: String,
+    pub credits: String,
+    pub enabled: Option<bool>,
+    pub problem: Option<String>,
+    pub work: Option<String>,
+    pub progress: Option<u8>,
+    pub cancel: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModWarning {
+    pub request: i32,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModAction {
+    ChooseFile(i32),
+    ChooseFolder(i32),
+    Discard(i32),
+    Confirm(i32),
+    Install(String),
+    Enable(String, bool),
+    Remove(String),
+    Cancel(String),
 }
 
 /// What the six stars show beside the two slots: the system check, and how much of what the
@@ -341,8 +387,7 @@ impl Section {
 
 /// The places whose part of the program is still to come, each with what it waits for. The window
 /// leaves out every way to them; a place comes back once it leaves this list.
-pub const TO_COME: [(Page, &str); 7] = [
-    (Page::Mods, "installing and removing the curated mods"),
+pub const TO_COME: [(Page, &str); 6] = [
     (
         Page::Settings(Section::Graphics),
         "larp's settings one by one, and presets of the person's own",
@@ -964,6 +1009,7 @@ pub enum Event {
     OpenFullLog,
     OpenBuilds,
     OpenMods,
+    Mod(ModAction),
     OpenSaves,
     Saves(u64, SaveAction),
     OpenLogs,
@@ -1030,4 +1076,6 @@ pub enum Choice {
     DataFolder,
     /// A folder the game may reach beside its own.
     ExtraFolder,
+    ModFile,
+    ModFolder,
 }

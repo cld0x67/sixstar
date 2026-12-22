@@ -9,7 +9,7 @@ use crate::opened::Opened;
 
 /// The rail's words and the page's title, before anything of Play's own. The launcher's version
 /// stands between the word mark and the places.
-const RAIL: [&str; 5] = ["SIXSTAR", "Play", "Builds", "Saves", "Settings"];
+const RAIL: [&str; 6] = ["SIXSTAR", "Play", "Builds", "Mods", "Saves", "Settings"];
 const TITLE: &str = "PLAY";
 /// The builds at the top of the right column: larp's official release alone, before its version
 /// is known.

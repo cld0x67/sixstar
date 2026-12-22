@@ -62,6 +62,9 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
         Choice::Slot(Which::Exe) => ("Game exe", false),
         Choice::DataFolder => ("Data folder", true),
         Choice::ExtraFolder => ("Extra folders", true),
+        // PLACEHOLDER(copy): local mod chooser titles. Only Linux shows the page that asks.
+        Choice::ModFile => ("Choose a mod file", false),
+        Choice::ModFolder => ("Choose a mod folder", true),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if let Some(start_in) = start_in {

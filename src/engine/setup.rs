@@ -36,12 +36,15 @@ use crate::engine::builds;
 use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
+use crate::engine::launch::GameLock;
+use crate::engine::mods::{self, Tools};
 use crate::engine::sandbox::{self, Sandbox};
 use crate::engine::state::DataFolder;
 
 const GAME: &str = "game";
 const TOOLS: &str = "tools";
-const SETUP: &str = "tools/.setup";
+/// Below the tools.
+const SETUP: &str = ".setup";
 const LARP_FOLDERS: &str = "larp";
 const SETTINGS_FILE: &str = "prefix.reg";
 const SAVES: &str = "data";
@@ -175,6 +178,9 @@ pub struct Ready {
     pub saves: PathBuf,
     /// larp's `LARP_CACHE_DIR`: the shader caches.
     pub caches: PathBuf,
+    /// The `tools` folder all of it was checked in: the paths above name its place, also where a
+    /// link at `tools` leads there. A start refuses another folder in its stead.
+    pub tools: Tools,
 }
 
 impl Ready {
@@ -346,9 +352,12 @@ pub fn prepare(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
+    data_folder
+        .check_location()
+        .map_err(mods::Error::GameState)?;
     prepare_with(
         &Conduct::released(),
-        data_folder.path(),
+        &Tools::judged(data_folder)?,
         files,
         host,
         cancel,
@@ -365,20 +374,39 @@ pub fn prepare_build(
     build: &builds::Installed,
     sdl3: &Path,
 ) -> Result<PathBuf, SetupError> {
-    prepare_build_in(data_folder.path(), build, sdl3)
+    data_folder
+        .check_location()
+        .map_err(mods::Error::GameState)?;
+    prepare_build_in(&Tools::judged(data_folder)?, build, sdl3)
 }
 
 pub(crate) fn prepare_build_in(
-    data_folder: &Path,
+    tools: &Tools,
     build: &builds::Installed,
     sdl3: &Path,
 ) -> Result<PathBuf, SetupError> {
+    let lock = mods::lock(tools.data())?;
+    prepare_locked(&tools.clone().made()?, &lock, build, sdl3)
+}
+
+/// The build and `sdl3` can be named through the data folder's `tools`.
+fn prepare_locked(
+    tools: &Tools,
+    lock: &GameLock,
+    build: &builds::Installed,
+    sdl3: &Path,
+) -> Result<PathBuf, SetupError> {
+    if !fetch::is_plain_name(&build.id) || !fetch::is_plain_name(&build.version) {
+        return Err(mods::Error::Path.into());
+    }
     larp::prepare_build(
-        &builds::prepared_folder(data_folder, build.source),
+        tools,
+        lock,
+        &builds::prepared_folder(tools.path(), build.source),
         &build.version,
-        &build.root,
+        &tools.resolve(&build.root),
         &build.executable,
-        sdl3,
+        &tools.resolve(sdl3),
     )
 }
 
@@ -391,9 +419,12 @@ pub fn reset_windows_folder(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Reset, SetupError> {
+    data_folder
+        .check_location()
+        .map_err(mods::Error::GameState)?;
     reset_with(
         &Conduct::released(),
-        data_folder.path(),
+        &Tools::judged(data_folder)?,
         files,
         host,
         cancel,
@@ -413,9 +444,12 @@ pub fn winecfg(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<(), SetupError> {
+    data_folder
+        .check_location()
+        .map_err(mods::Error::GameState)?;
     winecfg_with(
         &Conduct::released(),
-        data_folder.path(),
+        &Tools::judged(data_folder)?,
         files,
         host,
         wayland,
@@ -442,20 +476,25 @@ impl Conduct {
 
 pub(crate) fn reset_with(
     conduct: &Conduct,
-    data_folder: &Path,
+    tools: &Tools,
     files: &Files,
     host: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Reset, SetupError> {
-    let prefix = prefix::path_of(&data_folder.join(GAME));
+    let lock = mods::lock(tools.data())?;
+    let game = tools.data().join(GAME);
+    let prefix = prefix::path_of(&game);
+    if game.try_exists().map_err(|source| on_disk(&game, source))? {
+        mods::directory(&game).map_err(|source| on_disk(&game, source))?;
+    }
     match fs::remove_dir_all(&prefix) {
         Err(source) if source.kind() != io::ErrorKind::NotFound => {
             return Err(on_disk(&prefix, source));
         }
         Ok(()) | Err(_) => {}
     }
-    let ready = prepare_with(conduct, data_folder, files, host, cancel, report)?;
+    let ready = prepare_parts(conduct, tools, files, host, cancel, report, &lock)?;
     let kept = vec![
         (Kept::Saves, ready.saves.clone()),
         (Kept::GameSettings, ready.saves.clone()),
@@ -466,15 +505,15 @@ pub(crate) fn reset_with(
 
 pub(crate) fn winecfg_with(
     conduct: &Conduct,
-    data_folder: &Path,
+    tools: &Tools,
     files: &Files,
     host: &Host,
     wayland: Option<&Path>,
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<(), SetupError> {
-    let ready = prepare_with(conduct, data_folder, files, host, cancel, report)?;
-    let logs = data_folder.join(LOGS);
+    let ready = prepare_with(conduct, tools, files, host, cancel, report)?;
+    let logs = tools.data().join(LOGS);
     fs::create_dir_all(&logs).map_err(|source| on_disk(&logs, source))?;
     match wayland {
         Some(wayland) => {
@@ -497,12 +536,35 @@ pub(crate) fn winecfg_with(
 
 pub(crate) fn prepare_with(
     conduct: &Conduct,
-    data_folder: &Path,
+    tools: &Tools,
     files: &Files,
     host: &Host,
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
+    let lock = mods::lock(tools.data())?;
+    prepare_parts(conduct, tools, files, host, cancel, report, &lock)
+}
+
+/// Everything goes into the folder `tools` found, and every path of the result names its place: a
+/// link at that name is not followed a second time.
+fn prepare_parts(
+    conduct: &Conduct,
+    tools: &Tools,
+    files: &Files,
+    host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Event),
+    lock: &GameLock,
+) -> Result<Ready, SetupError> {
+    let data_folder = tools.data();
+    let setup = tools.path().join(SETUP);
+    match mods::directory(&setup) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            return Err(on_disk(&setup, source));
+        }
+        Ok(_) | Err(_) => {}
+    }
     python::check(&conduct.python)?;
     if let Proton::Installed(path) = &files.proton {
         runtime::required(path)?;
@@ -513,7 +575,7 @@ pub(crate) fn prepare_with(
         .map(|&(part, package)| Planned {
             part,
             version: package.version.clone(),
-            download: if fetch::is_complete(data_folder, package) {
+            download: if fetch::is_complete_in(tools.path(), package) {
                 0
             } else {
                 package.size
@@ -551,7 +613,7 @@ pub(crate) fn prepare_with(
 
     let mut fetcher = Fetcher {
         conduct,
-        data_folder,
+        tools,
         cancel,
         report,
         received: false,
@@ -579,11 +641,16 @@ pub(crate) fn prepare_with(
         report(Event::Done { part: Part::Proton });
     }
 
-    let setup = data_folder.join(SETUP);
+    lock.check_location(data_folder)
+        .map_err(mods::Error::GameState)?;
+    // The first download made the folder.
+    let tools = tools.clone().made()?;
     let (started, larp_exe) = match starts {
         Starts::Larp(larp_files) => {
             let larp_name = format!("{}+{}", files.larp.version, files.sdl3.version);
             let larp_exe = larp::prepare(
+                &tools,
+                lock,
                 &setup.join(LARP_FOLDERS),
                 &larp_name,
                 &larp_files,
@@ -593,7 +660,7 @@ pub(crate) fn prepare_with(
         }
         Starts::Build(build) => (
             Part::Build,
-            prepare_build_in(data_folder, build, &sdl3_files)?,
+            prepare_locked(&tools, lock, build, &sdl3_files)?,
         ),
     };
     report(Event::Done { part: started });
@@ -655,8 +722,9 @@ pub(crate) fn prepare_with(
                 crate::engine::saves::key(files.build.as_ref().map(|build| build.id.as_str()));
             game_folder(&caches, &name)?.path().to_owned()
         },
-        read_only,
+        read_only: read_only.iter().map(|path| tools.resolve(path)).collect(),
         game: game_path,
+        tools,
     };
 
     if cancel.is_cancelled() {
@@ -668,6 +736,7 @@ pub(crate) fn prepare_with(
         report(Event::Preparing {
             part: Part::WindowsFolder,
         });
+        ready.tools.check()?;
         let settings = setup.join(SETTINGS_FILE);
         let content = prefix::settings_file();
         if fs::read(&settings).ok().as_deref() != Some(content.as_slice()) {
@@ -683,6 +752,7 @@ pub(crate) fn prepare_with(
         let sandbox = ready.sandbox(host, vec!["reg".into(), "import".into(), windows_settings]);
         prefix::make(need, &ready, &sandbox, &logs.join(LOG), &compiler, cancel)?;
     }
+    ready.tools.check()?;
     report(Event::Done {
         part: Part::WindowsFolder,
     });
@@ -768,7 +838,7 @@ fn proton_root(files: &Path) -> Result<PathBuf, SetupError> {
 
 struct Fetcher<'a> {
     conduct: &'a Conduct,
-    data_folder: &'a Path,
+    tools: &'a Tools,
     cancel: &'a Cancel,
     report: &'a mut dyn FnMut(Event),
     /// Whether a byte came in during this call.
@@ -779,16 +849,17 @@ struct Fetcher<'a> {
 
 impl Fetcher<'_> {
     fn fetch(&mut self, part: Part, package: &Package) -> Result<PathBuf, SetupError> {
-        let had = if fetch::is_complete(self.data_folder, package) {
+        self.tools.check()?;
+        let had = if fetch::is_complete_in(self.tools.path(), package) {
             0
         } else {
             package.size
         };
         let report = &mut *self.report;
         let received = &mut self.received;
-        let result = fetch::fetch_with(
+        let result = fetch::fetch_in(
             &self.conduct.fetch,
-            self.data_folder,
+            self.tools.path(),
             package,
             Existing::Trust,
             self.cancel,
@@ -838,15 +909,23 @@ fn make_folder(path: &Path) -> Result<(), SetupError> {
 
 fn on_disk(path: &Path, source: io::Error) -> SetupError {
     let path = path.to_owned();
-    match source.kind() {
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => SetupError::DiskFull { path },
-        _ => SetupError::File { path, source },
+    match mods::Error::from(source) {
+        mods::Error::File(source) => match source.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                SetupError::DiskFull { path }
+            }
+            _ => SetupError::File { path, source },
+        },
+        // A link in the way is named itself.
+        link => link.into(),
     }
 }
 
 /// Why the start is not ready.
 #[derive(Debug, thiserror::Error)]
 pub enum SetupError {
+    #[error(transparent)]
+    Mods(#[from] mods::Error),
     #[error("cancelled")]
     Cancelled,
     /// umu is a Python program.
@@ -898,4 +977,4 @@ pub enum SetupError {
 
 #[cfg(test)]
 #[path = "../../tests/unit/setup/mod.rs"]
-mod tests;
+pub(crate) mod tests;

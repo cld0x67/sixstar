@@ -10,6 +10,7 @@ mod compositor;
 mod connection;
 mod controllers;
 mod fixture;
+mod mods;
 mod pad_watch;
 mod probe;
 mod saves;

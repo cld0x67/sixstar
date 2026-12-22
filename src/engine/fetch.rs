@@ -5,7 +5,13 @@
 //! it in `.<version>.work/`, where the next call goes on from it after a cut line or a kill.
 
 mod download;
+#[cfg(target_os = "linux")]
+mod mods;
 mod multipart;
+#[cfg(target_os = "linux")]
+pub(crate) use mods::mod_files;
+#[cfg(target_os = "linux")]
+pub(super) use record::{Hasher, read_pieces};
 mod record;
 #[cfg(unix)]
 mod system;
@@ -22,7 +28,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::engine::state::DataFolder;
+use crate::engine::state::{self, DataFolder};
 
 pub use record::{ParseSha256Error, Sha256};
 
@@ -205,11 +211,13 @@ pub fn fetch(
 /// Whether the package is complete in the data folder as [`Existing::Trust`] takes it, so that
 /// [`fetch`] would need no network for it. Changes nothing.
 pub fn is_complete(data_folder: &Path, package: &Package) -> bool {
+    is_complete_in(&data_folder.join(TOOLS_FOLDER), package)
+}
+
+/// As [`is_complete`], in this tools folder.
+pub(crate) fn is_complete_in(tools: &Path, package: &Package) -> bool {
     let job = package.job();
-    let version = data_folder
-        .join(TOOLS_FOLDER)
-        .join(job.name)
-        .join(job.version);
+    let version = tools.join(job.name).join(job.version);
     job.check().is_ok() && record::made_from(&version, &job).is_some()
 }
 
@@ -297,11 +305,32 @@ pub(crate) fn fetch_with(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf, FetchError> {
+    let given = data_folder.join(TOOLS_FOLDER);
+    // A person's link to a folder on another drive is followed once, so the whole call stays in
+    // the folder it found.
+    let tools = if cfg!(unix) && given.is_symlink() {
+        state::resolve(&given)
+    } else {
+        given
+    };
+    fetch_in(conduct, &tools, package, existing, cancel, progress)
+}
+
+/// As [`fetch_with`], into this tools folder, which is made when it is not there.
+pub(crate) fn fetch_in(
+    conduct: &Conduct,
+    tools: &Path,
+    package: &Package,
+    existing: Existing,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf, FetchError> {
+    let destination = Destination::Pinned(existing);
     run(
         conduct,
-        data_folder,
+        tools,
         &package.job(),
-        Destination::Pinned(existing),
+        destination,
         cancel,
         progress,
     )
@@ -315,10 +344,11 @@ enum Destination {
 }
 
 /// A complete version without a signed digest cannot stand in for the release being installed.
-/// Fetch into the inactive folder; the caller publishes it only after checking the layout.
+/// Fetch into the inactive folder below `tools`; the caller publishes it only after checking the
+/// layout.
 pub(crate) fn fetch_unpinned(
     conduct: &Conduct,
-    data_folder: &Path,
+    tools: &Path,
     build: &Unpinned,
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
@@ -339,21 +369,15 @@ pub(crate) fn fetch_unpinned(
         // At least the archive itself; a disk that fills while unpacking says so then.
         unpacked_size: build.size,
     };
-    run(
-        conduct,
-        data_folder,
-        &job,
-        Destination::Maker {
-            alternate: build.alternate,
-        },
-        cancel,
-        progress,
-    )
+    let destination = Destination::Maker {
+        alternate: build.alternate,
+    };
+    run(conduct, tools, &job, destination, cancel, progress)
 }
 
 fn run(
     conduct: &Conduct,
-    data_folder: &Path,
+    tools: &Path,
     job: &Job<'_>,
     destination: Destination,
     cancel: &Cancel,
@@ -361,7 +385,7 @@ fn run(
 ) -> Result<(PathBuf, Sha256), FetchError> {
     job.check()?;
     let mut reporter = Reporter::new(cancel, progress, conduct.report_every);
-    let mut places = Places::make(data_folder, job)?;
+    let mut places = Places::make(tools, job)?;
     let _claim = VersionClaim::acquire(&places, job)?;
     match destination {
         Destination::Pinned(existing) => {
@@ -505,14 +529,16 @@ struct Places {
 impl Places {
     /// Makes the folders down to `tools/<name>/`, but never the data folder: one that is gone lies
     /// on a drive that is not there.
-    fn make(data_folder: &Path, job: &Job<'_>) -> Result<Self, FetchError> {
-        let tools = data_folder.join(TOOLS_FOLDER);
-        make_folder(&tools)?;
+    fn make(tools: &Path, job: &Job<'_>) -> Result<Self, FetchError> {
+        make_folder(tools)?;
         let folder = tools.join(job.name);
         make_folder(&folder)?;
-        let version = job.version;
+        Ok(Self::in_folder(folder, job.version))
+    }
+
+    fn in_folder(folder: PathBuf, version: &str) -> Self {
         let work = folder.join(format!(".{version}.work"));
-        Ok(Self {
+        Self {
             version: folder.join(version),
             lock: folder.join(format!(".{version}.lock")),
             download: work.join("download"),
@@ -521,7 +547,7 @@ impl Places {
             old: work.join("old"),
             work,
             folder,
-        })
+        }
     }
 
     fn files(&self) -> PathBuf {

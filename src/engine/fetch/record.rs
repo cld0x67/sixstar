@@ -80,18 +80,18 @@ impl fmt::Display for Sha256 {
 pub struct ParseSha256Error;
 
 /// The SHA-256 of bytes that come in pieces.
-pub(super) struct Hasher(digest::Context);
+pub(in crate::engine) struct Hasher(digest::Context);
 
 impl Hasher {
-    pub(super) fn new() -> Self {
+    pub(in crate::engine) fn new() -> Self {
         Self(digest::Context::new(&digest::SHA256))
     }
 
-    pub(super) fn update(&mut self, bytes: &[u8]) {
+    pub(in crate::engine) fn update(&mut self, bytes: &[u8]) {
         self.0.update(bytes);
     }
 
-    pub(super) fn finish(self) -> Sha256 {
+    pub(in crate::engine) fn finish(self) -> Sha256 {
         let mut bytes = [0; 32];
         bytes.copy_from_slice(self.0.finish().as_ref());
         Sha256(bytes)
@@ -99,7 +99,7 @@ impl Hasher {
 }
 
 /// Reads to the end and gives each piece to `take`, with a buffer of fixed size.
-pub(super) fn read_pieces<E>(
+pub(in crate::engine) fn read_pieces<E>(
     source: &mut dyn Read,
     read_error: impl Fn(io::Error) -> E,
     mut take: impl FnMut(&[u8]) -> Result<(), E>,

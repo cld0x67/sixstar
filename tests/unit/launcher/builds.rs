@@ -24,6 +24,7 @@ use crate::engine::hardware::{
 };
 use crate::engine::launch;
 use crate::engine::list::{Build, Lists};
+use crate::engine::mods::Tools;
 use crate::engine::setup::{self, Files, Host, Part, Planned, Ready, SetupError};
 use crate::engine::state::{DataFolder, Folders, Settings};
 use crate::engine::test_server::Server;
@@ -2373,6 +2374,7 @@ fn prepare_chosen(
         caches: game.join("cache"),
         read_only: vec![tools],
         game,
+        tools: Tools::find(data.path())?,
     })
 }
 
@@ -3203,7 +3205,8 @@ fn a_scan_and_a_removal_belong_to_one_folder_and_one_published_installation() {
             let (look, seen) = scan(&direct);
             direct.worker.builds_seen(look, seen);
             let original = consent_for(&direct.screen(), "fast");
-            let other = fixture.root.path().join("other");
+            let root = fixture.root.path().canonicalize().unwrap();
+            let other = root.join("other");
             fs::create_dir_all(&other).unwrap();
             let build = direct.worker.offered("fast").unwrap();
             let put = |which: &Served| {

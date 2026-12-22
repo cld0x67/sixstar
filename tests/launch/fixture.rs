@@ -17,6 +17,7 @@ use sixstar::engine::find::join::Joined;
 use sixstar::engine::hardware::Card;
 use sixstar::engine::launch::{self, Desktop, Inputs, Start};
 use sixstar::engine::list::Setting;
+use sixstar::engine::mods::Tools;
 use sixstar::engine::setup::{Host, Ready};
 use sixstar::engine::state::{Folders, Settings, StartError, State};
 use tempfile::TempDir;
@@ -142,6 +143,7 @@ impl Fixture {
             prefix: self.path("data/game/prefix"),
             saves: self.path("data/game/data"),
             caches: self.path("data/game/cache/larp"),
+            tools: Tools::find(&self.data()).expect("the tools folder"),
         }
     }
 
@@ -345,7 +347,13 @@ impl Fixture {
 
     /// A version of the signed list's files as a finished fetch leaves it: its record names the
     /// download and no entry, and its files lie where setup finds them.
-    fn version(&self, name: &str, version: &str, package: &Value, kind: &Value) -> PathBuf {
+    pub(crate) fn version(
+        &self,
+        name: &str,
+        version: &str,
+        package: &Value,
+        kind: &Value,
+    ) -> PathBuf {
         let folder = self.path(&format!("data/tools/{name}/{version}"));
         fs::create_dir_all(folder.join("files")).expect("make the version's folder");
         let record = json!({

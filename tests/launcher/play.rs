@@ -19,6 +19,7 @@ use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as Fe
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::launch::{self, Desktop, Game, Isolation, Start};
 use sixstar::engine::list::{Accepted, Lists};
+use sixstar::engine::mods::Tools;
 use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
     Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
@@ -260,6 +261,7 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
         prefix: data.join("game/prefix"),
         saves: data.join("game/data"),
         caches: data.join("game/cache/larp"),
+        tools: Tools::find(data).expect("the tools folder"),
     }
 }
 

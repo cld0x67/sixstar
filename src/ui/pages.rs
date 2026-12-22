@@ -1,6 +1,8 @@
 //! Puts the place in front, the builds, Settings and Logs into the markup, and turns what the
 //! markup reports there and in the rail into [`Event`]s.
 
+mod mods;
+
 use std::any::Any;
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -41,7 +43,9 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         &screen.builds,
         screen.platform,
     );
+    let previous_folder = view.get_data_folder();
     show_more(&view, &screen.more, screen.platform == Platform::Linux);
+    mods::display(window, screen, view.get_data_folder() != previous_folder);
     show_unsaved(&view, screen);
     show_logs(&view, &screen.logs, SystemTime::now());
 }
@@ -49,7 +53,8 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
 /// The rows of the rail and of the list of Settings: those of the places that are here, on this
 /// system.
 fn show_places(view: &SettingsView<'_>, screen: &Screen) {
-    view.set_mods_here(Page::Mods.is_here());
+    // Mods load beside the build Linux prepares for each start; no other system prepares one.
+    view.set_mods_here(Page::Mods.is_here() && screen.platform == Platform::Linux);
     // macOS starts no game yet, so there are no saves to look after.
     view.set_saves_here(Page::Saves.is_here() && screen.platform != Platform::MacOs);
     let sandboxed = screen.platform == Platform::Linux;
@@ -493,6 +498,7 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
         }
     };
 
+    mods::connect(window, report);
     let builds = window.global::<BuildsView<'_>>();
     builds.on_choose({
         let report = Rc::clone(report);
@@ -523,11 +529,24 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     builds.on_close_sheet(with(|| Event::CloseBuildSheet));
     builds.on_manage(with(|| Event::OpenBuilds));
 
-    view.on_back(with(|| Event::Back));
-    view.on_open_builds(with(|| Event::OpenBuilds));
+    // A chooser reply can already be queued ahead of the worker's next screen.
+    let leave = |event: Event| {
+        let window = window.as_weak();
+        let report = Rc::clone(report);
+        move || {
+            if let Some(window) = window.upgrade() {
+                window
+                    .global::<crate::markup::Question<'_>>()
+                    .invoke_discard_selection();
+            }
+            report(event.clone());
+        }
+    };
+    view.on_back(leave(Event::Back));
+    view.on_open_builds(leave(Event::OpenBuilds));
     view.on_open_mods(with(|| Event::OpenMods));
-    view.on_open_saves(with(|| Event::OpenSaves));
-    view.on_open_settings(with(|| Event::OpenSettings));
+    view.on_open_saves(leave(Event::OpenSaves));
+    view.on_open_settings(leave(Event::OpenSettings));
     view.on_open_logs(with(|| Event::OpenLogs));
     view.on_open_winecfg(with(|| Event::OpenWinecfg));
     view.on_reset_windows_folder(with(|| Event::ResetWindowsFolder));

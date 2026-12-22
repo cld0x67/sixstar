@@ -6,6 +6,8 @@ mod archives;
 #[cfg(any(target_os = "linux", windows))]
 mod larp;
 mod limits;
+#[cfg(target_os = "linux")]
+mod mods;
 mod network;
 
 use crate::engine::test_server as server;

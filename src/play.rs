@@ -51,6 +51,8 @@ use sixstar::engine::list::CardMaker;
 use sixstar::engine::list::Lists;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::list::{List, Setting};
+#[cfg(target_os = "linux")]
+use sixstar::engine::mods::Tools;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
@@ -236,14 +238,19 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
     let chosen = choose(
         &folders,
-        play,
         bench,
         env::home_dir(),
         Lists::open,
+        try_sandbox,
         |needs| hardware::check(&Computer::this(), needs),
         Updates::start_with_hosts,
     )?;
     finish_plan(play, bench, chosen)
+}
+
+#[cfg(target_os = "linux")]
+fn try_sandbox() -> Sandbox {
+    Sandbox::tried(sandbox::check())
 }
 
 /// What the command start uses after its system check, before the judgement of the data folder.
@@ -260,15 +267,15 @@ struct Chosen {
     missing: u64,
 }
 
-/// Chooses the files and the hosts of a command start from the settings, the supplied list and the
-/// supplied system check.
+/// Chooses the files and the hosts of a command start from the settings, the supplied list, and the
+/// supplied trial of the sandbox and system check.
 #[cfg(target_os = "linux")]
 fn choose(
     folders: &Folders,
-    play: bool,
     bench: Option<&Changes>,
     person_home: Option<PathBuf>,
     open: impl FnOnce(&Path) -> Lists,
+    trial: impl FnOnce() -> Sandbox,
     ask: impl FnOnce(&Needs) -> Report,
     start: impl FnOnce(
         Lists,
@@ -303,8 +310,12 @@ fn choose(
         .unwrap_or_else(|| folders.data.clone());
     budget(bench)?;
     // Before the claim on the folders, which a window that plays holds too.
-    if play && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
-        return Err("the game is already running: stop it first".to_owned());
+    if chosen.is_absolute() && chosen.is_dir() {
+        match launch::is_running(&chosen) {
+            Ok(true) => return Err("the game is already running: stop it first".to_owned()),
+            Err(error) => return Err(format!("cannot check the game lock: {error}")),
+            Ok(false) => {}
+        }
     }
     let state = State::open(folders.clone()).map_err(|error| error.to_string())?;
     if bench.is_some() {
@@ -317,12 +328,7 @@ fn choose(
         changes.apply(&mut settings);
     }
 
-    let report = checked(
-        &settings,
-        state.data_folder(),
-        || Sandbox::tried(sandbox::check()),
-        ask,
-    )?;
+    let report = checked(&settings, state.data_folder(), trial, ask)?;
     let computer = preset::Computer::of(&report);
 
     let host = Host {
@@ -343,6 +349,8 @@ fn choose(
         |_| {},
     );
     let updates = started.map_err(|error| error.to_string())?;
+    // Without it, a link to a drive that is not there would count as a game that was never set up.
+    Tools::find(state.data_folder()).map_err(|error| error.to_string())?;
     let files = chosen_files(&updates, card_ref, &settings, state.data_folder())
         .map_err(|error| error.to_string())?;
     let missing = setup::still_to_download(state.data_folder(), &files);
@@ -782,6 +790,10 @@ pub(crate) fn say(line: &str) {
 mod save_runs;
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/launch/mods.rs"]
+mod mod_start;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::cell::RefCell;
     use std::ffi::OsStr;
@@ -851,15 +863,14 @@ mod tests {
         folders: &Folders,
         home: &Path,
         report: &Report,
-        play: bool,
     ) -> Result<(Chosen, Option<Started>), String> {
         let seen = RefCell::new(None);
         let chosen = choose(
             folders,
-            play,
             None,
             Some(home.to_owned()),
             Lists::open,
+            try_sandbox,
             |needs| {
                 assert_eq!(needs.sandbox, Sandbox::Off);
                 report.clone()
@@ -920,7 +931,7 @@ mod tests {
         settings.save(&folders.config).expect("save the settings");
         let report = supplied_report(Some(card("A graphics card", Maker::Nvidia, 16_384)));
         for play in [false, true] {
-            let (chosen, started) = personal_plan(&folders, &home, &report, play)
+            let (chosen, started) = personal_plan(&folders, &home, &report)
                 .unwrap_or_else(|error| panic!("{play}: {error}"));
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
@@ -986,7 +997,7 @@ mod tests {
                 settings.sources.add_host(host).expect("a list host");
             }
             settings.save(&folders.config).expect("save the settings");
-            let (with_sources, started) = personal_plan(&folders, &home, &report, play)
+            let (with_sources, started) = personal_plan(&folders, &home, &report)
                 .unwrap_or_else(|error| panic!("{play}: {error}"));
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
@@ -1006,7 +1017,7 @@ mod tests {
             settings
                 .save(&folders.config)
                 .expect("save the cleared settings");
-            let (without_sources, started) = personal_plan(&folders, &home, &report, play)
+            let (without_sources, started) = personal_plan(&folders, &home, &report)
                 .unwrap_or_else(|error| panic!("{play}: {error}"));
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
@@ -1079,7 +1090,7 @@ mod tests {
             .map(|host| (*host).to_owned())
             .collect();
         for play in [false, true] {
-            let (chosen, started) = personal_plan(&folders, &home, &report, play)
+            let (chosen, started) = personal_plan(&folders, &home, &report)
                 .unwrap_or_else(|error| panic!("{play}: {error}"));
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
@@ -1112,7 +1123,7 @@ mod tests {
             display: None,
             problems: vec![Problem::NoGraphicsCard],
         };
-        assert!(personal_plan(&folders, &home, &report, false).is_err());
+        assert!(personal_plan(&folders, &home, &report).is_err());
         assert_data_folder_empty(&folders);
     }
 
@@ -1129,7 +1140,7 @@ mod tests {
         };
         settings.save(&folders.config).expect("save the settings");
         let report = supplied_report(Some(card("A graphics card", Maker::Nvidia, 16_384)));
-        assert!(personal_plan(&folders, &home, &report, false).is_err());
+        assert!(personal_plan(&folders, &home, &report).is_err());
         assert_data_folder_empty(&folders);
     }
 
@@ -1175,10 +1186,10 @@ mod tests {
             let folders = fixture.folders();
             let chosen = choose(
                 &folders,
-                play,
                 None,
                 Some(fixture.path("home")),
                 |config| Lists::open_from(config, &public, old_text).expect("the test list"),
+                try_sandbox,
                 |_| found_report(Some((3840, 2160)), true),
                 Updates::start_with_hosts,
             )?;
@@ -1303,10 +1314,10 @@ mod tests {
 
         let chosen = choose(
             &fixture.folders(),
-            true,
             None,
             Some(fixture.path("home")),
             |config| Lists::open_from(config, &public, &old_text).expect("the test list"),
+            try_sandbox,
             |_| found_report(Some((3840, 2160)), true),
             Updates::start_with_hosts,
         )
@@ -1507,10 +1518,10 @@ mod tests {
     ) -> Result<Planned, String> {
         let chosen = choose(
             &fixture.folders(),
-            play,
             bench,
             Some(fixture.path("home")),
             open,
+            try_sandbox,
             ask,
             Updates::start_with_hosts,
         )?;

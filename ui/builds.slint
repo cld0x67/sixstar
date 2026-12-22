@@ -555,7 +555,7 @@ component BuildRow inherits Rectangle {
                         Question.build-id = root.card.id;
                         Question.build-name = root.card.name;
                         Question.build-consent = root.card.consent;
-                        Question.asking = Asking.install-build;
+                        Question.ask(Asking.install-build);
                     } else {
                         BuildsView.install(root.card.official, root.card.id, root.card.consent, false);
                     }
@@ -581,7 +581,7 @@ component BuildRow inherits Rectangle {
                     Question.build-id = root.card.id;
                     Question.build-name = root.card.name;
                     Question.build-consent = root.card.consent;
-                    Question.asking = Asking.remove-build;
+                    Question.ask(Asking.remove-build);
                 }
             }
         }

@@ -24,6 +24,7 @@ use super::plan::{Fence, Isolation, Start};
 use super::processes;
 use crate::engine::audio::{self, Audio, Reach};
 use crate::engine::host_environment;
+use crate::engine::mods;
 use crate::engine::sandbox::{
     self, Breach, Devices, ExtraFolder, InputNode, PadWatch, Running, Sandbox, SteamLists,
     WatchError, WindowConnection,
@@ -58,6 +59,9 @@ pub enum StartError {
     AlreadyRunning,
     #[error("cannot use {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
+    /// Another `tools` folder than the one the start was checked in.
+    #[error(transparent)]
+    Tools(mods::Error),
     #[error(transparent)]
     Sandbox(#[from] sandbox::Error),
     #[error(transparent)]
@@ -144,6 +148,7 @@ pub fn start(
             source,
         })?
         .ok_or(StartError::AlreadyRunning)?;
+    start.tools.check().map_err(StartError::Tools)?;
     write_whole(&start.batch, &start.batch_text)?;
     if let Some(route) = &start.route {
         write_whole(&route.path, &route.text)?;
@@ -647,6 +652,7 @@ mod tests {
             larp_arguments: Vec::new(),
             log: PathBuf::from("/data/logs/run.log"),
             data_folder: PathBuf::from("/data"),
+            tools: mods::Tools::find(Path::new("/nonexistent")).expect("nothing is there"),
             isolation: Isolation::None,
             withheld: Vec::new(),
         };
@@ -714,6 +720,7 @@ mod tests {
             larp_arguments: Vec::new(),
             log: PathBuf::from("/data/logs/run.log"),
             data_folder: PathBuf::from("/data"),
+            tools: mods::Tools::find(Path::new("/nonexistent")).expect("nothing is there"),
             isolation: Isolation::None,
             withheld: Vec::new(),
         };

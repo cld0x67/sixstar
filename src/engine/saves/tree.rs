@@ -59,25 +59,46 @@ struct Entry {
 
 impl Entry {
     fn read(file: &File) -> io::Result<Self> {
+        let entry = Self::lock(file)?;
+        if !entry.directory {
+            #[cfg(unix)]
+            let links = file.metadata()?.nlink();
+            #[cfg(windows)]
+            let links = winapi_util::file::information(file)?.number_of_links();
+            if links != 1 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(entry)
+    }
+
+    /// A copy of the data folder made of hard links gives a lock a second name. It stays the same
+    /// lock, and nothing is ever written into it.
+    fn lock(file: &File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         #[cfg(windows)]
         if metadata.file_attributes() & 0x400 != 0 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if !metadata.is_dir() {
-            #[cfg(unix)]
-            let links = metadata.nlink();
-            #[cfg(windows)]
-            let links = winapi_util::file::information(file)?.number_of_links();
-            if !metadata.is_file() || links != 1 {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+        if !metadata.is_dir() && !metadata.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Self {
             id: identity(file)?,
             directory: metadata.is_dir(),
             bytes: metadata.len(),
         })
+    }
+}
+
+impl Folder {
+    fn entry(&self, name: &OsStr) -> io::Result<Entry> {
+        Entry::read(&self.probe(name)?)
+    }
+
+    /// As [`Self::entry`], for a lock file alone.
+    fn lock_entry(&self, name: &OsStr) -> io::Result<Entry> {
+        Entry::lock(&self.probe(name)?)
     }
 }
 
@@ -138,7 +159,7 @@ impl Disk {
         }
         if let Some(expected) = self.game.get()
             && root
-                .entry(OsStr::new(crate::engine::launch::lock::FILE))?
+                .lock_entry(OsStr::new(crate::engine::launch::lock::FILE))?
                 .id
                 != *expected
         {
@@ -487,17 +508,17 @@ pub(crate) fn lock_file(path: &Path, create: bool) -> io::Result<File> {
 
 fn open_lock(folder: &Folder, path: &Path, create: bool) -> io::Result<File> {
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let previous = match folder.entry(name) {
+    let previous = match folder.lock_entry(name) {
         Ok(entry) if entry.directory => return Err(io::ErrorKind::InvalidData.into()),
         Ok(entry) => Some(entry.id),
         Err(error) if create && error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
     let file = folder.open(name, if create { Access::Lock } else { Access::Probe })?;
-    let entry = Entry::read(&file)?;
+    let entry = Entry::lock(&file)?;
     if entry.directory
         || previous.is_some_and(|before| before != entry.id)
-        || folder.entry(name)?.id != entry.id
+        || folder.lock_entry(name)?.id != entry.id
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -507,13 +528,14 @@ fn open_lock(folder: &Folder, path: &Path, create: bool) -> io::Result<File> {
 pub(crate) fn lock_matches(path: &Path, file: &File) -> io::Result<bool> {
     let folder = Folder::root(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    Ok(folder.entry(name)?.id == identity(file)?)
+    Ok(folder.lock_entry(name)?.id == identity(file)?)
 }
 
+/// Whether the lock file at `path` is there.
 pub(crate) fn file_or_missing(path: &Path) -> io::Result<bool> {
     let folder = Folder::root(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    match folder.entry(name) {
+    match folder.lock_entry(name) {
         Ok(entry) if entry.directory => Err(io::ErrorKind::InvalidData.into()),
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

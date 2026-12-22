@@ -1,0 +1,686 @@
+//! The chooser, its inspection and its warning are one request. Neither a directory name nor
+//! returning to this page can make an answer to a discarded request current again.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::thread;
+
+use crate::engine::fetch::{self, Cancel};
+use crate::engine::launch;
+use crate::engine::list::Mod;
+use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
+use crate::engine::state::{DataFolder, State};
+use crate::ui::portal::PortalError;
+use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModWarning, Mods, Page};
+use crate::ui::words;
+
+use super::{Message, Unopened, Worker, deliver, progress_shown};
+
+#[derive(Default)]
+pub(super) struct Library {
+    folder: Option<PathBuf>,
+    store: Store,
+    unreadable: Option<String>,
+    revision: u64,
+    selection: Option<Request>,
+    last_request: i32,
+    work: Option<Work>,
+    problems: HashMap<ProblemKey, String>,
+    problem: Option<String>,
+    #[cfg(test)]
+    pub(super) server: Option<std::net::SocketAddr>,
+}
+
+struct Request {
+    number: i32,
+    step: Step,
+}
+
+enum Step {
+    Choosing(Choice),
+    Inspecting(Cancel),
+    Warning(Selection),
+    Failed(String),
+}
+
+struct Work {
+    key: String,
+    listed: Option<ListedKey>,
+    cancel: Cancel,
+    label: String,
+    progress: Option<u8>,
+    downloading: bool,
+    thread: thread::JoinHandle<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProblemKey {
+    Action(String),
+    Listed(ListedKey),
+}
+
+fn problem_key(listed: Option<&ListedKey>, key: &str) -> Option<ProblemKey> {
+    match listed {
+        Some(id) => Some(ProblemKey::Listed(id.clone())),
+        None if key.is_empty() => None,
+        None => Some(ProblemKey::Action(key.to_owned())),
+    }
+}
+
+pub(super) enum Reply {
+    Chosen(i32, Result<Option<PathBuf>, PortalError>),
+    Inspected(i32, Result<Selection, Error>),
+    Progress(fetch::Progress),
+    Changed(Result<Store, Error>),
+}
+
+enum Change {
+    Install(Mod),
+    Import(Selection),
+    Enable(Installed, bool),
+    Remove(Installed),
+}
+
+impl Library {
+    fn load(&mut self, folder: Option<&Path>) {
+        self.folder = folder.map(Path::to_owned);
+        self.revision = self.revision.wrapping_add(1);
+        self.problems.clear();
+        self.problem = None;
+        self.unreadable = None;
+        self.store = match folder.map(Store::read) {
+            Some(Ok(store)) => store,
+            Some(Err(error)) => {
+                self.unreadable = Some(words::mod_error(&error));
+                Store::default()
+            }
+            None => Store::default(),
+        };
+    }
+
+    /// Reads the store again: a person can repair, delete or change it with a file manager while
+    /// the window is open. Every card keeps its key and its problem while the store is the same.
+    pub(super) fn reload(&mut self) {
+        let Some(folder) = self.folder.clone().filter(|_| self.work.is_none()) else {
+            return;
+        };
+        match Store::read(&folder) {
+            Ok(store) if store == self.store => self.unreadable = None,
+            Ok(_) | Err(_) => self.load(Some(&folder)),
+        }
+    }
+
+    fn installed_key(&self, item: &Installed) -> String {
+        format!("{}:{}:{}", self.revision, item.slot(), item.enabled())
+    }
+
+    fn listed_key(&self, serial: u64, entry: &Mod) -> String {
+        format!("{}:list:{serial}:{}", self.revision, entry.id)
+    }
+
+    fn card(
+        &self,
+        offers: &[Mod],
+        listed: Option<&Mod>,
+        installed: Option<&Installed>,
+        key: String,
+    ) -> ModCard {
+        // PLACEHOLDER(copy): origin, installed state and attribution.
+        let (name, line, source, credits) = match (listed, installed) {
+            (Some(entry), _) => (
+                entry.name.clone(),
+                entry.line.clone(),
+                "Curated",
+                format!("{}  /  {}", entry.licence, entry.credits),
+            ),
+            (None, Some(item)) => (
+                item.name().to_owned(),
+                String::new(),
+                if item.is_local() {
+                    "Local"
+                } else {
+                    "Previously listed"
+                },
+                String::new(),
+            ),
+            (None, None) => unreachable!("a card has an offer or an installation"),
+        };
+        let listed_key = listed.map(ListedKey::of);
+        let mut problems = Vec::new();
+        if let Some(problem) = self.problems.get(&ProblemKey::Action(key.clone())) {
+            problems.push(problem.clone());
+        }
+        if let Some(id) = &listed_key
+            && let Some(problem) = self.problems.get(&ProblemKey::Listed(id.clone()))
+        {
+            problems.push(problem.clone());
+        }
+        if let Some(item) = installed.filter(|item| !item.enabled()) {
+            for clash in self.store.conflicts(item) {
+                // PLACEHOLDER(copy): keep every conflicting destination visible.
+                // The owner goes by the name its own card shows.
+                let owner = offers
+                    .iter()
+                    .find(|entry| clash.owner.matches(entry))
+                    .map_or_else(|| clash.owner.name(), |entry| &entry.name);
+                let origin = if clash.owner.is_local() {
+                    "local"
+                } else {
+                    "curated"
+                };
+                problems.push(format!("{owner} ({origin}) already uses {}.", clash.path));
+            }
+        }
+        let work = self.work.as_ref().filter(|work| match &work.listed {
+            Some(id) => listed_key.as_ref() == Some(id),
+            None => work.key == key,
+        });
+        let action = work
+            .filter(|work| work.listed.is_some())
+            .map_or(key, |work| work.key.clone());
+        ModCard {
+            key: action,
+            name,
+            source: source.to_owned(),
+            line,
+            credits,
+            enabled: installed.map(Installed::enabled),
+            problem: (!problems.is_empty()).then(|| problems.join(" ")),
+            work: work.map(|work| work.label.clone()),
+            progress: work.and_then(|work| work.progress),
+            cancel: work.is_some_and(|work| work.downloading),
+        }
+    }
+
+    fn orphan_problems(&self, offered: &[ListedKey]) -> Vec<(ProblemKey, String)> {
+        self.problems
+            .iter()
+            .filter_map(|(key, problem)| match key {
+                ProblemKey::Listed(id) if !offered.contains(id) => {
+                    Some((key.clone(), problem.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn cards(&self, serial: u64, offers: &[Mod]) -> Vec<ModCard> {
+        let mut cards = Vec::new();
+        let mut remaining: Vec<_> = self.store.installed().iter().collect();
+        for entry in offers {
+            let item = remaining
+                .iter()
+                .position(|item| item.matches(entry))
+                .map(|at| remaining.remove(at));
+            let key = item.map_or_else(
+                || self.listed_key(serial, entry),
+                |item| self.installed_key(item),
+            );
+            cards.push(self.card(offers, Some(entry), item, key));
+        }
+        for item in remaining {
+            cards.push(self.card(offers, None, Some(item), self.installed_key(item)));
+        }
+        cards
+    }
+}
+
+impl Worker {
+    pub(super) fn changing_mod(&self) -> bool {
+        self.library.work.is_some()
+    }
+
+    pub(super) fn discard_mod(&mut self) {
+        if let Some(Request {
+            step: Step::Inspecting(cancel),
+            ..
+        }) = self.library.selection.take()
+        {
+            cancel.cancel();
+        }
+    }
+
+    pub(super) fn end_mod_work(&mut self) {
+        self.discard_mod();
+        if let Some(work) = self.library.work.take() {
+            work.cancel.cancel();
+            if let Err(panic) = work.thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+
+    pub(super) fn mod_work(&self) -> Option<String> {
+        // PLACEHOLDER(copy): why another operation must wait.
+        (self.changing_mod()
+            || matches!(
+                self.library.selection,
+                Some(Request {
+                    step: Step::Inspecting(_),
+                    ..
+                })
+            ))
+        .then(|| "Wait for the mod change to finish.".to_owned())
+    }
+
+    fn mods_unavailable(&self) -> Option<String> {
+        // PLACEHOLDER(copy): a refusal is separate from an empty catalogue or a failed package.
+        if self.job.is_some() || self.external_game.is_some() {
+            return Some(
+                "Mods can't change while the game is running or getting ready.".to_owned(),
+            );
+        }
+        if let Some(Unopened::DataFolder(why) | Unopened::Other(why)) = &self.state_problem {
+            return Some(why.clone());
+        }
+        if let Some((_, Err(problem))) = &self.judged {
+            return Some(problem.clone());
+        }
+        self.library
+            .unreadable
+            .clone()
+            .or_else(|| self.build_work_underway())
+            .or_else(|| self.save_work())
+    }
+
+    pub(super) fn mods_shown(&mut self) -> Mods {
+        let folder = self.state.as_ref().map(State::data_folder);
+        if self.library.folder.as_deref() != folder {
+            self.discard_mod();
+            self.library
+                .load(self.state.as_ref().map(State::data_folder));
+        }
+        let (cards, offered) = match self.updates.as_ref() {
+            None => (self.library.cards(0, &[]), Vec::new()),
+            Some(updates) => updates.with_lists(|lists| {
+                let list = lists.current();
+                let offered: Vec<ListedKey> = list.mods.iter().map(ListedKey::of).collect();
+                let cards = self.library.cards(list.serial, &list.mods);
+                (cards, offered)
+            }),
+        };
+        for (key, sentence) in self.library.orphan_problems(&offered) {
+            self.library.problems.remove(&key);
+            self.library.problem = Some(match self.library.problem.take() {
+                Some(older) => format!("{older} {sentence}"),
+                None => sentence,
+            });
+        }
+        let library = &self.library;
+        let mut shown = Mods {
+            cards,
+            problem: library.problem.clone(),
+            status: self.mods_unavailable(),
+            request: library.selection.as_ref().map(|request| request.number),
+            warning: None,
+        };
+        // PLACEHOLDER(copy): progress before a local mod has a card.
+        if let Some(request) = &library.selection {
+            match &request.step {
+                Step::Choosing(_) => shown.status = Some("Choosing a mod...".to_owned()),
+                Step::Inspecting(_) => shown.status = Some("Checking mod files...".to_owned()),
+                Step::Failed(problem) => shown.problem = Some(problem.clone()),
+                Step::Warning(chosen) => {
+                    shown.warning = Some(ModWarning {
+                        request: request.number,
+                        name: chosen.name().to_owned(),
+                        count: chosen.count(),
+                    });
+                }
+            }
+        }
+        if let Some(work) = &library.work
+            && !shown.cards.iter().any(|card| card.key == work.key)
+        {
+            shown.status = Some(work.label.clone());
+        }
+        shown
+    }
+
+    pub(super) fn mod_action(&mut self, action: ModAction) {
+        if let ModAction::Discard(number) = action {
+            if self
+                .library
+                .selection
+                .as_ref()
+                .is_some_and(|request| request.number == number)
+            {
+                self.discard_mod();
+            }
+            return;
+        }
+        if self.screen.page != Page::Mods {
+            return;
+        }
+        if let ModAction::Cancel(key) = &action {
+            if let Some(work) = &self.library.work
+                && work.key == *key
+                && work.downloading
+            {
+                work.cancel.cancel();
+            }
+            return;
+        }
+        if self.mods_unavailable().is_some() || self.mod_work().is_some() {
+            return;
+        }
+        if let ModAction::Confirm(number) = action {
+            if self.library.selection.as_ref().is_some_and(|request| {
+                request.number == number && matches!(request.step, Step::Warning(_))
+            }) && let Some(Request {
+                step: Step::Warning(selection),
+                ..
+            }) = self.library.selection.take()
+            {
+                self.change_mod(String::new(), Change::Import(selection));
+            }
+            return;
+        }
+        if let Some(request) = &self.library.selection {
+            if !matches!(request.step, Step::Failed(_)) {
+                return;
+            }
+            self.discard_mod();
+        }
+        match action {
+            ModAction::ChooseFile(number) => self.choose_mod(number, Choice::ModFile),
+            ModAction::ChooseFolder(number) => self.choose_mod(number, Choice::ModFolder),
+            ModAction::Install(key) => {
+                let Some(updates) = self.updates.as_ref() else {
+                    return;
+                };
+                let offered = updates.with_lists(|lists| {
+                    let list = lists.current();
+                    list.mods
+                        .iter()
+                        .find(|entry| self.library.listed_key(list.serial, entry) == key)
+                        .cloned()
+                });
+                if let Some(entry) = offered
+                    && !self
+                        .library
+                        .store
+                        .installed()
+                        .iter()
+                        .any(|item| item.matches(&entry))
+                {
+                    self.change_mod(key, Change::Install(entry));
+                }
+            }
+            ModAction::Enable(key, on) => {
+                self.change_installed(key, |item| Change::Enable(item, on))
+            }
+            ModAction::Remove(key) => self.change_installed(key, Change::Remove),
+            ModAction::Cancel(_) | ModAction::Discard(_) | ModAction::Confirm(_) => {}
+        }
+    }
+
+    fn change_installed(&mut self, key: String, make: impl FnOnce(Installed) -> Change) {
+        if let Some(item) = self
+            .library
+            .store
+            .installed()
+            .iter()
+            .find(|item| self.library.installed_key(item) == key)
+        {
+            self.change_mod(key, make(item.clone()));
+        }
+    }
+
+    fn choose_mod(&mut self, number: i32, choice: Choice) {
+        if self.choosing || number <= self.library.last_request {
+            return;
+        }
+        self.library.last_request = number;
+        self.library.problem = None;
+        self.library.selection = Some(Request {
+            number,
+            step: Step::Choosing(choice),
+        });
+        let portal = self.parts.portal.clone();
+        self.mod_thread(move |sender| {
+            let answer = portal.choose(choice, None);
+            deliver(&sender, Message::Mod(Reply::Chosen(number, answer)));
+        });
+    }
+
+    fn mod_thread(&mut self, run: impl FnOnce(Sender<Message>) + Send + 'static) {
+        let sender = self.sender.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("mod selection".into())
+            .spawn(move || run(sender))
+        {
+            self.log("the mod selection", &error);
+            if let Some(request) = &mut self.library.selection {
+                request.step = Step::Failed(words::FAULT.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn mod_reply(&mut self, reply: Reply) {
+        match reply {
+            Reply::Chosen(number, result) => {
+                let Some(Request {
+                    number: current,
+                    step: Step::Choosing(choice),
+                }) = &self.library.selection
+                else {
+                    return;
+                };
+                if number != *current {
+                    return;
+                }
+                let folder = *choice == Choice::ModFolder;
+                match result {
+                    Ok(None) => self.discard_mod(),
+                    Err(error) => {
+                        if !matches!(error, PortalError::NotAFile(_)) {
+                            self.log("the mod chooser", &error);
+                        }
+                        // PLACEHOLDER(copy): no fallback to a pasted address.
+                        let problem = "The file chooser couldn't open a local mod.".to_owned();
+                        self.library.selection = Some(Request {
+                            number,
+                            step: Step::Failed(problem),
+                        });
+                    }
+                    Ok(Some(path)) => {
+                        let cancel = Cancel::default();
+                        self.library.selection = Some(Request {
+                            number,
+                            step: Step::Inspecting(cancel.clone()),
+                        });
+                        self.mod_thread(move |sender| {
+                            let answer = past_links(&path)
+                                .and_then(|path| mods::inspect_kind(&path, Some(folder), &cancel));
+                            deliver(&sender, Message::Mod(Reply::Inspected(number, answer)));
+                        });
+                    }
+                }
+            }
+            Reply::Inspected(number, result) => {
+                let Some(Request {
+                    number: current,
+                    step: Step::Inspecting(_),
+                }) = &self.library.selection
+                else {
+                    return;
+                };
+                if number != *current {
+                    return;
+                }
+                let step = match result {
+                    Ok(selection) => Step::Warning(selection),
+                    Err(error) => {
+                        self.log("inspecting the mod", &error);
+                        Step::Failed(words::mod_error(&error))
+                    }
+                };
+                self.library.selection = Some(Request { number, step });
+            }
+            Reply::Progress(progress) => {
+                if let Some(work) = &mut self.library.work {
+                    work.label = words::build_work(BuildWork::Installing(progress_shown(progress)));
+                    work.progress = (progress.step == fetch::Step::Downloading
+                        && progress.total != 0)
+                        .then(|| words::share_percent(progress.done, progress.total));
+                }
+            }
+            Reply::Changed(result) => {
+                let Some(work) = self.library.work.take() else {
+                    return;
+                };
+                if let Err(panic) = work.thread.join() {
+                    std::panic::resume_unwind(panic);
+                }
+                match result {
+                    Ok(store) => {
+                        self.library.store = store;
+                        self.library.revision = self.library.revision.wrapping_add(1);
+                        self.library.problems.clear();
+                    }
+                    Err(Error::Cancelled | Error::Download(fetch::FetchError::Cancelled)) => {}
+                    Err(error) => {
+                        self.log("changing the mods", &error);
+                        let sentence = words::mod_error(&error);
+                        match problem_key(work.listed.as_ref(), &work.key) {
+                            Some(target) => {
+                                self.library.problems.insert(target, sentence);
+                            }
+                            None => {
+                                self.library.problem = Some(sentence);
+                            }
+                        }
+                        // A directory sync can fail after the new index becomes visible.
+                        if let Some(folder) = &self.library.folder {
+                            match Store::read(folder) {
+                                Ok(store) if store != self.library.store => {
+                                    self.library.store = store;
+                                    self.library.revision = self.library.revision.wrapping_add(1);
+                                    self.library.problem = Some(words::mod_error(&error));
+                                }
+                                Err(error) => {
+                                    self.library.unreadable = Some(words::mod_error(&error));
+                                }
+                                Ok(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn change_mod(&mut self, key: String, change: Change) {
+        let listed = match &change {
+            Change::Install(entry) => Some(ListedKey::of(entry)),
+            Change::Import(_) | Change::Enable(..) | Change::Remove(_) => None,
+        };
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let data = match launch::is_running(state.data_folder()) {
+            Ok(false) => state
+                .judge()
+                .map_err(|error| words::start_error(&error, self.parts.home.as_deref())),
+            Ok(true) => Err(words::mod_error(&Error::Busy)),
+            Err(error) => Err(words::mod_error(&Error::GameState(error))),
+        };
+        let data = match data {
+            Ok(data) => data,
+            Err(problem) => {
+                match problem_key(listed.as_ref(), &key) {
+                    Some(target) => {
+                        self.library.problems.insert(target, problem);
+                    }
+                    None => {
+                        self.library.problem = Some(problem);
+                    }
+                }
+                return;
+            }
+        };
+        if let Some(target) = problem_key(listed.as_ref(), &key) {
+            self.library.problems.remove(&target);
+        }
+        self.library.problem = None;
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
+        let sender = self.sender.clone();
+        let downloading = matches!(change, Change::Install(_));
+        let conduct = fetch::Conduct::RELEASED;
+        #[cfg(test)]
+        let conduct = self.library.server.map_or(conduct, fetch::Conduct::through);
+        // PLACEHOLDER(copy): feedback at the initiating control.
+        let label = match &change {
+            Change::Import(_) => "Copying mod files...",
+            Change::Enable(_, true) => "Enabling...",
+            Change::Enable(_, false) => "Disabling...",
+            Change::Remove(_) => "Removing...",
+            Change::Install(_) => "Starting download...",
+        }
+        .to_owned();
+        match thread::Builder::new()
+            .name("mod change".into())
+            .spawn(move || {
+                let result = change.apply(&data, &stop, &sender, &conduct);
+                drop(data);
+                deliver(&sender, Message::Mod(Reply::Changed(result)));
+            }) {
+            Ok(thread) => {
+                self.library.work = Some(Work {
+                    key,
+                    listed,
+                    cancel,
+                    label,
+                    progress: None,
+                    downloading,
+                    thread,
+                })
+            }
+            Err(error) => {
+                self.log("changing the mods", &error);
+                let fault = words::FAULT.to_owned();
+                match problem_key(listed.as_ref(), &key) {
+                    Some(target) => {
+                        self.library.problems.insert(target, fault);
+                    }
+                    None => {
+                        self.library.problem = Some(fault);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A home or a downloads folder is often a link to another drive, and the person went through it to
+/// make the choice. The choice itself stays as it is, so that one which is a link is refused.
+fn past_links(path: &Path) -> Result<PathBuf, Error> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Error::Path);
+    };
+    Ok(folder.canonicalize()?.join(name))
+}
+
+impl Change {
+    fn apply(
+        self,
+        data: &DataFolder,
+        cancel: &Cancel,
+        sender: &Sender<Message>,
+        conduct: &fetch::Conduct,
+    ) -> Result<Store, Error> {
+        match self {
+            Self::Install(entry) => {
+                mods::install_with(conduct, data, &entry, cancel, &mut |progress| {
+                    deliver(sender, Message::Mod(Reply::Progress(progress)));
+                })
+            }
+            Self::Import(selection) => selection.import(data, cancel),
+            Self::Enable(item, enabled) => mods::set_enabled(data, &item, enabled),
+            Self::Remove(item) => mods::remove(data, &item),
+        }
+    }
+}

@@ -21,6 +21,8 @@ use crate::engine::fetch::{
     self, Archive, Cancel, Conduct, Download, FetchError, Progress, Sha256, Sums, Unpinned,
 };
 use crate::engine::list::{self, Build};
+#[cfg(target_os = "linux")]
+use crate::engine::mods::{self, Tools};
 use crate::engine::state::DataFolder;
 
 pub(crate) use release::{Pace, is_archive};
@@ -29,7 +31,8 @@ const TOOLS: &str = "tools";
 const INSTALLED: &str = ".installed.json";
 const INSTALLED_NEW: &str = ".installed.json.new";
 const CLAIM: &str = ".builds.lock";
-const PREPARED: &str = "tools/.setup/makers";
+/// Below the tools.
+const PREPARED: &str = ".setup/makers";
 
 /// The signed fields that identify which code the person agreed to install.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +210,7 @@ pub fn install(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Installed, InstallError> {
+    refuse_taken(data_folder)?;
     install_with(
         &Conduct::RELEASED,
         data_folder.path(),
@@ -228,13 +232,14 @@ pub(crate) fn install_with(
     let source = Source::of(build);
     let key = source.key();
     let name = folder_name(build, key)?;
-    let _claim = Claim::acquire(data_folder)?;
+    let place = Place::find(data_folder)?;
+    let _claim = Claim::acquire(place.path())?;
     if release.source != key {
         return Err(InstallError::Source {
             id: build.id.clone(),
         });
     }
-    let folder = data_folder.join(TOOLS).join(&name);
+    let folder = place.path().join(&name);
     let previous = Record::read(&folder, &source)?;
     // Two tags differing only in case can name the same folder on disk.
     let alternate = previous
@@ -257,8 +262,10 @@ pub(crate) fn install_with(
             source: Box::new(source),
         },
     };
-    let (files, sha256) =
-        fetch::fetch_unpinned(conduct, data_folder, &unpinned, cancel, progress).map_err(failed)?;
+    let (files, sha256) = fetch::fetch_unpinned(conduct, place.path(), &unpinned, cancel, progress)
+        .map_err(failed)?;
+    // The download can have taken an hour.
+    place.check()?;
     let record = Record {
         source,
         version: release.version.clone(),
@@ -296,12 +303,20 @@ pub(crate) fn install_with(
         && fetch::same_build(&folder.join(old.slot()), &candidate, cancel, progress)
             .map_err(failed)?
     {
+        place.check()?;
         clear_others(&folder, &old.slot());
         return Ok(current);
     }
+    place.check()?;
     write_record(&folder, &record, cancel)?;
+    place.check()?;
     clear_others(&folder, &slot);
-    clear_others(&prepared_folder(data_folder, key), &record.version);
+    clear_others(&prepared_folder(place.path(), key), &record.version);
+    // As [`installed`] names it, whatever a link at `tools` leads to.
+    let root = match root.strip_prefix(place.path()) {
+        Ok(inside) => data_folder.join(TOOLS).join(inside),
+        Err(_elsewhere) => root,
+    };
     Ok(record.installed(key, root, executable))
 }
 
@@ -311,44 +326,126 @@ pub(crate) fn install_with(
 ///
 /// [`InstallError`] if the id is invalid, the folder is busy or removal fails.
 pub fn remove(data_folder: &DataFolder, build: &Build) -> Result<(), InstallError> {
+    refuse_taken(data_folder)?;
     remove_in(data_folder.path(), build)
 }
 
 fn remove_in(data_folder: &Path, build: &Build) -> Result<(), InstallError> {
     let key = Source::of(build).key();
     let name = folder_name(build, key)?;
-    let _claim = Claim::acquire(data_folder)?;
-    remove_files(data_folder, &name, key)
+    let place = Place::find(data_folder)?;
+    let _claim = Claim::acquire(place.path())?;
+    remove_files(&place, &name, key)
 }
 
 /// Removes the installation a person was shown, and refuses when another one is published by now.
 pub(crate) fn remove_confirmed(
-    data_folder: &Path,
+    data_folder: &DataFolder,
     build: &Build,
     expected: &Installed,
 ) -> Result<(), InstallError> {
+    refuse_taken(data_folder)?;
+    let data_folder = data_folder.path();
     let key = Source::of(build).key();
     let name = folder_name(build, key)?;
-    let _claim = Claim::acquire(data_folder)?;
+    let place = Place::find(data_folder)?;
+    let _claim = Claim::acquire(place.path())?;
     if installed(data_folder, build).as_ref() != Some(expected) {
         return Err(InstallError::Source {
             id: build.id.clone(),
         });
     }
-    remove_files(data_folder, &name, key)
+    remove_files(&place, &name, key)
 }
 
 /// The caller holds the claim.
-fn remove_files(data_folder: &Path, name: &str, key: Sha256) -> Result<(), InstallError> {
-    let folder = data_folder.join(TOOLS).join(name);
+fn remove_files(place: &Place, name: &str, key: Sha256) -> Result<(), InstallError> {
+    let folder = place.path().join(name);
+    place.check()?;
     // Without its record the build counts as not installed, whatever a kill leaves of the rest.
     remove_file(&folder.join(INSTALLED))?;
     remove_folder(&folder)?;
-    remove_folder(&prepared_folder(data_folder, key))
+    place.check()?;
+    remove_folder(&prepared_folder(place.path(), key))
 }
 
-pub(crate) fn prepared_folder(data_folder: &Path, key: Sha256) -> PathBuf {
-    data_folder.join(PREPARED).join(key.to_string())
+/// Where the folders that `tools` starts this source's versions from lie.
+pub(crate) fn prepared_folder(tools: &Path, key: Sha256) -> PathBuf {
+    tools.join(PREPARED).join(key.to_string())
+}
+
+/// The `tools` folder one install or removal works in, made when it is not there. On Linux it can
+/// lie behind a person's link: the way there is followed once, and nothing is published or deleted
+/// once it leads elsewhere.
+struct Place(
+    #[cfg(target_os = "linux")] Tools,
+    #[cfg(not(target_os = "linux"))] PathBuf,
+);
+
+#[cfg(target_os = "linux")]
+impl Place {
+    fn find(data_folder: &Path) -> Result<Self, InstallError> {
+        Tools::find(data_folder)
+            .and_then(Tools::made)
+            .map(Self)
+            .map_err(|error| refused(&data_folder.join(TOOLS), error))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn check(&self) -> Result<(), InstallError> {
+        self.0.check().map_err(|error| refused(self.path(), error))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Place {
+    fn find(data_folder: &Path) -> Result<Self, InstallError> {
+        let tools = data_folder.join(TOOLS);
+        make_folder(&tools)?;
+        Ok(Self(tools))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "only Linux follows a link at `tools`"
+    )]
+    fn check(&self) -> Result<(), InstallError> {
+        Ok(())
+    }
+}
+
+/// Refuses a link at `tools` into the game's files or the launcher's own folders, as a start and a
+/// change of the mods do.
+#[cfg(target_os = "linux")]
+fn refuse_taken(data_folder: &DataFolder) -> Result<(), InstallError> {
+    Tools::judged(data_folder)
+        .map(drop)
+        .map_err(|error| refused(&data_folder.path().join(TOOLS), error))
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "only Linux follows a link at `tools`"
+)]
+fn refuse_taken(_data_folder: &DataFolder) -> Result<(), InstallError> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn refused(tools: &Path, error: mods::Error) -> InstallError {
+    match error {
+        mods::Error::File(source) => on_disk(tools, source),
+        error => InstallError::Tools(error),
+    }
 }
 
 fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallError> {
@@ -493,9 +590,7 @@ fn clear_others(folder: &Path, version: &str) {
 struct Claim(File);
 
 impl Claim {
-    fn acquire(data_folder: &Path) -> Result<Self, InstallError> {
-        let tools = data_folder.join(TOOLS);
-        make_folder(&tools)?;
+    fn acquire(tools: &Path) -> Result<Self, InstallError> {
         let path = tools.join(CLAIM);
         let file = OpenOptions::new()
             .write(true)
@@ -519,6 +614,7 @@ impl Drop for Claim {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::create_dir,
     reason = "a missing parent is a data folder that is gone, and must stay missing"
@@ -622,6 +718,10 @@ pub enum InstallError {
         version: String,
         executable: String,
     },
+    /// A link at `tools` that leads to no folder of its own, or elsewhere by now.
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    Tools(mods::Error),
     #[error("the disk is full at {}", path.display())]
     DiskFull { path: PathBuf },
     #[error("cannot use {}: {source}", path.display())]

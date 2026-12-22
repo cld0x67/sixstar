@@ -38,6 +38,13 @@ fn places_with_a_way() -> Vec<(String, Screen)> {
                 ..screens::found()
             },
         ),
+        (
+            "mods",
+            Screen {
+                page: Page::Mods,
+                ..screens::found()
+            },
+        ),
         ("logs", screens::logs(SystemTime::now())),
     ]
     .map(|(name, screen)| (name.to_owned(), screen));
@@ -53,7 +60,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
     assert_eq!(
         to_come,
         [
-            Page::Mods,
             Page::Settings(Section::Graphics),
             Page::Settings(Section::Sources),
             Page::Settings(Section::Storage),
@@ -66,7 +72,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
         assert!(!page.is_here() && !waits_for.is_empty(), "{page:?}");
     }
     let hidden = [
-        "Mods",
         "Graphics",
         "Sources",
         "Storage",

@@ -280,6 +280,11 @@ impl Updates {
         read(&self.shared.lock().lists)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn accept(&self, list: &[u8], signature: &[u8]) -> Result<Accepted, Refused> {
+        self.shared.lock().lists.accept(list, signature)
+    }
+
     /// When the hosts were last asked to the end, by this launcher or an earlier start of it.
     pub fn checked_at(&self) -> Option<SystemTime> {
         self.shared.lock().versions.checked_at()

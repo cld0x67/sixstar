@@ -42,9 +42,10 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
     let sdl3 = data.join("tools/sdl3/3.4.22/files");
     write_all(&sdl3, &[("SDL3.dll", "sdl3")]);
     let before = kinds(&release);
+    let tools = Tools::find(&data).expect("the tools folder");
 
     let fast = installed("fast", "v1", &release, "bin/run.exe");
-    let exe = prepare_build_in(&data, &fast, &sdl3).expect("make the build's folder");
+    let exe = prepare_build_in(&tools, &fast, &sdl3).expect("make the build's folder");
     let prepared = data.join("tools/.setup/makers").join("01".repeat(32));
     let folder = prepared.join("v1");
     assert_eq!(exe, folder.join("bin/run.exe"));
@@ -68,11 +69,11 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
 
     // Made once, the folder is taken as it is; another `SDL3.dll` makes it anew.
     fs::write(folder.join("marker"), "made before").expect("mark the folder");
-    assert_eq!(prepare_build_in(&data, &fast, &sdl3).expect("again"), exe);
+    assert_eq!(prepare_build_in(&tools, &fast, &sdl3).expect("again"), exe);
     assert!(folder.join("marker").exists());
     let newer = data.join("tools/sdl3/3.4.24/files");
     write_all(&newer, &[("SDL3.dll", "newer sdl3")]);
-    assert_eq!(prepare_build_in(&data, &fast, &newer).expect("anew"), exe);
+    assert_eq!(prepare_build_in(&tools, &fast, &newer).expect("anew"), exe);
     assert!(!folder.join("marker").exists());
     assert_eq!(
         kinds(&folder).get("bin/SDL3.dll"),
@@ -89,7 +90,7 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
             ("shaders/b.dxil", "shader"),
         ],
     );
-    let exe = prepare_build_in(&data, &installed("top", "v2", &top, "start.exe"), &sdl3)
+    let exe = prepare_build_in(&tools, &installed("top", "v2", &top, "start.exe"), &sdl3)
         .expect("make the other build's folder");
     let folder = prepared.join("v2");
     assert_eq!(exe, folder.join("start.exe"));
@@ -105,7 +106,7 @@ fn a_builds_folder_links_its_release_with_sdl3_beside_its_executable_and_no_d3d1
     // Without `SDL3.dll` nothing is made.
     let missing = data.join("tools/sdl3/none/files");
     let result = prepare_build_in(
-        &data,
+        &tools,
         &installed("other", "v3", &top, "start.exe"),
         &missing,
     );
@@ -283,6 +284,7 @@ fn a_chosen_build_is_made_ready_in_larps_place_and_larps_release_is_not_fetched(
             prefix: fixture.data.join("game/prefix"),
             saves: fixture.data.join("game/data"),
             caches: fixture.data.join("game/cache/build-66617374"),
+            tools: fixture.tools(),
         }
     );
 }

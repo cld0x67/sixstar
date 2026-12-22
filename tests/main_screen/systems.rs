@@ -87,13 +87,14 @@ fn assert_permanent(opened: &Opened, line: &str, what: &str, (width, height): (u
 }
 
 /// Saves stands in the rail where SixStar starts the game, and not on macOS, where it starts none.
+/// Mods stands there on Linux alone, the one system whose start loads them.
 #[test]
 fn the_way_to_saves_stands_on_linux_and_windows_alone() {
     let opened = Opened::new(&on(Platform::Linux, screens::found()), SIZES[0]);
     for (platform, expected) in [
         (
             Platform::Linux,
-            ["Play", "Builds", "Saves", "Settings"].as_slice(),
+            ["Play", "Builds", "Mods", "Saves", "Settings"].as_slice(),
         ),
         (Platform::Windows, &["Play", "Builds", "Saves", "Settings"]),
         (Platform::MacOs, &["Play", "Builds", "Settings"]),

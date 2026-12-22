@@ -11,7 +11,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{Access, Entry, Identity, MAX_ENTRIES};
+use super::{Access, Identity, MAX_ENTRIES};
 
 const BELOW: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
@@ -79,19 +79,19 @@ impl Folder {
         Ok(names)
     }
 
-    pub(super) fn entry(&self, name: &OsStr) -> io::Result<Entry> {
-        let file = openat2(
+    pub(super) fn probe(&self, name: &OsStr) -> io::Result<File> {
+        openat2(
             &self.0,
             name,
             OFlags::PATH | OFlags::CLOEXEC,
             Mode::empty(),
             BELOW,
         )
+        .map(File::from)
         .map_err(|error| match error {
             Errno::LOOP => io::ErrorKind::InvalidData.into(),
             other => io::Error::from(other),
-        })?;
-        Entry::read(&File::from(file))
+        })
     }
 
     pub(super) fn open(&self, name: &OsStr, access: Access) -> io::Result<File> {

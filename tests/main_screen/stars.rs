@@ -1155,7 +1155,7 @@ fn stars_show_readiness_star_by_star() {
         ..found()
     };
     // The state, what it holds, and how full each star is.
-    let examples: [(&str, Screen, [f32; 6]); 11] = [
+    let examples: Vec<(&str, Screen, [f32; 6])> = vec![
         ("empty", Screen::default(), [0.0; 6]),
         (
             "both-found",

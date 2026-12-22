@@ -1024,13 +1024,13 @@ fn what_the_window_gets_ready_play_finds_complete_and_the_other_way_round() {
 }
 
 /// A key pair without a password, made by the real `minisign`, which has to be installed.
-struct Key {
+pub(crate) struct Key {
     folder: Scratch,
-    public: String,
+    pub(crate) public: String,
 }
 
 impl Key {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let folder = Scratch::new(name);
         minisign(
             &folder.0,
@@ -1041,7 +1041,7 @@ impl Key {
         Self { folder, public }
     }
 
-    fn sign(&self, list: &[u8]) -> Vec<u8> {
+    pub(crate) fn sign(&self, list: &[u8]) -> Vec<u8> {
         fs::write(self.folder.0.join("sixstar.json"), list).expect("write the list");
         minisign(
             &self.folder.0,

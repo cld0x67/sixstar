@@ -20,6 +20,8 @@ mod layout;
 #[cfg(target_os = "linux")]
 mod logs;
 mod look;
+#[cfg(target_os = "linux")]
+mod mods;
 #[cfg_attr(
     not(target_os = "linux"),
     expect(

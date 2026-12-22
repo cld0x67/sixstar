@@ -42,6 +42,22 @@ impl GameLock {
         Ok(self.file)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_location(&self, data_folder: &Path) -> io::Result<()> {
+        if !crate::engine::saves::lock_matches(&data_folder.join(FILE), &self.file)? {
+            return Err(io::Error::other("the game lock was replaced"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn identity(&self) -> io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+
+        let held = self.file.metadata()?;
+        Ok((held.dev(), held.ino()))
+    }
+
     /// The lock for a process that is to hold it too.
     #[cfg(unix)]
     pub(super) fn share(&self) -> io::Result<OwnedFd> {
@@ -59,6 +75,7 @@ pub fn is_running(data_folder: &Path) -> io::Result<bool> {
     // Before the claim, the picker or XDG may still name the data folder through an alias.
     // Resolve that folder as State does, never the lock inside it.
     let probe = std::fs::canonicalize(data_folder).and_then(|folder| open(&folder, false));
+    // A game that runs holds the lock's file, so a folder without one runs none.
     let file = match probe {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         file => file?,

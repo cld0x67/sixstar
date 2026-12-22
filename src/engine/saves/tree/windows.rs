@@ -119,12 +119,11 @@ impl Folder {
         Ok(names)
     }
 
-    pub(super) fn entry(&self, name: &OsStr) -> io::Result<Entry> {
-        let file = OpenOptions::new()
+    pub(super) fn probe(&self, name: &OsStr) -> io::Result<File> {
+        OpenOptions::new()
             .access_mode(0)
             .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-            .open(self.path.join(name))?;
-        Entry::read(&file)
+            .open(self.path.join(name))
     }
 
     pub(super) fn open(&self, name: &OsStr, access: Access) -> io::Result<File> {
