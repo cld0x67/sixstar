@@ -199,9 +199,9 @@ fn the_weave_cools_then_stays_blue_above_six_white_stars_and_through_the_push() 
                 }
             }
             let push = frame(154);
-            // Beside the upper-left side of the expanding hexagon, in the glow of its white
-            // edge and away from the row and the tips.
-            let [red, green, blue] = mark(&push, -400.0, -232.0);
+            // Beside the left side of the expanding hexagon, in the glow of its white edge
+            // over the dark ground and away from the row and the tips.
+            let [red, green, blue] = mark(&push, -496.0, -8.0);
             assert!(
                 blue.saturating_sub(red) > 90 && green > red,
                 "{what}: warm or missing rim: {red} {green} {blue}"

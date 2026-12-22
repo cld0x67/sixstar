@@ -3,6 +3,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
+use std::sync::Mutex;
 use std::thread;
 
 use slint::winit_030::WinitWindowAccessor;
@@ -557,19 +558,34 @@ impl Projection {
     }
 }
 
-/// Draws each row of `pixels` once, sharing the rows out between the processors.
+/// Draws each row of `pixels` once, on the calling thread and as many workers as the system
+/// grants; the rows of a thread it refuses stay here.
 fn share_rows<P: Send>(pixels: &mut [P], width: usize, draw: impl Fn(usize, &mut [P]) + Sync) {
     let workers = thread::available_parallelism().map_or(1, usize::from);
     let share = (pixels.len() / width).div_ceil(workers).max(32);
     let draw = &draw;
-    thread::scope(|scope| {
-        for (band, lines) in pixels.chunks_mut(share * width).enumerate() {
-            scope.spawn(move || {
-                for (row, line) in lines.chunks_exact_mut(width).enumerate() {
-                    draw(band * share + row, line);
-                }
-            });
+    let bands: Vec<_> = pixels.chunks_mut(share * width).enumerate().collect();
+    let count = bands.len();
+    let queue = Mutex::new(bands);
+    let work = || loop {
+        let next = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
+        let Some((band, lines)) = next else {
+            break;
+        };
+        for (row, line) in lines.chunks_exact_mut(width).enumerate() {
+            draw(band * share + row, line);
         }
+    };
+    thread::scope(|scope| {
+        for _ in 1..workers.min(count) {
+            if thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                break;
+            }
+        }
+        work();
     });
 }
 
@@ -926,5 +942,20 @@ mod tests {
                 [expected.r, expected.g, expected.b]
             );
         }
+    }
+
+    #[test]
+    fn share_rows_draws_every_row_once_across_bands() {
+        let (width, height) = (97, 1000);
+        let mut pixels = vec![0_u8; width * height];
+        share_rows(&mut pixels, width, |row, line| {
+            line.fill(u8::try_from(row % 251 + 1).unwrap());
+        });
+        for (row, line) in pixels.chunks_exact(width).enumerate() {
+            let expected = u8::try_from(row % 251 + 1).unwrap();
+            assert!(line.iter().all(|&value| value == expected), "row {row}");
+        }
+        let mut empty: [u8; 0] = [];
+        share_rows(&mut empty, width, |_, _| unreachable!("no row to draw"));
     }
 }
