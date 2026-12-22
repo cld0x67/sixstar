@@ -7,6 +7,20 @@ use sixstar::ui::{Event, SaveAction, SaveState, Stage};
 use super::{FakeCheck, Home, Run, keep, parts, picked, ready, say};
 
 #[test]
+fn saves_before_a_game_is_chosen_creates_nothing() {
+    let home = Home::new("saves-choose");
+    let data = home.folders().data;
+    let mut run = Run::start(&home, &FakeCheck::default());
+    run.until("ready to play", |screen| screen.stage == Stage::Ready);
+    run.handle(Event::OpenSaves);
+    let shown = run.until("saves page without a game", |screen| {
+        screen.page == sixstar::ui::Page::Saves && screen.saves.state == SaveState::ChooseGame
+    });
+    assert_eq!(shown.saves.rows, []);
+    assert!(!data.exists(), "the saves page created the data folder");
+}
+
+#[test]
 fn actual_window_end_protects_both_sides_of_a_start() {
     for (status, stop) in [(0, false), (3, false), (0, true)] {
         let home = Home::new("saves-end");
@@ -346,6 +360,10 @@ fn stale_restore_does_not_follow_a_row_to_its_new_position() {
         screen.page == sixstar::ui::Page::Main
     });
     assert_eq!(untouched.saves.rows, second.saves.rows);
+    assert!(
+        untouched.saves.notice.is_some(),
+        "a stale restore says why it was refused"
+    );
     assert_eq!(fs::read(&slot).unwrap(), b"three");
     run.handle(Event::OpenSaves);
     run.handle(Event::Saves(second.saves.request, SaveAction::Restore(id)));

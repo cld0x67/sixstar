@@ -453,7 +453,7 @@ fn refuse_gone(settings: &Settings, data: &Path) -> Result<(), DataFolderError> 
 
 /// The path with every existing part canonical and the missing tail tidied, so that a link or a
 /// `..` into the game folder counts as inside it.
-fn resolve(path: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &Path) -> PathBuf {
     let mut existing = path;
     while !existing.exists() {
         match existing.parent() {

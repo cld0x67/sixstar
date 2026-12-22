@@ -38,6 +38,10 @@ impl Folder {
         )?)))
     }
 
+    pub(super) fn root_writable(path: &Path) -> io::Result<Self> {
+        Self::root(path)
+    }
+
     pub(super) fn id(&self) -> io::Result<Identity> {
         identity(&self.0)
     }
@@ -53,6 +57,10 @@ impl Folder {
             Mode::empty(),
             BELOW,
         )?)))
+    }
+
+    pub(super) fn below_writable(&self, relative: &Path) -> io::Result<Self> {
+        self.below(relative)
     }
 
     pub(super) fn names(&self) -> io::Result<Vec<OsString>> {

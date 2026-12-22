@@ -69,16 +69,20 @@ impl AppWindow {
         let missing = missing_file(screen);
         view.set_play_text(play_text(&screen.stage).into());
         view.set_running(matches!(screen.stage, Stage::Running(_)));
-        view.set_play_enabled(match &screen.stage {
-            Stage::Running(running) => running.phase != Phase::Stopping,
-            Stage::Ready
-            | Stage::Advised(_)
-            | Stage::Failed(_)
-            | Stage::Stopped
-            | Stage::Closed
-            | Stage::Crashed(_) => missing.is_none(),
-            Stage::Checking | Stage::Blocked(_) | Stage::Getting(_) => false,
-        });
+        view.set_play_enabled(
+            match &screen.stage {
+                Stage::Running(running) => running.phase != Phase::Stopping,
+                Stage::Ready
+                | Stage::Advised(_)
+                | Stage::Failed(_)
+                | Stage::Stopped
+                | Stage::Closed
+                | Stage::Crashed(_) => missing.is_none(),
+                Stage::Checking | Stage::CheckingSaves | Stage::Blocked(_) | Stage::Getting(_) => {
+                    false
+                }
+            } && !screen.saves.reading,
+        );
         view.set_status(status(&screen.stage, missing));
         view.set_status_is_problem(matches!(screen.stage, Stage::Blocked(_) | Stage::Failed(_)));
 
@@ -128,6 +132,7 @@ impl AppWindow {
             Stage::Ready
             | Stage::Advised(_)
             | Stage::Checking
+            | Stage::CheckingSaves
             | Stage::Blocked(_)
             | Stage::Running(_)
             | Stage::Failed(_)
@@ -558,6 +563,7 @@ fn play_text(stage: &Stage) -> &'static str {
         Stage::Ready
         | Stage::Advised(_)
         | Stage::Checking
+        | Stage::CheckingSaves
         | Stage::Blocked(_)
         | Stage::Getting(_)
         | Stage::Failed(_)
@@ -580,6 +586,7 @@ fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
             Stage::Ready
             | Stage::Advised(_)
             | Stage::Checking
+            | Stage::CheckingSaves
             | Stage::Stopped
             | Stage::Closed
             | Stage::Crashed(_),
@@ -587,6 +594,8 @@ fn status(stage: &Stage, missing: Option<&'static str>) -> SharedString {
         ) => missing.into(),
         (Stage::Ready, None) => "Ready to play.".into(),
         (Stage::Checking, None) => "Checking your computer.".into(),
+        // PLACEHOLDER(copy): beside Play while a save operation reads the store.
+        (Stage::CheckingSaves, None) => "Checking your saves.".into(),
         // R8, R9, R10, as the Logs page says how each run ended.
         (Stage::Stopped, None) => words::ending(Ending::Stopped).into(),
         (Stage::Closed, None) => words::ending(Ending::Closed).into(),

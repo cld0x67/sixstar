@@ -416,6 +416,8 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
     let music = home.root.join("music");
     fs::create_dir_all(&music).expect("create a folder");
     let around = home.root.join("around");
+    let store = home.folders().data.join("save-store");
+    fs::create_dir_all(&store).expect("create the save store");
     let mut kept = Settings::default();
     kept.game_folder = Some(game.clone());
     kept.game_exe = Some(exe);
@@ -425,6 +427,7 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
         ExtraFolder::new(locked.join("inner"), false),
         ExtraFolder::new(home.root.clone(), false),
         ExtraFolder::new(home.folders().config, false),
+        ExtraFolder::new(store.clone(), false),
         ExtraFolder::new("/etc".into(), false),
         ExtraFolder::new(around.clone(), true),
         ExtraFolder::new(music, false),
@@ -467,6 +470,11 @@ fn extra_folders_the_sandbox_would_refuse_say_why_before_the_start() {
             Some(format!(
                 "The extra folder {root}/config would show the game Sixstar's settings, which the \
                  sandbox keeps from it. Choose a folder further down."
+            )),
+            Some(format!(
+                "The extra folder {} would show the game your saves and backups, which the \
+                 sandbox keeps from it. Choose a folder further down.",
+                store.display()
             )),
             Some(
                 "The extra folder /etc would show the game system files, which the sandbox keeps \

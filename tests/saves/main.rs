@@ -63,13 +63,47 @@ struct Drive {
     game: PathBuf,
 }
 
+/// The person's data folder is resolved as the launcher resolves it, without the `\\?\`
+/// prefix `canonicalize` adds on Windows.
+#[cfg(windows)]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let prefix = [
+        u16::from(b'\\'),
+        u16::from(b'\\'),
+        u16::from(b'?'),
+        u16::from(b'\\'),
+    ];
+    if !wide.starts_with(&prefix) {
+        return path;
+    }
+    let rest = &wide[prefix.len()..];
+    let unc = [
+        u16::from(b'U'),
+        u16::from(b'N'),
+        u16::from(b'C'),
+        u16::from(b'\\'),
+    ];
+    if rest.starts_with(&unc) {
+        let mut plain = vec![u16::from(b'\\'), u16::from(b'\\')];
+        plain.extend_from_slice(&rest[unc.len()..]);
+        return PathBuf::from(OsString::from_wide(&plain));
+    }
+    if rest.get(1) == Some(&u16::from(b':')) {
+        return PathBuf::from(OsString::from_wide(rest));
+    }
+    path
+}
+
 impl Drive {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("drive");
-        #[cfg(unix)]
         let resolved = fs::canonicalize(root.path()).expect("resolve drive");
         #[cfg(windows)]
-        let resolved = root.path().to_owned();
+        let resolved = without_verbatim(resolved);
         let game = resolved.join("outer/inner");
         let folders = Folders {
             data: resolved.join("data"),
@@ -174,6 +208,68 @@ fn private_choice_survives_restart_only_for_this_drive_title_and_build() {
     assert_eq!(tree(&saves(&mut state).title()), kept);
     fs::write(drive.game.join(CONFIG_FILE), b"<Game/>").unwrap();
     assert!(!saves(&mut state).is_private());
+}
+
+#[test]
+fn a_removed_build_keeps_its_own_save_set_and_reattaches() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    state.settings_mut().build = Some("fast".into());
+    let shared = saves(&mut state);
+    let private = shared.separate().unwrap();
+    private.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    let kept = tree(&private.title());
+    let data = state.judge().unwrap();
+    sixstar::engine::builds::remove(&data, "fast").unwrap();
+    assert_eq!(private.inspect().unwrap().stored, ["fast"]);
+    drop((data, state, shared, private));
+    let mut state = drive.open();
+    let back = saves(&mut state);
+    assert!(back.is_private());
+    assert_eq!(tree(&back.title()), kept);
+}
+
+#[test]
+fn private_choices_of_two_builds_stay_saved() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    for id in ["alpha", "beta"] {
+        state.settings_mut().build = Some(id.to_owned());
+        let shared = saves(&mut state);
+        let private = shared.separate().unwrap();
+        private.select(state.settings_mut()).unwrap();
+        state.save().unwrap();
+    }
+    drop(state);
+    let mut state = drive.open();
+    state.settings_mut().build = Some("alpha".into());
+    let alpha = saves(&mut state);
+    assert!(alpha.is_private());
+    assert_eq!(alpha.inspect().unwrap().stored, ["alpha", "beta"]);
+    let shared = alpha.shared();
+    shared.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    drop((state, alpha, shared));
+    let mut state = drive.open();
+    assert!(!saves(&mut state).is_private());
+    state.settings_mut().build = Some("beta".into());
+    assert!(saves(&mut state).is_private());
+}
+
+#[test]
+fn restore_recreates_a_missing_shared_game_folder() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let backup = store.backup(&build(), Kind::Manual).unwrap().unwrap();
+    let wanted = tree(&backup.contents());
+    fs::remove_dir_all(drive.folders.data.join("game")).unwrap();
+    store.restore(&backup).unwrap();
+    assert_eq!(tree(&drive.shared()), wanted);
 }
 
 #[test]

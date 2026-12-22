@@ -23,10 +23,12 @@ export global SavesView {
     in property <string> status;
     in property <string> total;
     in property <[BackupView]> rows;
+    in property <string> rows-signature;
     in-out property <bool> asking;
     in-out property <bool> listed;
     in-out property <BackupView> chosen;
     in-out property <string> asked;
+    in-out property <string> asked-signature;
     callback change-automatic(string, bool);
     callback change-private(string, bool);
     callback backup(string);
@@ -133,6 +135,7 @@ component BackupCard inherits Rectangle {
             SavesView.chosen = root.receipt;
             SavesView.listed = true;
             SavesView.asked = SavesView.request;
+            SavesView.asked-signature = SavesView.rows-signature;
             SavesView.asking = true;
         }
         changed asking => {
@@ -250,6 +253,7 @@ export component SavesPage inherits Rectangle {
         safe-name: "Cancel";
         risky-text: "RESTORE";
         risky-name: "Restore";
+        risky-enabled: SavesView.ready || SavesView.missing;
         answered(restore) => {
             SavesView.asking = false;
             if (restore) { SavesView.restore(SavesView.asked, SavesView.chosen.id); }

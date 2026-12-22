@@ -558,6 +558,8 @@ fn play_while_a_game_runs_is_refused_with_that_reason() {
     // The data folder `--play` finds without settings.
     fixture.data = root.join("Local").join("sixstar");
     fs::create_dir_all(&fixture.data).expect("make the data folder");
+    fixture.ready.saves = fixture.data.join("game/data");
+    fixture.ready.caches = fixture.data.join("game/cache/larp");
     let game = fixture.start("game sleep.exe");
     let output = Command::new(env!("CARGO_BIN_EXE_sixstar"))
         .arg("--play")

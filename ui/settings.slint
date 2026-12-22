@@ -1129,6 +1129,7 @@ export component QuestionBox inherits Rectangle {
     in property <string> safe-name;
     in property <string> risky-text;
     in property <string> risky-name;
+    in property <bool> risky-enabled: true;
 
     callback answered(risky: bool);
 
@@ -1183,6 +1184,7 @@ export component QuestionBox inherits Rectangle {
                 TextButton {
                     text: root.risky-text;
                     name: root.risky-name;
+                    enabled: root.risky-enabled;
                     activated => {
                         root.answered(true);
                     }

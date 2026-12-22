@@ -606,6 +606,8 @@ pub enum Stage {
     Advised(String),
     /// The system check has not answered yet.
     Checking,
+    /// A save operation is reading the store; Play waits for it.
+    CheckingSaves,
     /// Something besides the two files is missing: one sentence naming it and how to fix it.
     Blocked(String),
     /// Everything the start needs is being brought into the data folder; Cancel stops it.

@@ -40,7 +40,8 @@ pub(super) fn problem(error: &Error) -> &'static str {
         Error::Empty => "No progress yet. Save in the game first.",
         Error::Integrity => "The backup doesn't match its files. Choose another backup.",
         Error::Recovery => "Couldn't recover the interrupted restore. Keep the save folder intact.",
-        Error::Config(_) | Error::NotChosen => "Choose the game folder and exe on Play again.",
+        Error::Config(_) => "The game's config can't be read to find the saves.",
+        Error::NotChosen => "Choose the game folder and exe on Play again.",
         Error::Unsafe => "Remove links and special files from the save folder first.",
         Error::File(error)
             if matches!(
@@ -66,15 +67,27 @@ struct Context {
 pub(super) struct Work {
     context: Option<Context>,
     request: u64,
+    /// Requests before this one were dropped by a change of title, build, folder or claim.
+    reset: u64,
     title: Option<u32>,
-    reading: bool,
+    pub(super) reading: bool,
     writing: bool,
     refresh: bool,
     blocked: Option<String>,
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
     backups: Vec<Backup>,
     pending: Vec<(u64, DataFolder, thread::JoinHandle<()>)>,
     game: Option<(Context, u32)>,
+}
+
+/// How a game's end belongs to the window now.
+pub(super) enum GameEnd {
+    /// The same selection and title: the end keeps its saves notice and title.
+    Bound,
+    /// Only the build or exe changed: the ending shows but the saves view resets without notice.
+    EndingOnly,
+    /// The title or data folder no longer matches: the ending is dropped.
+    Dropped,
 }
 
 pub(super) struct Answer {
@@ -199,9 +212,11 @@ impl Worker {
         if self.saves.context.is_some() {
             self.after = None;
         }
+        let request = self.saves.request.wrapping_add(1);
         self.saves = Work {
             context,
-            request: self.saves.request.wrapping_add(1),
+            request,
+            reset: request,
             refresh: true,
             pending: std::mem::take(&mut self.saves.pending),
             game: self.saves.game.take(),
@@ -254,8 +269,16 @@ impl Worker {
             || words::OFFICIAL_BUILD.to_owned(),
             |id| self.build_name(id),
         );
-        if self.job.is_some() {
+        let playing = matches!(
+            &self.job,
+            Some(job) if job.kind == super::play::Kind::Game && job.started.is_some()
+        );
+        if playing {
             self.screen.saves.state = SaveState::Playing;
+            self.screen.saves.notice = None;
+            self.saves.refresh = true;
+        } else if self.job.is_some() {
+            self.screen.saves.state = SaveState::Busy;
             self.screen.saves.notice = None;
             self.saves.refresh = true;
         } else if self.saves.context.is_none() {
@@ -290,13 +313,22 @@ impl Worker {
             return Some(Stage::Blocked(BUSY.into()));
         }
         if self.saves.reading {
-            return Some(Stage::Checking);
+            return Some(Stage::CheckingSaves);
         }
         self.saves.blocked.clone().map(Stage::Blocked)
     }
 
     pub(super) fn save_action(&mut self, request: u64, action: SaveAction) {
-        if self.screen.page != Page::Saves || request != self.saves.request {
+        if self.screen.page != Page::Saves {
+            return;
+        }
+        if request != self.saves.request {
+            // A click from a list that changed after a reset belongs to the old title, build or
+            // folder and stays silent; one from the same window gets its sentence.
+            if request >= self.saves.reset {
+                self.saves.notice = Some(CHANGED.into());
+                self.screen.saves.notice = Some(CHANGED.into());
+            }
             return;
         }
         if self.job.is_some()
@@ -318,7 +350,17 @@ impl Worker {
                 )
             }
         };
-        if !enabled || !self.current_saves() {
+        // PLACEHOLDER(copy): a save control pressed before the page is ready.
+        if !enabled {
+            self.screen.saves.notice = Some(
+                self.saves
+                    .blocked
+                    .clone()
+                    .unwrap_or_else(|| "The saves aren't ready yet.".to_owned()),
+            );
+            return;
+        }
+        if !self.current_saves() {
             return;
         }
         self.saves.notice = None;
@@ -521,22 +563,49 @@ impl Worker {
         true
     }
 
-    pub(super) fn game_backup(&mut self, notice: Option<String>) -> bool {
+    pub(super) fn game_backup(&mut self, notice: Option<String>) -> GameEnd {
+        let Some((game, title)) = self.saves.game.take() else {
+            return GameEnd::Dropped;
+        };
+        let same_title = find::title_id(&game.folder).ok() == Some(title);
+        let job_ok = self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.data.path() == game.data && job.data.save_turn().is_ok());
+        if same_title && job_ok && self.save_context().as_ref() == Some(&game) {
+            self.saves.title = Some(title);
+            self.saves.notice = notice;
+            return GameEnd::Bound;
+        }
+        self.reset_saves(self.save_context());
+        if same_title && job_ok {
+            GameEnd::EndingOnly
+        } else {
+            GameEnd::Dropped
+        }
+    }
+
+    /// Whether a game job's failure still shows in the window. A changed title drops the old
+    /// title's refusal with its saves view; a changed data folder keeps the refusal, which
+    /// changes no setting, notice, selection or file of the folder now in use.
+    pub(super) fn game_failure(&mut self) -> bool {
         let Some((game, title)) = self.saves.game.take() else {
             return false;
         };
-        if self.save_context().as_ref() != Some(&game)
-            || self
-                .job
-                .as_ref()
-                .is_none_or(|job| job.data.path() != game.data || job.data.save_turn().is_err())
-            || find::title_id(&game.folder).ok() != Some(title)
-        {
+        let bound = self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.data.path() == game.data && job.data.save_turn().is_ok());
+        if !bound || find::title_id(&game.folder).ok() != Some(title) {
             self.reset_saves(self.save_context());
             return false;
         }
-        self.saves.title = Some(title);
-        self.saves.notice = notice;
+        if self.save_context().as_ref() == Some(&game) {
+            self.saves.title = Some(title);
+            self.saves.notice = None;
+        } else {
+            self.reset_saves(self.save_context());
+        }
         true
     }
 }

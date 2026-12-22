@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use sixstar::ui::{BackupRow, Event, Page, SaveAction, SaveState, SavesPage, Screen};
+use sixstar::ui::{BackupRow, Event, Page, SaveAction, SaveState, SavesPage, Screen, Stage};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
@@ -90,6 +90,92 @@ fn the_question_keeps_its_receipt_and_cancel_returns_to_the_same_row() {
         opened.display(&next);
         capture("failed");
     }
+}
+
+#[test]
+fn a_reset_saves_page_closes_a_stale_question_and_play_waits_only_for_a_live_read() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    for state in [SaveState::ChooseGame, SaveState::Reading, SaveState::Failed] {
+        opened.display(&page());
+        opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
+        let mut reset = page();
+        reset.saves = SavesPage {
+            state: state.clone(),
+            rows: Vec::new(),
+            ..SavesPage::default()
+        };
+        opened.display(&reset);
+        assert!(
+            !opened.controls().iter().any(|node| node.name == "Restore"),
+            "{state:?}"
+        );
+    }
+
+    let mut loading = page();
+    loading.page = Page::Main;
+    loading.stage = Stage::Ready;
+    loading.saves.state = SaveState::Reading;
+    loading.saves.reading = false;
+    opened.display(&loading);
+    assert!(opened.control("Play").enabled);
+    loading.saves.reading = true;
+    opened.display(&loading);
+    assert!(!opened.control("Play").enabled);
+
+    let mut checking = page();
+    checking.page = Page::Main;
+    checking.stage = Stage::CheckingSaves;
+    opened.display(&checking);
+    assert!(
+        opened
+            .words()
+            .iter()
+            .any(|word| word == "Checking your saves.")
+    );
+    assert!(!opened.control("Play").enabled);
+
+    let mut busy = page();
+    busy.saves = SavesPage {
+        state: SaveState::Busy,
+        ..SavesPage::default()
+    };
+    opened.display(&busy);
+    assert!(
+        opened
+            .words()
+            .iter()
+            .any(|word| word == "Save changes are unavailable while Sixstar is busy.")
+    );
+}
+
+#[test]
+fn a_restore_question_disables_restore_when_the_page_is_not_ready() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    opened.display(&page());
+    opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
+    assert!(opened.control("Restore").enabled);
+    let mut failed = page();
+    failed.saves.state = SaveState::Failed;
+    failed.saves.request += 1;
+    opened.display(&failed);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    assert!(!opened.control("Restore").enabled);
+}
+
+#[test]
+fn a_refresh_of_the_same_list_keeps_the_restore_question_current() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    opened.display(&page());
+    opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
+    let mut refreshed = page();
+    refreshed.saves.request += 1;
+    opened.display(&refreshed);
+    assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+    opened.invoke("Restore");
+    assert_eq!(
+        opened.events(),
+        [Event::Saves(38, SaveAction::Restore("earlier".into()))]
+    );
 }
 
 #[test]

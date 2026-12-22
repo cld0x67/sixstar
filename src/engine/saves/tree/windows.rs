@@ -15,6 +15,8 @@ const SHARE_WRITE: u32 = 2;
 
 // A path-based call needs every ancestor held against rename and reparse-point changes,
 // not just the last directory. A conflicting open must fail rather than relax sharing.
+// A handle on a rename's destination directory must share write too: the kernel opens that
+// directory for write while renaming into it, and refuses that open against a read-only share.
 #[derive(Debug)]
 pub(super) struct Folder {
     path: PathBuf,
@@ -28,27 +30,43 @@ pub(super) fn identity(file: &File) -> io::Result<Identity> {
 
 impl Folder {
     pub(super) fn root(path: &Path) -> io::Result<Self> {
+        Self::root_with(path, SHARE_READ)
+    }
+
+    pub(super) fn root_writable(path: &Path) -> io::Result<Self> {
+        Self::root_with(path, SHARE_READ | SHARE_WRITE)
+    }
+
+    fn root_with(path: &Path, last_share: u32) -> io::Result<Self> {
         let mut folder = Self {
             path: PathBuf::new(),
             handles: Vec::new(),
         };
-        for part in path.components() {
+        let parts: Vec<Component<'_>> = path.components().collect();
+        let count = parts.len();
+        for (index, part) in parts.into_iter().enumerate() {
             folder.path.push(part);
             match part {
                 Component::Prefix(_) => continue,
-                Component::RootDir | Component::Normal(_) => folder.pin()?,
+                Component::RootDir | Component::Normal(_) => {
+                    let share = if index + 1 == count {
+                        last_share
+                    } else {
+                        SHARE_READ
+                    };
+                    folder.pin(share)?;
+                }
                 _ => return Err(io::ErrorKind::InvalidInput.into()),
             }
         }
         Ok(folder)
     }
 
-    fn pin(&mut self) -> io::Result<()> {
-        // A metadata-only open does not participate in the read/write/delete sharing check.
+    fn pin(&mut self, share: u32) -> io::Result<()> {
         let file = OpenOptions::new()
             .access_mode(LIST_DIRECTORY)
             .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-            .share_mode(SHARE_READ)
+            .share_mode(share)
             .open(&self.path)?;
         if !Entry::read(&file)?.directory {
             return Err(io::ErrorKind::InvalidData.into());
@@ -62,16 +80,30 @@ impl Folder {
     }
 
     pub(super) fn below(&self, relative: &Path) -> io::Result<Self> {
+        self.below_with(relative, SHARE_READ)
+    }
+
+    pub(super) fn below_writable(&self, relative: &Path) -> io::Result<Self> {
+        self.below_with(relative, SHARE_READ | SHARE_WRITE)
+    }
+
+    fn below_with(&self, relative: &Path, last_share: u32) -> io::Result<Self> {
         let mut folder = Self {
             path: self.path.clone(),
             handles: self.handles.clone(),
         };
-        for part in relative.components() {
+        let mut parts = relative.components().peekable();
+        while let Some(part) = parts.next() {
             let Component::Normal(name) = part else {
                 return Err(io::ErrorKind::InvalidInput.into());
             };
             folder.path.push(name);
-            folder.pin()?;
+            let share = if parts.peek().is_none() {
+                last_share
+            } else {
+                SHARE_READ
+            };
+            folder.pin(share)?;
         }
         Ok(folder)
     }

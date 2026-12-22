@@ -419,14 +419,15 @@ impl Saves {
     ///
     /// A late worker cannot select a set for a different build, game, or drive.
     pub fn select(&self, settings: &mut Settings) -> Result<()> {
+        let same_folder = match (settings.data_folder.as_deref(), self.chosen.as_deref()) {
+            (None, None) => true,
+            (Some(now), Some(opened)) => self.data.is_at(now) && self.data.is_at(opened),
+            _ => false,
+        };
         if settings.build != self.set.build
             || settings.game_folder.as_ref() != Some(&self.game)
             || settings.game_exe.as_ref() != Some(&self.exe)
-            || settings.data_folder != self.chosen
-            || settings
-                .data_folder
-                .as_deref()
-                .is_some_and(|path| !self.data.is_at(path))
+            || !same_folder
         {
             return Err(Error::Changed);
         }

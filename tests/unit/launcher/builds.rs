@@ -804,6 +804,9 @@ fn manual_receipts_use_the_install_even_before_the_card_and_survive_removal() {
 /// B3-f: REMOVE removes only that build's files, keeps the saves, the other builds and the choice.
 #[test]
 fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
+    use crate::engine::saves::Saves;
+    use crate::engine::state::State;
+
     let fixture = Fixture::new();
     let v1 = served("v1", 100);
     let wide = entry("wide", "Wide", &[], &[]);
@@ -829,6 +832,22 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
     let saves = fixture.data().join("game/data/00000000/saves");
     fs::create_dir_all(&saves).expect("make the saves");
     fs::write(saves.join("save-1"), b"a save").expect("write a save");
+    run.handle(Event::OpenSaves);
+    let saves_page = run.until("saves page", |screen| {
+        screen.page == crate::ui::Page::Saves && screen.saves.state == crate::ui::SaveState::Ready
+    });
+    run.handle(Event::Saves(
+        saves_page.saves.request,
+        crate::ui::SaveAction::Private(true),
+    ));
+    let private = run.until("Fast's own saves", |screen| {
+        screen.saves.private && screen.saves.state == crate::ui::SaveState::Ready
+    });
+    assert_eq!(private.saves.stored, ["Fast"]);
+    let own = fixture
+        .data()
+        .join("save-store/00000000/sets/build-66617374/00000000/saves/save-1");
+    assert_eq!(fs::read(&own).expect("the copied save"), b"a save");
 
     run.handle(Event::RemoveBuild(1));
     let removed = run.until("Fast removed", |screen| {
@@ -851,6 +870,13 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
         Some(true)
     );
     assert_eq!(fs::read(saves.join("save-1")).expect("the save"), b"a save");
+    install_fast(&mut run, "v1");
+    drop(run);
+    let mut state = State::open(fixture.folders).unwrap();
+    let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    assert!(store.is_private());
+    assert_eq!(store.inspect().unwrap().stored, ["fast"]);
+    assert_eq!(fs::read(&own).expect("the stored save"), b"a save");
 }
 
 /// B3-d and B3-e: a cancelled install leaves the build as it was; while it runs Play waits and

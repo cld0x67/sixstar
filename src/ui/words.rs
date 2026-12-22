@@ -713,19 +713,13 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
             shown(path)
         ),
         // PLACEHOLDER(copy): an extra may not expose the backup store, even read-only.
-        Error::Protected { folder, protected }
-            if protected.ends_with("save-store") || protected.ends_with("game/data") =>
-        {
-            format!(
-                "The extra folder {} overlaps the save store. Choose a different folder.",
-                shown(folder)
-            )
-        }
         Error::Protected { folder, protected } => {
             let what = if protected == home {
                 "your whole home folder"
             } else if protected == config {
                 "Sixstar's settings"
+            } else if protected.ends_with("save-store") || protected.ends_with("game/data") {
+                "your saves and backups"
             } else {
                 "system files"
             };

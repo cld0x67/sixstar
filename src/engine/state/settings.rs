@@ -96,6 +96,9 @@ pub struct Settings {
     /// A choice follows the resolved data folder, not the spelling in the picker.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     private_saves: Vec<PrivateSaves>,
+    /// A turned-off choice's unknown fields, carried back when it is turned on again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retired_private_saves: Vec<PrivateSaves>,
     pub automatic_backups: bool,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
@@ -136,6 +139,7 @@ impl Default for Settings {
             build: None,
             warned_builds: BTreeSet::new(),
             private_saves: Vec::new(),
+            retired_private_saves: Vec::new(),
             automatic_backups: true,
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
@@ -150,33 +154,58 @@ struct PrivateSaves {
     folder: PathBuf,
     title: u32,
     build: Option<String>,
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
 }
 
 impl Settings {
     /// A missing choice, including an older settings file, means shared progress.
     pub fn uses_private_saves(&self, folder: &Path, title: u32) -> bool {
+        let folder = super::resolve(folder);
         self.private_saves.iter().any(|choice| {
-            choice.folder == folder && choice.title == title && choice.build == self.build
+            super::resolve(&choice.folder) == folder
+                && choice.title == title
+                && choice.build == self.build
         })
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn has_private_saves(&self, folder: &Path) -> bool {
+        let folder = super::resolve(folder);
         self.private_saves
             .iter()
-            .any(|choice| choice.folder == folder && choice.build == self.build)
+            .any(|choice| super::resolve(&choice.folder) == folder && choice.build == self.build)
     }
 
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn choose_saves(&mut self, folder: &Path, title: u32, private: bool) {
-        let choice = PrivateSaves {
-            folder: folder.to_owned(),
-            title,
-            build: self.build.clone(),
+        let folder = super::resolve(folder);
+        let build = self.build.clone();
+        let matches = |old: &PrivateSaves| {
+            super::resolve(&old.folder) == folder && old.title == title && old.build == build
         };
-        self.private_saves.retain(|old| *old != choice);
+        let unknown = self
+            .private_saves
+            .iter()
+            .chain(&self.retired_private_saves)
+            .find(|old| matches(old))
+            .map_or_default(|old| old.unknown.clone());
+        self.private_saves.retain(|old| !matches(old));
+        self.retired_private_saves.retain(|old| !matches(old));
         if private {
-            self.private_saves.push(choice);
+            self.private_saves.push(PrivateSaves {
+                folder,
+                title,
+                build,
+                unknown,
+            });
+        } else if !unknown.is_empty() {
+            self.retired_private_saves.push(PrivateSaves {
+                folder,
+                title,
+                build,
+                unknown,
+            });
         }
     }
 

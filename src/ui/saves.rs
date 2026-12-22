@@ -27,6 +27,8 @@ pub enum SaveState {
     Working,
     Failed,
     Playing,
+    /// A game is being prepared, or a reset or winecfg runs: no game runs yet.
+    Busy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub struct BackupRow {
 pub struct SavesPage {
     pub request: u64,
     pub state: SaveState,
+    /// A saves read is running now (not just a page waiting for its first look).
+    pub reading: bool,
     pub automatic: bool,
     pub private: bool,
     pub build: String,
@@ -55,6 +59,7 @@ impl Default for SavesPage {
         Self {
             request: 0,
             state: SaveState::ChooseGame,
+            reading: false,
             automatic: true,
             private: false,
             build: super::words::OFFICIAL_BUILD.into(),
@@ -83,10 +88,6 @@ fn size(bytes: u64) -> String {
 pub(super) fn display(window: &AppWindow, page: &SavesPage) {
     let view = window.global::<SavesView<'_>>();
     view.set_request(page.request.to_string().into());
-    if view.get_asking() {
-        let chosen = view.get_chosen();
-        view.set_listed(page.rows.iter().any(|row| row.id == chosen.id.as_str()));
-    }
     view.set_automatic(page.automatic);
     view.set_private_set(page.private);
     view.set_ready(page.state == SaveState::Ready);
@@ -104,6 +105,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         SaveState::Reading => "Checking saves...",
         SaveState::Working => "Saving...",
         SaveState::Playing => "Save changes are unavailable until the game closes.",
+        SaveState::Busy => "Save changes are unavailable while Sixstar is busy.",
         SaveState::Missing => {
             "Separate saves are missing. Restore a backup or switch to shared saves."
         }
@@ -124,20 +126,51 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         _ => String::new(),
     };
     view.set_total(total.into());
-    replace(
-        &view.get_rows(),
-        page.rows
-            .iter()
-            .map(|row| BackupView {
-                id: row.id.as_str().into(),
-                date: row.date.as_str().into(),
-                size: size(row.bytes).into(),
-                detail: printable(&row.detail).into(),
-                set: printable(&row.set).into(),
-            })
-            .collect(),
-        |rows| view.set_rows(rows),
-    );
+    let views: Vec<BackupView> = page
+        .rows
+        .iter()
+        .map(|row| BackupView {
+            id: row.id.as_str().into(),
+            date: row.date.as_str().into(),
+            size: size(row.bytes).into(),
+            detail: printable(&row.detail).into(),
+            set: printable(&row.set).into(),
+        })
+        .collect();
+    let signature = signature(&views);
+    replace(&view.get_rows(), views, |rows| view.set_rows(rows));
+    view.set_rows_signature(signature.clone().into());
+    if view.get_asking() {
+        let chosen = view.get_chosen();
+        let listed = page.rows.iter().any(|row| row.id == chosen.id.as_str());
+        view.set_listed(listed);
+        if listed && view.get_asked_signature().as_str() == signature {
+            view.set_asked(page.request.to_string().into());
+        }
+        // A reset for a different title, build or folder leaves no receipt for the question.
+        if !listed && page.rows.is_empty() && page.state != SaveState::Missing {
+            view.set_asking(false);
+        }
+    }
+}
+
+/// The list a question asks about: order and every field a row shows, length-prefixed.
+fn signature(views: &[BackupView]) -> String {
+    use std::fmt::Write as _;
+    let mut signature = String::new();
+    for view in views {
+        for field in [
+            view.id.as_str(),
+            view.date.as_str(),
+            view.size.as_str(),
+            view.detail.as_str(),
+            view.set.as_str(),
+        ] {
+            write!(signature, "{}:{field}", field.len()).expect("writing to a string");
+        }
+        signature.push(';');
+    }
+    signature
 }
 
 pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {

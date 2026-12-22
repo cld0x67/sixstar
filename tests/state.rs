@@ -695,7 +695,8 @@ fn a_newer_file_keeps_settings_this_launcher_does_not_know() {
         "profile": {"kind": "named", "name": "high", "source": "measured"},
         "proton": {"kind": "installed", "path": p, "verified": true},
         "future_setting": {"deep": [1, true, "kept"]},
-        "extra_folders": [{"path": g, "writable": true, "recursive": true}]
+        "extra_folders": [{"path": g, "writable": true, "recursive": true}],
+        "private_saves": [{"folder": g, "title": 0, "build": "fast", "future": true}]
     });
     fs::write(config.join("settings.json"), newer.to_string()).expect("write the newer settings");
 
@@ -729,6 +730,8 @@ fn a_newer_file_keeps_settings_this_launcher_does_not_know() {
         serde_json::json!({"deep": [1, true, "kept"]})
     );
     assert_eq!(saved["extra_folders"][0]["recursive"], true);
+    assert_eq!(saved["private_saves"][0]["future"], true);
+    assert_eq!(saved["private_saves"][0]["build"], "fast");
     assert_eq!(saved["profile"]["source"], "measured");
     assert_eq!(saved["proton"]["verified"], true);
     assert_eq!(saved["proton"]["path"], serde_json::json!(p));
@@ -1913,9 +1916,9 @@ fn the_record_of_used_data_folders_stays_right_through_claim_change_and_return()
     assert_eq!(*state.settings(), Settings::load(&folders.config).settings);
     drop(state);
 
-    let (state, _data) = open_judged(&folders).expect("claim the second");
+    let (state, data) = open_judged(&folders).expect("claim the second");
     assert_eq!(*state.settings(), Settings::load(&folders.config).settings);
-    drop(state);
+    drop((state, data));
 
     // Back to the first, whose drive is gone now: it is refused, not made anew.
     let mut back = Settings::load(&folders.config).settings;
@@ -2435,4 +2438,90 @@ fn a_file_in_the_place_of_the_config_folder_is_refused() {
         fs::read_to_string(&folders.config).expect("read the file"),
         "not a folder"
     );
+}
+
+#[cfg(windows)]
+fn without_verbatim(path: PathBuf) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let prefix = [
+        u16::from(b'\\'),
+        u16::from(b'\\'),
+        u16::from(b'?'),
+        u16::from(b'\\'),
+    ];
+    if !wide.starts_with(&prefix) {
+        return path;
+    }
+    let rest = &wide[prefix.len()..];
+    if rest.get(1) == Some(&u16::from(b':')) {
+        return PathBuf::from(OsString::from_wide(rest));
+    }
+    path
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_newer_private_choice_keeps_its_unknown_field_on_rechoose() {
+    let root = scratch("newer-private");
+    let game = with_game(&root, Settings::default());
+    fs::write(root.join("disk/game/MicrosoftGame.config"), b"<Game/>").expect("config");
+    let folders = folders(&root);
+    fs::create_dir_all(&folders.data).expect("data folder");
+    let data = fs::canonicalize(&folders.data).expect("resolve data");
+    #[cfg(windows)]
+    let data = without_verbatim(data);
+    let newer = serde_json::json!({
+        "version": 1,
+        "game_folder": stored_path(game.game_folder.as_ref().unwrap().to_str().unwrap()),
+        "game_exe": stored_path(game.game_exe.as_ref().unwrap().to_str().unwrap()),
+        "private_saves": [{
+            "folder": stored_path(data.to_str().unwrap()),
+            "title": 0,
+            "build": null,
+            "future": true
+        }]
+    });
+    fs::create_dir_all(&folders.config).expect("config folder");
+    fs::write(folders.config.join("settings.json"), newer.to_string()).expect("newer settings");
+    let shared = folders.data.join("game/data/00000000/saves");
+    fs::create_dir_all(&shared).expect("shared saves");
+    fs::write(shared.join("slot"), b"save").expect("slot");
+    let mut state = State::open(folders.clone()).expect("open state");
+    let saves =
+        sixstar::engine::saves::Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    let private = saves.separate().expect("separate");
+    private.select(state.settings_mut()).expect("select");
+    state.save().expect("save");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(folders.config.join("settings.json")).expect("saved settings"),
+    )
+    .expect("parse settings");
+    assert_eq!(saved["private_saves"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["private_saves"][0]["future"], true);
+    assert_eq!(saved["private_saves"][0]["build"], serde_json::Value::Null);
+
+    let shared = private.shared();
+    shared.select(state.settings_mut()).expect("select shared");
+    state.save().expect("save shared");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(folders.config.join("settings.json")).expect("saved settings"),
+    )
+    .expect("parse settings");
+    assert!(saved.get("private_saves").is_none());
+    let again =
+        sixstar::engine::saves::Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    let private = again.separate().expect("reattach");
+    private
+        .select(state.settings_mut())
+        .expect("select private");
+    state.save().expect("save private");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(folders.config.join("settings.json")).expect("saved settings"),
+    )
+    .expect("parse settings");
+    assert_eq!(saved["private_saves"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["private_saves"][0]["future"], true);
 }

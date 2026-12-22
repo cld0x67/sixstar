@@ -1607,6 +1607,7 @@ impl Worker {
         match self.stage_before_play() {
             Some(Stage::Blocked(sentence)) => return Some(sentence),
             Some(Stage::Checking) => return Some("Checking your computer.".to_owned()),
+            Some(Stage::CheckingSaves) => return Some("Checking your saves.".to_owned()),
             _ => {}
         }
         if kind == Kind::Game {
@@ -1683,23 +1684,19 @@ impl Worker {
                 job.status = status;
             }
             Told::Ended(outcome, notice) => {
-                if !self.game_backup(notice) {
-                    self.finish();
-                    return;
-                }
-                self.after = Some(match outcome.ending.verdict {
+                let ending = match outcome.ending.verdict {
                     Verdict::Stopped => match &outcome.breach {
                         Some(breach) => Stage::Advised(words::breach(breach).to_owned()),
                         None => Stage::Stopped,
                     },
                     Verdict::Ended => Stage::Closed,
                     Verdict::Crashed(_) => Stage::Crashed(outcome.ending.last_lines),
-                });
-                self.finish();
+                };
+                self.ended(ending, notice);
             }
             Told::Failed(sentence) => {
                 let kind = job.kind;
-                let current = kind != Kind::Game || self.game_backup(None);
+                let current = kind != Kind::Game || self.game_failure();
                 self.finish();
                 if current {
                     self.refused(kind, sentence);
@@ -1711,6 +1708,16 @@ impl Worker {
             }
             Told::Closed => self.finish(),
         }
+    }
+
+    /// The game's job ended: its ending shows unless the title or data folder no longer
+    /// matches, while a changed build or exe keeps the ending and resets the saves view.
+    fn ended(&mut self, ending: Stage, notice: Option<String>) {
+        match self.game_backup(notice) {
+            saves::GameEnd::Bound | saves::GameEnd::EndingOnly => self.after = Some(ending),
+            saves::GameEnd::Dropped => {}
+        }
+        self.finish();
     }
 
     /// The job under way has ended.
@@ -1855,8 +1862,18 @@ impl Worker {
         };
         self.touched = true;
         // The recommended folder chosen by hand stays the recommended one.
-        let chosen = chosen.filter(|chosen| *chosen != folders.data);
-        if self.state.is_some() && chosen == self.more.data_folder {
+        let chosen =
+            chosen.filter(|chosen| state::resolve(chosen) != state::resolve(&folders.data));
+        let current = self
+            .more
+            .data_folder
+            .clone()
+            .unwrap_or_else(|| folders.data.clone());
+        let unchanged = match &chosen {
+            None => self.more.data_folder.is_none(),
+            Some(chosen) => state::resolve(chosen) == state::resolve(&current),
+        };
+        if self.state.is_some() && unchanged {
             self.data_folder_problem = None;
             return;
         }
@@ -2584,7 +2601,11 @@ impl Worker {
         {
             return after.clone();
         }
-        if let Some(stage) = self.stage_before_play() {
+        let before = self.stage_before_play();
+        if matches!(before, Some(Stage::CheckingSaves)) {
+            return self.after.clone().unwrap_or(Stage::CheckingSaves);
+        }
+        if let Some(stage) = before {
             return stage;
         }
         if let Some(after) = &self.after {
@@ -2683,6 +2704,7 @@ impl Worker {
         self.judge_data_folder();
         self.judge_extra_folders();
         self.show_saves();
+        self.screen.saves.reading = self.saves.reading;
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
         self.screen.builds = self.builds_shown();
@@ -3150,7 +3172,7 @@ mod tests {
             assert_eq!(worker.screen.saves.state, SaveState::Reading);
             assert_eq!(worker.screen.saves.rows, []);
             assert_eq!(worker.screen.saves.notice, None);
-            assert_eq!(worker.save_stage(), Some(Stage::Checking));
+            assert_eq!(worker.save_stage(), Some(Stage::CheckingSaves));
             apply_save_answer(&mut worker, &receiver);
             let fresh = worker.screen.saves.clone();
             assert_eq!(fresh.state, SaveState::Ready);
@@ -3508,7 +3530,7 @@ mod tests {
             }
             worker.saves_answered(number, answer);
             worker.show();
-            assert_eq!(worker.save_stage(), Some(Stage::Checking));
+            assert_eq!(worker.save_stage(), Some(Stage::CheckingSaves));
             apply_save_answer(&mut worker, &receiver);
             let refreshed = &worker.screen.saves;
             assert_eq!(refreshed.state, SaveState::Ready);
@@ -3680,6 +3702,185 @@ mod tests {
             );
             worker.quit();
         }
+    }
+
+    #[test]
+    fn a_saves_read_waits_with_its_own_sentence_and_keeps_the_last_end() {
+        use crate::ui::Stage;
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, _receiver, _folders) = save_worker(&root);
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        });
+        worker.after = Some(Stage::Closed);
+        assert!(!worker.screen.saves.reading);
+        worker.refresh_saves();
+        worker.show();
+        assert_eq!(worker.screen.stage, Stage::Closed);
+        assert_eq!(worker.screen.saves.state, crate::ui::SaveState::Reading);
+        assert!(worker.screen.saves.reading);
+        assert_eq!(
+            worker.ready_to_begin(Kind::Game).as_deref(),
+            Some("Checking your saves.")
+        );
+        worker.quit();
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, _receiver, _folders) = save_worker(&root);
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        });
+        worker.refresh_saves();
+        worker.show();
+        assert_eq!(worker.screen.stage, Stage::CheckingSaves);
+        assert!(worker.screen.saves.reading);
+        assert_eq!(
+            worker.ready_to_begin(Kind::Game).as_deref(),
+            Some("Checking your saves.")
+        );
+        worker.quit();
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, _receiver, _folders) = save_worker(&root);
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            problems: Vec::new(),
+        });
+        worker.open(Page::Main);
+        worker.refresh_saves();
+        worker.show();
+        assert_eq!(worker.screen.saves.state, crate::ui::SaveState::Reading);
+        assert!(!worker.screen.saves.reading);
+        assert_eq!(worker.screen.stage, Stage::Ready);
+        assert_eq!(worker.ready_to_begin(Kind::Game), None);
+        worker.quit();
+    }
+
+    #[test]
+    fn a_job_before_the_game_runs_does_not_say_the_game_is_closed() {
+        use crate::ui::SaveState;
+
+        for kind in [Kind::Reset, Kind::Winecfg, Kind::Game] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (mut worker, receiver, _folders) = save_worker(&root);
+            let data = worker.state.as_mut().unwrap().judge().unwrap();
+            worker.screen.saves.notice = Some("Saves backed up!".into());
+            worker.saves.notice = Some("kept for later".into());
+            worker.job = Some(Underway {
+                number: 1,
+                kind,
+                data,
+                proton: Proton::tested(),
+                cancel: fetch::Cancel::default(),
+                getting: Gotten::default(),
+                started: None,
+                stopping: false,
+                status: Status::default(),
+                most_shaders: 0,
+                lost: BTreeSet::new(),
+                open: false,
+                close_after: false,
+            });
+            worker.show();
+            assert_eq!(worker.screen.saves.state, SaveState::Busy, "{kind:?}");
+            assert_eq!(
+                worker.screen.saves.notice, None,
+                "{kind:?}: the busy sentence shows in place of an old notice"
+            );
+            assert_eq!(worker.saves.notice.as_deref(), Some("kept for later"));
+            worker.job = None;
+            if kind == Kind::Game {
+                worker.show();
+                assert_eq!(worker.screen.saves.state, SaveState::Reading);
+                assert!(worker.screen.saves.reading);
+                let (number, answer) = save_answer(&receiver);
+                worker.saves_answered(number, answer);
+                worker.show();
+                assert_eq!(
+                    worker.screen.saves.notice.as_deref(),
+                    Some("kept for later")
+                );
+            }
+            worker.quit();
+        }
+    }
+
+    #[test]
+    fn changing_the_build_during_a_game_keeps_the_ending_without_its_notice() {
+        use crate::ui::Stage;
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, _receiver, _folders) = save_worker(&root);
+        let data = worker.state.as_mut().unwrap().judge().unwrap();
+        assert!(worker.starting_game(0));
+        worker.job = Some(Underway {
+            number: 1,
+            kind: Kind::Game,
+            data,
+            proton: Proton::tested(),
+            cancel: fetch::Cancel::default(),
+            getting: Gotten::default(),
+            started: None,
+            stopping: false,
+            status: Status::default(),
+            most_shaders: 0,
+            lost: BTreeSet::new(),
+            open: false,
+            close_after: false,
+        });
+        worker.more.build = Some("fast".into());
+        worker.ended(Stage::Stopped, Some("Saves backed up!".into()));
+        assert_eq!(worker.after, Some(Stage::Stopped));
+        assert_eq!(worker.screen.saves.notice, None);
+        assert_eq!(worker.screen.saves.rows, Vec::new());
+        worker.quit();
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, _receiver, _folders) = save_worker(&root);
+        let data = worker.state.as_mut().unwrap().judge().unwrap();
+        assert!(worker.starting_game(0));
+        worker.job = Some(Underway {
+            number: 1,
+            kind: Kind::Game,
+            data,
+            proton: Proton::tested(),
+            cancel: fetch::Cancel::default(),
+            getting: Gotten::default(),
+            started: None,
+            stopping: false,
+            status: Status::default(),
+            most_shaders: 0,
+            lost: BTreeSet::new(),
+            open: false,
+            close_after: false,
+        });
+        fs::write(
+            root.join("game").join(find::CONFIG_FILE),
+            b"<Game><TitleId>2a</TitleId></Game>",
+        )
+        .unwrap();
+        worker.ended(Stage::Closed, Some("Saves backed up!".into()));
+        assert_eq!(worker.after, None);
+        assert_eq!(worker.screen.saves.notice, None);
+        worker.quit();
     }
 
     fn held_lock(root: &Path) -> fs::File {

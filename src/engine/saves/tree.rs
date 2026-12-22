@@ -86,7 +86,7 @@ impl Entry {
 #[derive(Debug)]
 pub(super) struct Disk {
     path: PathBuf,
-    root: Folder,
+    root: Identity,
     claim: Option<DataFolder>,
     game: std::sync::OnceLock<Identity>,
     seen: Mutex<BTreeMap<PathBuf, Identity>>,
@@ -99,7 +99,7 @@ impl Disk {
         }
         Ok(Self {
             path: path.to_owned(),
-            root: Folder::root(path)?,
+            root: Folder::root(path)?.id()?,
             claim: None,
             game: std::sync::OnceLock::new(),
             seen: Mutex::default(),
@@ -120,27 +120,37 @@ impl Disk {
     }
 
     fn check(&self) -> io::Result<()> {
-        if Folder::root(&self.path)?.id()? != self.root.id()? {
+        self.checked_root(false).map(drop)
+    }
+
+    fn checked_root(&self, writable: bool) -> io::Result<Folder> {
+        let root = if writable {
+            Folder::root_writable(&self.path)?
+        } else {
+            Folder::root(&self.path)?
+        };
+        let id = root.id()?;
+        if id != self.root {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if let Some(data) = &self.claim {
-            data.verify_save_root(self.root.id()?)?;
+            data.verify_save_root(id)?;
         }
         if let Some(expected) = self.game.get()
-            && self
-                .root
+            && root
                 .entry(OsStr::new(crate::engine::launch::lock::FILE))?
                 .id
                 != *expected
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(())
+        Ok(root)
     }
 
     pub(super) fn game_lock(&self) -> io::Result<File> {
+        let root = self.checked_root(false)?;
         let path = Path::new(crate::engine::launch::lock::FILE);
-        let file = open_lock(&self.root, path, true)?;
+        let file = open_lock(&root, path, true)?;
         let id = identity(&file)?;
         if *self.game.get_or_init(|| id) != id {
             return Err(io::ErrorKind::InvalidData.into());
@@ -164,16 +174,53 @@ impl Disk {
     }
 
     fn folder(&self, path: &Path) -> Result<Folder> {
-        self.check()?;
+        self.folder_with(path, false)
+    }
+
+    /// A folder whose directory will be the destination of a rename. Its last handle grants
+    /// write sharing to the kernel's own open of that directory during the rename, while the
+    /// ancestors keep refusing foreign writers and every handle ends with this step.
+    fn move_folder(&self, path: &Path) -> Result<Folder> {
+        self.folder_with(path, true)
+    }
+
+    fn folder_with(&self, path: &Path, writable: bool) -> Result<Folder> {
         let relative = path.strip_prefix(&self.path).map_err(|_| Error::Unsafe)?;
         let mut current = self.path.clone();
-        let mut folder = self.root.below(Path::new(""))?;
+        let mut folder = self.checked_root(writable && relative.as_os_str().is_empty())?;
+        let mut parts = relative.components().peekable();
+        while let Some(part) = parts.next() {
+            let Component::Normal(name) = part else {
+                return Err(Error::Unsafe);
+            };
+            current.push(name);
+            folder = if writable && parts.peek().is_none() {
+                folder.below_writable(Path::new(name))?
+            } else {
+                folder.below(Path::new(name))?
+            };
+            self.remember(&current, folder.id()?)?;
+        }
+        Ok(folder)
+    }
+
+    /// The source parent of a rename. A component equal to the destination parent shares write
+    /// too, since every handle on the directory the kernel opens for its relative rename open
+    /// must grant write sharing.
+    fn move_source(&self, path: &Path, dest_parent: &Path) -> Result<Folder> {
+        let relative = path.strip_prefix(&self.path).map_err(|_| Error::Unsafe)?;
+        let mut current = self.path.clone();
+        let mut folder = self.checked_root(dest_parent == self.path)?;
         for part in relative.components() {
             let Component::Normal(name) = part else {
                 return Err(Error::Unsafe);
             };
             current.push(name);
-            folder = folder.below(Path::new(name))?;
+            folder = if current.as_path() == dest_parent {
+                folder.below_writable(Path::new(name))?
+            } else {
+                folder.below(Path::new(name))?
+            };
             self.remember(&current, folder.id()?)?;
         }
         Ok(folder)
@@ -321,8 +368,9 @@ impl Disk {
             return Err(Error::Unsafe);
         }
         let replace = matches!(kind, Move::ReplaceFile);
-        let source = self.folder(parent(from)?)?;
-        let target = self.folder(parent(to)?)?;
+        let target_parent = parent(to)?;
+        let target = self.move_folder(target_parent)?;
+        let source = self.move_source(parent(from)?, target_parent)?;
         #[cfg(test)]
         at(Step::BeforeRename, to)?;
         source.rename(name(from)?, &target, name(to)?, replace)?;
