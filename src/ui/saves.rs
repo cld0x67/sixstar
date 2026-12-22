@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::screen::Event;
-use super::view::{printable, replace};
+use super::view::printable;
 use crate::markup::{AppWindow, BackupView, SavesView};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,8 @@ pub struct SavesPage {
     pub stored: Vec<String>,
     pub rows: Vec<BackupRow>,
     pub notice: Option<String>,
+    /// Counts the answers to what the person pressed, each of which the page brings into view.
+    pub answers: i32,
 }
 
 impl Default for SavesPage {
@@ -68,6 +70,7 @@ impl Default for SavesPage {
             stored: Vec::new(),
             rows: Vec::new(),
             notice: None,
+            answers: 0,
         }
     }
 }
@@ -141,7 +144,8 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         })
         .collect();
     let signature = signature(&views);
-    replace(&view.get_rows(), views, |rows| view.set_rows(rows));
+    show_rows(&view, views);
+    view.set_answers(page.answers);
     view.set_rows_signature(signature.clone().into());
     if view.get_asking() {
         let chosen = view.get_chosen();
@@ -154,6 +158,37 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         if !listed && page.rows.is_empty() && page.state != SaveState::Missing {
             view.set_asking(false);
         }
+    }
+}
+
+/// Brings the list to `rows` by the receipts that came and went. One that stays keeps its row, and
+/// with it the keyboard on its button: a list made anew would take that away.
+fn show_rows(view: &SavesView<'_>, rows: Vec<BackupView>) {
+    let shown = view.get_rows();
+    let Some(shown) = shown.as_any().downcast_ref::<VecModel<BackupView>>() else {
+        view.set_rows(ModelRc::new(VecModel::from(rows)));
+        return;
+    };
+    for index in (0..shown.row_count()).rev() {
+        let gone = |old: BackupView| rows.iter().all(|row| row.id != old.id);
+        if shown.row_data(index).is_some_and(gone) {
+            shown.remove(index);
+        }
+    }
+    let count = rows.len();
+    for (index, row) in rows.into_iter().enumerate() {
+        match shown.iter().skip(index).position(|old| old.id == row.id) {
+            Some(0) if shown.row_data(index).as_ref() == Some(&row) => {}
+            Some(0) => shown.set_row_data(index, row),
+            Some(further) => {
+                shown.remove(index + further);
+                shown.insert(index, row);
+            }
+            None => shown.insert(index, row),
+        }
+    }
+    while shown.row_count() > count {
+        shown.remove(count);
     }
 }
 

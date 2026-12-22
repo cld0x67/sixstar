@@ -11,8 +11,8 @@ use slint::{
 };
 
 use crate::markup::{
-    AppWindow, Asking, Elevation, MainView, MatchView, OfferView, Panel, PathView, Question,
-    SettingsView, Size, SlotView, StepState, StepView, SwitchView,
+    AppWindow, Asking, BoxLeaving, Elevation, MainView, MatchView, OfferView, Panel, PathView,
+    Question, SettingsView, Size, SlotView, StepState, StepView, SwitchView,
 };
 use crate::ui::screen::{
     Access, CrashNews, Elevate, Ending, Event, Getting, INTERFACE_SIZES, Offer, Offered, Origin,
@@ -88,6 +88,8 @@ impl AppWindow {
             &view.get_folder().matches,
         ));
         view.set_exe(slot_view(&screen.exe, Which::Exe, &view.get_exe().matches));
+        let slots = [&screen.folder, &screen.exe];
+        view.set_game_stands(slots.iter().all(|slot| slot.beneath().path().is_some()));
 
         view.set_play_text(play_text(&screen.stage).into());
         view.set_running(matches!(screen.stage, Stage::Running(_)));
@@ -105,7 +107,15 @@ impl AppWindow {
                 }
             } && !screen.saves.reading,
         );
-        let mut said = status(&screen.stage, missing, screen.platform);
+        // Why there is a box to type in, in place of the file to choose: that slot can hold one.
+        let typing = slots.iter().find_map(|slot| match slot {
+            Slot::Typing { sentence, .. } => Some(sentence.as_str()),
+            _ => None,
+        });
+        let mut said = status(&screen.stage, typing.or(missing), screen.platform);
+        if let Some(why) = typing.filter(|why| *why != said.as_str()) {
+            said = slint::format!("{said}\n{why}");
+        }
         // The panel after a crash has a line of its own for it.
         let crashed = matches!(screen.stage, Stage::Crashed(_));
         let no_backup = screen.no_backup.as_deref();
@@ -334,6 +344,10 @@ impl AppWindow {
                 }
                 Some(window) => {
                     window.global::<Question<'_>>().invoke_discard_selection();
+                    // An open box hears of it only once the markup's change handlers run, and
+                    // nothing runs them for a window that is gone.
+                    window.global::<BoxLeaving<'_>>().invoke_ask();
+                    slint::platform::update_timers_and_animations();
                     CloseRequestResponse::HideWindow
                 }
                 None => CloseRequestResponse::HideWindow,
@@ -530,14 +544,10 @@ fn which(slot: i32) -> Option<Which> {
 /// the screen again keeps where the person scrolled it; other rows are a new list, which starts at
 /// its top.
 fn slot_view(slot: &Slot, which: Which, shown: &ModelRc<MatchView>) -> SlotView {
-    let path = match slot.beneath() {
-        Slot::Filled { path, .. } | Slot::Told { path, .. } | Slot::Searching { path, .. } => {
-            Some(path)
-        }
-        Slot::Refused { path, .. } | Slot::Several { path, .. } => path.as_ref(),
-        Slot::Empty | Slot::NotFound | Slot::Typing { .. } => None,
-    };
-    let path = path.map_or_else(PathView::default, |path| path_view(path));
+    let path = slot
+        .beneath()
+        .shown_path()
+        .map_or_else(PathView::default, path_view);
     // The box to type in stands in the path's place, and starts with it.
     let typing = matches!(slot, Slot::Typing { .. });
     let (path, typed_from) = if typing {
@@ -741,7 +751,7 @@ fn play_text(stage: &Stage) -> &'static str {
 
 /// What stops the game comes before the file still to choose: choosing it would not let the game
 /// start. The slot lines name that file all the same.
-fn status(stage: &Stage, missing: Option<&'static str>, platform: Platform) -> SharedString {
+fn status(stage: &Stage, missing: Option<&str>, platform: Platform) -> SharedString {
     match (stage, missing) {
         (Stage::Running(running), _) => running_status(running).into(),
         (Stage::Getting(getting), _) => getting_status(&getting.steps, platform).into(),

@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import {
-    ArrowButton, BalancedLine, Control, FittedText, FocusSpot, Hairline, Heading, Motion, PathField, PlayBar, StepDot,
-    Press, SwitchRow, TextBox, TextButton
+    ArrowButton, BalancedLine, Control, FittedText, FocusSpot, Hairline, Heading, Motion, PathEntry, PlayBar, StepDot,
+    SwitchRow, TextButton
 } from "controls.slint";
 import { Stars } from "stars.slint";
 import { BuildSheet, BuildsView, PlayCards, Scroller } from "builds.slint";
@@ -105,6 +105,8 @@ export global MainView {
 
     in property <SlotView> folder;
     in property <SlotView> exe;
+    /// Both slots hold a path of the game, whether a box to type in stands over one or not.
+    in property <bool> game-stands;
 
     in property <string> play-text;
     in property <bool> play-enabled;
@@ -454,6 +456,8 @@ component SlotRow inherits Rectangle {
     in property <string> change-name;
     in property <string> type-name;
     in property <SlotView> slot;
+    /// Play is in front.
+    in property <bool> in-front;
     out property <Unfolding> unfolding: {
         path: self.filled && path.shortened && (field.has-hover || field.has-ring)
             ? self.slot.path.whole : "",
@@ -470,7 +474,6 @@ component SlotRow inherits Rectangle {
     };
     out property <length> needed-height: lines.preferred-height + Size.at(5, 8);
     private property <bool> filled: self.slot.path.whole != "";
-    private property <bool> typing-focus;
 
     callback choose();
     callback typed(text: string);
@@ -494,15 +497,20 @@ component SlotRow inherits Rectangle {
 
         Rectangle { height: Size.at(2, 3); }
 
-        field := PathField {
+        field := PathEntry {
             height: Size.at(26, 30);
             name: root.filled || root.slot.typed-from != "" ? root.change-name : root.choose-name;
             empty: !root.filled;
             problem: root.slot.is-problem;
             typing: root.slot.typing;
-            editing: self.typing && root.typing-focus;
+            box-name: root.type-name;
+            typed-from: root.slot.typed-from;
+            takes-again: !MainView.game-stands;
+            in-front: root.in-front;
             accessible-description: root.filled ? root.slot.path.whole : root.slot.note;
-            activated => { root.choose(); }
+            choose => { root.choose(); }
+            typed(text) => { root.typed(text); }
+            stop-typing => { root.stop-typing(); }
 
             path := PathLine {
                 x: field.inset;
@@ -522,46 +530,12 @@ component SlotRow inherits Rectangle {
                 full-size: 14 * Size.px;
                 least-size: 12 * Size.px;
             }
-
-            // Keep the chooser on the chevron when the portal hands back a text box.
-            if root.slot.typing: TextBox {
-                x: path.x;
-                width: path.width;
-                height: parent.height;
-                name: root.type-name;
-                text: root.slot.typed-from;
-                // The press that opened it left the keyboard on the field, where it goes on in the
-                // box and comes back to once the box closes.
-                init => {
-                    if (field.has-focus) {
-                        self.take-typing();
-                    }
-                    root.typing-focus = self.has-focus;
-                }
-                changed has-focus => { root.typing-focus = self.has-focus; }
-                function leave() {
-                    Press.by-pointer = false;
-                    field.take-focus();
-                }
-                escaped => {
-                    self.leave();
-                    root.stop-typing();
-                    accept
-                }
-                accepted => {
-                    self.leave();
-                    if (self.text == "" || self.text == root.slot.typed-from) {
-                        root.stop-typing();
-                    } else {
-                        root.typed(self.text);
-                    }
-                }
-            }
         }
 
         Rectangle { height: Size.at(2, 3); }
 
-        // Reserve one line even with no note, to keep the fields still across a pick.
+        // Reserve one line even with no note, to keep the fields still across a pick. The two lines
+        // that say why there is a box to type in stand beside Play, where there is room for them.
         Rectangle {
             height: max(Size.at(17, 19), note.preferred-height);
             note := Text {
@@ -569,7 +543,7 @@ component SlotRow inherits Rectangle {
                 width: parent.width;
                 height: self.preferred-height;
                 visible: self.text != "";
-                text: root.slot.empty ? "" : root.slot.note;
+                text: root.slot.empty || root.slot.typing ? "" : root.slot.note;
                 color: root.slot.is-problem ? Theme.error : Theme.body;
                 font-size: 14 * Size.px;
                 line-height-factor: Size.at(17, 19) / (self.font-size * 1.2);
@@ -596,7 +570,7 @@ component ProfilePicker inherits Rectangle {
         root.cut-of(reason.y, reason.height),
         MainView.profile-short == "" ? 0px
             : root.cut-of(short.y + short-text.y, short-text.height),
-        facts.preferred-width);
+        facts.preferred-width) + root.cut-of-dots();
     private property <length> text-size: Size.at(12, 12.5);
     private property <length> dots-y: short.y + short.height + (self.count > 1 ? 4 * Size.px : 0px);
     private property <length> dots-height: 24 * Size.px;
@@ -608,6 +582,16 @@ component ProfilePicker inherits Rectangle {
     pure function cut-of(top: length, height: length) -> length {
         root.page-end <= top || root.page-end >= top + height ? 0px
             : mod(root.page-end - top, 1.2 * root.text-size)
+    }
+
+    /// The same for the dots, of which the chosen one is the largest. Where up to 4 pixels more
+    /// show them whole, the page takes those from the room under it: the cut is below 0 then.
+    pure function cut-of-dots() -> length {
+        root.count <= 1 || root.page-end <= root.dots-y + 5 * Size.px
+                || root.page-end >= root.dots-y + 19 * Size.px ? 0px
+            : root.page-end >= root.dots-y + 15 * Size.px
+                ? root.page-end - root.dots-y - 19 * Size.px
+            : root.page-end - root.dots-y - 5 * Size.px
     }
 
     if root.count > 1: ArrowButton {
@@ -723,7 +707,7 @@ component ProfilePicker inherits Rectangle {
             property <bool> reached: self.has-focus;
             changed reached => {
                 if (self.reached) {
-                    FocusSpot.reveal(self.absolute-position.y,
+                    FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y,
                         min(root.room, root.height - root.dots-y));
                 }
             }
@@ -1314,6 +1298,7 @@ export component MainPage inherits Rectangle {
         //the name a screen reader says for the box to type the folder in.
         type-name: "Game folder path";
         slot: MainView.folder;
+        in-front: root.visible;
         choose => {
             MainView.choose-folder();
         }
@@ -1347,6 +1332,7 @@ export component MainPage inherits Rectangle {
         //the name a screen reader says for the box to type the exe in.
         type-name: "Game exe path";
         slot: MainView.exe;
+        in-front: root.visible;
         choose => {
             MainView.choose-exe();
         }
@@ -1390,10 +1376,12 @@ export component MainPage inherits Rectangle {
         x: root.left-x;
         y: play.y + play.height + Size.at(7, 10);
         width: root.left-width;
-        // A panel below has room for two lines above it, whatever the status says, and the
-        // button of an advice keeps its row above the stars.
+        // A panel below has room for two lines above it, whatever the status says, or for three
+        // while a box to type in adds why it is there; the button of an advice keeps its row above
+        // the stars.
         height: min(self.preferred-height, MainView.panel != Panel.none
-            ? 2 * self.line : root.panel-bottom - self.y - root.elevate-room);
+            ? (MainView.folder.typing || MainView.exe.typing ? 3 : 2) * self.line
+            : root.panel-bottom - self.y - root.elevate-room);
         text: MainView.status;
         color: MainView.status-is-problem ? Theme.error : Theme.body;
         font-size: 15 * Size.px;

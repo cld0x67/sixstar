@@ -4,7 +4,7 @@
 
 use std::time::SystemTime;
 
-use sixstar::ui::{Event, Page, Screen, Section, Slot};
+use sixstar::ui::{Event, Page, Screen, Section, Slot, Which};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
@@ -142,8 +142,8 @@ fn each_rail_row_asks_for_its_place_and_the_open_ones_row_is_active() {
     }
 }
 
-/// W13-a: opening another place and coming back leaves what the first one held: a path being
-/// typed, a download's panel.
+/// W13-a: opening another place takes a path being typed, also where a screen reader opened that
+/// place and the keyboard stayed; coming back to a download finds its panel as it was.
 #[test]
 fn a_place_keeps_what_it_holds_while_another_one_is_open() {
     let (width, height) = SIZES[0];
@@ -161,15 +161,11 @@ fn a_place_keeps_what_it_holds_while_another_one_is_open() {
         .click(opened.field("Game folder path").edges.centre());
     opened.headless.type_text("/mnt/games/my-ga");
     assert_eq!(opened.events(), []);
-    for (page, _, _) in places() {
-        opened.display(&on(page, typing.clone()));
-        opened.display(&typing);
-        assert_eq!(
-            opened.field("Game folder path").value,
-            "/mnt/games/my-ga",
-            "back from {page:?}"
-        );
-    }
+    opened.display(&on(Page::Builds, typing));
+    assert_eq!(
+        opened.events(),
+        [Event::Typed(Which::Folder, "/mnt/games/my-ga".into())]
+    );
 
     // The panel of a download stands as it stood.
     opened.display(&screens::getting());

@@ -252,6 +252,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                     },
                 ],
                 changed: true,
+                typing: None,
             },
             updates: UpdateSettings {
                 launcher: "0.1.0".into(),

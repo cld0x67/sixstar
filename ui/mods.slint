@@ -94,7 +94,8 @@ component ModRow inherits Rectangle {
             text: root.card.problem;
             color: Theme.error;
             init => {
-                FocusSpot.reveal(self.absolute-position.y, self.height);
+                FocusSpot.reveal(
+                    self.absolute-position.x, self.absolute-position.y, self.height);
             }
         }
     }

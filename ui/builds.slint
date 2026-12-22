@@ -28,10 +28,19 @@ export component Scroller inherits Rectangle {
     private property <int> spot: FocusSpot.serial;
 
     changed spot => {
-        if (root.active) {
+        if (root.active && root.holds(FocusSpot.left, FocusSpot.top + FocusSpot.height / 2)) {
             root.reveal(FocusSpot.top, FocusSpot.height);
         }
         FocusSpot.take();
+    }
+
+    /// Whether the point at `x` and `y`, in window coordinates, lies on its content, in view or
+    /// not: the keyboard also goes to what stands beside the box, which then stays where it is.
+    pure function holds(x: length, y: length) -> bool {
+        x >= root.absolute-position.x - root.ring-room
+            && x < root.absolute-position.x + root.width + root.ring-room
+            && y >= root.absolute-position.y + flick.content-y
+            && y <= root.absolute-position.y + flick.content-y + root.content-height
     }
 
     /// Scrolls just far enough that the part from `top` down `height`, in window coordinates, is
@@ -208,7 +217,8 @@ component BuildButton inherits Control {
 
     /// Asks the box it scrolls in to show it whole, with its ring.
     public function reveal() {
-        FocusSpot.reveal(self.absolute-position.y - 5 * Size.px, self.height + 10 * Size.px);
+        FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 5 * Size.px,
+            self.height + 10 * Size.px);
     }
 
     CardGround {
@@ -418,7 +428,8 @@ component RowButton inherits TextButton {
     // With its ring, as a control asks when the keyboard comes to it.
     changed moved => {
         if (self.has-focus) {
-            FocusSpot.reveal(self.absolute-position.y - 6 * Size.px, self.height + 12 * Size.px);
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y - 6 * Size.px,
+                self.height + 12 * Size.px);
         }
     }
 }

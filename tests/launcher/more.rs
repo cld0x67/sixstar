@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sixstar::engine::state::{ExtraFolder, Proton, Settings, State};
-use sixstar::ui::{Access, Event, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
+use sixstar::ui::{Access, Event, FolderBox, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
 
 use crate::chooser::{Answer, Asked, Bus, portal};
 use crate::{FakeCheck, Home, Run, Setup};
@@ -472,6 +472,60 @@ fn add_folder_adds_a_read_only_folder_once() {
             ExtraFolder::new(shots, false),
             ExtraFolder::new(music, false)
         ]
+    );
+}
+
+/// Where no chooser opens, both folders are typed, and judged as chosen ones are.
+#[test]
+fn without_a_portal_the_folders_are_typed_and_judged_as_chosen_ones() {
+    const NO_CHOOSER: &str =
+        "The file chooser needs xdg-desktop-portal. Until it's installed, type the path.";
+    let home = Home::new("typed-folders");
+    let (chosen, shots) = (home.root.join("bigger-disk"), home.root.join("shots"));
+    for folder in [&chosen, &shots] {
+        fs::create_dir_all(folder).expect("create the folder");
+    }
+    let mut run = Run::start(&home, &FakeCheck::default());
+    checked(&mut run);
+    let opens = |run: &mut Run, choose: Event, folder| {
+        run.handle(choose);
+        run.until("the box", |screen| {
+            screen.more.folders.typing == Some((folder, NO_CHOOSER.to_owned()))
+        });
+    };
+
+    opens(&mut run, Event::ChooseDataFolder, FolderBox::Data);
+    run.handle(Event::TypedFolder(FolderBox::Data, "bigger-disk".into()));
+    let shown = run.until("the refusal", |screen| {
+        screen.more.folders.data_folder_problem.is_some()
+    });
+    assert_eq!(shown.more.folders.data_folder_problem.as_deref(), Some(D1));
+    assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+    assert_eq!(shown.more.folders.typing, None);
+
+    opens(&mut run, Event::ChooseDataFolder, FolderBox::Data);
+    run.handle(Event::TypedFolder(FolderBox::Data, chosen.clone()));
+    let shown = run.until("the new data folder", |screen| {
+        screen.more.folders.data_folder.as_deref() == Some(chosen.as_path())
+    });
+    assert_eq!(shown.more.folders.data_folder_problem, None);
+    assert_eq!(home.settings().data_folder, Some(chosen));
+
+    opens(&mut run, Event::AddExtraFolder, FolderBox::Extra);
+    run.handle(Event::StopTypingFolder(FolderBox::Extra));
+    let shown = run.until("the closed box", |screen| {
+        screen.more.folders.typing.is_none()
+    });
+    assert_eq!(shown.more.folders.extra, []);
+    opens(&mut run, Event::AddExtraFolder, FolderBox::Extra);
+    run.handle(Event::TypedFolder(FolderBox::Extra, shots.clone()));
+    let shown = run.until("the extra folder", |screen| {
+        !screen.more.folders.extra.is_empty()
+    });
+    assert_eq!(shown.more.folders.typing, None);
+    assert_eq!(
+        home.settings().extra_folders,
+        [ExtraFolder::new(shots, false)]
     );
 }
 

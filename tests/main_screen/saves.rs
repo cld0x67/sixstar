@@ -226,6 +226,106 @@ fn cancelling_during_refresh_returns_to_an_enabled_control() {
     }
 }
 
+/// With more backups than fit, what a press on the page did is said in view wherever the page was
+/// scrolled to, also when the same is said twice, and the keyboard stays on what was pressed. A
+/// look at the saves nobody asked for leaves the page where it is.
+#[test]
+fn the_answer_to_a_press_on_saves_comes_into_view() {
+    const RESTORED: &str = "Saves restored!";
+    const BACKED_UP: &str = "Saves backed up!";
+    let row = |day: u8| BackupRow {
+        id: format!("backup {day}"),
+        date: format!("2024-02-{day:02} 12:34:56 UTC"),
+        bytes: 42,
+        detail: "Manual Alpine".into(),
+        set: "Shared saves".into(),
+    };
+    let mut full = page();
+    full.saves.rows = (10..20).rev().map(row).collect();
+    let oldest = "Restore Shared saves from 2024-02-10 12:34:56 UTC";
+    let sets = "Separate saves for Alpine";
+    let opened = Opened::new(&full, SIZES[0]);
+    let is_in_view = |words: &str| {
+        let said = opened.texts().into_iter().find(|text| text.text == words);
+        said.is_some_and(|said| !said.is_clipped)
+    };
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        let what = |how: &str| format!("{how} at {width}x{height}");
+        let scroll_down = || {
+            let below = (f32::from(width) - 100.0, f32::from(height) * 0.6);
+            opened.headless.scroll(below, -4000.0);
+        };
+        let working = |shown: &Screen| {
+            let mut screen = shown.clone();
+            screen.saves.state = SaveState::Working;
+            screen.saves.notice = None;
+            opened.display(&screen);
+        };
+        let mut shown = full.clone();
+        opened.display(&shown);
+        opened.clear_focus();
+
+        opened.tab_to(oldest);
+        opened.headless.press(Key::Return);
+        opened.settle();
+        opened.headless.press(Key::Tab);
+        assert_eq!(opened.focused().as_deref(), Some("Restore"));
+        opened.headless.press(Key::Return);
+        opened.settle();
+        assert_eq!(
+            opened.events(),
+            [Event::Saves(37, SaveAction::Restore("backup 10".into()))]
+        );
+        assert!(!is_in_view("Builds share progress by default."));
+        working(&shown);
+        // A backup of the replaced saves came, and the oldest one of another set went.
+        shown.saves.rows.insert(0, row(20));
+        shown.saves.rows.remove(4);
+        shown.saves.notice = Some(RESTORED.into());
+        shown.saves.answers += 1;
+        opened.display(&shown);
+        assert!(is_in_view(RESTORED), "{}", what("a restore"));
+        assert_eq!(opened.focused().as_deref(), Some(oldest));
+
+        opened.tab_to(sets);
+        opened.headless.press(Key::Space);
+        assert_eq!(
+            opened.events(),
+            [Event::Saves(37, SaveAction::Private(true))]
+        );
+        working(&shown);
+        shown.saves.private = true;
+        shown.saves.notice = None;
+        shown.saves.answers += 1;
+        opened.display(&shown);
+        assert!(
+            is_in_view("This build uses separate saves."),
+            "{}",
+            what("another save set")
+        );
+        assert_eq!(opened.focused().as_deref(), Some(sets));
+
+        opened.tab_to("Back up now");
+        for time in ["the first backup", "the second one"] {
+            scroll_down();
+            opened.headless.press(Key::Return);
+            assert_eq!(opened.events(), [Event::Saves(37, SaveAction::Backup)]);
+            assert!(!is_in_view(BACKED_UP), "{}", what(time));
+            working(&shown);
+            shown.saves.notice = Some(BACKED_UP.into());
+            shown.saves.answers += 1;
+            opened.display(&shown);
+            assert!(is_in_view(BACKED_UP), "{}", what(time));
+            assert_eq!(opened.focused().as_deref(), Some("Back up now"));
+        }
+
+        scroll_down();
+        opened.display(&shown);
+        assert!(!is_in_view(BACKED_UP), "{}", what("a look"));
+    }
+}
+
 /// While a game started elsewhere or another window holds the data folder, Saves and Mods say so as
 /// Play does: neither asks for paths that are chosen, counts mods nobody could look at, or offers
 /// a control that cannot save.

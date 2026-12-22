@@ -193,6 +193,30 @@ fn each_place_opens_and_leaves_the_rest_as_it_was() {
 
 /// W13-a: Settings opens on the part it showed last, whether the engine holds that part, it is
 /// still to come, or it is Logs, and from whichever place the person comes back.
+/// Mods asks to delete a folder where its list is damaged, and sees that it is gone as soon as the
+/// window comes back to the front.
+#[test]
+fn mods_looks_at_its_list_again_when_the_window_comes_back() {
+    const DAMAGED: &str = "Your list of mods is damaged. Delete the folder tools/.mods in your \
+                           data folder to play without mods, then add them again.";
+    let home = Home::new("mods-mended");
+    picked(&home);
+    let store = home.folders().data.join("tools/.mods");
+    fs::create_dir_all(store.join("current")).expect("create the store");
+    fs::write(store.join("current/installed.json"), b"no list").expect("damage the list");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    checked(&mut run);
+    run.handle(Event::OpenMods);
+    run.until("the damaged list", |screen| {
+        screen.mods.status.as_deref() == Some(DAMAGED)
+    });
+    fs::remove_dir_all(&store).expect("delete the folder");
+    run.launcher.came_to_front();
+    run.until("an empty list", |screen| {
+        !screen.mods.unread && screen.mods.status.is_none()
+    });
+}
+
 #[test]
 fn settings_opens_on_the_part_it_showed_last() {
     let home = Home::new("places-part");

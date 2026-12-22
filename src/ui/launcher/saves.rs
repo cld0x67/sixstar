@@ -295,7 +295,10 @@ impl Worker {
             game: self.saves.game.take(),
             ..Work::default()
         };
-        self.screen.saves = SavesPage::default();
+        self.screen.saves = SavesPage {
+            answers: self.screen.saves.answers,
+            ..SavesPage::default()
+        };
     }
 
     pub(super) fn current_saves(&mut self) -> bool {
@@ -427,7 +430,7 @@ impl Worker {
             // folder and stays silent; one from the same window gets its sentence.
             if request >= self.saves.reset {
                 self.saves.notice = Some(CHANGED.into());
-                self.screen.saves.notice = Some(CHANGED.into());
+                self.refuse_saves(CHANGED.to_owned());
             }
             return;
         }
@@ -439,7 +442,7 @@ impl Worker {
                 SaveState::Working | SaveState::Busy
             )
         {
-            self.screen.saves.notice = Some(BUSY.into());
+            self.refuse_saves(BUSY.to_owned());
             return;
         }
         let enabled = match action {
@@ -455,12 +458,8 @@ impl Worker {
         };
         // PLACEHOLDER(copy): a save control pressed before the page is ready.
         if !enabled {
-            self.screen.saves.notice = Some(
-                self.saves
-                    .blocked
-                    .clone()
-                    .unwrap_or_else(|| "The saves aren't ready yet.".to_owned()),
-            );
+            let blocked = self.saves.blocked.clone();
+            self.refuse_saves(blocked.unwrap_or_else(|| "The saves aren't ready yet.".to_owned()));
             return;
         }
         if !self.current_saves() {
@@ -470,7 +469,7 @@ impl Worker {
         self.screen.saves.notice = None;
         if let SaveAction::Automatic(on) = action {
             let Some(state) = self.state.as_mut() else {
-                self.screen.saves.notice = Some(NOT_SAVED.into());
+                self.refuse_saves(NOT_SAVED.to_owned());
                 return;
             };
             let old = state.settings().automatic_backups;
@@ -478,7 +477,7 @@ impl Worker {
             if let Err(error) = state.save() {
                 state.settings_mut().automatic_backups = old;
                 self.log("saving the backup switch", &error);
-                self.screen.saves.notice = Some(NOT_SAVED.into());
+                self.refuse_saves(NOT_SAVED.to_owned());
             } else {
                 self.more.automatic_backups = on;
                 self.saves.request = self.saves.request.wrapping_add(1);
@@ -486,6 +485,20 @@ impl Worker {
             return;
         }
         self.start_saves(action);
+        if self.screen.saves.state == SaveState::Failed {
+            self.count_answer();
+        }
+    }
+
+    /// Says on the page why nothing comes of what the person pressed.
+    fn refuse_saves(&mut self, why: String) {
+        self.screen.saves.notice = Some(why);
+        self.count_answer();
+    }
+
+    /// What the person pressed on the page is answered, which brings the answer into view.
+    fn count_answer(&mut self) {
+        self.screen.saves.answers = self.screen.saves.answers.wrapping_add(1);
     }
 
     fn start_saves(&mut self, action: SaveAction) {
@@ -562,6 +575,9 @@ impl Worker {
         }
         if number != self.saves.request || self.saves.context != self.save_context() {
             return;
+        }
+        if self.saves.writing {
+            self.count_answer();
         }
         let Some(context) = &self.saves.context else {
             return;

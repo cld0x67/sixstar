@@ -559,6 +559,16 @@ pub struct FolderSettings {
     pub data_folder_problem: Option<String>,
     pub extra: Vec<ExtraFolder>,
     pub changed: bool,
+    /// No window to choose this folder in: the person types its path, and the sentence says why.
+    pub typing: Option<(FolderBox, String)>,
+}
+
+/// The folder a box to type a path in is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderBox {
+    Data,
+    /// One the game may reach beside its own, to add.
+    Extra,
 }
 
 /// A folder the game may reach beside its own.
@@ -830,6 +840,17 @@ impl Slot {
         }
     }
 
+    /// The path the slot shows, whether the game can be played with it or not.
+    pub(super) fn shown_path(&self) -> Option<&Path> {
+        match self {
+            Self::Filled { path, .. } | Self::Told { path, .. } | Self::Searching { path, .. } => {
+                Some(path)
+            }
+            Self::Refused { path, .. } | Self::Several { path, .. } => path.as_deref(),
+            Self::Empty | Self::NotFound | Self::Typing { .. } => None,
+        }
+    }
+
     /// The path the game can be played with, where the slot holds one.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
@@ -1015,7 +1036,7 @@ pub enum Reason {
 pub enum Event {
     ChooseFolder,
     ChooseExe,
-    /// A path typed into a [`Slot::Typing`] and confirmed with Enter.
+    /// A path typed into a [`Slot::Typing`], confirmed with Enter or by leaving the box.
     Typed(Which, PathBuf),
     /// The box of a [`Slot::Typing`] was closed without a new path in it.
     StopTyping(Which),
@@ -1058,6 +1079,10 @@ pub enum Event {
     RemoveVariable(usize),
     ChooseDataFolder,
     AddExtraFolder,
+    /// A path typed into the box of [`FolderSettings::typing`].
+    TypedFolder(FolderBox, PathBuf),
+    /// That box was closed without a new path in it.
+    StopTypingFolder(FolderBox),
     /// Index into [`FolderSettings::extra`].
     ExtraWritable(usize, bool),
     RemoveExtraFolder(usize),

@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
-import { Asking, PageTitle, Question, RailRow } from "controls.slint";
+import { Asking, BoxLeaving, PageTitle, Question, RailRow } from "controls.slint";
 import { MainPage, MainView, Unfolding, WholePath } from "main-page.slint";
-import { PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
+import { FolderBoxView, PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
 import { SavesPage, SavesView } from "saves.slint";
 import { ModsPage, ModQuestions } from "mods.slint";
 import { BuildsPage } from "builds.slint";
@@ -13,12 +13,12 @@ export {
     Elevation, MainView, MatchView, OfferView, Panel, PathView, SlotView, StepState, StepView,
     SwitchView
 } from "main-page.slint";
-export { Asking, Question } from "controls.slint";
+export { Asking, BoxLeaving, Question } from "controls.slint";
 export { BuildCardView, BuildsView } from "builds.slint";
 export { BackupView, SavesView } from "saves.slint";
 export { ModCardView, ModsView } from "mods.slint";
 export {
-    FolderView, PageView, PartView, ProfileSettingView, RunView, SectionView, SettingsView,
+    FolderBoxView, FolderView, PageView, PartView, ProfileSettingView, RunView, SectionView, SettingsView,
     SpotView
 } from "settings.slint";
 export { Size } from "theme.slint";
@@ -217,7 +217,17 @@ export component AppWindow inherits Window {
             reject
         }
 
-        Rectangle {
+        // Around every place: a press that no control takes, Play while it is off included, ends
+        // here and closes an open box to type a path in.
+        TouchArea {
+            enabled: MainView.folder.typing || MainView.exe.typing
+                || SettingsView.typing != FolderBoxView.none;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    BoxLeaving.ask();
+                }
+            }
+
             rail := Rectangle {
                 x: 0;
                 width: root.rail-width;

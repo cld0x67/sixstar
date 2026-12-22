@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use sixstar::ui::{ProfileSetting, Progress, Screen, Section, Source, Stage, Step};
+use i_slint_core::items::AccessibleRole;
+use sixstar::ui::{ProfileSetting, Progress, Reason, Screen, Section, Source, Stage, Step};
+use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
 use crate::common::tree::{Edges, scroll_boxes};
@@ -258,6 +260,126 @@ fn the_text_under_a_preset_ends_between_two_lines() {
         }
     }
     assert!(ended > 0, "the column never ended inside a text");
+}
+
+/// The page under a preset never ends inside the dots: it shows them whole or not yet.
+#[test]
+fn the_dots_under_a_preset_are_whole_at_any_height() {
+    let mut screen = screens::full_picture(screens::found());
+    screen.picture.reason = Reason::ChosenByPerson;
+    screen.picture.frames = None;
+    screen.picture.advice.clear();
+    let opened = Opened::new(&screen, SIZES[1]);
+    let mut shown = 0;
+    for height in (560..=680).step_by(3) {
+        opened.headless.resize(760, height);
+        opened.settle();
+        let name = opened.text("Very High").edges;
+        let page = scroll_boxes(&opened.window)
+            .into_iter()
+            .find(|page| page.contains(name))
+            .expect("the box the preset scrolls in");
+        let Some(dot) = opened
+            .controls()
+            .into_iter()
+            .find(|node| node.role == AccessibleRole::RadioButton && node.name == "Very High")
+        else {
+            continue;
+        };
+        // The chosen dot is 13 high, at the middle of its control.
+        let (_, middle) = dot.edges.centre();
+        let (top, bottom) = (middle - 6.5, middle + 6.5);
+        assert!(
+            page.bottom <= top + 0.1 || bottom <= page.bottom + 0.1,
+            "760x{height}: the page ends at {}, inside the dot from {top} to {bottom}",
+            page.bottom
+        );
+        if bottom <= page.bottom + 0.1 {
+            shown += 1;
+        }
+    }
+    assert!(shown > 0, "no height showed the dots");
+    opened.headless.resize(SIZES[1].0, SIZES[1].1);
+    opened.settle();
+    write_picture(&opened, "preset-dots", SIZES[1]);
+}
+
+/// The keyboard goes from the end of a box that scrolls to the rail and on through what stands
+/// beside the box, which stays where it was scrolled to.
+#[test]
+fn a_page_stands_still_when_the_keyboard_leaves_it() {
+    let mut long = screens::settings(Section::Advanced);
+    let row = long.more.advanced.profile[0].clone();
+    long.more.advanced.profile = (0..14)
+        .map(|index| ProfileSetting {
+            name: format!("LARP_SETTING_{index}"),
+            ..row.clone()
+        })
+        .collect();
+    let opened = Opened::new(&long, SIZES[0]);
+    for (width, height) in SIZES {
+        for (screen, end, stops) in [
+            (&long, "Back to recommended", ["Play", "Proton", "Logs"]),
+            (
+                &screens::full_picture(screens::found()),
+                "Very High",
+                ["Play", "Change game folder", "Change build"],
+            ),
+        ] {
+            opened.headless.resize(width, height);
+            opened.display(screen);
+            opened.clear_focus();
+            opened.tab_to(end);
+            opened.settle();
+            let left = opened.control(end).edges;
+            for stop in stops {
+                for _ in 0..12 {
+                    opened.headless.press(Key::Tab);
+                    if opened.focused().as_deref() == Some(stop) {
+                        break;
+                    }
+                }
+                assert_eq!(opened.focused().as_deref(), Some(stop));
+                opened.settle();
+                assert_eq!(
+                    opened.control(end).edges,
+                    left,
+                    "{width}x{height}: {end} with the keyboard on {stop}"
+                );
+            }
+        }
+    }
+}
+
+/// The ring around the first part under each heading of Settings leaves the heading's letters
+/// whole.
+#[test]
+fn the_ring_of_a_part_stands_clear_of_the_heading_over_it() {
+    let opened = Opened::new(&screens::settings(Section::Updates), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        for (heading, part) in [
+            ("GAME", "Proton"),
+            ("WINDOW", "Interface size"),
+            ("LOGS", "Logs"),
+        ] {
+            opened.clear_focus();
+            opened.settle();
+            let without = opened.headless.picture(width, height);
+            opened.tab_to(part);
+            opened.settle();
+            let picture = opened.headless.picture(width, height);
+            let ring = picture.difference(&without).expect("a ring");
+            // Oswald leaves 0.289 of its size free under its capitals, 3.1 at the smaller size.
+            let letters = opened.text(heading).edges.bottom - 3.1;
+            assert!(
+                letters <= ring.top,
+                "{width}x{height}: {heading} down to {letters}, the ring from {}",
+                ring.top
+            );
+        }
+        write_picture(&opened, "settings-ring", (width, height));
+    }
 }
 
 #[test]

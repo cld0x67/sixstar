@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import {
     ArrowButton, Asking, Control, FittedText, FocusSpot, Hairline, Motion, Press, Question,
-    PathField, SelectedBar, SwitchBox, TextBox, TextButton
+    PathEntry, SelectedBar, SwitchBox, TextBox, TextButton
 } from "controls.slint";
 import { MainView } from "main-page.slint";
 import { BuildsView, Scroller } from "builds.slint";
@@ -24,6 +24,9 @@ export enum SpotView {
     none, proton-version, raw-input, no-frame, hdr, ntsync, variables, extra-folders, writable,
     daily, sandbox, profile-setting, interface-size, start-maximized, recommended
 }
+
+/// The folder of Settings that a box to type a path in is for.
+export enum FolderBoxView { none, data, extra }
 
 /// A part of Settings as its list names it.
 export struct PartView {
@@ -94,6 +97,9 @@ export global SettingsView {
     in property <string> data-folder-problem;
     in property <[FolderView]> extra;
     in property <bool> folders-changed;
+    /// The box of Folders to type a path in that is open, and why it is there.
+    in property <FolderBoxView> typing;
+    in property <string> typing-note;
 
     in property <string> launcher-version;
     in property <string> larp-version;
@@ -158,6 +164,9 @@ export global SettingsView {
     callback remove-variable(index: int);
     callback choose-data-folder();
     callback add-extra-folder();
+    callback typed-folder(folder: FolderBoxView, text: string);
+    /// The box closes without a new path.
+    callback stop-typing-folder(folder: FolderBoxView);
     callback extra-writable(index: int, on: bool);
     callback remove-extra-folder(index: int);
     callback check-updates();
@@ -371,7 +380,8 @@ component Field inherits Rectangle {
             }
             changed has-focus => {
                 if (self.has-focus) {
-                    FocusSpot.reveal(self.absolute-position.y, self.height);
+                    FocusSpot.reveal(
+                        self.absolute-position.x, self.absolute-position.y, self.height);
                 }
             }
         }
@@ -427,7 +437,7 @@ component VariableForm inherits FocusScope {
     // A refusal can stand below what the box shows.
     changed refusal => {
         if (self.refusal != "") {
-            FocusSpot.reveal(self.absolute-position.y, self.height);
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y, self.height);
         }
     }
 
@@ -601,17 +611,25 @@ component NavRow inherits MenuRow {
     }
 }
 
-/// The name of a group of parts in the list of Settings.
-component GroupName inherits Text {
+/// The name of a group of parts in the list of Settings, clear of the ring of the part under it.
+component GroupName inherits Rectangle {
+    in property <string> text;
     in property <bool> first;
 
     height: Size.at(20, 24) + (self.first ? 0px : Size.at(6, 12));
-    color: Theme.white;
-    font-family: Theme.display-font;
-    font-size: Size.at(11, 12);
-    font-weight: 500;
-    letter-spacing: 0.12 * self.font-size;
-    vertical-alignment: bottom;
+
+    Text {
+        x: 0;
+        y: 0;
+        height: parent.height - 3 * Size.px;
+        text: root.text;
+        color: Theme.white;
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.12 * self.font-size;
+        vertical-alignment: bottom;
+    }
 }
 
 /// The controls of the Proton section, top to bottom.
@@ -769,6 +787,8 @@ component ProtonSection inherits VerticalLayout {
 }
 
 component FoldersSection inherits VerticalLayout {
+    /// The section is in front.
+    in property <bool> shown;
     private property <length> row-height: Size.at(40, 47);
 
     VerticalLayout {
@@ -777,15 +797,24 @@ component FoldersSection inherits VerticalLayout {
         spacing: 5 * Size.px;
 
         Label { text: "Data folder"; }
-        change := PathField {
+        change := PathEntry {
             height: max(Size.at(26, 30), path.preferred-height + 10 * Size.px);
             name: "Change data folder";
             accessible-description: SettingsView.data-folder;
             problem: SettingsView.data-folder-problem != "";
             empty: SettingsView.data-folder == "";
-            activated => { SettingsView.choose-data-folder(); }
+            typing: SettingsView.typing == FolderBoxView.data;
+            box-name: "Data folder";
+            typed-from: SettingsView.data-folder;
+            // A refused folder is judged once more.
+            takes-again: self.problem;
+            in-front: root.shown;
+            choose => { SettingsView.choose-data-folder(); }
+            typed(text) => { SettingsView.typed-folder(FolderBoxView.data, text); }
+            stop-typing => { SettingsView.stop-typing-folder(FolderBoxView.data); }
 
             path := Line {
+                visible: !change.typing;
                 x: change.inset;
                 width: change.room;
                 height: self.preferred-height;
@@ -793,6 +822,9 @@ component FoldersSection inherits VerticalLayout {
                 color: Theme.white;
                 wrap: char-wrap;
             }
+        }
+        if change.typing: Line {
+            text: SettingsView.typing-note;
         }
         if SettingsView.data-folder != "": Line {
             text: "Builds and saves go here. Changing folders won’t move existing files.";
@@ -815,7 +847,7 @@ component FoldersSection inherits VerticalLayout {
         problem: SettingsView.under("", SpotView.extra-folders);
         least-height: SettingsView.extra.length == 0 ? Size.at(47, 60) : root.row-height;
         controls-width: add.width + 16 * Size.px;
-        last: SettingsView.extra.length == 0;
+        last: SettingsView.extra.length == 0 || entry.typing;
 
         add := TextButton {
             x: parent.width - self.width;
@@ -826,6 +858,43 @@ component FoldersSection inherits VerticalLayout {
             activated => {
                 SettingsView.add-extra-folder();
             }
+        }
+    }
+
+    // There only while no window to choose in opened: ADD FOLDER is what asks for one.
+    Rectangle {
+        visible: entry.typing;
+        height: self.visible ? why.y + why.preferred-height + 10 * Size.px : 0px;
+
+        entry := PathEntry {
+            y: 0;
+            height: Size.at(26, 30);
+            name: "Choose folder";
+            accessible-description: SettingsView.typing-note;
+            enabled: self.typing;
+            empty: true;
+            typing: SettingsView.typing == FolderBoxView.extra;
+            box-name: "Extra folders";
+            in-front: root.shown;
+            awaited: add.has-focus || self.has-focus;
+            choose => { SettingsView.add-extra-folder(); }
+            typed(text) => { SettingsView.typed-folder(FolderBoxView.extra, text); }
+            stop-typing => { SettingsView.stop-typing-folder(FolderBoxView.extra); }
+            give-back => { add.take-focus(); }
+        }
+
+        why := Line {
+            x: 0;
+            y: entry.height + 5 * Size.px;
+            width: parent.width;
+            height: self.preferred-height;
+            text: SettingsView.typing-note;
+        }
+
+        Hairline {
+            visible: SettingsView.extra.length > 0;
+            y: parent.height - self.height;
+            strength: 18%;
         }
     }
 
@@ -1532,7 +1601,9 @@ export component SettingsPage inherits Rectangle {
                 reason: MainView.profile-reason;
             }
             if SettingsView.section == SectionView.proton && MainView.sandboxed: ProtonSection { }
-            if SettingsView.section == SectionView.folders: FoldersSection { }
+            if SettingsView.section == SectionView.folders: FoldersSection {
+                shown: root.visible && !root.logs;
+            }
             if SettingsView.section == SectionView.updates: UpdatesSection { }
             if SettingsView.section == SectionView.sources: SourcesSection { }
             if SettingsView.section == SectionView.advanced: AdvancedSection { }

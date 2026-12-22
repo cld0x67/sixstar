@@ -582,6 +582,45 @@ fn stale_restore_does_not_follow_a_row_to_its_new_position() {
     assert_eq!(fs::read(slot).unwrap(), b"one");
 }
 
+/// The page brings into view what it counts as an answer: each press gets one, whether it did
+/// something or was refused, and a look at the saves nobody asked for gets none.
+#[test]
+fn each_press_on_saves_counts_one_answer_and_a_look_at_them_none() {
+    let home = Home::new("saves-answers");
+    with_progress(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let mut request = run
+        .until("the page", |screen| {
+            screen.page == sixstar::ui::Page::Saves && screen.saves.state == SaveState::Ready
+        })
+        .saves
+        .request;
+    for (answers, action, said) in [
+        (1, SaveAction::Backup, Some("Saves backed up!")),
+        (2, SaveAction::Backup, Some("Saves backed up!")),
+        (3, SaveAction::Private(true), None),
+        (
+            4,
+            SaveAction::Restore("no such backup".to_owned()),
+            Some("The saves changed. Choose the backup again."),
+        ),
+    ] {
+        run.handle(Event::Saves(request, action));
+        let answered = run.until("the answer", |screen| {
+            screen.saves.answers == answers && screen.saves.state == SaveState::Ready
+        });
+        assert_eq!(answered.saves.notice.as_deref(), said);
+        request = answered.saves.request;
+    }
+    run.launcher.came_to_front();
+    let looked = run.until("another look", |screen| {
+        screen.saves.request > request && screen.saves.state == SaveState::Ready
+    });
+    assert_eq!(looked.saves.answers, 4);
+}
+
 /// A second window was refused beside the first one and opens once that is closed: the one switch
 /// moved in it goes on top of what the first one saved, and it shows the rest as that left it.
 #[test]

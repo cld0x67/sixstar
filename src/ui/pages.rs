@@ -5,6 +5,7 @@ mod mods;
 
 use std::any::Any;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -12,13 +13,13 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
-    AppWindow, BuildCardView, BuildsView, FolderView, PageView, PartView, ProfileSettingView,
-    RunView, SectionView, SettingsView, SpotView,
+    AppWindow, BuildCardView, BuildsView, FolderBoxView, FolderView, PageView, PartView,
+    ProfileSettingView, RunView, SectionView, SettingsView, SpotView,
 };
 use crate::ui::screen::{
-    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, LauncherAction, LogLines, LogText,
-    Logs, More, NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot,
-    Variable,
+    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, FolderBox, LauncherAction,
+    LogLines, LogText, Logs, More, NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen,
+    Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -320,6 +321,12 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
         |model| view.set_extra(model),
     );
     view.set_folders_changed(folders.changed);
+    view.set_typing(match folders.typing {
+        None => FolderBoxView::None,
+        Some((FolderBox::Data, _)) => FolderBoxView::Data,
+        Some((FolderBox::Extra, _)) => FolderBoxView::Extra,
+    });
+    view.set_typing_note(text(folders.typing.as_ref().map(|(_, why)| why.as_str())));
 
     let updates = &more.updates;
     view.set_launcher_version(printable(&updates.launcher).into());
@@ -494,6 +501,14 @@ fn section(view: SectionView) -> Section {
     }
 }
 
+fn folder_box(view: FolderBoxView) -> Option<FolderBox> {
+    match view {
+        FolderBoxView::None => None,
+        FolderBoxView::Data => Some(FolderBox::Data),
+        FolderBoxView::Extra => Some(FolderBox::Extra),
+    }
+}
+
 /// Calls `report` for everything a person does on these pages.
 pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     super::saves::on_event(window, report);
@@ -565,6 +580,22 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_reset_windows_folder(with(|| Event::ResetWindowsFolder));
     view.on_choose_data_folder(with(|| Event::ChooseDataFolder));
     view.on_add_extra_folder(with(|| Event::AddExtraFolder));
+    view.on_typed_folder({
+        let report = Rc::clone(report);
+        move |folder, path| {
+            if let Some(folder) = folder_box(folder) {
+                report(Event::TypedFolder(folder, PathBuf::from(path.as_str())));
+            }
+        }
+    });
+    view.on_stop_typing_folder({
+        let report = Rc::clone(report);
+        move |folder| {
+            if let Some(folder) = folder_box(folder) {
+                report(Event::StopTypingFolder(folder));
+            }
+        }
+    });
     view.on_check_updates(with(|| Event::CheckUpdates));
     view.on_get_launcher(with(|| Event::GetLauncher));
     view.on_cancel_launcher(with(|| Event::CancelLauncher));

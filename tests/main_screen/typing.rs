@@ -4,11 +4,14 @@
 use std::fs;
 use std::path::Path;
 
-use sixstar::ui::{Event, Origin, Screen, Section, Slot, Which};
-use slint::platform::Key;
+use sixstar::engine::state::Settings;
+use sixstar::ui::{Access, Event, FolderBox, Origin, Screen, Section, Slot, Stage, Which};
+use slint::ComponentHandle;
+use slint::platform::{Key, WindowEvent};
 
 use crate::common::screens::{self, SIZES};
 use crate::common::tree::Edges;
+use crate::harness::{FakeCheck, Home, Run};
 use crate::opened::Opened;
 
 const NO_CHOOSER: &str =
@@ -157,6 +160,291 @@ fn a_box_that_opens_takes_the_typing_and_gives_the_keyboard_back_to_its_field() 
             assert_eq!(opened.focused().as_deref(), Some(field.button), "{what}");
         }
     }
+}
+
+/// A way out of an open box without a key in it.
+struct WayOut {
+    how: &'static str,
+    go: fn(&Opened),
+    /// What it asks for besides, after the box is closed.
+    asks: Option<Event>,
+    /// Where it leaves the keyboard; `None` at the box's own field.
+    keyboard: Option<&'static str>,
+}
+
+fn ways_out() -> [WayOut; 5] {
+    [
+        WayOut {
+            how: "a click beside every control",
+            // Below the last row of the rail at both sizes.
+            go: |opened| opened.headless.click((20.0, 420.0)),
+            asks: None,
+            keyboard: None,
+        },
+        // Play is off while a box is open: the click closes the box and starts nothing.
+        WayOut {
+            how: "a click on Play",
+            go: |opened| {
+                opened.headless.click(opened.control("Play").edges.centre());
+            },
+            asks: None,
+            keyboard: None,
+        },
+        WayOut {
+            how: "a click on a switch",
+            go: |opened| {
+                opened
+                    .headless
+                    .click(opened.control("Sound").edges.centre());
+            },
+            asks: Some(Event::Allow(Access::Sound, false)),
+            keyboard: Some("Sound"),
+        },
+        WayOut {
+            how: "Tab",
+            go: |opened| opened.headless.press(Key::Tab),
+            asks: None,
+            keyboard: None,
+        },
+        WayOut {
+            how: "another page",
+            go: |opened| opened.go_to("Builds"),
+            asks: Some(Event::OpenBuilds),
+            keyboard: Some("Builds"),
+        },
+    ]
+}
+
+/// A box that is left closes by itself: a new path in it is taken as with Enter, before whatever
+/// the click asked for, and the path that stood there or none gives the field back.
+#[test]
+fn a_box_closes_however_it_is_left() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        for field in fields() {
+            let typed = Event::Typed(field.which, "/mnt/other".into());
+            let unchanged = Event::StopTyping(field.which);
+            for way in ways_out() {
+                for (text, closes) in [
+                    (Some("/mnt/other"), &typed),
+                    (Some(""), &unchanged),
+                    (None, &unchanged),
+                ] {
+                    let what = format!(
+                        "{} at {width}x{height}, {} with {text:?} typed",
+                        field.title, way.how
+                    );
+                    open(&opened, &field, false, &what);
+                    if let Some(text) = text {
+                        opened.headless.press(Key::Backspace);
+                        opened.headless.type_text(text);
+                    }
+                    (way.go)(&opened);
+                    let expected: Vec<Event> =
+                        [closes].into_iter().chain(&way.asks).cloned().collect();
+                    assert_eq!(opened.events(), expected, "{what}");
+                    let keyboard = way.keyboard.unwrap_or(field.button);
+                    assert_eq!(opened.focused().as_deref(), Some(keyboard), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The window's own close button takes a new path too, before the window is gone.
+#[test]
+fn a_window_that_closes_takes_what_stands_in_an_open_box() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for field in fields() {
+        open(&opened, &field, false, field.title);
+        opened.headless.type_text("/mnt/other");
+        opened.headless.close();
+        assert_eq!(
+            opened.events(),
+            [Event::Typed(field.which, "/mnt/other".into())],
+            "{}",
+            field.title
+        );
+        opened.window.show().expect("show the window again");
+    }
+}
+
+/// The two ways a box stays open with what was typed: another window comes to the front, where the
+/// path may be copied from, and the arrow beside the box asks for the chooser once more.
+#[test]
+fn a_box_keeps_its_text_behind_another_window_and_beside_its_own_arrow() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for field in fields() {
+        open(&opened, &field, false, field.title);
+        opened.headless.type_text("/mnt/oth");
+        for is_in_front in [false, true] {
+            opened
+                .window
+                .window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(is_in_front));
+            opened.settle();
+        }
+        assert_eq!(opened.events(), [], "{}", field.title);
+        opened.headless.type_text("er");
+
+        let button = opened.control(field.button).edges;
+        opened
+            .headless
+            .click((button.right - 8.0, button.centre().1));
+        assert_eq!(
+            opened.events(),
+            std::slice::from_ref(&field.choose),
+            "{}",
+            field.title
+        );
+        assert_eq!(opened.focused().as_deref(), Some(field.name));
+        assert_eq!(opened.field(field.name).value, "/mnt/other");
+        opened.headless.press(Key::Escape);
+        assert_eq!(opened.events(), [Event::StopTyping(field.which)]);
+    }
+}
+
+/// The two lines that say why there is a box move neither the fields nor Play.
+#[test]
+fn a_box_that_opens_moves_nothing_on_play() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        let places = |opened: &Opened| {
+            ["Change game folder", "Change game exe", "Play"].map(|name| opened.control(name).edges)
+        };
+        opened.display(&screens::found());
+        let before = places(&opened);
+        for field in fields() {
+            let what = format!("{} at {width}x{height}", field.title);
+            open(&opened, &field, false, &what);
+            assert_eq!(places(&opened), before, "{what}");
+            let why = opened.text(NO_CHOOSER);
+            assert!(!why.is_cut && !why.is_clipped, "{what}: {why:?}");
+            opened.assert_tidy(&what);
+        }
+    }
+}
+
+/// Without a chooser the two buttons of Folders open the box that Play's fields have.
+#[test]
+fn the_buttons_of_folders_open_a_box_where_no_chooser_does() {
+    let folders = screens::settings(Section::Folders);
+    let typing = |folder| {
+        let mut open = folders.clone();
+        open.more.folders.typing = Some((folder, NO_CHOOSER.to_owned()));
+        open
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let opened = Opened::new(&folders, SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        for (folder, button, name, path, choose) in [
+            (
+                FolderBox::Data,
+                "Change data folder",
+                "Data folder",
+                "/mnt/games/sixstar",
+                Event::ChooseDataFolder,
+            ),
+            (
+                FolderBox::Extra,
+                "Add folder",
+                "Extra folders",
+                "",
+                Event::AddExtraFolder,
+            ),
+        ] {
+            let what = format!("{name} at {width}x{height}");
+            let open = || {
+                opened.display(&folders);
+                opened.clear_focus();
+                opened.headless.click(opened.control(button).edges.centre());
+                assert_eq!(opened.events(), std::slice::from_ref(&choose), "{what}");
+                opened.display(&typing(folder));
+                assert_eq!(opened.focused().as_deref(), Some(name), "{what}");
+                assert_eq!(opened.field(name).value, path, "{what}");
+            };
+            let typed = [Event::TypedFolder(folder, "/mnt/other".into())];
+            let closes = |events: &[Event], how: &str| {
+                assert_eq!(opened.events(), events, "{what}: {how}");
+                opened.display(&folders);
+                assert_eq!(opened.focused().as_deref(), Some(button), "{what}: {how}");
+            };
+
+            open();
+            let why = opened.text(NO_CHOOSER);
+            assert!(!why.is_cut && !why.is_clipped, "{what}: {why:?}");
+            opened.assert_tidy_in_view(&what);
+            opened
+                .headless
+                .picture(width, height)
+                .write(&dir.join(format!("typing-{folder:?}-{width}x{height}.ppm")));
+            opened.headless.type_text("/mnt/other");
+            opened.headless.press(Key::Return);
+            closes(&typed, "Enter");
+
+            open();
+            opened.headless.type_text("/mnt/other");
+            opened.headless.click((20.0, 420.0));
+            closes(&typed, "a click elsewhere");
+
+            open();
+            opened.headless.type_text("/mnt/other");
+            opened.headless.press(Key::Escape);
+            closes(&[Event::StopTypingFolder(folder)], "Escape");
+        }
+    }
+}
+
+/// Enter on the path that stands in the box searches again while the game is not whole: after a
+/// restart that forgot an open list, and after the files were put there.
+#[test]
+fn enter_on_the_same_path_searches_again_until_the_game_is_whole() {
+    let forward = |opened: &Opened, run: &Run| {
+        for event in opened.events() {
+            run.handle(event);
+        }
+    };
+    let enter = |opened: &Opened, run: &mut Run| {
+        opened.clear_focus();
+        let button = opened.control("Change game folder").edges;
+        opened
+            .headless
+            .click((button.left + 40.0, button.centre().1));
+        forward(opened, run);
+        opened.display(&run.until("the box", |screen| {
+            matches!(screen.folder, Slot::Typing { .. })
+        }));
+        opened.headless.press(Key::Return);
+        forward(opened, run);
+    };
+    let checked = |run: &mut Run| {
+        run.until("the kept folder", |screen| {
+            screen.folder.path().is_some() && screen.stage != Stage::Checking
+        })
+    };
+
+    let home = Home::new("typed-again");
+    let mut kept = Settings::default();
+    kept.game_folder = Some(home.game_folder("box/twin"));
+    kept.save(&home.folders().config).expect("keep the folder");
+    home.exe("box/twin/game.exe");
+    home.exe("box/twin/bin/game.exe");
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let opened = Opened::new(&checked(&mut run), SIZES[0]);
+    enter(&opened, &mut run);
+    let list = run.until("the list", |screen| {
+        matches!(screen.exe, Slot::Several { .. })
+    });
+
+    fs::remove_file(home.games.join("box/twin/bin/game.exe")).expect("remove the second exe");
+    opened.display(&list);
+    enter(&opened, &mut run);
+    let whole = run.until("the only exe", |screen| screen.exe.path().is_some());
+    assert_eq!(whole.folder.path(), kept.game_folder.as_deref());
 }
 
 /// A box that opens while the keyboard is elsewhere takes it from nobody.

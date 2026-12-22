@@ -22,6 +22,8 @@ export global SavesView {
     in property <string> build;
     in property <string> stored;
     in property <string> status;
+    /// Counts the answers to what the person pressed, which `status` says.
+    in property <int> answers;
     in property <string> total;
     in property <[BackupView]> rows;
     in property <string> rows-signature;
@@ -155,7 +157,12 @@ export component SavesPage inherits Rectangle {
     changed visible => {
         if (!self.visible) { SavesView.asking = false; }
     }
-    Scroller {
+    // An answer to what the person pressed stands over the list, which can be scrolled past it.
+    property <int> answers: SavesView.answers;
+    changed answers => {
+        list.reveal(status.absolute-position.y, status.height);
+    }
+    list := Scroller {
         visible: !SavesView.asking;
         active: root.visible && !SavesView.asking;
         ring-room: 6 * Size.px;
@@ -170,7 +177,7 @@ export component SavesPage inherits Rectangle {
             spacing: Size.at(6, 8);
             HorizontalLayout {
                 spacing: 16 * Size.px;
-                Line {
+                status := Line {
                     text: SavesView.status;
                     horizontal-stretch: 1;
                     color: SavesView.retry || SavesView.missing ? Theme.error : Theme.body;

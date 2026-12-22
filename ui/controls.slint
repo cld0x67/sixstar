@@ -121,16 +121,34 @@ export global Press {
     in-out property <bool> by-pointer: true;
 }
 
+/// What closes a box to type a path in that nobody pressed a key in: the box watches both counts.
+export global BoxLeaving {
+    /// The controls the keyboard came to so far.
+    out property <int> arrivals;
+    /// The presses beside the box so far, and the asks to close the window.
+    out property <int> asks;
+
+    public function arrive() {
+        self.arrivals += 1;
+    }
+
+    public function ask() {
+        self.asks += 1;
+    }
+}
+
 /// What is to be brought into view, in window coordinates, for a box that scrolls: where the
 /// keyboard went, or a sentence that appeared. `serial` counts the asks; two asks before a box
 /// took the first are both kept, as one part that reaches over both.
 export global FocusSpot {
+    out property <length> left;
     out property <length> top;
     out property <length> height;
     out property <int> serial;
     private property <int> taken;
 
-    public function reveal(top: length, height: length) {
+    public function reveal(left: length, top: length, height: length) {
+        self.left = left;
         if (self.serial == self.taken) {
             self.top = top;
             self.height = height;
@@ -207,7 +225,9 @@ export component Control {
     // With its ring, which a box that scrolls would otherwise cut off at its edge.
     changed has-focus => {
         if (self.has-focus) {
+            BoxLeaving.arrive();
             FocusSpot.reveal(
+                self.absolute-position.x,
                 self.absolute-position.y + self.ring-y - self.ring-reach,
                 self.ring-height + 2 * self.ring-reach);
         }
@@ -227,6 +247,12 @@ export component Control {
     touch := TouchArea {
         enabled: root.usable;
         mouse-cursor: pointer;
+        // Before the click does its own: a path that was typed is taken first.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                BoxLeaving.ask();
+            }
+        }
         clicked => {
             // The next Tab goes on from here, but a ring nobody asked for stays away.
             root.by-pointer = true;
@@ -349,6 +375,11 @@ export component TextBox inherits Rectangle {
         vertical-alignment: center;
         single-line: true;
         accessible-label: root.name;
+        changed has-focus => {
+            if (self.has-focus) {
+                BoxLeaving.arrive();
+            }
+        }
         cursor-position-changed(position) => {
             root.caret = position.x;
             root.follow();
@@ -401,6 +432,133 @@ export component PathField inherits Control {
         height: 11 * Size.px;
         stroke: root.lit ? Theme.error : Theme.body;
         animate step, stroke { duration: Motion.duration; easing: Motion.easing; }
+    }
+}
+
+/// A field that asks for a path to be chosen, and holds a box to type it in while no window to
+/// choose in opens. The box closes however it is left: a new path is taken as with Enter, and the
+/// same or an empty one gives back what stood there. Another window in front leaves it open, as
+/// the path may be copied from there.
+export component PathEntry inherits PathField {
+    /// What a screen reader calls the box.
+    in property <string> box-name;
+    /// The path the box starts with.
+    in property <string> typed-from;
+    /// Enter takes the path the box started with once more.
+    in property <bool> takes-again;
+    /// Its page is in front.
+    in property <bool> in-front;
+    /// The keyboard is on what asked for the box, which then takes it.
+    in property <bool> awaited: self.has-focus;
+    private property <bool> box-focus;
+    /// The last press that was one of the arrow beside the open box, as `BoxLeaving` counts them.
+    private property <int> arrow-pressed: -1;
+
+    callback choose();
+    callback typed(text: string);
+    /// The box closes without a new path.
+    callback stop-typing();
+    /// The box had the keyboard and closes.
+    callback give-back();
+
+    give-back => {
+        self.take-focus();
+    }
+
+    editing: self.typing && self.box-focus;
+    // The arrow asks for the window once more, and the box keeps the keyboard and its text.
+    activated => {
+        if (self.typing) {
+            self.arrow-pressed = BoxLeaving.asks;
+        }
+        self.choose();
+    }
+    changed typing => {
+        if (!self.typing && self.box-focus) {
+            self.box-focus = false;
+            self.give-back();
+        }
+    }
+
+    @children
+
+    if root.typing: TextBox {
+        /// It was left, and stands until the launcher takes it away.
+        property <bool> left;
+        property <bool> had-focus;
+        property <int> arrivals: BoxLeaving.arrivals;
+        property <int> asks: BoxLeaving.asks;
+        property <int> arrow-pressed: root.arrow-pressed;
+        property <bool> in-front: root.in-front;
+
+        x: root.inset;
+        width: root.room;
+        height: parent.height;
+        name: root.box-name;
+        text: root.typed-from;
+
+        function leave(again: bool) {
+            if (!self.left) {
+                self.left = true;
+                if (self.text == "" || (self.text == root.typed-from && !again)) {
+                    root.stop-typing();
+                } else {
+                    root.typed(self.text);
+                }
+            }
+        }
+
+        init => {
+            if (root.awaited) {
+                self.take-typing();
+                FocusSpot.reveal(
+                    self.absolute-position.x, self.absolute-position.y, self.height);
+            }
+            root.box-focus = self.has-focus;
+            self.had-focus = self.has-focus;
+        }
+        changed has-focus => {
+            root.box-focus = self.has-focus;
+            if (self.has-focus) {
+                self.had-focus = true;
+                self.left = false;
+            }
+        }
+        changed arrivals => {
+            // One that opened late, with the keyboard elsewhere, waits for it to come.
+            if (self.had-focus && !self.has-focus) {
+                self.leave(false);
+            }
+        }
+        changed asks => {
+            if (!root.pressed && self.asks != root.arrow-pressed) {
+                if (self.has-focus) {
+                    Press.by-pointer = true;
+                    root.give-back();
+                }
+                self.leave(false);
+            }
+        }
+        changed arrow-pressed => {
+            self.focus();
+        }
+        changed in-front => {
+            if (!self.in-front) {
+                self.leave(false);
+            }
+        }
+        escaped => {
+            self.left = true;
+            Press.by-pointer = false;
+            root.give-back();
+            root.stop-typing();
+            accept
+        }
+        accepted => {
+            Press.by-pointer = false;
+            root.give-back();
+            self.leave(root.takes-again);
+        }
     }
 }
 

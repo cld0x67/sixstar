@@ -19,8 +19,12 @@ const ALREADY_OPEN: &str = "Another SixStar window is already open.";
 /// check. The earlier one lets go of them on its own thread, and for a moment a child process that
 /// another test starts holds a copy of their claims as well.
 fn start_once_free(home: &Home) -> (Run, Screen) {
+    start_with_once_free(home, Setup::default)
+}
+
+fn start_with_once_free(home: &Home, setup: fn() -> Setup) -> (Run, Screen) {
     for _ in 0..100 {
-        let mut run = Run::start(home, &FakeCheck::default());
+        let mut run = Run::start_with(home, &FakeCheck::default(), setup());
         let screen = run.until("the check answered", |screen| {
             screen.stage != Stage::Checking
         });
@@ -405,6 +409,94 @@ fn a_search_that_is_cut_off_mixes_no_two_games_in_the_settings() {
     CUT_OFF.store(false, Ordering::SeqCst);
     run.until("both picks", |screen| screen.exe.path().is_some());
     assert_eq!(kept_paths(&home), (Some(next), Some(lone)));
+}
+
+static ASLEEP: AtomicBool = AtomicBool::new(true);
+
+/// A path that was typed as the window closed is searched from before the launcher ends, so that the
+/// next start has it: with what the search found, and alone where a list stayed open. A search that
+/// takes longer than a person waits confirmed nothing, and the earlier game stays whole. That case
+/// takes the second the launcher waits.
+#[test]
+fn a_path_typed_as_the_window_closes_is_there_at_the_next_start() {
+    let (home, earlier) = with_an_earlier_game("typed-at-the-end");
+    let next = home.game_folder("new/box/game");
+    let exe = home.exe("new/box/game/game.exe");
+    let twin = home.game_folder("other/box/twin");
+    home.exe("other/box/twin/game.exe");
+    home.exe("other/box/twin/bin/game.exe");
+    let type_and_close = |picked: &Path, setup: fn() -> Setup| {
+        let (run, screen) = start_with_once_free(&home, setup);
+        assert_eq!(screen.stage, Stage::Ready);
+        run.handle(Event::Typed(Which::Folder, picked.to_owned()));
+        drop(run);
+        kept_paths(&home)
+    };
+    let slow = || Setup {
+        exe_from_folder: |picked, cancel| {
+            while ASLEEP.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            find::exe_from_folder(picked, cancel)
+        },
+        ..Setup::default()
+    };
+    let [folder, earlier_exe] = earlier;
+    assert_eq!(
+        type_and_close(&next, slow),
+        (Some(folder), Some(earlier_exe))
+    );
+    ASLEEP.store(false, Ordering::SeqCst);
+    assert_eq!(
+        type_and_close(&next, Setup::default),
+        (Some(next.clone()), Some(exe))
+    );
+    assert_eq!(
+        type_and_close(&twin, Setup::default),
+        (Some(twin.clone()), None)
+    );
+}
+
+static BESIDE_A_BOX: AtomicBool = AtomicBool::new(true);
+
+/// What a search finds for a slot goes under the box a person types in there, which stays open.
+#[test]
+fn the_answer_of_a_search_leaves_an_open_box_alone() {
+    let home = Home::new("box-over-a-search");
+    let game = home.game_folder("my-game");
+    let exe = home.exe("my-game/game.exe");
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Setup {
+            exe_from_folder: |picked, cancel| {
+                while BESIDE_A_BOX.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                find::exe_from_folder(picked, cancel)
+            },
+            ..Setup::default()
+        },
+    );
+    run.handle(Event::Typed(Which::Folder, game.clone()));
+    run.handle(Event::ChooseExe);
+    run.until("the box", |screen| {
+        matches!(screen.exe, Slot::Typing { .. })
+    });
+    BESIDE_A_BOX.store(false, Ordering::SeqCst);
+    let found = run.until("the search answered", |screen| {
+        matches!(screen.folder, Slot::Filled { .. })
+    });
+    assert!(
+        matches!(found.exe, Slot::Typing { .. }),
+        "the box went: {:?}",
+        found.exe
+    );
+    run.handle(Event::StopTyping(Which::Exe));
+    run.until("the exe under it", |screen| {
+        screen.exe.path() == Some(exe.as_path())
+    });
+    assert_eq!(kept_paths(&home), (Some(game), Some(exe)));
 }
 
 /// A box to type in that is closed again leaves everything as it was, Play included.

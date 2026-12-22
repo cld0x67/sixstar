@@ -82,8 +82,8 @@ use crate::engine::watch::{Status, Verdict};
 #[cfg(windows)]
 use crate::ui::screen::Elevate;
 use crate::ui::screen::{
-    self as shown, Access, Choice, Event, LogLines, LogText, Match, More, Origin, Page, Platform,
-    ProtonSwitch, Readiness, Run, Screen, Section, Slot, Spot, Stage, Variable, Which,
+    self as shown, Access, Choice, Event, FolderBox, LogLines, LogText, Match, More, Origin, Page,
+    Platform, ProtonSwitch, Readiness, Run, Screen, Section, Slot, Spot, Stage, Variable, Which,
 };
 #[cfg(any(target_os = "linux", windows))]
 use crate::ui::screen::{Getting, Phase, Progress, Running, Step};
@@ -704,6 +704,8 @@ struct Worker {
     state_problem: Option<Unopened>,
     /// Why the data folder the start found, or the one the person chose last, cannot be used.
     data_folder_problem: Option<String>,
+    /// The box of the Folders page to type a path in that is open, and why it is there.
+    typing_folder: Option<(FolderBox, String)>,
     /// The settings file could not be read: said until the first saved change.
     recovered: Option<String>,
     /// The last change could not be saved.
@@ -1146,6 +1148,7 @@ impl Worker {
             state: None,
             state_problem: None,
             data_folder_problem: None,
+            typing_folder: None,
             recovered: None,
             unsaved: false,
             unsaved_spot: None,
@@ -1219,6 +1222,7 @@ impl Worker {
             match message {
                 Message::Quit => {
                     self.quit();
+                    self.finish_search(receiver);
                     return;
                 }
                 Message::Event(event) => self.event(event),
@@ -1334,7 +1338,7 @@ impl Worker {
 
     /// Asks again what the person may have installed, plugged in, fixed or changed in another
     /// window: the list and the versions taken, the system check, the builds in the data folder,
-    /// the installed Protons and the extra folders.
+    /// the installed Protons, the extra folders and the mods.
     fn look_again(&mut self) {
         self.catch_up();
         #[cfg(any(target_os = "linux", windows))]
@@ -1346,6 +1350,24 @@ impl Worker {
         {
             self.find_protons();
             self.extra_judged = None;
+            self.library.reload();
+        }
+    }
+
+    /// The window is gone while a search runs, as after a path was typed and the window closed: its
+    /// answer still counts when it comes before a person would wait for a word.
+    fn finish_search(&mut self, receiver: &mpsc::Receiver<Message>) {
+        let end = Instant::now() + PATIENCE;
+        while self.cancel.is_some() {
+            match receiver.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Message::Found(search, found)) if search == self.search => {
+                    self.cancel = None;
+                    self.found(found);
+                    self.save();
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
         }
     }
 
@@ -1547,8 +1569,8 @@ impl Worker {
             },
             None => Slot::Empty,
         };
-        self.screen.folder = slot(&settings.game_folder);
-        self.screen.exe = slot(&settings.game_exe);
+        self.put(Which::Folder, slot(&settings.game_folder));
+        self.put(Which::Exe, slot(&settings.game_exe));
         self.picked = [settings.game_folder.is_some(), settings.game_exe.is_some()];
         self.paired = [false; 2];
         self.note_pair();
@@ -1803,7 +1825,16 @@ impl Worker {
             Event::ChooseExe => self.choose(Choice::Slot(Which::Exe)),
             Event::ChooseDataFolder => self.choose(Choice::DataFolder),
             Event::AddExtraFolder => self.choose(Choice::ExtraFolder),
-            Event::Typed(which, path) => self.pick(which, path),
+            Event::TypedFolder(folder, path) => {
+                let shown = self.shown_data_folder();
+                let held = shown.as_deref().filter(|_| folder == FolderBox::Data);
+                self.take_folder(folder, typed_path(held, path));
+            }
+            Event::StopTypingFolder(folder) => self.stop_typing_folder(folder),
+            Event::Typed(which, path) => {
+                let path = typed_path(self.slot(which).beneath().shown_path(), path);
+                self.pick(which, path);
+            }
             Event::StopTyping(which) => self.stop_typing(which),
             Event::PickMatch(which, index) => self.pick_match(which, index),
             Event::Allow(access, on) => {
@@ -2045,6 +2076,10 @@ impl Worker {
         self.close_build_sheet();
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
+        }
+        // Another section takes the place of Folders and of its box.
+        if matches!(page, Page::Settings(section) if section != Section::Folders) {
+            self.typing_folder = None;
         }
         #[cfg(target_os = "linux")]
         if page != self.screen.page {
@@ -3286,6 +3321,7 @@ impl Worker {
                     )
                     .collect(),
                 changed: !recommended(Part::Folders),
+                typing: self.typing_folder.clone(),
             },
             updates: shown::UpdateSettings {
                 larp: larp_version,
@@ -3486,6 +3522,12 @@ impl Worker {
         }
     }
 
+    /// Puts what a search found or the settings keep into a slot. A box to type in over it stays
+    /// open, with what was typed so far.
+    fn put(&mut self, which: Which, slot: Slot) {
+        *self.slot(which).beneath_mut() = slot;
+    }
+
     fn person_picked(&mut self, which: Which) -> &mut bool {
         match which {
             Which::Folder => &mut self.picked[0],
@@ -3554,18 +3596,8 @@ impl Worker {
             (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
-            (Choice::DataFolder, Ok(Some(path))) => self.change_data_folder(Some(path)),
-            (Choice::ExtraFolder, Ok(Some(path))) => {
-                if !self
-                    .more
-                    .extra_folders
-                    .iter()
-                    .any(|folder| folder.path == path)
-                {
-                    self.more.extra_folders.push(ExtraFolder::new(path, false));
-                    self.changed(Spot::ExtraFolders);
-                }
-            }
+            (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
+            (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             (Choice::Slot(which), Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
                 let sentence = self.unopened_chooser();
@@ -3573,10 +3605,33 @@ impl Worker {
                 let earlier = Box::new(std::mem::take(slot.beneath_mut()));
                 *slot = Slot::Typing { sentence, earlier };
             }
-            // The Folders page has no box to type a path in; the system check names the portal
-            // that is missing beside Play.
-            (Choice::DataFolder | Choice::ExtraFolder, Err(error)) => {
-                self.log("the desktop's window to choose in", &error);
+            (Choice::DataFolder, Err(error)) => self.type_folder(FolderBox::Data, &error),
+            (Choice::ExtraFolder, Err(error)) => self.type_folder(FolderBox::Extra, &error),
+        }
+    }
+
+    /// Opens the box of the Folders page to type this folder in, where no window to choose in
+    /// opened.
+    fn type_folder(&mut self, folder: FolderBox, error: &PortalError) {
+        self.log("the desktop's window to choose in", error);
+        self.typing_folder = Some((folder, self.unopened_chooser()));
+    }
+
+    fn stop_typing_folder(&mut self, folder: FolderBox) {
+        self.typing_folder.take_if(|(open, _)| *open == folder);
+    }
+
+    /// Takes a folder the person chose or typed: the page says beside it when it cannot be used.
+    fn take_folder(&mut self, folder: FolderBox, path: PathBuf) {
+        self.stop_typing_folder(folder);
+        match folder {
+            FolderBox::Data => self.change_data_folder(Some(path)),
+            FolderBox::Extra => {
+                let extra = &mut self.more.extra_folders;
+                if extra.iter().all(|folder| folder.path != path) {
+                    extra.push(ExtraFolder::new(path, false));
+                    self.changed(Spot::ExtraFolders);
+                }
             }
         }
     }
@@ -3722,7 +3777,7 @@ impl Worker {
                     GameFolderHow::Picked if !from_list => Origin::Chosen,
                     GameFolderHow::Picked | GameFolderHow::Below => Origin::FoundBelow,
                 };
-                self.screen.folder = if stopped && how == GameFolderHow::Below {
+                let slot = if stopped && how == GameFolderHow::Below {
                     Slot::Told {
                         path: folder,
                         sentence: words::STOPPED_WITH_MATCH.to_owned(),
@@ -3733,6 +3788,7 @@ impl Worker {
                         origin,
                     }
                 };
+                self.put(Which::Folder, slot);
                 let found: Vec<Match> = exe
                     .found
                     .iter()
@@ -3757,7 +3813,7 @@ impl Worker {
                 self.fill_other(Which::Exe, found, stopped, words::SEVERAL_EXES, nothing);
             }
             FolderOutcome::Several(folders) => {
-                self.screen.folder = Slot::Several {
+                let list = Slot::Several {
                     path: Some(picked),
                     sentence: words::SEVERAL_FOLDERS.to_owned(),
                     matches: folders
@@ -3765,10 +3821,11 @@ impl Worker {
                         .map(|path| Match { path, origin: None })
                         .collect(),
                 };
+                self.put(Which::Folder, list);
                 self.empty_other(Which::Exe, Slot::Empty);
             }
             FolderOutcome::NotAGameFolder => {
-                self.screen.folder = Slot::Refused {
+                let refused = Slot::Refused {
                     path: Some(picked),
                     sentence: if stopped {
                         words::stopped_without_match(Which::Folder)
@@ -3776,14 +3833,16 @@ impl Worker {
                         words::NO_GAME_FOLDER.to_owned()
                     },
                 };
+                self.put(Which::Folder, refused);
                 self.forget_found(Which::Exe);
             }
             FolderOutcome::Config(problem) => {
                 self.log("the game folder's config", &problem);
-                self.screen.folder = Slot::Told {
+                let told = Slot::Told {
                     path: picked,
                     sentence: words::UNREADABLE_CONFIG.to_owned(),
                 };
+                self.put(Which::Folder, told);
                 self.empty_other(Which::Exe, Slot::Empty);
             }
         }
@@ -3799,10 +3858,11 @@ impl Worker {
         };
         let stopped = answer.stopped.is_some();
         self.log_problems(&answer.problems, answer.stopped.as_ref());
-        self.screen.exe = Slot::Filled {
+        let exe = Slot::Filled {
             path: picked,
             origin: Origin::Chosen,
         };
+        self.put(Which::Exe, exe);
         let found: Vec<Match> = answer
             .found
             .iter()
@@ -3862,7 +3922,7 @@ impl Worker {
             },
         };
         *self.person_picked(which) = false;
-        *self.slot(which) = next;
+        self.put(which, next);
     }
 
     /// Nothing was found for the slot a search did not start from: a path of an earlier game goes.
@@ -3875,17 +3935,18 @@ impl Worker {
             && self.slot(which).beneath().path().is_some();
         if !stays && !self.waits_for_other(which) {
             *self.person_picked(which) = false;
-            *self.slot(which).beneath_mut() = nothing;
+            self.put(which, nothing);
         }
     }
 
     fn refuse(&mut self, which: Which, picked: PathBuf, stop: &Stop) {
         self.log("the search", stop);
         if let Some(sentence) = words::stop(stop, which) {
-            *self.slot(which) = Slot::Refused {
+            let refused = Slot::Refused {
                 path: Some(picked),
                 sentence,
             };
+            self.put(which, refused);
             *self.person_picked(which) = false;
             self.forget_found(other(which));
         }
@@ -3894,7 +3955,7 @@ impl Worker {
     /// A path found from an earlier pick, whose how-found line names a file no longer shown.
     fn forget_found(&mut self, which: Which) {
         if !*self.person_picked(which) {
-            *self.slot(which).beneath_mut() = Slot::Empty;
+            self.put(which, Slot::Empty);
         }
     }
 
@@ -4320,6 +4381,17 @@ fn log_end(path: &Path) -> io::Result<String> {
     }
     Ok(String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+/// The path a box was left with. A text that is still the one the box began with names the path it
+/// was `held` for, which can have letters no box can show.
+fn typed_path(held: Option<&Path>, typed: PathBuf) -> PathBuf {
+    let is_as_shown = |held: &&Path| {
+        typed.to_str() == Some(crate::ui::view::printable(&held.to_string_lossy()).as_str())
+    };
+    held.filter(is_as_shown)
+        .map(Path::to_path_buf)
+        .unwrap_or(typed)
 }
 
 fn other(which: Which) -> Which {
