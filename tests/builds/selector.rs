@@ -851,8 +851,9 @@ fn reinstalling_the_same_tag_publishes_the_record_and_its_whole_payload_together
     assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"new");
 }
 
-/// A person's mods beside the executable, in a folder made by hand, and a note at the top of the
-/// start folder, through everything the Builds page can do to that build.
+/// What a person puts into a start folder, through everything the Builds page can do to that build:
+/// mods at both places the loader looks in, beside those that the release brings there itself, a
+/// note, and a library with the name of one that a later package brings.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
@@ -866,10 +867,39 @@ fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
     install(
         "v1",
         OLD,
-        &[(EXE, b"old", false), ("bin/old.dll", b"old lib", false)],
+        &[
+            (EXE, b"old", false),
+            ("bin/old.dll", b"old lib", false),
+            ("bin/mods/base.asi", b"base 1", false),
+            ("mods/top.asi", b"top 1", false),
+        ],
     );
     let exe = prepared(&data, &entry);
     let first = exe.ancestors().nth(2).unwrap().to_owned();
+    // What the game would load, by its place in the start folder.
+    let loaded = || -> Vec<(String, Vec<u8>)> {
+        let folders = ["bin/mods", "mods"].map(|place| (place, first.join(place)));
+        let mut found: Vec<_> = folders
+            .iter()
+            .flat_map(|(place, folder)| {
+                fs::read_dir(folder).unwrap().map(move |entry| {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name().into_string().unwrap();
+                    (format!("{place}/{name}"), fs::read(entry.path()).unwrap())
+                })
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let expected = |files: &[(&str, &str)]| -> Vec<(String, Vec<u8>)> {
+        files
+            .iter()
+            .map(|&(name, bytes)| (name.to_owned(), bytes.into()))
+            .collect()
+    };
+    let brought = expected(&[("bin/mods/base.asi", "base 1"), ("mods/top.asi", "top 1")]);
+    assert_eq!(loaded(), brought);
     let folders = first.parent().unwrap().to_owned();
     let names = || -> Vec<String> {
         tree(&folders)
@@ -877,24 +907,52 @@ fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
             .filter(|k| !k.contains('/'))
             .collect()
     };
-    let (own, note) = (first.join("bin/mods/own.asi"), first.join("note.txt"));
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
-    fs::write(&own, b"own").unwrap();
-    fs::write(&note, b"mine").unwrap();
+    let own = [
+        ("bin/mods/own.asi", "own"),
+        ("mods/high.asi", "high"),
+        ("note.txt", "mine"),
+        ("bin/taken.dll", "mine too"),
+    ]
+    .map(|(place, bytes)| (first.join(place), bytes));
+    for (path, bytes) in &own {
+        fs::write(path, bytes).unwrap();
+    }
     let kept = || {
-        assert_eq!(fs::read(&own).unwrap(), b"own");
-        assert_eq!(fs::read(&note).unwrap(), b"mine");
+        for (path, bytes) in &own {
+            assert_eq!(&fs::read_to_string(path).unwrap(), bytes);
+        }
     };
     assert_eq!(prepared(&data, &entry), exe);
     kept();
+    let all = expected(&[
+        ("bin/mods/base.asi", "base 1"),
+        ("bin/mods/own.asi", "own"),
+        ("mods/high.asi", "high"),
+        ("mods/top.asi", "top 1"),
+    ]);
+    assert_eq!(loaded(), all);
 
     // The same tag packed anew: the same folder starts it, with the person's files in it.
     install(
         "v1",
         DATE,
-        &[(EXE, b"again", false), ("bin/new.dll", b"new lib", false)],
+        &[
+            (EXE, b"again", false),
+            ("bin/new.dll", b"new lib", false),
+            ("bin/taken.dll", b"the maker's", false),
+            ("bin/mods/base.asi", b"base 2", false),
+            ("bin/mods/more.asi", b"more 2", false),
+            ("mods/next.asi", b"next 2", false),
+        ],
     );
     kept();
+    let all = expected(&[
+        ("bin/mods/base.asi", "base 2"),
+        ("bin/mods/more.asi", "more 2"),
+        ("bin/mods/own.asi", "own"),
+        ("mods/high.asi", "high"),
+        ("mods/next.asi", "next 2"),
+    ]);
     for _ in 0..2 {
         assert_eq!(prepared(&data, &entry), exe);
         assert_eq!(fs::read(&exe).unwrap(), b"again");
@@ -902,6 +960,7 @@ fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
         assert_eq!(library("new.dll").as_deref(), Some(&b"new lib"[..]));
         assert!(!exe.with_file_name("old.dll").is_symlink());
         assert_eq!(names(), ["v1"]);
+        assert_eq!(loaded(), all);
         kept();
     }
 
@@ -928,19 +987,170 @@ fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
     install(
         "v1",
         OLD,
-        &[(EXE, b"last", false), ("bin/last.dll", b"lib", false)],
+        &[
+            (EXE, b"last", false),
+            ("bin/last.dll", b"lib", false),
+            ("bin/mods/base.asi", b"base 3", false),
+        ],
     );
     assert_eq!(prepared(&data, &entry), exe);
     assert_eq!(fs::read(&exe).unwrap(), b"last");
     assert_eq!(fs::read(exe.with_file_name("last.dll")).unwrap(), b"lib");
     assert!(!exe.with_file_name("new.dll").is_symlink());
     kept();
+    let all = expected(&[
+        ("bin/mods/base.asi", "base 3"),
+        ("bin/mods/own.asi", "own"),
+        ("mods/high.asi", "high"),
+    ]);
+    assert_eq!(loaded(), all);
 
     // Without the person's files nothing is left of the build.
-    fs::remove_dir_all(own.parent().unwrap()).unwrap();
-    fs::remove_file(&note).unwrap();
+    for (path, _) in &own {
+        fs::remove_file(path).unwrap();
+    }
     remove_in(&data, &entry).unwrap();
     assert!(!folders.exists());
+}
+
+/// Links of an earlier start folder led a person's mods into the release itself, where they stay
+/// through each update and removal, also when the same version comes back into that folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_persons_mods_in_a_release_stay_when_that_release_goes() {
+    for has_record in [true, false] {
+        let data = Scratch::new("own-mods-in-a-release");
+        let forge = Forge::start();
+        let entry = build("fast", REPO, EXE);
+        let install = |version: &str, date: &str| {
+            let archive = zip_of(&[
+                (EXE, version.as_bytes(), false),
+                ("bin/mods/base.asi", b"the maker's", false),
+                ("mods/top.asi", b"the maker's", false),
+                ("notes.txt", b"the maker's", false),
+            ]);
+            let found = serve(&forge, &entry, version, date, &archive);
+            install_from(&data, &forge, &entry, &found, &mut |_| {}).unwrap()
+        };
+        let first = install("v1", OLD);
+        let maker = data.join(format!("tools/maker-{}", first.source));
+        let record = maker.join("v1/record.json");
+        for (place, bytes) in [
+            ("bin/mods/own.asi", "own"),
+            ("bin/mods/prefs/size.ini", "small"),
+            ("mods/high.asi", "high"),
+            ("bin/loose.txt", "in no mods folder"),
+        ] {
+            let path = first.root.join(place);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        if !has_record {
+            fs::write(&record, "{").unwrap();
+        }
+        // Without the record nothing says whose a mod is, so the maker's stay as well.
+        let mut files = vec![
+            ("bin/mods/own.asi", "own"),
+            ("bin/mods/prefs/size.ini", "small"),
+            ("mods/high.asi", "high"),
+        ];
+        if !has_record {
+            files.extend([
+                ("bin/mods/base.asi", "the maker's"),
+                ("mods/top.asi", "the maker's"),
+            ]);
+        }
+        files.sort_unstable();
+        let left = |version: &str| -> Vec<(String, String)> {
+            tree(&maker.join(version).join("files"))
+                .into_iter()
+                .filter(|(_, what)| what != "folder")
+                .collect()
+        };
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|(name, bytes)| (name.to_owned(), bytes.to_owned()))
+            .collect();
+
+        for (version, date) in [("v2", DATE), ("v3", NEW)] {
+            let updated = install(version, date);
+            assert_eq!(installed(&data, &entry), Some(updated));
+            assert_eq!(left("v1"), files, "{version}");
+            let started = fs::read_to_string(prepared(&data, &entry)).unwrap();
+            assert_eq!(started, version);
+        }
+        assert!(!maker.join("v2").exists(), "nothing of theirs was in it");
+        remove_in(&data, &entry).unwrap();
+        assert_eq!(installed(&data, &entry), None);
+        assert!(!maker.join("v3").exists());
+        assert_eq!(left("v1"), files, "removed");
+
+        // The version whose folder they lie in comes back, and goes again.
+        let again = install("v1", OLD);
+        assert_eq!(installed(&data, &entry), Some(again));
+        assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"v1");
+        assert_eq!(left(".kept-1@v1"), files, "installed again");
+        remove_in(&data, &entry).unwrap();
+        assert!(!maker.join("v1").exists());
+        assert_eq!(left(".kept-1@v1"), files, "removed again");
+
+        fs::remove_dir_all(maker.join(".kept-1@v1/files/bin/mods")).unwrap();
+        fs::remove_dir_all(maker.join(".kept-1@v1/files/mods")).unwrap();
+        remove_in(&data, &entry).unwrap();
+        assert!(!maker.exists(), "nothing of theirs is left");
+    }
+}
+
+/// A call that leads the links of a start folder to a version installed again is cut off after some
+/// of them, and the version comes once more, back into its first folder: no link stays on the one
+/// that is gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cut_off_change_of_the_links_and_one_more_install_leave_no_dead_link() {
+    use std::os::unix::fs::symlink;
+
+    for wrapper in ["", "Fast/"] {
+        let data = Scratch::new("cut-off-links");
+        let forge = Forge::start();
+        let entry = build("fast", REPO, EXE);
+        let install = |date: &str, bytes: &str, wrapper: &str| {
+            let names = [EXE, "bin/lib.dll", "bin/mods/base.asi", "mods/top.asi"]
+                .map(|name| format!("{wrapper}{name}"));
+            let files: Vec<Packed<'_>> = names
+                .iter()
+                .map(|name| (name.as_str(), bytes.as_bytes(), false))
+                .collect();
+            let found = serve(&forge, &entry, "v1", date, &zip_of(&files));
+            install_from(&data, &forge, &entry, &found, &mut |_| {}).unwrap()
+        };
+        install(OLD, "first", "");
+        let exe = prepared(&data, &entry);
+        let ready = exe.ancestors().nth(2).unwrap();
+        fs::write(ready.join("note.txt"), b"mine").unwrap();
+        fs::write(ready.join("bin/mods/own.asi"), b"own").unwrap();
+
+        let second = install(DATE, "second", wrapper);
+        let led = ["bin/lib.dll", "bin/mods/base.asi", "mods/top.asi"];
+        for name in led {
+            fs::remove_file(ready.join(name)).unwrap();
+            symlink(second.root.join(name), ready.join(name)).unwrap();
+        }
+        let third = install(NEW, "third", "");
+        assert_ne!(third.root, second.root);
+        assert!(!second.root.exists());
+        for _ in 0..2 {
+            assert_eq!(prepared(&data, &entry), exe);
+            for name in led.into_iter().chain([EXE]) {
+                assert_eq!(
+                    fs::read(ready.join(name)).unwrap(),
+                    b"third",
+                    "{wrapper}{name}"
+                );
+            }
+            assert_eq!(fs::read(ready.join("note.txt")).unwrap(), b"mine");
+            assert_eq!(fs::read(ready.join("bin/mods/own.asi")).unwrap(), b"own");
+        }
+    }
 }
 
 /// Behind a link at `tools` an install and a removal stay in the folder they found, and once the

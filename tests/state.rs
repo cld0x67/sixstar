@@ -281,6 +281,143 @@ fn all_changed(root: &Path) -> Settings {
     settings
 }
 
+/// Every field another window can have written, the ones that no code outside the settings can set
+/// among them.
+fn written_by_another(root: &Path) -> Settings {
+    let mut written = serde_json::to_value(all_changed(root)).expect("the settings as JSON");
+    let choice = |title: u32| {
+        let folder = stored_path("/saves");
+        serde_json::json!([{"folder": folder, "title": title, "build": "fast"}])
+    };
+    for (name, value) in [
+        ("version", serde_json::json!(2)),
+        ("build", serde_json::json!("fast")),
+        ("warned_builds", serde_json::json!(["fast"])),
+        (
+            "warned_sources",
+            serde_json::json!({"fast": {
+                "id": "fast",
+                "repository": "https://forge.example/maker/fast",
+                "executable": "bin/run.exe",
+                "tag_prefix": null,
+                "archive_name": null,
+                "archive_parts": null,
+            }}),
+        ),
+        ("private_saves", choice(1)),
+        ("retired_private_saves", choice(2)),
+        ("automatic_backups", serde_json::json!(false)),
+        ("used_data_folder", serde_json::json!(stored_path("/used"))),
+        (
+            "earlier_data_folders",
+            serde_json::json!([stored_path("/earlier")]),
+        ),
+        ("future", serde_json::json!("kept")),
+    ] {
+        written[name] = value;
+    }
+    let written: Settings = serde_json::from_value(written).expect("settings");
+    let untouched = serde_json::to_value(Settings::default()).expect("the defaults as JSON");
+    let changed = serde_json::to_value(&written).expect("the settings as JSON");
+    for (name, value) in changed.as_object().expect("the settings by name") {
+        assert_ne!(untouched.get(name), Some(value), "{name} is as by default");
+    }
+    written
+}
+
+#[test]
+fn a_window_that_waited_puts_only_its_own_changes_on_top_of_the_file() {
+    let root = scratch("on-top");
+    let (read, file) = (Settings::default(), written_by_another(&root));
+    // Nothing changed here: all of the file stands.
+    assert_eq!(read.clone().on_top_of(&read, file.clone()), file);
+
+    // Everything changed here: only what is written with the folders held stays the file's.
+    let mut expected = serde_json::to_value(&file).expect("the settings as JSON");
+    let fields = expected.as_object_mut().expect("the settings by name");
+    for name in [
+        "data_folder",
+        "private_saves",
+        "retired_private_saves",
+        "used_data_folder",
+        "earlier_data_folders",
+        "future",
+    ] {
+        assert!(fields.remove(name).is_some(), "{name}");
+    }
+    fields.insert("version".to_owned(), serde_json::json!(1));
+    let expected: Settings = serde_json::from_value(expected).expect("settings");
+    assert_eq!(file.clone().on_top_of(&read, read.clone()), expected);
+
+    // One switch moved here, over a file whose other fields are all another window's.
+    let mut mine = read.clone();
+    mine.interface_size = 150;
+    let mut expected = file.clone();
+    expected.interface_size = 150;
+    assert_eq!(mine.on_top_of(&read, file), expected);
+}
+
+#[test]
+fn two_windows_changes_of_one_list_or_map_both_stand() {
+    let variables = |entries: &[(&str, &str)]| {
+        let mut settings = Settings::default();
+        settings.extra_variables = entries
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
+        settings
+    };
+    let read = variables(&[
+        ("KEPT", "1"),
+        ("GONE", "1"),
+        ("MOVED", "1"),
+        ("THEIRS", "1"),
+    ]);
+    let mine = variables(&[("KEPT", "1"), ("MOVED", "2"), ("THEIRS", "1"), ("NEW", "1")]);
+    let file = variables(&[("KEPT", "9"), ("GONE", "9"), ("MOVED", "9"), ("OTHER", "1")]);
+    assert_eq!(
+        mine.on_top_of(&read, file),
+        variables(&[("KEPT", "9"), ("MOVED", "2"), ("NEW", "1"), ("OTHER", "1")])
+    );
+
+    let folders = |entries: &[(&str, bool)]| {
+        let mut settings = Settings::default();
+        settings.extra_folders = entries
+            .iter()
+            .map(|&(path, writable)| ExtraFolder::new(path.into(), writable))
+            .collect();
+        settings
+    };
+    let read = folders(&[("/a", false), ("/b", false), ("/c", false), ("/d", false)]);
+    let mine = folders(&[("/a", false), ("/b", true), ("/d", false), ("/new", false)]);
+    let file = folders(&[("/c", true), ("/b", false), ("/a", true), ("/other", false)]);
+    assert_eq!(
+        mine.on_top_of(&read, file),
+        folders(&[
+            ("/b", true),
+            ("/a", true),
+            ("/other", false),
+            ("/new", false)
+        ])
+    );
+}
+
+/// A folder and an exe are one game: another exe picked here takes its folder along, and none of
+/// another window's game joins it.
+#[test]
+fn the_two_game_paths_change_together() {
+    let game = |folder: &str, exe: &str| {
+        let mut settings = Settings::default();
+        settings.game_folder = Some(folder.into());
+        settings.game_exe = Some(exe.into());
+        settings
+    };
+    let (read, theirs) = (game("/one", "/one/a.exe"), game("/two", "/two/b.exe"));
+    let mine = game("/one", "/one/other.exe");
+    assert_eq!(mine.clone().on_top_of(&read, theirs.clone()), mine);
+    assert_eq!(read.clone().on_top_of(&read, theirs.clone()), theirs);
+}
+
 #[test]
 fn defaults_come_back_and_loading_writes_nothing() {
     let root = scratch("defaults");

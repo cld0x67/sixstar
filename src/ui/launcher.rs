@@ -727,6 +727,9 @@ struct Worker {
     report: Option<Report>,
     /// What Settings changes, as the person has it. The settings file gets it at each save.
     more: Settings,
+    /// The settings file as this window last read or wrote it: what differs from it on the screen
+    /// is what the person changed here since.
+    on_file: Settings,
     /// The part Settings opens on: the one it showed last, a section or Logs.
     settings_part: Page,
     /// The parts of the first Play as the last check counted them; `None` while the signed list
@@ -1159,6 +1162,7 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             report: None,
             more: Settings::default(),
+            on_file: Settings::default(),
             // The first section with controls of its own on this system.
             settings_part: Page::Settings(if Platform::THIS == Platform::Linux {
                 Section::Proton
@@ -1428,8 +1432,7 @@ impl Worker {
                     .recovered()
                     .map(|recovered| words::recovered(recovered, self.parts.home.as_deref()));
                 if self.touched {
-                    self.state = Some(state);
-                    self.save();
+                    self.adopt(state);
                 } else {
                     self.load(state.settings());
                     self.state = Some(state);
@@ -1506,6 +1509,33 @@ impl Worker {
 
     /// Shows what the settings keep.
     fn load(&mut self, settings: &Settings) {
+        self.load_paths(settings);
+        self.load_rest(settings);
+        self.on_file = settings.clone();
+    }
+
+    /// Takes the settings just opened, which another window can have changed since this one read
+    /// them: only what the person changed here goes on top. While a search runs, its answer decides
+    /// about the two paths.
+    fn adopt(&mut self, mut state: State) {
+        let file = state.settings().clone();
+        let mut mine = self.on_file.clone();
+        self.keep(&mut mine);
+        let settings = mine.on_top_of(&self.on_file, file.clone());
+        let (folder, exe) = (self.screen.folder.beneath(), self.screen.exe.beneath());
+        let is_shown = folder.path() == settings.game_folder.as_deref()
+            && exe.path() == settings.game_exe.as_deref();
+        if !is_shown && !self.is_searching() {
+            self.load_paths(&settings);
+        }
+        self.load_rest(&settings);
+        self.on_file = file;
+        *state.settings_mut() = settings;
+        self.state = Some(state);
+        self.save();
+    }
+
+    fn load_paths(&mut self, settings: &Settings) {
         let slot = |path: &Option<PathBuf>| match path {
             Some(path) => Slot::Filled {
                 path: path.clone(),
@@ -1518,6 +1548,10 @@ impl Worker {
         self.picked = [settings.game_folder.is_some(), settings.game_exe.is_some()];
         self.paired = [false; 2];
         self.note_pair();
+    }
+
+    /// Everything of [`Self::load`] but the two paths.
+    fn load_rest(&mut self, settings: &Settings) {
         self.screen.allowed = [
             (Access::Sound, settings.sound),
             (Access::Controller, settings.controllers),
@@ -1527,6 +1561,12 @@ impl Worker {
         .into_iter()
         .filter_map(|(access, on)| on.then_some(access))
         .collect::<BTreeSet<_>>();
+        // The running check follows the switch another window moved.
+        if settings.daily_update_check != self.more.daily_update_check
+            && let Some(updates) = &self.updates
+        {
+            updates.set_daily(settings.daily_update_check);
+        }
         self.more = settings.clone();
         // Only the first screen of a start maximizes: the person may make the window smaller after.
         if self.shown.is_none() {
@@ -1540,21 +1580,20 @@ impl Worker {
         }
     }
 
-    /// Keeps the paths and switches on the screen, when the settings are open. Until a search has
-    /// said what belongs to the path it started from, both paths stay as they were, which belong
-    /// together; a list still to pick from keeps none.
-    fn save(&mut self) {
-        let Some(state) = self.state.as_mut() else {
-            return;
-        };
-        let (folder, exe) = (self.screen.folder.beneath(), self.screen.exe.beneath());
-        let settings = state.settings_mut();
-        if ![folder, exe]
+    fn is_searching(&self) -> bool {
+        [&self.screen.folder, &self.screen.exe]
             .iter()
-            .any(|slot| matches!(slot, Slot::Searching { .. }))
-        {
-            settings.game_folder = folder.path().map(Path::to_path_buf);
-            settings.game_exe = exe.path().map(Path::to_path_buf);
+            .any(|slot| matches!(slot.beneath(), Slot::Searching { .. }))
+    }
+
+    /// Puts the paths and switches on the screen into `settings`. Until a search has said what
+    /// belongs to the path it started from, both paths stay as they were, which belong together; a
+    /// list still to pick from keeps none.
+    fn keep(&self, settings: &mut Settings) {
+        if !self.is_searching() {
+            let path = |slot: &Slot| slot.beneath().path().map(Path::to_path_buf);
+            settings.game_folder = path(&self.screen.folder);
+            settings.game_exe = path(&self.screen.exe);
         }
         let allowed = |access| self.screen.allowed.contains(&access);
         settings.sound = allowed(Access::Sound);
@@ -1581,17 +1620,24 @@ impl Worker {
         settings.warned_builds.clone_from(&more.warned_builds);
         settings.warned_sources.clone_from(&more.warned_sources);
         settings.sources.clone_from(&more.sources);
+    }
+
+    /// Saves what [`Self::keep`] takes from the screen, when the settings are open.
+    fn save(&mut self) {
+        let Some(mut state) = self.state.take() else {
+            return;
+        };
+        self.keep(state.settings_mut());
         // A change of Settings names its control after this.
         self.unsaved_spot = None;
-        let personal_hosts: Vec<String> =
-            self.more.sources.valid_hosts().map(str::to_owned).collect();
-        let updates = self.updates.clone();
         match state.save() {
             Ok(()) => {
                 self.unsaved = false;
                 self.recovered = None;
-                if let Some(updates) = &updates {
-                    updates.set_hosts(personal_hosts);
+                self.on_file = state.settings().clone();
+                if let Some(updates) = &self.updates {
+                    let hosts = self.more.sources.valid_hosts();
+                    updates.set_hosts(hosts.map(str::to_owned).collect());
                 }
             }
             Err(error) => {
@@ -1599,6 +1645,7 @@ impl Worker {
                 self.unsaved = true;
             }
         }
+        self.state = Some(state);
     }
 
     #[cfg(target_os = "linux")]
@@ -3006,18 +3053,19 @@ impl Worker {
                 return;
             }
         }
-        let in_use = self.more.data_folder.clone();
         // Written while this launcher holds the settings, or while nobody does after a start that
         // was refused for its data folder alone; dropping the state lets the choice be claimed. A
-        // file that cannot be read is moved aside by the save, never written over.
+        // file that cannot be read is moved aside by the save, never written over. With what was
+        // written goes the data folder the file named before.
         let written = match self.state.take() {
             Some(mut state) => {
-                state.settings_mut().data_folder.clone_from(&chosen);
+                let data_folder = &mut state.settings_mut().data_folder;
+                let before = std::mem::replace(data_folder, chosen.clone());
                 match state.save() {
-                    Ok(()) => Some(state.settings().clone()),
+                    Ok(()) => Some((state.settings().clone(), before)),
                     Err(error) => {
                         self.log("saving the settings", &error);
-                        state.settings_mut().data_folder.clone_from(&in_use);
+                        state.settings_mut().data_folder = before;
                         self.state = Some(state);
                         self.data_folder_problem = Some(words::DATA_FOLDER_NOT_SAVED.to_owned());
                         None
@@ -3026,9 +3074,9 @@ impl Worker {
             }
             None if matches!(self.state_problem, Some(Unopened::DataFolder(_))) => {
                 let mut settings = Settings::load(&folders.config).settings;
-                settings.data_folder.clone_from(&chosen);
+                let before = std::mem::replace(&mut settings.data_folder, chosen.clone());
                 match settings.save(&folders.config) {
-                    Ok(()) => Some(settings),
+                    Ok(()) => Some((settings, before)),
                     Err(error) => {
                         self.log("saving the settings", &error);
                         self.data_folder_problem = Some(words::DATA_FOLDER_NOT_SAVED.to_owned());
@@ -3038,13 +3086,15 @@ impl Worker {
             }
             None => None,
         };
-        let Some(mut settings) = written else {
+        let Some((mut settings, before)) = written else {
             return;
         };
         let path = chosen.as_deref().unwrap_or(&folders.data);
         match State::open_holding(folders.clone(), self.held_data(path)) {
             Ok(state) => {
-                self.state = Some(state);
+                // With the choice, which the file names by now. State::judge records the folder as
+                // used and claims it once both game paths are set.
+                self.adopt(state);
                 self.state_problem = None;
                 self.data_folder_problem = None;
                 self.cancel_launcher();
@@ -3055,15 +3105,11 @@ impl Worker {
                     self.downloads = None;
                     self.build_target_changed();
                 }
-                self.more.data_folder = chosen;
-                // Saves the choice; State::judge records the folder as used and claims it once both
-                // game paths are set.
-                self.save();
             }
             Err(error) => {
                 self.log("the data folder chosen", &error);
                 let refused = words::start_error(&error, self.parts.home.as_deref());
-                settings.data_folder = in_use;
+                settings.data_folder = before;
                 if let Err(error) = settings.save(&folders.config) {
                     self.log("saving the settings", &error);
                 }

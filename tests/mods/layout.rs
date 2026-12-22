@@ -496,11 +496,153 @@ fn a_file_among_the_links_is_named_kept_and_leaves_nothing_behind_once_moved_out
     let beside = write(&together, "bar.log", b"mine");
     is_refused(&with_own, &beside);
     assert_eq!(view(&fixture, &plain), shared);
+    // With every mod off it is mixed with none, and the start leaves both as they are.
     mods::set_enabled(&fixture.data, item, false).unwrap();
-    is_refused(&with_own, &beside);
+    assert_eq!(names(&view(&fixture, &with_own)), ["bar.log", "base.dll"]);
     assert_eq!(fs::read(&beside).unwrap(), b"mine");
     fs::rename(beside, out).unwrap();
     assert_eq!(names(&view(&fixture, &with_own)), ["base.dll"]);
+}
+
+/// The places the loader looks in for mods, each with an executable: beside it, there below a folder
+/// of the release, and at the top above it.
+const PLACES: [(&str, &str, &str); 3] = [
+    ("square", "square.exe", "mods"),
+    ("round", "bin/core.exe", "bin/mods"),
+    ("tall", "bin/core.exe", "mods"),
+];
+
+/// A release that brings a `mods` folder leaves the start folder one of its own: what a person puts
+/// there is no part of the release, starts with its mods while none of the page is on, and is named
+/// before one of those joins them.
+#[test]
+fn a_file_dropped_beside_a_releases_own_mods_stays_the_persons() {
+    for (id, exe, place) in PLACES {
+        let fixture = Fixture::new();
+        let build = build(&fixture, id, exe);
+        let brought = build.root.join(place);
+        write(&brought, "base.dll", b"base");
+        write(&brought, "prefs/size.ini", b"small");
+        let started = prepare(&fixture, &build).unwrap();
+        let top = started
+            .ancestors()
+            .nth(Path::new(exe).components().count())
+            .unwrap();
+        let view = top.join(place);
+        assert!(!view.is_symlink(), "{id}: the release's folder itself");
+        let own = write(&view, "own.asi", b"own");
+        let starts = |mods: &[&str]| {
+            for _ in 0..2 {
+                assert_eq!(prepare(&fixture, &build).unwrap(), started, "{id}");
+                assert_eq!(names(&view), mods, "{id}");
+                assert_eq!(fs::read(view.join("base.dll")).unwrap(), b"base");
+                assert_eq!(fs::read(view.join("prefs/size.ini")).unwrap(), b"small");
+            }
+            assert_eq!(names(&brought), ["base.dll", "prefs"], "{id}");
+        };
+        starts(&["base.dll", "own.asi", "prefs"]);
+
+        let store = fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        let is_named = || {
+            let refused = prepare(&fixture, &build);
+            assert!(
+                matches!(&refused, Err(SetupError::Mods(Error::Stray(path))) if *path == own),
+                "{id}: {refused:?}"
+            );
+            assert_eq!(fs::read(&own).unwrap(), b"own");
+        };
+        is_named();
+        let off = mods::set_enabled(&fixture.data, &store.installed()[0], false).unwrap();
+        starts(&["base.dll", "own.asi", "prefs"]);
+        let on = mods::set_enabled(&fixture.data, &off.installed()[0], true).unwrap();
+        is_named();
+        mods::remove(&fixture.data, &on.installed()[0]).unwrap();
+        starts(&["base.dll", "own.asi", "prefs"]);
+        assert_eq!(fs::read(&own).unwrap(), b"own");
+
+        // Moved out, it leaves the place to the page's mods, beside the executable.
+        fs::rename(&own, fixture.root.join("own.asi")).unwrap();
+        let store = fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        assert_eq!(prepare(&fixture, &build).unwrap(), started);
+        let loaded = started.with_file_name("mods").join("one.asi");
+        assert_eq!(fs::read(&loaded).unwrap(), b"one", "{id}");
+        mods::set_enabled(&fixture.data, &store.installed()[0], false).unwrap();
+        starts(&["base.dll", "prefs"]);
+        assert!(!loaded.is_symlink(), "{id}");
+    }
+}
+
+/// A start folder from before had one link to the `mods` folder of the release, and a file dropped
+/// through it lies in there. The next start gives the start folder one of its own, with or without
+/// another file of the person's beside it, and leaves theirs where it is, loaded as before.
+#[test]
+fn a_start_folder_with_one_link_to_the_releases_mods_gets_a_folder_of_its_own() {
+    for (id, exe, place) in PLACES {
+        for has_note in [false, true] {
+            let fixture = Fixture::new();
+            let build = build(&fixture, id, exe);
+            let brought = build.root.join(place);
+            write(&brought, "base.dll", b"base");
+            let started = prepare(&fixture, &build).unwrap();
+            let top = started
+                .ancestors()
+                .nth(Path::new(exe).components().count())
+                .unwrap();
+            let view = top.join(place);
+            if view.is_symlink() {
+                fs::remove_file(&view).unwrap();
+            } else {
+                fs::remove_dir_all(&view).unwrap();
+            }
+            symlink(&brought, &view).unwrap();
+            let theirs = write(&view, "theirs.asi", b"theirs");
+            if has_note {
+                write(top, "note.txt", b"mine");
+            }
+            for _ in 0..2 {
+                assert_eq!(prepare(&fixture, &build).unwrap(), started);
+                assert!(!view.is_symlink(), "{id}");
+                assert_eq!(names(&view), ["base.dll", "theirs.asi"]);
+                assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+                let released = fs::symlink_metadata(brought.join("theirs.asi")).unwrap();
+                assert!(released.is_file(), "{id}: moved out of the release");
+            }
+            write(&view, "own.asi", b"own");
+            assert_eq!(prepare(&fixture, &build).unwrap(), started);
+            assert_eq!(names(&brought), ["base.dll", "theirs.asi"]);
+            assert_eq!(top.join("note.txt").is_file(), has_note);
+        }
+    }
+}
+
+/// A `mods` folder of the start folder that lost a link, or itself, has it again at the next start.
+#[test]
+fn what_a_release_brings_as_mods_is_there_again_at_the_next_start() {
+    for (id, exe, place) in PLACES {
+        let fixture = Fixture::new();
+        let build = build(&fixture, id, exe);
+        write(&build.root.join(place), "base.dll", b"base");
+        write(&build.root.join(place), "more.dll", b"more");
+        let started = prepare(&fixture, &build).unwrap();
+        let top = started
+            .ancestors()
+            .nth(Path::new(exe).components().count())
+            .unwrap();
+        let view = top.join(place);
+        for lost in ["one link", "one beside a person's file", "the folder"] {
+            match lost {
+                "the folder" => fs::remove_dir_all(&view).unwrap(),
+                "one link" => fs::remove_file(view.join("base.dll")).unwrap(),
+                _ => {
+                    write(&view, "own.asi", b"own");
+                    fs::remove_file(view.join("base.dll")).unwrap();
+                }
+            }
+            assert_eq!(prepare(&fixture, &build).unwrap(), started, "{id}: {lost}");
+            assert_eq!(fs::read(view.join("base.dll")).unwrap(), b"base", "{id}");
+            assert_eq!(fs::read(view.join("more.dll")).unwrap(), b"more", "{id}");
+        }
+    }
 }
 
 #[test]

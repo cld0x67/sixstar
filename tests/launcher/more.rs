@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sixstar::engine::state::{ExtraFolder, Proton, Settings, State};
-use sixstar::ui::{Event, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
+use sixstar::ui::{Access, Event, Portal, ProtonSwitch, Screen, Section, Spot, Stage};
 
 use crate::chooser::{Answer, Asked, Bus, portal};
 use crate::{FakeCheck, Home, Run, Setup};
@@ -171,6 +171,43 @@ fn a_data_folder_refused_at_the_start_says_why_on_its_page_and_can_be_changed_th
     assert_eq!(home.settings().data_folder, Some(chosen));
 }
 
+/// Another window changed the settings while this one could not open them: a data folder chosen here
+/// goes on top of what that one left, and one that is refused leaves the other window's in use.
+#[test]
+fn a_data_folder_chosen_after_a_refused_start_keeps_what_another_window_saved() {
+    for is_refused in [false, true] {
+        let home = Home::new("refused-then-changed");
+        let mut kept = Settings::default();
+        kept.data_folder = Some("relative/data".into());
+        keep(&home, &kept);
+        let (good, theirs) = (home.root.join("good"), home.root.join("theirs"));
+        let file = home.file("a-file", b"text");
+        let chosen = if is_refused { &file } else { &good };
+        let (mut run, _bus, _asked) = with_portal(&home, &[chosen]);
+        run.until("refused", |screen| {
+            screen.stage == Stage::Blocked(D1.to_owned())
+        });
+        kept.data_folder = Some(theirs.clone());
+        kept.network = true;
+        kept.hdr = true;
+        keep(&home, &kept);
+
+        run.handle(Event::ChooseDataFolder);
+        let expected = if is_refused { &theirs } else { &good };
+        let shown = run.until("open", |screen| {
+            screen.more.folders.data_folder.as_ref() == Some(expected)
+        });
+        assert_eq!(
+            shown.more.folders.data_folder_problem.as_deref(),
+            is_refused.then_some(D2)
+        );
+        assert!(shown.allowed.contains(&Access::Network));
+        assert!(shown.more.proton.on.contains(&ProtonSwitch::Hdr));
+        kept.data_folder = Some(expected.clone());
+        assert_eq!(home.settings(), kept);
+    }
+}
+
 #[test]
 fn back_to_recommended_judges_the_default_data_folder_and_uses_it() {
     let home = Home::new("recommended-data-folder");
@@ -204,7 +241,7 @@ fn choose_until_asked(run: &Run, event: &Event, asked: &std::sync::mpsc::Receive
 }
 
 /// Chooses the data folder twice: the second window opens only once the first choice was taken in.
-fn choose_data_folder_and_wait(run: &Run, asked: &std::sync::mpsc::Receiver<Asked>) {
+pub(crate) fn choose_data_folder_and_wait(run: &Run, asked: &std::sync::mpsc::Receiver<Asked>) {
     for _ in 0..2 {
         choose_until_asked(run, &Event::ChooseDataFolder, asked);
     }

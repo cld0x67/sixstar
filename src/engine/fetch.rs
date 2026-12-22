@@ -10,6 +10,7 @@ mod mods;
 mod multipart;
 #[cfg(target_os = "linux")]
 pub(crate) use mods::mod_files;
+pub(super) use record::remove_version;
 #[cfg(target_os = "linux")]
 pub(super) use record::{Hasher, read_pieces};
 mod record;
@@ -20,6 +21,7 @@ mod system;
 mod system;
 mod unpack;
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -34,6 +36,7 @@ pub use record::{ParseSha256Error, Sha256};
 
 const TOOLS_FOLDER: &str = "tools";
 const LONGEST_NAME: usize = 100;
+const ALTERNATE: &str = ".next@";
 
 /// One version of one program, as its maker published it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,10 +228,27 @@ pub(crate) fn is_complete_in(tools: &Path, package: &Package) -> bool {
 /// selects which of the two folders is live, including after an interrupted replacement.
 pub(crate) fn build_slot(version: &str, alternate: bool) -> String {
     if alternate {
-        format!(".next@{version}")
+        format!("{ALTERNATE}{version}")
     } else {
         version.to_owned()
     }
+}
+
+/// The files folder of the other of the two folders [`build_slot`] names for a version, by where
+/// the executable's path starts in the one: at its files or at the one folder in them.
+#[cfg(target_os = "linux")]
+pub(crate) fn other_files(root: &Path) -> Option<PathBuf> {
+    let is_files = |folder: &&Path| folder.ends_with(record::FILES_FOLDER);
+    let files = root
+        .parent()
+        .filter(is_files)
+        .or_else(|| Some(root).filter(is_files))?;
+    let folder = files.parent()?;
+    let slot = folder.file_name()?.to_str()?;
+    let other = slot
+        .strip_prefix(ALTERNATE)
+        .map_or_else(|| build_slot(slot, true), str::to_owned);
+    Some(folder.with_file_name(other).join(record::FILES_FOLDER))
 }
 
 pub(crate) fn complete_files(folder: &Path, sha256: Sha256) -> Option<PathBuf> {
@@ -443,6 +463,11 @@ fn unpack_and_switch(
     record::write(&places.new, &job.kind, sha256, entries)?;
     flush(&places.new, reporter)?;
     reporter.check_cancel()?;
+    // Only a build's folder can hold something of the person's, and only one that is not in use is
+    // replaced.
+    if job.sha256.is_none() {
+        places.keep_added()?;
+    }
     places.switch()
 }
 
@@ -561,6 +586,30 @@ impl Places {
             return Ok(());
         }
         fs::rename(&self.old, &self.version).map_err(|source| on_disk(&self.version, source))
+    }
+
+    /// Puts the version aside when a person's file lies in a `mods` folder of it: the switch would
+    /// delete it. Beside the version it is cleared as every other one is, which leaves that file.
+    fn keep_added(&self) -> Result<(), FetchError> {
+        let added = record::added(&self.version);
+        if added
+            .map_err(|source| on_disk(&self.version, source))?
+            .is_empty()
+        {
+            return Ok(());
+        }
+        let name = self.version.file_name().unwrap_or_default();
+        let mut number = 1_u32;
+        let aside = loop {
+            let mut aside = OsString::from(format!(".kept-{number}@"));
+            aside.push(name);
+            let aside = self.folder.join(aside);
+            if !exists(&aside)? {
+                break aside;
+            }
+            number = number.saturating_add(1);
+        };
+        fs::rename(&self.version, &aside).map_err(|source| on_disk(&self.version, source))
     }
 
     fn switch(&self) -> Result<(), FetchError> {

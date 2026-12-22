@@ -135,7 +135,7 @@ impl Cause {
     fn of_mods(error: mods::Error) -> Self {
         match error {
             mods::Error::Busy => Self::Running,
-            mods::Error::Stray(path) | mods::Error::Prepared(path) => Self::InTheWay(vec![path]),
+            mods::Error::Prepared(path) => Self::InTheWay(vec![path]),
             error => Self::Mods(Box::new(error)),
         }
     }

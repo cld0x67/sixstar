@@ -120,6 +120,11 @@ impl Error {
                     })
             }),
             Self::OwnFolder(path) => path.symlink_metadata().is_ok() && any_on(&|_| true),
+            // In a start folder a file is mixed with nothing once every mod is off.
+            Self::Stray(path) => {
+                path.symlink_metadata().is_ok()
+                    && (path.starts_with(tools.store()) || any_on(&|_| true))
+            }
             Self::Linked(path) => path.is_symlink(),
             Self::LostTools { .. } => false,
             Self::TakenTools(place) => tools.path() == place,

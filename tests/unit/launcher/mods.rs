@@ -211,6 +211,46 @@ fn a_play_refused_for_a_mod_stops_saying_so_once_that_mod_is_mended() {
     }
 }
 
+/// A file of the person's in the start folder stops Play only while a mod is on: the sentence that
+/// named it leaves with the last one, and the file stays.
+#[test]
+fn a_play_refused_for_a_file_beside_the_mods_stops_saying_so_once_they_are_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut worker, rx) = worker(&root, Lists::open(&root.join("config")));
+    worker.report = Some(Report {
+        cards: Vec::new(),
+        card: None,
+        wayland: None,
+        memory: None,
+        threads: None,
+        display: None,
+        problems: Vec::new(),
+    });
+    // The setup's answer for a file it finds among its links.
+    worker.parts.prepare = |data, _, _, _, _| {
+        let own = data.path().join("tools/.setup/makers/a/v1/mods/own.asi");
+        Err(SetupError::Mods(Error::Stray(own)))
+    };
+    let own = root.join("data/tools/.setup/makers/a/v1/mods/own.asi");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, b"own").unwrap();
+    fs::write(root.join("lamp.asi"), b"lamp").unwrap();
+    add(&mut worker, &rx, 1, &root.join("lamp.asi"));
+
+    let refused = play(&mut worker, &rx);
+    assert!(matches!(refused, Stage::Failed(_)), "{refused:?}");
+    worker.event(Event::OpenMods);
+    worker.show();
+    assert_eq!(worker.screen.stage, refused, "the mod is still on");
+    let key = worker.screen.mods.cards[0].key.clone();
+    worker.event(Event::Mod(ModAction::Enable(key, false)));
+    finish(&mut worker, &rx);
+    assert_eq!(worker.screen.stage, Stage::Ready);
+    assert_eq!(fs::read(own).unwrap(), b"own");
+    worker.quit();
+}
+
 #[test]
 fn page_folder_and_question_round_trips_discard_both_late_answers() {
     let dir = tempfile::tempdir().unwrap();

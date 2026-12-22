@@ -12,6 +12,7 @@ use crate::engine::builds::Installed;
 use crate::engine::fetch::Cancel;
 use crate::engine::mods::publish::fault::{self, Point};
 use crate::engine::mods::{self, Store, Tools};
+use crate::engine::setup::clear_prepared;
 use crate::engine::state::{DataFolder, Folders, State};
 
 const BOTH: RenameFlags = RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE);
@@ -253,6 +254,96 @@ fn start_bare(data: &DataFolder) -> PathBuf {
     let exe = prepare_build(data, &bare(data), &data.path().join("tools")).unwrap();
     assert_eq!(fs::read(&exe).unwrap(), b"bare");
     exe.with_file_name("mods")
+}
+
+/// A build whose release brings mods at its top, above the executable's folder.
+fn above(data: &DataFolder) -> Installed {
+    let root = data.path().join("tools/above");
+    for (name, bytes) in [("bin/low.exe", b"low"), ("mods/top.dll", b"top")] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    Installed {
+        source: [5; 32].into(),
+        id: "above".into(),
+        root,
+        executable: "bin/low.exe".into(),
+        ..bare(data)
+    }
+}
+
+/// The `mods` folder at the top of that build's start folder.
+fn start_above(data: &DataFolder) -> PathBuf {
+    let exe = prepare_build(data, &above(data), &data.path().join("tools")).unwrap();
+    assert_eq!(fs::read(&exe).unwrap(), b"low");
+    exe.ancestors().nth(2).unwrap().join("mods")
+}
+
+#[test]
+fn a_kill_while_the_link_at_the_top_becomes_a_folder_leaves_the_releases_mods_there() {
+    for point in [
+        Point::Noted,
+        Point::Pending,
+        Point::Detached,
+        Point::Reserved,
+        Point::Linked,
+        Point::Committed,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        {
+            let data = claim(&root);
+            builds(&data);
+            let view = start_above(&data);
+            fs::remove_dir_all(&view).unwrap();
+            symlink(data.path().join("tools/above/mods"), &view).unwrap();
+        }
+        interrupted(&root, "above", point);
+        for _ in 0..2 {
+            let view = start_above(&claim(&root));
+            assert!(!view.is_symlink(), "{point:?}");
+            assert_eq!(
+                loaded(&view),
+                [("top.dll".to_owned(), b"top".to_vec())],
+                "{point:?}"
+            );
+        }
+    }
+}
+
+/// Between the two steps of a switch a start folder lies beside its place, and the note of the
+/// switch alone says so. A removal of the build keeps both while something of the person's is in
+/// there, for the next start to put it back.
+#[test]
+fn a_removal_keeps_the_note_of_a_cut_off_switch_with_the_folder_it_names() {
+    for has_note in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        {
+            let data = claim(&root);
+            start(&data, &builds(&data)[1]);
+            fs::create_dir_all(root.join("new")).unwrap();
+            fs::write(root.join("new/SDL3.dll"), b"new").unwrap();
+        }
+        interrupted(&root, "replace", Point::Detached);
+        let folder = root.join("data/tools/.setup/makers").join("02".repeat(32));
+        assert!(!folder.join("v1").exists());
+        if has_note {
+            let aside = folder.join(only(&folder, ".prior-"));
+            fs::write(aside.join("note.txt"), b"mine").unwrap();
+        }
+        clear_prepared(&folder, Path::new("bin/deep.exe"), None).unwrap();
+        assert_eq!(folder.join(".v1.pending").exists(), has_note);
+        assert_eq!(folder.exists(), has_note);
+
+        let data = claim(&root);
+        for _ in 0..2 {
+            start(&data, &builds(&data)[1]);
+            let note = fs::read(folder.join("v1/note.txt")).ok();
+            assert_eq!(note.as_deref(), has_note.then_some(&b"mine"[..]));
+        }
+    }
 }
 
 /// Every file below the loading view, by its name there.
@@ -933,6 +1024,9 @@ fn interrupted_change() {
     match env::var("CHANGE_ACTION").unwrap().as_str() {
         "bare" => {
             start_bare(&data);
+        }
+        "above" => {
+            start_above(&data);
         }
         "import" => {
             import(&root, &data);

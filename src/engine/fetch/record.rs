@@ -1,6 +1,6 @@
 //! What a complete version holds, written beside its files before the version takes its place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
@@ -196,6 +196,83 @@ pub(super) fn made_from(version: &Path, job: &Job<'_>) -> Option<Record> {
 pub(super) fn read(version: &Path) -> Option<Record> {
     let file = File::open(version.join(RECORD_FILE)).ok()?;
     serde_json::from_reader(BufReader::new(file)).ok()
+}
+
+/// The names of what the version's package put below its files folder.
+fn packed(version: &Path) -> HashSet<PathBuf> {
+    read(version).map_or_default(|record| {
+        let names = record.entries.into_iter();
+        names.map(|(name, _)| PathBuf::from(name)).collect()
+    })
+}
+
+/// Whether a person put the file at `place`, below the files folder, into a `mods` folder there.
+/// Without a readable record nothing is `packed`, and every file in one counts as theirs.
+fn is_added(place: &Path, packed: &HashSet<PathBuf>) -> bool {
+    let mut folders = place.iter().rev().skip(1);
+    folders.any(|folder| folder.eq_ignore_ascii_case("mods")) && !packed.contains(place)
+}
+
+/// What a person put into the `mods` folders of a version, by its place below the files folder. A
+/// start folder led them there while its `mods` was one link to the release's.
+pub(super) fn added(version: &Path) -> io::Result<Vec<PathBuf>> {
+    let files = version.join(FILES_FOLDER);
+    let mut added = Vec::new();
+    if !is_folder(&files)? {
+        return Ok(added);
+    }
+    let packed = packed(version);
+    let mut pending = vec![PathBuf::new()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(files.join(&folder))? {
+            let entry = entry?;
+            let place = folder.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                pending.push(place);
+            } else if is_added(&place, &packed) {
+                added.push(place);
+            }
+        }
+    }
+    Ok(added)
+}
+
+/// Deletes a version, but for what [`added`] names: that stays at its place, with the record that
+/// tells it from the package's own files the next time.
+pub(in crate::engine) fn remove_version(version: &Path) -> io::Result<()> {
+    let files = version.join(FILES_FOLDER);
+    if !added(version)?.is_empty() && !clear(&files, Path::new(""), &packed(version))? {
+        return Ok(());
+    }
+    fs::remove_dir_all(version)
+}
+
+/// Whether nothing is left of the folder `place` below `files`.
+fn clear(files: &Path, place: &Path, packed: &HashSet<PathBuf>) -> io::Result<bool> {
+    let folder = files.join(place);
+    let mut is_empty = true;
+    for entry in fs::read_dir(&folder)? {
+        let entry = entry?;
+        let place = place.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            is_empty &= clear(files, &place, packed)?;
+        } else if is_added(&place, packed) {
+            is_empty = false;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    if is_empty {
+        fs::remove_dir(&folder)?;
+    }
+    Ok(is_empty)
+}
+
+fn is_folder(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        found => Ok(found?.is_dir()),
+    }
 }
 
 /// Looks at every name first, because a missing file is found at once that way, then reads the

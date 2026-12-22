@@ -3,7 +3,7 @@
 //! one of vkd3d-proton under Proton. The release itself stays as it was fetched. A build from its
 //! maker's release gets the same folder around the executable its list entry names.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -103,7 +103,9 @@ pub(super) fn prepare_build(
         || Prepared::read(&ready, executable).map(|found| found.filter(|found| found.has_others));
     if slot.exists() && others()?.is_some() {
         // What a cut-off switch of the mods left is none of the person's.
-        named(Slot::open(tools, lock, &view), &ready)?;
+        for place in mod_folders(parent) {
+            named(Slot::open(tools, lock, &ready.join(place)), &ready)?;
+        }
         if let Some(old) = others()? {
             // Another folder in this one's place would take the person's files along.
             slot.check()?;
@@ -126,24 +128,15 @@ pub(super) fn prepare_build(
             unlink_store(&view, &current, tools, &left)?;
         }
         let target = named(Slot::open(tools, lock, &view), &ready)?;
-        let beside = match owner(&view, &release, Some(&current)) {
-            // The links to a deleted store shared this folder with a file of the person's.
-            Err(SetupError::Mods(mods::Error::Stray(_))) if !has_store => Owner::Person,
-            owner => owner?,
-        };
+        let beside = judged(&view, &release, Some(&current), any_on, &target)?;
         // The loader checks the root before the directory beside the executable.
-        let at_root = ready.join("mods");
+        let (at_root, released) = (ready.join("mods"), root.join("mods"));
+        let top = named(Slot::open(tools, lock, &at_root), &ready)?;
         let above = if ready == folder {
             Owner::Launcher
         } else {
-            owner(&at_root, &root.join("mods"), None)?
+            judged(&at_root, &released, None, any_on, &top)?
         };
-        if above == Owner::Launcher
-            && ready != folder
-            && !ModLayout::as_released(root)?.matches(&at_root)?
-        {
-            return Err(changed().into());
-        }
         if any_on {
             for (owner, folder) in [(above, &at_root), (beside, &view)] {
                 if owner == Owner::Person {
@@ -152,6 +145,9 @@ pub(super) fn prepare_build(
             }
         }
         if old == controller {
+            if above == Owner::Launcher && ready != folder {
+                ModLayout::as_released(root)?.refresh(&at_root, &released, &current, &top)?;
+            }
             if beside == Owner::Launcher {
                 layout.refresh(&view, &release, &current, &target)?;
             }
@@ -264,6 +260,26 @@ fn owner(view: &Path, release: &Path, current: Option<&Path>) -> Result<Owner, S
     }
 }
 
+/// As [`owner`] for this start. With no mod on, a file of the person's is mixed with nothing: it
+/// starts beside the release's own links, and only what is left of a mod turned off leaves it.
+fn judged(
+    view: &Path,
+    release: &Path,
+    current: Option<&Path>,
+    any_on: bool,
+    slot: &Slot<'_>,
+) -> Result<Owner, SetupError> {
+    match owner(view, release, current) {
+        Err(SetupError::Mods(mods::Error::Stray(_))) if !any_on => {
+            if let Some(current) = current {
+                unlink(&store_links(view, current)?, slot)?;
+            }
+            Ok(Owner::Person)
+        }
+        owner => owner,
+    }
+}
+
 /// Whether the entry is a link to the file of its own name in one of `folders`.
 fn leads_into<'a>(entry: &fs::DirEntry, folders: impl IntoIterator<Item = &'a Path>) -> bool {
     fs::read_link(entry.path()).is_ok_and(|target| {
@@ -280,11 +296,20 @@ fn unlink_store(
     tools: &Tools,
     slot: &Slot<'_>,
 ) -> Result<(), SetupError> {
+    let left = store_links(view, current)?;
+    if !left.is_empty() && !mods::gone(tools)? {
+        return Err(mods::Error::Store.into());
+    }
+    unlink(&left, slot)
+}
+
+/// The links at `view`, or it itself, that lead to the enabled mods.
+fn store_links(view: &Path, current: &Path) -> Result<Vec<PathBuf>, SetupError> {
     let meta = match fs::symlink_metadata(view) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         meta => meta.map_err(|source| on_disk(view, source))?,
     };
-    let left: Vec<PathBuf> = if meta.is_symlink() {
+    Ok(if meta.is_symlink() {
         let target = fs::read_link(view).map_err(|source| on_disk(view, source))?;
         (target == current)
             .then(|| view.to_owned())
@@ -298,18 +323,26 @@ fn unlink_store(
             .collect()
     } else {
         Vec::new()
-    };
-    if left.is_empty() {
+    })
+}
+
+fn unlink(links: &[PathBuf], slot: &Slot<'_>) -> Result<(), SetupError> {
+    if links.is_empty() {
         return Ok(());
     }
-    if !mods::gone(tools)? {
-        return Err(mods::Error::Store.into());
-    }
     slot.check()?;
-    for link in &left {
+    for link in links {
         fs::remove_file(link).map_err(|source| on_disk(link, source))?;
     }
     Ok(())
+}
+
+/// Where the loader looks for mods below the top of a release or of a start folder: right there and
+/// in `beside`, the executable's folder, which can be the same one.
+fn mod_folders(beside: &Path) -> BTreeSet<PathBuf> {
+    [Path::new(""), beside]
+        .map(|folder| folder.join("mods"))
+        .into()
 }
 
 /// A release may itself supply mods. Merge links in the prepared folder only, never in
@@ -321,10 +354,18 @@ enum ModLayout {
 }
 
 impl ModLayout {
-    /// What a start without any enabled mod gets: the release's own entry, whatever it is.
+    /// What a start without any enabled mod gets of the `mods` in this folder of the release. A
+    /// folder comes entry by entry: a file the person puts beside the links then lies in the start
+    /// folder, never in the release, which goes with the next update. Anything else comes as it is.
     fn as_released(folder: &Path) -> Result<Self, SetupError> {
         let own = folder.join("mods");
         match fs::symlink_metadata(&own) {
+            Ok(meta) if meta.is_dir() => Ok(Self::Together(
+                entries(&own)?
+                    .into_iter()
+                    .map(|entry| (entry.file_name(), entry.path()))
+                    .collect(),
+            )),
             Ok(_) => Ok(Self::Link(own)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::Empty),
             Err(source) => Err(on_disk(&own, source)),
@@ -524,7 +565,7 @@ fn place(
         .map_err(|source| on_disk(folders, source))?
         .keep();
     let stage = mods::directory(&work).map_err(|source| on_disk(&work, source))?;
-    lay(&work, release, executable, sdl3, mods)?;
+    lay(&work, release, executable, sdl3, Some(mods))?;
     mods::same_origin(&work, &stage)?;
     let staged = publish::identity(&stage).map_err(|source| on_disk(&work, source))?;
     let old = slot.switch(&work, staged)?;
@@ -537,13 +578,14 @@ fn place(
     Ok(())
 }
 
-/// Puts the links of a release into the empty folder `work`.
+/// Puts the links of a release into the empty folder `work`, with `mods` beside the executable and
+/// what the release holds of its own at its top; `None` leaves out both.
 fn lay(
     work: &Path,
     release: &Path,
     executable: &Path,
     sdl3: &Path,
-    mods: &ModLayout,
+    mods: Option<&ModLayout>,
 ) -> Result<(), SetupError> {
     let (mut from, mut into) = (release.to_owned(), work.to_owned());
     // The list's rules leave nothing but names on the way.
@@ -554,14 +596,24 @@ fn lay(
             None
         }
     }) {
-        link_all(&from, &into, &[part]).map_err(|source| on_disk(&into, source))?;
+        let at_top = from == release;
+        let left_out = [Some(part), at_top.then_some(OsStr::new("mods"))];
+        let left_out: Vec<&OsStr> = left_out.into_iter().flatten().collect();
+        link_all(&from, &into, &left_out).map_err(|source| on_disk(&into, source))?;
+        if at_top && mods.is_some() {
+            ModLayout::as_released(release)?
+                .place(&into.join("mods"))
+                .map_err(|source| on_disk(&into, source))?;
+        }
         from.push(part);
         into.push(part);
     }
     let left_out = [LEFT_OUT, SDL3, "mods"].map(OsStr::new);
     link_all(&from, &into, &left_out).map_err(|source| on_disk(&into, source))?;
-    mods.place(&into.join("mods"))
-        .map_err(|source| on_disk(&into, source))?;
+    if let Some(mods) = mods {
+        mods.place(&into.join("mods"))
+            .map_err(|source| on_disk(&into, source))?;
+    }
     let beside = into.join(SDL3);
     symlink(sdl3, &beside).map_err(|source| on_disk(&beside, source))?;
     sync(into.ancestors().take_while(|p| p.starts_with(work)))
@@ -578,10 +630,8 @@ fn sync<'a>(folders: impl IntoIterator<Item = &'a Path>) -> Result<(), SetupErro
 
 /// What a prepared folder holds.
 struct Prepared {
-    /// The release its links lead to, as its executable's link names it. It can lie below a data
-    /// folder of before a move, or be gone by now.
-    release: PathBuf,
-    /// The links this launcher put there.
+    /// The links this launcher put there. The release they lead to, which the executable's link
+    /// names, can lie below a data folder of before a move, or be gone by now.
     links: Vec<PathBuf>,
     /// The folders the links lie in, each after the one that holds it.
     folders: Vec<PathBuf>,
@@ -600,23 +650,37 @@ impl Prepared {
             return Ok(None);
         };
         let own_mods = parent.join("mods");
+        let other_files = fetch::other_files(release);
+        // A call that was cut off leaves links to the other folder of the version, where the maker
+        // can have packed the same file with a folder around everything or without.
+        let in_other = |target: &Path, inside: &Path| {
+            let other = other_files.as_deref();
+            other.is_some_and(|files| {
+                target.strip_prefix(files).is_ok_and(|rest| {
+                    let mut wrapped = rest.components();
+                    rest == inside || wrapped.next().is_some() && wrapped.as_path() == inside
+                })
+            })
+        };
         let is_own = |link: &Path| {
             let (Ok(target), Ok(inside)) = (fs::read_link(link), link.strip_prefix(ready)) else {
                 return false;
             };
             target == release.join(inside)
+                || in_other(&target, inside)
                 || inside == parent.join(SDL3)
                 || inside
                     .strip_prefix(&own_mods)
                     .is_ok_and(|name| target.ends_with(Path::new(mods::VIEW).join(name)))
         };
         let mut found = Self {
-            release: release.to_owned(),
             links: Vec::new(),
             folders: Vec::new(),
             has_others: false,
         };
         let beside = ready.join(parent);
+        let mod_folders = mod_folders(parent);
+        let holds_mods = |path: &Path| mod_folders.iter().any(|place| path == ready.join(place));
         let mut pending = vec![ready.to_owned()];
         while let Some(folder) = pending.pop() {
             mods::directory(&folder).map_err(|e| on_disk(&folder, e))?;
@@ -625,9 +689,7 @@ impl Prepared {
                 let kind = entry.file_type().map_err(|e| on_disk(&path, e))?;
                 if kind.is_symlink() && is_own(&path) {
                     found.links.push(path);
-                } else if kind.is_dir()
-                    && (beside.starts_with(&path) || path == beside.join("mods"))
-                {
+                } else if kind.is_dir() && (beside.starts_with(&path) || holds_mods(&path)) {
                     pending.push(path);
                 } else {
                     found.has_others = true;
@@ -670,10 +732,11 @@ fn relink(
 ) -> Result<(), SetupError> {
     let changed = || mods::Error::Prepared(ready.to_owned());
     let folders = ready.parent().ok_or(mods::Error::Path)?;
-    let own_mods = executable.parent().ok_or(mods::Error::Path)?.join("mods");
+    let parent = executable.parent().ok_or(mods::Error::Path)?;
+    let (own_mods, mod_folders) = (parent.join("mods"), mod_folders(parent));
     let work = tempfile::TempDir::with_prefix_in(".layout-", folders)
         .map_err(|source| on_disk(folders, source))?;
-    lay(work.path(), release, executable, sdl3, &ModLayout::Empty)?;
+    lay(work.path(), release, executable, sdl3, None)?;
     let next = Prepared::read(work.path(), executable)?.ok_or_else(changed)?;
     let inside = |link: &Path, folder: &Path| {
         link.strip_prefix(folder)
@@ -686,22 +749,44 @@ fn relink(
     }
     names.sort_by_key(|name| name == executable);
 
+    // Before any link goes: a `mods` folder without one is the person's own and gets none.
+    for place in &mod_folders {
+        let view = ready.join(place);
+        if !old.links.iter().any(|link| link.parent() == Some(&*view)) {
+            continue;
+        }
+        let holder = place.parent().ok_or(mods::Error::Path)?;
+        if let ModLayout::Together(links) = ModLayout::as_released(&release.join(holder))? {
+            for (name, target) in links {
+                let link = view.join(name);
+                match symlink(target, &link) {
+                    Err(source) if source.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(on_disk(&link, source));
+                    }
+                    Ok(()) | Err(_) => {}
+                }
+            }
+        }
+    }
+
     let spare = work.path().join(".mods-link");
     for link in &old.links {
         let name = inside(link, ready)?;
         if names.contains(&name) {
             continue;
         }
-        if let Ok(entry) = name.strip_prefix(&own_mods) {
+        if mod_folders.iter().any(|place| name.starts_with(place)) {
             let target = fs::read_link(link).map_err(|source| on_disk(link, source))?;
-            let wanted = release.join(&name);
-            let is_there = fs::symlink_metadata(&wanted).is_ok();
-            if target == current.join(entry) || (target == wanted && is_there) {
+            let entry = name.strip_prefix(&own_mods);
+            if entry.is_ok_and(|entry| target == current.join(entry)) {
                 continue;
             }
-            if target == old.release.join(&name) && is_there {
-                symlink(&wanted, &spare).map_err(|source| on_disk(&spare, source))?;
-                fs::rename(&spare, link).map_err(|source| on_disk(link, source))?;
+            let wanted = release.join(&name);
+            if fs::symlink_metadata(&wanted).is_ok() {
+                if target != wanted {
+                    symlink(&wanted, &spare).map_err(|source| on_disk(&spare, source))?;
+                    fs::rename(&spare, link).map_err(|source| on_disk(link, source))?;
+                }
                 continue;
             }
         }

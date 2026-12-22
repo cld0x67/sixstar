@@ -327,6 +327,88 @@ impl Settings {
         }
     }
 
+    /// `file`, what the settings file holds by now, with what differs in these settings from `read`,
+    /// what it held when they were read from it, on top: a window that waited for another one
+    /// changes only what a person changed in it. The two game paths are one choice, and each entry
+    /// of a list or a map is one.
+    ///
+    /// The data folder is the file's: a change of it is written there first. So is what only a
+    /// launcher that holds the folders records.
+    #[must_use]
+    pub fn on_top_of(self, read: &Self, file: Self) -> Self {
+        let game = (self.game_folder, self.game_exe);
+        let game_read = (read.game_folder.clone(), read.game_exe.clone());
+        let (game_folder, game_exe) = changed(game, &game_read, (file.game_folder, file.game_exe));
+        Self {
+            version: file.version,
+            game_folder,
+            game_exe,
+            data_folder: file.data_folder,
+            sound: changed(self.sound, &read.sound, file.sound),
+            controllers: changed(self.controllers, &read.controllers, file.controllers),
+            network: changed(self.network, &read.network, file.network),
+            microphone: changed(self.microphone, &read.microphone, file.microphone),
+            extra_folders: changed_folders(
+                self.extra_folders,
+                &read.extra_folders,
+                file.extra_folders,
+            ),
+            sandbox_off: changed(self.sandbox_off, &read.sandbox_off, file.sandbox_off),
+            profile: changed(self.profile, &read.profile, file.profile),
+            profile_switches: changed_entries(
+                self.profile_switches,
+                &read.profile_switches,
+                file.profile_switches,
+            ),
+            proton: changed(self.proton, &read.proton, file.proton),
+            wayland_driver_options: changed_entries(
+                self.wayland_driver_options,
+                &read.wayland_driver_options,
+                file.wayland_driver_options,
+            ),
+            hdr: changed(self.hdr, &read.hdr, file.hdr),
+            ntsync: changed(self.ntsync, &read.ntsync, file.ntsync),
+            extra_variables: changed_entries(
+                self.extra_variables,
+                &read.extra_variables,
+                file.extra_variables,
+            ),
+            daily_update_check: changed(
+                self.daily_update_check,
+                &read.daily_update_check,
+                file.daily_update_check,
+            ),
+            interface_size: changed(
+                self.interface_size,
+                &read.interface_size,
+                file.interface_size,
+            ),
+            start_maximized: changed(
+                self.start_maximized,
+                &read.start_maximized,
+                file.start_maximized,
+            ),
+            build: changed(self.build, &read.build, file.build),
+            warned_builds: changed(self.warned_builds, &read.warned_builds, file.warned_builds),
+            warned_sources: changed_entries(
+                self.warned_sources,
+                &read.warned_sources,
+                file.warned_sources,
+            ),
+            sources: changed(self.sources, &read.sources, file.sources),
+            private_saves: file.private_saves,
+            retired_private_saves: file.retired_private_saves,
+            automatic_backups: changed(
+                self.automatic_backups,
+                &read.automatic_backups,
+                file.automatic_backups,
+            ),
+            used_data_folder: file.used_data_folder,
+            earlier_data_folders: file.earlier_data_folders,
+            unknown: file.unknown,
+        }
+    }
+
     fn write(&self, config_folder: &Path) -> io::Result<()> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -363,6 +445,46 @@ impl Settings {
         // bytes are on the disk by now.
         Ok(())
     }
+}
+
+/// `mine` where it differs from what was `read`, else what the `file` says.
+fn changed<T: PartialEq>(mine: T, read: &T, file: T) -> T {
+    if mine == *read { file } else { mine }
+}
+
+/// As [`changed`], entry by entry.
+fn changed_entries<K: Ord, V: PartialEq>(
+    mine: BTreeMap<K, V>,
+    read: &BTreeMap<K, V>,
+    mut file: BTreeMap<K, V>,
+) -> BTreeMap<K, V> {
+    file.retain(|key, _| mine.contains_key(key) || !read.contains_key(key));
+    for (key, value) in mine {
+        if read.get(&key) != Some(&value) {
+            file.insert(key, value);
+        }
+    }
+    file
+}
+
+/// As [`changed`], folder by folder.
+fn changed_folders(
+    mine: Vec<ExtraFolder>,
+    read: &[ExtraFolder],
+    mut file: Vec<ExtraFolder>,
+) -> Vec<ExtraFolder> {
+    let names = |folders: &[ExtraFolder], path: &Path| folders.iter().any(|had| had.path == path);
+    file.retain(|kept| names(&mine, &kept.path) || !names(read, &kept.path));
+    for folder in mine {
+        if read.contains(&folder) {
+            continue;
+        }
+        match file.iter_mut().find(|kept| kept.path == folder.path) {
+            Some(kept) => kept.writable = folder.writable,
+            None => file.push(folder),
+        }
+    }
+    file
 }
 
 /// One folder the game may reach beside its own.

@@ -608,22 +608,34 @@ fn write_record(folder: &Path, record: &Record, cancel: &Cancel) -> Result<(), I
 /// older versions and what killed calls left. A leftover is deleted at the next install, so a
 /// failure here is none of the caller's.
 fn clear_others(folder: &Path, version: &str) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
     let (lock, work) = (format!(".{version}.lock"), format!(".{version}.work"));
     let kept = [version, &lock, &work, INSTALLED].map(OsStr::new);
-    for entry in entries.flatten() {
+    if let Err(_leftover) = clear(folder, &kept) {}
+}
+
+/// Deletes everything in the folder but what `kept` names and what a person put into the `mods`
+/// folders of a version. What cannot be deleted stops nothing; the first failure is given at the
+/// end.
+fn clear(folder: &Path, kept: &[&OsStr]) -> Result<(), InstallError> {
+    let entries = fs::read_dir(folder).map_err(|source| on_disk(folder, source))?;
+    let mut outcome = Ok(());
+    for entry in entries {
+        let entry = entry.map_err(|source| on_disk(folder, source))?;
         if kept.contains(&entry.file_name().as_os_str()) {
             continue;
         }
         let path = entry.path();
         let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+            Ok(kind) if kind.is_dir() => fetch::remove_version(&path),
             Ok(_) | Err(_) => fs::remove_file(&path),
         };
-        if let Err(_leftover) = removed {}
+        if let Err(source) = removed
+            && source.kind() != ErrorKind::NotFound
+        {
+            outcome = outcome.and_then(|()| Err(on_disk(&path, source)));
+        }
     }
+    outcome
 }
 
 /// The claim on the builds of one data folder, let go when the call or its process ends.
@@ -667,9 +679,25 @@ fn make_folder(path: &Path) -> Result<(), InstallError> {
     }
 }
 
+/// Removes a source's folder, which stays while a version in it holds something of the person's.
 fn remove_folder(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_dir_all(path) {
-        Err(source) if source.kind() != ErrorKind::NotFound => Err(on_disk(path, source)),
+    let removed = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            clear(path, &[])?;
+            fs::remove_dir(path)
+        }
+        Ok(_) => fs::remove_dir_all(path),
+        Err(source) => Err(source),
+    };
+    match removed {
+        Err(source)
+            if !matches!(
+                source.kind(),
+                ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Err(on_disk(path, source))
+        }
         Ok(()) | Err(_) => Ok(()),
     }
 }

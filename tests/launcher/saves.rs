@@ -582,6 +582,86 @@ fn stale_restore_does_not_follow_a_row_to_its_new_position() {
     assert_eq!(fs::read(slot).unwrap(), b"one");
 }
 
+/// A second window was refused beside the first one and opens once that is closed: the one switch
+/// moved in it goes on top of what the first one saved, and it shows the rest as that left it.
+#[test]
+fn a_window_that_waited_for_another_one_changes_only_its_own_switch() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use sixstar::ui::{Access, Page, Portal, Screen};
+
+    use crate::chooser::{Answer, Bus, portal};
+
+    const ALREADY_OPEN: &str = "Another SixStar window is already open.";
+
+    let home = Home::new("saves-two-windows");
+    let [two, three] = ["drive-two", "drive-three"].map(|name| home.root.join(name));
+    for folder in [&two, &three] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    keep(&home, &picked(&home));
+    let window = |bus_folder: &Path, chosen: &Path| {
+        let bus = Bus::start(bus_folder);
+        let chosen = format!("file://{}", chosen.display());
+        let asked = portal(&bus, Answer::InTurn(vec![chosen]));
+        let setup = super::Parts {
+            portal: Portal::at(bus.address.clone()),
+            ..parts()
+        };
+        let run = Run::start_with(&home, &FakeCheck::default(), setup);
+        (run, bus, asked)
+    };
+    let is_settled =
+        |screen: &Screen| screen.page == Page::Saves && screen.saves.state == SaveState::Ready;
+    let is_on_two = |screen: &Screen| screen.more.folders.data_folder.as_ref() == Some(&two);
+
+    let (mut first, _first_bus, _first_asked) = window(&home.root, &two);
+    first.handle(Event::OpenSaves);
+    let page = first.until("the first window's saves", is_settled);
+    let (mut second, _second_bus, asked) = window(&home.games, &three);
+    let already_open = Stage::Blocked(ALREADY_OPEN.to_owned());
+    second.until("refused", |screen| screen.stage == already_open);
+    crate::more::choose_data_folder_and_wait(&second, &asked);
+    second.handle(Event::Allow(Access::Network, true));
+    let waiting = second.until("its own switch", |screen| {
+        screen.allowed.contains(&Access::Network)
+    });
+    assert_eq!(waiting.stage, already_open);
+
+    first.handle(Event::Allow(Access::Sound, true));
+    let automatic = SaveAction::Automatic(false);
+    first.handle(Event::Saves(page.saves.request, automatic));
+    first.until("no more backups", |screen| !screen.saves.automatic);
+    first.handle(Event::ChooseDataFolder);
+    first.until("the second drive", |screen| {
+        is_settled(screen) && is_on_two(screen)
+    });
+    drop(first);
+
+    // A child process that another test starts holds a copy of the claims for a moment.
+    for _ in 0..100 {
+        second.launcher.came_to_front();
+        let shown = second.during(Duration::from_millis(50));
+        if shown.iter().any(is_on_two) {
+            break;
+        }
+    }
+    let shown = second.until("open on what the first one left", is_on_two);
+    assert!(!shown.saves.automatic, "shown on, and no backup is made");
+    assert_eq!(
+        shown.allowed,
+        BTreeSet::from([Access::Sound, Access::Controller, Access::Network])
+    );
+    let kept = home.settings();
+    assert_eq!(kept.data_folder, Some(two));
+    assert_eq!(
+        (kept.automatic_backups, kept.sound, kept.network),
+        (false, true, true)
+    );
+}
+
 #[test]
 fn private_choice_and_automatic_switch_survive_a_drive_round_trip_and_restart() {
     use sixstar::ui::{Page, Portal};

@@ -1212,16 +1212,20 @@ fn how_the_game_ended_and_a_second_start_are_said() {
         "{lines:?}"
     );
 
-    // Another start holds the game's lock of this data folder. Reading the saves takes it too.
+    // A game of another start holds both locks of this data folder. Reading the saves takes the
+    // first one too.
     run.saves_read();
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.folders().data.join("game.lock"))
-        .expect("open the game's lock");
-    lock.lock().expect("hold the game's lock");
+    let locks = ["game.lock", "playing.lock"].map(|name| {
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.folders().data.join(name))
+            .expect("open a game's lock");
+        lock.lock().expect("hold a game's lock");
+        lock
+    });
     run.handle(Event::Play);
     run.until("refused", |screen| {
         screen.stage == Stage::Failed(R15.to_owned())
@@ -1232,7 +1236,7 @@ fn how_the_game_ended_and_a_second_start_are_said() {
     window.until("running elsewhere", |screen| {
         screen.stage == Stage::Blocked(D9.to_owned())
     });
-    drop(lock);
+    drop(locks);
 }
 
 /// C3-f: closing while the game runs and choosing to stop stops it as Stop does, then closes.
