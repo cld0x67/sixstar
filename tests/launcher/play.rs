@@ -509,6 +509,7 @@ fn cancel_stops_the_downloads_within_a_second_and_play_goes_on() {
         ("no-logs", D12),
     ] {
         say(&home, "setup.txt", setup);
+        run.saves_read();
         run.handle(Event::Play);
         let shown = run.until(sentence, |screen| {
             screen.stage == Stage::Failed(sentence.to_owned())
@@ -615,6 +616,7 @@ fn how_the_game_ended_and_a_second_start_are_said() {
         "stand-in.sh",
         "echo 'the last line'\necho '[larp exited with code 3]'\nexit 3",
     );
+    run.saves_read();
     run.handle(Event::Play);
     let shown = run.until("crashed", |screen| {
         matches!(screen.stage, Stage::Crashed(_))
@@ -637,6 +639,7 @@ fn how_the_game_ended_and_a_second_start_are_said() {
         .open(home.folders().data.join("game.lock"))
         .expect("open the game's lock");
     lock.lock().expect("hold the game's lock");
+    run.saves_read();
     run.handle(Event::Play);
     run.until("refused", |screen| {
         screen.stage == Stage::Failed(R15.to_owned())

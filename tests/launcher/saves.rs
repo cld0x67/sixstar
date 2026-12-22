@@ -125,6 +125,7 @@ fn a_failed_version_copy_stops_play_until_the_receipt_is_safe() {
             .unwrap()
     );
     fs::write(damaged, b"before").unwrap();
+    run.saves_read();
     run.handle(Event::Play);
     run.until("version started", |s| s.stage == Stage::Closed);
     drop(run);
