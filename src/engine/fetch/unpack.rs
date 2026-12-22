@@ -497,13 +497,13 @@ fn unreadable(job: &Job<'_>, download: &Path, error: io::Error) -> FetchError {
 
 /// Reads all frames of a zstd file, where [`FrameDecoder`] knows one at a time: a file that was
 /// packed by several threads has many, and some hold no data.
-struct ZstdReader<R> {
+pub(super) struct ZstdReader<R> {
     source: R,
     frame: FrameDecoder,
 }
 
 impl<R: BufRead> ZstdReader<R> {
-    fn new(source: R) -> Self {
+    pub(super) fn new(source: R) -> Self {
         Self {
             source,
             frame: FrameDecoder::new(),

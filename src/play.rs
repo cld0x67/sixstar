@@ -3,6 +3,13 @@
 //! print the engine's own words; neither downloads anything. The hidden bench starts the game
 //! through the same steps.
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/launch/fixture.rs"]
+#[expect(dead_code, reason = "the launch tests use the rest of the fixture")]
+mod fixture;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/launch/mods.rs"]
+mod mod_start;
 #[cfg(windows)]
 mod windows;
 
@@ -144,6 +151,27 @@ fn run(play: bool) -> Result<u8, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, String> {
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
+    plan_on(
+        play,
+        bench,
+        folders,
+        Lists::open,
+        env::home_dir,
+        || Sandbox::tried(sandbox::check()),
+        |needs| hardware::check(&Computer::this(), needs),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn plan_on(
+    play: bool,
+    bench: Option<&Changes>,
+    folders: Folders,
+    open_list: impl FnOnce(&Path) -> Lists,
+    home: impl FnOnce() -> Option<std::path::PathBuf>,
+    trial: impl FnOnce() -> Sandbox,
+    ask: impl FnOnce(&Needs) -> Report,
+) -> Result<Planned, String> {
     let loaded = Settings::load(&folders.config);
     // Opening the settings moves an unreadable file aside, which no bench may do.
     if bench.is_some()
@@ -151,7 +179,7 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
     {
         return Err(format!("{unreadable}; open Sixstar's window once first"));
     }
-    let lists = Lists::open(&folders.config);
+    let lists = open_list(&folders.config);
     if let Some(id) = bench.and_then(|changes| changes.preset.as_deref()) {
         let presets = &lists.current().presets;
         if !presets.iter().any(|preset| preset.id == id) {
@@ -167,8 +195,12 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         .data_folder
         .unwrap_or_else(|| folders.data.clone());
     // Before the claim on the folders, which a window that plays holds too.
-    if play && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
-        return Err("the game is already running: stop it first".to_owned());
+    if chosen.is_absolute() && chosen.is_dir() {
+        match launch::is_running(&chosen) {
+            Ok(true) => return Err("the game is already running: stop it first".to_owned()),
+            Err(error) => return Err(format!("cannot check the game lock: {error}")),
+            Ok(false) => {}
+        }
     }
     let mut state = State::open(folders.clone()).map_err(|error| error.to_string())?;
     let mut settings = state.settings().clone();
@@ -176,15 +208,10 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         changes.apply(&mut settings);
     }
 
-    let report = checked(
-        &settings,
-        state.data_folder(),
-        || Sandbox::tried(sandbox::check()),
-        |needs| hardware::check(&Computer::this(), needs),
-    )?;
+    let report = checked(&settings, state.data_folder(), trial, ask)?;
 
     let host = Host {
-        person_home: env::home_dir().ok_or("there is no home folder")?,
+        person_home: home().ok_or("there is no home folder")?,
         config: folders.config,
     };
     let card = report.card.as_ref();
@@ -540,7 +567,7 @@ mod tests {
         Lists::open(folder.path()).current().clone()
     }
 
-    fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
+    pub(super) fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
         Card {
             name: name.to_owned(),
             maker,
@@ -814,7 +841,7 @@ mod tests {
         assert_eq!(codes, [0, 0, 143, 130, 129, 1, 1, 1]);
     }
 
-    fn report(problems: Vec<Problem>) -> Report {
+    pub(super) fn report(problems: Vec<Problem>) -> Report {
         Report {
             cards: Vec::new(),
             card: None,

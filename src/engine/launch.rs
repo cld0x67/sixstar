@@ -30,6 +30,8 @@ pub use awake::KeptAwake;
 pub use bench::{Benched, Cut, Measure, Summary, Timing, Told, bench};
 #[cfg(target_os = "linux")]
 pub use game::{Desktop, Game, Outcome, StartError, Stopper, start};
+#[cfg(target_os = "linux")]
+pub(crate) use lock::GameLock;
 pub use lock::is_running;
 #[cfg(target_os = "linux")]
 pub use plan::{Fence, Inputs, Isolation, PlanError, Route, Start, Switch, plan};

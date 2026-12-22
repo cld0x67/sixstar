@@ -5,6 +5,12 @@
 //! it in `.<version>.work/`, where the next call goes on from it after a cut line or a kill.
 
 mod download;
+#[cfg(target_os = "linux")]
+mod mods;
+#[cfg(target_os = "linux")]
+pub(crate) use mods::mod_files;
+#[cfg(target_os = "linux")]
+pub(super) use record::{Hasher, read_pieces};
 mod record;
 #[cfg(unix)]
 mod system;
@@ -407,9 +413,12 @@ impl Places {
         make_folder(&tools)?;
         let folder = tools.join(job.name);
         make_folder(&folder)?;
-        let version = job.version;
+        Ok(Self::in_folder(folder, job.version))
+    }
+
+    fn in_folder(folder: PathBuf, version: &str) -> Self {
         let work = folder.join(format!(".{version}.work"));
-        Ok(Self {
+        Self {
             version: folder.join(version),
             lock: folder.join(format!(".{version}.lock")),
             download: work.join("download"),
@@ -418,7 +427,7 @@ impl Places {
             old: work.join("old"),
             work,
             folder,
-        })
+        }
     }
 
     fn files(&self) -> PathBuf {

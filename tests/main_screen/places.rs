@@ -480,7 +480,6 @@ fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str
         ),
         // The build cards, the sheet and the Builds page work.
         ("builds", on(Page::Builds, screens::found()), vec![]),
-        ("mods", on(Page::Mods, screens::found()), vec![]),
         (
             "saves",
             on(Page::Saves, screens::found()),
@@ -569,13 +568,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .count();
             let cards = usize::from(matches!(
                 place,
-                "mods"
-                    | "saves"
-                    | "graphics"
-                    | "sources"
-                    | "storage"
-                    | "key-bindings"
-                    | "release-notes"
+                "saves" | "graphics" | "sources" | "storage" | "key-bindings" | "release-notes"
             ));
             assert_eq!(on_cards, cards, "{what}: marks on no control");
 
@@ -603,22 +596,35 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
     }
 }
 
+#[test]
+fn empty_mods_offers_both_local_choices_without_a_waiting_control() {
+    let opened = Opened::new(&on(Page::Mods, screens::found()), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.settle();
+        assert_eq!(waiting(&opened), []);
+        assert!(!opened.words().iter().any(|word| word == MARK));
+        let add = opened.control("Add mod +");
+        assert!(add.enabled);
+        opened.headless.click(add.edges.centre());
+        opened.settle();
+        assert!(opened.control("Choose a mod file").enabled);
+        assert!(opened.control("Choose a mod folder").enabled);
+        opened.assert_tidy_in_view("choosing a local mod");
+        opened.headless.press(Key::Escape);
+        opened.settle();
+        assert_eq!(opened.focused().as_deref(), Some("Add mod +"));
+        assert_eq!(opened.events(), []);
+    }
+}
+
 /// W13-h: a place whose whole engine is still to come opens on its final layout, empty: what it
 /// is for, the card where its list will stand, and its note.
 #[test]
 fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
     let settings = |section| screens::settings(section);
     // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 8] = [
-        (
-            on(Page::Mods, screens::found()),
-            "MODS",
-            &[
-                "Mods for the game, from a curated list.",
-                "No mods to show yet.",
-                "Nothing installs without your click.",
-            ],
-        ),
+    let places: [(Screen, &str, &[&str]); 7] = [
         (
             on(Page::Saves, screens::found()),
             "SAVES",

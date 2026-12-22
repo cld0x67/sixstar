@@ -16,6 +16,7 @@ pub struct Screen {
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
+    pub mods: Mods,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
     /// The place in front; the others keep what they show.
@@ -39,6 +40,7 @@ impl Default for Screen {
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
             picture: Picture::default(),
             builds: Builds::default(),
+            mods: Mods::default(),
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
@@ -47,6 +49,50 @@ impl Default for Screen {
             maximize: false,
         }
     }
+}
+
+/// The signed offers and the installed packages in the current data folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub cards: Vec<ModCard>,
+    /// A queued chooser status or failure belongs only to the request that produced it.
+    pub request: Option<i32>,
+    pub status: Option<String>,
+    pub problem: Option<String>,
+    pub warning: Option<ModWarning>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModCard {
+    pub key: String,
+    pub name: String,
+    pub line: String,
+    pub source: String,
+    pub credits: String,
+    pub enabled: Option<bool>,
+    pub problem: Option<String>,
+    pub work: Option<String>,
+    pub progress: Option<u8>,
+    pub cancel: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModWarning {
+    pub request: i32,
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModAction {
+    ChooseFile(i32),
+    ChooseFolder(i32),
+    Discard(i32),
+    Confirm(i32),
+    Install(String),
+    Enable(String, bool),
+    Remove(String),
+    Cancel(String),
 }
 
 /// What the six stars show beside the two slots: the system check, and how much of what the
@@ -733,6 +779,7 @@ pub enum Event {
     OpenFullLog,
     OpenBuilds,
     OpenMods,
+    Mod(ModAction),
     OpenSaves,
     OpenLogs,
     /// To Settings, on the part it showed last.

@@ -345,6 +345,9 @@ pub fn prepare(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
+    data_folder
+        .check_location()
+        .map_err(crate::engine::mods::Error::GameState)?;
     prepare_with(
         &Conduct::released(),
         data_folder.path(),
@@ -364,6 +367,9 @@ pub fn prepare_build(
     build: &builds::Installed,
     sdl3: &Path,
 ) -> Result<PathBuf, SetupError> {
+    data_folder
+        .check_location()
+        .map_err(crate::engine::mods::Error::GameState)?;
     prepare_build_in(data_folder.path(), build, sdl3)
 }
 
@@ -372,7 +378,22 @@ pub(crate) fn prepare_build_in(
     build: &builds::Installed,
     sdl3: &Path,
 ) -> Result<PathBuf, SetupError> {
+    let lock = crate::engine::mods::lock(data_folder)?;
+    prepare_locked(data_folder, &lock, build, sdl3)
+}
+
+fn prepare_locked(
+    data_folder: &Path,
+    lock: &crate::engine::launch::GameLock,
+    build: &builds::Installed,
+    sdl3: &Path,
+) -> Result<PathBuf, SetupError> {
+    if !fetch::is_plain_name(&build.id) || !fetch::is_plain_name(&build.version) {
+        return Err(crate::engine::mods::Error::Path.into());
+    }
     larp::prepare_build(
+        data_folder,
+        lock,
         &builds::prepared_folder(data_folder, &build.id),
         &build.version,
         &build.root,
@@ -390,6 +411,9 @@ pub fn reset_windows_folder(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Reset, SetupError> {
+    data_folder
+        .check_location()
+        .map_err(crate::engine::mods::Error::GameState)?;
     reset_with(
         &Conduct::released(),
         data_folder.path(),
@@ -412,6 +436,9 @@ pub fn winecfg(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<(), SetupError> {
+    data_folder
+        .check_location()
+        .map_err(crate::engine::mods::Error::GameState)?;
     winecfg_with(
         &Conduct::released(),
         data_folder.path(),
@@ -447,14 +474,19 @@ pub(crate) fn reset_with(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Reset, SetupError> {
+    let lock = crate::engine::mods::lock(data_folder)?;
     let prefix = prefix::path_of(&data_folder.join(GAME));
+    let game = data_folder.join(GAME);
+    if game.try_exists().map_err(|source| on_disk(&game, source))? {
+        crate::engine::mods::directory(&game).map_err(|source| on_disk(&game, source))?;
+    }
     match fs::remove_dir_all(&prefix) {
         Err(source) if source.kind() != io::ErrorKind::NotFound => {
             return Err(on_disk(&prefix, source));
         }
         Ok(()) | Err(_) => {}
     }
-    let ready = prepare_with(conduct, data_folder, files, host, cancel, report)?;
+    let ready = prepare_parts(conduct, data_folder, files, host, cancel, report, &lock)?;
     let kept = vec![
         (Kept::Saves, ready.saves.clone()),
         (Kept::GameSettings, ready.saves.clone()),
@@ -502,6 +534,26 @@ pub(crate) fn prepare_with(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
+    let lock = crate::engine::mods::lock(data_folder)?;
+    prepare_parts(conduct, data_folder, files, host, cancel, report, &lock)
+}
+
+fn prepare_parts(
+    conduct: &Conduct,
+    data_folder: &Path,
+    files: &Files,
+    host: &Host,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Event),
+    lock: &crate::engine::launch::GameLock,
+) -> Result<Ready, SetupError> {
+    let folder = larp::real_tools(data_folder)?.join(".setup");
+    match crate::engine::mods::directory(&folder) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            return Err(on_disk(&folder, source));
+        }
+        Ok(_) | Err(_) => {}
+    }
     python::check(&conduct.python)?;
     if let Proton::Installed(path) = &files.proton {
         runtime::required(path)?;
@@ -578,11 +630,15 @@ pub(crate) fn prepare_with(
         report(Event::Done { part: Part::Proton });
     }
 
+    lock.check_location(data_folder)
+        .map_err(crate::engine::mods::Error::GameState)?;
     let setup = data_folder.join(SETUP);
     let (started, larp_exe) = match starts {
         Starts::Larp(larp_files) => {
             let larp_name = format!("{}+{}", files.larp.version, files.sdl3.version);
             let larp_exe = larp::prepare(
+                data_folder,
+                lock,
                 &setup.join(LARP_FOLDERS),
                 &larp_name,
                 &larp_files,
@@ -592,7 +648,7 @@ pub(crate) fn prepare_with(
         }
         Starts::Build(build) => (
             Part::Build,
-            prepare_build_in(data_folder, build, &sdl3_files)?,
+            prepare_locked(data_folder, lock, build, &sdl3_files)?,
         ),
     };
     report(Event::Done { part: started });
@@ -836,6 +892,8 @@ fn on_disk(path: &Path, source: io::Error) -> SetupError {
 /// Why the start is not ready.
 #[derive(Debug, thiserror::Error)]
 pub enum SetupError {
+    #[error(transparent)]
+    Mods(#[from] crate::engine::mods::Error),
     #[error("cancelled")]
     Cancelled,
     /// umu is a Python program.
@@ -887,4 +945,4 @@ pub enum SetupError {
 
 #[cfg(test)]
 #[path = "../../tests/unit/setup/mod.rs"]
-mod tests;
+pub(crate) mod tests;

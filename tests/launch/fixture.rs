@@ -282,7 +282,13 @@ impl Fixture {
 
     /// A version of the signed list's files as a finished fetch leaves it: its record names the
     /// download and no entry, and its files lie where setup finds them.
-    fn version(&self, name: &str, version: &str, package: &Value, kind: &Value) -> PathBuf {
+    pub(crate) fn version(
+        &self,
+        name: &str,
+        version: &str,
+        package: &Value,
+        kind: &Value,
+    ) -> PathBuf {
         let folder = self.path(&format!("data/tools/{name}/{version}"));
         fs::create_dir_all(folder.join("files")).expect("make the version's folder");
         let record = json!({

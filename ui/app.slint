@@ -2,7 +2,9 @@ import { Size, Theme } from "theme.slint";
 import { Asking, PageTitle, Question, RailRow } from "controls.slint";
 import { MainPage, MainView, Unfolding, WholePath } from "main-page.slint";
 import { PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
-import { ModsPage, SavesPage } from "coming.slint";
+import { SavesPage } from "coming.slint";
+import { ModsPage, ModQuestions } from "mods.slint";
+export { ModCardView, ModsView } from "mods.slint";
 import { BuildsPage } from "builds.slint";
 import { Ground } from "art.slint";
 import { Opening, StarRow, StarShape, Stars } from "stars.slint";
@@ -273,10 +275,12 @@ export component AppWindow inherits Window {
                 bottom-edge: root.bottom-edge;
             }
 
-            if root.page == PageView.mods && !root.asking: ModsPage {
+            ModsPage {
+                visible: root.page == PageView.mods && !root.asking;
                 top: root.top;
                 left-x: root.left-x;
                 right-end: root.right-end;
+                bottom-edge: root.bottom-edge;
             }
 
             if root.page == PageView.saves && !root.asking: SavesPage {
@@ -296,11 +300,18 @@ export component AppWindow inherits Window {
                 bottom-edge: root.bottom-edge;
             }
 
-            Questions {
+            questions := Questions {
                 x: root.left-x;
                 y: root.top;
                 width: root.right-end - root.left-x;
                 height: root.height - self.y - root.bottom-edge;
+            }
+
+            ModQuestions {
+                x: questions.x;
+                y: questions.y;
+                width: questions.width;
+                height: questions.height;
             }
         }
     }

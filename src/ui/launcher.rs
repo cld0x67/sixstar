@@ -4,6 +4,7 @@
 //! driver that hangs never freezes it.
 
 mod builds;
+mod mods;
 mod play;
 
 use std::collections::BTreeSet;
@@ -125,7 +126,7 @@ pub struct Parts {
     pub reset: ResetWindowsFolder,
     pub winecfg: Winecfg,
     pub start: StartGame,
-    /// The signed list and the versions the person kept; `None` without a config folder.
+    /// A supplied update thread, or `None` to open one with the window's notification channel.
     pub updates: Option<Arc<Updates>>,
     pub look_up: Arc<LookUp>,
     pub install_build: Arc<InstallBuild>,
@@ -147,14 +148,6 @@ impl Parts {
     pub fn this_computer(log: Arc<Log>) -> Self {
         let computer = Computer::this();
         let folders = Folders::from_environment();
-        // The daily check follows the setting the window opens with and is held from the start
-        // while a game of the chosen data folder runs.
-        let updates = folders.as_ref().ok().and_then(|folders| {
-            let loaded = Settings::load(&folders.config);
-            open_updates(folders, &loaded.settings, |_| {})
-                .inspect_err(|error| log(&format!("the update thread: {error}")))
-                .ok()
-        });
         Self {
             folders,
             home: std::env::home_dir(),
@@ -176,7 +169,7 @@ impl Parts {
             reset: setup::reset_windows_folder,
             winecfg: setup::winecfg,
             start: |start, desktop, told| launch::start(start, desktop, told),
-            updates,
+            updates: None,
             look_up: Arc::new(|build: &ListBuild, cancel: &fetch::Cancel| {
                 engine_builds::Newest::default()
                     .look_up(build, cancel)
@@ -199,7 +192,8 @@ fn open_updates(
         .data_folder
         .clone()
         .unwrap_or_else(|| folders.data.clone());
-    let held = chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false);
+    let held =
+        chosen.is_absolute() && chosen.is_dir() && launch::is_running(&chosen).unwrap_or(true);
     let lists = Lists::open(&folders.config);
     let started = if held {
         Updates::start_held(lists, &folders.config, None, daily, told)
@@ -223,8 +217,22 @@ impl Launcher {
     /// # Errors
     ///
     /// The system refused a thread.
-    pub fn start(parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
+    pub fn start(mut parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
+        if parts.updates.is_none()
+            && let Ok(folders) = &parts.folders
+        {
+            let changed = sender.clone();
+            let loaded = Settings::load(&folders.config);
+            parts.updates = open_updates(folders, &loaded.settings, move |event| {
+                use crate::engine::update::{Checked, Event};
+                if matches!(event, Event::Checked(Checked::New(_))) {
+                    deliver(&changed, Message::ListChanged);
+                }
+            })
+            .inspect_err(|error| (parts.log)(&format!("the update thread: {error}")))
+            .ok();
+        }
         let worker = Worker::new(parts, Box::new(show), sender.clone());
         let worker = thread::Builder::new()
             .name("launcher".into())
@@ -305,6 +313,8 @@ enum Message {
     BuildsChecked(u64),
     /// What the install or removal of this number tells.
     BuildWorked(u64, Worked),
+    Mod(mods::Reply),
+    ListChanged,
 }
 
 /// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
@@ -524,6 +534,7 @@ struct Worker {
     judged: Option<(Judgement, Result<(), String>)>,
     /// The builds beside larp's official release: what is installed, found and under way.
     shelf: Shelf,
+    library: mods::Library,
 }
 
 /// What the data folder was judged on: the paths as they were at that moment.
@@ -727,6 +738,7 @@ impl Worker {
             folders_judged: 0,
             extra_judged: None,
             shelf: Shelf::default(),
+            library: mods::Library::default(),
         }
     }
 
@@ -772,6 +784,8 @@ impl Worker {
                     return;
                 }
                 Message::Event(event) => self.event(event),
+                Message::Mod(reply) => self.mod_reply(reply),
+                Message::ListChanged => {}
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => {
                     if self.state.is_none() {
@@ -882,7 +896,23 @@ impl Worker {
             .job
             .as_ref()
             .is_some_and(|job| job.kind == Kind::Game && job.data.is_at(&chosen));
-        if !own_game && chosen.is_absolute() && launch::is_running(&chosen).unwrap_or(false) {
+        let running = if !own_game && chosen.is_absolute() && chosen.is_dir() {
+            match launch::is_running(&chosen) {
+                Ok(running) => running,
+                Err(error) => {
+                    self.log("checking the game lock", &error);
+                    let why = words::mod_error(&crate::engine::mods::Error::GameState(error));
+                    self.state_problem = Some(Unopened::Other(why));
+                    if !self.touched {
+                        self.load(&Settings::load(&folders.config).settings);
+                    }
+                    return;
+                }
+            }
+        } else {
+            false
+        };
+        if running {
             if let Some(updates) = &self.updates {
                 updates.game_started();
             }
@@ -963,7 +993,7 @@ impl Worker {
         let Some(chosen) = self.external_game.as_ref() else {
             return;
         };
-        if launch::is_running(chosen).unwrap_or(false) {
+        if launch::is_running(chosen).unwrap_or(true) {
             return;
         }
         self.open_state();
@@ -1170,6 +1200,7 @@ impl Worker {
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
             Event::OpenMods => self.open(Page::Mods),
+            Event::Mod(action) => self.mod_action(action),
             Event::OpenSaves => self.open(Page::Saves),
             Event::OpenLogs => self.open(Page::Logs),
             Event::PickLog(index) => self.read_log(index),
@@ -1313,6 +1344,9 @@ impl Worker {
         self.close_build_sheet();
         if matches!(page, Page::Settings(_) | Page::Logs) {
             self.settings_part = page;
+        }
+        if page != self.screen.page {
+            self.discard_mod();
         }
         self.screen.page = page;
         if page == Page::Logs {
@@ -1687,6 +1721,7 @@ impl Worker {
 
     /// The window is gone: the game it started ends with it, and so does anything getting ready.
     fn quit(&mut self) {
+        self.end_mod_work();
         if let Some(job) = &self.job {
             job.cancel.cancel();
             if let Some(started) = &job.started
@@ -1814,6 +1849,11 @@ impl Worker {
         let chosen = chosen.filter(|chosen| *chosen != folders.data);
         if self.state.is_some() && chosen == self.more.data_folder {
             self.data_folder_problem = None;
+            return;
+        }
+        self.discard_mod();
+        if self.changing_mod() {
+            self.data_folder_problem = self.mod_work();
             return;
         }
         let in_use = self.more.data_folder.clone();
@@ -2175,6 +2215,7 @@ impl Worker {
         let now = match choice {
             Choice::Slot(which) => self.slot(which).path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
+            Choice::ModFile | Choice::ModFolder => None,
             Choice::ExtraFolder => self
                 .more
                 .extra_folders
@@ -2198,6 +2239,7 @@ impl Worker {
     fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
         self.choosing = false;
         match (choice, answer) {
+            (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
             (_, Ok(None)) => {}
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.change_data_folder(Some(path)),
@@ -2581,7 +2623,9 @@ impl Worker {
             return Some(Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned()));
         }
         // An install or removal may replace or delete the folder a start would run from.
-        self.build_work_underway().map(Stage::Blocked)
+        self.build_work_underway()
+            .or_else(|| self.mod_work())
+            .map(Stage::Blocked)
     }
 
     /// Judges the data folder against both game paths once the screen holds both and they differ
@@ -2630,6 +2674,7 @@ impl Worker {
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
         self.screen.builds = self.builds_shown();
+        self.screen.mods = self.mods_shown();
         self.screen.ready = self.readiness();
         if self.shown.as_ref() != Some(&self.screen) {
             self.shown = Some(self.screen.clone());
@@ -2775,6 +2820,10 @@ fn folder_origin(place: FolderPlace) -> Origin {
         FolderPlace::Above | FolderPlace::AboveTwoLevels => Origin::FoundAbove,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/launcher/mods.rs"]
+mod mod_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2992,7 +3041,7 @@ mod tests {
         );
     }
 
-    fn home_folders(root: &Path) -> (Folders, Settings) {
+    pub(super) fn home_folders(root: &Path) -> (Folders, Settings) {
         let folders = Folders {
             config: root.join("config"),
             data: root.join("data"),
@@ -3047,7 +3096,7 @@ mod tests {
         (receiver, told)
     }
 
-    fn parts_on(root: &Path, folders: Folders, updates: Arc<Updates>) -> Parts {
+    pub(super) fn parts_on(root: &Path, folders: Folders, updates: Arc<Updates>) -> Parts {
         Parts {
             folders: Ok(folders),
             home: Some(root.to_owned()),

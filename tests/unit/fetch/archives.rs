@@ -85,7 +85,7 @@ fn zstd(content: &[u8]) -> Vec<u8> {
     compress_to_vec(content, CompressionLevel::Fastest)
 }
 
-fn zip(entries: &[(&str, Packed)]) -> Vec<u8> {
+pub(super) fn zip(entries: &[(&str, Packed)]) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, (kind, mode, content, target)) in entries {
         let options = SimpleFileOptions::default().unix_permissions(*mode);

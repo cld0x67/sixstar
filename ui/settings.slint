@@ -576,7 +576,7 @@ component GroupName inherits Text {
 /// A box whose content scrolls when it is taller: a bar right of the box shows the part in view,
 /// the wheel and a drag along the bar move it, and the keyboard's control is brought into view.
 /// The bar stands outside, so that the content's width never depends on its height.
-component Scroller inherits Rectangle {
+export component Scroller inherits Rectangle {
     in property <length> content-height;
     /// Its page is in front, so the keyboard's moves are its own.
     in property <bool> active;
@@ -773,7 +773,7 @@ component ProtonSection inherits VerticalLayout {
                 }
             }
             activated => {
-                Question.asking = Asking.reset;
+                Question.ask(Asking.reset);
             }
         }
     }
@@ -1023,7 +1023,7 @@ component AdvancedSection inherits VerticalLayout {
                 if (SettingsView.sandbox-off) {
                     SettingsView.sandbox-off-asked(false);
                 } else {
-                    Question.asking = Asking.sandbox-off;
+                    Question.ask(Asking.sandbox-off);
                 }
             }
         }
@@ -1123,7 +1123,7 @@ component StartMaximizedSection inherits VerticalLayout {
 
 /// A question with two answers in place of the page; the safe one has the keyboard, and Escape
 /// gives it too.
-component QuestionBox inherits Rectangle {
+export component QuestionBox inherits Rectangle {
     in property <string> text;
     in property <string> safe-text;
     in property <string> safe-name;

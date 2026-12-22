@@ -222,10 +222,14 @@ impl AppWindow {
             let window = self.as_weak();
             move || match window.upgrade() {
                 Some(window) if window.global::<MainView<'_>>().get_running() => {
-                    window.global::<Question<'_>>().set_asking(Asking::Close);
+                    window.global::<Question<'_>>().invoke_ask(Asking::Close);
                     CloseRequestResponse::KeepWindowShown
                 }
-                Some(_) | None => CloseRequestResponse::HideWindow,
+                Some(window) => {
+                    window.global::<Question<'_>>().invoke_discard_selection();
+                    CloseRequestResponse::HideWindow
+                }
+                None => CloseRequestResponse::HideWindow,
             }
         });
         view.on_cancel(always(Event::CancelGetting));

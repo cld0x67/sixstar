@@ -4,6 +4,9 @@
 
 mod builds;
 mod files;
+mod mods;
+mod recovery;
+pub(crate) use files::Key;
 
 use std::collections::BTreeMap;
 use std::env;

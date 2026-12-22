@@ -187,6 +187,9 @@ impl Worker {
 
     /// Why nothing can be installed, updated, removed or looked up now.
     pub(super) fn builds_unavailable(&self) -> Option<String> {
+        if let Some(reason) = self.mod_work() {
+            return Some(reason);
+        }
         let running = self
             .job
             .as_ref()

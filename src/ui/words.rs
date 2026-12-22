@@ -758,7 +758,8 @@ pub(crate) fn refused_proton(error: &SetupError, name: &str) -> Option<String> {
             "The Proton you picked, {name}, can't be found any more. Pick another in More \
              settings."
         )),
-        SetupError::Cancelled
+        SetupError::Mods(_)
+        | SetupError::Cancelled
         | SetupError::NoPython { .. }
         | SetupError::Offline { .. }
         | SetupError::Fetch { .. }
@@ -1133,6 +1134,7 @@ pub(crate) struct Known<'a> {
 #[cfg(target_os = "linux")]
 pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     match error {
+        SetupError::Mods(error) => mod_error(error),
         SetupError::Cancelled => STOPPED.to_owned(),
         SetupError::Offline { missing, .. } => format!(
             "You're offline, and the first start needs to download {}. Connect to the internet, \
@@ -1163,6 +1165,45 @@ pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
         | SetupError::DiskFull { .. }
         | SetupError::File { .. } => FAULT.to_owned(),
     }
+}
+
+// PLACEHOLDER(copy): each refusal belongs to the mod that caused it.
+#[cfg(target_os = "linux")]
+pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
+    use crate::engine::mods::Error;
+    match error {
+        Error::Busy => "The game or another mod change is still running.",
+        Error::GameState(_) => {
+            "Can't check whether the game is running. Check access to the data folder."
+        }
+        Error::Changed => "The selection changed. Choose the mod again.",
+        Error::Installed => "This mod is already installed.",
+        Error::Conflict => "Turn off the conflicting mod first.",
+        Error::BuildConflict(name) => {
+            return format!("The build already uses {name:?}. Turn off the conflicting mod.");
+        }
+        Error::NoLibrary => "Choose a .dll or .asi file or a folder with one at the top level.",
+        Error::Path => {
+            "Choose regular files without links, hidden characters or conflicting names."
+        }
+        Error::Limit => "This mod exceeds the size or file limit. Choose a smaller package.",
+        Error::Package | Error::Download(FetchError::Archive { .. }) => {
+            "The mod package is incomplete or unsafe."
+        }
+        Error::Store => "The installed mod files don't match their records.",
+        Error::Cancelled | Error::Download(FetchError::Cancelled) => "Cancelled.",
+        Error::Download(FetchError::WrongSize { .. } | FetchError::WrongSha256 { .. }) => {
+            "The download doesn't match the signed list."
+        }
+        Error::Download(FetchError::DiskFull { .. } | FetchError::NoSpace { .. }) => {
+            "Not enough space for this mod. Free up space and try again."
+        }
+        Error::Download(FetchError::File { .. }) | Error::File(_) => {
+            "Can't read or save the mod files. Check file permissions and free space."
+        }
+        Error::Download(_) => "The mod download failed. Check your connection and try again.",
+    }
+    .to_owned()
 }
 
 /// G7: the person cancelled the downloads.

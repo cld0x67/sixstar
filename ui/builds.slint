@@ -375,7 +375,7 @@ component BuildRow inherits Rectangle {
                     if (root.card.ask-first) {
                         Question.build = root.index;
                         Question.build-name = root.card.name;
-                        Question.asking = Asking.install-build;
+                        Question.ask(Asking.install-build);
                     } else {
                         BuildsView.install(root.index, false);
                     }
@@ -397,7 +397,7 @@ component BuildRow inherits Rectangle {
                 activated => {
                     Question.build = root.index;
                     Question.build-name = root.card.name;
-                    Question.asking = Asking.remove-build;
+                    Question.ask(Asking.remove-build);
                 }
             }
         }

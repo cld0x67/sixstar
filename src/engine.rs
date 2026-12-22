@@ -11,6 +11,8 @@ pub mod host_environment;
 #[cfg(any(target_os = "linux", windows))]
 pub mod launch;
 pub mod list;
+#[cfg(target_os = "linux")]
+pub mod mods;
 pub mod preset;
 #[cfg(target_os = "linux")]
 pub mod sandbox;

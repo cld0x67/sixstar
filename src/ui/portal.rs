@@ -41,6 +41,8 @@ pub enum Choice {
     DataFolder,
     /// A folder the game may reach beside its own.
     ExtraFolder,
+    ModFile,
+    ModFolder,
 }
 
 /// Why no window to choose in could be shown.
@@ -110,6 +112,9 @@ impl Portal {
             Choice::Slot(Which::Exe) => ("Game exe", false),
             Choice::DataFolder => ("Data folder", true),
             Choice::ExtraFolder => ("Extra folders", true),
+            // PLACEHOLDER(copy): local mod chooser titles.
+            Choice::ModFile => ("Choose a mod file", false),
+            Choice::ModFolder => ("Choose a mod folder", true),
         };
         let mut options: HashMap<&str, Value<'_>> = HashMap::from([
             ("handle_token", Value::from(token.as_str())),

@@ -34,7 +34,14 @@ pub struct State {
     data: PathBuf,
     _config_claim: instance::ConfigClaim,
     /// Held from the first judgement the data folder passed on: the first write into it.
-    data_claim: Option<Arc<instance::DataClaim>>,
+    data_claim: Option<Arc<Claim>>,
+}
+
+#[derive(Debug)]
+struct Claim {
+    _lock: instance::DataClaim,
+    #[cfg(target_os = "linux")]
+    folder: fs::File,
 }
 
 /// A data folder judged against the game folder and the game exe chosen at that moment, each on
@@ -45,13 +52,26 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub struct DataFolder {
     path: PathBuf,
-    claim: Arc<instance::DataClaim>,
+    claim: Arc<Claim>,
 }
 
 impl DataFolder {
     /// The judged data folder, resolved.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A move followed by a new folder at the old name does not transfer the claim.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_location(&self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        let held = self.claim.folder.metadata()?;
+        let now = fs::symlink_metadata(&self.path)?;
+        if (held.dev(), held.ino()) != (now.dev(), now.ino()) {
+            return Err(io::Error::other("the data folder was replaced"));
+        }
+        Ok(())
     }
 
     /// Whether `folder`, resolved as data folders are, is the claimed one.
@@ -184,7 +204,16 @@ impl State {
                     return Err(StartError::Unrecorded(error));
                 }
                 let claim = match instance::DataClaim::acquire_with(&self.data, link) {
-                    Ok(claim) => Arc::new(claim),
+                    Ok(lock) => Arc::new(Claim {
+                        _lock: lock,
+                        #[cfg(target_os = "linux")]
+                        folder: fs::File::open(&self.data).map_err(|source| {
+                            DataFolderError::Io {
+                                path: self.data.clone(),
+                                source,
+                            }
+                        })?,
+                    }),
                     Err(error) => {
                         // Nothing was written into the folder: it is not one the launcher used.
                         if recorded {

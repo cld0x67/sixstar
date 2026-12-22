@@ -24,7 +24,7 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(5);
 /// holds it ends: the launcher, and umu for a game without the sandbox, which outlives a launcher
 /// that is killed. On Windows the launcher alone holds it, as its job ends the game with it.
 #[derive(Debug)]
-pub(super) struct GameLock {
+pub(crate) struct GameLock {
     #[cfg_attr(
         windows,
         expect(
@@ -37,9 +37,28 @@ pub(super) struct GameLock {
 
 impl GameLock {
     /// `None` while another start holds it, in this launcher or another.
-    pub(super) fn take(data_folder: &Path) -> io::Result<Option<Self>> {
-        let file = open(data_folder)?;
+    pub(crate) fn take(data_folder: &Path) -> io::Result<Option<Self>> {
+        let file = lock_file(data_folder, true)?;
         Ok(try_a_few_times(|| file.try_lock())?.then_some(Self { file }))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn check_location(&self, data_folder: &Path) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        let now = lock_file(data_folder, false)?.metadata()?;
+        if self.identity()? != (now.dev(), now.ino()) {
+            return Err(io::Error::other("the game lock was replaced"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn identity(&self) -> io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+
+        let held = self.file.metadata()?;
+        Ok((held.dev(), held.ino()))
     }
 
     /// The lock for a process that is to hold it too.
@@ -57,7 +76,7 @@ impl GameLock {
 /// When the lock in the data folder cannot be opened.
 pub fn is_running(data_folder: &Path) -> io::Result<bool> {
     // A game that runs holds the lock's file, so a folder without one runs none.
-    let file = match File::open(data_folder.join(FILE)) {
+    let file = match lock_file(data_folder, false) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         file => file?,
     };
@@ -80,10 +99,29 @@ fn try_a_few_times(mut lock: impl FnMut() -> Result<(), TryLockError>) -> io::Re
     }
 }
 
-fn open(data_folder: &Path) -> io::Result<File> {
+fn lock_file(data_folder: &Path, create: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options
+        .read(true)
+        .write(create)
+        .create(create)
+        .truncate(false);
     #[cfg(unix)]
     options.mode(0o600);
-    options.open(data_folder.join(FILE))
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::OFlags;
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        options.custom_flags(i32::try_from(flags.bits()).expect("open flags fit an int"));
+    }
+    let file = options.open(data_folder.join(FILE))?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::other("the game lock is not a private file"));
+        }
+    }
+    Ok(file)
 }

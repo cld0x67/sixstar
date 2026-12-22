@@ -15,6 +15,7 @@ mod finished;
 mod layout;
 mod logs;
 mod look;
+mod mods;
 mod opened;
 mod paths;
 mod picture;

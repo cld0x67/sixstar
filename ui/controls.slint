@@ -83,13 +83,29 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build }
+export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod }
 
 export global Question {
     in-out property <Asking> asking;
     /// The card of the Builds page whose build a question is about, and that build's name.
     in-out property <int> build;
     in-out property <string> build-name;
+    in-out property <int> mod-request;
+    callback discard-mod(int);
+
+    public function discard-selection() {
+        if (self.mod-request != 0) {
+            self.discard-mod(self.mod-request);
+            self.mod-request = 0;
+        }
+    }
+
+    public function ask(kind: Asking) {
+        if (kind != Asking.import-mod) {
+            self.discard-selection();
+        }
+        self.asking = kind;
+    }
 }
 
 /// How the last control was pressed. What that opened or closed hands the keyboard on with a ring

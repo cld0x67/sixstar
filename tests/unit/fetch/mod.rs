@@ -4,6 +4,8 @@
 
 mod archives;
 mod limits;
+#[cfg(target_os = "linux")]
+mod mods;
 mod network;
 
 use crate::engine::test_server as server;
