@@ -398,7 +398,8 @@ mod tests {
                 &start.arguments[..3],
                 [OsStr::new("run"), exe.as_os_str(), OsStr::new("--execute")]
             );
-            assert!(!start.data_folder.join("game.lock").exists());
+            // A plan reads the saves under the game's lock, and lets it go.
+            assert!(!launch::is_running(&start.data_folder).unwrap());
         }
     }
 
