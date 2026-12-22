@@ -207,7 +207,9 @@ fn failed_first_backup_never_reaches_the_child() {
 }
 
 #[test]
-fn a_failed_version_copy_stops_the_command_even_with_automatic_off() {
+fn a_failed_version_copy_stops_the_command_and_a_damaged_backup_does_not() {
+    use std::os::unix::fs::PermissionsExt;
+
     let fixture = setup(false, "touch started; echo '[larp exited with code 0]'");
     let planned = plan(&fixture, true, None).unwrap();
     let release = &planned.release;
@@ -218,6 +220,10 @@ fn a_failed_version_copy_stops_the_command_even_with_automatic_off() {
     }
     let oldest = prior[4].contents().join("saves/slot");
     fs::write(&oldest, b"broken").unwrap();
+    // The copy can be written and not put among the backups.
+    let backups = fixture.path("data/save-store/00000000/backups");
+    let allow = |mode| fs::set_permissions(&backups, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
     let played = fixture.path("data/save-store/00000000/played");
     let started = fixture.path("data/game/started");
     for _ in 0..2 {
@@ -232,11 +238,14 @@ fn a_failed_version_copy_stops_the_command_even_with_automatic_off() {
             b"before"
         );
     }
-    fs::write(oldest, b"before").unwrap();
+    allow(0o700);
     assert_eq!(run_planned(true, &planned), Ok(0));
     assert!(started.is_file());
     let rows = store.list().unwrap();
     assert_eq!(rows[1..], prior[..4]);
+    let name = oldest.strip_prefix(&backups).unwrap();
+    let aside = backups.with_file_name("set-aside").join(name);
+    assert_eq!(fs::read(aside).unwrap(), b"broken");
     assert_eq!(rows[0].kind, Kind::BeforeVersion);
     assert_eq!(&rows[0].build, release);
     assert_eq!(
