@@ -1,0 +1,546 @@
+use std::fs;
+
+use sixstar::engine::saves::{Kind, Saves};
+use sixstar::engine::state::State;
+use sixstar::ui::{Event, SaveAction, SaveState, Stage};
+
+use super::{FakeCheck, Home, Run, keep, parts, picked, ready, say};
+
+#[test]
+fn actual_window_end_protects_both_sides_of_a_start() {
+    for (status, stop) in [(0, false), (3, false), (0, true)] {
+        let home = Home::new("saves-end");
+        keep(&home, &picked(&home));
+        let folder = home.folders().data.join("game/data/00000000/saves");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("slot"), b"old").unwrap();
+        let end = if stop {
+            "exec sleep 1000".into()
+        } else {
+            format!("echo '[larp exited with code {status}]'; exit {status}")
+        };
+        say(
+            &home,
+            "stand-in.sh",
+            &format!("printf current > data/00000000/saves/slot; {end}"),
+        );
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::Play);
+        if stop {
+            run.until("game running", |screen| {
+                matches!(screen.stage, Stage::Running(_))
+            });
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while fs::read(folder.join("slot")).unwrap() != b"current" {
+                assert!(std::time::Instant::now() < limit);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            run.handle(Event::Stop);
+        }
+        run.until("game ended and final inventory loaded", |screen| {
+            matches!(
+                screen.stage,
+                Stage::Closed | Stage::Stopped | Stage::Crashed(_)
+            ) && screen.saves.rows.len() == 2
+        });
+        drop(run);
+        let mut state = State::open(home.folders()).unwrap();
+        let saves = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+        let actual: Vec<_> = saves
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                (
+                    row.kind,
+                    fs::read(row.contents().join("saves/slot")).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (Kind::AfterGame, b"current".to_vec()),
+                (Kind::BeforeVersion, b"old".to_vec())
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_failed_version_copy_stops_play_until_the_receipt_is_safe() {
+    let home = Home::new("save-version");
+    let mut settings = picked(&home);
+    settings.automatic_backups = false;
+    keep(&home, &settings);
+    let data = home.folders().data;
+    let slot = data.join("game/data/00000000/saves/slot");
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    fs::write(&slot, b"before").unwrap();
+    let mut state = State::open(home.folders()).unwrap();
+    let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    let old = sixstar::engine::saves::Build::official("v0");
+    let mut prior = Vec::new();
+    for _ in 0..5 {
+        prior.insert(0, store.backup(&old, Kind::Manual).unwrap().unwrap());
+    }
+    let damaged = prior[4].contents().join("saves/slot");
+    fs::write(&damaged, b"broken").unwrap();
+    drop((store, state));
+    say(
+        &home,
+        "stand-in.sh",
+        "printf after > data/00000000/saves/slot; echo '[larp exited with code 0]'",
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let initial = ready(&mut run);
+    assert_eq!(initial.saves.rows.len(), 5);
+    assert!(!initial.saves.automatic);
+    run.handle(Event::Play);
+    let failed = run.until("version refused", |s| matches!(s.stage, Stage::Failed(_)));
+    assert!(home.root.join("prepared").is_file());
+    assert_eq!(failed.saves.rows, initial.saves.rows);
+    assert_eq!(fs::read(&damaged).unwrap(), b"broken");
+    assert_eq!(fs::read(&slot).unwrap(), b"before");
+    assert!(!data.join("game/sixstar-start.cmd").try_exists().unwrap());
+    assert!(
+        !data
+            .join("save-store/00000000/played")
+            .try_exists()
+            .unwrap()
+    );
+    fs::write(damaged, b"before").unwrap();
+    run.handle(Event::Play);
+    run.until("version started", |s| s.stage == Stage::Closed);
+    drop(run);
+    assert_eq!(fs::read(slot).unwrap(), b"after");
+    let mut state = State::open(home.folders()).unwrap();
+    let rows = Saves::open(state.judge().unwrap(), state.settings())
+        .unwrap()
+        .list()
+        .unwrap();
+    assert_eq!(rows[1..], prior[..4]);
+    assert_eq!(rows[0].kind, Kind::BeforeVersion);
+    assert_ne!(rows[0].build, old);
+    assert_eq!(
+        fs::read(rows[0].contents().join("saves/slot")).unwrap(),
+        b"before"
+    );
+}
+
+#[test]
+fn changing_the_title_during_window_preparation_requires_a_fresh_play() {
+    let home = Home::new("save-title-start");
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let folder = settings.game_folder.unwrap();
+    let data = home.folders().data;
+    for (title, value) in [("00000000", "first"), ("0000002A", "second")] {
+        let saves = data.join("game/data").join(title).join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("slot"), value).unwrap();
+    }
+    say(
+        &home,
+        "stand-in.sh",
+        "touch started; echo '[larp exited with code 0]'",
+    );
+    let mut setup = parts();
+    setup.prepare = |data, files, host, cancel, report| {
+        let ready = super::prepared(data, files, host, cancel, report)?;
+        let config = host
+            .person_home
+            .join("around/games/my-game")
+            .join(sixstar::engine::find::CONFIG_FILE);
+        let text = fs::read_to_string(&config).unwrap();
+        if !text.contains("<TitleId>") {
+            fs::write(
+                config,
+                text.replace("</Game>", "<TitleId>2a</TitleId></Game>"),
+            )
+            .unwrap();
+        }
+        Ok(ready)
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let first = run.until("first inventory", |screen| {
+        screen.saves.state == SaveState::Ready && screen.page == sixstar::ui::Page::Saves
+    });
+    run.handle(Event::Back);
+    run.handle(Event::Play);
+    run.until("preparing", |screen| {
+        matches!(screen.stage, Stage::Getting(_))
+    });
+    run.handle(Event::OpenSaves);
+    let fresh = run.until("changed title after preparation", |screen| {
+        screen.saves.request != first.saves.request
+            && screen.saves.state == SaveState::Ready
+            && screen.page == sixstar::ui::Page::Saves
+    });
+    assert_eq!(sixstar::engine::find::title_id(&folder).unwrap(), 42);
+    assert_eq!(fresh.saves.rows, []);
+    assert_eq!(fresh.saves.notice, None);
+    assert_eq!(fresh.stage, Stage::Ready);
+    assert!(!data.join("game/started").try_exists().unwrap());
+    assert!(!data.join("save-store").try_exists().unwrap());
+    run.handle(Event::Back);
+    run.handle(Event::Play);
+    run.until("second title protected", |screen| {
+        screen.stage == Stage::Closed && screen.saves.rows.len() == 2
+    });
+    drop(run);
+    assert!(data.join("game/started").is_file());
+    assert!(!data.join("save-store/00000000").try_exists().unwrap());
+    let mut state = State::open(home.folders()).unwrap();
+    let saves = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    let rows = saves.list().unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [Kind::AfterGame, Kind::BeforeVersion]
+    );
+    for row in rows {
+        assert_eq!(
+            fs::read(row.contents().join("saves/slot")).unwrap(),
+            b"second"
+        );
+    }
+}
+
+#[test]
+fn an_in_place_title_change_keeps_the_game_backup_but_not_its_notice() {
+    for change in [false, true] {
+        let home = Home::new("saves-title");
+        let settings = picked(&home);
+        let config = settings
+            .game_folder
+            .as_ref()
+            .unwrap()
+            .join(sixstar::engine::find::CONFIG_FILE);
+        let original = fs::read_to_string(&config).unwrap();
+        keep(&home, &settings);
+        let data = home.folders().data;
+        for (title, value) in [("00000000", "first"), ("0000002A", "second")] {
+            let folder = data.join("game/data").join(title).join("saves");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("slot"), value).unwrap();
+        }
+        say(&home, "stand-in.sh", "exec sleep 1000");
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::Play);
+        let started = run.until("playing the first title", |s| {
+            matches!(s.stage, Stage::Running(_))
+        });
+        fs::write(data.join("game/data/00000000/saves/slot"), b"end").unwrap();
+        if change {
+            fs::write(
+                &config,
+                original.replace("</Game>", "<TitleId>2a</TitleId></Game>"),
+            )
+            .unwrap();
+        }
+        run.handle(Event::Stop);
+        run.handle(Event::OpenSaves);
+        let current = run.until("inventory after Stop", |s| {
+            s.page == sixstar::ui::Page::Saves
+                && s.saves.request != started.saves.request
+                && s.saves.state == SaveState::Ready
+        });
+        if change {
+            assert_eq!(current.saves.notice, None);
+            assert_eq!(current.saves.rows, []);
+            assert_eq!(current.stage, Stage::Ready);
+            run.handle(Event::Saves(started.saves.request, SaveAction::Backup));
+            run.handle(Event::Saves(current.saves.request, SaveAction::Backup));
+            let fresh = run.until("new title receipt", |s| s.saves.rows.len() == 1);
+            assert_eq!(fresh.saves.rows[0].bytes, 6);
+        } else {
+            assert!(current.saves.notice.is_some());
+            assert_eq!(current.stage, Stage::Stopped);
+        }
+        drop(run);
+        fs::write(config, original).unwrap();
+        let mut state = State::open(home.folders()).unwrap();
+        let saves = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+        let receipts = saves
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let bytes = fs::read(row.contents().join("saves/slot")).unwrap();
+                (row.kind, bytes)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            receipts,
+            [
+                (Kind::AfterGame, b"end".to_vec()),
+                (Kind::BeforeVersion, b"first".to_vec()),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_swapped_data_folder_cannot_inherit_a_games_result_or_its_next_write() {
+    let home = Home::new("save-drive-replaced");
+    keep(&home, &picked(&home));
+    let data = home.folders().data;
+    let old = data.with_file_name("original");
+    let slot = "game/data/00000000/saves/slot";
+    fs::create_dir_all(data.join("game/data/00000000/saves")).unwrap();
+    fs::write(data.join(slot), b"first").unwrap();
+    say(&home, "stand-in.sh", "exec sleep 60");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let playing = run.until("playing", |s| matches!(s.stage, Stage::Running(_)));
+    fs::rename(&data, &old).unwrap();
+    fs::create_dir_all(data.join("game/data/00000000/saves")).unwrap();
+    fs::write(data.join(slot), b"other").unwrap();
+    run.handle(Event::Stop);
+    run.handle(Event::OpenSaves);
+    let failed = run.until("changed drive refused", |s| {
+        s.page == sixstar::ui::Page::Saves && s.saves.state == SaveState::Failed
+    });
+    assert!(matches!(failed.stage, Stage::Blocked(_)));
+    assert_eq!(failed.saves.rows, []);
+    run.handle(Event::Saves(playing.saves.request, SaveAction::Backup));
+    run.handle(Event::Play);
+    drop(run);
+    assert_eq!(fs::read(data.join(slot)).unwrap(), b"other");
+    assert_eq!(fs::read(old.join(slot)).unwrap(), b"first");
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+}
+
+#[test]
+fn stale_restore_does_not_follow_a_row_to_its_new_position() {
+    let home = Home::new("saves-confirm");
+    keep(&home, &picked(&home));
+    let folder = home.folders().data.join("game/data/00000000/saves");
+    fs::create_dir_all(&folder).unwrap();
+    let slot = folder.join("slot");
+    fs::write(&slot, b"one").unwrap();
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::OpenSaves);
+    let initial = run.until("inventory", |screen| {
+        screen.page == sixstar::ui::Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(initial.saves.request, SaveAction::Backup));
+    let first = run.until("first receipt", |screen| screen.saves.rows.len() == 1);
+    let id = first.saves.rows[0].id.clone();
+    fs::write(&slot, b"two").unwrap();
+    run.handle(Event::Saves(first.saves.request, SaveAction::Backup));
+    let second = run.until("second receipt", |screen| screen.saves.rows.len() == 2);
+    fs::write(&slot, b"three").unwrap();
+    run.handle(Event::Saves(
+        first.saves.request,
+        SaveAction::Restore(id.clone()),
+    ));
+    run.handle(Event::Back);
+    let untouched = run.until("through the stale request", |screen| {
+        screen.page == sixstar::ui::Page::Main
+    });
+    assert_eq!(untouched.saves.rows, second.saves.rows);
+    assert_eq!(fs::read(&slot).unwrap(), b"three");
+    run.handle(Event::OpenSaves);
+    run.handle(Event::Saves(second.saves.request, SaveAction::Restore(id)));
+    let done = run.until("safety receipt", |screen| screen.saves.rows.len() == 3);
+    assert_eq!(done.saves.rows[0].bytes, 5);
+    assert_eq!(fs::read(slot).unwrap(), b"one");
+}
+
+#[test]
+fn private_choice_and_automatic_switch_survive_a_drive_round_trip_and_restart() {
+    use sixstar::ui::{Page, Portal};
+
+    let home = Home::new("saves-round-trip");
+    let first = home.folders().data;
+    let second = home.root.join("drive-two");
+    for (data, value) in [(&first, "first"), (&second, "second")] {
+        let folder = data.join("game/data/00000000/saves");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("slot"), value).unwrap();
+    }
+    keep(&home, &picked(&home));
+    let bus = crate::chooser::Bus::start(&home.root);
+    let _asked = crate::chooser::portal(
+        &bus,
+        crate::chooser::Answer::InTurn(vec![
+            format!("file://{}", second.display()),
+            format!("file://{}", first.display()),
+        ]),
+    );
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        super::Parts {
+            portal: Portal::at(bus.address.clone()),
+            ..parts()
+        },
+    );
+    let settled = |screen: &sixstar::ui::Screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    };
+    run.handle(Event::OpenSaves);
+    let first_page = run.until("first drive", settled);
+    run.handle(Event::Saves(
+        first_page.saves.request,
+        SaveAction::Private(true),
+    ));
+    let private = run.until("own set", |s| settled(s) && s.saves.private);
+    run.handle(Event::Saves(
+        private.saves.request,
+        SaveAction::Automatic(false),
+    ));
+    run.until("preference saved", |s| !s.saves.automatic);
+    run.handle(Event::ChooseDataFolder);
+    let other = run.until("second drive read", |s| {
+        settled(s) && s.more.folders.data_folder.as_ref() == Some(&second)
+    });
+    assert!(!other.saves.private);
+    assert_eq!(other.saves.rows, []);
+    assert_eq!(other.saves.stored, Vec::<String>::new());
+    run.handle(Event::ChooseDataFolder);
+    let back = run.until("first drive read again", |s| {
+        settled(s) && s.more.folders.data_folder.as_ref() == Some(&first)
+    });
+    assert!(back.saves.private);
+    assert!(!second.join("save-store").try_exists().unwrap());
+    drop(run);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    run.handle(Event::OpenSaves);
+    let reopened = run.until("reopened", settled);
+    assert!(reopened.saves.private);
+    assert!(!reopened.saves.automatic);
+    assert_eq!(reopened.saves.stored, back.saves.stored);
+    let private = first.join("save-store/00000000/sets/larp");
+    let slot = private.join("00000000/saves/slot");
+    fs::write(&slot, b"separate").unwrap();
+    say(
+        &home,
+        "stand-in.sh",
+        "printf '%s\\n' \"$LARP_DATA_DIR\" \"$LARP_CACHE_DIR\" > received; echo '[larp exited with code 0]'",
+    );
+    run.handle(Event::Back);
+    ready(&mut run);
+    run.handle(Event::Play);
+    let closed = run.until("first drive played privately", |s| {
+        s.stage == Stage::Closed && s.saves.state == SaveState::Ready
+    });
+    let cache = first.join("game/cache/larp");
+    assert!(cache.is_dir());
+    let windows =
+        |path: &std::path::Path| format!("Z:{}", path.to_str().unwrap().replace('/', "\\"));
+    assert_eq!(
+        fs::read_to_string(first.join("game/received")).unwrap(),
+        format!("{}\n{}\n", windows(&private), windows(&cache))
+    );
+    drop(run);
+    let mut state = State::open(home.folders()).unwrap();
+    let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    let rows = store.list().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, Kind::BeforeVersion);
+    assert!(rows[0].private);
+    assert_eq!(closed.saves.rows[0].id, rows[0].identity());
+    assert_eq!(
+        fs::read(rows[0].contents().join("saves/slot")).unwrap(),
+        b"separate"
+    );
+    assert_eq!(
+        fs::read(first.join("game/data/00000000/saves/slot")).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        fs::read(second.join("game/data/00000000/saves/slot")).unwrap(),
+        b"second"
+    );
+}
+
+#[test]
+fn a_missing_choice_blocks_play_until_recovery_and_a_failed_backup_has_no_receipt() {
+    let home = Home::new("save-recovery");
+    keep(&home, &picked(&home));
+    let mut state = State::open(home.folders()).unwrap();
+    let shared = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    fs::create_dir_all(shared.title().join("saves")).unwrap();
+    fs::write(shared.title().join("saves/slot"), b"start").unwrap();
+    let private = shared.separate().unwrap();
+    private.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    let build = sixstar::engine::saves::Build::official("r3");
+    let copy = private.backup(&build, Kind::Manual).unwrap().unwrap();
+    let root = private.root();
+    let slot = private.title().join("saves/slot");
+    fs::remove_dir_all(&root).unwrap();
+    drop((private, shared, state));
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    let blocked = run.until("missing set", |s| {
+        s.saves.state == SaveState::Missing && matches!(s.stage, Stage::Blocked(_))
+    });
+    assert!(matches!(blocked.stage, Stage::Blocked(_)));
+    run.handle(Event::Play);
+    run.handle(Event::OpenSaves);
+    let page = run.until("recovery choices", |s| s.page == sixstar::ui::Page::Saves);
+    assert!(!root.try_exists().unwrap());
+    assert!(!home.root.join("prepared").try_exists().unwrap());
+    run.handle(Event::Saves(
+        page.saves.request,
+        SaveAction::Restore(copy.identity()),
+    ));
+    let restored = run.until("recovered set", |s| {
+        s.saves.request != page.saves.request && s.saves.state == SaveState::Ready
+    });
+    assert!(restored.saves.private);
+    assert_eq!(fs::read(&slot).unwrap(), b"start");
+    let fault = home.folders().data.join("save-store/00000000/writing");
+    fs::write(&fault, b"occupied").unwrap();
+    run.handle(Event::Saves(restored.saves.request, SaveAction::Backup));
+    let failed = run.until("failure of the new request", |s| {
+        s.saves.request != restored.saves.request && s.saves.state == SaveState::Failed
+    });
+    assert_eq!(failed.saves.rows, restored.saves.rows);
+    assert_ne!(failed.saves.notice, restored.saves.notice);
+    assert_eq!(fs::read(&fault).unwrap(), b"occupied");
+    assert_eq!(fs::read(&slot).unwrap(), b"start");
+    fs::remove_file(fault).unwrap();
+    run.handle(Event::Saves(failed.saves.request, SaveAction::Refresh));
+    let retried = run.until("new inventory", |s| {
+        s.saves.request != failed.saves.request && s.saves.state == SaveState::Ready
+    });
+    assert_eq!(retried.saves.notice, None);
+    run.handle(Event::Saves(retried.saves.request, SaveAction::Backup));
+    let backed = run.until("manual receipt", |s| s.saves.rows.len() == 2);
+    assert_eq!(backed.saves.rows[0].bytes, 5);
+}
+
+#[test]
+fn a_reopened_window_reports_an_interrupted_operation_then_clears_it_on_success() {
+    let home = Home::new("save-interrupted");
+    keep(&home, &picked(&home));
+    let data = home.folders().data;
+    let stage = data.join("save-store/00000000/staging/new");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("partial"), b"pending").unwrap();
+    let folder = data.join("game/data/00000000/saves");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("slot"), b"unchanged").unwrap();
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    run.handle(Event::OpenSaves);
+    let reopened = run.until("recovery notice", |s| {
+        s.page == sixstar::ui::Page::Saves
+            && s.saves.state == SaveState::Ready
+            && s.saves.notice.is_some()
+    });
+    assert!(!stage.try_exists().unwrap());
+    assert_eq!(reopened.saves.rows, []);
+    run.handle(Event::Saves(reopened.saves.request, SaveAction::Backup));
+    let backed = run.until("replacement receipt", |s| s.saves.rows.len() == 1);
+    assert_eq!(backed.saves.rows[0].bytes, 9);
+    assert_ne!(backed.saves.notice, reopened.saves.notice);
+}

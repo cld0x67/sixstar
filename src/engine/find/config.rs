@@ -76,14 +76,89 @@ impl From<io::Error> for Unread {
 
 /// Reads the config at a path, or nothing when no regular file is there.
 pub(super) fn read(path: &Path, cancel: &Cancel) -> Result<Option<Config>, Stop> {
-    match read_names(path, cancel) {
+    match read_names(path, cancel, &mut Title::default()) {
         Ok(names) => Ok(names.map(Ok)),
         Err(Unread::Unusable(problem)) => Ok(Some(Err(problem))),
         Err(Unread::Stopped(stop)) => Err(stop),
     }
 }
 
-fn read_names(path: &Path, cancel: &Cancel) -> Result<Option<Vec<String>>, Unread> {
+/// Reads the title from the original game folder, before the exe is joined to it.
+///
+/// # Errors
+///
+/// A missing or unreadable config must not redirect a start to another title.
+pub fn title_id(folder: &Path) -> Result<u32, ConfigProblem> {
+    let read = || -> Result<_, Unread> {
+        let mut path = None;
+        for (index, entry) in folder.read_dir()?.enumerate() {
+            if index >= super::ENTRY_LIMIT {
+                return Err(broken("too many files beside the game config").into());
+            }
+            let entry = entry?;
+            if super::same_name(&entry.file_name(), CONFIG_FILE.as_ref())
+                && path.replace(entry.path()).is_some()
+            {
+                return Err(broken("more than one game config").into());
+            }
+        }
+        let path = path.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let mut title = Title::default();
+        read_names(&path, &Cancel::new(), &mut title)?
+            .ok_or_else(|| broken("the game config is not a regular file"))?;
+        title.number().map_err(Unread::from)
+    };
+    read().map_err(|error| match error {
+        Unread::Unusable(problem) => problem,
+        Unread::Stopped(_) => ConfigProblem::Unreadable(io::ErrorKind::Interrupted),
+    })
+}
+
+#[derive(Default)]
+struct Title {
+    game: bool,
+    inside: bool,
+    text: Option<String>,
+    ambiguous: bool,
+}
+
+impl Title {
+    fn start(&mut self, depth: usize, name: &str, empty: bool) {
+        if depth == 0 {
+            self.game = name == "Game";
+        } else if self.game && depth == 1 && name == "TitleId" {
+            self.ambiguous |= self.text.replace(String::new()).is_some();
+            self.inside = !empty;
+        } else if self.inside {
+            self.ambiguous = true;
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        if self.inside
+            && let Some(value) = &mut self.text
+        {
+            value.push_str(text);
+        }
+    }
+
+    fn number(&self) -> Result<u32, ConfigProblem> {
+        let Some(text) = &self.text else {
+            return Ok(0);
+        };
+        let hex = text.trim_matches(BLANK);
+        if self.ambiguous || hex.len() > 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(broken("the title ID is not one hexadecimal number"));
+        }
+        u32::from_str_radix(hex, 16).map_err(|_| broken("the title ID is empty"))
+    }
+}
+
+fn read_names(
+    path: &Path,
+    cancel: &Cancel,
+    title: &mut Title,
+) -> Result<Option<Vec<String>>, Unread> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -110,14 +185,14 @@ fn read_names(path: &Path, cancel: &Cancel) -> Result<Option<Vec<String>>, Unrea
         return Err(ConfigProblem::TooLarge.into());
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| ConfigProblem::NotUtf8)?;
-    exe_names(text, cancel).map(Some)
+    exe_names(text, cancel, title).map(Some)
 }
 
 /// Reads the non-development exe names out of a config's `ExecutableList`.
 ///
 /// The reader leaves several of XML's rules unchecked, so each event is checked
 /// here: a damaged config must give a reason, never half of its names.
-fn exe_names(text: &str, cancel: &Cancel) -> Result<Vec<String>, Unread> {
+fn exe_names(text: &str, cancel: &Cancel, title: &mut Title) -> Result<Vec<String>, Unread> {
     if !text.chars().all(is_xml_char) {
         return Err(broken("it holds a character XML does not allow").into());
     }
@@ -133,6 +208,24 @@ fn exe_names(text: &str, cancel: &Cancel) -> Result<Vec<String>, Unread> {
         let event = reader
             .read_event()
             .map_err(|error| broken(error.to_string()))?;
+        match &event {
+            Event::Start(tag) => title.start(depth, tag.name().as_ref(), false),
+            Event::Empty(tag) => title.start(depth, tag.name().as_ref(), true),
+            Event::End(_) if depth == 2 => title.inside = false,
+            Event::Text(text) => title.push(text),
+            Event::CData(text) => title.push(text),
+            Event::GeneralRef(reference) if title.inside => {
+                let character = reference
+                    .resolve_char_ref()
+                    .map_err(|error| broken(error.to_string()))?;
+                if let Some(character) = character {
+                    title.push(character.encode_utf8(&mut [0; 4]));
+                } else {
+                    title.ambiguous = true;
+                }
+            }
+            _ => {}
+        }
         match event {
             Event::Eof => break,
             Event::Start(start) => {

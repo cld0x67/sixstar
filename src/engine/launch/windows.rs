@@ -233,7 +233,13 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
     for name in ["LARP_CACHE_DIR", "LARP_DATA_DIR"] {
         if let Some(folder) = start.variables.get(OsStr::new(name)) {
             let folder = Path::new(folder);
-            fs::create_dir_all(folder).map_err(file(folder))?;
+            if folder.starts_with(start.data_folder.join("save-store")) {
+                crate::engine::saves::require_folder(&start.data_folder, folder)
+                    .map_err(file(folder))?;
+            } else {
+                crate::engine::saves::prepare_folder(&start.data_folder, folder)
+                    .map_err(file(folder))?;
+            }
         }
     }
     let log = OpenOptions::new()

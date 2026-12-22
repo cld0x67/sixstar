@@ -106,6 +106,7 @@ impl Fixture {
             person_home: self.path("home"),
             config: self.path("home/.config/launcher"),
             game: self.game(),
+            saves: sixstar::engine::sandbox::SaveMounts::default(),
             read_only: vec![
                 self.path("home/.local/share/launcher/tools"),
                 self.path("disk/original"),

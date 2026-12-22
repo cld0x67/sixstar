@@ -1,0 +1,567 @@
+//! A title, its shared or private progress, and the backups of both. The data claim excludes other
+//! launchers, a turn excludes jobs of this launcher, and the game lock excludes a surviving game.
+
+mod store;
+mod switch;
+mod tree;
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use super::fetch::{Sha256, is_plain_name};
+use super::find::{self, ConfigProblem};
+use super::launch::lock::GameLock;
+use super::setup::Files;
+use super::state::{DataFolder, Settings};
+use super::update::Updates;
+pub use store::{Backup, Kind};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use switch::tests::safety::{Step, fail_at};
+use tree::{Disk, Tree};
+pub(crate) use tree::{
+    file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("another game or save operation is using this folder")]
+    Busy,
+    #[error("choose the game folder and exe first")]
+    NotChosen,
+    #[error(
+        "the saves selected for this build are missing; restore a backup or choose shared saves in Saves"
+    )]
+    Missing,
+    #[error("there is no progress to copy yet")]
+    Empty,
+    #[error("the selected saves changed; open Saves again")]
+    Changed,
+    #[error("a save folder contains a link or an unsafe entry")]
+    Unsafe,
+    #[error("the files do not match the backup")]
+    Integrity,
+    #[error("an interrupted restore needs attention in Saves")]
+    Recovery,
+    #[error("the game config cannot identify the saves: {0}")]
+    Config(#[from] ConfigProblem),
+    #[error("cannot access the save files: {0}")]
+    File(#[from] io::Error),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Interrupted {
+    // PLACEHOLDER(copy): the decision survives a failed cleanup.
+    #[error("restore verified; cleanup is pending")]
+    Cleanup,
+    // PLACEHOLDER(copy): the original state has been checked after rollback.
+    #[error("restore failed; the previous saves are unchanged")]
+    RolledBack,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{decision}: {source}")]
+struct Failure {
+    decision: Interrupted,
+    source: Error,
+}
+
+impl Error {
+    fn after(self, decision: Interrupted) -> Self {
+        Self::File(io::Error::other(Failure {
+            decision,
+            source: self,
+        }))
+    }
+
+    pub(crate) fn interrupted(&self) -> Option<Interrupted> {
+        let Self::File(error) = self else {
+            return None;
+        };
+        Some(error.get_ref()?.downcast_ref::<Failure>()?.decision)
+    }
+}
+
+/// The name and version travel with a backup even after removal from the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Build {
+    pub id: Option<String>,
+    pub name: String,
+    pub version: String,
+}
+
+impl Build {
+    pub fn official(version: &str) -> Self {
+        Self {
+            id: None,
+            name: "larp".into(),
+            version: version.to_owned(),
+        }
+    }
+
+    pub fn chosen(files: &Files, updates: &Updates) -> Self {
+        #[cfg(target_os = "linux")]
+        if let Some(installed) = &files.build {
+            let name = updates.with_lists(|lists| {
+                lists
+                    .current()
+                    .builds
+                    .iter()
+                    .find(|build| build.id == installed.id)
+                    .map_or_else(|| installed.id.clone(), |build| build.name.clone())
+            });
+            return Self {
+                id: Some(installed.id.clone()),
+                name,
+                version: installed.version.clone(),
+            };
+        }
+        #[cfg(windows)]
+        let _ = updates;
+        Self::official(&files.larp.version)
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.id.as_deref().is_some_and(|id| !valid_id(id))
+            || !is_plain_name(&self.version)
+            || self.name.is_empty()
+            || self.name.chars().count() > 64
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(Error::Unsafe);
+        }
+        Ok(())
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    is_plain_name(id)
+        && id.len() <= 64
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+}
+
+/// Distinct even on a case-insensitive drive, and never a device name.
+pub(crate) fn key(build: Option<&str>) -> String {
+    use std::fmt::Write as _;
+    let Some(id) = build else {
+        return "larp".to_owned();
+    };
+    let mut name = String::from("build-");
+    for byte in id.bytes() {
+        write!(name, "{byte:02x}").expect("writing to a string");
+    }
+    name
+}
+
+fn stored_id(root: &Path) -> Result<String> {
+    let name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Error::Unsafe)?;
+    if name == "larp" {
+        return Ok(String::new());
+    }
+    let hex = name.strip_prefix("build-").ok_or(Error::Unsafe)?;
+    let (pairs, []) = hex.as_bytes().as_chunks::<2>() else {
+        return Err(Error::Unsafe);
+    };
+    let bytes = pairs
+        .iter()
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).map_err(|_| Error::Unsafe)?;
+            u8::from_str_radix(pair, 16).map_err(|_| Error::Unsafe)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let id = String::from_utf8(bytes).map_err(|_| Error::Unsafe)?;
+    if !valid_id(&id) || key(Some(&id)) != name {
+        return Err(Error::Unsafe);
+    }
+    Ok(id)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Set {
+    title: u32,
+    private: bool,
+    build: Option<String>,
+}
+
+impl Set {
+    fn root(&self, data: &Path) -> PathBuf {
+        if self.private {
+            base(data, self.title)
+                .join("sets")
+                .join(key(self.build.as_deref()))
+        } else {
+            data.join("game/data")
+        }
+    }
+
+    fn path(&self, data: &Path) -> PathBuf {
+        self.root(data).join(format!("{:08X}", self.title))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn private_mount(store: &Path, path: &Path) -> bool {
+    let Some(sets) = path.parent() else {
+        return false;
+    };
+    let Some(title) = sets.parent() else {
+        return false;
+    };
+    title.parent() == Some(store)
+        && title
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.len() == 8
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())
+            })
+        && sets.ends_with("sets")
+        && stored_id(path).is_ok()
+        && require_folder(store, path).is_ok()
+}
+
+fn base(data: &Path, title: u32) -> PathBuf {
+    data.join("save-store").join(format!("{title:08X}"))
+}
+
+/// The same immutable selection feeds the worker, the game start and its completion.
+#[derive(Clone, Debug)]
+pub struct Saves {
+    disk: Arc<Disk>,
+    data: DataFolder,
+    game: PathBuf,
+    exe: PathBuf,
+    chosen: Option<PathBuf>,
+    set: Set,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recovery {
+    Interrupted,
+    RolledBack,
+    Restored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inventory {
+    pub backups: Vec<Backup>,
+    pub stored: Vec<String>,
+    pub recovered: bool,
+    pub(crate) recovery: Option<Recovery>,
+    pub missing: bool,
+    pub progress: bool,
+}
+
+impl Saves {
+    /// # Errors
+    ///
+    /// Refuses a missing selection or unreadable config instead of guessing a title.
+    pub fn open(data: DataFolder, settings: &Settings) -> Result<Self> {
+        let game = settings.game_folder.as_ref().ok_or(Error::NotChosen)?;
+        let exe = settings.game_exe.as_ref().ok_or(Error::NotChosen)?;
+        let title = find::title_id(game)?;
+        let private = settings.uses_private_saves(data.path(), title);
+        if settings
+            .data_folder
+            .as_deref()
+            .is_some_and(|path| !data.is_at(path))
+        {
+            return Err(Error::Changed);
+        }
+        if settings.build.as_deref().is_some_and(|id| !valid_id(id)) {
+            return Err(Error::Unsafe);
+        }
+        Ok(Self {
+            disk: Arc::new(Disk::claimed(&data)?),
+            data,
+            game: game.clone(),
+            exe: exe.clone(),
+            chosen: settings.data_folder.clone(),
+            set: Set {
+                title,
+                private,
+                build: settings.build.clone(),
+            },
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.set.title
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.set.private
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.set.root(self.data.path())
+    }
+
+    pub fn title(&self) -> PathBuf {
+        self.set.path(self.data.path())
+    }
+
+    fn base(&self) -> PathBuf {
+        base(self.data.path(), self.id())
+    }
+
+    fn active(&self) -> Result<Option<Tree>> {
+        let path = self.title();
+        if self.disk.missing(&path)?.is_some() {
+            return Ok(None);
+        }
+        Tree::read(&self.disk, &path).map(Some)
+    }
+
+    fn enter(&self) -> Result<(Turn, GameLock)> {
+        let turn = Turn::take(&self.data)?;
+        self.disk.begin()?;
+        let lock = GameLock::acquire(self.disk.game_lock()?)?.ok_or(Error::Busy)?;
+        if find::title_id(&self.game)? != self.id() {
+            return Err(Error::Changed);
+        }
+        Ok((turn, lock))
+    }
+
+    /// # Errors
+    ///
+    /// Refuses a missing private set or unsafe tree. An unplayed shared title is fine.
+    pub fn check(&self) -> Result<()> {
+        let _held = self.enter()?;
+        self.recover()?;
+        self.require_progress()
+    }
+
+    fn require_progress(&self) -> Result<()> {
+        let active = self.active()?;
+        if self.is_private() && !active.is_some_and(|tree| tree.progress()) {
+            return Err(Error::Missing);
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Refuses to open the list while a writer is active or recovery cannot finish safely.
+    pub fn inspect(&self) -> Result<Inventory> {
+        let _held = self.enter()?;
+        let recovery = self.recover()?;
+        let progress = self.active()?.is_some_and(|tree| tree.progress());
+        let backups = self.backups()?;
+        let mut stored = Vec::new();
+        let sets = self.base().join("sets");
+        if self.disk.missing(&sets)?.is_none() {
+            for root in self.disk.children(&sets)? {
+                if !self.disk.directory(&root)? {
+                    return Err(Error::Unsafe);
+                }
+                let title = root.join(format!("{:08X}", self.id()));
+                if self.disk.directory(&title)? && Tree::read(&self.disk, &title)?.progress() {
+                    stored.push(stored_id(&root)?);
+                }
+            }
+        }
+        stored.sort();
+        Ok(Inventory {
+            backups,
+            stored,
+            recovered: recovery.is_some(),
+            recovery,
+            missing: self.is_private() && !progress,
+            progress,
+        })
+    }
+
+    #[must_use]
+    pub fn shared(&self) -> Self {
+        let mut shared = self.clone();
+        shared.set.private = false;
+        shared
+    }
+
+    /// # Errors
+    ///
+    /// Never replaces an existing private title. The settings change only after verification.
+    pub fn separate(&self) -> Result<Self> {
+        let _held = self.enter()?;
+        self.recover()?;
+        let mut private = self.clone();
+        private.set.private = true;
+        if let Some(existing) = private.active()? {
+            if !existing.progress() {
+                return Err(Error::Missing);
+            }
+        } else {
+            let shared = self.shared();
+            let tree = shared
+                .active()?
+                .filter(Tree::progress)
+                .ok_or(Error::Empty)?;
+            private.replace(&shared.title(), &tree, None)?;
+        }
+        Ok(private)
+    }
+
+    /// # Errors
+    ///
+    /// A late worker cannot select a set for a different build, game, or drive.
+    pub fn select(&self, settings: &mut Settings) -> Result<()> {
+        if settings.build != self.set.build
+            || settings.game_folder.as_ref() != Some(&self.game)
+            || settings.game_exe.as_ref() != Some(&self.exe)
+            || settings.data_folder != self.chosen
+            || settings
+                .data_folder
+                .as_deref()
+                .is_some_and(|path| !self.data.is_at(path))
+        {
+            return Err(Error::Changed);
+        }
+        self.check()?;
+        settings.choose_saves(self.data.path(), self.id(), self.is_private());
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Refuses a damaged list or a game in progress.
+    pub fn list(&self) -> Result<Vec<Backup>> {
+        let _held = self.enter()?;
+        self.recover()?;
+        self.backups()
+    }
+
+    /// # Errors
+    ///
+    /// Refuses a stale build or a failed copy. An unplayed title needs no backup.
+    pub fn backup(&self, build: &Build, kind: Kind) -> Result<Option<Backup>> {
+        let _held = self.enter()?;
+        self.recover()?;
+        self.save(build, kind)
+    }
+
+    /// # Errors
+    ///
+    /// A new version cannot run until any existing saves are protected. The version is recorded
+    /// separately, after the child starts, never after a mere plan or failed spawn.
+    pub fn before(&self, build: &Build, automatic: bool) -> Result<Session> {
+        let (turn, lock) = self.enter()?;
+        self.recover()?;
+        self.require_progress()?;
+        self.validate(build)?;
+        let path = self.played();
+        let previous =
+            if self.disk.missing(tree::parent(&path)?)?.is_none() && self.disk.file(&path)? {
+                Some(self.disk.load::<Build>(&path)?.0)
+            } else {
+                None
+            };
+        if previous
+            .as_ref()
+            .is_none_or(|old| old.id != build.id || old.version != build.version)
+        {
+            self.save(build, Kind::BeforeVersion)?;
+        }
+        // The title can change while the backup is being made. Only a game that has already
+        // started may finish on the original selection after a config change.
+        if find::title_id(&self.game)? != self.id() {
+            return Err(Error::Changed);
+        }
+        Ok(Session {
+            saves: self.clone(),
+            build: build.clone(),
+            automatic,
+            lock: lock.release()?,
+            _turn: turn,
+        })
+    }
+
+    fn validate(&self, build: &Build) -> Result<()> {
+        build.validate()?;
+        if self.set.build != build.id {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    fn played(&self) -> PathBuf {
+        let folder = if self.is_private() {
+            "private"
+        } else {
+            "shared"
+        };
+        self.base()
+            .join("played")
+            .join(folder)
+            .join(key(self.set.build.as_deref()))
+    }
+}
+
+#[derive(Debug)]
+struct Turn(Arc<AtomicBool>);
+
+impl Turn {
+    fn take(data: &DataFolder) -> Result<Self> {
+        let busy = data.save_turn()?;
+        if busy.swap(true, Ordering::AcqRel) {
+            return Err(Error::Busy);
+        }
+        Ok(Self(busy))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Held across the handoff to the game and from its exit through the last backup.
+#[derive(Debug)]
+pub struct Session {
+    saves: Saves,
+    build: Build,
+    automatic: bool,
+    lock: std::fs::File,
+    _turn: Turn,
+}
+
+impl Session {
+    /// # Errors
+    ///
+    /// A failed record leaves the next start subject to the same protection.
+    pub fn started(&self) -> Result<()> {
+        let path = self.saves.played();
+        let disk = &self.saves.disk;
+        disk.ensure(tree::parent(&path)?)?;
+        let temp = path.with_extension("new");
+        disk.remove_file(&temp)?;
+        disk.record(&temp, &self.build)?;
+        disk.replace_file(&temp, &path)
+    }
+
+    /// # Errors
+    ///
+    /// Only a confirmed exit permits a backup. Never re-resolve the person's current selection.
+    pub fn ended(self) -> Result<Option<Backup>> {
+        if !self.automatic {
+            return Ok(None);
+        }
+        let _lock = GameLock::acquire(self.lock)?.ok_or(Error::Busy)?;
+        self.saves.recover()?;
+        self.saves.save(&self.build, Kind::AfterGame)
+    }
+}

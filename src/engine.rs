@@ -14,6 +14,8 @@ pub mod list;
 pub mod preset;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
+#[cfg(any(target_os = "linux", windows))]
+pub mod saves;
 #[cfg(target_os = "linux")]
 pub mod setup;
 /// larp's official Windows package and `SDL3.dll`, under the same name as Linux's setup.

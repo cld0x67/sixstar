@@ -90,6 +90,9 @@ pub(crate) struct Planned {
     record: bool,
     /// A build from its maker's release starts in place of larp's official release.
     build: bool,
+    saves: sixstar::engine::saves::Saves,
+    release: sixstar::engine::saves::Build,
+    automatic: bool,
     host: Host,
     _log: RunLog,
     _state: State,
@@ -126,15 +129,34 @@ pub(crate) fn finish(result: Result<u8, String>) -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn run(play: bool) -> Result<u8, String> {
-    let planned = plan(play, None)?;
+    run_planned(play, &plan(play, None)?)
+}
+
+#[cfg(target_os = "linux")]
+fn run_planned(play: bool, planned: &Planned) -> Result<u8, String> {
     if !play {
         return io::stdout()
             .write_all(planned.start.to_string().as_bytes())
             .map(|()| 0)
             .map_err(|error| error.to_string());
     }
-    let (game, signals) = start(&planned)?;
-    let outcome = watch_to_end(game);
+    play_until(planned, watch_to_end)
+}
+
+#[cfg(target_os = "linux")]
+fn play_until(planned: &Planned, wait: impl FnOnce(Game) -> Outcome) -> Result<u8, String> {
+    let session = planned
+        .saves
+        .before(&planned.release, planned.automatic)
+        .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
+    let (game, signals) = start(planned)?;
+    if let Err(error) = session.started() {
+        say(&format!("cannot record the version played: {error}"));
+    }
+    let outcome = wait(game);
+    if let Err(error) = session.ended() {
+        say(&format!("the after-game backup was not saved: {error}"));
+    }
     say(&ending(&outcome));
     Ok(exit_code(&outcome.ending.verdict, signals.received()))
 }
@@ -144,6 +166,19 @@ fn run(play: bool) -> Result<u8, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, String> {
     let folders = Folders::from_environment().map_err(|error| error.to_string())?;
+    plan_on(play, bench, folders, env::home_dir(), |needs| {
+        hardware::check(&Computer::this(), needs)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn plan_on(
+    play: bool,
+    bench: Option<&Changes>,
+    folders: Folders,
+    home: Option<std::path::PathBuf>,
+    ask: impl FnOnce(&Needs) -> Report,
+) -> Result<Planned, String> {
     let loaded = Settings::load(&folders.config);
     // Opening the settings moves an unreadable file aside, which no bench may do.
     if bench.is_some()
@@ -180,11 +215,11 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         &settings,
         state.data_folder(),
         || Sandbox::tried(sandbox::check()),
-        |needs| hardware::check(&Computer::this(), needs),
+        ask,
     )?;
 
     let host = Host {
-        person_home: env::home_dir().ok_or("there is no home folder")?,
+        person_home: home.ok_or("there is no home folder")?,
         config: folders.config,
     };
     let card = report.card.as_ref();
@@ -214,7 +249,12 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         }
         error => error.to_string(),
     })?;
-    let ready = ready_without_downloads(&data, &files, &host)?;
+    let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
+        .map_err(|error| error.to_string())?;
+    saves.check().map_err(|error| error.to_string())?;
+    let mut ready = ready_without_downloads(&data, &files, &host)?;
+    ready.saves = saves.root();
+    let release = sixstar::engine::saves::Build::chosen(&files, &updates);
     let joined = joined(&settings, &ready)?;
     let (preset_id, preset) = updates.with_lists(|lists| preset(lists.current(), &settings, card));
     let log = RunLog::create(&data).map_err(|error| error.to_string())?;
@@ -237,6 +277,9 @@ pub(crate) fn plan(play: bool, bench: Option<&Changes>) -> Result<Planned, Strin
         updates,
         record: play && bench.is_none(),
         build: files.build.is_some(),
+        saves,
+        release,
+        automatic: settings.automatic_backups,
         host,
         _log: log,
         _state: state,
@@ -525,6 +568,15 @@ pub(crate) fn say(line: &str) {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/launch/fixture.rs"]
+#[expect(dead_code, reason = "only the command's prepared drive is needed here")]
+mod fixture;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/launch/save_runs.rs"]
+mod save_runs;
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::path::PathBuf;
 
@@ -540,7 +592,7 @@ mod tests {
         Lists::open(folder.path()).current().clone()
     }
 
-    fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
+    pub(super) fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
         Card {
             name: name.to_owned(),
             maker,
@@ -814,7 +866,7 @@ mod tests {
         assert_eq!(codes, [0, 0, 143, 130, 129, 1, 1, 1]);
     }
 
-    fn report(problems: Vec<Problem>) -> Report {
+    pub(super) fn report(problems: Vec<Problem>) -> Report {
         Report {
             cards: Vec::new(),
             card: None,

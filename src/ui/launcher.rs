@@ -5,6 +5,7 @@
 
 mod builds;
 mod play;
+mod saves;
 
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -305,6 +306,7 @@ enum Message {
     BuildsChecked(u64),
     /// What the install or removal of this number tells.
     BuildWorked(u64, Worked),
+    Saves(u64, Box<saves::Answer>),
 }
 
 /// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
@@ -372,6 +374,7 @@ struct FolderInputs {
     home: PathBuf,
     config: PathBuf,
     data_folder: PathBuf,
+    other_data_folders: Vec<PathBuf>,
     installed_proton: Option<PathBuf>,
     /// The game folder and the exe that are played.
     game: Vec<PathBuf>,
@@ -396,6 +399,10 @@ impl FolderInputs {
             person_home: self.home.clone(),
             config: self.config.clone(),
             game: shown.game,
+            saves: sandbox::SaveMounts {
+                private: None,
+                other_data_folders: self.other_data_folders.clone(),
+            },
             read_only: shown
                 .read_only
                 .into_iter()
@@ -524,6 +531,7 @@ struct Worker {
     judged: Option<(Judgement, Result<(), String>)>,
     /// The builds beside larp's official release: what is installed, found and under way.
     shelf: Shelf,
+    saves: saves::Work,
 }
 
 /// What the data folder was judged on: the paths as they were at that moment.
@@ -727,6 +735,7 @@ impl Worker {
             folders_judged: 0,
             extra_judged: None,
             shelf: Shelf::default(),
+            saves: saves::Work::default(),
         }
     }
 
@@ -774,6 +783,7 @@ impl Worker {
                 Message::Event(event) => self.event(event),
                 // Whatever the person installed, plugged in or fixed meanwhile.
                 Message::Front => {
+                    self.refresh_saves();
                     if self.state.is_none() {
                         self.open_state();
                     }
@@ -784,6 +794,7 @@ impl Worker {
                     self.judged = None;
                 }
                 Message::Job(number, told) => self.told(number, told),
+                Message::Saves(number, answer) => self.saves_answered(number, *answer),
                 Message::BuildsSeen(look, seen) => self.builds_seen(look, seen),
                 Message::LookedUp(check, id, repository, answer) => {
                     self.looked_up(check, id, repository, answer);
@@ -903,7 +914,7 @@ impl Worker {
         if ended_outside && let Some(updates) = &self.updates {
             updates.game_ended();
         }
-        match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
+        match State::open_holding(folders.clone(), self.held_data(&chosen)) {
             Ok(state) => {
                 self.letting_go = None;
                 self.state_problem = None;
@@ -1170,7 +1181,11 @@ impl Worker {
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
             Event::OpenMods => self.open(Page::Mods),
-            Event::OpenSaves => self.open(Page::Saves),
+            Event::OpenSaves => {
+                self.current_saves();
+                self.open(Page::Saves);
+            }
+            Event::Saves(request, action) => self.save_action(request, action),
             Event::OpenLogs => self.open(Page::Logs),
             Event::PickLog(index) => self.read_log(index),
             Event::InterfaceSize(index) => {
@@ -1429,6 +1444,10 @@ impl Worker {
                 return;
             }
         };
+        if kind == Kind::Game && matches!(launch::is_running(data.path()), Ok(true)) {
+            self.refused(kind, words::ALREADY_RUNNING.to_owned());
+            return;
+        }
         let settings = state.settings().clone();
         let card = self.known_card.as_ref();
         if kind == Kind::Game {
@@ -1462,14 +1481,30 @@ impl Worker {
                 return;
             }
         };
-        if kind == Kind::Game {
+        let saves = if kind == Kind::Game {
             self.after = None;
+            let saves = match crate::engine::saves::Saves::open(data.clone(), &settings) {
+                Ok(saves) => saves,
+                Err(error) => {
+                    updates.game_ended();
+                    self.log("the saves", &error);
+                    self.refused(kind, saves::problem(&error).to_owned());
+                    self.refresh_saves();
+                    return;
+                }
+            };
+            if !self.starting_game(saves.id()) {
+                updates.game_ended();
+                return;
+            }
             // The makers' repositories are asked only while no game runs.
             self.stop_build_check();
+            Some(saves)
         } else {
             self.reset_done = None;
             self.tool_failure = None;
-        }
+            None
+        };
         let getting = Gotten {
             build: files
                 .build
@@ -1484,6 +1519,7 @@ impl Worker {
             number: self.jobs,
             kind,
             data: data.clone(),
+            saves,
             files,
             host: Host {
                 person_home,
@@ -1646,7 +1682,11 @@ impl Worker {
                 }
                 job.status = status;
             }
-            Told::Ended(outcome) => {
+            Told::Ended(outcome, notice) => {
+                if !self.game_backup(notice) {
+                    self.finish();
+                    return;
+                }
                 self.after = Some(match outcome.ending.verdict {
                     Verdict::Stopped => match &outcome.breach {
                         Some(breach) => Stage::Advised(words::breach(breach).to_owned()),
@@ -1659,8 +1699,11 @@ impl Worker {
             }
             Told::Failed(sentence) => {
                 let kind = job.kind;
+                let current = kind != Kind::Game || self.game_backup(None);
                 self.finish();
-                self.refused(kind, sentence);
+                if current {
+                    self.refused(kind, sentence);
+                }
             }
             Told::Reset(kept) => {
                 self.reset_done = Some(words::reset_done(&kept));
@@ -1687,6 +1730,7 @@ impl Worker {
 
     /// The window is gone: the game it started ends with it, and so does anything getting ready.
     fn quit(&mut self) {
+        self.finish_saves();
         if let Some(job) = &self.job {
             job.cancel.cancel();
             if let Some(started) = &job.started
@@ -1851,7 +1895,8 @@ impl Worker {
         let Some(mut settings) = written else {
             return;
         };
-        match State::open_holding(folders.clone(), self.job.as_ref().map(|job| &job.data)) {
+        let path = chosen.as_deref().unwrap_or(&folders.data);
+        match State::open_holding(folders.clone(), self.held_data(path)) {
             Ok(state) => {
                 self.state = Some(state);
                 self.state_problem = None;
@@ -2086,10 +2131,13 @@ impl Worker {
             Proton::Installed { path, .. } => Some(path.clone()),
             Proton::Tested { .. } | Proton::Unknown { .. } => None,
         };
+        let data_folder = self.data_folder()?;
+        let known = self.state.as_ref().map_or(settings, State::settings);
         Some(FolderInputs {
             home: self.parts.home.clone()?,
             config: self.parts.folders.as_ref().ok()?.config.clone(),
-            data_folder: self.data_folder()?,
+            other_data_folders: known.other_data_folders(&data_folder),
+            data_folder,
             installed_proton,
             game: [self.screen.folder.path(), self.screen.exe.path()]
                 .into_iter()
@@ -2531,6 +2579,11 @@ impl Worker {
         if let Some(job) = &self.job {
             return job_stage(job);
         }
+        if self.screen.close
+            && let Some(after) = &self.after
+        {
+            return after.clone();
+        }
         if let Some(stage) = self.stage_before_play() {
             return stage;
         }
@@ -2581,7 +2634,9 @@ impl Worker {
             return Some(Stage::Blocked(words::EXTRA_FOLDER_TO_FIX.to_owned()));
         }
         // An install or removal may replace or delete the folder a start would run from.
-        self.build_work_underway().map(Stage::Blocked)
+        self.build_work_underway()
+            .map(Stage::Blocked)
+            .or_else(|| self.save_stage())
     }
 
     /// Judges the data folder against both game paths once the screen holds both and they differ
@@ -2625,8 +2680,9 @@ impl Worker {
     }
 
     fn show(&mut self) {
-        self.judge_extra_folders();
         self.judge_data_folder();
+        self.judge_extra_folders();
+        self.show_saves();
         self.screen.stage = self.stage();
         self.screen.more = self.more_shown();
         self.screen.builds = self.builds_shown();
@@ -2788,6 +2844,7 @@ mod tests {
         let game = root.join("game");
         fs::create_dir_all(&game).unwrap();
         fs::write(game.join("game.exe"), b"MZ").unwrap();
+        fs::write(game.join(find::CONFIG_FILE), b"<Game/>").unwrap();
         fs::create_dir_all(root.join("films")).unwrap();
         let folders = Folders {
             config: root.join("config"),
@@ -3000,12 +3057,629 @@ mod tests {
         let game = root.join("game");
         fs::create_dir_all(&game).unwrap();
         fs::write(game.join("game.exe"), b"MZ").unwrap();
+        fs::write(game.join(find::CONFIG_FILE), b"<Game/>").unwrap();
         let mut settings = Settings::default();
         settings.game_folder = Some(game.clone());
         settings.game_exe = Some(game.join("game.exe"));
         settings.sandbox_off = true;
         settings.save(&folders.config).unwrap();
         (folders, settings)
+    }
+
+    fn save_answer(receiver: &mpsc::Receiver<Message>) -> (u64, saves::Answer) {
+        loop {
+            if let Message::Saves(number, result) =
+                receiver.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                return (number, *result);
+            }
+        }
+    }
+
+    fn save_worker(root: &Path) -> (Worker, mpsc::Receiver<Message>, Folders) {
+        let (folders, mut settings) = home_folders(root);
+        settings.daily_update_check = false;
+        settings.save(&folders.config).unwrap();
+        for (title, value) in [("00000000", "first"), ("0000002A", "second")] {
+            let saves = folders.data.join("game/data").join(title).join("saves");
+            fs::create_dir_all(&saves).unwrap();
+            fs::write(saves.join("slot"), value).unwrap();
+        }
+        let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let mut worker = Worker::new(
+            parts_on(root, folders.clone(), updates),
+            Box::new(|_| {}),
+            sender,
+        );
+        worker.open_state();
+        worker.open(Page::Saves);
+        worker.show();
+        apply_save_answer(&mut worker, &receiver);
+        assert_eq!(worker.screen.saves.state, crate::ui::SaveState::Ready);
+        (worker, receiver, folders)
+    }
+
+    fn apply_save_answer(worker: &mut Worker, receiver: &mpsc::Receiver<Message>) {
+        let (number, answer) = save_answer(receiver);
+        worker.saves_answered(number, answer);
+        worker.show();
+    }
+
+    #[test]
+    fn a_replaced_title_rejects_held_inventory_choices_and_notices() {
+        use crate::ui::{SaveAction, SaveState};
+
+        for action in [
+            SaveAction::Refresh,
+            SaveAction::Private(true),
+            SaveAction::Backup,
+            SaveAction::Restore(String::new()),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (mut worker, receiver, folders) = save_worker(&root);
+            worker.event(Event::Saves(
+                worker.screen.saves.request,
+                SaveAction::Backup,
+            ));
+            apply_save_answer(&mut worker, &receiver);
+            let row = &worker.screen.saves.rows[0];
+            assert_eq!(row.bytes, 5);
+            let restore = SaveAction::Restore(row.id.clone());
+            let old = folders.data.join("game/data/00000000/saves/slot");
+            fs::write(&old, b"updated").unwrap();
+            let request = worker.screen.saves.request;
+            let restoring = matches!(action, SaveAction::Restore(_));
+            let action = if restoring { restore.clone() } else { action };
+            worker.event(Event::Saves(request, action));
+            worker.show();
+            let (late, result) = save_answer(&receiver);
+            assert_eq!(worker.screen.saves.request, late);
+            if restoring {
+                assert_eq!(fs::read(&old).unwrap(), b"first");
+            }
+            let settings = Settings::load(&folders.config).settings;
+            fs::write(
+                root.join("game").join(find::CONFIG_FILE),
+                b"<Game><TitleId>2a</TitleId></Game>",
+            )
+            .unwrap();
+            worker.saves_answered(late, result);
+            worker.show();
+            assert_eq!(worker.screen.saves.state, SaveState::Reading);
+            assert_eq!(worker.screen.saves.rows, []);
+            assert_eq!(worker.screen.saves.notice, None);
+            assert_eq!(worker.save_stage(), Some(Stage::Checking));
+            apply_save_answer(&mut worker, &receiver);
+            let fresh = worker.screen.saves.clone();
+            assert_eq!(fresh.state, SaveState::Ready);
+            assert_eq!(fresh.notice, None);
+            assert_eq!(fresh.rows, []);
+            assert!(!fresh.private);
+            for stale in [request, late] {
+                worker.event(Event::Saves(stale, restore.clone()));
+                worker.event(Event::Saves(stale, SaveAction::Automatic(false)));
+                worker.event(Event::Saves(stale, SaveAction::Private(true)));
+                worker.event(Event::Saves(stale, SaveAction::Backup));
+            }
+            worker.show();
+            assert_eq!(worker.screen.saves, fresh);
+            assert_eq!(Settings::load(&folders.config).settings, settings);
+            assert!(
+                !folders
+                    .data
+                    .join("save-store/0000002A")
+                    .try_exists()
+                    .unwrap()
+            );
+            worker.event(Event::Saves(fresh.request, SaveAction::Backup));
+            apply_save_answer(&mut worker, &receiver);
+            let [row] = worker.screen.saves.rows.as_slice() else {
+                panic!("the fresh backup must be the only receipt");
+            };
+            assert_eq!(row.bytes, 6);
+            let state = worker.state.as_mut().unwrap();
+            let store = crate::engine::saves::Saves::open(state.judge().unwrap(), state.settings())
+                .unwrap();
+            let saved = store.list().unwrap();
+            assert_eq!(saved[0].identity(), row.id);
+            assert_eq!(
+                fs::read(saved[0].contents().join("saves/slot")).unwrap(),
+                b"second"
+            );
+            worker.quit();
+        }
+    }
+
+    #[test]
+    fn a_title_change_after_display_revokes_the_visible_actions() {
+        use crate::ui::{SaveAction, SaveState};
+
+        for action in [
+            SaveAction::Automatic(false),
+            SaveAction::Private(true),
+            SaveAction::Backup,
+            SaveAction::Restore(String::new()),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (mut worker, receiver, folders) = save_worker(&root);
+            worker.event(Event::Saves(
+                worker.screen.saves.request,
+                SaveAction::Backup,
+            ));
+            apply_save_answer(&mut worker, &receiver);
+            let shown = worker.screen.saves.clone();
+            let action = if matches!(action, SaveAction::Restore(_)) {
+                SaveAction::Restore(shown.rows[0].id.clone())
+            } else {
+                action
+            };
+            let settings = Settings::load(&folders.config).settings;
+            fs::write(
+                root.join("game").join(find::CONFIG_FILE),
+                b"<Game><TitleId>2a</TitleId></Game>",
+            )
+            .unwrap();
+            worker.event(Event::Saves(shown.request, action));
+            worker.show();
+            assert_eq!(worker.screen.saves.state, SaveState::Reading);
+            assert_eq!(worker.screen.saves.rows, []);
+            apply_save_answer(&mut worker, &receiver);
+            assert_eq!(worker.screen.saves.state, SaveState::Ready);
+            assert_eq!(worker.screen.saves.notice, None);
+            assert_eq!(Settings::load(&folders.config).settings, settings);
+            assert!(
+                !folders
+                    .data
+                    .join("save-store/0000002A")
+                    .try_exists()
+                    .unwrap()
+            );
+            worker.event(Event::Saves(
+                worker.screen.saves.request,
+                SaveAction::Automatic(false),
+            ));
+            worker.show();
+            assert!(!Settings::load(&folders.config).settings.automatic_backups);
+            worker.quit();
+        }
+    }
+
+    #[test]
+    fn returning_to_saves_rechecks_the_title_before_offering_an_old_receipt() {
+        use crate::ui::{SaveAction, SaveState};
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, receiver, folders) = save_worker(&root);
+        worker.event(Event::Saves(
+            worker.screen.saves.request,
+            SaveAction::Backup,
+        ));
+        apply_save_answer(&mut worker, &receiver);
+        let previous = worker.screen.saves.clone();
+        assert_eq!(previous.rows[0].bytes, 5);
+        worker.event(Event::Back);
+        worker.show();
+        fs::write(
+            root.join("game").join(find::CONFIG_FILE),
+            b"<Game><TitleId>2a</TitleId></Game>",
+        )
+        .unwrap();
+        let work = folders.data.join("save-store/0000002A/staging");
+        fs::create_dir_all(&work).unwrap();
+        worker.event(Event::OpenSaves);
+        worker.show();
+        assert_eq!(worker.screen.saves.state, SaveState::Reading);
+        assert_eq!(worker.screen.saves.rows, []);
+        assert_eq!(worker.screen.saves.notice, None);
+        assert_ne!(worker.screen.saves.request, previous.request);
+        apply_save_answer(&mut worker, &receiver);
+        let current = worker.screen.saves.clone();
+        assert_eq!(current.state, SaveState::Ready);
+        assert!(current.notice.is_some());
+        assert_ne!(current.notice, previous.notice);
+        assert!(!work.try_exists().unwrap());
+        worker.event(Event::Saves(
+            previous.request,
+            SaveAction::Restore(previous.rows[0].id.clone()),
+        ));
+        worker.show();
+        assert_eq!(worker.screen.saves, current);
+        worker.quit();
+    }
+
+    #[test]
+    fn a_failed_inventory_never_revives_a_notice_for_a_different_title() {
+        use crate::ui::{SaveAction, SaveState};
+
+        for held in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (mut worker, receiver, folders) = save_worker(&root);
+            worker.event(Event::Saves(
+                worker.screen.saves.request,
+                SaveAction::Backup,
+            ));
+            apply_save_answer(&mut worker, &receiver);
+            let first = worker.screen.saves.clone();
+            assert_eq!(first.notice.as_deref(), Some(saves::BACKED_UP));
+            let fault = folders.data.join("save-store/00000000/writing");
+            fs::write(&fault, b"blocked").unwrap();
+            worker.refresh_saves();
+            worker.show();
+            let (number, answer) = save_answer(&receiver);
+            assert_eq!(worker.screen.saves.request, number);
+            let config = root.join("game").join(find::CONFIG_FILE);
+            let replace = || fs::write(&config, b"<Game><TitleId>2a</TitleId></Game>").unwrap();
+            if held {
+                replace();
+            }
+            worker.saves_answered(number, answer);
+            worker.show();
+            if !held {
+                assert_eq!(worker.screen.saves.state, SaveState::Failed);
+                assert_ne!(worker.screen.saves.notice, first.notice);
+                replace();
+                worker.event(Event::Saves(number, SaveAction::Refresh));
+                worker.show();
+            }
+            assert_eq!(worker.screen.saves.state, SaveState::Reading);
+            assert_eq!(worker.screen.saves.rows, []);
+            assert_eq!(worker.screen.saves.notice, None);
+            apply_save_answer(&mut worker, &receiver);
+            let fresh = worker.screen.saves.clone();
+            assert_eq!(fresh.state, SaveState::Ready);
+            assert_eq!(fresh.notice, None);
+            assert_eq!(fresh.rows, []);
+            worker.event(Event::Saves(first.request, SaveAction::Private(true)));
+            worker.event(Event::Saves(fresh.request, SaveAction::Backup));
+            apply_save_answer(&mut worker, &receiver);
+            let state = worker.state.as_mut().unwrap();
+            let store = crate::engine::saves::Saves::open(state.judge().unwrap(), state.settings())
+                .unwrap();
+            let rows = store.list().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].identity(), worker.screen.saves.rows[0].id);
+            assert_eq!(
+                fs::read(rows[0].contents().join("saves/slot")).unwrap(),
+                b"second"
+            );
+            assert!(!store.is_private());
+            assert_eq!(fs::read(&fault).unwrap(), b"blocked");
+            worker.quit();
+        }
+    }
+
+    #[test]
+    fn the_reopened_worker_distinguishes_cleanup_from_uncertain_recovery() {
+        use crate::engine::saves::{Error, Kind, Saves, Step, fail_at};
+        use crate::ui::{SaveAction, SaveState};
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(folder.path()).unwrap();
+        let (mut worker, receiver, folders) = save_worker(&root);
+        let slot = folders.data.join("game/data/00000000/saves/slot");
+        let previous = folders
+            .data
+            .join("save-store/00000000/finished/old/saves/slot");
+        let block = || {
+            fail_at(
+                Step::Unlink,
+                previous.clone(),
+                io::ErrorKind::PermissionDenied,
+            )
+        };
+        worker.event(Event::Saves(
+            worker.screen.saves.request,
+            SaveAction::Backup,
+        ));
+        apply_save_answer(&mut worker, &receiver);
+        let chosen = worker.screen.saves.rows[0].id.clone();
+        fs::write(&slot, b"current").unwrap();
+        let fired = block();
+        worker.event(Event::Saves(
+            worker.screen.saves.request,
+            SaveAction::Restore(chosen.clone()),
+        ));
+        apply_save_answer(&mut worker, &receiver);
+        fired.try_recv().unwrap();
+        let pending = worker.screen.saves.notice.clone().unwrap();
+        assert_eq!(worker.screen.saves.state, SaveState::Failed);
+        assert_ne!(pending, saves::problem(&Error::Recovery));
+        assert_eq!(fs::read(&slot).unwrap(), b"first");
+        assert_eq!(fs::read(&previous).unwrap(), b"current");
+        worker.quit();
+        drop(worker);
+        for damaged in [false, true] {
+            let updates =
+                open_updates(&folders, &Settings::load(&folders.config).settings, |_| {}).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let mut worker = Worker::new(
+                parts_on(&root, folders.clone(), updates),
+                Box::new(|_| {}),
+                sender,
+            );
+            worker.open_state();
+            worker.report = Some(Report {
+                cards: Vec::new(),
+                card: None,
+                memory: None,
+                wayland: None,
+                problems: Vec::new(),
+            });
+            let fired = if damaged {
+                fs::write(&slot, b"damaged").unwrap();
+                None
+            } else {
+                Some(block())
+            };
+            worker.event(Event::OpenSaves);
+            worker.show();
+            apply_save_answer(&mut worker, &receiver);
+            if let Some(fired) = fired {
+                fired.try_recv().unwrap();
+            }
+            let failed = &worker.screen.saves;
+            let reason = if damaged {
+                saves::problem(&Error::Recovery)
+            } else {
+                &pending
+            };
+            assert_eq!(failed.state, SaveState::Failed);
+            assert_eq!(failed.notice.as_deref(), Some(reason));
+            assert_eq!(worker.screen.stage, Stage::Blocked(reason.into()));
+            worker.event(Event::Play);
+            assert!(worker.job.is_none());
+            assert_eq!(fs::read(&previous).unwrap(), b"current");
+            if damaged {
+                fs::write(&slot, b"first").unwrap();
+                worker.event(Event::Saves(
+                    worker.screen.saves.request,
+                    SaveAction::Refresh,
+                ));
+                apply_save_answer(&mut worker, &receiver);
+                let page = &worker.screen.saves;
+                assert_eq!(page.state, SaveState::Ready);
+                assert_ne!(page.notice.as_deref(), Some(pending.as_str()));
+                assert!(page.notice.is_some());
+                assert_eq!(worker.screen.stage, Stage::Ready);
+                assert_eq!(page.rows[1].id, chosen);
+                assert!(!previous.try_exists().unwrap());
+                let state = worker.state.as_mut().unwrap();
+                let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+                let rows = store.list().unwrap();
+                assert_eq!(rows[0].kind, Kind::Safety);
+                assert_eq!(
+                    fs::read(rows[0].contents().join("saves/slot")).unwrap(),
+                    b"current"
+                );
+            }
+            worker.quit();
+        }
+    }
+
+    #[test]
+    fn a_failed_backup_keeps_its_reason_through_cleanup_only_for_its_title() {
+        use crate::engine::saves::{Error, Kind, Saves, Step, fail_at};
+        use crate::ui::{SaveAction, SaveState};
+
+        for change in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (mut worker, receiver, folders) = save_worker(&root);
+            let backup = |worker: &mut Worker| {
+                let request = worker.screen.saves.request;
+                worker.event(Event::Saves(request, SaveAction::Backup));
+                worker.show();
+                assert_eq!(worker.screen.saves.state, SaveState::Working);
+                assert_ne!(worker.screen.saves.request, request);
+            };
+            backup(&mut worker);
+            apply_save_answer(&mut worker, &receiver);
+            let first = worker.screen.saves.clone();
+            assert_eq!(first.notice.as_deref(), Some(saves::BACKED_UP));
+            let slot = folders.data.join("game/data/00000000/saves/slot");
+            fs::remove_file(&slot).unwrap();
+            backup(&mut worker);
+            apply_save_answer(&mut worker, &receiver);
+            assert_eq!(worker.screen.saves.rows, first.rows);
+            assert_eq!(
+                worker.screen.saves.notice.as_deref(),
+                Some(saves::problem(&Error::Empty))
+            );
+            fs::write(&slot, b"changed").unwrap();
+            let stage = folders.data.join("save-store/00000000/writing");
+            let fault = io::ErrorKind::QuotaExceeded;
+            let fired = fail_at(Step::Create, stage.join("record.json"), fault);
+            backup(&mut worker);
+            let (number, answer) = save_answer(&receiver);
+            fired.try_recv().unwrap();
+            let staged = stage.join("files/saves/slot");
+            assert_eq!(fs::read(&staged).unwrap(), b"changed");
+            if change {
+                fs::write(
+                    root.join("game").join(find::CONFIG_FILE),
+                    b"<Game><TitleId>2a</TitleId></Game>",
+                )
+                .unwrap();
+            }
+            worker.saves_answered(number, answer);
+            worker.show();
+            assert_eq!(worker.save_stage(), Some(Stage::Checking));
+            apply_save_answer(&mut worker, &receiver);
+            let refreshed = &worker.screen.saves;
+            assert_eq!(refreshed.state, SaveState::Ready);
+            assert_eq!(fs::read(&slot).unwrap(), b"changed");
+            if change {
+                assert_eq!(refreshed.notice, None);
+                assert_eq!(refreshed.rows, []);
+                assert_eq!(fs::read(staged).unwrap(), b"changed");
+            } else {
+                assert!(!stage.try_exists().unwrap());
+                assert_eq!(refreshed.rows, first.rows);
+                assert_eq!(
+                    refreshed.notice.as_deref(),
+                    Some(saves::problem(&Error::File(fault.into())))
+                );
+            }
+            backup(&mut worker);
+            apply_save_answer(&mut worker, &receiver);
+            assert_eq!(
+                worker.screen.saves.notice.as_deref(),
+                Some(saves::BACKED_UP)
+            );
+            let state = worker.state.as_mut().unwrap();
+            let store = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+            let receipts = store.list().unwrap();
+            let actual = receipts
+                .iter()
+                .map(|row| {
+                    (
+                        row.kind,
+                        fs::read(row.contents().join("saves/slot")).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if change {
+                assert_eq!(actual, [(Kind::Manual, b"second".to_vec())]);
+            } else {
+                assert_eq!(
+                    actual,
+                    [
+                        (Kind::Manual, b"changed".to_vec()),
+                        (Kind::Manual, b"first".to_vec()),
+                    ]
+                );
+                assert_eq!(receipts[1].identity(), first.rows[0].id);
+            }
+            worker.quit();
+        }
+    }
+
+    #[test]
+    fn late_save_jobs_cannot_change_the_new_drive_or_authorize_its_controls() {
+        use crate::ui::{SaveAction, SaveState};
+
+        for action in [
+            SaveAction::Refresh,
+            SaveAction::Private(true),
+            SaveAction::Backup,
+            SaveAction::Restore(String::new()),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(folder.path()).unwrap();
+            let (folders, mut settings) = home_folders(&root);
+            settings.daily_update_check = false;
+            settings.save(&folders.config).unwrap();
+            let second = root.join("second");
+            for drive in [&folders.data, &second] {
+                let saves = drive.join("game/data/00000000/saves");
+                fs::create_dir_all(&saves).unwrap();
+                fs::write(saves.join("slot"), drive.as_os_str().as_encoded_bytes()).unwrap();
+            }
+            let updates = open_updates(&folders, &settings, |_| {}).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let mut worker = Worker::new(
+                parts_on(&root, folders.clone(), updates),
+                Box::new(|_| {}),
+                sender,
+            );
+            let answer = || loop {
+                if let Message::Saves(number, result) =
+                    receiver.recv_timeout(Duration::from_secs(10)).unwrap()
+                {
+                    break (number, *result);
+                }
+            };
+            worker.open_state();
+            worker.report = Some(Report {
+                cards: Vec::new(),
+                card: None,
+                memory: None,
+                wayland: None,
+                problems: Vec::new(),
+            });
+            worker.open(Page::Saves);
+            worker.show();
+            let (number, result) = answer();
+            worker.saves_answered(number, result);
+            worker.show();
+            let request = worker.screen.saves.request;
+            let action = if matches!(action, SaveAction::Restore(_)) {
+                worker.event(Event::Saves(request, SaveAction::Backup));
+                let (number, result) = answer();
+                worker.saves_answered(number, result);
+                worker.show();
+                fs::write(folders.data.join("game/data/00000000/saves/slot"), b"new").unwrap();
+                SaveAction::Restore(worker.screen.saves.rows[0].id.clone())
+            } else {
+                action
+            };
+            assert_eq!(worker.screen.stage, Stage::Ready);
+            assert_eq!(worker.ready_to_begin(Kind::Game), None);
+            let request = worker.screen.saves.request;
+            worker.event(Event::Saves(request, action.clone()));
+            worker.show();
+            if action != SaveAction::Refresh {
+                assert_eq!(worker.screen.saves.state, SaveState::Working);
+                assert!(matches!(worker.save_stage(), Some(Stage::Blocked(_))));
+                assert_eq!(worker.save_stage(), Some(worker.screen.stage.clone()));
+                assert!(worker.ready_to_begin(Kind::Game).is_some());
+                worker.event(Event::Play);
+                assert!(worker.job.is_none());
+            }
+            let (late, result) = answer();
+            let state = worker.state.as_mut().unwrap();
+            let store = crate::engine::saves::Saves::open(state.judge().unwrap(), state.settings())
+                .unwrap();
+            let inventory = store.inspect().unwrap();
+            let original = folders.data.as_os_str().as_encoded_bytes();
+            let contents = inventory
+                .backups
+                .iter()
+                .map(|row| fs::read(row.contents().join("saves/slot")).unwrap())
+                .collect::<Vec<_>>();
+            match &action {
+                SaveAction::Refresh => assert_eq!(contents, Vec::<Vec<u8>>::new()),
+                SaveAction::Backup => assert_eq!(contents, [original]),
+                SaveAction::Restore(_) => assert_eq!(contents, [b"new".as_slice(), original]),
+                SaveAction::Private(true) => {
+                    assert_eq!(inventory.stored, [String::new()]);
+                    let slot = "save-store/00000000/sets/larp/00000000/saves/slot";
+                    assert_eq!(fs::read(folders.data.join(slot)).unwrap(), original);
+                }
+                SaveAction::Private(false) | SaveAction::Automatic(_) => unreachable!(),
+            }
+            assert_eq!(
+                fs::read(store.title().join("saves/slot")).unwrap(),
+                original
+            );
+            drop(store);
+            worker.change_data_folder(Some(second.clone()));
+            worker.show();
+            let (current, loaded) = answer();
+            worker.saves_answered(current, loaded);
+            worker.show();
+            let before = worker.screen.saves.clone();
+            let kept = Settings::load(&folders.config).settings;
+            assert_eq!(before.state, SaveState::Ready);
+            assert!(!before.private);
+            assert_eq!(kept.data_folder.as_ref(), Some(&second));
+            worker.saves_answered(late, result);
+            worker.event(Event::Saves(request, action));
+            worker.show();
+            assert_eq!(worker.screen.saves, before);
+            assert_eq!(Settings::load(&folders.config).settings, kept);
+            assert!(!second.join("save-store").try_exists().unwrap());
+            assert_eq!(
+                fs::read(second.join("game/data/00000000/saves/slot")).unwrap(),
+                second.as_os_str().as_encoded_bytes()
+            );
+            worker.quit();
+        }
     }
 
     fn held_lock(root: &Path) -> fs::File {

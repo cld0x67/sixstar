@@ -26,6 +26,9 @@ const CHOOSE: &str = "choose the game's folder and exe in Sixstar's window first
 struct Planned {
     start: Start,
     updates: Updates,
+    saves: sixstar::engine::saves::Saves,
+    release: sixstar::engine::saves::Build,
+    automatic: bool,
     _log: RunLog,
     _state: State,
 }
@@ -42,10 +45,17 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         "starting the game; its log is {}",
         planned.start.log.display()
     ));
+    let session = planned
+        .saves
+        .before(&planned.release, planned.automatic)
+        .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
     let game = planned
         .start
         .start_for_person(&planned.updates)
         .map_err(|error| error.to_string())?;
+    if let Err(error) = session.started() {
+        say(&format!("cannot record the version played: {error}"));
+    }
     let signals = match launch::stop_on_signals(game.stopper()) {
         Ok(signals) => signals,
         Err(error) => {
@@ -56,6 +66,9 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         }
     };
     let outcome = watch_to_end(game);
+    if let Err(error) = session.ended() {
+        say(&format!("the after-game backup was not saved: {error}"));
+    }
     say(&ending(&outcome));
     Ok(exit_code(&outcome.ending.verdict, signals.received()))
 }
@@ -119,7 +132,12 @@ fn plan(play: bool) -> Result<Planned, String> {
         StartError::GameNotChosen => CHOOSE.to_owned(),
         error => error.to_string(),
     })?;
-    let ready = ready_without_downloads(&data, &files)?;
+    let saves = sixstar::engine::saves::Saves::open(data.clone(), &settings)
+        .map_err(|error| error.to_string())?;
+    saves.check().map_err(|error| error.to_string())?;
+    let mut ready = ready_without_downloads(&data, &files)?;
+    ready.saves = saves.root();
+    let release = sixstar::engine::saves::Build::chosen(&files, &updates);
     let exe = game_exe(&settings, &data)?;
     let (_, preset) = updates.with_lists(|lists| preset(lists.current(), &settings, card));
     let log = RunLog::create(&data).map_err(|error| error.to_string())?;
@@ -135,6 +153,9 @@ fn plan(play: bool) -> Result<Planned, String> {
     Ok(Planned {
         start,
         updates,
+        saves,
+        release,
+        automatic: settings.automatic_backups,
         _log: log,
         _state: state,
     })

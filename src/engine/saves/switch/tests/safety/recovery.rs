@@ -1,0 +1,705 @@
+use std::cell::Cell;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::rc::Rc;
+
+use super::{Build, Drive, Error, Interrupted, Kind, Step, during, receipts};
+use crate::engine::saves::Recovery;
+
+fn publication(step: Step, path: &Path) -> io::Result<()> {
+    if step == Step::BeforeRename && path.parent().unwrap().ends_with("backups") {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_committed_cleanup_failure_stays_distinct_until_the_last_removal() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let build = Build::official("v2");
+    let selected = store.backup(&build, Kind::Manual).unwrap().unwrap();
+    fs::write(&drive.slot, b"current").unwrap();
+    let fault = |step, path: &Path| {
+        if step == Step::Unlink && path.ends_with("old/saves/slot") {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    };
+    let error = during(fault, || store.restore(&selected)).unwrap_err();
+    assert_eq!(error.interrupted(), Some(Interrupted::Cleanup));
+    drop(store);
+    for _ in 0..2 {
+        let reopened = drive.store();
+        during(fault, || {
+            for error in [
+                reopened.inspect().unwrap_err(),
+                reopened.check().unwrap_err(),
+                reopened.before(&build, true).unwrap_err(),
+                reopened.backup(&build, Kind::Manual).unwrap_err(),
+            ] {
+                assert_eq!(error.interrupted(), Some(Interrupted::Cleanup));
+            }
+        });
+        assert_eq!(fs::read(&drive.slot).unwrap(), b"wanted");
+        let old = fs::read_dir(reopened.base())
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("old/saves/slot"))
+            .find(|path| path.is_file())
+            .unwrap();
+        assert_eq!(fs::read(old).unwrap(), b"current");
+        assert!(!reopened.played().try_exists().unwrap());
+    }
+    let reopened = drive.store();
+    assert_eq!(
+        reopened.inspect().unwrap().recovery,
+        Some(Recovery::Restored)
+    );
+    assert_eq!(reopened.inspect().unwrap().recovery, None);
+    assert_eq!(
+        receipts(&reopened),
+        [
+            (Kind::Safety, b"current".to_vec()),
+            (Kind::Manual, b"wanted".to_vec()),
+        ]
+    );
+}
+
+fn last_directory(step: Step, path: &Path) -> io::Result<()> {
+    if step == Step::Unlink && path.ends_with("finished") {
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn committing(step: Step, path: &Path) -> bool {
+    step == Step::BeforeRename
+        && path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("verified-")
+}
+
+fn cleanup_journal(base: &Path, rollback: bool) -> std::path::PathBuf {
+    let prefix = if rollback {
+        "rolled-back-"
+    } else {
+        "restored-"
+    };
+    let paths: Vec<_> = fs::read_dir(base)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .collect();
+    let [path] = paths.as_slice() else {
+        panic!("expected exactly one live journal: {paths:?}");
+    };
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with(prefix));
+    assert_eq!(path.extension().unwrap(), "json");
+    path.clone()
+}
+
+#[test]
+fn the_last_directory_cannot_erase_the_restore_or_rollback_decision() {
+    for (commit, absent) in [(true, false), (false, false), (true, true), (false, true)] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        if absent {
+            fs::remove_dir_all(store.root()).unwrap();
+        } else {
+            fs::write(&drive.slot, b"previous").unwrap();
+        }
+        let (pending, recovered) = if commit {
+            (Interrupted::Cleanup, Recovery::Restored)
+        } else {
+            (Interrupted::RolledBack, Recovery::RolledBack)
+        };
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let failure = during(
+            move |step, path| {
+                if !commit && committing(step, path) {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                last_directory(step, path).inspect_err(|_| seen.set(true))
+            },
+            || store.restore(&chosen),
+        );
+        assert!(reached.get());
+        assert_eq!(failure.unwrap_err().interrupted(), Some(pending));
+        let journal = cleanup_journal(&store.base(), !commit);
+        let evidence = fs::read(&journal).unwrap();
+        let expected = store.backups().unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let reopened = drive.store();
+            let attempts = Rc::new(Cell::new(0));
+            let seen = Rc::clone(&attempts);
+            during(
+                move |step, path| {
+                    last_directory(step, path).inspect_err(|_| seen.set(seen.get() + 1))
+                },
+                || {
+                    for error in [
+                        reopened.inspect().unwrap_err(),
+                        reopened.check().unwrap_err(),
+                        reopened.before(&build, false).unwrap_err(),
+                        reopened.backup(&build, Kind::Manual).unwrap_err(),
+                        reopened.restore(&chosen).unwrap_err(),
+                        reopened.separate().unwrap_err(),
+                    ] {
+                        assert_eq!(error.interrupted(), Some(pending));
+                    }
+                },
+            );
+            assert_eq!(attempts.get(), 6);
+            assert_eq!(fs::read(&journal).unwrap(), evidence);
+            let rows = reopened.backups().unwrap();
+            assert_eq!(rows, expected);
+            if commit && !absent {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].kind, Kind::Safety);
+                rows[0].verify(&reopened.disk).unwrap();
+                assert_eq!(
+                    fs::read(rows[0].contents().join("saves/slot")).unwrap(),
+                    b"previous"
+                );
+            } else {
+                assert_eq!(rows, std::slice::from_ref(&chosen));
+            }
+            assert_eq!(rows.last(), Some(&chosen));
+            assert_eq!(
+                fs::read(chosen.contents().join("saves/slot")).unwrap(),
+                b"wanted"
+            );
+            assert!(!reopened.played().try_exists().unwrap());
+            if commit {
+                assert_eq!(fs::read(&drive.slot).unwrap(), b"wanted");
+            } else if absent {
+                assert!(!reopened.root().try_exists().unwrap());
+            } else {
+                assert_eq!(fs::read(&drive.slot).unwrap(), b"previous");
+            }
+        }
+        let reopened = drive.store();
+        assert_eq!(reopened.inspect().unwrap().recovery, Some(recovered));
+        assert_eq!(reopened.inspect().unwrap().recovery, None);
+        assert!(!journal.try_exists().unwrap());
+        assert_eq!(reopened.list().unwrap(), expected);
+        assert_eq!(
+            reopened.backup(&build, Kind::Manual).unwrap().is_some(),
+            commit || !absent
+        );
+    }
+}
+
+#[test]
+fn a_changed_cleanup_record_cannot_authorize_another_write() {
+    for rollback in [false, true] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        fs::write(&drive.slot, b"previous").unwrap();
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let pending = if rollback {
+            "finished/new/saves/slot"
+        } else {
+            "finished/old/saves/slot"
+        };
+        let failure = during(
+            move |step, path| {
+                if rollback && committing(step, path) {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                if step == Step::Unlink && path.ends_with(pending) {
+                    seen.set(true);
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(())
+            },
+            || store.restore(&chosen),
+        );
+        assert!(reached.get());
+        let decision = if rollback {
+            Interrupted::RolledBack
+        } else {
+            Interrupted::Cleanup
+        };
+        assert_eq!(failure.unwrap_err().interrupted(), Some(decision));
+        let base = store.base();
+        let journal = cleanup_journal(&base, rollback);
+        let mut changed = fs::read(&journal).unwrap();
+        changed.push(b' ');
+        fs::write(&journal, &changed).unwrap();
+        let before = store.backups().unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let reopened = drive.store();
+            assert!(matches!(reopened.check(), Err(Error::Recovery)));
+            assert!(matches!(
+                reopened.before(&build, true),
+                Err(Error::Recovery)
+            ));
+            assert!(matches!(reopened.inspect(), Err(Error::Recovery)));
+            assert!(matches!(
+                reopened.backup(&build, Kind::Manual),
+                Err(Error::Recovery)
+            ));
+            assert!(matches!(reopened.restore(&chosen), Err(Error::Recovery)));
+            assert!(matches!(reopened.separate(), Err(Error::Recovery)));
+            assert_eq!(fs::read(&journal).unwrap(), changed);
+            assert_eq!(reopened.backups().unwrap(), before);
+            assert!(!reopened.played().try_exists().unwrap());
+            for backup in &before {
+                backup.verify(&reopened.disk).unwrap();
+            }
+            let held = if rollback { "wanted" } else { "previous" };
+            assert_eq!(fs::read(base.join(pending)).unwrap(), held.as_bytes());
+            let active = if rollback { "previous" } else { "wanted" };
+            assert_eq!(fs::read(&drive.slot).unwrap(), active.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn each_interrupted_rollback_rename_and_removal_restores_the_same_state_twice() {
+    for absent in [false, true] {
+        for (step, suffix) in [
+            (Step::Renamed, "new"),
+            (Step::Renamed, "00000000"),
+            (Step::Renamed, "journal"),
+            (Step::Renamed, "finished"),
+            (Step::Removed, "saves/slot"),
+            (Step::Removed, "new"),
+            (Step::Removed, "safety"),
+            (Step::Removed, "finished"),
+            (Step::Removed, "journal"),
+        ] {
+            if absent && matches!(suffix, "00000000" | "safety") {
+                continue;
+            }
+            let drive = Drive::new();
+            let store = drive.store();
+            let build = Build::official("v3");
+            let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+            if absent {
+                fs::remove_dir_all(store.root()).unwrap();
+            } else {
+                fs::write(&drive.slot, b"old").unwrap();
+            }
+            let reached = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&reached);
+            let mut rolling_back = false;
+            let result = during(
+                move |event, path| {
+                    if committing(event, path) {
+                        rolling_back = true;
+                        return Err(io::ErrorKind::StorageFull.into());
+                    }
+                    if rolling_back && event == step {
+                        let hit = if suffix == "journal" {
+                            path.file_name()
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .starts_with("rolled-back-")
+                        } else {
+                            path.ends_with(suffix)
+                        };
+                        if hit {
+                            seen.set(true);
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                    }
+                    Ok(())
+                },
+                || store.restore(&chosen),
+            );
+            assert!(reached.get(), "{absent} {step:?} {suffix}");
+            let error = result.unwrap_err();
+            if matches!(suffix, "new" | "00000000") && step == Step::Renamed {
+                assert!(matches!(error, Error::Recovery));
+            } else {
+                assert_eq!(error.interrupted(), Some(Interrupted::RolledBack));
+            }
+            drop(store);
+            for pass in 0..2 {
+                let reopened = drive.store();
+                let recovered = reopened.inspect().unwrap();
+                let interrupted = pass == 0 && (step, suffix) != (Step::Removed, "journal");
+                assert_eq!(
+                    recovered.recovery,
+                    interrupted.then_some(Recovery::RolledBack)
+                );
+                assert_eq!(recovered.backups, std::slice::from_ref(&chosen));
+                assert_eq!(
+                    fs::read(chosen.contents().join("saves/slot")).unwrap(),
+                    b"wanted"
+                );
+                if absent {
+                    assert!(!reopened.root().try_exists().unwrap());
+                } else {
+                    assert_eq!(fs::read(&drive.slot).unwrap(), b"old");
+                }
+                assert!(!reopened.played().try_exists().unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_incomplete_sixth_receipt_cannot_retire_a_verified_backup() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let build = Build::official("v3");
+    for bytes in ["first", "two", "three", "four", "five"] {
+        fs::write(&drive.slot, bytes).unwrap();
+        store.backup(&build, Kind::Manual).unwrap().unwrap();
+    }
+    let before = store.list().unwrap();
+    fs::write(&drive.slot, b"six").unwrap();
+    let result = during(
+        |step, path| {
+            if step == Step::Renamed && path.parent().unwrap().ends_with("backups") {
+                fs::write(path.join("files/saves/slot"), b"bad").unwrap();
+            }
+            Ok(())
+        },
+        || store.backup(&build, Kind::Manual),
+    );
+    assert!(matches!(result, Err(Error::Integrity)));
+    let published = store.backups().unwrap();
+    assert_eq!(published[1..], before);
+    let damaged = published[0].contents().join("saves/slot");
+    assert_eq!(fs::read(&damaged).unwrap(), b"bad");
+    drop(store);
+    for _ in 0..2 {
+        let reopened = drive.store();
+        assert!(matches!(reopened.check(), Err(Error::Integrity)));
+        assert!(matches!(
+            reopened.before(&build, false),
+            Err(Error::Integrity)
+        ));
+        assert_eq!(reopened.backups().unwrap(), published);
+        for row in &before {
+            row.verify(&reopened.disk).unwrap();
+        }
+        assert_eq!(fs::read(&drive.slot).unwrap(), b"six");
+    }
+    fs::write(damaged, b"six").unwrap();
+    assert_eq!(drive.store().list().unwrap(), published[..5]);
+}
+
+#[test]
+fn a_commit_rename_alone_cannot_authorize_rotation_or_cleanup() {
+    for damage in ["switch.json", "active", "chosen", "safety"] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v3");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        for bytes in ["two", "three", "four", "five"] {
+            fs::write(&drive.slot, bytes).unwrap();
+            store.backup(&build, Kind::Manual).unwrap().unwrap();
+        }
+        let prior = store.list().unwrap();
+        fs::write(&drive.slot, b"previous").unwrap();
+        let slot = drive.slot.clone();
+        let source = chosen.contents().join("saves/slot");
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let result = during(
+            move |step, path| {
+                if step == Step::Renamed && committing(Step::BeforeRename, path) {
+                    let target = match damage {
+                        "active" => slot.clone(),
+                        "chosen" => source.clone(),
+                        "safety" => path.join("safety/files/saves/slot"),
+                        _ => path.join("switch.json"),
+                    };
+                    fs::write(target, b"broken").unwrap();
+                    seen.set(true);
+                }
+                Ok(())
+            },
+            || store.restore(&chosen),
+        );
+        assert!(reached.get());
+        assert!(
+            matches!(result, Err(Error::Recovery)),
+            "{damage}: {result:?}"
+        );
+        drop(store);
+        for _ in 0..2 {
+            let reopened = drive.store();
+            assert!(matches!(reopened.inspect(), Err(Error::Recovery)));
+            assert!(matches!(reopened.check(), Err(Error::Recovery)));
+            assert!(matches!(
+                reopened.before(&build, false),
+                Err(Error::Recovery)
+            ));
+            assert_eq!(reopened.backups().unwrap(), prior);
+            let work = fs::read_dir(reopened.base())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| committing(Step::BeforeRename, path))
+                .unwrap();
+            assert_eq!(fs::read(work.join("old/saves/slot")).unwrap(), b"previous");
+            let active = if damage == "active" {
+                "broken"
+            } else {
+                "wanted"
+            };
+            assert_eq!(fs::read(&drive.slot).unwrap(), active.as_bytes());
+            assert!(!reopened.played().try_exists().unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_damaged_published_safety_copy_keeps_the_previous_files_until_repaired() {
+    for boundary in ["publication", "finished"] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v2");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        fs::write(&drive.slot, b"current").unwrap();
+        let mut safety = None;
+        let reached = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&reached);
+        let result = during(
+            move |step, path| {
+                if step == Step::Renamed {
+                    let published = path.parent().unwrap().ends_with("backups");
+                    if published {
+                        safety = Some(path.join("files/saves/slot"));
+                    }
+                    if boundary == "publication" && published
+                        || boundary == "finished" && path.ends_with("finished")
+                    {
+                        fs::write(safety.as_ref().unwrap(), b"damaged").unwrap();
+                        seen.set(true);
+                    }
+                }
+                Ok(())
+            },
+            || store.restore(&chosen),
+        );
+        assert!(reached.get());
+        assert!(matches!(result, Err(Error::Recovery)), "{result:?}");
+        let safety = store.backups().unwrap()[0].contents().join("saves/slot");
+        drop(store);
+        for _ in 0..2 {
+            let reopened = drive.store();
+            assert!(matches!(reopened.inspect(), Err(Error::Recovery)));
+            assert!(matches!(
+                reopened.before(&build, true),
+                Err(Error::Recovery)
+            ));
+            let previous = fs::read_dir(reopened.base())
+                .unwrap()
+                .map(|item| item.unwrap().path().join("old/saves/slot"))
+                .find(|file| file.is_file())
+                .unwrap();
+            assert_eq!(fs::read(previous).unwrap(), b"current");
+            assert_eq!(fs::read(&safety).unwrap(), b"damaged");
+            assert_eq!(fs::read(&drive.slot).unwrap(), b"wanted");
+        }
+        fs::write(safety, b"current").unwrap();
+        let repaired = drive.store();
+        assert_eq!(
+            repaired.inspect().unwrap().recovery,
+            Some(Recovery::Restored)
+        );
+        assert_eq!(repaired.inspect().unwrap().recovery, None);
+        assert_eq!(
+            receipts(&repaired),
+            [
+                (Kind::Safety, b"current".to_vec()),
+                (Kind::Manual, b"wanted".to_vec()),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_broken_safety_copy_never_releases_the_original_or_allows_a_start() {
+    let drive = Drive::new();
+    let store = drive.store();
+    let build = Build::official("v2");
+    let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+    fs::write(&drive.slot, b"current").unwrap();
+    let failure = during(publication, || store.restore(&chosen)).unwrap_err();
+    assert_eq!(failure.interrupted(), Some(Interrupted::Cleanup));
+    let pending = fs::read_dir(store.base())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("switch.json").is_file())
+        .unwrap();
+    drop(store);
+    let safety = pending.join("safety/files/saves/slot");
+    fs::write(&safety, b"damaged").unwrap();
+    for _ in 0..2 {
+        let reopened = drive.store();
+        assert!(matches!(reopened.inspect(), Err(Error::Recovery)));
+        assert!(matches!(reopened.check(), Err(Error::Recovery)));
+        assert!(matches!(
+            reopened.before(&build, true),
+            Err(Error::Recovery)
+        ));
+        assert_eq!(fs::read(&drive.slot).unwrap(), b"wanted");
+        assert_eq!(
+            fs::read(pending.join("old/saves/slot")).unwrap(),
+            b"current"
+        );
+        assert_eq!(fs::read(&safety).unwrap(), b"damaged");
+        assert_eq!(
+            fs::read(chosen.contents().join("saves/slot")).unwrap(),
+            b"wanted"
+        );
+    }
+}
+
+#[test]
+fn rollback_cannot_put_the_original_into_a_replaced_parent() {
+    for replace in [false, true] {
+        let drive = Drive::new();
+        let store = drive.store();
+        let build = Build::official("v1");
+        let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+        fs::write(&drive.slot, b"current").unwrap();
+        let title = store.title();
+        let root = store.root();
+        let error = during(
+            move |step, path| {
+                if step == Step::BeforeRename && path == title {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                Ok(())
+            },
+            || store.restore(&chosen),
+        );
+        assert!(matches!(error, Err(Error::Recovery)));
+        drop(store);
+        assert!(!drive.slot.try_exists().unwrap());
+        if replace {
+            fs::rename(&root, root.with_file_name("previous")).unwrap();
+            fs::create_dir_all(&root).unwrap();
+        }
+        for pass in 0..2 {
+            let reopened = drive.store();
+            if replace {
+                assert!(matches!(reopened.check(), Err(Error::Recovery)));
+                assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+                let old = fs::read_dir(reopened.base())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path().join("old/saves/slot"))
+                    .find(|path| path.is_file())
+                    .unwrap();
+                assert_eq!(fs::read(old).unwrap(), b"current");
+            } else {
+                let inventory = reopened.inspect().unwrap();
+                assert_eq!(
+                    inventory.recovery,
+                    (pass == 0).then_some(Recovery::RolledBack)
+                );
+                assert_eq!(inventory.backups, std::slice::from_ref(&chosen));
+                assert_eq!(fs::read(&drive.slot).unwrap(), b"current");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_last_recovery_write_stays_in_the_held_folder() {
+    for rollback in [true, false] {
+        for swap in [false, true] {
+            let drive = Drive::new();
+            let store = drive.store();
+            let build = Build::official("v2");
+            let chosen = store.backup(&build, Kind::Manual).unwrap().unwrap();
+            fs::write(&drive.slot, b"current").unwrap();
+            let title = store.title();
+            let failure = during(
+                move |step, path| {
+                    if rollback {
+                        if step == Step::BeforeRename && path == title {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        Ok(())
+                    } else {
+                        publication(step, path)
+                    }
+                },
+                || store.restore(&chosen),
+            );
+            failure.unwrap_err();
+            let outside = drive.folders.data.with_file_name("outside");
+            fs::create_dir_all(outside.join("saves")).unwrap();
+            fs::write(outside.join("saves/slot"), b"untouched").unwrap();
+            let parent = if rollback {
+                store.root()
+            } else {
+                store.base().join("finished/old")
+            };
+            drop(store);
+            let reached = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&reached);
+            let target = outside.clone();
+            let victim = parent.clone();
+            let reopened = drive.store();
+            let result = during(
+                move |step, path| {
+                    let matched = if rollback {
+                        step == Step::BeforeRename && path == victim.join("00000000")
+                    } else {
+                        step == Step::Unlink && path == victim.join("saves/slot")
+                    };
+                    if matched && !seen.replace(true) && swap {
+                        let moved = victim.with_file_name("displaced");
+                        #[cfg(target_os = "linux")]
+                        {
+                            fs::rename(&victim, moved).unwrap();
+                            std::os::unix::fs::symlink(&target, &victim).unwrap();
+                        }
+                        #[cfg(windows)]
+                        {
+                            fs::rename(&victim, moved).unwrap_err();
+                            assert!(victim.symlink_metadata().unwrap().is_dir());
+                            assert_eq!(fs::read(target.join("saves/slot")).unwrap(), b"untouched");
+                        }
+                    }
+                    Ok(())
+                },
+                || reopened.inspect(),
+            );
+            assert!(reached.get());
+            if swap && cfg!(target_os = "linux") {
+                result.unwrap_err();
+                assert_eq!(fs::read_link(&parent).unwrap(), outside);
+                reopened.before(&build, true).unwrap_err();
+            } else {
+                let inventory = result.unwrap();
+                let (decision, active) = if rollback {
+                    (Recovery::RolledBack, "current")
+                } else {
+                    (Recovery::Restored, "wanted")
+                };
+                assert_eq!(inventory.recovery, Some(decision));
+                assert_eq!(fs::read(&drive.slot).unwrap(), active.as_bytes());
+                assert_eq!(reopened.inspect().unwrap().recovery, None);
+            }
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(outside.join("saves")).unwrap().count(), 1);
+            assert_eq!(fs::read(outside.join("saves/slot")).unwrap(), b"untouched");
+        }
+    }
+}

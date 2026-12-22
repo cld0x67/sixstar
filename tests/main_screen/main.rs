@@ -20,6 +20,7 @@ mod paths;
 mod picture;
 mod places;
 mod playing;
+mod saves;
 mod settings;
 mod sizes;
 mod stars;

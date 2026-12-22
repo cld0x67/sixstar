@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use config::Config;
-pub use config::{CONFIG_FILE, CONFIG_LIMIT, ConfigProblem};
+pub use config::{CONFIG_FILE, CONFIG_LIMIT, ConfigProblem, title_id};
 
 /// The most directory entries one search reads before it stops.
 pub const ENTRY_LIMIT: usize = 20_000;
@@ -758,14 +758,14 @@ fn folder_above(folder: &Path) -> Option<&Path> {
 /// What the file is, so that two names of one file count once: of the link itself, on Unix the
 /// device and inode, on Windows the volume serial number and the file index.
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
     fs::symlink_metadata(path).map(|metadata| (metadata.dev(), metadata.ino()))
 }
 
 /// The file is opened for no access, as `symlink_metadata` opens it: a cloud drive is not asked
 /// for its bytes, and a file this user may not read has an identity too.
 #[cfg(windows)]
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::windows::fs::OpenOptionsExt;
 
     /// Lets a folder be opened.

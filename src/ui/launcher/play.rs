@@ -45,7 +45,7 @@ pub(super) enum Told {
     Started(Started),
     Reach(Reach),
     Status(Status),
-    Ended(Outcome),
+    Ended(Outcome, Option<String>),
     /// The Windows folder is new, and these were kept.
     Reset(Vec<Kept>),
     /// Wine's settings window was closed.
@@ -77,6 +77,7 @@ pub(super) struct Job {
     pub(super) number: u64,
     pub(super) kind: Kind,
     pub(super) data: DataFolder,
+    pub(super) saves: Option<crate::engine::saves::Saves>,
     pub(super) files: Files,
     pub(super) host: Host,
     pub(super) cancel: Cancel,
@@ -100,7 +101,7 @@ impl Job {
         };
         // Let go of this job's copy of the data folder's claim before the launcher hears it ended;
         // the launcher's own copy goes when it finishes the job.
-        drop(self.data);
+        drop((self.data, self.saves));
         deliver(
             &self.sender,
             Message::Job(self.number, told.unwrap_or_else(Told::Failed)),
@@ -147,7 +148,10 @@ impl Job {
 
     /// Gets the start ready, starts the game as `--play` does and watches it until it ends.
     fn play(&self) -> Result<Told, String> {
-        let ready = self.prepare()?;
+        let saves = self.saves.as_ref().expect("Play holds the chosen saves");
+        saves.check().map_err(|error| self.save_error(&error))?;
+        let mut ready = self.prepare()?;
+        ready.saves = saves.root();
         let (Some(game_folder), Some(exe)) = (&self.settings.game_folder, &self.settings.game_exe)
         else {
             return Err(words::FAULT.to_owned());
@@ -201,6 +205,16 @@ impl Job {
         let (sender, number) = (self.sender.clone(), self.number);
         let told =
             Box::new(move |reach| deliver(&sender, Message::Job(number, Told::Reach(reach))));
+        let build = crate::engine::saves::Build::chosen(&self.files, &self.updates);
+        let session = saves
+            .before(&build, self.settings.automatic_backups)
+            .map_err(|error| self.save_error(&error))?;
+        if self.cancel.is_cancelled() {
+            return Err(words::setup_error(
+                &setup::SetupError::Cancelled,
+                &self.known(),
+            ));
+        }
         let mut game = (self.calls.start)(&start, &desktop, told).map_err(|error| {
             self.failed(
                 "the start",
@@ -208,6 +222,9 @@ impl Job {
                 words::game_error(&error, &self.known()),
             )
         })?;
+        if let Err(error) = session.started() {
+            (self.log)(&format!("keeping the version played: {error}"));
+        }
         // As `--play` does: what started is what the person keeps. When the folder cannot keep it,
         // the list in use names the next start, as when the time of a check cannot be saved.
         let kept = if self.files.build.is_some() {
@@ -236,7 +253,21 @@ impl Job {
             }
             thread::sleep(watch::INTERVAL);
         }
-        Ok(Told::Ended(game.wait()))
+        let outcome = game.wait();
+        let notice = match session.ended() {
+            Ok(Some(_)) => Some(super::saves::BACKED_UP.to_owned()),
+            Ok(None) => None,
+            Err(error) => Some(self.save_error(&error)),
+        };
+        Ok(Told::Ended(outcome, notice))
+    }
+
+    fn save_error(&self, error: &crate::engine::saves::Error) -> String {
+        let message = match error {
+            crate::engine::saves::Error::Busy => words::ALREADY_RUNNING,
+            other => super::saves::problem(other),
+        };
+        self.failed("the saves", error, message.to_owned())
     }
 
     /// The settings of the preset the person chose, or else of the one for this computer, with the

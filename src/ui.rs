@@ -5,6 +5,7 @@ mod launcher;
 mod pages;
 #[cfg(target_os = "linux")]
 mod portal;
+mod saves;
 mod screen;
 mod view;
 mod words;
@@ -25,6 +26,7 @@ pub use launcher::{
 };
 #[cfg(target_os = "linux")]
 pub use portal::{Choice, Portal, PortalError};
+pub use saves::{BackupRow, SaveAction, SaveState, SavesPage};
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildSource, BuildWork, Builds, Ending, Event,
     ExtraFolder, FolderSettings, Getting, INTERFACE_SIZES, LogLines, LogText, Logs, Match, More,

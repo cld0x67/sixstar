@@ -25,6 +25,9 @@ use sixstar::engine::state::{DataFolder, Settings};
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Phase, Progress, Running, Screen, Stage, Step};
 
+#[path = "saves.rs"]
+mod saves;
+
 use crate::trees::{Kind, Trees};
 use crate::{FakeCheck, Home, Run, Setup as Parts};
 
@@ -206,7 +209,7 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
     for folder in [
         "game/prefix",
         "game/data",
-        "game/cache",
+        "game/cache/larp",
         "game/umu",
         "logs",
         "tools/.setup/larp/1/bin/shader-replace",
@@ -239,7 +242,7 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
         umu_folders: data.join("game/umu"),
         prefix: data.join("game/prefix"),
         saves: data.join("game/data"),
-        caches: data.join("game/cache"),
+        caches: data.join("game/cache/larp"),
     }
 }
 

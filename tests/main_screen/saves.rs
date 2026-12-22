@@ -1,0 +1,186 @@
+use std::fs;
+use std::path::Path;
+
+use sixstar::ui::{BackupRow, Event, Page, SaveAction, SaveState, SavesPage, Screen};
+use slint::platform::Key;
+
+use crate::common::screens::{self, SIZES};
+use crate::harness::{FakeCheck, Home, Run};
+use crate::opened::Opened;
+
+fn page() -> Screen {
+    Screen {
+        page: Page::Saves,
+        saves: SavesPage {
+            request: 37,
+            state: SaveState::Ready,
+            build: "Alpine".into(),
+            stored: vec!["Alpine".into()],
+            rows: vec![
+                BackupRow {
+                    id: "later".into(),
+                    date: "2024-02-29 12:34:56 UTC".into(),
+                    bytes: 1_500_000,
+                    detail: "After playing Alpine v5".into(),
+                    set: "Shared saves".into(),
+                },
+                BackupRow {
+                    id: "earlier".into(),
+                    date: "2024-02-28 11:23:45 UTC".into(),
+                    bytes: 42,
+                    detail: "Before Alpine v4".into(),
+                    set: "Alpine saves".into(),
+                },
+            ],
+            ..SavesPage::default()
+        },
+        ..screens::found()
+    }
+}
+
+#[test]
+fn the_question_keeps_its_receipt_and_cancel_returns_to_the_same_row() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    let target = "Restore Alpine saves from 2024-02-28 11:23:45 UTC";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/saves");
+    fs::create_dir_all(&dir).unwrap();
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        let capture = |name: &str| {
+            opened.settle();
+            opened.assert_tidy_in_view(name);
+            opened
+                .headless
+                .picture(width, height)
+                .write(&dir.join(format!("{name}-{width}x{height}.ppm")));
+        };
+        opened.display(&page());
+        capture("backups");
+        for key in [Key::Escape, Key::Return] {
+            opened.tab_to(target);
+            opened.headless.press(Key::Return);
+            capture("restore");
+            assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+            let mut next = page();
+            next.saves.request += 1;
+            opened.display(&next);
+            opened.headless.press(key);
+            opened.settle();
+            assert_eq!(opened.focused().as_deref(), Some(target));
+            assert_eq!(opened.events(), []);
+            opened.display(&page());
+        }
+        opened.invoke(target);
+        opened.settle();
+        let mut next = page();
+        next.saves.rows.reverse();
+        next.saves.request += 1;
+        opened.display(&next);
+        opened.invoke("Restore");
+        assert_eq!(
+            opened.events(),
+            [Event::Saves(37, SaveAction::Restore("earlier".into()))]
+        );
+        next.saves.rows.clear();
+        opened.display(&next);
+        capture("empty");
+        next.saves.state = SaveState::Failed;
+        next.saves.notice =
+            Some("Not enough room for the backup. Free up space and try again.".into());
+        opened.display(&next);
+        capture("failed");
+    }
+}
+
+#[test]
+fn cancelling_a_rotated_receipt_returns_to_the_manual_action() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    for key in [Key::Escape, Key::Return] {
+        opened.display(&page());
+        opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
+        let mut rotated = page();
+        rotated.saves.rows.pop();
+        rotated.saves.request += 1;
+        opened.display(&rotated);
+        assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+        opened.headless.press(key);
+        opened.settle();
+        assert_eq!(opened.focused().as_deref(), Some("Back up now"));
+        assert_eq!(opened.events(), []);
+    }
+}
+
+#[test]
+fn cancelling_during_refresh_returns_to_an_enabled_control() {
+    let opened = Opened::new(&page(), SIZES[0]);
+    for (state, target) in [
+        (SaveState::Missing, "Back up after each game"),
+        (SaveState::Failed, "Try again"),
+        (SaveState::Reading, "Saves"),
+        (SaveState::Working, "Saves"),
+        (SaveState::Playing, "Saves"),
+    ] {
+        for key in [Key::Escape, Key::Return] {
+            opened.display(&page());
+            opened.invoke("Restore Alpine saves from 2024-02-28 11:23:45 UTC");
+            opened.settle();
+            let mut next = page();
+            next.saves.request += 1;
+            next.saves.state = state.clone();
+            if state == SaveState::Missing {
+                next.saves.rows.clear();
+            }
+            opened.display(&next);
+            assert_eq!(opened.focused().as_deref(), Some("Cancel"));
+            opened.headless.press(key);
+            opened.settle();
+            assert_eq!(opened.focused().as_deref(), Some(target), "{state:?}");
+            assert_eq!(opened.events(), []);
+        }
+    }
+}
+
+#[test]
+fn pointer_accessible_action_and_keyboard_reach_real_worker_and_storage() {
+    let home = Home::new("save-controls");
+    let mut settings = home.settings();
+    settings.game_folder = Some(home.game_folder("trail"));
+    settings.game_exe = Some(home.exe("trail/game.exe"));
+    settings.save(&home.folders().config).unwrap();
+    let folder = home.folders().data.join("game/data/00000000/saves");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("slot"), b"first").unwrap();
+    let mut run = Run::start(&home, &FakeCheck::default());
+    run.handle(Event::OpenSaves);
+    let shown = run.until("initial inventory", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    let opened = Opened::new(&shown, SIZES[1]);
+    let send = || {
+        let [event]: [Event; 1] = opened.events().try_into().expect("exactly one event");
+        run.handle(event);
+    };
+    let auto = opened.control("Back up after each game");
+    opened
+        .headless
+        .click((auto.edges.left + 8.0, auto.edges.centre().1));
+    send();
+    let next = run.until("automatic off", |screen| !screen.saves.automatic);
+    assert!(!home.settings().automatic_backups);
+    opened.display(&next);
+    opened.invoke("Back up now");
+    for event in opened.events() {
+        run.handle(event);
+    }
+    let backed = run.until("new manual receipt", |screen| screen.saves.rows.len() == 1);
+    assert_eq!(backed.saves.rows[0].bytes, 5);
+    opened.display(&backed);
+    opened.tab_to("Separate saves for larp (official)");
+    opened.headless.press(Key::Space);
+    for event in opened.events() {
+        run.handle(event);
+    }
+    let separate = run.until("private set selected", |screen| screen.saves.private);
+    assert_eq!(separate.saves.state, SaveState::Ready);
+    assert!(home.settings().uses_private_saves(&home.folders().data, 0));
+}

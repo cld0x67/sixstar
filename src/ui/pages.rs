@@ -33,6 +33,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
         }
         Page::Logs => view.set_page(PageView::Logs),
     }
+    super::saves::display(window, &screen.saves);
     show_builds(&window.global::<BuildsView<'_>>(), &screen.builds);
     show_more(&view, &screen.more);
     show_unsaved(&view, screen);
@@ -367,6 +368,7 @@ fn section(view: SectionView) -> Section {
 
 /// Calls `report` for everything a person does on these pages.
 pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
+    super::saves::on_event(window, report);
     let view = window.global::<SettingsView<'_>>();
     let with = |make: fn() -> Event| {
         let report = Rc::clone(report);

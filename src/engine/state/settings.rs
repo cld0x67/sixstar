@@ -93,6 +93,10 @@ pub struct Settings {
     /// the person answered with install: it is asked once per build.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub warned_builds: BTreeSet<String>,
+    /// A choice follows the resolved data folder, not the spelling in the picker.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    private_saves: Vec<PrivateSaves>,
+    pub automatic_backups: bool,
     /// The data folder a launcher claimed last: one the person chose that is gone later lay on a
     /// drive that is not there, and is not made anew in its place.
     #[serde(with = "optional_path_bytes", skip_serializing_if = "Option::is_none")]
@@ -131,6 +135,8 @@ impl Default for Settings {
             start_maximized: false,
             build: None,
             warned_builds: BTreeSet::new(),
+            private_saves: Vec::new(),
+            automatic_backups: true,
             used_data_folder: None,
             earlier_data_folders: Vec::new(),
             unknown: Map::new(),
@@ -138,7 +144,42 @@ impl Default for Settings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PrivateSaves {
+    #[serde(with = "path_bytes")]
+    folder: PathBuf,
+    title: u32,
+    build: Option<String>,
+}
+
 impl Settings {
+    /// A missing choice, including an older settings file, means shared progress.
+    pub fn uses_private_saves(&self, folder: &Path, title: u32) -> bool {
+        self.private_saves.iter().any(|choice| {
+            choice.folder == folder && choice.title == title && choice.build == self.build
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_private_saves(&self, folder: &Path) -> bool {
+        self.private_saves
+            .iter()
+            .any(|choice| choice.folder == folder && choice.build == self.build)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn choose_saves(&mut self, folder: &Path, title: u32, private: bool) {
+        let choice = PrivateSaves {
+            folder: folder.to_owned(),
+            title,
+            build: self.build.clone(),
+        };
+        self.private_saves.retain(|old| *old != choice);
+        if private {
+            self.private_saves.push(choice);
+        }
+    }
+
     /// Reads the settings file. A missing file gives the defaults and writes nothing; a file that
     /// cannot be read as settings gives the defaults and the reason and is left where it is, for
     /// the caller to move aside once it holds both folders.
@@ -184,6 +225,17 @@ impl Settings {
         let path = config_folder.join(FILE);
         self.write(config_folder)
             .map_err(|source| SaveError::Io { path, source })
+    }
+
+    /// A folder left behind is still private even if an extra folder points back into it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn other_data_folders(&self, current: &Path) -> Vec<PathBuf> {
+        self.used_data_folder
+            .iter()
+            .chain(&self.earlier_data_folders)
+            .filter(|folder| *folder != current)
+            .cloned()
+            .collect()
     }
 
     /// Whether a launcher has claimed this resolved data folder, so that it holds the person's

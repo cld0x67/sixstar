@@ -360,8 +360,11 @@ fn real_paths_and_settings_reach_larp_exactly() {
         "argument --execute".to_owned(),
         "argument --console".to_owned(),
         "argument series-s".to_owned(),
-        format!("variable LARP_CACHE_DIR={}", win(&ready.caches)),
-        format!("variable LARP_DATA_DIR={}", win(&ready.saves)),
+        format!(
+            "variable LARP_CACHE_DIR={}",
+            win(&data.join("game/cache/larp"))
+        ),
+        format!("variable LARP_DATA_DIR={}", win(&data.join("game/data"))),
         "variable LARP_DSTORAGE_CACHE_GB=64".to_owned(),
         "variable LARP_DSTORAGE_STAGING_MB=128".to_owned(),
         "variable LARP_DSTORAGE_WORKERS=8".to_owned(),

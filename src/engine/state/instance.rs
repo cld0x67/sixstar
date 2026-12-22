@@ -7,14 +7,16 @@
 //! the data folder's. The data folder's claim is a lock file inside it on every system, because
 //! that folder is the person's to move.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+#[cfg(not(target_os = "linux"))]
+use std::fs::OpenOptions;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::iter;
 #[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::net::{SocketAddr, UnixListener};
@@ -136,7 +138,11 @@ fn fingerprint(path: &Path) -> u64 {
 
 #[derive(Debug)]
 pub(super) struct DataClaim {
-    _file: File,
+    file: File,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) root: (u64, u64),
+    #[cfg(any(target_os = "linux", windows))]
+    pub(super) saving: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Whether a launcher has claimed the data folder before: the lock file stays after the claim.
@@ -147,7 +153,11 @@ pub(super) fn was_claimed(data_folder: &Path) -> bool {
 /// Whether another launcher holds the data folder now. Only reads: it is asked before the folder
 /// is judged, which may never let anything be written there.
 pub(super) fn held_by_another(data_folder: &Path) -> bool {
-    File::open(data_folder.join(LOCK_FILE))
+    let path = data_folder.join(LOCK_FILE);
+    if !path.symlink_metadata().is_ok_and(|entry| entry.is_file()) {
+        return false;
+    }
+    File::open(path)
         .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
 }
 
@@ -160,18 +170,29 @@ impl DataClaim {
         let lock = data_folder.join(LOCK_FILE);
         // Where a launcher has been, one may be running, and a refusal must leave no lock file
         // behind; the probes leave no file behind in either phase.
+        #[cfg(any(target_os = "linux", windows))]
+        let claimed_before = crate::engine::saves::file_or_missing(&lock)
+            .map_err(|source| data_folder_error(data_folder, source))?;
+        #[cfg(not(any(target_os = "linux", windows)))]
         let claimed_before = lock.exists();
         if !claimed_before {
             check_takes_new_files(data_folder)?;
             check_makes_links(data_folder, link)?;
         }
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let file = options
-            .open(lock)
+        #[cfg(any(target_os = "linux", windows))]
+        let root = crate::engine::saves::root_id(data_folder)
             .map_err(|source| data_folder_error(data_folder, source))?;
+        #[cfg(any(target_os = "linux", windows))]
+        let file = crate::engine::saves::lock_file(&lock, true);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(lock);
+        let file = file.map_err(|source| data_folder_error(data_folder, source))?;
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -187,7 +208,38 @@ impl DataClaim {
             check_takes_new_files(data_folder)?;
             check_makes_links(data_folder, link)?;
         }
-        Ok(Self { _file: file })
+        let claim = Self {
+            file,
+            #[cfg(any(target_os = "linux", windows))]
+            root,
+            #[cfg(any(target_os = "linux", windows))]
+            saving: std::sync::Arc::default(),
+        };
+        claim
+            .verify(data_folder)
+            .map_err(|source| data_folder_error(data_folder, source))?;
+        Ok(claim)
+    }
+
+    pub(super) fn verify(&self, folder: &Path) -> io::Result<()> {
+        let path = folder.join(LOCK_FILE);
+        #[cfg(any(target_os = "linux", windows))]
+        let same = self.root == crate::engine::saves::root_id(folder)?
+            && crate::engine::saves::lock_matches(&path, &self.file)?;
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let same = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = path.symlink_metadata()?;
+            let held = self.file.metadata()?;
+            metadata.is_file()
+                && metadata.nlink() == 1
+                && metadata.dev() == held.dev()
+                && metadata.ino() == held.ino()
+        };
+        if !same {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 }
 

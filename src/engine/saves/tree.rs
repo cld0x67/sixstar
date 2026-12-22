@@ -1,0 +1,606 @@
+//! A record is evidence, never a list of paths to open. Every operation takes one name in a
+//! held directory. Rechecking identity detects a stale selection; it does not confine a syscall.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+use aws_lc_rs::digest;
+#[cfg(target_os = "linux")]
+use linux::{Folder, identity};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(windows)]
+use windows::{Folder, identity};
+
+#[cfg(test)]
+use super::switch::tests::safety::{Step, at};
+use super::{Error, Result};
+use crate::engine::fetch::Sha256;
+use crate::engine::state::DataFolder;
+
+const MAX_RECORD: u64 = 16 << 20;
+const MAX_ENTRIES: usize = 65_536;
+const MAX_DEPTH: usize = 64;
+type Identity = (u64, u64);
+
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    New,
+    Lock,
+    Probe,
+}
+
+#[derive(Clone, Copy)]
+enum Move {
+    Directory,
+    File,
+    ReplaceFile,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Entry {
+    id: Identity,
+    directory: bool,
+    bytes: u64,
+}
+
+impl Entry {
+    fn read(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        #[cfg(windows)]
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if !metadata.is_dir() {
+            #[cfg(unix)]
+            let links = metadata.nlink();
+            #[cfg(windows)]
+            let links = winapi_util::file::information(file)?.number_of_links();
+            if !metadata.is_file() || links != 1 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        Ok(Self {
+            id: identity(file)?,
+            directory: metadata.is_dir(),
+            bytes: metadata.len(),
+        })
+    }
+}
+
+/// The claim outlives a turn. Children may legitimately have changed between turns, but never
+/// between two uses of a directory in one turn, except at our own renames and removals.
+#[derive(Debug)]
+pub(super) struct Disk {
+    path: PathBuf,
+    root: Folder,
+    claim: Option<DataFolder>,
+    game: std::sync::OnceLock<Identity>,
+    seen: Mutex<BTreeMap<PathBuf, Identity>>,
+}
+
+impl Disk {
+    fn open(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            root: Folder::root(path)?,
+            claim: None,
+            game: std::sync::OnceLock::new(),
+            seen: Mutex::default(),
+        })
+    }
+
+    pub(super) fn claimed(data: &DataFolder) -> io::Result<Self> {
+        let mut disk = Self::open(data.path())?;
+        disk.claim = Some(data.clone());
+        disk.check()?;
+        Ok(disk)
+    }
+
+    pub(super) fn begin(&self) -> io::Result<()> {
+        self.check()?;
+        self.seen.lock().expect("save turn poisoned").clear();
+        Ok(())
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if Folder::root(&self.path)?.id()? != self.root.id()? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some(data) = &self.claim {
+            data.verify_save_root(self.root.id()?)?;
+        }
+        if let Some(expected) = self.game.get()
+            && self
+                .root
+                .entry(OsStr::new(crate::engine::launch::lock::FILE))?
+                .id
+                != *expected
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn game_lock(&self) -> io::Result<File> {
+        let path = Path::new(crate::engine::launch::lock::FILE);
+        let file = open_lock(&self.root, path, true)?;
+        let id = identity(&file)?;
+        if *self.game.get_or_init(|| id) != id {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(file)
+    }
+
+    fn remember(&self, path: &Path, id: Identity) -> Result<()> {
+        let mut seen = self.seen.lock().expect("save turn poisoned");
+        if *seen.entry(path.to_owned()).or_insert(id) != id {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    fn forget(&self, path: &Path) {
+        self.seen
+            .lock()
+            .expect("save turn poisoned")
+            .retain(|known, _| !known.starts_with(path));
+    }
+
+    fn folder(&self, path: &Path) -> Result<Folder> {
+        self.check()?;
+        let relative = path.strip_prefix(&self.path).map_err(|_| Error::Unsafe)?;
+        let mut current = self.path.clone();
+        let mut folder = self.root.below(Path::new(""))?;
+        for part in relative.components() {
+            let Component::Normal(name) = part else {
+                return Err(Error::Unsafe);
+            };
+            current.push(name);
+            folder = folder.below(Path::new(name))?;
+            self.remember(&current, folder.id()?)?;
+        }
+        Ok(folder)
+    }
+
+    pub(super) fn id(&self, path: &Path) -> Result<Identity> {
+        Ok(self.folder(path)?.id()?)
+    }
+
+    fn entry(&self, path: &Path) -> Result<Option<Entry>> {
+        let parent = self.folder(parent(path)?)?;
+        match parent.entry(name(path)?) {
+            Ok(entry) => {
+                if entry.directory {
+                    self.remember(path, entry.id)?;
+                }
+                Ok(Some(entry))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if self
+                    .seen
+                    .lock()
+                    .expect("save turn poisoned")
+                    .contains_key(path)
+                {
+                    return Err(Error::Changed);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn directory(&self, path: &Path) -> Result<bool> {
+        match self.entry(path)? {
+            Some(entry) if entry.directory => Ok(true),
+            Some(_) => Err(Error::Unsafe),
+            None => Ok(false),
+        }
+    }
+
+    pub(super) fn file(&self, path: &Path) -> Result<bool> {
+        match self.entry(path)? {
+            Some(entry) if !entry.directory => Ok(true),
+            Some(_) => Err(Error::Unsafe),
+            None => Ok(false),
+        }
+    }
+
+    pub(super) fn children(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let folder = self.folder(path)?;
+        folder
+            .names()?
+            .into_iter()
+            .map(|part| {
+                if Path::new(&part).file_name() != Some(part.as_os_str()) {
+                    return Err(Error::Unsafe);
+                }
+                #[cfg(windows)]
+                if part
+                    .to_str()
+                    .is_none_or(|name| name.ends_with([' ', '.']) || name.contains(':'))
+                {
+                    return Err(Error::Unsafe);
+                }
+                Ok(path.join(part))
+            })
+            .collect()
+    }
+
+    pub(super) fn missing(&self, path: &Path) -> Result<Option<PathBuf>> {
+        let mut current = self.path.clone();
+        let relative = path.strip_prefix(&self.path).map_err(|_| Error::Unsafe)?;
+        for part in relative.components() {
+            let Component::Normal(name) = part else {
+                return Err(Error::Unsafe);
+            };
+            current.push(name);
+            if !self.directory(&current)? {
+                return Ok(Some(current));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn ensure(&self, path: &Path) -> Result<()> {
+        while let Some(next) = self.missing(path)? {
+            self.create(&next)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn create(&self, path: &Path) -> Result<()> {
+        let folder = self.folder(parent(path)?)?;
+        #[cfg(test)]
+        at(Step::Create, path)?;
+        folder.create(name(path)?)?;
+        folder.sync()?;
+        self.remember(path, folder.below(Path::new(name(path)?))?.id()?)?;
+        self.folder(path)?;
+        Ok(())
+    }
+
+    fn new_file(&self, path: &Path) -> Result<File> {
+        let folder = self.folder(parent(path)?)?;
+        #[cfg(test)]
+        at(Step::Create, path)?;
+        let file = folder.open(name(path)?, Access::New)?;
+        if self.entry(path)? != Some(Entry::read(&file)?) {
+            return Err(Error::Changed);
+        }
+        Ok(file)
+    }
+
+    fn read_file(&self, path: &Path, entry: Entry) -> Result<File> {
+        if entry.directory {
+            return Err(Error::Unsafe);
+        }
+        let folder = self.folder(parent(path)?)?;
+        #[cfg(test)]
+        at(Step::Read, path)?;
+        let file = folder.open(name(path)?, Access::Read)?;
+        if Entry::read(&file)? != entry || self.entry(path)? != Some(entry) {
+            return Err(Error::Changed);
+        }
+        Ok(file)
+    }
+
+    pub(super) fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+        self.move_entry(from, to, Move::Directory)
+    }
+
+    pub(super) fn rename_file(&self, from: &Path, to: &Path) -> Result<()> {
+        self.move_entry(from, to, Move::File)
+    }
+
+    pub(super) fn replace_file(&self, from: &Path, to: &Path) -> Result<()> {
+        self.file(to)?;
+        self.move_entry(from, to, Move::ReplaceFile)
+    }
+
+    fn move_entry(&self, from: &Path, to: &Path, kind: Move) -> Result<()> {
+        let entry = self.entry(from)?.ok_or(Error::Changed)?;
+        if entry.directory != matches!(kind, Move::Directory) {
+            return Err(Error::Unsafe);
+        }
+        let replace = matches!(kind, Move::ReplaceFile);
+        let source = self.folder(parent(from)?)?;
+        let target = self.folder(parent(to)?)?;
+        #[cfg(test)]
+        at(Step::BeforeRename, to)?;
+        source.rename(name(from)?, &target, name(to)?, replace)?;
+        self.forget(from);
+        if entry.directory {
+            self.remember(to, entry.id)?;
+        }
+        #[cfg(test)]
+        at(Step::Renamed, to)?;
+        target.sync()?;
+        source.sync()?;
+        if self.entry(to)?.is_none_or(|now| now.id != entry.id) {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_file(&self, path: &Path) -> Result<()> {
+        if self.file(path)? {
+            self.unlink(path, false)?;
+        }
+        Ok(())
+    }
+
+    fn unlink(&self, path: &Path, directory: bool) -> Result<()> {
+        let folder = self.folder(parent(path)?)?;
+        if self
+            .entry(path)?
+            .is_none_or(|entry| entry.directory != directory)
+        {
+            return Err(Error::Changed);
+        }
+        #[cfg(test)]
+        at(Step::Unlink, path)?;
+        folder.unlink(name(path)?, directory)?;
+        if directory {
+            self.forget(path);
+        }
+        #[cfg(test)]
+        at(Step::Removed, path)?;
+        folder.sync()?;
+        self.folder(parent(path)?)?;
+        Ok(())
+    }
+
+    pub(super) fn remove_empty(&self, path: &Path) -> Result<()> {
+        self.unlink(path, true)
+    }
+
+    pub(super) fn remove(&self, path: &Path) -> Result<()> {
+        if self.directory(path)? {
+            let tree = Tree::read(self, path)?;
+            for (relative, stamp) in tree.0.into_iter().rev() {
+                self.unlink(&path.join(relative), stamp.is_none())?;
+            }
+            self.remove_empty(path)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn record<T: Serialize>(&self, path: &Path, value: &T) -> Result<Sha256> {
+        let bytes = serde_json::to_vec(value).map_err(|_| Error::Integrity)?;
+        if bytes.len() as u64 > MAX_RECORD {
+            return Err(Error::Integrity);
+        }
+        let mut file = self.new_file(path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if self.read(path)? != bytes {
+            return Err(Error::Integrity);
+        }
+        self.folder(parent(path)?)?.sync()?;
+        Ok(hash(&bytes))
+    }
+
+    fn read(&self, path: &Path) -> Result<Vec<u8>> {
+        let entry = self.entry(path)?.ok_or(Error::Integrity)?;
+        let mut bytes = Vec::new();
+        self.read_file(path, entry)?
+            .take(MAX_RECORD + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_RECORD || bytes.len() as u64 != entry.bytes {
+            return Err(Error::Integrity);
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn load<T: DeserializeOwned>(&self, path: &Path) -> Result<(T, Sha256)> {
+        let bytes = self.read(path)?;
+        let value = serde_json::from_slice(&bytes).map_err(|_| Error::Integrity)?;
+        Ok((value, hash(&bytes)))
+    }
+}
+
+pub(super) fn parent(path: &Path) -> Result<&Path> {
+    path.parent().ok_or(Error::Unsafe)
+}
+
+fn name(path: &Path) -> Result<&OsStr> {
+    path.file_name().ok_or(Error::Unsafe)
+}
+
+pub(crate) fn root_id(data: &Path) -> io::Result<Identity> {
+    Folder::root(data)?.id()
+}
+
+pub(crate) fn lock_file(path: &Path, create: bool) -> io::Result<File> {
+    let folder = Folder::root(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    open_lock(&folder, path, create)
+}
+
+fn open_lock(folder: &Folder, path: &Path, create: bool) -> io::Result<File> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let previous = match folder.entry(name) {
+        Ok(entry) if entry.directory => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(entry) => Some(entry.id),
+        Err(error) if create && error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let file = folder.open(name, if create { Access::Lock } else { Access::Probe })?;
+    let entry = Entry::read(&file)?;
+    if entry.directory
+        || previous.is_some_and(|before| before != entry.id)
+        || folder.entry(name)?.id != entry.id
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+pub(crate) fn lock_matches(path: &Path, file: &File) -> io::Result<bool> {
+    let folder = Folder::root(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(folder.entry(name)?.id == identity(file)?)
+}
+
+pub(crate) fn file_or_missing(path: &Path) -> io::Result<bool> {
+    let folder = Folder::root(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    match folder.entry(name) {
+        Ok(entry) if entry.directory => Err(io::ErrorKind::InvalidData.into()),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn prepare_folder(data: &Path, path: &Path) -> io::Result<()> {
+    Disk::open(data)?.ensure(path).map_err(|error| match error {
+        Error::File(source) => source,
+        other => io::Error::other(other),
+    })
+}
+
+pub(crate) fn require_folder(data: &Path, path: &Path) -> io::Result<()> {
+    Disk::open(data)?
+        .folder(path)
+        .map(drop)
+        .map_err(io::Error::other)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Tree(BTreeMap<PathBuf, Option<Stamp>>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stamp {
+    bytes: u64,
+    sha256: Sha256,
+}
+
+impl Tree {
+    pub(super) fn read(disk: &Disk, root: &Path) -> Result<Self> {
+        Self::walk(disk, root, None)
+    }
+
+    pub(super) fn copy(disk: &Disk, source: &Path, target: &Path) -> Result<Self> {
+        disk.create(target)?;
+        let original = Self::walk(disk, source, Some(target))?;
+        original.verify(disk, target)?;
+        original.verify(disk, source)?;
+        Ok(original)
+    }
+
+    pub(super) fn verify(&self, disk: &Disk, path: &Path) -> Result<()> {
+        if Self::read(disk, path)? != *self {
+            return Err(Error::Integrity);
+        }
+        Ok(())
+    }
+
+    pub(super) fn size(&self) -> Result<u64> {
+        self.0.values().flatten().try_fold(0_u64, |sum, stamp| {
+            sum.checked_add(stamp.bytes).ok_or(Error::Integrity)
+        })
+    }
+
+    pub(super) fn progress(&self) -> bool {
+        self.0.iter().any(|(name, file)| {
+            name.starts_with("saves") && name != Path::new("saves") && file.is_some()
+        })
+    }
+
+    fn walk(disk: &Disk, root: &Path, copy: Option<&Path>) -> Result<Self> {
+        if !disk.directory(root)? {
+            return Err(Error::Integrity);
+        }
+        let mut entries = BTreeMap::new();
+        let mut todo = vec![root.to_owned()];
+        while let Some(folder) = todo.pop() {
+            for source in disk.children(&folder)? {
+                let relative = source.strip_prefix(root).map_err(|_| Error::Unsafe)?;
+                if entries.len() >= MAX_ENTRIES
+                    || relative.components().count() > MAX_DEPTH
+                    || relative.to_str().is_none()
+                {
+                    return Err(Error::Unsafe);
+                }
+                let entry = disk.entry(&source)?.ok_or(Error::Changed)?;
+                let target = copy.map(|path| path.join(relative));
+                let stamp = if entry.directory {
+                    if let Some(path) = target {
+                        disk.create(&path)?;
+                    }
+                    todo.push(source.clone());
+                    None
+                } else {
+                    let mut file = disk.read_file(&source, entry)?;
+                    let mut output = target
+                        .as_deref()
+                        .map(|path| disk.new_file(path))
+                        .transpose()?;
+                    let mut hash = digest::Context::new(&digest::SHA256);
+                    let mut buffer = [0; 16 * 1024];
+                    let mut bytes = 0_u64;
+                    loop {
+                        let count = file.read(&mut buffer)?;
+                        if count == 0 {
+                            break;
+                        }
+                        let piece = &buffer[..count];
+                        bytes = bytes.checked_add(count as u64).ok_or(Error::Integrity)?;
+                        hash.update(piece);
+                        if let Some(out) = &mut output {
+                            out.write_all(piece)?;
+                        }
+                    }
+                    if bytes != entry.bytes || Entry::read(&file)? != entry {
+                        return Err(Error::Integrity);
+                    }
+                    if let Some(out) = output {
+                        out.sync_all()?;
+                    }
+                    Some(Stamp {
+                        bytes,
+                        sha256: sha(hash.finish()),
+                    })
+                };
+                if entries.insert(relative.to_owned(), stamp).is_some() {
+                    return Err(Error::Integrity);
+                }
+            }
+            if let Some(target) = copy {
+                let relative = folder.strip_prefix(root).map_err(|_| Error::Unsafe)?;
+                disk.folder(&target.join(relative))?.sync()?;
+            }
+        }
+        Ok(Self(entries))
+    }
+}
+
+fn sha(value: digest::Digest) -> Sha256 {
+    let mut bytes = [0; 32];
+    bytes.copy_from_slice(value.as_ref());
+    bytes.into()
+}
+
+fn hash(bytes: &[u8]) -> Sha256 {
+    sha(digest::digest(&digest::SHA256, bytes))
+}

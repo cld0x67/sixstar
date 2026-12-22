@@ -117,6 +117,13 @@ pub(super) fn add(
         layout.bind("--ro-bind", wayland, &runtime.join("wayland-0"));
     }
     layout.folders(mounts);
+    if sandbox.saves.private.is_some() {
+        // Keep the shared mount point visible but empty and read-only. Nothing in the private
+        // set is mounted below this writable parent.
+        let shared = sandbox.game.join("data");
+        layout.command.arg("--tmpfs").arg(&shared);
+        layout.command.arg("--remount-ro").arg(shared);
+    }
     layout.command.args(["--remount-ro", "/"]);
 
     layout.command.arg("--clearenv");

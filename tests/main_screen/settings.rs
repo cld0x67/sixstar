@@ -1282,14 +1282,24 @@ fn screen_reader_finds_every_control_of_every_page_and_question() {
     ]
     .concat();
     check("Logs", &logs);
-    // The switch of a place still to come stands off and says so.
     let saves = Screen {
         page: Page::Saves,
         ..screens::found()
     };
     opened.display(&saves);
     let switch = opened.control("Back up after each game");
-    assert_eq!((switch.role, switch.checked), (Switch, Some(false)));
+    assert_eq!(
+        (switch.role, switch.checked, switch.enabled),
+        (Switch, Some(true), true)
+    );
+    opened.invoke(&switch.name);
+    assert_eq!(
+        opened.events(),
+        [sixstar::ui::Event::Saves(
+            0,
+            sixstar::ui::SaveAction::Automatic(false)
+        )]
+    );
 }
 
 #[test]

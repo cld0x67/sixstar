@@ -3,17 +3,15 @@
 //! The lock lies in the data folder itself, which the sandbox never shows, so the game cannot hold
 //! or remove it.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-const FILE: &str = "game.lock";
+pub(crate) const FILE: &str = "game.lock";
 /// A process that another thread of the launcher forks holds a copy of the lock's file until it
 /// starts its own program, a game for as long as it runs. A lock still taken after these tries is
 /// a game's.
@@ -24,22 +22,24 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(5);
 /// holds it ends: the launcher, and umu for a game without the sandbox, which outlives a launcher
 /// that is killed. On Windows the launcher alone holds it, as its job ends the game with it.
 #[derive(Debug)]
-pub(super) struct GameLock {
-    #[cfg_attr(
-        windows,
-        expect(
-            dead_code,
-            reason = "held for its lock alone, which ends when it closes"
-        )
-    )]
+pub(crate) struct GameLock {
     file: File,
 }
 
 impl GameLock {
     /// `None` while another start holds it, in this launcher or another.
-    pub(super) fn take(data_folder: &Path) -> io::Result<Option<Self>> {
-        let file = open(data_folder)?;
+    pub(crate) fn take(data_folder: &Path) -> io::Result<Option<Self>> {
+        Self::acquire(open(data_folder, true)?)
+    }
+
+    pub(crate) fn acquire(file: File) -> io::Result<Option<Self>> {
         Ok(try_a_few_times(|| file.try_lock())?.then_some(Self { file }))
+    }
+
+    /// Keep the same file open through the handoff, not a lock on the next file of that name.
+    pub(crate) fn release(self) -> io::Result<File> {
+        self.file.unlock()?;
+        Ok(self.file)
     }
 
     /// The lock for a process that is to hold it too.
@@ -56,8 +56,10 @@ impl GameLock {
 ///
 /// When the lock in the data folder cannot be opened.
 pub fn is_running(data_folder: &Path) -> io::Result<bool> {
-    // A game that runs holds the lock's file, so a folder without one runs none.
-    let file = match File::open(data_folder.join(FILE)) {
+    // Before the claim, the picker or XDG may still name the data folder through an alias.
+    // Resolve that folder as State does, never the lock inside it.
+    let probe = std::fs::canonicalize(data_folder).and_then(|folder| open(&folder, false));
+    let file = match probe {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         file => file?,
     };
@@ -80,10 +82,6 @@ fn try_a_few_times(mut lock: impl FnMut() -> Result<(), TryLockError>) -> io::Re
     }
 }
 
-fn open(data_folder: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    options.mode(0o600);
-    options.open(data_folder.join(FILE))
+fn open(data_folder: &Path, create: bool) -> io::Result<File> {
+    crate::engine::saves::lock_file(&data_folder.join(FILE), create)
 }

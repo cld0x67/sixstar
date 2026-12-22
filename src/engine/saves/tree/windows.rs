@@ -1,0 +1,147 @@
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use super::{Access, Entry, Identity, MAX_ENTRIES};
+
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const LIST_DIRECTORY: u32 = 1;
+const SHARE_READ: u32 = 1;
+const SHARE_WRITE: u32 = 2;
+
+// A path-based call needs every ancestor held against rename and reparse-point changes,
+// not just the last directory. A conflicting open must fail rather than relax sharing.
+#[derive(Debug)]
+pub(super) struct Folder {
+    path: PathBuf,
+    handles: Vec<Arc<File>>,
+}
+
+pub(super) fn identity(file: &File) -> io::Result<Identity> {
+    let info = winapi_util::file::information(file)?;
+    Ok((info.volume_serial_number(), info.file_index()))
+}
+
+impl Folder {
+    pub(super) fn root(path: &Path) -> io::Result<Self> {
+        let mut folder = Self {
+            path: PathBuf::new(),
+            handles: Vec::new(),
+        };
+        for part in path.components() {
+            folder.path.push(part);
+            match part {
+                Component::Prefix(_) => continue,
+                Component::RootDir | Component::Normal(_) => folder.pin()?,
+                _ => return Err(io::ErrorKind::InvalidInput.into()),
+            }
+        }
+        Ok(folder)
+    }
+
+    fn pin(&mut self) -> io::Result<()> {
+        // A metadata-only open does not participate in the read/write/delete sharing check.
+        let file = OpenOptions::new()
+            .access_mode(LIST_DIRECTORY)
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+            .share_mode(SHARE_READ)
+            .open(&self.path)?;
+        if !Entry::read(&file)?.directory {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.handles.push(Arc::new(file));
+        Ok(())
+    }
+
+    pub(super) fn id(&self) -> io::Result<Identity> {
+        identity(self.handles.last().ok_or(io::ErrorKind::InvalidInput)?)
+    }
+
+    pub(super) fn below(&self, relative: &Path) -> io::Result<Self> {
+        let mut folder = Self {
+            path: self.path.clone(),
+            handles: self.handles.clone(),
+        };
+        for part in relative.components() {
+            let Component::Normal(name) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            folder.path.push(name);
+            folder.pin()?;
+        }
+        Ok(folder)
+    }
+
+    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+        let mut names = Vec::new();
+        for entry in self.path.read_dir()? {
+            if names.len() == MAX_ENTRIES {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            names.push(entry?.file_name());
+        }
+        Ok(names)
+    }
+
+    pub(super) fn entry(&self, name: &OsStr) -> io::Result<Entry> {
+        let file = OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+            .open(self.path.join(name))?;
+        Entry::read(&file)
+    }
+
+    pub(super) fn open(&self, name: &OsStr, access: Access) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.custom_flags(OPEN_REPARSE_POINT);
+        match access {
+            Access::Read => options.read(true).share_mode(SHARE_READ),
+            Access::New => options.write(true).create_new(true).share_mode(SHARE_READ),
+            Access::Lock | Access::Probe => options
+                .read(true)
+                .write(matches!(access, Access::Lock))
+                .create(matches!(access, Access::Lock))
+                .share_mode(SHARE_READ | SHARE_WRITE),
+        };
+        options.open(self.path.join(name))
+    }
+
+    pub(super) fn create(&self, name: &OsStr) -> io::Result<()> {
+        fs::DirBuilder::new().create(self.path.join(name))
+    }
+
+    pub(super) fn rename(
+        &self,
+        name: &OsStr,
+        parent: &Self,
+        to: &OsStr,
+        replace: bool,
+    ) -> io::Result<()> {
+        let target = parent.path.join(to);
+        if !replace {
+            match parent.entry(to) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            }
+        }
+        fs::rename(self.path.join(name), target)
+    }
+
+    pub(super) fn unlink(&self, name: &OsStr, directory: bool) -> io::Result<()> {
+        let path = self.path.join(name);
+        if directory {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        }
+    }
+
+    pub(super) fn sync(&self) -> io::Result<()> {
+        self.id().map(drop)
+    }
+}

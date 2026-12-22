@@ -630,7 +630,7 @@ fn from_nothing_everything_is_brought_reported_and_prepared_in_the_sandbox() {
             umu_folders: fixture.data.join("game/umu"),
             prefix,
             saves: fixture.data.join("game/data"),
-            caches: fixture.data.join("game/cache"),
+            caches: fixture.data.join("game/cache/larp"),
         }
     );
 }
@@ -847,7 +847,9 @@ fn a_new_proton_and_larp_lie_beside_the_old_ones_the_saves_stay_and_going_back_w
     let first = fixture
         .prepare(&old, &mut Vec::new())
         .expect("the first setup");
-    let save = first.saves.join("save-1");
+    let folder = first.saves.join("0000A1B2/saves");
+    fs::create_dir_all(&folder).expect("the title's saves");
+    let save = folder.join("save-1");
     fs::write(&save, "a save").expect("write a save");
 
     let new = Files {
@@ -984,9 +986,11 @@ fn a_reset_makes_the_prefix_anew_and_keeps_saves_settings_and_shader_caches() {
     let ready = fixture.prepare(&files, &mut Vec::new()).expect("the setup");
     let junk = ready.prefix.join("drive_c/junk");
     fs::write(&junk, "left by the game").expect("write into the prefix");
+    let title = ready.saves.join("0000A1B2");
+    fs::create_dir_all(title.join("saves")).expect("the title's saves");
     let kept_files = [
-        ready.saves.join("save-1"),
-        ready.saves.join("settings.ini"),
+        title.join("saves/save-1"),
+        title.join("settings.ini"),
         ready.caches.join("pipelines.bin"),
     ];
     for file in &kept_files {

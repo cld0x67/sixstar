@@ -66,7 +66,7 @@ impl Fixture {
             "home/Documents",
             "data/game/prefix",
             "data/game/data",
-            "data/game/cache",
+            "data/game/cache/larp",
             "data/game/umu",
             "data/game/joined",
             "data/logs",
@@ -141,7 +141,7 @@ impl Fixture {
             umu_folders: self.path("data/game/umu"),
             prefix: self.path("data/game/prefix"),
             saves: self.path("data/game/data"),
-            caches: self.path("data/game/cache"),
+            caches: self.path("data/game/cache/larp"),
         }
     }
 

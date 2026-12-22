@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use super::saves::{SaveAction, SavesPage};
+
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screen {
@@ -16,6 +18,7 @@ pub struct Screen {
     pub picture: Picture,
     /// The builds Play can start, on Play's cards, its build sheet and the Builds page.
     pub builds: Builds,
+    pub saves: SavesPage,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
     /// The place in front; the others keep what they show.
@@ -39,6 +42,7 @@ impl Default for Screen {
             allowed: BTreeSet::from([Access::Sound, Access::Controller]),
             picture: Picture::default(),
             builds: Builds::default(),
+            saves: SavesPage::default(),
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
@@ -734,6 +738,7 @@ pub enum Event {
     OpenBuilds,
     OpenMods,
     OpenSaves,
+    Saves(u64, SaveAction),
     OpenLogs,
     /// To Settings, on the part it showed last.
     OpenSettings,

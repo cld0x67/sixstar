@@ -2,7 +2,8 @@
 //!
 //! The launcher keeps two kinds of files apart. The config folder holds the settings, which are
 //! the launcher's trust state: the game's sandbox never mounts it. The data folder holds the
-//! downloaded tools, the run logs and `game/`, the one folder in it that the game may write.
+//! downloaded tools, run logs, `game/` and the save store. A private run sees only its selected
+//! set in the store, with shared progress hidden inside `game/`.
 //!
 //! Nothing is written into a data folder before [`State::judge`] has judged it against the game
 //! folder and the game exe chosen at that moment, each on its own, and claimed it: that call alone
@@ -54,8 +55,22 @@ impl DataFolder {
         &self.path
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn save_turn(&self) -> io::Result<Arc<std::sync::atomic::AtomicBool>> {
+        self.claim.verify(&self.path)?;
+        Ok(Arc::clone(&self.claim.saving))
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn verify_save_root(&self, root: (u64, u64)) -> io::Result<()> {
+        if self.claim.root != root {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.claim.verify(&self.path)
+    }
+
     /// Whether `folder`, resolved as data folders are, is the claimed one.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn is_at(&self, folder: &Path) -> bool {
         self.path == resolve(folder)
     }

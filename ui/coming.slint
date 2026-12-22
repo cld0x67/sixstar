@@ -3,7 +3,7 @@
 // `UnbuiltMark` and does nothing.
 
 import { Size, Theme } from "theme.slint";
-import { Hairline, Heading, SwitchBox, TextButton, Control, UnbuiltMark } from "controls.slint";
+import { Hairline, Heading, TextButton, UnbuiltMark } from "controls.slint";
 
 component Words inherits Text {
     color: Theme.body;
@@ -30,37 +30,6 @@ component Nothing inherits Rectangle {
         x: 16 * Size.px + 72 * Size.px;
         width: parent.width - self.x - 16 * Size.px;
         text: root.text;
-    }
-}
-
-/// A switch of a part still to come: in its place with its name, and without a use.
-component ComingSwitch inherits Control {
-    in property <string> text;
-
-    width: label.x + label.preferred-width;
-    height: 24 * Size.px;
-    not-built: true;
-    accessible-role: switch;
-    accessible-checkable: true;
-    accessible-checked: false;
-
-    box := SwitchBox {
-        x: 0;
-        y: 1 * Size.px;
-    }
-
-    mark := UnbuiltMark {
-        x: box.width + 10 * Size.px;
-        y: (parent.height - self.height) / 2;
-    }
-
-    label := Text {
-        x: mark.x + mark.width + 10 * Size.px;
-        text: root.text;
-        color: Theme.white;
-        font-size: Size.at(14, 15);
-        font-weight: 600;
-        accessible-role: none;
     }
 }
 
@@ -121,24 +90,6 @@ export component ModsPage inherits ComingPlace {
     about: "Mods for the game, from a curated list.";
     nothing: "No mods to show yet.";
     note: "Nothing installs without your click.";
-}
-
-export component SavesPage inherits ComingPlace {
-    // PLACEHOLDER(copy): the Saves place: what it is for, its button, its switch, its empty list,
-    // its note.
-    about: "Backups of your game's saves.";
-    action: "BACK UP NOW";
-    action-name: "Back up now";
-    nothing: "No backups yet.";
-    note: "Restoring a backup keeps a copy of your current saves first.";
-    extra: 24 * Size.px + Size.at(8, 12);
-
-    ComingSwitch {
-        x: root.left-x;
-        y: root.rows-top;
-        text: "Back up after each game";
-        name: "Back up after each game";
-    }
 }
 
 /// A part of Settings still to come that holds one line, one button or none, and its empty card.

@@ -9,8 +9,8 @@
 //! - `tools/<name>/<version>/` what [`fetch`] brought; `tools/.setup/` larp's folder of links per
 //!   larp and `SDL3.dll`, each build's per version in `builds/<id>/`, and the settings that the
 //!   prefix gets.
-//! - `game/prefix/` the prefix, which holds nothing the game keeps; `game/data/` the game's saves
-//!   and settings; `game/cache/` its shader caches; `game/umu/` umu's folders, with a copy of
+//! - `game/prefix/` the prefix; `game/data/` the shared saves and settings; `game/cache/` one
+//!   shader cache per build; `game/umu/` umu's folders, with a copy of
 //!   umu's runtime.
 //! - `logs/sixstar-setup.log` what Proton said while it made the prefix, and
 //!   `logs/sixstar-winecfg.log` what it said while Wine's settings window was open.
@@ -159,7 +159,7 @@ pub struct Planned {
 /// Where everything lies after a setup, for the start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
-    /// The one folder the game may write.
+    /// The game's working folder. A private start hides shared data here.
     pub game: PathBuf,
     /// The folders the sandbox shows the game read-only.
     pub read_only: Vec<PathBuf>,
@@ -199,6 +199,7 @@ impl Ready {
             person_home: host.person_home.clone(),
             config: host.config.clone(),
             game: self.game.clone(),
+            saves: sandbox::SaveMounts::default(),
             read_only: self.read_only.clone(),
             extra: Vec::new(),
             controllers: Vec::new(),
@@ -213,7 +214,7 @@ impl Ready {
 /// The folders of the data folder that a start shows the game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
-    /// The one folder the game may write.
+    /// The game's working folder. A private start hides shared data here.
     pub game: PathBuf,
     /// The folders the sandbox shows the game read-only.
     pub read_only: Vec<PathBuf>,
@@ -642,8 +643,18 @@ pub(crate) fn prepare_with(
         umu_run,
         umu_folders: umu_folders.path().to_owned(),
         prefix: prefix::path_of(&game_path),
-        saves: game_folder(&game, SAVES)?.path().to_owned(),
-        caches: game_folder(&game, CACHES)?.path().to_owned(),
+        saves: {
+            let path = game_path.join(SAVES);
+            crate::engine::saves::prepare_folder(data_folder, &path)
+                .map_err(|source| on_disk(&path, source))?;
+            path
+        },
+        caches: {
+            let caches = game_folder(&game, CACHES)?;
+            let name =
+                crate::engine::saves::key(files.build.as_ref().map(|build| build.id.as_str()));
+            game_folder(&caches, &name)?.path().to_owned()
+        },
         read_only,
         game: game_path,
     };

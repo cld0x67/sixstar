@@ -481,11 +481,7 @@ fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str
         // The build cards, the sheet and the Builds page work.
         ("builds", on(Page::Builds, screens::found()), vec![]),
         ("mods", on(Page::Mods, screens::found()), vec![]),
-        (
-            "saves",
-            on(Page::Saves, screens::found()),
-            vec!["Back up now", "Back up after each game"],
-        ),
+        ("saves", on(Page::Saves, screens::found()), vec![]),
         (
             "graphics",
             settings(Section::Graphics),
@@ -569,13 +565,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .count();
             let cards = usize::from(matches!(
                 place,
-                "mods"
-                    | "saves"
-                    | "graphics"
-                    | "sources"
-                    | "storage"
-                    | "key-bindings"
-                    | "release-notes"
+                "mods" | "graphics" | "sources" | "storage" | "key-bindings" | "release-notes"
             ));
             assert_eq!(on_cards, cards, "{what}: marks on no control");
 
@@ -609,7 +599,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
 fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
     let settings = |section| screens::settings(section);
     // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 8] = [
+    let places: [(Screen, &str, &[&str]); 7] = [
         (
             on(Page::Mods, screens::found()),
             "MODS",
@@ -617,16 +607,6 @@ fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
                 "Mods for the game, from a curated list.",
                 "No mods to show yet.",
                 "Nothing installs without your click.",
-            ],
-        ),
-        (
-            on(Page::Saves, screens::found()),
-            "SAVES",
-            &[
-                "Backups of your game's saves.",
-                "Back up after each game",
-                "No backups yet.",
-                "Restoring a backup keeps a copy of your current saves first.",
             ],
         ),
         (

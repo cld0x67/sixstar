@@ -11,7 +11,7 @@
 //!   whole package with `SDL3.dll` beside `larp.exe`, made of hard links to the release, or copies
 //!   where the drive makes none, never of symlinks, which need administrator rights. It stays
 //!   writable for what larp writes there; the release itself is never written.
-//! - `game/data/` the game's saves and settings, which every larp shares; `game/cache/larp/` the
+//! - `game/data/` the shared saves and settings; `game/cache/larp/` the
 //!   shader caches of the official larp.
 //!
 //! Untested on Windows: the package's layout is the one larp's three Windows FULL archives of
@@ -296,13 +296,12 @@ pub(crate) fn prepare_with(
     });
 
     let game = data_folder.join(GAME);
-    make_folder(&game)?;
     let saves = game.join(SAVES);
-    make_folder(&saves)?;
-    let caches = game.join(CACHES);
-    make_folder(&caches)?;
-    let caches = caches.join(BUILD);
-    make_folder(&caches)?;
+    let caches = game.join(CACHES).join(BUILD);
+    for folder in [&saves, &caches] {
+        crate::engine::saves::prepare_folder(data_folder, folder)
+            .map_err(|source| on_disk(folder, source))?;
+    }
     Ok(Ready {
         larp_exe: larp.join(BIN).join(LARP_EXE),
         larp,
@@ -518,17 +517,6 @@ impl Fetcher<'_> {
                 source,
             }),
         }
-    }
-}
-
-#[expect(
-    clippy::create_dir,
-    reason = "a missing parent is a data folder that is gone, and must stay missing"
-)]
-fn make_folder(path: &Path) -> Result<(), SetupError> {
-    match fs::create_dir(path) {
-        Err(source) if source.kind() != io::ErrorKind::AlreadyExists => Err(on_disk(path, source)),
-        Ok(()) | Err(_) => Ok(()),
     }
 }
 

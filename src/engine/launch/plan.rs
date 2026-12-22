@@ -116,8 +116,9 @@ pub struct Fence {
     /// none.
     pub controllers: Option<Devices>,
     pub wayland: PathBuf,
-    /// The one folder the game always may write.
+    /// The shared data inside is hidden when a private set is mounted.
     pub game: PathBuf,
+    pub saves: Box<crate::engine::sandbox::SaveMounts>,
     pub read_only: Vec<PathBuf>,
     /// The person's extra folders, and the run log, which larp writes.
     pub extra: Vec<ExtraFolder>,
@@ -172,6 +173,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         variables.set(name, value);
     }
     variables.set("LARP_CACHE_DIR", windows(&ready.caches)?);
+    let private_saves = (ready.saves != ready.game.join("data")).then(|| ready.saves.clone());
     variables.set("LARP_DATA_DIR", windows(&ready.saves)?);
     let shader_replace = larp_bin.join(SHADER_REPLACE);
     if shader_replace.is_dir() {
@@ -243,6 +245,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     let (writable, unwritable): (Vec<_>, Vec<_>) = extra.iter().partition(|folder| folder.writable);
     let writable: Vec<&Path> = [ready.game.as_path()]
         .into_iter()
+        .chain(private_saves.as_deref())
         .chain(writable.iter().map(|folder| folder.path.as_path()))
         .collect();
     let unwritable: Vec<&Path> = read_only
@@ -269,6 +272,10 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
                 .ok_or(PlanError::NoWaylandSession)?
                 .to_owned(),
             game: ready.game.clone(),
+            saves: Box::new(crate::engine::sandbox::SaveMounts {
+                private: private_saves,
+                other_data_folders: settings.other_data_folders(inputs.data_folder),
+            }),
             read_only,
             extra,
         })
@@ -354,7 +361,11 @@ fn about_card(
             variables.set("__GL_SHADER_DISK_CACHE_SIZE", NVIDIA_CACHE_SIZE);
             variables.set(
                 "__GL_SHADER_DISK_CACHE_PATH",
-                ready.caches.join(setup::NVIDIA_SHADER_CACHE),
+                if ready.caches == ready.game.join("cache/larp") {
+                    setup::nvidia_shader_cache(ready.game.parent().unwrap_or(&ready.game))
+                } else {
+                    ready.caches.join(setup::NVIDIA_SHADER_CACHE)
+                },
             );
             // The release's own DLSS, never the driver's files: with the driver's older
             // `nvngx_dlssg.dll` beside the release's DLSS, frame generation went off (larp commit
@@ -502,6 +513,14 @@ impl fmt::Display for Start {
                     switch(fence.microphone)
                 )?;
                 writeln!(f, "  writable: {}", fence.game.display())?;
+                if let Some(private) = &fence.saves.private {
+                    writeln!(
+                        f,
+                        "  empty, read-only: {}",
+                        fence.game.join("data").display()
+                    )?;
+                    writeln!(f, "  writable: {}", private.display())?;
+                }
                 for folder in &fence.read_only {
                     writeln!(f, "  read-only: {}", folder.display())?;
                 }
