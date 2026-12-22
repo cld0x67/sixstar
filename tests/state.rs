@@ -1220,6 +1220,15 @@ fn a_bad_source_value_is_refused_with_its_reason_and_changes_nothing() {
         sources.larp_repository(),
         Some("https://host.example/maker/repo")
     );
+    for good in [
+        "https://host.example/maker/repo.git",
+        "https://host.example/maker/repo/",
+    ] {
+        sources
+            .set_larp_repository(good)
+            .expect("a repository link form the launcher accepts");
+        assert_eq!(sources.larp_repository(), Some(good), "{good}");
+    }
 }
 
 #[test]

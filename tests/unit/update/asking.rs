@@ -922,16 +922,13 @@ fn a_cancelled_handover_check_keeps_its_snapshot_and_the_next_check_asks_the_new
                 },
                 Err(_poisoned) => Err("the release lock was poisoned".to_owned()),
             };
-            let answer = head(stream, "404 Not Found", "Content-Length: 0\r\n");
-            if left.send(result).is_err() {
-                return Some(answer);
-            }
-            return Some(answer);
+            let _sent = left.send(result);
+            return Some(head(stream, "404 Not Found", "Content-Length: 0\r\n"));
         }
         None
     });
     let next = Host::new();
-    let bench = Bench::new(&[first.address()], false, DAY);
+    let bench = Bench::new_with_answer(&[first.address()], false, DAY, PATIENCE);
     let third = Key::new();
     let first_handover = format!("sixstar-key-{}.json", bench.key.number);
     let mut handover = list(11);

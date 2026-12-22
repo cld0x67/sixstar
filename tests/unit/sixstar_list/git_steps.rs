@@ -282,14 +282,14 @@ fn a_host_that_answers_no_readable_list_refuses_the_list() {
 
     let server = Server::new();
     serve(&server);
-    server.redirect("/github/sixstar.json", "/github/sixstar.json");
+    server.redirect("/mirror/sixstar.json", "/mirror/sixstar.json");
     let out = home.path().join("out-loop");
     let failure = run_with(&options(&draft_path, &out), &Local::new(&server))
         .expect_err("a host that never answers")
         .to_string();
     assert!(
         failure.starts_with(
-            "cannot ask https://raw.githubusercontent.com/cld0x67/sixstar/list/sixstar.json for the list the launchers take: "
+            "cannot ask https://mirror.example/list/sixstar.json for the list the launchers take: "
         ),
         "{failure}"
     );

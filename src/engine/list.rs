@@ -170,8 +170,10 @@ impl Lists {
     /// signed by a key this launcher has trusted since it was built.
     pub(crate) fn read_earlier(&self, list: &str, signature: &str) -> Result<List, Refused> {
         if signature.is_empty() {
-            return if list == self.built_in {
-                List::read(list)
+            let recorded = List::read(list)?;
+            let built_in = List::read(&self.built_in)?;
+            return if is_earlier_built_in(&recorded, &built_in) {
+                Ok(recorded)
             } else {
                 Err(Refused::NoSignature)
             };
@@ -255,6 +257,75 @@ impl Lists {
         self.kept = kept;
         self.current = new;
     }
+}
+
+/// Whether a list recorded without a signature is the launcher's built-in list as an earlier
+/// launcher wrote it: the same entries and files, though it may lack the hosts the built-in list
+/// now names, and may name fewer of a file's addresses (an official address added since). Every
+/// address it names is still one of that built-in file's own.
+fn is_earlier_built_in(recorded: &List, built_in: &List) -> bool {
+    let mut recorded = recorded.clone();
+    let mut built_in = built_in.clone();
+    recorded.hosts.clear();
+    built_in.hosts.clear();
+    if recorded.larp.len() != built_in.larp.len()
+        || recorded.mods.len() != built_in.mods.len()
+        || !same_component(&mut recorded.proton, &built_in.proton)
+        || !same_component(&mut recorded.umu, &built_in.umu)
+        || !same_component(&mut recorded.sdl3, &built_in.sdl3)
+        || !same_component(&mut recorded.d3dcompiler, &built_in.d3dcompiler)
+    {
+        return false;
+    }
+    if let (Some(recorded), Some(built_in)) = (&mut recorded.launcher, &built_in.launcher)
+        && (recorded.files.len() != built_in.files.len()
+            || !recorded
+                .files
+                .iter_mut()
+                .zip(&built_in.files)
+                .all(|(recorded, built_in)| same_file(&mut recorded.file, &built_in.file)))
+    {
+        return false;
+    }
+    let larps = recorded
+        .larp
+        .iter_mut()
+        .zip(&built_in.larp)
+        .all(|(recorded, built_in)| same_file(&mut recorded.file, &built_in.file));
+    let mods = recorded
+        .mods
+        .iter_mut()
+        .zip(&built_in.mods)
+        .all(|(recorded, built_in)| {
+            recorded.files.len() == built_in.files.len()
+                && recorded
+                    .files
+                    .iter_mut()
+                    .zip(&built_in.files)
+                    .all(|(recorded, built_in)| same_file(&mut recorded.file, &built_in.file))
+        });
+    larps && mods && recorded == built_in
+}
+
+fn same_component(recorded: &mut Component, built_in: &Component) -> bool {
+    recorded.files.len() == built_in.files.len()
+        && recorded
+            .files
+            .iter_mut()
+            .zip(&built_in.files)
+            .all(|(recorded, built_in)| same_file(recorded, built_in))
+}
+
+fn same_file(recorded: &mut File, built_in: &File) -> bool {
+    if !recorded
+        .addresses
+        .iter()
+        .all(|address| built_in.addresses.contains(address))
+    {
+        return false;
+    }
+    recorded.addresses.clone_from(&built_in.addresses);
+    true
 }
 
 /// What became of a list that was not refused.
