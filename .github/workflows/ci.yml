@@ -268,6 +268,24 @@ jobs:
         run: |
           cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
           cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
+      # The tests that press Play again after a game: ten release rounds on this branch alone.
+      - name: repeat the second Play tests 10 times
+        if: always() && runner.os == 'Linux' && github.ref == 'refs/heads/dev-b5-saves'
+        timeout-minutes: 20
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          failed=0
+          # Each test runs by its own full name, so a missing one fails the step.
+          for test in \
+            play::cancel_stops_the_downloads_within_a_second_and_play_goes_on \
+            play::how_the_game_ended_and_a_second_start_are_said \
+            play::saves::a_failed_version_copy_stops_play_until_the_receipt_is_safe; do
+            cargo nextest run --locked --release --test launcher -E "test(=$test)" \
+              --stress-count 10 --no-tests fail --no-fail-fast || failed=1
+          done
+          exit "$failed"
       # Every leg above is --release, where debug_assertions is off and
       # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
       # gated on it cannot run at all, so the local gate was catching regressions
