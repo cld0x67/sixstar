@@ -525,6 +525,108 @@ fn two_launchers_on_one_folder_keep_what_the_other_saved() {
     assert_eq!(record()["larp"]["in_use"], start);
 }
 
+/// Two windows read one folder at their start, and the person takes a newer larp in one of them. The
+/// other starts and offers what that one left once it looks again, before and after its first start.
+#[test]
+fn a_launcher_that_looks_again_starts_and_offers_what_another_one_left() {
+    let host = Host::new();
+    let first = Bench::new(&[host.address()], false, DAY);
+    first.updates.started().unwrap();
+    let (waited, _events) = open(&first.folder, &first.key, &[gone()], false, DAY);
+    host.put_list("sixstar.json", &newer(11), &first.key);
+    first.updates.check_now();
+    assert!(matches!(first.checked(), Checked::New(_)));
+    first.updates.say_yes(Part::Larp).unwrap();
+
+    waited.catch_up();
+    let [_larp, proton, launcher] = offers_of_newer().try_into().unwrap();
+    let rest = [proton, launcher];
+    assert_eq!(
+        versions(&waited.for_start()),
+        (Some("v1.4.0"), "GE-Proton11-17", Some("v1.3.1"), None)
+    );
+    assert_eq!(waited.offers(), rest);
+
+    first.updates.started().unwrap();
+    waited.catch_up();
+    assert_eq!(
+        versions(&waited.for_start()),
+        (Some("v1.4.0"), "GE-Proton11-17", None, None)
+    );
+    assert_eq!(waited.offers(), rest);
+}
+
+/// A host that lags behind gives a waiting window a list older than the one another window took: it
+/// does not take that one's place, and nobody is offered the larp before.
+#[test]
+fn a_list_from_a_host_that_lags_does_not_replace_another_launchers_newer_one() {
+    let (host, lagging) = (Host::new(), Host::new());
+    let mut first = Bench::new(&[host.address()], false, DAY);
+    first.updates.started().unwrap();
+    let (waited, events) = open(&first.folder, &first.key, &[lagging.address()], false, DAY);
+    host.put_list("sixstar.json", &newer(12), &first.key);
+    first.updates.check_now();
+    assert!(matches!(first.checked(), Checked::New(_)));
+    first.updates.say_yes(Part::Larp).unwrap();
+
+    let mut older = list(11);
+    older["larp"] = json!([larp("v1.3.5", "partial", 1000)]);
+    lagging.put_list("sixstar.json", &older, &first.key);
+    waited.check_now();
+    while !matches!(events.recv_timeout(PATIENCE).unwrap(), Event::Checked(_)) {}
+    let [_larp, proton, launcher] = offers_of_newer().try_into().unwrap();
+    let rest = [proton, launcher];
+    assert_eq!(waited.with_lists(|lists| lists.current().serial), 12);
+    assert_eq!(waited.offers(), rest);
+    first.restart(&[gone()], false, DAY);
+    assert_eq!(first.serial(), 12);
+    assert_eq!(first.updates.offers(), rest);
+}
+
+/// The kept list is gone, so an older one is in use than the one the versions were taken from.
+#[test]
+fn a_list_older_than_the_version_in_use_offers_no_step_back() {
+    let host = Host::new();
+    let mut bench = Bench::new(&[host.address()], false, DAY);
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    bench.updates.started().unwrap();
+    fs::remove_file(bench.folder.path().join("list.json")).unwrap();
+    bench.restart(&[gone()], false, DAY);
+    assert_eq!(bench.serial(), 10);
+    assert_eq!(
+        versions(&bench.updates.for_start()),
+        (Some("v1.4.0"), "GE-Proton11-18", None, None)
+    );
+    assert_eq!(bench.updates.offers(), []);
+}
+
+/// A version that could not be fetched was taken back on a full disk, say: a look at the folder,
+/// which still names it, does not bring it back.
+#[cfg(unix)]
+#[test]
+fn a_step_back_that_could_not_be_kept_outlives_a_look_at_the_folder() {
+    let host = Host::new();
+    let bench = Bench::new(&[host.address()], false, DAY);
+    bench.updates.started().unwrap();
+    host.put_list("sixstar.json", &newer(11), &bench.key);
+    bench.updates.check_now();
+    assert!(matches!(bench.checked(), Checked::New(_)));
+    bench.updates.say_yes(Part::Larp).unwrap();
+
+    let folder = bench.folder.path();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let not_kept = bench.updates.take_back();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    not_kept.unwrap_err();
+    bench.updates.catch_up();
+    assert_eq!(
+        versions(&bench.updates.for_start()),
+        (Some("v1.3.1"), "GE-Proton11-17", None, None)
+    );
+}
+
 #[test]
 fn a_card_of_another_maker_gets_the_larp_every_maker_shares() {
     let folder = Scratch::new("maker");

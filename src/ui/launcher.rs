@@ -1332,9 +1332,11 @@ impl Worker {
         receiver.recv().ok()
     }
 
-    /// Asks again what the person may have installed, plugged in or fixed: the system check, the
-    /// builds in the data folder, the installed Protons and the extra folders.
+    /// Asks again what the person may have installed, plugged in, fixed or changed in another
+    /// window: the list and the versions taken, the system check, the builds in the data folder,
+    /// the installed Protons and the extra folders.
     fn look_again(&mut self) {
+        self.catch_up();
         #[cfg(any(target_os = "linux", windows))]
         {
             self.start_check();
@@ -1428,7 +1430,7 @@ impl Worker {
                 }
                 self.state_problem = None;
                 self.data_folder_problem = None;
-                self.recovered = state
+                let recovered = state
                     .recovered()
                     .map(|recovered| words::recovered(recovered, self.parts.home.as_deref()));
                 if self.touched {
@@ -1437,6 +1439,8 @@ impl Worker {
                     self.load(state.settings());
                     self.state = Some(state);
                 }
+                // After the save in [`Self::adopt`], which is no change of the person's now.
+                self.recovered = recovered;
             }
             Err(error) => {
                 self.log("the settings", &error);
@@ -1567,6 +1571,10 @@ impl Worker {
         {
             updates.set_daily(settings.daily_update_check);
         }
+        // And so do the hosts it asks.
+        if settings.sources != self.more.sources {
+            self.set_hosts(settings);
+        }
         self.more = settings.clone();
         // Only the first screen of a start maximizes: the person may make the window smaller after.
         if self.shown.is_none() {
@@ -1635,10 +1643,7 @@ impl Worker {
                 self.unsaved = false;
                 self.recovered = None;
                 self.on_file = state.settings().clone();
-                if let Some(updates) = &self.updates {
-                    let hosts = self.more.sources.valid_hosts();
-                    updates.set_hosts(hosts.map(str::to_owned).collect());
-                }
+                self.set_hosts(&self.more);
             }
             Err(error) => {
                 self.log("saving the settings", &error);
@@ -1646,6 +1651,14 @@ impl Worker {
             }
         }
         self.state = Some(state);
+    }
+
+    /// Has the update check ask the hosts of these settings from now on.
+    fn set_hosts(&self, settings: &Settings) {
+        if let Some(updates) = &self.updates {
+            let hosts = settings.sources.valid_hosts();
+            updates.set_hosts(hosts.map(str::to_owned).collect());
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -3117,6 +3130,7 @@ impl Worker {
                 self.data_folder_problem = Some(refused);
             }
         }
+        self.catch_up();
         // The space, the folders and the builds of the data folder in use are looked at again.
         #[cfg(any(target_os = "linux", windows))]
         self.start_check();

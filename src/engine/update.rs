@@ -154,6 +154,15 @@ impl State {
         }
         hosts
     }
+
+    /// Reads again what another launcher of the person's may have saved in `folder` since: first
+    /// the list, which the versions are read by. While a game runs both stay as it started.
+    fn catch_up(&mut self, folder: &Path) {
+        if self.hold.is_none() {
+            self.lists.catch_up();
+            self.versions.catch_up(folder, &self.lists);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +292,12 @@ impl Updates {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn accept(&self, list: &[u8], signature: &[u8]) -> Result<Accepted, Refused> {
         self.shared.lock().lists.accept(list, signature)
+    }
+
+    /// Reads the list and the versions again, which another window may have changed since: nothing
+    /// is offered, shown or started from before that. Leaves both alone while a game runs.
+    pub(crate) fn catch_up(&self) {
+        self.shared.lock().catch_up(&self.shared.folder);
     }
 
     /// When the hosts were last asked to the end, by this launcher or an earlier start of it.
@@ -582,6 +597,8 @@ impl Shared {
         if cancel.is_cancelled() {
             return Err(Cancelled);
         }
+        // Written over a newer one that another window took, this list would be a step back.
+        state.catch_up(&self.folder);
         let taken = state.lists.accept(list, signature);
         Ok((taken, state.lists.trusted_key().to_owned()))
     }

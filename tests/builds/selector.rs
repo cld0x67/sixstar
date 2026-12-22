@@ -1013,11 +1013,11 @@ fn a_persons_files_in_a_start_folder_outlive_every_change_of_the_build() {
     assert!(!folders.exists());
 }
 
-/// Links of an earlier start folder led a person's mods into the release itself, where they stay
-/// through each update and removal, also when the same version comes back into that folder.
+/// Links of a start folder led a person's files into the release itself, where they stay through
+/// each update and removal, also when the same version comes back into that folder.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_persons_mods_in_a_release_stay_when_that_release_goes() {
+fn a_persons_files_in_a_release_stay_when_that_release_goes() {
     for has_record in [true, false] {
         let data = Scratch::new("own-mods-in-a-release");
         let forge = Forge::start();
@@ -1035,29 +1035,31 @@ fn a_persons_mods_in_a_release_stay_when_that_release_goes() {
         let first = install("v1", OLD);
         let maker = data.join(format!("tools/maker-{}", first.source));
         let record = maker.join("v1/record.json");
-        for (place, bytes) in [
-            ("bin/mods/own.asi", "own"),
-            ("bin/mods/prefs/size.ini", "small"),
-            ("mods/high.asi", "high"),
-            ("bin/loose.txt", "in no mods folder"),
-        ] {
-            let path = first.root.join(place);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, bytes).unwrap();
-        }
-        if !has_record {
-            fs::write(&record, "{").unwrap();
-        }
-        // Without the record nothing says whose a mod is, so the maker's stay as well.
         let mut files = vec![
             ("bin/mods/own.asi", "own"),
             ("bin/mods/prefs/size.ini", "small"),
             ("mods/high.asi", "high"),
+            ("bin/loose.txt", "in no mods folder"),
         ];
+        for (place, bytes) in &files {
+            let path = first.root.join(place);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let beside = maker.join("note.txt");
+        fs::write(&beside, "beside the versions").unwrap();
+        // An install of another version was cut off while it unpacked.
+        let cut_off = maker.join(".v0.work");
+        fs::create_dir_all(cut_off.join("new/files/bin")).unwrap();
+        fs::write(cut_off.join("new/files").join(EXE), b"half").unwrap();
+        // Without the record nothing says whose a file is, so the maker's stay as well.
         if !has_record {
+            fs::write(&record, "{").unwrap();
             files.extend([
+                (EXE, "v1"),
                 ("bin/mods/base.asi", "the maker's"),
                 ("mods/top.asi", "the maker's"),
+                ("notes.txt", "the maker's"),
             ]);
         }
         files.sort_unstable();
@@ -1080,6 +1082,7 @@ fn a_persons_mods_in_a_release_stay_when_that_release_goes() {
             assert_eq!(started, version);
         }
         assert!(!maker.join("v2").exists(), "nothing of theirs was in it");
+        assert!(!cut_off.exists(), "this launcher's alone");
         remove_in(&data, &entry).unwrap();
         assert_eq!(installed(&data, &entry), None);
         assert!(!maker.join("v3").exists());
@@ -1094,10 +1097,191 @@ fn a_persons_mods_in_a_release_stay_when_that_release_goes() {
         assert!(!maker.join("v1").exists());
         assert_eq!(left(".kept-1@v1"), files, "removed again");
 
-        fs::remove_dir_all(maker.join(".kept-1@v1/files/bin/mods")).unwrap();
-        fs::remove_dir_all(maker.join(".kept-1@v1/files/mods")).unwrap();
+        assert_eq!(fs::read(&beside).unwrap(), b"beside the versions");
+
+        fs::remove_dir_all(maker.join(".kept-1@v1/files")).unwrap();
+        fs::remove_file(beside).unwrap();
         remove_in(&data, &entry).unwrap();
         assert!(!maker.exists(), "nothing of theirs is left");
+    }
+}
+
+/// While a release goes, a person's file comes into it before each step in turn, or the call ends
+/// there. Theirs stays, and the next removal takes the rest and knows it from theirs. The release
+/// goes for an update, for the same version once more, and for a package without its executable. It
+/// takes seconds, because each step needs two installs of its own.
+#[test]
+fn a_release_goes_by_its_record_whatever_comes_between_two_steps() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use crate::engine::fetch::fault;
+
+    let maker_files: [Packed<'_>; 3] = [
+        (EXE, b"the maker's", false),
+        ("bin/mods/base.asi", b"the maker's", false),
+        ("notes.txt", b"the maker's", false),
+    ];
+    for case in ["update", "again", "broken"] {
+        for (is_killed, has_own) in [(false, false), (true, false), (true, true)] {
+            if has_own && case == "broken" {
+                continue; // Nothing is there before the package is.
+            }
+            for step in 0.. {
+                let what = format!("{case}, killed {is_killed}, own {has_own}, step {step}");
+                let data = Scratch::new("between-steps");
+                let forge = Forge::start();
+                let entry = build("fast", REPO, EXE);
+                let install = |version: &str, date: &str, files: &[Packed<'_>]| {
+                    let found = serve(&forge, &entry, version, date, &zip_of(files));
+                    install_from(&data, &forge, &entry, &found, &mut |_| {})
+                };
+                let first = install("v1", OLD, &maker_files).unwrap();
+                let maker = data.join(format!("tools/maker-{}", first.source));
+                let (version, going, files) = match case {
+                    "update" => ("v2", "v1", &maker_files[..]),
+                    "again" => ("v1", "v1", &maker_files[..]),
+                    _ => ("v2", "v2", &maker_files[1..]),
+                };
+                if case == "again" {
+                    // As after a removal that was cut off.
+                    fs::remove_file(maker.join(INSTALLED)).unwrap();
+                }
+                let own = maker.join(going).join("files/bin/mods/own.asi");
+                if has_own {
+                    fs::write(&own, b"own").unwrap();
+                }
+                let came = Rc::new(Cell::new(own.exists()));
+                let reached = Rc::new(Cell::new(false));
+                let act = {
+                    let (came, reached) = (Rc::clone(&came), Rc::clone(&reached));
+                    let mut now = 0;
+                    move || {
+                        let is_now = now == step;
+                        now += 1;
+                        if !is_now {
+                            return Ok(());
+                        }
+                        reached.set(true);
+                        if is_killed {
+                            return Err(io::Error::other("cut off"));
+                        }
+                        came.set(fs::write(&own, b"own").is_ok());
+                        Ok(())
+                    }
+                };
+                fault::BEFORE.set(Some(Box::new(act)));
+                let installed = install(version, DATE, files);
+                fault::BEFORE.set(None);
+                if !reached.get() {
+                    // One step for each file at the least.
+                    assert!(step >= files.len(), "{what}");
+                    break;
+                }
+                match installed {
+                    Ok(_) => assert_ne!(case, "broken", "{what}"),
+                    Err(InstallError::NoExecutable { .. }) => assert_eq!(case, "broken", "{what}"),
+                    Err(error) => assert!(is_killed && case == "again", "{what}: {error}"),
+                }
+
+                remove_in(&data, &entry).unwrap();
+                let left = || -> Vec<String> {
+                    let found = if maker.exists() {
+                        tree(&maker)
+                    } else {
+                        BTreeMap::new()
+                    };
+                    let mut left = Vec::new();
+                    for (name, content) in found {
+                        let name = name.rsplit('/').next().unwrap();
+                        if content != "folder" && name != "record.json" {
+                            left.push(format!("{name}: {content}"));
+                        }
+                    }
+                    left
+                };
+                let expected: &[&str] = if came.get() { &["own.asi: own"] } else { &[] };
+                assert_eq!(left(), expected, "{what}");
+                assert_eq!(maker.exists(), came.get(), "{what}");
+            }
+        }
+    }
+}
+
+/// With a mod of the Mods page on, a person's file in the release's own `mods` stops the start by its
+/// name, as one in the start folder does. With none on, or once it is moved out, the build starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_persons_file_in_a_releases_mods_stops_a_start_only_beside_a_mod_of_the_page() {
+    use crate::engine::state::{Folders, State};
+
+    for (wrapper, place) in [
+        ("", "bin/mods/own.asi"),
+        ("Fast/", "bin/mods/own.asi"),
+        ("Fast/", "mods/own.asi"),
+        ("", "bin/mods/prefs/own.asi"),
+    ] {
+        let root = Scratch::new("own-beside-a-mod");
+        let forge = Forge::start();
+        let entry = build("fast", REPO, EXE);
+        fs::create_dir_all(root.join("original")).unwrap();
+        fs::write(root.join("original/test.exe"), b"MZ").unwrap();
+        let mut state = State::open(Folders {
+            config: root.join("config"),
+            data: root.join("data"),
+        })
+        .unwrap();
+        state.settings_mut().game_folder = Some(root.join("original"));
+        state.settings_mut().game_exe = Some(root.join("original/test.exe"));
+        let data = state.judge().unwrap();
+        let names = [
+            EXE,
+            "bin/mods/base.asi",
+            "bin/mods/prefs/size.ini",
+            "mods/top.asi",
+        ]
+        .map(|name| format!("{wrapper}{name}"));
+        let files: Vec<Packed<'_>> = names
+            .iter()
+            .map(|name| (name.as_str(), &b"the maker's"[..], false))
+            .collect();
+        let found = serve(&forge, &entry, "v1", DATE, &zip_of(&files));
+        let build = install_from(data.path(), &forge, &entry, &found, &mut |_| {}).unwrap();
+        let exe = prepared(data.path(), &entry);
+        let start = || {
+            let tools = Tools::find(data.path()).unwrap();
+            setup::prepare_build_in(&tools, &build, &data.path().join("shared"))
+        };
+
+        let source = root.join("one.asi");
+        fs::write(&source, b"one").unwrap();
+        let store = mods::inspect(&source)
+            .unwrap()
+            .import(&data, &Cancel::default())
+            .unwrap();
+        assert_eq!(start().unwrap(), exe, "the release's own mods are no one's");
+        let own = build.root.join(place);
+        fs::write(&own, b"own").unwrap();
+        let is_named = || {
+            let refused = start();
+            assert!(
+                matches!(&refused, Err(SetupError::Mods(mods::Error::Stray(path)))
+                    if path.ends_with(place) && fs::read(path).unwrap() == b"own"),
+                "{wrapper}{place}: {refused:?}"
+            );
+        };
+        is_named();
+        let off = mods::set_enabled(&data, &store.installed()[0], false).unwrap();
+        assert_eq!(start().unwrap(), exe);
+        let ready = exe.ancestors().nth(2).unwrap();
+        assert_eq!(fs::read(ready.join(place)).unwrap(), b"own", "loaded");
+        mods::set_enabled(&data, &off.installed()[0], true).unwrap();
+        is_named();
+        fs::rename(&own, root.join("own.asi")).unwrap();
+        assert_eq!(start().unwrap(), exe);
+        let one = exe.with_file_name("mods/one.asi");
+        assert_eq!(fs::read(one).unwrap(), b"one");
+        assert!(!ready.join(place).is_symlink(), "{wrapper}{place}");
     }
 }
 

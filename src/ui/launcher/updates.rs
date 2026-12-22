@@ -86,6 +86,16 @@ impl Worker {
         }
     }
 
+    /// Reads the list and the versions again as another window left them.
+    pub(super) fn catch_up(&mut self) {
+        if let Some(updates) = &self.updates {
+            updates.catch_up();
+        }
+        if let Some(lists) = &mut self.lists {
+            lists.catch_up();
+        }
+    }
+
     pub(super) fn check_updates(&mut self) {
         if self.news.checking {
             return;
@@ -122,6 +132,8 @@ impl Worker {
         let Some(updates) = self.updates.clone() else {
             return;
         };
+        // Another window may have taken a newer one: the answer to this offer no longer counts.
+        updates.catch_up();
         if offered(&updates, what).as_ref() != Some(&version) {
             return;
         }

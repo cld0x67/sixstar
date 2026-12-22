@@ -94,6 +94,9 @@ pub(super) struct Versions {
     checked_at: Option<SystemTime>,
     larp: Held,
     proton: Held,
+    /// The folder could not keep the last [`Versions::take_back`], so what it holds still names a
+    /// version that could not be fetched.
+    unsaved: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -154,6 +157,16 @@ impl Versions {
         Self::on_disk(folder, lists).unwrap_or_else(|| self.clone())
     }
 
+    /// Takes what the folder keeps now, but for what it could not keep of this launcher's.
+    pub(super) fn catch_up(&mut self, folder: &Path, lists: &Lists) {
+        if self.unsaved {
+            return;
+        }
+        let mut fresh = self.fresh(folder, lists);
+        fresh.checked_at = fresh.checked_at.max(self.checked_at);
+        *self = fresh;
+    }
+
     fn of(record: Record, lists: &Lists) -> Self {
         let pin = |signed: Option<Signed>| {
             let signed = signed?;
@@ -170,6 +183,7 @@ impl Versions {
             }),
             larp: held(record.larp),
             proton: held(record.proton),
+            unsaved: false,
         }
     }
 
@@ -207,9 +221,12 @@ impl Versions {
         }
     }
 
+    /// A list older than the one a version was taken from offers nothing in its place.
     pub(super) fn offers(&self, current: &List, maker: Option<CardMaker>) -> Vec<Offer> {
+        let older = |used: &&List| used.serial < current.serial;
         let mut offers = Vec::new();
-        let used = self.larp.starting().and_then(|list| larp_in(list, maker));
+        let used = self.larp.starting().filter(older);
+        let used = used.and_then(|list| larp_in(list, maker));
         if let (Some(used), Some(new)) = (used, larp_in(current, maker))
             && used.version != new.version
         {
@@ -221,7 +238,7 @@ impl Versions {
                 size: new.file.size,
             });
         }
-        if let Some(used) = self.proton.starting()
+        if let Some(used) = self.proton.starting().filter(older)
             && used.proton.version != current.proton.version
         {
             offers.push(Offer::Proton {
@@ -284,6 +301,7 @@ impl Versions {
             }
         }
         let kept = if changed { fresh.save(folder) } else { Ok(()) };
+        fresh.unsaved = kept.is_err();
         *self = fresh;
         kept
     }

@@ -208,6 +208,44 @@ fn a_data_folder_chosen_after_a_refused_start_keeps_what_another_window_saved() 
     }
 }
 
+/// A window with a change of its own opens after another one, and the settings cannot be read by
+/// then: it says so and where the old file is, as a start does, and keeps its change.
+#[test]
+fn a_window_that_waited_says_that_the_settings_could_not_be_read() {
+    let home = Home::new("waited-unreadable");
+    let file = home.folders().config.join("settings.json");
+    let mut first = Run::start(&home, &FakeCheck::default());
+    first.until("open", |screen| screen.stage == Stage::Ready);
+    let mut second = Run::start(&home, &FakeCheck::default());
+    second.until("refused", |screen| {
+        matches!(screen.stage, Stage::Blocked(_))
+    });
+    second.handle(Event::Allow(Access::Network, true));
+    second.until("its own switch", |screen| {
+        screen.allowed.contains(&Access::Network)
+    });
+    drop(first);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"not settings").unwrap();
+
+    // A child process that another test starts holds a copy of the claims for a moment.
+    for _ in 0..100 {
+        second.launcher.came_to_front();
+        second.during(Duration::from_millis(50));
+        if file.with_file_name("settings.json.unreadable").exists() {
+            break;
+        }
+    }
+    second.until("where the old settings are", |screen| {
+        matches!(&screen.stage, Stage::Advised(line) if line.contains("settings.json.unreadable"))
+    });
+    assert_eq!(
+        fs::read(file.with_file_name("settings.json.unreadable")).unwrap(),
+        b"not settings"
+    );
+    assert!(home.settings().network);
+}
+
 #[test]
 fn back_to_recommended_judges_the_default_data_folder_and_uses_it() {
     let home = Home::new("recommended-data-folder");

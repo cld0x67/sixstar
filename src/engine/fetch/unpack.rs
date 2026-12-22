@@ -17,8 +17,7 @@ use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::record::{Entries, Entry, FILES_FOLDER, Hasher, Sha256, read_pieces};
 use super::{
-    ArchiveError, FetchError, Job, Kind, Places, Reporter, Step, make_folder, on_disk,
-    remove_folder, system,
+    ArchiveError, FetchError, Job, Kind, Places, Reporter, Step, make_folder, on_disk, system,
 };
 
 /// As many links as Linux follows before it gives up on a path.
@@ -33,7 +32,7 @@ pub(super) fn unpack(
     places: &Places,
     reporter: &mut Reporter<'_>,
 ) -> Result<Entries, FetchError> {
-    remove_folder(&places.new)?;
+    places.clear_unpacked()?;
     make_folder(&places.new)?;
     let root = places.new.join(FILES_FOLDER);
     make_folder(&root)?;

@@ -108,6 +108,17 @@ impl Lists {
         Ok(lists)
     }
 
+    /// Takes the list the folder keeps by now when it is newer than the one in use: another
+    /// launcher of the person's may have accepted one since this one read the folder.
+    pub(crate) fn catch_up(&mut self) {
+        let kept = Self::open_from(&self.folder, &self.first_key.text, &self.built_in);
+        if let Ok(kept) = kept
+            && kept.current.serial > self.current.serial
+        {
+            *self = kept;
+        }
+    }
+
     pub fn current(&self) -> &List {
         &self.current
     }

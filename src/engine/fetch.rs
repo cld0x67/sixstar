@@ -10,6 +10,8 @@ mod mods;
 mod multipart;
 #[cfg(target_os = "linux")]
 pub(crate) use mods::mod_files;
+#[cfg(test)]
+pub(super) use record::fault;
 pub(super) use record::remove_version;
 #[cfg(target_os = "linux")]
 pub(super) use record::{Hasher, read_pieces};
@@ -21,7 +23,7 @@ mod system;
 mod system;
 mod unpack;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -234,16 +236,38 @@ pub(crate) fn build_slot(version: &str, alternate: bool) -> String {
     }
 }
 
-/// The files folder of the other of the two folders [`build_slot`] names for a version, by where
-/// the executable's path starts in the one: at its files or at the one folder in them.
+/// The files folder of a version by where its executable's path starts: there or at the one folder
+/// in it.
+#[cfg(target_os = "linux")]
+fn files_of(root: &Path) -> Option<&Path> {
+    let is_files = |folder: &&Path| folder.ends_with(record::FILES_FOLDER);
+    root.parent()
+        .filter(is_files)
+        .or_else(|| Some(root).filter(is_files))
+}
+
+/// A file that a person put into one of `folders`, places below the `root` the executable's path
+/// starts at, and that is no part of the version there.
+#[cfg(target_os = "linux")]
+pub(crate) fn added(
+    root: &Path,
+    folders: impl IntoIterator<Item = PathBuf>,
+) -> io::Result<Option<PathBuf>> {
+    let Some(files) = files_of(root) else {
+        return Ok(None);
+    };
+    let (Some(version), Ok(inside)) = (files.parent(), root.strip_prefix(files)) else {
+        return Ok(None);
+    };
+    let folders = folders.into_iter().map(|folder| inside.join(folder));
+    record::added(version, folders.collect())
+}
+
+/// The files folder of the other of the two folders [`build_slot`] names for a version, by the
+/// root in the one.
 #[cfg(target_os = "linux")]
 pub(crate) fn other_files(root: &Path) -> Option<PathBuf> {
-    let is_files = |folder: &&Path| folder.ends_with(record::FILES_FOLDER);
-    let files = root
-        .parent()
-        .filter(is_files)
-        .or_else(|| Some(root).filter(is_files))?;
-    let folder = files.parent()?;
+    let folder = files_of(root)?.parent()?;
     let slot = folder.file_name()?.to_str()?;
     let other = slot
         .strip_prefix(ALTERNATE)
@@ -444,7 +468,7 @@ fn run(
     if let Err(error) = unpack_and_switch(job, sha256, &places, &mut reporter) {
         if job.sha256.is_none() {
             places.clear_work();
-        } else if let Err(_leftover) = fs::remove_dir_all(&places.new) {
+        } else if let Err(_leftover) = places.clear_unpacked() {
         }
         return Err(error);
     }
@@ -463,10 +487,10 @@ fn unpack_and_switch(
     record::write(&places.new, &job.kind, sha256, entries)?;
     flush(&places.new, reporter)?;
     reporter.check_cancel()?;
-    // Only a build's folder can hold something of the person's, and only one that is not in use is
-    // replaced.
-    if job.sha256.is_none() {
-        places.keep_added()?;
+    // Nothing starts from either meanwhile: a build's folder that is replaced is not in use, and one
+    // without a readable record is not complete. That one stays aside, whoever put its files there.
+    if job.sha256.is_none() || record::read(&places.version).is_none() {
+        places.set_aside(&places.version)?;
     }
     places.switch()
 }
@@ -535,6 +559,14 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
         && name.bytes().all(allowed)
 }
 
+/// Whether a folder of this name holds the work on a version. That of a build holds nothing but what
+/// this launcher downloaded and unpacked: a version that a build's replaces never comes into it.
+pub(super) fn is_work(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix('.')?.strip_suffix(".work"))
+        .is_some_and(is_plain_name)
+}
+
 /// Where one version and the work on it lie.
 #[derive(Debug, Clone)]
 struct Places {
@@ -588,14 +620,10 @@ impl Places {
         fs::rename(&self.old, &self.version).map_err(|source| on_disk(&self.version, source))
     }
 
-    /// Puts the version aside when a person's file lies in a `mods` folder of it: the switch would
-    /// delete it. Beside the version it is cleared as every other one is, which leaves that file.
-    fn keep_added(&self) -> Result<(), FetchError> {
-        let added = record::added(&self.version);
-        if added
-            .map_err(|source| on_disk(&self.version, source))?
-            .is_empty()
-        {
+    /// Moves `folder`, a version whole or in part, to a name of its own beside the version, where
+    /// a build's is cleared as every other one is and what a person put into any stays.
+    fn set_aside(&self, folder: &Path) -> Result<(), FetchError> {
+        if !exists(folder)? {
             return Ok(());
         }
         let name = self.version.file_name().unwrap_or_default();
@@ -609,7 +637,9 @@ impl Places {
             }
             number = number.saturating_add(1);
         };
-        fs::rename(&self.version, &aside).map_err(|source| on_disk(&self.version, source))
+        #[cfg(test)]
+        fault::point().map_err(|source| on_disk(folder, source))?;
+        fs::rename(folder, &aside).map_err(|source| on_disk(folder, source))
     }
 
     fn switch(&self) -> Result<(), FetchError> {
@@ -622,10 +652,30 @@ impl Places {
         .map_err(|source| on_disk(&self.version, source))
     }
 
+    /// Clears what was unpacked, and the version that the switch took out of its place, which lies
+    /// there from then on, also after a kill. That one goes by its record, and what a person put
+    /// into it is set aside. Without a record it is an unpacking that was cut off, whose files are
+    /// all this launcher's.
+    fn clear_unpacked(&self) -> Result<(), FetchError> {
+        // Between the two renames of [`system::exchange`] it is the only one.
+        let replaced = exists(&self.version)?.then_some(&self.old);
+        for folder in [Some(&self.new), replaced].into_iter().flatten() {
+            if record::read(folder).is_none() {
+                remove_folder(folder)?;
+                continue;
+            }
+            record::remove_version(folder).map_err(|source| on_disk(folder, source))?;
+            self.set_aside(folder)?;
+        }
+        Ok(())
+    }
+
     /// Deletes what is left of the work. The version is complete by then, and a leftover is
     /// deleted at the next call, so a failure here is none of the caller's.
     fn clear_work(&self) {
-        if let Err(_leftover) = fs::remove_dir_all(&self.work) {}
+        if self.clear_unpacked().is_ok()
+            && let Err(_leftover) = fs::remove_dir_all(&self.work)
+        {}
     }
 }
 

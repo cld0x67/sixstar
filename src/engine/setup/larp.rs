@@ -72,7 +72,16 @@ pub(super) fn prepare_build(
         Some(active) => !entries(active)?.is_empty(),
         None => false,
     };
-    let layout = ModLayout::for_release(root, parent, active)?;
+    let layout = ModLayout::for_release(root, parent, active);
+    // [`owner`] takes a file that a person put into the release itself for one of the release. The
+    // look comes after the links were chosen, so that none of them leads to a file it missed.
+    if any_on
+        && let Some(file) =
+            fetch::added(root, mod_folders(parent)).map_err(|source| on_disk(root, source))?
+    {
+        return Err(mods::Error::Stray(file).into());
+    }
+    let layout = layout?;
     let controller = sdl3.join(SDL3);
     if !controller.is_file() {
         return Err(SetupError::Incomplete {

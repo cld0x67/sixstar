@@ -505,6 +505,65 @@ fn a_version_made_from_another_file_is_replaced() {
     );
 }
 
+/// Another file takes the place of a version under the same number: what a person put into the old
+/// one is kept beside it, also where a kill came right after the switch. Where the record is gone,
+/// nothing says what they put there, and all of it is.
+#[test]
+fn a_persons_file_in_a_replaced_version_is_kept_beside_it() {
+    for (case, last) in [
+        ("replaced", "second edition"),
+        ("killed after the switch", "second edition"),
+        ("killed after the switch", "third edition"),
+        ("no record", "second edition"),
+    ] {
+        let data = Scratch::new("own-file");
+        let tool = data.join("tools/tool");
+        let folder = install(&data, "1.0", b"first edition");
+        fs::write(folder.join("own.txt"), b"own").expect("add a file");
+        let mut kept = vec![("own.txt", "own")];
+        match case {
+            "killed after the switch" => {
+                let old = data.join("old");
+                fs::rename(tool.join("1.0"), &old).expect("take the old one out");
+                install(&data, "1.0", b"second edition");
+                let work = tool.join(".1.0.work");
+                fs::create_dir_all(&work).expect("make the work folder");
+                fs::rename(old, work.join("new")).expect("leave the old one in the work");
+            }
+            "no record" => {
+                fs::remove_file(tool.join("1.0/record.json")).expect("delete the record");
+                kept.push(("tool.bin", "first edition"));
+            }
+            _ => {}
+        }
+        let folder = install(&data, "1.0", last.as_bytes());
+        let files = |folder: &Path| -> Vec<(String, String)> {
+            let entries = fs::read_dir(folder).expect("list a folder");
+            let mut files: Vec<_> = entries
+                .map(|entry| {
+                    let entry = entry.expect("a folder entry");
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let content = fs::read_to_string(entry.path()).expect("read a file");
+                    (name, content)
+                })
+                .collect();
+            files.sort_unstable();
+            files
+        };
+        let expected = |files: &[(&str, &str)]| -> Vec<(String, String)> {
+            let files = files.iter();
+            files.map(|&(n, c)| (n.into(), c.into())).collect()
+        };
+        assert_eq!(files(&folder), expected(&[("tool.bin", last)]), "{case}");
+        assert_eq!(
+            files(&tool.join(".kept-1@1.0/files")),
+            expected(&kept),
+            "{case}"
+        );
+        assert!(!tool.join(".1.0.work").exists(), "{case}");
+    }
+}
+
 #[test]
 fn only_one_call_works_on_a_version() {
     let data = Scratch::new("busy");

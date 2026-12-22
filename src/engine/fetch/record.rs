@@ -198,53 +198,58 @@ pub(super) fn read(version: &Path) -> Option<Record> {
     serde_json::from_reader(BufReader::new(file)).ok()
 }
 
-/// The names of what the version's package put below its files folder.
-fn packed(version: &Path) -> HashSet<PathBuf> {
-    read(version).map_or_default(|record| {
-        let names = record.entries.into_iter();
-        names.map(|(name, _)| PathBuf::from(name)).collect()
-    })
+/// The places of the files and links the version's package put below its files folder; `None`
+/// without a readable record, when nothing says whose a file is.
+fn packed(version: &Path) -> Option<HashSet<PathBuf>> {
+    let entries = read(version)?.entries.into_iter();
+    let files = entries.filter(|(_, entry)| *entry != Entry::Folder);
+    Some(files.map(|(name, _)| PathBuf::from(name)).collect())
 }
 
-/// Whether a person put the file at `place`, below the files folder, into a `mods` folder there.
-/// Without a readable record nothing is `packed`, and every file in one counts as theirs.
-fn is_added(place: &Path, packed: &HashSet<PathBuf>) -> bool {
-    let mut folders = place.iter().rev().skip(1);
-    folders.any(|folder| folder.eq_ignore_ascii_case("mods")) && !packed.contains(place)
-}
-
-/// What a person put into the `mods` folders of a version, by its place below the files folder. A
-/// start folder led them there while its `mods` was one link to the release's.
-pub(super) fn added(version: &Path) -> io::Result<Vec<PathBuf>> {
+/// A file that a person put into one of `folders`, places below the version's files folder. `None`
+/// too without a readable record, which every version that starts has.
+#[cfg(target_os = "linux")]
+pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Option<PathBuf>> {
+    let Some(packed) = packed(version) else {
+        return Ok(None);
+    };
     let files = version.join(FILES_FOLDER);
     let mut added = Vec::new();
-    if !is_folder(&files)? {
-        return Ok(added);
-    }
-    let packed = packed(version);
-    let mut pending = vec![PathBuf::new()];
-    while let Some(folder) = pending.pop() {
-        for entry in fs::read_dir(files.join(&folder))? {
+    while let Some(place) = folders.pop() {
+        let folder = files.join(&place);
+        if !is_folder(&folder)? {
+            continue;
+        }
+        for entry in fs::read_dir(folder)? {
             let entry = entry?;
-            let place = folder.join(entry.file_name());
+            let place = place.join(entry.file_name());
             if entry.file_type()?.is_dir() {
-                pending.push(place);
-            } else if is_added(&place, &packed) {
-                added.push(place);
+                folders.push(place);
+            } else if !packed.contains(&place) {
+                added.push(entry.path());
             }
         }
     }
-    Ok(added)
+    Ok(added.into_iter().min())
 }
 
-/// Deletes a version, but for what [`added`] names: that stays at its place, with the record that
-/// tells it from the package's own files the next time.
+/// Deletes a version entry by entry, each file and link only as its record names it: what a person
+/// put there stays, also when it comes meanwhile, and so does everything without a readable record.
+/// The record goes after the last file, so that what a cut-off call leaves is told apart by the next
+/// one.
 pub(in crate::engine) fn remove_version(version: &Path) -> io::Result<()> {
     let files = version.join(FILES_FOLDER);
-    if !added(version)?.is_empty() && !clear(&files, Path::new(""), &packed(version))? {
+    let packed = packed(version).unwrap_or_default();
+    if is_folder(&files)? && !clear(&files, Path::new(""), &packed)? {
         return Ok(());
     }
-    fs::remove_dir_all(version)
+    #[cfg(test)]
+    fault::point()?;
+    match fs::remove_file(version.join(RECORD_FILE)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Ok(()) | Err(_) => {}
+    }
+    remove_empty(version).map(drop)
 }
 
 /// Whether nothing is left of the folder `place` below `files`.
@@ -256,16 +261,25 @@ fn clear(files: &Path, place: &Path, packed: &HashSet<PathBuf>) -> io::Result<bo
         let place = place.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             is_empty &= clear(files, &place, packed)?;
-        } else if is_added(&place, packed) {
-            is_empty = false;
-        } else {
+        } else if packed.contains(&place) {
+            #[cfg(test)]
+            fault::point()?;
             fs::remove_file(entry.path())?;
+        } else {
+            is_empty = false;
         }
     }
-    if is_empty {
-        fs::remove_dir(&folder)?;
+    Ok(is_empty && remove_empty(&folder)?)
+}
+
+/// Whether the folder is gone: something can have come into it since it was looked through.
+fn remove_empty(folder: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    fault::point()?;
+    match fs::remove_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        removed => removed.map(|()| true),
     }
-    Ok(is_empty)
 }
 
 fn is_folder(path: &Path) -> io::Result<bool> {
@@ -350,5 +364,22 @@ pub(super) fn sha256_of(
         Ok(()) => Ok(Some(hasher.finish())),
         Err(None) => Ok(None),
         Err(Some(error)) => Err(error),
+    }
+}
+
+/// Lets a test act before each step that takes a version away: drop a file there, or end the call.
+#[cfg(test)]
+pub(in crate::engine) mod fault {
+    use std::cell::RefCell;
+    use std::io;
+
+    type Act = Box<dyn FnMut() -> io::Result<()>>;
+
+    thread_local! {
+        pub(in crate::engine) static BEFORE: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::engine) fn point() -> io::Result<()> {
+        BEFORE.with_borrow_mut(|act| act.as_mut().map_or(Ok(()), |act| act()))
     }
 }

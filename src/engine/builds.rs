@@ -281,7 +281,7 @@ pub(crate) fn install_with(
     let candidate = folder.join(&slot);
     let executable = PathBuf::from(&build.executable);
     let root = release_root(&files, &executable).map_err(|missing| {
-        if let Err(_leftover) = fs::remove_dir_all(&candidate) {}
+        if let Err(_leftover) = fetch::remove_version(&candidate) {}
         let (id, version) = (build.id.clone(), release.version.clone());
         let executable = build.executable.clone();
         match missing {
@@ -613,21 +613,24 @@ fn clear_others(folder: &Path, version: &str) {
     if let Err(_leftover) = clear(folder, &kept) {}
 }
 
-/// Deletes everything in the folder but what `kept` names and what a person put into the `mods`
-/// folders of a version. What cannot be deleted stops nothing; the first failure is given at the
-/// end.
+/// Deletes everything of this launcher's in the folder but what `kept` names: each version by its
+/// record, the work on one whole, and the files, whose names all begin with a dot. What cannot be
+/// deleted stops nothing; the first failure is given at the end.
 fn clear(folder: &Path, kept: &[&OsStr]) -> Result<(), InstallError> {
     let entries = fs::read_dir(folder).map_err(|source| on_disk(folder, source))?;
     let mut outcome = Ok(());
     for entry in entries {
         let entry = entry.map_err(|source| on_disk(folder, source))?;
-        if kept.contains(&entry.file_name().as_os_str()) {
+        let name = entry.file_name();
+        if kept.contains(&name.as_os_str()) {
             continue;
         }
         let path = entry.path();
         let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() && fetch::is_work(&name) => fs::remove_dir_all(&path),
             Ok(kind) if kind.is_dir() => fetch::remove_version(&path),
-            Ok(_) | Err(_) => fs::remove_file(&path),
+            Ok(_) | Err(_) if name.as_encoded_bytes().starts_with(b".") => fs::remove_file(&path),
+            Ok(_) | Err(_) => Ok(()),
         };
         if let Err(source) = removed
             && source.kind() != ErrorKind::NotFound

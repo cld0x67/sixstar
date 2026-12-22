@@ -601,6 +601,61 @@ fn an_offer_taken_while_a_game_runs_waits_for_its_end() {
     });
 }
 
+/// A window that was refused beside another one opens on the larp the person took in that one and
+/// asks the host they added there.
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn a_window_that_waited_uses_the_version_and_the_hosts_the_other_one_left() {
+    let (host, other) = (Host::new(), Host::new());
+    let fixture = Fixture::new(with_larp(list(10), "v1.0.0"), &[host.address()]);
+    without_daily(&fixture);
+    host.put_list("sixstar.json", &with_larp(list(11), "v2.0.0"), &fixture.key);
+    let mut first = fixture.start();
+    first.updates.started().expect("keep the versions");
+    first.until("open", |screen| {
+        screen.more.updates.larp.as_deref() == Some("v1.0.0")
+    });
+    let mut second = fixture.start();
+    let refused = Stage::Blocked("Another SixStar window is already open.".to_owned());
+    second.until("refused", |screen| {
+        screen.stage == refused && screen.more.updates.larp.as_deref() == Some("v1.0.0")
+    });
+
+    assert_eq!(first.checked(), None);
+    first
+        .launcher
+        .handle(Event::TakeOffer(Offered::Larp, "v2.0.0".to_owned()));
+    let is_newer = |screen: &Screen| screen.more.updates.larp.as_deref() == Some("v2.0.0");
+    first.until("the newer larp", is_newer);
+    drop(first);
+    let mut settings = fixture.settings();
+    let added = settings.sources.add_host(&other.address());
+    added.expect("a host of the test");
+    settings
+        .save(&fixture.folders.config)
+        .expect("save the settings");
+
+    // A child process that another test starts holds a copy of the claims for a moment.
+    for _ in 0..100 {
+        second.launcher.came_to_front();
+        while let Ok(screen) = second.screens.recv_timeout(Duration::from_millis(50)) {
+            second.last = Some(screen);
+        }
+        let last = second.last.as_ref();
+        if last.is_some_and(|last| last.stage != refused) {
+            break;
+        }
+    }
+    let shown = second.until("what the other window left", |screen| {
+        screen.stage != refused && is_newer(screen)
+    });
+    assert_eq!(shown.more.updates.offers, []);
+    assert_eq!(
+        second.updates.start_inputs().hosts,
+        [host.address(), other.address(), NOBODY.to_owned()]
+    );
+}
+
 /// What the person took is taken back while the version before is there, so that one starts again.
 #[test]
 fn a_version_taken_back_is_offered_again() {
