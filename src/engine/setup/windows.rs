@@ -34,7 +34,7 @@ use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress
 use crate::engine::hardware::Card;
 use crate::engine::list::{self, CardMaker, Component, List, System};
 use crate::engine::state::{DataFolder, SourcePart, Sources};
-use crate::engine::update::{Updates, Use};
+use crate::engine::update::{Before, Updates, Use};
 
 const GAME: &str = "game";
 const TOOLS: &str = "tools";
@@ -212,6 +212,35 @@ impl Files {
             return Err(FilesError::BuildNotInstalled { id: id.to_owned() });
         }
         Self::for_start(updates, card, sources)
+    }
+
+    /// The files the start used before a yes the person has not started yet: `None` while no yes
+    /// waits with a version before it.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError`] if that version cannot be put together for the card.
+    pub fn for_start_before(
+        updates: &Updates,
+        card: Option<&Card>,
+        sources: &Sources,
+    ) -> Option<Result<Self, FilesError>> {
+        updates.with_start(card.and_then(CardMaker::of), |list, kept| {
+            let Use {
+                larp,
+                proton,
+                before,
+            } = kept;
+            if before.larp.is_none() && before.proton.is_none() {
+                return None;
+            }
+            let older = Use {
+                larp: before.larp.or(larp),
+                proton: before.proton.unwrap_or(proton),
+                before: Before::default(),
+            };
+            Some(Self::from_list(list, &older, sources))
+        })
     }
 
     /// The files of `list` with the larp of `kept`.

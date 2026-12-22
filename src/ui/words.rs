@@ -26,7 +26,7 @@ use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SO
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
 use crate::engine::list::{Date, Recompile, Refused};
-use crate::engine::preset::{self, Picked, Reason, Short};
+use crate::engine::preset::{self, Short};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
@@ -79,24 +79,6 @@ enum Round {
     Down,
     /// What is needed: never less than it takes.
     Up,
-}
-
-/// The line under Play for a card with less video memory than the preset needs at the size the
-/// game is started with. What happened to the preset follows: SixStar picked it, or the person did.
-pub(crate) fn short(picked: &Picked<'_>, short: &Short) -> String {
-    use Round::{Down, Up};
-    let found = format!(
-        "Your {} has {} of video memory, less than the recommended {}.",
-        short.card,
-        size(short.found, Down),
-        size(u64::from(short.needed) << 20, Up)
-    );
-    match picked.reason {
-        Reason::Chosen => format!("{found} The game may run poorly or not at all."),
-        Reason::Card { .. } | Reason::Unknown { .. } => {
-            format!("{found} A lighter preset was picked.")
-        }
-    }
 }
 
 /// The permanent line of a system where the game runs without a sandbox; `None` on Linux,

@@ -51,18 +51,6 @@ impl Worker {
         self.report.is_some() || picked.reason == preset::Reason::Chosen
     }
 
-    /// The line for a card with less video memory than the preset needs at the size the game is
-    /// started with: the preset the person chose, else the one picked as Play picks it. It advises
-    /// and stops nothing, and says nothing where the card's memory is unknown.
-    pub(super) fn short_memory(&self) -> Option<String> {
-        self.report.as_ref()?;
-        self.with_pick(|_, computer, picked, launch| {
-            let picked = picked?;
-            let short = self.shortage(computer, picked, launch)?;
-            Some(words::short(picked, &short))
-        })?
-    }
-
     /// What the card lacks for `picked` with what the Proton page's own settings make of `launch`.
     fn shortage(
         &self,

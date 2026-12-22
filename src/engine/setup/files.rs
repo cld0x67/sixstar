@@ -8,7 +8,7 @@ use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
 use crate::engine::list::{self, CardMaker, Component, List, System};
 use crate::engine::state::{self, SourcePart, Sources};
-use crate::engine::update::{Updates, Use};
+use crate::engine::update::{Before, Updates, Use};
 
 use super::{Files, Proton};
 
@@ -67,6 +67,45 @@ impl Files {
             card,
             settings,
         )
+    }
+
+    /// The files the start used before a yes the person has not started yet: `None` while no yes
+    /// waits with a version before it.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError`] if that version cannot be put together for the card.
+    pub fn for_start_before(
+        updates: &Updates,
+        card: Option<&Card>,
+        settings: &state::Settings,
+        data_folder: &Path,
+    ) -> Option<Result<Self, FilesError>> {
+        let older = updates.with_start(card.and_then(CardMaker::of), |list, kept| {
+            let Use {
+                larp,
+                proton,
+                before,
+            } = kept;
+            if before.larp.is_none() && before.proton.is_none() {
+                return None;
+            }
+            let older = Use {
+                larp: before.larp.or(larp),
+                proton: before.proton.unwrap_or(proton),
+                before: Before::default(),
+            };
+            Some(Self::from_list(
+                list,
+                &older,
+                &settings.proton,
+                &settings.sources,
+            ))
+        });
+        older.map(|files| {
+            let files = files?;
+            files.choose_build(updates, data_folder, card, settings)
+        })
     }
 
     /// Puts only the chosen source's installation in larp's place. Reads no network.

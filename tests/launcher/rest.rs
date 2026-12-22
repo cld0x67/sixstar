@@ -387,12 +387,10 @@ fn the_window_says_one_preset_for_one_computer() {
         (shown.picture.advice, shown.picture.computer),
         (vec![few_threads], Some(computer))
     );
-    let Stage::Advised(line) = &shown.stage else {
-        panic!("no warning beside Play: {:?}", shown.stage);
-    };
-    assert!(
-        line.contains("6.0\u{a0}GB") && line.contains("7.4\u{a0}GB"),
-        "{line}"
+    assert_eq!(
+        shown.stage,
+        Stage::Ready,
+        "the warning stands under the preset alone"
     );
 
     // Back to recommended goes back to the preset picked for the card.

@@ -135,6 +135,8 @@ pub(crate) struct DrawnText {
     pub(crate) color: Rgb,
     /// The size of its letters in logical pixels; 0 where the text takes the window's own.
     pub(crate) size: f32,
+    /// The spacing added after each letter, in logical pixels.
+    pub(crate) letter_spacing: f32,
     pub(crate) edges: Edges,
     /// The part of `edges` that the letters reach.
     pub(crate) ink: Edges,
@@ -447,18 +449,33 @@ fn room_of(item: &ItemRc) -> Option<Edges> {
 }
 
 fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnText> {
-    let (text, brush, wrap, alignment, size) = if let Some(text) = item.downcast::<ComplexText>() {
-        let text = text.as_pin_ref();
-        let alignment = text.horizontal_alignment();
-        let size = text.font_size().get();
-        (text.text(), text.color(), text.wrap(), alignment, size)
-    } else {
-        let text = item.downcast::<SimpleText>()?;
-        let text = text.as_pin_ref();
-        let alignment = text.horizontal_alignment();
-        let size = text.font_size().get();
-        (text.text(), text.color(), TextWrap::NoWrap, alignment, size)
-    };
+    let (text, brush, wrap, alignment, size, letter_spacing) =
+        if let Some(text) = item.downcast::<ComplexText>() {
+            let text = text.as_pin_ref();
+            let alignment = text.horizontal_alignment();
+            let size = text.font_size().get();
+            (
+                text.text(),
+                text.color(),
+                text.wrap(),
+                alignment,
+                size,
+                text.letter_spacing().get(),
+            )
+        } else {
+            let text = item.downcast::<SimpleText>()?;
+            let text = text.as_pin_ref();
+            let alignment = text.horizontal_alignment();
+            let size = text.font_size().get();
+            (
+                text.text(),
+                text.color(),
+                TextWrap::NoWrap,
+                alignment,
+                size,
+                0.0,
+            )
+        };
     let Brush::SolidColor(color) = brush else {
         panic!("{text}: not in one colour");
     };
@@ -489,6 +506,7 @@ fn drawn_text(item: &ItemRc, adapter: &Rc<dyn WindowAdapter>) -> Option<DrawnTex
         text: text.to_string(),
         color: [color.red(), color.green(), color.blue()],
         size,
+        letter_spacing,
         edges,
         ink: Edges {
             left: edges.left + unused_left,

@@ -183,6 +183,7 @@ component Line inherits Text {
     height: 19 * Size.px;
     font-size: 14 * Size.px;
     line-height-factor: 19 / 16.8;
+    letter-spacing: Theme.dashes(self.text);
 }
 
 /// A path on one line. One that is too long loses its middle, never its last part.
@@ -521,6 +522,7 @@ component SlotRow inherits Rectangle {
                 height: parent.height;
                 color: Theme.white;
                 font-size: 14 * Size.px;
+                letter-spacing: Theme.dashes(self.text);
                 vertical-alignment: center;
                 single-line: true;
                 accessible-label: root.type-name;
@@ -544,6 +546,7 @@ component SlotRow inherits Rectangle {
                 color: root.slot.is-problem ? Theme.error : Theme.body;
                 font-size: 14 * Size.px;
                 line-height-factor: Size.at(17, 19) / (self.font-size * 1.2);
+                letter-spacing: Theme.dashes(self.text);
                 wrap: word-wrap;
             }
         }
@@ -587,6 +590,7 @@ component ProfilePicker inherits Rectangle {
         color: Theme.white;
         font-size: name-at-full.preferred-width > self.width ? Size.at(14, 15) : Size.at(19, 21);
         font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -596,6 +600,7 @@ component ProfilePicker inherits Rectangle {
             text: parent.text;
             font-size: Size.at(19, 21);
             font-weight: 500;
+            letter-spacing: parent.letter-spacing;
             accessible-role: none;
         }
     }
@@ -653,6 +658,7 @@ component ProfilePicker inherits Rectangle {
             text: MainView.profile-short;
             color: Theme.error;
             font-size: Size.at(12, 12.5);
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
         }
     }
@@ -693,6 +699,7 @@ component ProfilePicker inherits Rectangle {
             text: fact;
             color: Theme.body;
             font-size: Size.at(12, 12.5);
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
             vertical-alignment: bottom;
         }
@@ -778,6 +785,7 @@ component GettingPanel inherits Rectangle {
         text: MainView.getting-eta;
         color: Theme.body;
         font-size: 13 * Size.px;
+        letter-spacing: Theme.dashes(self.text);
         vertical-alignment: center;
     }
 
@@ -790,6 +798,7 @@ component GettingPanel inherits Rectangle {
         color: Theme.body;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
         vertical-alignment: top;
     }
@@ -868,6 +877,7 @@ component CrashLine inherits Text {
     color: Theme.white;
     font-size: 14 * Size.px;
     line-height-factor: 18 / 16.8;
+    letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
 }
 
@@ -896,6 +906,33 @@ component CrashPanel inherits Rectangle {
 
     /// The button of the fix was pressed, which goes with the panel.
     callback fixed();
+
+    private property <string> confirmation: MainView.report-copied;
+    private property <int> copies: MainView.report-number;
+    private property <length> panel-width: self.width;
+    private property <length> panel-height: self.height;
+    // The confirmation can stand below what the panel shows; every copy and every change of the
+    // panel's room or text while it stands brings it into view.
+    function show-confirmation() {
+        if (MainView.report-copied != "") {
+            body.reveal(copied.absolute-position.y, copied.height);
+        }
+    }
+    changed confirmation => {
+        root.show-confirmation();
+    }
+    changed copies => {
+        root.show-confirmation();
+    }
+    changed panel-width => {
+        root.show-confirmation();
+    }
+    changed panel-height => {
+        root.show-confirmation();
+    }
+    changed content => {
+        root.show-confirmation();
+    }
 
     height: self.around + min(self.content, max(24 * Size.px, self.room - self.around));
     background: Theme.card.with-alpha(86%);
@@ -1010,6 +1047,7 @@ component CrashPanel inherits Rectangle {
             text: MainView.report-copied;
             color: Theme.body;
             font-size: 13 * Size.px;
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
             vertical-alignment: bottom;
             accessible-live-region: AccessibleLiveness.polite;
@@ -1050,6 +1088,7 @@ component OfferNotice inherits Rectangle {
             color: Theme.white;
             font-size: Size.at(13, 14);
             font-weight: 500;
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
         }
 
@@ -1057,6 +1096,7 @@ component OfferNotice inherits Rectangle {
             text: root.offer.notes;
             color: Theme.body;
             font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
         }
 
@@ -1064,6 +1104,7 @@ component OfferNotice inherits Rectangle {
             text: root.offer.problem;
             color: Theme.error;
             font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
         }
     }
@@ -1125,6 +1166,7 @@ export component WholePath inherits Rectangle {
         color: Theme.white;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
         wrap: root.names-fit ? TextWrap.word-wrap : TextWrap.char-wrap;
         overflow: elide;
         accessible-role: none;
@@ -1137,6 +1179,7 @@ export component WholePath inherits Rectangle {
         text: root.unfolding.path;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
+        letter-spacing: path.letter-spacing;
         wrap: word-wrap;
         accessible-role: none;
     }
@@ -1151,6 +1194,7 @@ export component WholePath inherits Rectangle {
         color: Theme.body;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
         accessible-role: none;
     }
@@ -1290,6 +1334,7 @@ export component MainPage inherits Rectangle {
         color: MainView.status-is-problem ? Theme.error : Theme.body;
         font-size: 15 * Size.px;
         line-height-factor: self.line / (self.font-size * 1.2);
+        letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
         overflow: elide;
         // Read out when it changes, but not for every bit of a download.
@@ -1343,6 +1388,7 @@ export component MainPage inherits Rectangle {
         color: Theme.body;
         font-size: Size.at(13, 14);
         line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
         wrap: word-wrap;
     }
 
@@ -1433,6 +1479,7 @@ export component MainPage inherits Rectangle {
                 text: MainView.untested-card;
                 color: Theme.body;
                 font-size: Size.at(12, 13);
+                letter-spacing: Theme.dashes(self.text);
                 wrap: word-wrap;
             }
         }

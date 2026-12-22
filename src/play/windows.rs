@@ -15,7 +15,10 @@ use sixstar::engine::setup::{self, Event, Files, Ready};
 use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State};
 use sixstar::engine::update::{Event as UpdateEvent, Updates};
 
-use super::{ending, exit_code, not_set_up, preset, say, watch_to_end};
+use super::{
+    ending, exit_code, fall_back_to_older, not_set_up, preset, say, take_back_for_start,
+    watch_to_end,
+};
 
 /// The joined folder of a start without the window, below the data folder's `game` folder.
 const JOINED: &str = "game/joined";
@@ -67,10 +70,11 @@ fn plan(play: bool) -> Result<Planned, String> {
     let chosen = choose(
         &folders,
         play,
+        Lists::open,
         |needs| hardware::check(&Computer::this(), needs),
         Updates::start_with_hosts,
     )?;
-    finish(chosen)
+    finish(play, chosen)
 }
 
 struct Chosen {
@@ -87,6 +91,7 @@ struct Chosen {
 fn choose(
     folders: &Folders,
     play: bool,
+    open: impl FnOnce(&Path) -> Lists,
     ask: impl FnOnce(&Needs) -> Report,
     start: impl FnOnce(
         Lists,
@@ -98,7 +103,7 @@ fn choose(
     ) -> io::Result<Updates>,
 ) -> Result<Chosen, String> {
     let loaded = Settings::load(&folders.config);
-    let lists = Lists::open(&folders.config);
+    let lists = open(folders.config.as_path());
     let chosen = loaded
         .settings
         .data_folder
@@ -155,15 +160,21 @@ fn choose(
     })
 }
 
-fn finish(chosen: Chosen) -> Result<Planned, String> {
+fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
     let Chosen {
         mut state,
         settings,
         report,
         updates,
-        files,
-        missing,
+        mut files,
+        mut missing,
     } = chosen;
+    let older = if play && missing > 0 {
+        Files::for_start_before(&updates, report.card.as_ref(), &settings.sources)
+    } else {
+        None
+    };
+    let fell_back = fall_back_to_older(state.data_folder(), &mut files, &mut missing, older);
     if missing > 0 {
         return Err(not_set_up(missing));
     }
@@ -191,6 +202,9 @@ fn finish(chosen: Chosen) -> Result<Planned, String> {
         log: log.path(),
     })
     .map_err(|error| error.to_string())?;
+    if fell_back {
+        take_back_for_start(&updates);
+    }
     Ok(Planned {
         start,
         updates,
@@ -262,7 +276,16 @@ mod tests {
 
     /// Plans a start as [`plan`] does, with the supplied check of a computer that can play.
     fn plan_available(play: bool, folders: &Folders) -> Result<Planned, String> {
-        finish(choose(folders, play, available, Updates::start_with_hosts)?)
+        finish(
+            play,
+            choose(
+                folders,
+                play,
+                Lists::open,
+                available,
+                Updates::start_with_hosts,
+            )?,
+        )
     }
 
     #[test]
@@ -387,6 +410,141 @@ mod tests {
         }
     }
 
+    /// A Windows `--play` whose newer version is not downloaded yet starts the version it started
+    /// last, taking the yes back once the start goes ahead; hidden `print-start` leaves the yes
+    /// waiting and refuses.
+    #[test]
+    fn a_windows_command_start_uses_the_started_version_when_the_newer_files_are_not_here() {
+        let root = tempfile::tempdir().expect("a test folder");
+        let folders = command_folders(root.path());
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).expect("the game folder");
+        fs::write(game.join("game.exe"), b"MZ").expect("the game's exe");
+        let mut settings = Settings::default();
+        settings.sound = false;
+        settings.daily_update_check = false;
+        settings.game_folder = Some(game.clone());
+        settings.game_exe = Some(game.join("game.exe"));
+        settings.save(&folders.config).expect("save the settings");
+        let old_text = include_str!("../engine/list/built-in.json");
+        let mut new_list: serde_json::Value = serde_json::from_str(old_text).expect("the list");
+        new_list["serial"] = serde_json::json!(11);
+        for larp in new_list["larp"].as_array_mut().expect("the larps") {
+            if larp["system"] == "windows" && larp["maker"] == "nvidia" {
+                larp["version"] = serde_json::json!("v9.9.9");
+                let size = larp["file"]["size"].as_u64().expect("a size") + 1;
+                larp["file"]["size"] = serde_json::json!(size);
+                larp["file"]["sha256"] = serde_json::json!("09".repeat(32));
+            }
+        }
+        let new_text = new_list.to_string();
+        let (public, signature) = super::super::signed_list(&new_text);
+        let versions = serde_json::json!({
+            "checked_at": null,
+            "larp": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": { "list": new_text, "signature": signature },
+            },
+            "proton": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": null,
+            },
+        });
+        let versions_path = folders.config.join("updates.json");
+        let report = supplied_report(Some(card(Maker::Nvidia)));
+        let plan = |play: bool| -> Result<Planned, String> {
+            let chosen = choose(
+                &folders,
+                play,
+                |config| Lists::open_from(config, &public, old_text).expect("the test list"),
+                |_| report.clone(),
+                Updates::start_with_hosts,
+            )?;
+            finish(play, chosen)
+        };
+
+        fs::write(&versions_path, versions.to_string()).expect("write the versions");
+        {
+            let chosen = choose(
+                &folders,
+                true,
+                |config| Lists::open_from(config, &public, old_text).expect("the test list"),
+                |_| report.clone(),
+                Updates::start_with_hosts,
+            )
+            .expect("the chosen files");
+            let older = Files::for_start_before(
+                &chosen.updates,
+                chosen.report.card.as_ref(),
+                &chosen.settings.sources,
+            )
+            .expect("a version before")
+            .expect("its files");
+            assert_eq!(older.larp.version, "v1.3.1");
+            assert_ne!(older.larp, chosen.files.larp);
+            let place = |package: &sixstar::engine::fetch::Package| {
+                let folder = folders
+                    .data
+                    .join("tools")
+                    .join(&package.name)
+                    .join(&package.version);
+                let files = folder.join("files");
+                fs::create_dir_all(&files).expect("a version folder");
+                let record = serde_json::json!({
+                    "sha256": package.sha256.to_string(),
+                    "kind": serde_json::to_value(&package.kind).expect("a kind"),
+                    "entries": [],
+                });
+                fs::write(folder.join("record.json"), record.to_string()).expect("a record");
+                files
+            };
+            let larp_files = place(&older.larp);
+            let sdl_files = place(&older.sdl3);
+            fs::write(sdl_files.join("SDL3.dll"), b"controller").expect("SDL3.dll");
+            let bin = larp_files.join("bin");
+            for dir in ["shader-replace", "D3D12", "dlss", "fsr"] {
+                fs::create_dir_all(bin.join(dir)).expect("a larp folder");
+            }
+            for name in [
+                "D3D12/D3D12Core.dll",
+                "msvcp140.dll",
+                "vcruntime140.dll",
+                "vcruntime140_1.dll",
+            ] {
+                fs::write(bin.join(name), b"library").expect("a larp file");
+            }
+            fs::write(bin.join("larp.exe"), b"official").expect("larp's exe");
+        }
+        let before = fs::read(&versions_path).expect("the versions");
+        let refused = plan(false);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("the game is not set up")),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(
+            fs::read(&versions_path).expect("the versions"),
+            before,
+            "print-start wrote the versions"
+        );
+
+        fs::write(&versions_path, versions.to_string()).expect("write the versions");
+        let planned = plan(true).expect("the version started last starts");
+        assert_eq!(
+            fs::read(&planned.start.program).expect("larp's exe"),
+            b"official"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&versions_path).expect("the versions file"))
+                .expect("a versions record");
+        assert!(
+            saved["larp"]["trying"].is_null() && saved["larp"]["in_use"].is_object(),
+            "the yes was taken back: {saved}"
+        );
+    }
+
     fn supplied_report(card: Option<Card>) -> Report {
         Report {
             cards: card.iter().cloned().collect(),
@@ -433,6 +591,7 @@ mod tests {
         let chosen = choose(
             folders,
             play,
+            Lists::open,
             |needs| {
                 assert_eq!(needs.sandbox, Sandbox::Off);
                 assert!(needs.larp.is_none());
@@ -523,7 +682,11 @@ mod tests {
             assert_eq!(chosen.files.sdl3.size, sdl3.size, "{play}");
             assert!(chosen.missing > 0, "{play}");
             let missing = chosen.missing;
-            assert_eq!(finish(chosen).err(), Some(not_set_up(missing)), "{play}");
+            assert_eq!(
+                finish(play, chosen).err(),
+                Some(not_set_up(missing)),
+                "{play}"
+            );
             assert_data_folder_empty(&folders);
         }
     }
@@ -569,7 +732,10 @@ mod tests {
             let planned_larp = with_sources.files.larp.addresses.clone();
             let planned_sdl3 = with_sources.files.sdl3.addresses.clone();
             let missing_with = with_sources.missing;
-            assert_eq!(finish(with_sources).err(), Some(not_set_up(missing_with)));
+            assert_eq!(
+                finish(play, with_sources).err(),
+                Some(not_set_up(missing_with))
+            );
             assert_data_folder_empty(&folders);
 
             settings.sources.clear();
@@ -596,7 +762,7 @@ mod tests {
             let missing = without_sources.missing;
             assert_eq!(missing, missing_with, "{play}");
             assert_eq!(
-                finish(without_sources).err(),
+                finish(play, without_sources).err(),
                 Some(not_set_up(missing)),
                 "{play}"
             );
@@ -657,7 +823,11 @@ mod tests {
             assert_eq!(chosen.files.larp.addresses, larp_addresses, "{play}");
             assert_eq!(chosen.files.sdl3.addresses, sdl3_addresses, "{play}");
             let missing = chosen.missing;
-            assert_eq!(finish(chosen).err(), Some(not_set_up(missing)), "{play}");
+            assert_eq!(
+                finish(play, chosen).err(),
+                Some(not_set_up(missing)),
+                "{play}"
+            );
             assert_data_folder_empty(&folders);
         }
     }

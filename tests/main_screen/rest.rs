@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use sixstar::ui::{
-    CopiedReport, Event, LauncherAction, NewLauncher, Offered, Page, Phase, Reason, Running,
-    Screen, Section, Stage, TO_COME,
+    CopiedReport, CrashNews, Event, LauncherAction, NewLauncher, Offered, Origin, Page, Phase,
+    Picture, Reason, Running, Screen, Section, Stage, TO_COME,
 };
 use slint::platform::Key;
 
@@ -460,4 +460,227 @@ fn a_change_that_cannot_be_used_says_so_beside_its_row() {
             .iter()
             .all(|control| !control.name.ends_with("LARP_GONE"))
     );
+}
+
+/// Rest-copied: after COPY REPORT its confirmation stands wholly in view at both sizes, for the
+/// shortest and the longest crash text.
+#[test]
+fn the_confirmation_after_copy_stands_wholly_in_view() {
+    const COPIED: &str = "Copied, with your user name, computer name and home folder removed where \
+                          found. Check it before sharing.";
+    let crashes = [
+        ("no sentences", screens::crash()),
+        ("the short cause", screens::known_crash()),
+        ("the longest step", screens::crash_with_a_step()),
+    ];
+    let opened = Opened::new(&screens::crash(), SIZES[0]);
+    for (name, screen) in crashes {
+        let mut with_report = screen.clone();
+        with_report.crash.report = Some(CopiedReport {
+            number: 1,
+            text: Arc::from("a report"),
+        });
+        for (width, height) in SIZES {
+            let what = format!("{name} at {width}x{height}");
+            opened.headless.resize(width, height);
+            opened.display(&screen);
+            opened.settle();
+            assert!(
+                !opened.words().iter().any(|word| word == COPIED),
+                "{what}: the confirmation stands before a copy"
+            );
+            opened.display(&with_report);
+            let confirmation = opened.text(COPIED);
+            assert!(
+                !confirmation.is_clipped,
+                "{what}: the confirmation is clipped: {confirmation:?}"
+            );
+            let boxes = crate::common::tree::scroll_boxes(&opened.window);
+            assert!(
+                boxes.iter().any(|box_| box_.contains(confirmation.edges)),
+                "{what}: {confirmation:?} outside {boxes:?}"
+            );
+            assert!(
+                confirmation.edges.top >= 0.0
+                    && confirmation.edges.left >= 0.0
+                    && confirmation.edges.right <= f32::from(width)
+                    && confirmation.edges.bottom <= f32::from(height),
+                "{what}: the confirmation leaves the window: {confirmation:?}"
+            );
+            // A second COPY REPORT after the wheel turned up brings the confirmation back into
+            // view, though its sentence did not change.
+            let panel = *boxes
+                .iter()
+                .find(|box_| box_.contains(confirmation.edges))
+                .expect("the panel's scrolling box");
+            opened.headless.scroll(panel.centre(), 20.0);
+            opened.settle();
+            let moved = opened.text(COPIED);
+            if name != "no sentences" {
+                assert!(
+                    moved.is_clipped,
+                    "{what}: the wheel must turn the confirmation out of view: {moved:?}"
+                );
+            }
+            let mut again = with_report.clone();
+            again.crash.report = Some(CopiedReport {
+                number: 2,
+                text: Arc::from("a report"),
+            });
+            opened.display(&again);
+            let confirmation = opened.text(COPIED);
+            assert!(
+                !confirmation.is_clipped,
+                "{what}: the confirmation is clipped after a second copy: {confirmation:?}"
+            );
+            assert!(
+                boxes.iter().any(|box_| box_.contains(confirmation.edges)),
+                "{what}: {confirmation:?} outside {boxes:?} after a second copy"
+            );
+            // Shrinking the window after the copy keeps the confirmation wholly in view, even
+            // where the narrower panel wraps its text taller.
+            if (width, height) == (1000, 680) {
+                opened.headless.resize(760, 560);
+                opened.settle();
+                let shrunk = opened.text(COPIED);
+                assert!(
+                    !shrunk.is_clipped,
+                    "{what}: the confirmation is clipped after shrinking: {shrunk:?}"
+                );
+                let boxes = crate::common::tree::scroll_boxes(&opened.window);
+                assert!(
+                    boxes.iter().any(|box_| box_.contains(shrunk.edges)),
+                    "{what}: {shrunk:?} outside {boxes:?} after shrinking"
+                );
+                opened.headless.resize(width, height);
+                opened.settle();
+            }
+        }
+    }
+}
+
+/// The brightest channel sum of a pixel.
+fn brightness(pixel: [u8; 3]) -> u32 {
+    pixel.into_iter().map(u32::from).sum()
+}
+
+/// The drawn text shows two hyphens apart: the brightest row's span has a column between its
+/// first and last ink that stays well below the ink.
+fn assert_two_hyphens(opened: &Opened, text: &str, width: u16, height: u16, what: &str) {
+    let drawn = opened.text(text);
+    assert!(
+        drawn.letter_spacing > 0.0,
+        "{what}: {text:?} draws without the spacing that turns ligatures off"
+    );
+    let picture = opened.headless.picture(width, height);
+    let columns: Vec<usize> = (drawn.edges.left.floor() as usize
+        ..(drawn.edges.right.ceil() as usize).min(usize::from(width)))
+        .collect();
+    let rows: Vec<usize> = (drawn.edges.top.floor() as usize
+        ..(drawn.edges.bottom.ceil() as usize).min(usize::from(height)))
+        .collect();
+    let (brightest, row) = rows
+        .iter()
+        .map(|&y| {
+            (
+                columns
+                    .iter()
+                    .map(|&x| brightness(picture.pixel(x, y)))
+                    .max()
+                    .unwrap_or(0),
+                y,
+            )
+        })
+        .max()
+        .expect("a row of letters");
+    let pixels: Vec<u32> = columns
+        .iter()
+        .map(|&x| brightness(picture.pixel(x, row)))
+        .collect();
+    let first = pixels
+        .iter()
+        .position(|&pixel| pixel * 2 >= brightest)
+        .expect("ink on the brightest row");
+    let last = pixels
+        .iter()
+        .rposition(|&pixel| pixel * 2 >= brightest)
+        .expect("ink on the brightest row");
+    assert!(last > first + 2, "{what}: only one mark in {pixels:?}");
+    let gap = pixels[first + 1..last]
+        .iter()
+        .copied()
+        .min()
+        .expect("two marks");
+    assert!(
+        gap * 3 < brightest * 2,
+        "{what}: the hyphens join into one mark: brightest {brightest}, dimmest inside {gap}: \
+         {pixels:?}"
+    );
+}
+
+/// Rest-dashes: a shown text holding `--` draws its two hyphens as two, in the crash panel and
+/// elsewhere, and the text it holds stays `--`.
+#[test]
+fn a_shown_text_with_two_hyphens_draws_two() {
+    let crash = Screen {
+        stage: Stage::Crashed(Vec::new()),
+        crash: CrashNews {
+            meaning: None,
+            cause: Some("--".into()),
+            fix: None,
+            report: None,
+        },
+        ..Screen::default()
+    };
+    let preset = Screen {
+        picture: Picture {
+            profiles: vec!["--".into()],
+            chosen: 0,
+            reason: Reason::PickedFor {
+                card: "A card".into(),
+                memory_gb: 8,
+            },
+            ..Picture::default()
+        },
+        ..Screen::default()
+    };
+    let opened = Opened::new(&Screen::default(), SIZES[0]);
+    for (what, screen) in [("crash panel", crash), ("preset name", preset)] {
+        let mut sized = screen;
+        sized.more.window.interface_size = 5;
+        opened.display(&sized);
+        opened.headless.resize(1500, 1020);
+        opened.settle();
+        assert_two_hyphens(&opened, "--", 1500, 1020, what);
+    }
+    // A command whose `--` stands in the middle, and every shown text holding `--` on these
+    // screens, carries the spacing that turns the ligature off.
+    let middle = Screen {
+        stage: Stage::Advised("Run larp.exe nv-profile --mb 2048".into()),
+        ..screens::found()
+    };
+    let mut path = screens::found();
+    path.folder = screens::filled("/mnt/games/my--game", Origin::Chosen);
+    for (what, screen) in [
+        ("the longest crash cause", screens::crash_with_a_step()),
+        ("a command beside Play", middle),
+        ("a path with two hyphens", path),
+    ] {
+        opened.display(&screen);
+        opened.headless.resize(1000, 680);
+        opened.settle();
+        let texts = opened.texts();
+        let marked: Vec<_> = texts
+            .iter()
+            .filter(|text| text.text.contains("--"))
+            .collect();
+        assert!(!marked.is_empty(), "{what}: no shown text holds --");
+        for text in marked {
+            assert!(
+                text.letter_spacing > 0.0,
+                "{what}: {:?} draws without spacing",
+                text.text
+            );
+        }
+    }
 }

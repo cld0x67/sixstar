@@ -60,6 +60,7 @@ export component FittedText inherits Text {
     out property <length> full-width: full.preferred-width;
 
     font-size: full.preferred-width > self.width ? root.least-size : root.full-size;
+    letter-spacing: Theme.dashes(self.text);
     overflow: elide;
     vertical-alignment: center;
 
@@ -68,6 +69,7 @@ export component FittedText inherits Text {
         text: root.text;
         font-size: root.full-size;
         font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
         accessible-role: none;
     }
 }
@@ -262,12 +264,14 @@ export component BalancedLine inherits Text {
         : min(self.room, ceil(0.58 * measure.preferred-width / 1px) * 1px);
     height: self.preferred-height;
     color: Theme.body;
+    letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
 
     measure := Text {
         visible: false;
         text: root.text;
         font-size: root.font-size;
+        letter-spacing: root.letter-spacing;
         accessible-role: none;
     }
 }
@@ -455,6 +459,7 @@ export component PlayBar inherits Control {
         color: root.enabled ? Theme.ink : Theme.body;
         font-size: Size.at3(23, 26, 36);
         font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
 
@@ -523,6 +528,7 @@ export component SwitchRow inherits Control {
         color: Theme.white;
         font-size: Size.at(15, 16);
         font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
         overflow: elide;
         vertical-alignment: center;
         accessible-role: none;
@@ -624,6 +630,7 @@ export component RailRow inherits Control {
         color: root.ink;
         font-size: Size.at(14, 15);
         font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
         vertical-alignment: center;
         accessible-role: none;
     }

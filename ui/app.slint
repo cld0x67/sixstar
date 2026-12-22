@@ -229,6 +229,7 @@ export component AppWindow inherits Window {
                     text: "Launcher " + SettingsView.launcher-version;
                     color: Theme.body;
                     font-size: Size.at(11, 12);
+                    letter-spacing: Theme.dashes(self.text);
                 }
 
                 // PLACEHOLDER(copy): the names of the places, in the rail and over their
@@ -350,6 +351,7 @@ export component AppWindow inherits Window {
                     font-size: Size.at(13, 14);
                     font-weight: 600;
                     line-height-factor: 16 / 16.8;
+                    letter-spacing: Theme.dashes(self.text);
                     wrap: word-wrap;
                 }
 
@@ -362,6 +364,7 @@ export component AppWindow inherits Window {
                     color: Theme.body;
                     font-size: Size.at(13, 14);
                     line-height-factor: 16 / 16.8;
+                    letter-spacing: Theme.dashes(self.text);
                     wrap: word-wrap;
                 }
             }

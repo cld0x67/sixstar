@@ -237,17 +237,24 @@ impl FakeCheck {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) fn assert_memory_advice(stage: &Stage, expected: Option<[&str; 2]>) {
-    match (stage, expected) {
-        (Stage::Ready, None) => {}
-        (Stage::Advised(line), Some(amounts)) => {
+pub(crate) fn assert_memory_warning(screen: &Screen, expected: Option<[&str; 2]>) {
+    assert_eq!(
+        screen.stage,
+        Stage::Ready,
+        "no sentence about the preset's memory stands beside Play"
+    );
+    match (screen.picture.short.as_deref(), expected) {
+        (None, None) => {}
+        (Some(line), Some(amounts)) => {
             let shown: Vec<_> = line
                 .split_whitespace()
                 .filter(|word| word.starts_with(|c: char| c.is_ascii_digit()))
                 .collect();
             assert_eq!(shown, amounts);
         }
-        _ => panic!("expected memory advice {expected:?}, got {stage:?}"),
+        (warning, expected) => {
+            panic!("expected memory warning {expected:?}, got {warning:?}")
+        }
     }
 }
 
@@ -485,7 +492,7 @@ impl Run {
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn play_on_small_display(&mut self) -> Stage {
+    pub(crate) fn play_on_small_display(&mut self) -> Screen {
         self.launcher.shown_on(1920, 1080);
         // A ready screen can already be queued before the worker knows the window's display.
         self.handle(Event::OpenSettings);
@@ -497,7 +504,7 @@ impl Run {
             screen.page == Page::Main && matches!(screen.stage, Stage::Ready | Stage::Advised(_))
         });
         self.handle(Event::Play);
-        screen.stage
+        screen
     }
 
     /// The next screen shown.

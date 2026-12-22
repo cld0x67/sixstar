@@ -180,6 +180,7 @@ component Label inherits Text {
     color: Theme.white;
     font-size: Size.at(14, 15);
     line-height-factor: 19 / 18;
+    letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
     vertical-alignment: center;
 }
@@ -188,6 +189,7 @@ component Line inherits Text {
     color: Theme.body;
     font-size: Size.at(12, 13);
     line-height-factor: 17 / 15.6;
+    letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
 }
 
@@ -353,6 +355,7 @@ component Field inherits Rectangle {
             height: parent.height;
             color: Theme.white;
             font-size: 14 * Size.px;
+            letter-spacing: Theme.dashes(self.text);
             vertical-alignment: center;
             single-line: true;
             accessible-label: root.name;
@@ -532,6 +535,7 @@ component MenuRow inherits Control {
             color: root.chosen ? Theme.ink : Theme.white;
             font-size: root.text-size;
             font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
             overflow: elide;
             accessible-role: none;
 
@@ -542,6 +546,7 @@ component MenuRow inherits Control {
             text: root.line;
             color: root.chosen ? Theme.ink : Theme.body;
             font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
             overflow: elide;
             accessible-role: none;
 
@@ -880,6 +885,7 @@ component UpdatesSection inherits VerticalLayout {
             color: Theme.white;
             font-size: 15 * Size.px;
             font-weight: 500;
+            letter-spacing: Theme.dashes(self.text);
             wrap: char-wrap;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -1156,6 +1162,7 @@ component QuestionBox inherits Rectangle {
                 font-size: 15 * Size.px;
                 font-weight: 600;
                 line-height-factor: 22 / 18;
+                letter-spacing: Theme.dashes(self.text);
                 wrap: word-wrap;
             }
 
@@ -1168,6 +1175,7 @@ component QuestionBox inherits Rectangle {
                 color: Theme.white;
                 font-size: 15 * Size.px;
                 line-height-factor: 22 / 18;
+                letter-spacing: Theme.dashes(self.text);
                 wrap: word-wrap;
             }
 
@@ -1272,6 +1280,7 @@ component LogsSection inherits Rectangle {
             text: SettingsView.log-problem;
             color: Theme.error;
             font-size: 14 * Size.px;
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
         }
 

@@ -3557,7 +3557,7 @@ impl Worker {
     }
 
     /// What stands beside Play: the job under way, else the first thing that stops the game, else
-    /// how the last game ended, else a card short of the preset's video memory, else advice.
+    /// how the last game ended, else advice.
     fn beside_play(&self) -> Beside {
         if let Some(stage) = self.stage_before_advice() {
             return stage.into();
@@ -3572,11 +3572,9 @@ impl Worker {
     /// The advice that stands beside Play when nothing goes before it.
     #[cfg(any(target_os = "linux", windows))]
     fn advice(&self) -> Option<Beside> {
-        if let Some(short) = self.short_memory() {
-            return Some(Stage::Advised(short).into());
-        }
         // The preset's need at the game's size decides whether the card has video memory enough:
-        // larp's one figure for every preset would warn the cards a preset is made for.
+        // larp's one figure for every preset would warn the cards a preset is made for. The box
+        // under the preset carries a card short of the chosen preset alone.
         self.report
             .as_ref()?
             .problems
@@ -4241,12 +4239,12 @@ mod tests {
         }
     }
 
-    /// C22: the line under Play for a card with less video memory than the preset needs at the
-    /// size the game gets, one MiB below the need and not at it; for a preset the person chose and
-    /// for one the launcher picked. It advises alone, and a card whose memory is unknown says
-    /// nothing.
+    /// Rest-memory: a card with less video memory than the chosen preset needs is warned in the
+    /// box under the preset alone, one MiB below the need and not at it, for a preset the person
+    /// chose and for one the launcher picked; Play stays enabled and no sentence stands beside it.
+    /// A card below the game's own floor keeps its sentence beside Play.
     #[test]
-    fn the_line_under_play_names_a_card_short_of_the_presets_video_memory() {
+    fn a_short_card_is_warned_under_the_preset_and_the_floor_beside_play() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let (folders, mut settings) = home_folders(root);
@@ -4274,57 +4272,70 @@ mod tests {
         // The person chose Low, which needs 4885 MiB at 1080p.
         worker.more.profile = Profile::named("low".to_owned());
         worker.report = Some(report(4884));
+        assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
+        assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
         assert_eq!(
-            worker.stage(),
-            Stage::Advised(
-                "Your AMD Radeon RX 6600 has 4.7\u{a0}GB of video memory, less than the \
-                 recommended 4.8\u{a0}GB. The game may run poorly or not at all."
-                    .to_owned()
-            )
+            worker.picture_shown().short.as_deref(),
+            Some("Only 4.7\u{a0}GB of video memory; 4.8\u{a0}GB is recommended.")
         );
-        assert_eq!(worker.stage_before_play(), None, "the line stops nothing");
         worker.report = Some(report(4885));
+        assert_eq!(worker.picture_shown().short, None);
         assert_eq!(worker.stage(), Stage::Ready);
         // The launcher picked: a 4 GB card gets Very Low, which needs 4701 MiB at 720p.
         worker.more.profile = Settings::default().profile;
         worker.report = Some(report(4096));
+        assert_eq!(worker.stage(), Stage::Ready, "no sentence beside Play");
+        assert_eq!(worker.stage_before_play(), None, "Play stays enabled");
         assert_eq!(
-            worker.stage(),
-            Stage::Advised(
-                "Your AMD Radeon RX 6600 has 4.0\u{a0}GB of video memory, less than the \
-                 recommended 4.6\u{a0}GB. A lighter preset was picked."
-                    .to_owned()
-            )
+            worker.picture_shown().short.as_deref(),
+            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
         );
-        assert_eq!(worker.stage_before_play(), None, "the line stops nothing");
         worker.report = Some(report(4700));
-        assert!(matches!(worker.stage(), Stage::Advised(_)));
+        assert!(worker.picture_shown().short.is_some());
         worker.report = Some(report(4701));
+        assert_eq!(worker.picture_shown().short, None);
         assert_eq!(worker.stage(), Stage::Ready);
         // A card whose memory the check could not read says nothing, also as last known.
         worker.report = Some(report(0));
-        assert_eq!(worker.stage(), Stage::Ready);
+        assert_eq!(worker.picture_shown().short, None);
         worker.report = Some(Report {
             card: None,
             ..report(0)
         });
         worker.known_card = Some(amd(4096));
         assert_eq!(
+            worker.picture_shown().short.as_deref(),
+            Some("Only 4.0\u{a0}GB of video memory; 4.6\u{a0}GB is recommended.")
+        );
+        assert_eq!(worker.stage(), Stage::Ready);
+
+        // A card below the game's own floor keeps its sentence beside Play, which it stops.
+        let floor = Problem::TooLittleVideoMemory {
+            card: "AMD Radeon RX 6600".to_owned(),
+            found: 3 << 30,
+            needed: 4 << 30,
+        };
+        worker.report = Some(Report {
+            problems: vec![floor],
+            ..report(3072)
+        });
+        assert_eq!(
             worker.stage(),
-            Stage::Advised(
-                "Your AMD Radeon RX 6600 has 4.0\u{a0}GB of video memory, less than the \
-                 recommended 4.6\u{a0}GB. A lighter preset was picked."
+            Stage::Blocked(
+                "Your AMD Radeon RX 6600 has 3.0\u{a0}GB of video memory, but the game needs \
+                 4.0\u{a0}GB. No setting gets around this."
                     .to_owned()
             )
         );
+        assert!(worker.stage_before_play().is_some());
     }
 
-    /// C22 under Play follows the preset's need at the size the game gets alone: larp's one
-    /// recommendation, which the check reports for a card under 7 GiB, warns no card at or above
-    /// the need, for a preset the launcher picked or the person chose, and the advice after it
-    /// still stands beside Play.
+    /// The box under the preset follows the preset's need at the size the game gets alone:
+    /// larp's one recommendation, which the check reports for a card under 7 GiB, warns no card
+    /// at or above the need, for a preset the launcher picked or the person chose, and no
+    /// shortage sentence stands beside Play.
     #[test]
-    fn the_need_alone_says_a_card_lacks_video_memory_under_play() {
+    fn the_box_under_the_preset_follows_the_presets_need_alone() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let (folders, mut settings) = home_folders(root);
@@ -4358,9 +4369,11 @@ mod tests {
         // The launcher picks Low for 6 GB, which needs 4885 MiB at 1080p.
         worker.report = Some(report(vec![larp.clone()]));
         assert_eq!(worker.stage(), Stage::Ready);
+        assert_eq!(worker.picture_shown().short, None);
         // The person chose Low.
         worker.more.profile = Profile::named("low".to_owned());
         assert_eq!(worker.stage(), Stage::Ready);
+        assert_eq!(worker.picture_shown().short, None);
         let little_memory = Problem::LowMemory {
             found: 15 << 30,
             tight: 16 << 30,
@@ -4374,16 +4387,15 @@ mod tests {
                     .to_owned()
             )
         );
-        // The person chose Very High, which needs 7006 MiB at 1080p: the need's line counts.
+        assert_eq!(worker.picture_shown().short, None);
+        // The person chose Very High, which needs 7006 MiB at 1080p: the box warns while Play
+        // stays ready.
         worker.more.profile = Profile::named("very-high".to_owned());
         worker.report = Some(report(vec![larp]));
+        assert_eq!(worker.stage(), Stage::Ready);
         assert_eq!(
-            worker.stage(),
-            Stage::Advised(
-                "Your AMD Radeon RX 6600 has 6.0\u{a0}GB of video memory, less than the \
-                 recommended 6.9\u{a0}GB. The game may run poorly or not at all."
-                    .to_owned()
-            )
+            worker.picture_shown().short.as_deref(),
+            Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
         );
     }
 
@@ -4440,8 +4452,9 @@ mod tests {
         );
 
         // Very High with the reported 4K display and 24 threads: 24576 MiB keeps automatic 4K,
-        // while 8192 MiB selects 1440p without a shortage. The warning follows the launch's
-        // effective output: automatic 1440p on a smaller card, or an explicit 4K override.
+        // while 8192 MiB selects 1440p without a shortage. The box under the preset follows the
+        // launch's effective output: automatic 1440p on a smaller card, or an explicit 4K
+        // override.
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let (folders, mut settings) = home_folders(root);
@@ -4466,18 +4479,18 @@ mod tests {
         };
         worker.report = Some(report(24_576, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "automatic 4K at 24 GB");
+        assert_eq!(worker.picture_shown().short, None);
         worker.report = Some(report(8192, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "automatic 1440p at 8 GB");
+        assert_eq!(worker.picture_shown().short, None);
         worker.report = Some(report(7519, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "at the 1440p need");
+        assert_eq!(worker.picture_shown().short, None);
         worker.report = Some(report(7518, Some(four_k)));
+        assert_eq!(worker.stage(), Stage::Ready, "one MiB below the 1440p need");
         assert_eq!(
-            worker.stage(),
-            Stage::Advised(
-                "Your AMD Radeon RX 6600 has 7.3\u{a0}GB of video memory, less than the \
-                 recommended 7.4\u{a0}GB. The game may run poorly or not at all."
-                    .to_owned()
-            ),
+            worker.picture_shown().short.as_deref(),
+            Some("Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended."),
             "one MiB below the 1440p need"
         );
         worker.more.profile_switches = std::collections::BTreeMap::from([(
@@ -4486,19 +4499,22 @@ mod tests {
         )]);
         worker.report = Some(report(8594, Some(four_k)));
         assert_eq!(worker.stage(), Stage::Ready, "at the explicit 4K need");
+        assert_eq!(worker.picture_shown().short, None);
         worker.report = Some(report(8593, Some(four_k)));
         assert_eq!(
             worker.stage(),
-            Stage::Advised(
-                "Your AMD Radeon RX 6600 has 8.3\u{a0}GB of video memory, less than the \
-                 recommended 8.4\u{a0}GB. The game may run poorly or not at all."
-                    .to_owned()
-            ),
+            Stage::Ready,
+            "one MiB below the explicit 4K need"
+        );
+        assert_eq!(
+            worker.picture_shown().short.as_deref(),
+            Some("Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended."),
             "one MiB below the explicit 4K need"
         );
         worker.more.profile_switches.clear();
         worker.report = Some(report(8192, None));
         assert_eq!(worker.stage(), Stage::Ready, "the window's 1080p fallback");
+        assert_eq!(worker.picture_shown().short, None);
         let switches = std::collections::BTreeMap::new();
         let (id, resolution) = updates.with_lists(|lists| {
             let (picked, launch) = play::pick_and_launch(
@@ -4516,10 +4532,10 @@ mod tests {
         assert_eq!(resolution.as_deref(), Some("3840x2160"));
     }
 
-    /// The warning follows the launch's last resolution writer in the start's order: the preset's
-    /// automatic choice, then profile changes, Wayland driver options and extra variables, each
-    /// valid value overriding the one before; an invalid value is left out. Very High needs 7006
-    /// MiB at 1080p, 7519 MiB at 1440p and 8594 MiB at 4K.
+    /// The box's warning follows the launch's last resolution writer in the start's order: the
+    /// preset's automatic choice, then profile changes, Wayland driver options and extra variables,
+    /// each valid value overriding the one before; an invalid value is left out. Very High needs
+    /// 7006 MiB at 1080p, 7519 MiB at 1440p and 8594 MiB at 4K.
     #[test]
     fn the_shortage_warning_follows_the_launchs_last_resolution_writer() {
         let four_k = Size {
@@ -4543,10 +4559,8 @@ mod tests {
             height: 1080,
         });
         worker.more.profile = Profile::named("very-high".to_owned());
-        let short_1440 = "Your AMD Radeon RX 6600 has 7.3\u{a0}GB of video memory, less than the \
-                          recommended 7.4\u{a0}GB. The game may run poorly or not at all.";
-        let short_4k = "Your AMD Radeon RX 6600 has 8.3\u{a0}GB of video memory, less than the \
-                        recommended 8.4\u{a0}GB. The game may run poorly or not at all.";
+        let short_1440 = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
+        let short_4k = "Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.";
         let report = |shown: u64| Report {
             cards: vec![amd(shown)],
             card: Some(amd(shown)),
@@ -4564,171 +4578,163 @@ mod tests {
             worker.more.wayland_driver_options.clear();
             worker.more.extra_variables.clear();
         };
+        let warns = |worker: &Worker, expected: Option<&str>, what: &str| {
+            assert_eq!(
+                worker.stage(),
+                Stage::Ready,
+                "{what}: no sentence beside Play"
+            );
+            assert_eq!(worker.picture_shown().short.as_deref(), expected, "{what}");
+        };
 
         clear(&mut worker);
         worker.report = Some(report(24_576));
-        assert_eq!(worker.stage(), Stage::Ready, "automatic 4K at 24 GB");
+        warns(&worker, None, "automatic 4K at 24 GB");
         worker.report = Some(report(8192));
-        assert_eq!(worker.stage(), Stage::Ready, "automatic 1440p at 8 GB");
+        warns(&worker, None, "automatic 1440p at 8 GB");
         worker.report = Some(report(7519));
-        assert_eq!(worker.stage(), Stage::Ready, "at the automatic 1440p need");
+        warns(&worker, None, "at the automatic 1440p need");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_1440.to_owned()),
-            "one MiB below the automatic 1440p need"
+        warns(
+            &worker,
+            Some(short_1440),
+            "one MiB below the automatic 1440p need",
         );
 
         clear(&mut worker);
         worker.more.profile_switches = resolution("3840x2160");
         worker.report = Some(report(8594));
-        assert_eq!(worker.stage(), Stage::Ready, "at the profile 4K need");
+        warns(&worker, None, "at the profile 4K need");
         worker.report = Some(report(8593));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_4k.to_owned()),
-            "one MiB below the profile 4K need"
-        );
+        warns(&worker, Some(short_4k), "one MiB below the profile 4K need");
         worker.more.profile_switches = resolution("1920x1080");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "a profile 1080p override is enough at 7518"
-        );
+        warns(&worker, None, "a profile 1080p override is enough at 7518");
 
         clear(&mut worker);
         worker.more.wayland_driver_options = resolution("3840x2160");
         worker.report = Some(report(8593));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_4k.to_owned()),
-            "a Wayland driver option of 4K warns at 8593"
+        warns(
+            &worker,
+            Some(short_4k),
+            "a Wayland driver option of 4K warns at 8593",
         );
         worker.report = Some(report(8594));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "a Wayland driver option of 4K is silent at 8594"
+        warns(
+            &worker,
+            None,
+            "a Wayland driver option of 4K is silent at 8594",
         );
         worker.more.wayland_driver_options = resolution("1920x1080");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "a Wayland driver option of 1080p is enough at 7518"
+        warns(
+            &worker,
+            None,
+            "a Wayland driver option of 1080p is enough at 7518",
         );
 
         clear(&mut worker);
         worker.more.extra_variables = resolution("3840x2160");
         worker.report = Some(report(8593));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_4k.to_owned()),
-            "an extra variable of 4K warns at 8593"
+        warns(
+            &worker,
+            Some(short_4k),
+            "an extra variable of 4K warns at 8593",
         );
         worker.report = Some(report(8594));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "an extra variable of 4K is silent at 8594"
-        );
+        warns(&worker, None, "an extra variable of 4K is silent at 8594");
         worker.more.extra_variables = resolution("1920x1080");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "an extra variable of 1080p is enough at 7518"
+        warns(
+            &worker,
+            None,
+            "an extra variable of 1080p is enough at 7518",
         );
 
         clear(&mut worker);
         worker.more.wayland_driver_options = resolution("3840x2160");
         worker.more.extra_variables = resolution("1920x1080");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "an extra variable of 1080p follows a Wayland driver option of 4K"
+        warns(
+            &worker,
+            None,
+            "an extra variable of 1080p follows a Wayland driver option of 4K",
         );
         worker.report = Some(report(8593));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "the extra variable's 1080p is enough at 8593 too"
+        warns(
+            &worker,
+            None,
+            "the extra variable's 1080p is enough at 8593 too",
         );
 
         clear(&mut worker);
         worker.more.wayland_driver_options = resolution("1920x1080");
         worker.more.extra_variables = resolution("3840x2160");
         worker.report = Some(report(8593));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_4k.to_owned()),
-            "an extra variable of 4K follows a Wayland driver option of 1080p"
+        warns(
+            &worker,
+            Some(short_4k),
+            "an extra variable of 4K follows a Wayland driver option of 1080p",
         );
         worker.report = Some(report(8594));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "the extra variable's 4K is silent at 8594"
-        );
+        warns(&worker, None, "the extra variable's 4K is silent at 8594");
 
         clear(&mut worker);
         worker.more.profile_switches = resolution("3840x2160");
         worker.more.extra_variables = resolution("1920x1080");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "an extra variable of 1080p follows a profile switch of 4K"
+        warns(
+            &worker,
+            None,
+            "an extra variable of 1080p follows a profile switch of 4K",
         );
 
         clear(&mut worker);
         worker.more.profile_switches = resolution("1920x1080");
         worker.more.extra_variables = resolution("3840x2160");
         worker.report = Some(report(8593));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_4k.to_owned()),
-            "an extra variable of 4K follows a profile switch of 1080p"
+        warns(
+            &worker,
+            Some(short_4k),
+            "an extra variable of 4K follows a profile switch of 1080p",
         );
 
         clear(&mut worker);
         worker.more.extra_variables = resolution("2560x1440");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_1440.to_owned()),
-            "an override at the automatic 1440p warns at 7518"
+        warns(
+            &worker,
+            Some(short_1440),
+            "an override at the automatic 1440p warns at 7518",
         );
         worker.report = Some(report(7519));
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "an override at the automatic 1440p is silent at 7519"
+        warns(
+            &worker,
+            None,
+            "an override at the automatic 1440p is silent at 7519",
         );
 
         clear(&mut worker);
         worker.more.profile_switches = resolution("1x1");
         worker.report = Some(report(7518));
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_1440.to_owned()),
-            "an invalid profile switch leaves the automatic 1440p"
+        warns(
+            &worker,
+            Some(short_1440),
+            "an invalid profile switch leaves the automatic 1440p",
         );
         worker.more.profile_switches.clear();
         worker.more.wayland_driver_options = resolution("1x1");
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_1440.to_owned()),
-            "an invalid Wayland driver option leaves the automatic 1440p"
+        warns(
+            &worker,
+            Some(short_1440),
+            "an invalid Wayland driver option leaves the automatic 1440p",
         );
         worker.more.wayland_driver_options.clear();
         worker.more.extra_variables = resolution("1x1");
-        assert_eq!(
-            worker.stage(),
-            Stage::Advised(short_1440.to_owned()),
-            "an invalid extra variable leaves the automatic 1440p"
+        warns(
+            &worker,
+            Some(short_1440),
+            "an invalid extra variable leaves the automatic 1440p",
         );
 
         clear(&mut worker);
@@ -4738,17 +4744,17 @@ mod tests {
             card: None,
             ..report(0)
         });
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "an unknown card's memory warns nothing, also with an override"
+        warns(
+            &worker,
+            None,
+            "an unknown card's memory warns nothing, also with an override",
         );
         worker.report = Some(report(8192));
         worker.more.extra_variables = resolution("3440x1440");
-        assert_eq!(
-            worker.stage(),
-            Stage::Ready,
-            "a size the preset names no need for warns nothing"
+        warns(
+            &worker,
+            None,
+            "a size the preset names no need for warns nothing",
         );
     }
 

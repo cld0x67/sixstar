@@ -9,6 +9,14 @@ export global Theme {
     out property <string> text-font: "Barlow";
     out property <string> log-font: "DejaVu Sans Mono";
 
+    /// The letter spacing for a text that holds two hyphens in a row: Slint's shaper (parley)
+    /// turns optional ligatures off for any spacing other than zero (CSS Text 3 §7.2), so Barlow's
+    /// hyphen pair ligature never joins a command's `--` into one dash. The tiny spacing changes
+    /// nothing visible.
+    public pure function dashes(text: string) -> length {
+        text.replace-all("--", "") == text ? 0px : 0.001px;
+    }
+
     out property <color> white: #F9F9F9;
     out property <color> body: #E1DEE0;
     out property <color> ink: #242430;

@@ -414,9 +414,9 @@ fn a_late_answer_leaves_the_advice_of_another_target() {
     }
 }
 
-/// larp's general word on a card under 8 GB stands before the heap in the report and takes
-/// neither its line nor its button while the preset fits; a preset the card is short of takes
-/// both.
+/// The box under the preset warns for the chosen preset's need alone and takes neither the
+/// heap's line nor its button; larp's general word for a card under 8 GB is not shown beside
+/// Play, and the heap's advice stays there with its button.
 #[test]
 fn the_line_and_the_button_are_about_one_problem() {
     let low = |card: &Card| Problem::LowVideoMemory {
@@ -433,17 +433,20 @@ fn the_line_and_the_button_are_about_one_problem() {
         "the picked preset fits"
     );
 
-    // Very High needs 7006 MiB at 1080p.
+    // Very High needs 7006 MiB at 1080p: the box under the preset warns and the heap's advice
+    // keeps its line and button beside Play.
     bench.worker.more.profile = Profile::named("very-high".to_owned());
-    let (line, button) = bench.beside_play();
-    let line = line.expect("the preset's need");
-    assert!(
-        line.contains("6.0\u{a0}GB") && line.contains("6.9\u{a0}GB"),
-        "{line}"
+    assert_eq!(bench.beside_play(), (Some(advice(1024)), Elevate::Offered));
+    assert_eq!(
+        bench.screen().picture.short.as_deref(),
+        Some("Only 6.0\u{a0}GB of video memory; 6.9\u{a0}GB is recommended.")
     );
-    assert_eq!(button, Elevate::None);
-    bench.press();
-    assert!(matches!(bench.worker.heap, Heap::Untouched));
+
+    // A new check with a 12 GB card moves both the heap's want and the box, which clears.
+    let twelve = card(Maker::Nvidia, 12 << 10);
+    bench.report(twelve, |heap| vec![heap]);
+    assert_eq!(bench.beside_play(), (Some(advice(2048)), Elevate::Offered));
+    assert_eq!(bench.screen().picture.short, None);
 
     // Another advice before the heap's keeps its place, without a button.
     bench.worker.more.profile = Profile::named("low".to_owned());

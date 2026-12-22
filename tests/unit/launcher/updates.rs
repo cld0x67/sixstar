@@ -40,6 +40,9 @@ const NO_ANSWER: &str = "No update server responded. Retrying tomorrow.";
 const NEW_PRESETS: &str = "Updated today: new presets! Applies from the next launch.";
 const NEWER_NEEDED: &str =
     "Latest updates require a newer SixStar. Download it from the SixStar page.";
+const UPDATES_DAMAGED: &str =
+    "Saved updates are damaged. Using the built-in ones. Press Check now to get fresh ones.";
+const UNKNOWN_SETTINGS: &str = "Some new presets or fixes require a newer SixStar.";
 
 /// A host of the list's own at which nobody answers. A list without one would send the check to
 /// the program's own host.
@@ -681,4 +684,41 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
         Some("127.0.0.1 is unreachable. Check your network.")
     );
     assert_eq!(launcher.action, LauncherAction::Get(7));
+}
+
+/// U8: a damaged kept list at the start says so on the Updates page and keeps the built-in list.
+#[test]
+fn a_damaged_kept_list_says_so_on_the_updates_page() {
+    let host = Host::new();
+    let fixture = Fixture::new(list(10), &[host.address()]);
+    without_daily(&fixture);
+    fs::write(fixture.folders.config.join("list.json"), b"not a list")
+        .expect("write a damaged kept list");
+    let mut run = fixture.start();
+    let shown = run.until("the damaged list's sentence", |screen| {
+        news(screen).is_some_and(|news| news.lines().any(|line| line == UPDATES_DAMAGED))
+    });
+    assert_eq!(shown.page, Page::Main);
+    assert_eq!(run.serial(), 10);
+}
+
+/// U10: a newer list whose preset names a setting this launcher does not know says so on the
+/// Updates page, and the rest of the list still counts.
+#[test]
+fn an_unknown_setting_in_a_new_list_says_a_newer_sixstar_is_needed() {
+    let host = Host::new();
+    let fixture = Fixture::new(list(10), &[host.address()]);
+    without_daily(&fixture);
+    let mut newer = list(11);
+    newer["presets"][0]["settings"]
+        .as_array_mut()
+        .expect("the preset's settings")
+        .push(json!({"name": "LARP_FUTURE", "value": "1", "source": "larp"}));
+    host.put_list("sixstar.json", &newer, &fixture.key);
+    let mut run = fixture.start();
+    run.checked();
+    run.until("the unknown setting's sentence", |screen| {
+        news(screen).is_some_and(|news| news.lines().any(|line| line == UNKNOWN_SETTINGS))
+    });
+    assert_eq!(run.serial(), 11, "the rest of the list counts");
 }

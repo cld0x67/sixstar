@@ -9,6 +9,7 @@ component Words inherits Text {
     color: Theme.body;
     font-size: Size.at(13, 14);
     line-height-factor: 19 / 16.8;
+    letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
 }
 
@@ -60,6 +61,7 @@ component ComingSwitch inherits Control {
         color: Theme.white;
         font-size: Size.at(14, 15);
         font-weight: 600;
+        letter-spacing: Theme.dashes(self.text);
         accessible-role: none;
     }
 }
@@ -213,6 +215,7 @@ export component GraphicsSection inherits ComingPart {
             color: Theme.white;
             font-size: Size.at(18, 20);
             font-weight: 500;
+            letter-spacing: Theme.dashes(self.text);
             overflow: elide;
         }
 

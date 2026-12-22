@@ -786,7 +786,7 @@ fn play_at(
     mib: u64,
     settings: &Settings,
     updates: Option<Arc<Updates>>,
-) -> (Stage, String) {
+) -> (Screen, String) {
     keep(home, settings);
     say(
         home,
@@ -807,9 +807,9 @@ fn play_at(
         ..parts()
     };
     let mut run = Run::start_with(home, &check, setup);
-    let stage = run.play_on_small_display();
+    let screen = run.play_on_small_display();
     run.until("closed normally", |screen| screen.stage == Stage::Closed);
-    (stage, run_log(home))
+    (screen, run_log(home))
 }
 
 fn assert_output(log: &str, resolution: &str, label: &str) {
@@ -854,13 +854,13 @@ fn play_and_the_warning_follow_the_last_conflicting_resolution() {
                 map.insert("LARP_RESOLUTION".to_owned(), value.to_owned());
             }
         }
-        let (stage, log) = play_at(&home, mib, &settings, None);
+        let (screen, log) = play_at(&home, mib, &settings, None);
         assert_output(
             &log,
             output,
             &format!("{mib}: {profile:?} {wayland:?} {extra:?}"),
         );
-        crate::harness::assert_memory_advice(&stage, advice);
+        crate::harness::assert_memory_warning(&screen, advice);
     }
 }
 
@@ -907,9 +907,9 @@ fn an_extra_resolution_counts_when_the_signed_preset_sets_none() {
         assert_eq!(preset.settings, []);
         let updates =
             Updates::start(lists, &config, None, false, |_| {}).expect("the update thread");
-        let (stage, log) = play_at(&home, mib, &settings, Some(Arc::new(updates)));
+        let (screen, log) = play_at(&home, mib, &settings, Some(Arc::new(updates)));
         assert_output(&log, "3840x2160", "the accepted preset");
-        crate::harness::assert_memory_advice(&stage, advice);
+        crate::harness::assert_memory_warning(&screen, advice);
     }
 }
 
@@ -931,15 +931,14 @@ fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The warning and Play both follow the effective resolution after the last writer the start
-/// uses: the preset's, then profile switches, then Wayland driver options, then extra variables.
-/// Each case checks the screen beside Play and the resolution the started stand-in receives.
+/// The warning under the preset and Play both follow the effective resolution after the last
+/// writer the start uses: the preset's, then profile switches, then Wayland driver options, then
+/// extra variables. Each case checks the box under the preset and the resolution the started
+/// stand-in receives.
 #[test]
 fn play_and_its_warning_use_the_final_output() {
-    let short_1440 = "Your A graphics card has 7.3\u{a0}GB of video memory, less than the \
-                      recommended 7.4\u{a0}GB. The game may run poorly or not at all.";
-    let short_4k = "Your A graphics card has 8.3\u{a0}GB of video memory, less than the \
-                    recommended 8.4\u{a0}GB. The game may run poorly or not at all.";
+    let short_1440 = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
+    let short_4k = "Only 8.3\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.";
     let cases: [ResolutionCase; 21] = [
         ("automatic-4k", 24_576, &[], &[], &[], "3840x2160", None),
         ("automatic-1440", 8192, &[], &[], &[], "2560x1440", None),
@@ -1131,12 +1130,10 @@ fn play_and_its_warning_use_the_final_output() {
         settings.profile_switches = map(profile_switches);
         settings.wayland_driver_options = map(wayland_driver_options);
         settings.extra_variables = map(extra_variables);
-        let (stage, log) = play_at(&home, mib, &settings, None);
+        let (screen, log) = play_at(&home, mib, &settings, None);
         assert_output(&log, resolution, label);
-        match warning {
-            Some(sentence) => assert_eq!(stage, Stage::Advised(sentence.to_owned()), "{label}"),
-            None => assert_eq!(stage, Stage::Ready, "{label}"),
-        }
+        assert_eq!(screen.stage, Stage::Ready, "{label}");
+        assert_eq!(screen.picture.short.as_deref(), warning, "{label}");
     }
 }
 
@@ -1144,8 +1141,7 @@ fn play_and_its_warning_use_the_final_output() {
 /// start: no game starts and no resolution reaches an environment.
 #[test]
 fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_refused_at_start() {
-    let short = "Your A graphics card has 7.3\u{a0}GB of video memory, less than the recommended \
-                 7.4\u{a0}GB. The game may run poorly or not at all.";
+    let short = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
     for (label, wayland) in [("extra", false), ("wayland", true)] {
         let home = Home::new(&format!("play-invalid-resolution-{label}"));
         let mut settings = picked(&home);
@@ -1166,8 +1162,9 @@ fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_refused_at_start(
             ..parts()
         };
         let mut run = Run::start_with(&home, &check, setup);
-        let stage = run.play_on_small_display();
-        assert_eq!(stage, Stage::Advised(short.to_owned()), "{label}");
+        let screen = run.play_on_small_display();
+        assert_eq!(screen.stage, Stage::Ready, "{label}");
+        assert_eq!(screen.picture.short.as_deref(), Some(short), "{label}");
         run.until("refused", |screen| {
             screen.stage == Stage::Failed(FAULT.to_owned())
         });

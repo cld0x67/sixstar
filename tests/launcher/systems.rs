@@ -898,14 +898,14 @@ mod windows {
             };
             let check = FakeCheck::four_k(Maker::Nvidia, mib);
             let mut run = Run::start_with(&home, &check, setup);
-            let stage = run.play_on_small_display();
+            let screen = run.play_on_small_display();
             run.until("the start answered", |screen| {
                 matches!(screen.stage, Stage::Failed(_))
             });
             let received = fs::read_to_string(home.folders().data.join("resolution"))
                 .expect("the start received its output");
             assert_eq!(received, output, "{mib}: {profile:?} {wayland} {extra:?}");
-            crate::harness::assert_memory_advice(&stage, advice);
+            crate::harness::assert_memory_warning(&screen, advice);
         }
     }
 

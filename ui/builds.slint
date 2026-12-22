@@ -36,7 +36,7 @@ export component Scroller inherits Rectangle {
 
     /// Scrolls just far enough that the part from `top` down `height`, in window coordinates, is
     /// all in view.
-    function reveal(top: length, height: length) {
+    public function reveal(top: length, height: length) {
         if (top < root.absolute-position.y) {
             root.scroll-to(-flick.content-y - (root.absolute-position.y - top) - 4 * Size.px);
         } else if (top + height > root.absolute-position.y + root.height) {
@@ -230,6 +230,7 @@ component BuildButton inherits Control {
             color: root.usable ? Theme.white : Theme.body;
             font-size: Size.at(14, 15);
             font-weight: 600;
+            letter-spacing: Theme.dashes(self.text);
             overflow: elide;
             accessible-role: none;
         }
@@ -238,6 +239,7 @@ component BuildButton inherits Control {
             text: root.card.state;
             color: Theme.body;
             font-size: Size.at(11, 12);
+            letter-spacing: Theme.dashes(self.text);
             overflow: elide;
             accessible-role: none;
         }
@@ -246,6 +248,7 @@ component BuildButton inherits Control {
             text: root.card.line;
             color: Theme.body;
             font-size: Size.at(11, 12);
+            letter-spacing: Theme.dashes(self.text);
             wrap: word-wrap;
             accessible-role: none;
         }
@@ -403,6 +406,7 @@ component Words inherits Text {
     color: Theme.body;
     font-size: Size.at(13, 14);
     line-height-factor: 19 / 16.8;
+    letter-spacing: Theme.dashes(self.text);
     wrap: word-wrap;
 }
 
@@ -452,6 +456,7 @@ component BuildRow inherits Rectangle {
                 color: Theme.white;
                 font-size: Size.at(15, 16);
                 font-weight: 600;
+                letter-spacing: Theme.dashes(self.text);
                 overflow: elide;
                 vertical-alignment: center;
             }
@@ -460,6 +465,7 @@ component BuildRow inherits Rectangle {
                 text: root.card.detail;
                 color: Theme.body;
                 font-size: Size.at(12, 13);
+                letter-spacing: Theme.dashes(self.text);
                 vertical-alignment: center;
             }
         }
@@ -482,6 +488,7 @@ component BuildRow inherits Rectangle {
                 text: root.card.work;
                 color: Theme.body;
                 font-size: Size.at(12, 13);
+                letter-spacing: Theme.dashes(self.text);
                 vertical-alignment: center;
                 accessible-live-region: AccessibleLiveness.polite;
             }

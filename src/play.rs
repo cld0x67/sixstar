@@ -14,13 +14,19 @@ mod windows;
 )]
 mod fixture;
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "../tests/support/minisign.rs"]
+mod minisign_support;
+
 #[cfg(target_os = "linux")]
 use std::env;
 #[cfg(any(target_os = "linux", windows))]
 use std::fmt::Write as _;
 use std::io::{self, Write};
+#[cfg(any(target_os = "linux", windows))]
+use std::path::Path;
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 #[cfg(any(target_os = "linux", windows))]
 use std::thread;
@@ -49,14 +55,18 @@ use sixstar::engine::list::{List, Setting};
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
 use sixstar::engine::sandbox::{self, Breach};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
-use sixstar::engine::setup::{self, Event, Files, FilesError, Host, Ready};
+use sixstar::engine::setup::{Event, FilesError, Host, Ready};
 #[cfg(target_os = "linux")]
 use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::state::{Profile, Settings};
 #[cfg(target_os = "linux")]
-use sixstar::engine::update::{Event as UpdateEvent, Updates};
+use sixstar::engine::update::Event as UpdateEvent;
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::update::Updates;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::watch::{self, Status, Verdict};
 
@@ -188,8 +198,9 @@ fn play_to_end(planned: &Planned) -> Result<u8, String> {
     Ok(exit_code(&outcome.ending.verdict, signals.received()))
 }
 
-/// The files `--play` and `print-start` start with: larp's official release for the card, or the
-/// build the settings saved in larp's place, as it lies whole in `data_folder`.
+/// The files of the next start before a fallback to the version before: larp's official release
+/// for the card, or the build the settings saved in larp's place, as it lies whole in
+/// `data_folder`.
 #[cfg(target_os = "linux")]
 fn chosen_files(
     updates: &Updates,
@@ -340,9 +351,15 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         card,
         wayland,
         updates,
-        files,
-        missing,
+        mut files,
+        mut missing,
     } = chosen;
+    let older = if play && bench.is_none() && missing > 0 {
+        Files::for_start_before(&updates, card.as_ref(), &settings, state.data_folder())
+    } else {
+        None
+    };
+    let fell_back = fall_back_to_older(state.data_folder(), &mut files, &mut missing, older);
     if missing > 0 {
         return Err(not_set_up(missing));
     }
@@ -377,6 +394,9 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         processors,
     })
     .map_err(|error| error.to_string())?;
+    if fell_back {
+        take_back_for_start(&updates);
+    }
     Ok(Planned {
         start,
         preset: preset_id,
@@ -465,6 +485,39 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
     }
 }
 
+/// When the files of the version the person said yes to are not all here yet and the version
+/// started last is whole, the command starts that one instead; the yes is taken back once the
+/// start goes ahead.
+#[cfg(any(target_os = "linux", windows))]
+fn fall_back_to_older(
+    data_folder: &Path,
+    files: &mut Files,
+    missing: &mut u64,
+    older: Option<Result<Files, setup::FilesError>>,
+) -> bool {
+    if *missing == 0 {
+        return false;
+    }
+    let Some(Ok(older)) = older else {
+        return false;
+    };
+    if setup::still_to_download(data_folder, &older) > 0 {
+        return false;
+    }
+    *files = older;
+    *missing = 0;
+    true
+}
+
+/// Forgets a yes whose version was not started; a save that fails is logged and still counts
+/// until the launcher ends.
+#[cfg(any(target_os = "linux", windows))]
+fn take_back_for_start(updates: &Updates) {
+    if let Err(error) = updates.take_back() {
+        say(&format!("going back to the versions before: {error}"));
+    }
+}
+
 /// Where a finished setup lies. A setup that still has to download says so and downloads nothing.
 #[cfg(target_os = "linux")]
 fn ready_without_downloads(data: &DataFolder, files: &Files, host: &Host) -> Result<Ready, String> {
@@ -491,6 +544,40 @@ fn not_set_up(missing: u64) -> String {
         "the game is not set up: {} MB are still to download; press Play once in SixStar's window",
         missing.div_ceil(1_000_000)
     )
+}
+
+/// A public key and the signature of `text` by a key of the test's own, made with `minisign` or
+/// its test emulation.
+#[cfg(all(test, any(target_os = "linux", windows)))]
+fn signed_list(text: &str) -> (String, String) {
+    let folder = tempfile::tempdir().expect("a key folder");
+    minisign_support::minisign(
+        folder.path(),
+        &["-G", "-W", "-p", "key.pub", "-s", "key.sec", "-E"],
+    );
+    let public = std::fs::read_to_string(folder.path().join("key.pub"))
+        .expect("the public key")
+        .lines()
+        .nth(1)
+        .expect("a key line")
+        .to_owned();
+    std::fs::write(folder.path().join("sixstar.json"), text).expect("the list");
+    minisign_support::minisign(
+        folder.path(),
+        &[
+            "-S",
+            "-W",
+            "-s",
+            "key.sec",
+            "-m",
+            "sixstar.json",
+            "-x",
+            "sixstar.json.minisig",
+        ],
+    );
+    let signature =
+        std::fs::read_to_string(folder.path().join("sixstar.json.minisig")).expect("the signature");
+    (public, signature)
 }
 
 /// The game's folder and exe as the person picked them, joined for larp.
@@ -1019,6 +1106,199 @@ mod tests {
     fn built_in() -> List {
         let folder = tempfile::tempdir().expect("a folder for the test");
         Lists::open(folder.path()).current().clone()
+    }
+
+    /// A `--play` start whose newer version is not downloaded yet starts the version it started
+    /// last, taking the yes back once the start goes ahead; hidden `print-start` refuses without
+    /// touching the versions, and a version before that is not whole still refuses.
+    #[test]
+    fn a_command_start_goes_back_to_the_started_version_when_the_newer_files_are_not_here() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        fixture.write_settings(&sandbox_off_settings(&fixture));
+        let old_text = fixture::BUILT_IN;
+        let mut new_list: serde_json::Value =
+            serde_json::from_str(old_text).expect("the built-in list");
+        new_list["serial"] = serde_json::json!(11);
+        for larp in new_list["larp"].as_array_mut().expect("the larps") {
+            if larp["system"] == "linux" && larp["maker"] == "amd" {
+                larp["version"] = serde_json::json!("v9.9.9");
+                let size = larp["file"]["size"].as_u64().expect("a size") + 1;
+                larp["file"]["size"] = serde_json::json!(size);
+                larp["file"]["sha256"] = serde_json::json!("09".repeat(32));
+            }
+        }
+        let new_text = new_list.to_string();
+        let (public, signature) = signed_list(&new_text);
+        let versions = serde_json::json!({
+            "checked_at": null,
+            "larp": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": { "list": new_text, "signature": signature },
+            },
+            "proton": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": null,
+            },
+        });
+        let plan_in = |fixture: &Fixture, play: bool| -> Result<Planned, String> {
+            let folders = fixture.folders();
+            let chosen = choose(
+                &folders,
+                play,
+                None,
+                Some(fixture.path("home")),
+                |config| Lists::open_from(config, &public, old_text).expect("the test list"),
+                |_| found_report(Some((3840, 2160)), true),
+                Updates::start_with_hosts,
+            )?;
+            finish_plan(play, None, chosen)
+        };
+        let versions_path = fixture.path("home/.config/sixstar/updates.json");
+
+        // A hidden `print-start` still says what it would need and leaves the yes waiting.
+        fs::write(&versions_path, versions.to_string()).expect("write the versions");
+        let before = fs::read(&versions_path).expect("the versions");
+        let refused = plan_in(&fixture, false);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("the game is not set up")),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(
+            fs::read(&versions_path).expect("the versions"),
+            before,
+            "print-start wrote the versions"
+        );
+
+        // The next `--play` starts the version started last and takes the yes back.
+        let planned = plan_in(&fixture, true).expect("the version started last starts");
+        assert_eq!(planned.preset.as_deref(), Some("very-high"));
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&versions_path).expect("the versions file"))
+                .expect("a versions record");
+        assert!(
+            saved["larp"]["trying"].is_null() && saved["larp"]["in_use"].is_object(),
+            "the yes was taken back: {saved}"
+        );
+        drop(planned);
+
+        // When the version before is not whole either, `--play` still refuses and keeps the yes.
+        let fixture = Fixture::new();
+        fixture.write_settings(&sandbox_off_settings(&fixture));
+        let versions_path = fixture.path("home/.config/sixstar/updates.json");
+        fs::write(&versions_path, versions.to_string()).expect("write the versions");
+        let before = fs::read(&versions_path).expect("the versions");
+        let refused = plan_in(&fixture, true);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("the game is not set up")),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(
+            fs::read(&versions_path).expect("the versions"),
+            before,
+            "a refused start wrote the versions"
+        );
+    }
+
+    /// The version before a yes keeps the chosen build: a newer Proton waiting for its download
+    /// does not make the fallback plan larp's official release in place of the person's build.
+    #[test]
+    fn the_version_before_a_yes_keeps_the_chosen_build() {
+        let fixture = Fixture::new();
+        fixture.set_up("exit 0");
+        let data = fixture.data();
+        let proof = install_fast(&data, FAST, "fast", b"run");
+        let mut settings = sandbox_off_settings(&fixture);
+        settings.build = Some("fast".to_owned());
+        settings.warned_sources = proof.warned_sources;
+        fixture.write_settings(&settings);
+        // Without the official larp, only the chosen build makes the old version whole.
+        fs::remove_dir_all(data.join("tools/larp")).expect("remove the official larp");
+        let mut old_list: serde_json::Value =
+            serde_json::from_str(fixture::BUILT_IN).expect("the built-in list");
+        old_list["builds"] = serde_json::json!([{
+            "id": "fast",
+            "name": "Fast",
+            "line": "A build of the test's own.",
+            "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe",
+            "systems": ["linux"],
+            "makers": []
+        }]);
+        let old_text = old_list.to_string();
+        let mut new_list = old_list.clone();
+        new_list["serial"] = serde_json::json!(11);
+        let proton_size = new_list["proton"]["files"][0]["size"]
+            .as_u64()
+            .expect("a proton size")
+            + 1;
+        new_list["proton"]["files"][0]["size"] = serde_json::json!(proton_size);
+        new_list["proton"]["files"][0]["sha256"] = serde_json::json!("09".repeat(32));
+        let new_text = new_list.to_string();
+        let (public, signature) = signed_list(&new_text);
+        let config = fixture.path("home/.config/sixstar");
+        let versions = serde_json::json!({
+            "checked_at": null,
+            "larp": { "in_use": { "list": old_text, "signature": "" }, "trying": null },
+            "proton": {
+                "in_use": { "list": old_text, "signature": "" },
+                "trying": { "list": new_text, "signature": signature },
+            },
+        });
+        fs::write(config.join("updates.json"), versions.to_string()).expect("write the versions");
+        let lists = Lists::open_from(&config, &public, &old_text).expect("the test list");
+        let updates = Updates::start(lists, &config, Some(CardMaker::Amd), false, |_| {})
+            .expect("the update thread");
+        let card = card("A graphics card", Maker::Amd, 16_384);
+        let older = Files::for_start_before(&updates, Some(&card), &settings, &data)
+            .expect("a version before")
+            .expect("its files");
+        assert_eq!(
+            older.build.as_ref().map(|build| build.id.as_str()),
+            Some("fast")
+        );
+        assert_eq!(setup::still_to_download(&data, &older), 0);
+        drop(updates);
+
+        let chosen = choose(
+            &fixture.folders(),
+            true,
+            None,
+            Some(fixture.path("home")),
+            |config| Lists::open_from(config, &public, &old_text).expect("the test list"),
+            |_| found_report(Some((3840, 2160)), true),
+            Updates::start_with_hosts,
+        )
+        .expect("the start");
+        assert!(chosen.missing > 0, "the newer Proton is not here");
+        let planned =
+            finish_plan(true, None, chosen).expect("the build starts on the version before");
+        assert!(planned.build, "the start uses the chosen build");
+        let prepared = fixture.path(&format!("data/tools/.setup/makers/{FAST}/v1/bin/run.exe"));
+        assert_eq!(
+            planned
+                .start
+                .variables
+                .get(OsStr::new("SIXSTAR_LARP"))
+                .map(|value| value.to_string_lossy().into_owned()),
+            Some(win(&prepared)),
+            "{:?}",
+            planned.start.variables
+        );
+        let saved: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(config.join("updates.json")).expect("the versions file"),
+        )
+        .expect("a versions record");
+        assert!(
+            saved["proton"]["trying"].is_null() && saved["proton"]["in_use"].is_object(),
+            "the yes was taken back: {saved}"
+        );
     }
 
     fn card(name: &str, maker: Maker, mebibytes: u64) -> Card {
