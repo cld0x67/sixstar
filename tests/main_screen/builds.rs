@@ -1365,6 +1365,8 @@ fn list(opened: &Opened) -> Edges {
 /// The control the keyboard is on, which stands whole in the list with the ring around it, `ring`
 /// pixels wide.
 fn focused_in_view(opened: &Opened, ring: f32, what: &str) -> Node {
+    // Reading the window makes the sheet's cards, and puts the keyboard on the chosen one then.
+    opened.nodes();
     let focused = opened.focused_node().expect("the keyboard on something");
     let ringed = Edges {
         left: focused.edges.left - ring,
@@ -1406,22 +1408,36 @@ fn walk(
     panic!("{what}: the keyboard never reaches {name}");
 }
 
+/// Opens the sheet on `screen`: a sheet that stands is closed and read, so that its cards go,
+/// and the window makes the new ones, with the keyboard on the chosen card, when next read.
+fn open_sheet(opened: &Opened, mut screen: Screen, what: &str) {
+    screen.builds.sheet = false;
+    opened.display(&screen);
+    assert!(
+        !opened.words().iter().any(|text| text == "CHOOSE BUILD"),
+        "{what}: the sheet stayed open"
+    );
+    screen.builds.sheet = true;
+    opened.display(&screen);
+}
+
 /// The sheet with more builds than it has room for opens on the chosen one, below its first
 /// screen; the keyboard goes to the last one and back to the first with each card whole in view,
 /// and a press acts on the card it is on. Rows that grow and a smaller window keep it in view.
 #[test]
 fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
     let is_card = |name: &str| name == "larp (official)" || name.starts_with("Build ");
+    let opened = Opened::new(&many(0), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("the sheet at {width}x{height}");
-        let opened = Opened::new(&many(0), (width, height));
-        opened.display(&sheet(many(0)));
+        opened.headless.resize(width, height);
+        opened.settle();
+        open_sheet(&opened, many(0), &what);
         assert!(
             !opened.words().iter().any(|text| text == LAST),
             "{what}: every build fits"
         );
-        opened.display(&many(9));
-        opened.display(&sheet(many(9)));
+        open_sheet(&opened, many(9), &what);
         assert_eq!(focused_in_view(&opened, 5.0, &what).name, "Build 9");
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures("builds").join(format!("sheet-long-{width}x{height}.ppm")));
@@ -1467,9 +1483,14 @@ fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
     }
 
     // The window gets smaller under the card the keyboard is on.
-    let opened = Opened::new(&many(6), SIZES[0]);
-    opened.display(&sheet(many(6)));
-    focused_in_view(&opened, 5.0, "before");
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.settle();
+    open_sheet(&opened, many(5), "before");
+    assert_eq!(focused_in_view(&opened, 5.0, "before").name, "Build 5");
+    assert_eq!(
+        walk(&opened, Key::Tab, "Build 6", 5.0, is_card, "before"),
+        1
+    );
     opened.headless.resize(SIZES[1].0, SIZES[1].1);
     opened.settle();
     assert_eq!(
@@ -1492,9 +1513,12 @@ fn the_keyboard_stays_in_view_through_a_long_builds_page() {
             .iter()
             .any(|act| name.starts_with(act))
     };
+    let opened = Opened::new(&page(9), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("the Builds page at {width}x{height}");
-        let opened = Opened::new(&page(9), (width, height));
+        opened.headless.resize(width, height);
+        opened.settle();
+        opened.display(&page(9));
         assert!(
             !opened.words().iter().any(|text| text == LAST),
             "{what}: every build fits"
