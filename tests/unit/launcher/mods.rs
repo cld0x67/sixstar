@@ -245,6 +245,38 @@ fn a_failed_install_whose_entry_left_the_list_is_named_on_the_page() {
 }
 
 #[test]
+fn an_edited_listed_mod_is_removed_and_installed_again_from_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let key = Key::new("mod-list");
+    let lists = Lists::open_from(&root.join("config"), &key.public, LIST).unwrap();
+    let (mut worker, rx) = worker(&root, lists);
+    let server = Server::of(b"listed");
+    worker.library.server = Some(server.door);
+    refresh(&mut worker, &key, 1, &[entry("light", b"listed")]);
+    let loads = root.join("data/tools/.mods/current/active/beam.asi");
+    let view = || mods::active(&mods::Tools::find(&root.join("data")).unwrap());
+    for round in 0..2 {
+        let install = worker.screen.mods.cards[0].key.clone();
+        worker.event(Event::Mod(ModAction::Install(install)));
+        finish(&mut worker, &rx);
+        let card = worker.screen.mods.cards[0].clone();
+        assert_eq!((card.enabled, card.problem), (Some(true), None));
+        assert_eq!(fs::read(&loads).unwrap(), b"listed");
+        view().unwrap();
+        if round == 0 {
+            fs::write(&loads, b"edited").unwrap();
+            assert!(matches!(view(), Err(Error::Edited(name)) if name == "light"));
+            worker.event(Event::Mod(ModAction::Remove(card.key)));
+            finish(&mut worker, &rx);
+            let card = &worker.screen.mods.cards[0];
+            assert_eq!((card.enabled, card.problem.as_ref()), (None, None));
+            view().unwrap();
+        }
+    }
+}
+
+#[test]
 fn catalogue_refresh_never_redirects_an_action_or_claims_a_local_copy() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -347,7 +379,8 @@ fn catalogue_refresh_never_redirects_an_action_or_claims_a_local_copy() {
         fs::read(local.folder(&data).join("beam.asi")).unwrap(),
         b"local"
     );
-    let view = mods::active(data.path()).unwrap().unwrap();
+    let tools = mods::Tools::find(data.path()).unwrap();
+    let view = mods::active(&tools).unwrap().unwrap();
     assert_eq!(fs::read_dir(&view).unwrap().count(), 0);
     let on = worker.screen.mods.cards[0].key.clone();
     worker.event(Event::Mod(ModAction::Enable(on, true)));

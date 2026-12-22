@@ -11,7 +11,7 @@ use super::{Fixture, SetupError, prepare_build};
 use crate::engine::builds::Installed;
 use crate::engine::fetch::Cancel;
 use crate::engine::mods::publish::fault::{self, Point};
-use crate::engine::mods::{self, Store};
+use crate::engine::mods::{self, Store, Tools};
 use crate::engine::state::{DataFolder, Folders, State};
 
 const BOTH: RenameFlags = RenameFlags::NOREPLACE.union(RenameFlags::EXCHANGE);
@@ -115,10 +115,12 @@ fn builds(data: &DataFolder) -> [Installed; 2] {
 
 fn start(data: &DataFolder, build: &Installed) -> PathBuf {
     let exe = prepare_build(data, build, &data.path().join("tools")).unwrap();
+    // Without the link that can stand at `tools`.
+    let tools = data.path().join("tools").canonicalize().unwrap();
     assert_eq!(
         exe,
-        data.path()
-            .join("tools/.setup/builds")
+        tools
+            .join(".setup/builds")
             .join(&build.id)
             .join("v1")
             .join(&build.executable)
@@ -357,37 +359,219 @@ fn a_data_folder_moved_by_hand_gets_its_links_anew() {
     symlink(&other, &exe).unwrap();
     assert!(matches!(
         prepare_build(&data, &builds[0], &data.path().join("tools")),
-        Err(SetupError::Mods(mods::Error::Store))
+        Err(SetupError::Mods(mods::Error::Prepared(path))) if path == folder.join("v1")
     ));
     assert_eq!(fs::read_link(&exe).unwrap(), other);
 }
 
+/// The memory drive, which no folder for tests shares with the computer's disks.
+fn other_drive(root: &Path) -> tempfile::TempDir {
+    let folder = tempfile::tempdir_in("/dev/shm").unwrap();
+    let device = |path: &Path| fs::metadata(path).unwrap().dev();
+    assert_ne!(device(folder.path()), device(root), "two drives");
+    folder
+}
+
 #[test]
-fn a_linked_tools_folder_still_starts_and_takes_no_mods() {
+fn a_linked_tools_folder_takes_mods_and_every_link_leads_to_its_place() {
+    for flags in [RenameFlags::empty(), BOTH] {
+        for on_another_drive in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let data = claim(&root);
+            let drive = other_drive(&root);
+            let far = if on_another_drive {
+                drive.path().canonicalize().unwrap()
+            } else {
+                root.join("far")
+            };
+            fs::create_dir_all(&far).unwrap();
+            let link = data.path().join("tools");
+            symlink(&far, &link).unwrap();
+            fault::deny(flags, Errno::INVAL);
+            let builds = builds(&data);
+            observe(&data, &builds, &Store::default(), false);
+            let on = import(&root, &data);
+            observe(&data, &builds, &on, true);
+            let view = start_bare(&data);
+            assert_eq!(loaded(&view), bundle());
+            assert_eq!(
+                fs::read_link(&view).unwrap(),
+                far.join(".mods/current/active")
+            );
+            for (name, target) in [("lone.exe", "bare/lone.exe"), ("SDL3.dll", "SDL3.dll")] {
+                assert_eq!(
+                    fs::read_link(view.with_file_name(name)).unwrap(),
+                    far.join(target)
+                );
+            }
+            let off = mods::set_enabled(&data, &on.installed()[0], false).unwrap();
+            observe(&data, &builds, &off, false);
+            assert_eq!(
+                mods::set_enabled(&data, &off.installed()[0], true).unwrap(),
+                on
+            );
+            observe(&data, &builds, &on, true);
+            let empty = mods::remove(&data, &on.installed()[0]).unwrap();
+            observe(&data, &builds, &empty, false);
+            assert_eq!(names(&far.join(".mods")), [".established", "current"]);
+            assert_eq!(fs::read_link(&link).unwrap(), far);
+        }
+    }
+}
+
+/// The links of a start folder led through the link at `tools` before its place was named.
+#[test]
+fn a_start_folder_whose_links_lead_through_the_link_is_made_anew() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let data = claim(&root);
     let far = root.join("far");
     fs::create_dir_all(&far).unwrap();
-    symlink(&far, data.path().join("tools")).unwrap();
-    for build in builds(&data) {
-        let exe = start(&data, &build);
-        assert_eq!(start(&data, &build), exe);
+    let link = data.path().join("tools");
+    symlink(&far, &link).unwrap();
+    let [flat, _] = builds(&data);
+    let exe = start(&data, &flat);
+    for (name, target) in [("flat.exe", "plane/flat.exe"), ("SDL3.dll", "SDL3.dll")] {
+        let old = exe.with_file_name(name);
+        fs::remove_file(&old).unwrap();
+        symlink(link.join(target), &old).unwrap();
     }
-    let source = root.join("local.dll");
-    fs::write(&source, b"local").unwrap();
-    mods::inspect(&source)
-        .unwrap()
-        .import(&data, &Cancel::default())
-        .unwrap_err();
+    assert_eq!(start(&data, &flat), exe);
+    assert_eq!(fs::read_link(&exe).unwrap(), far.join("plane/flat.exe"));
     assert_eq!(
-        names(&far),
-        [".setup", "SDL3.dll", "plane", "prism"],
-        "nothing of the refused mod is left"
+        fs::read_link(exe.with_file_name("SDL3.dll")).unwrap(),
+        far.join("SDL3.dll")
     );
-    // A store that came along with the moved folder is no store without mods.
-    fs::create_dir_all(far.join(".mods")).unwrap();
-    prepare_build(&data, &builds(&data)[0], &data.path().join("tools")).unwrap_err();
+}
+
+#[test]
+fn an_interrupted_change_behind_a_linked_tools_folder_recovers() {
+    for (action, point, changed) in [
+        ("import", Point::Linked, true),
+        ("import", Point::Reserved, false),
+        ("toggle", Point::Detached, false),
+        ("toggle", Point::Linked, true),
+        ("remove", Point::Detached, false),
+        ("remove", Point::Linked, true),
+        ("rollback", Point::Undo, false),
+        ("rollback", Point::Payload, false),
+        ("prepare", Point::Reserved, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let drive = other_drive(&root);
+        let before = {
+            let data = claim(&root);
+            symlink(
+                drive.path().canonicalize().unwrap(),
+                data.path().join("tools"),
+            )
+            .unwrap();
+            builds(&data);
+            if action == "import" {
+                Store::default()
+            } else {
+                import(&root, &data)
+            }
+        };
+        interrupted(&root, action, point);
+        let after = Store::read(&root.join("data")).unwrap();
+        assert_eq!(after != before, changed, "{action} at {point:?}");
+        let enabled = after
+            .installed()
+            .first()
+            .is_some_and(mods::Installed::enabled);
+        for _ in 0..2 {
+            let data = claim(&root);
+            observe(&data, &builds(&data), &after, enabled);
+        }
+        let data = claim(&root);
+        if let Some(item) = after.installed().first() {
+            assert_eq!(mods::remove(&data, item).unwrap(), Store::default());
+        }
+        let on = import(&root, &data);
+        observe(&data, &builds(&data), &on, true);
+    }
+}
+
+#[test]
+fn a_link_moved_between_two_operations_lets_the_store_at_its_new_place_alone_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = claim(&root);
+    let [first, second] = ["first", "second"].map(|name| root.join(name));
+    for folder in [&first, &second] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let link = data.path().join("tools");
+    let lead_to = |place: &Path| {
+        if link.is_symlink() {
+            fs::remove_file(&link).unwrap();
+        }
+        symlink(place, &link).unwrap();
+    };
+    lead_to(&first);
+    let on = import(&root, &data);
+    observe(&data, &builds(&data), &on, true);
+    let kept = super::snapshot(&first);
+    lead_to(&second);
+    observe(&data, &builds(&data), &Store::default(), false);
+    assert!(matches!(
+        mods::set_enabled(&data, &on.installed()[0], false),
+        Err(mods::Error::Changed)
+    ));
+    let other = import(&root, &data);
+    observe(&data, &builds(&data), &other, true);
+    assert_eq!(super::snapshot(&first), kept);
+    let kept = super::snapshot(&second);
+    lead_to(&first);
+    let off = mods::set_enabled(&data, &on.installed()[0], false).unwrap();
+    observe(&data, &builds(&data), &off, false);
+    assert_eq!(super::snapshot(&second), kept);
+}
+
+/// What the person made of the files is what a removal copies and what its undoing brings back.
+#[test]
+fn an_interrupted_removal_of_an_edited_mod_brings_back_the_edits() {
+    for (action, point) in [
+        ("remove", Point::Noted),
+        ("remove", Point::Detached),
+        ("rollback", Point::Undo),
+        ("rollback", Point::Payload),
+        ("rollback", Point::Restored),
+        ("removed", Point::Undo),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let before = import(&root, &claim(&root));
+        fs::remove_dir_all(root.join("bundle")).unwrap();
+        let package = root
+            .join("data/tools/.mods")
+            .join(before.installed()[0].slot());
+        fs::write(package.join("extra.asi"), b"").unwrap();
+        fs::write(package.join("cfg/color"), b"magenta").unwrap();
+        interrupted(&root, action, point);
+        for _ in 0..2 {
+            let data = claim(&root);
+            assert_eq!(
+                loaded(&start_bare(&data)),
+                [
+                    ("cfg/color".to_owned(), b"magenta".to_vec()),
+                    ("extra.asi".to_owned(), Vec::new()),
+                ],
+                "{action} at {point:?}"
+            );
+            assert_eq!(Store::read(data.path()).unwrap(), before);
+        }
+        let data = claim(&root);
+        assert_eq!(
+            mods::remove(&data, &before.installed()[0]).unwrap(),
+            Store::default()
+        );
+        assert!(!package.try_exists().unwrap());
+        assert_eq!(loaded(&start_bare(&data)), []);
+    }
 }
 
 #[test]
@@ -419,7 +603,7 @@ fn an_error_at_any_step_leaves_one_generation_and_the_next_change_works() {
             ));
             assert_eq!(fault::unreached(), None, "{point:?}");
             if matches!(point, Point::Detached | Point::Reserved) {
-                mods::active(data.path()).unwrap_err();
+                mods::active(&Tools::find(data.path()).unwrap()).unwrap_err();
             }
             let after = Store::read(data.path()).unwrap();
             let enabled = !matches!(point, Point::Linked | Point::Committed);
@@ -606,6 +790,8 @@ fn the_recovery_records_hold_inode_numbers_and_no_device_number() {
             "previous": inode(&store.join(&view)), "view": view,
             "original": inode(&store.join(slot)), "slot": slot,
             "copy": inode(&store.join(&backup)), "backup": backup,
+            // Of `{"cfg/color":[4,"<sha256 of cyan>"],"extra.asi":[4,"<sha256 of code>"]}`.
+            "payload": "af3dcc69144520fd883c4db3f906d1933d7b7587b4836dc2be6000502cb796d2",
         }])
     );
 }

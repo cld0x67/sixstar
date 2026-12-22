@@ -11,6 +11,7 @@ use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
 use crate::engine::list::{Fault, Place, Setting};
+use crate::engine::mods::Tools;
 use crate::engine::sandbox::{Devices, ExtraFolder};
 use crate::engine::setup::{self, Ready};
 use crate::engine::state::Settings;
@@ -84,6 +85,8 @@ pub struct Start {
     pub larp_arguments: Vec<String>,
     pub log: PathBuf,
     pub data_folder: PathBuf,
+    /// The folder everything above was checked in, which the start asks for once more.
+    pub tools: Tools,
     pub isolation: Isolation,
     /// Switches that are on and that this launcher cannot give the game yet. The game starts
     /// without what they would allow, never with less protection.
@@ -304,6 +307,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         larp_arguments,
         log: inputs.log.to_owned(),
         data_folder: inputs.data_folder.to_owned(),
+        tools: ready.tools.clone(),
         isolation,
         withheld,
     })

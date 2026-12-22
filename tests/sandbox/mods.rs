@@ -2,6 +2,7 @@
 mod mod_view;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use sixstar::engine::builds::Installed;
@@ -17,7 +18,20 @@ use super::questions;
 
 #[test]
 fn the_loading_view_is_read_only_and_removal_keeps_the_same_mount() {
+    follow_every_change(&Fixture::new());
+}
+
+#[test]
+fn the_loading_view_behind_a_linked_tools_folder_is_read_only_too() {
     let fixture = Fixture::new();
+    let tools = fixture.path("home/.local/share/launcher/tools");
+    let far = fixture.path("disk/far");
+    fs::rename(&tools, &far).unwrap();
+    symlink(&far, &tools).unwrap();
+    follow_every_change(&fixture);
+}
+
+fn follow_every_change(fixture: &Fixture) {
     fixture.open_session();
     let mut state = State::open(Folders {
         data: fixture.path("home/.local/share/launcher"),
@@ -60,7 +74,7 @@ fn the_loading_view_is_read_only_and_removal_keeps_the_same_mount() {
             published: 1,
         };
         let path = setup::prepare_build(&data, &build, &root).unwrap();
-        assert_inside(&fixture, &path, true);
+        assert_inside(fixture, &path, true);
         builds.push((build, path));
     }
     let off = mods::set_enabled(&data, item, false).unwrap();
@@ -68,19 +82,19 @@ fn the_loading_view_is_read_only_and_removal_keeps_the_same_mount() {
     assert_eq!(fs::read(stored.join("prefs/size.ini")).unwrap(), b"small");
     for (build, path) in &builds {
         assert_eq!(&setup::prepare_build(&data, build, &root).unwrap(), path);
-        assert_inside(&fixture, path, false);
+        assert_inside(fixture, path, false);
     }
     let on = mods::set_enabled(&data, &off.installed()[0], true).unwrap();
     assert_eq!(on, store);
     for (build, path) in &builds {
         assert_eq!(&setup::prepare_build(&data, build, &root).unwrap(), path);
-        assert_inside(&fixture, path, true);
+        assert_inside(fixture, path, true);
     }
     mods::remove(&data, item).unwrap();
     assert!(!stored.try_exists().unwrap());
     for (build, path) in builds {
         assert_eq!(setup::prepare_build(&data, &build, &root).unwrap(), path);
-        assert_inside(&fixture, &path, false);
+        assert_inside(fixture, &path, false);
     }
     assert!(!source.try_exists().unwrap());
     assert_eq!(fs::read(moved.join("beam.asi")).unwrap(), b"sample");
@@ -94,16 +108,20 @@ fn the_loading_view_is_read_only_and_removal_keeps_the_same_mount() {
 fn assert_inside(fixture: &Fixture, path: &Path, present: bool) {
     let data = fixture.path("home/.local/share/launcher");
     let shown = setup::shown_folders(&data, None);
+    // As a setup gives it: the place itself, without the link that can stand at `tools`.
+    let tools = data.join("tools").canonicalize().expect("the tools folder");
+    assert!(path.starts_with(&tools));
     let ready = setup::Ready {
         game: shown.game,
-        read_only: shown.read_only,
+        read_only: vec![tools.clone()],
         larp_exe: path.to_owned(),
-        proton: data.join("tools/compat"),
-        umu_run: data.join("tools/runner"),
+        proton: tools.join("compat"),
+        umu_run: tools.join("runner"),
         umu_folders: data.join("game/runtime"),
         prefix: data.join("game/prefix"),
         saves: data.join("game/data"),
         caches: data.join("game/cache"),
+        tools: mods::Tools::find(&data).expect("the tools folder"),
     };
     let joined = Joined {
         folder: fixture.game(),

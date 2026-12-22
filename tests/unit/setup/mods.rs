@@ -1,4 +1,4 @@
-use super::{Fixture, fs, snapshot};
+use super::{Fixture, fs, snapshot, symlink};
 use crate::engine::fetch::Cancel;
 use crate::engine::mods;
 use crate::engine::state::{Folders, State};
@@ -27,7 +27,7 @@ fn losing_the_lock_after_the_plan_prevents_a_loading_view_change() {
     let mut held = None;
     let result = super::prepare_with(
         &fixture.conduct(),
-        &fixture.data,
+        &fixture.tools(),
         &files,
         &fixture.host(),
         &Cancel::default(),
@@ -53,6 +53,73 @@ fn losing_the_lock_after_the_plan_prevents_a_loading_view_change() {
         fs::read(again.larp_exe.with_file_name("mods/beacon.asi")).unwrap(),
         b"inert"
     );
+}
+
+/// At the first report nothing was written yet; at the second one a download already was.
+#[test]
+fn a_tools_folder_that_changes_during_a_setup_gets_no_write_and_no_start() {
+    for (at, replaced) in [(0, false), (0, true), (1, false), (1, true)] {
+        let fixture = Fixture::new("moved-tools");
+        let root = &fixture.scratch.0;
+        let [first, second, aside] = ["first", "second", "aside"].map(|name| root.join(name));
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(second.join(".mods")).unwrap();
+        fs::write(second.join(".mods/keep"), b"unrelated").unwrap();
+        let link = fixture.data.join("tools");
+        symlink(&first, &link).unwrap();
+        let mut files = fixture.files();
+        let ready = fixture.prepare(&files, &mut Vec::new()).unwrap();
+        assert!(ready.larp_exe.starts_with(&first));
+        assert_eq!(ready.read_only, [first.as_path()]);
+        assert_eq!(ready.tools, fixture.tools());
+        files.larp = fixture.larp("v2");
+        let untouched = snapshot(&second);
+        let prepared = snapshot(&first.join(".setup"));
+        let mut reports = 0;
+        let result = super::prepare_with(
+            &fixture.conduct(),
+            &fixture.tools(),
+            &files,
+            &fixture.host(),
+            &Cancel::default(),
+            &mut |event| {
+                let reached = match at {
+                    0 => matches!(event, super::Event::Plan(_)),
+                    _ => matches!(
+                        event,
+                        super::Event::Done {
+                            part: super::Part::Proton
+                        }
+                    ),
+                };
+                if reached {
+                    reports += 1;
+                    if replaced {
+                        fs::rename(&first, &aside).unwrap();
+                        fs::rename(&second, &first).unwrap();
+                    } else {
+                        fs::remove_file(&link).unwrap();
+                        symlink(&second, &link).unwrap();
+                    }
+                }
+            },
+        );
+        assert_eq!(reports, 1);
+        assert!(
+            matches!(
+                result,
+                Err(super::SetupError::Mods(mods::Error::MovedTools))
+            ),
+            "{result:?}"
+        );
+        let (checked, other) = if replaced {
+            (&aside, &first)
+        } else {
+            (&first, &second)
+        };
+        assert_eq!(snapshot(other), untouched);
+        assert_eq!(snapshot(&checked.join(".setup")), prepared);
+    }
 }
 
 #[test]

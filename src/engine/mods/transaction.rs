@@ -1,33 +1,38 @@
 //! The package is durable before any index can name it. Builds share a stable target for
 //! the index and all the loader's links. Removal keeps a complete copy until cleanup commits.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{Access, AtFlags, access, symlinkat, unlinkat};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use super::publish::{self, Identity, Slot, identity};
 use super::{
-    ACTIVE, CURRENT, Cancel, Contents, Error, GameLock, INDEX, Installed, Origin, ROOT, Store,
-    directory, files, lock, open_file,
+    ACTIVE, CURRENT, Cancel, Contents, Error, GameLock, INDEX, Installed, Origin, Sha256, Store,
+    Tools, directory, fetch, files, lock,
 };
 use crate::engine::state::DataFolder;
 
 const INDEX_LIMIT: u64 = 8 << 20;
 const UNDO: &str = ".removing";
 const ESTABLISHED: &str = ".established";
+const PACKAGE: &str = "pkg-";
 
-pub(super) fn read(data: &Path) -> Result<Store, Error> {
-    let root = data.join(ROOT);
+pub(super) fn read(tools: &Tools) -> Result<Store, Error> {
+    read_store(&tools.store()).map_err(damaged)
+}
+
+fn read_store(root: &Path) -> Result<Store, Error> {
     if let Some(removal) = publish::recorded::<Removal>(&root.join(UNDO))? {
-        return removal.inspect(&root).map(|(store, _)| store);
+        return removal.inspect(root).map(|(store, _)| store);
     }
     let Some(current) = publish::selected(&root.join(CURRENT))? else {
-        return if established(&root)? {
+        return if established(root)? {
             Err(Error::Store)
         } else {
             Ok(Store::default())
@@ -37,16 +42,50 @@ pub(super) fn read(data: &Path) -> Result<Store, Error> {
 }
 
 fn read_index(current: &Path) -> Result<Store, Error> {
-    directory(current)?;
-    let file = open_file(&current.join(INDEX))?;
+    let file = files::open_own(&current.join(INDEX))?;
     let mut bytes = Vec::new();
     file.take(INDEX_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > INDEX_LIMIT {
-        return Err(Error::Limit);
+        return Err(Error::Store);
     }
-    let store: Store = serde_json::from_slice(&bytes).map_err(|_| Error::Store)?;
-    store.validate()?;
-    Ok(store)
+    Store::parse(&bytes)
+}
+
+/// Something of the store that is gone, of another kind or not where its records say was changed
+/// from outside. A drive or a permission that refuses to read it says nothing of the kind.
+fn damaged(error: Error) -> Error {
+    match error {
+        Error::Changed => Error::Store,
+        Error::File(source)
+            if matches!(
+                source.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData
+            ) =>
+        {
+            Error::Store
+        }
+        other => other,
+    }
+}
+
+/// Whether a store without records holds no package either: a person deleted or emptied it, or
+/// none was ever made. A package without its record is damage.
+pub(in crate::engine) fn gone(tools: &Tools) -> Result<bool, Error> {
+    let root = tools.store();
+    match directory(&root) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+        folder => drop(folder?),
+    }
+    for entry in fs::read_dir(&root)? {
+        if entry?
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(PACKAGE.as_bytes())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn links(store: &Store) -> BTreeMap<&str, PathBuf> {
@@ -63,42 +102,61 @@ fn links(store: &Store) -> BTreeMap<&str, PathBuf> {
     links
 }
 
-/// An unexpected file in the loading view must not become code, nor be swept up on removal.
-fn check_view(view: &Path, store: &Store) -> Result<(), Error> {
+/// The links the loading view lacks. Whatever else lies in it is refused by its name: it must not
+/// become code, nor be swept up with a view that is switched out.
+fn lacking<'a>(view: &Path, store: &'a Store) -> Result<BTreeMap<&'a str, PathBuf>, Error> {
     let mut expected = links(store);
-    let mut directories = BTreeSet::new();
-    for name in expected.keys() {
-        for (at, _) in name.match_indices('/') {
-            directories.insert(&name[..at]);
-        }
-    }
-    let mut folders = vec![view.to_owned()];
-    while let Some(folder) = folders.pop() {
+    let folders = files::folders(expected.keys().copied());
+    let mut pending = vec![view.to_owned()];
+    while let Some(folder) = pending.pop() {
         directory(&folder)?;
         for entry in fs::read_dir(&folder)? {
-            let entry = entry?;
-            let path = entry.path();
-            let name = path
-                .strip_prefix(view)
-                .ok()
-                .and_then(Path::to_str)
-                .ok_or(Error::Store)?;
-            if entry.file_type()?.is_dir() && directories.remove(name) {
-                folders.push(path);
-            } else if expected.remove(name) != Some(fs::read_link(&path)?) {
-                return Err(Error::Store);
+            let path = entry?.path();
+            // An editor's swap file can be gone again.
+            let kind = match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                meta => meta?.file_type(),
+            };
+            let name = path.strip_prefix(view).ok().and_then(Path::to_str);
+            let known = name.unwrap_or_default();
+            if kind.is_dir() && folders.contains(known) {
+                pending.push(path);
+            } else if kind.is_symlink() && expected.get(known) == Some(&fs::read_link(&path)?) {
+                expected.remove(known);
+            } else {
+                return Err(Error::Stray(path));
             }
         }
     }
-    if !expected.is_empty() || !directories.is_empty() {
-        return Err(Error::Store);
+    Ok(expected)
+}
+
+fn check_view(view: &Path, store: &Store) -> Result<(), Error> {
+    if lacking(view, store)?.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Store)
+    }
+}
+
+/// Puts back the links that are gone. An editor that saves by renaming leaves a file in the place
+/// of one, and moving that file out leaves nothing there.
+fn complete(view: &Path, store: &Store) -> Result<(), Error> {
+    for (name, target) in lacking(view, store)? {
+        let parent = files::parent(view, name)?;
+        let leaf = Path::new(name).file_name().ok_or(Error::Path)?;
+        match symlinkat(target, &parent, leaf) {
+            Ok(()) => parent.sync_all()?,
+            Err(Errno::EXIST) => return Err(Error::Stray(view.join(name))),
+            Err(error) => return Err(io::Error::from(error).into()),
+        }
     }
     Ok(())
 }
 
-pub(super) fn active(data: &Path) -> Result<Option<PathBuf>, Error> {
-    let root = data.join(ROOT);
-    let store = read(data)?;
+pub(super) fn active(tools: &Tools) -> Result<Option<PathBuf>, Error> {
+    let root = tools.store();
+    let store = read(tools)?;
     if !root.join(CURRENT).try_exists()? {
         // An interrupted switch can hold the enabled files back: that is not a store without any.
         return if store == Store::default() && !established(&root)? {
@@ -107,21 +165,45 @@ pub(super) fn active(data: &Path) -> Result<Option<PathBuf>, Error> {
             Err(Error::Store)
         };
     }
-    let view = super::active_path(data);
-    check_view(&view, &store)?;
+    let view = super::active_path(tools);
+    check_view(&view, &store).map_err(damaged)?;
     for item in store.installed.iter().filter(|item| item.enabled) {
-        check_package(&root, item)?;
+        loadable(&root, item, &Cancel::default())?;
     }
     Ok(Some(view))
 }
 
-fn check_package(root: &Path, item: &Installed) -> Result<(), Error> {
-    let folder = root.join(&item.slot);
-    directory(&folder)?;
-    if files::local(&folder, None, &Cancel::default())? != item.contents {
-        return Err(Error::Store);
+/// Refuses an enabled mod the game would not get whole. The person may edit a mod they added; a
+/// listed one is what its list pinned or nothing.
+fn loadable(root: &Path, item: &Installed, cancel: &Cancel) -> Result<(), Error> {
+    let package = root.join(&item.slot);
+    let missing = |file: &String| Error::Missing {
+        name: item.name.clone(),
+        file: file.clone(),
+    };
+    if item.is_local() {
+        for file in item.contents.keys() {
+            if files::kept(&package.join(file))?.is_none() {
+                return Err(missing(file));
+            }
+        }
+        return Ok(());
     }
-    Ok(())
+    let now = files::payload(&package, &item.contents, None, cancel)?;
+    if let Some(file) = item.contents.keys().find(|file| !now.contains_key(*file)) {
+        return Err(missing(file));
+    }
+    if now != item.contents {
+        return Err(Error::Edited(item.name.clone()));
+    }
+    files::refuse_unrecorded(&package, &item.contents)
+}
+
+/// What a removal copied, in the few bytes a recovery record has room for.
+fn digest(contents: &Contents) -> Result<Sha256, Error> {
+    let mut hash = fetch::Hasher::new();
+    hash.update(&serde_json::to_vec(contents).map_err(io::Error::from)?);
+    Ok(hash.finish())
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -136,9 +218,16 @@ struct Removal {
     slot: String,
     copy: Identity,
     backup: String,
+    /// The [`digest`] of the copy, which holds the person's edits and not the recorded bytes.
+    payload: Sha256,
 }
 
 impl Removal {
+    fn is_whole(&self, package: &Path, item: &Installed) -> Result<bool, Error> {
+        let there = files::payload(package, &item.contents, None, &Cancel::default())?;
+        Ok(digest(&there)? == self.payload)
+    }
+
     fn inspect(&self, root: &Path) -> Result<(Store, PathBuf), Error> {
         if identity(&directory(root)?)? != self.root {
             return Err(Error::Changed);
@@ -161,7 +250,7 @@ impl Removal {
             return Err(Error::Changed);
         }
         let store = read_index(&previous)?;
-        check_view(&previous.join(ACTIVE), &store)?;
+        lacking(&previous.join(ACTIVE), &store)?;
         let item = store
             .installed
             .iter()
@@ -169,7 +258,7 @@ impl Removal {
             .ok_or(Error::Store)?;
         if current != self.previous {
             let removed = read_index(&selected)?;
-            check_view(&selected.join(ACTIVE), &removed)?;
+            lacking(&selected.join(ACTIVE), &removed)?;
             if removed
                 .installed
                 .iter()
@@ -186,21 +275,14 @@ impl Removal {
             }
             _ => publish::sibling(root, &self.backup, "removed-")?,
         };
-        if identity(&directory(&payload)?)? != self.copy
-            || files::local(&payload, None, &Cancel::default())? != item.contents
-        {
+        if identity(&directory(&payload)?)? != self.copy || !self.is_whole(&payload, item)? {
             return Err(Error::Store);
-        }
-        for other in &store.installed {
-            if other.slot != self.slot {
-                check_package(root, other)?;
-            }
         }
         Ok((store, previous))
     }
 
-    fn restore(&self, data: &Path, lock: &GameLock) -> Result<(), Error> {
-        let root = data.join(ROOT);
+    fn restore(&self, tools: &Tools, lock: &GameLock) -> Result<(), Error> {
+        let root = tools.store();
         if self.lock != lock.identity()?.1 || identity(&directory(&root)?)? != self.root {
             return Err(Error::Changed);
         }
@@ -211,7 +293,7 @@ impl Removal {
             .find(|i| i.slot == self.slot)
             .ok_or(Error::Store)?;
         let package = root.join(&item.slot);
-        let slot = Slot::open(data, lock, &package)?;
+        let slot = Slot::open(tools, lock, &package)?;
         if !slot.has(self.copy) {
             if slot.exists() && !slot.has(self.original) {
                 return Err(Error::Changed);
@@ -227,11 +309,13 @@ impl Removal {
             drop(slot.switch(&backup, copy_id)?);
             files::same_origin(&package, &copy)?;
         }
-        check_package(&root, item)?;
+        if !self.is_whole(&package, item)? {
+            return Err(Error::Store);
+        }
         #[cfg(test)]
         publish::fault::point(publish::fault::Point::Payload)?;
         let current = root.join(CURRENT);
-        let view = Slot::open(data, lock, &current)?;
+        let view = Slot::open(tools, lock, &current)?;
         if !view.has(self.previous) {
             let previous_dir = directory(&previous)?;
             if !view.has(self.current) || identity(&previous_dir)? != self.previous {
@@ -245,32 +329,45 @@ impl Removal {
         if identity(&directory(&current)?)? != self.previous || read_index(&current)? != store {
             return Err(Error::Changed);
         }
-        check_view(&current.join(ACTIVE), &store)?;
-        lock.check_location(data).map_err(Error::GameState)?;
+        lacking(&current.join(ACTIVE), &store)?;
+        lock.check_location(tools.data())
+            .map_err(Error::GameState)?;
+        tools.check()?;
         publish::forget(&root.join(UNDO), self)
     }
 }
 
-pub(in crate::engine) fn recover(data: &Path, lock: &GameLock) -> Result<(), Error> {
-    let root = data.join(ROOT);
+/// Undoes or finishes what a kill cut off, and puts back the links of the loading view that a
+/// person or their editor took away.
+pub(in crate::engine) fn recover(tools: &Tools, lock: &GameLock) -> Result<(), Error> {
+    recover_store(tools, lock).map_err(damaged)
+}
+
+fn recover_store(tools: &Tools, lock: &GameLock) -> Result<(), Error> {
+    let root = tools.store();
     match directory(&root) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
         Ok(_) => {}
     }
     let current = root.join(CURRENT);
-    let slot = Slot::open(data, lock, &current)?;
+    let slot = Slot::open(tools, lock, &current)?;
     if let Some(removal) = publish::recorded::<Removal>(&root.join(UNDO))? {
-        removal.restore(data, lock)?;
+        removal.restore(tools, lock)?;
     } else {
         slot.check()?;
     }
+    if !slot.exists() {
+        return Ok(());
+    }
+    let store = read_index(&current)?;
+    lock.check_location(tools.data())
+        .map_err(Error::GameState)?;
+    tools.check()?;
+    complete(&current.join(ACTIVE), &store)?;
     // A kill can land between the first publication and recording that this store
     // is no longer fresh. Do not establish an unrelated occupant as an installation.
-    if slot.exists() && !established(&root)? {
-        let store = read_index(&current)?;
-        check_view(&current.join(ACTIVE), &store)?;
-        lock.check_location(data).map_err(Error::GameState)?;
+    if !established(&root)? {
         File::create_new(root.join(ESTABLISHED))?.sync_all()?;
         directory(&root)?.sync_all()?;
     }
@@ -278,7 +375,7 @@ pub(in crate::engine) fn recover(data: &Path, lock: &GameLock) -> Result<(), Err
 }
 
 fn established(root: &Path) -> Result<bool, Error> {
-    match open_file(&root.join(ESTABLISHED)) {
+    match files::open_own(&root.join(ESTABLISHED)) {
         Ok(file) if file.metadata()?.len() == 0 => Ok(true),
         Ok(_) => Err(Error::Store),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -287,6 +384,7 @@ fn established(root: &Path) -> Result<bool, Error> {
 }
 
 pub(super) struct Transaction {
+    tools: Tools,
     pub(super) root: PathBuf,
     pub(super) store: Store,
     folder: File,
@@ -332,6 +430,28 @@ impl Staged {
         fs::remove_dir_all(&self.path)?;
         Ok(())
     }
+
+    /// Clears a generation that was switched out, link by link: a person can drop a file into the
+    /// view until the moment of the switch, and what they dropped stays where it is.
+    fn retire(mut self) -> Result<(), Error> {
+        self.keep = true;
+        self.check()?;
+        let store = read_index(&self.path)?;
+        let view = self.path.join(ACTIVE);
+        let links = links(&store);
+        for (name, target) in &links {
+            let link = view.join(name);
+            if fs::read_link(&link).is_ok_and(|found| found == *target) {
+                unlink(&link, AtFlags::empty())?;
+            }
+        }
+        for folder in files::folders(links.keys().copied()).iter().rev() {
+            remove_empty(&view.join(folder))?;
+        }
+        remove_empty(&view)?;
+        unlink(&self.path.join(INDEX), AtFlags::empty())?;
+        remove_empty(&self.path)
+    }
 }
 
 impl Drop for Staged {
@@ -344,37 +464,37 @@ impl Drop for Staged {
 }
 
 impl Transaction {
-    pub(super) fn new(data: &DataFolder) -> Result<Self, Error> {
+    pub(super) fn new(data: &DataFolder, tools: Tools) -> Result<Self, Error> {
         data.check_location().map_err(Error::GameState)?;
         let guard = lock(data.path())?;
-        let root = data.path().join(ROOT);
-        for folder in [data.path().join("tools"), root.clone()] {
-            match fs::DirBuilder::new().create(&folder) {
-                Ok(()) => directory(folder.parent().ok_or(Error::Path)?)?.sync_all()?,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-            directory(&folder)?;
+        let tools = tools.made()?;
+        let root = tools.store();
+        match fs::DirBuilder::new().create(&root) {
+            Ok(()) => directory(tools.path())?.sync_all()?,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
         }
-        let folder = directory(&root)?;
+        let folder = directory(&root).map_err(|error| damaged(error.into()))?;
         let path = root.join(CURRENT);
-        recover(data.path(), &guard)?;
+        recover(&tools, &guard)?;
         let current = match directory(&path) {
             Ok(current) => Some(current),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let store = read(data.path())?;
+        let store = read(&tools)?;
         if current.is_some() {
             for entry in fs::read_dir(&path)? {
-                let name = entry?.file_name();
+                let entry = entry?;
+                let name = entry.file_name();
                 if name != INDEX && name != ACTIVE {
-                    return Err(Error::Store);
+                    return Err(Error::Stray(entry.path()));
                 }
             }
             check_view(&path.join(ACTIVE), &store)?;
         }
         Ok(Self {
+            tools,
             root,
             store,
             folder,
@@ -392,22 +512,32 @@ impl Transaction {
     }
 
     pub(super) fn package(&self) -> Result<Staged, Error> {
-        Staged::new(&self.root, "pkg-")
+        Staged::new(&self.root, PACKAGE)
     }
 
-    fn data(&self) -> Result<&Path, Error> {
-        self.root.parent().and_then(Path::parent).ok_or(Error::Path)
+    /// Whether the store is still the one this change was authorized for.
+    fn guard(&self) -> Result<(), Error> {
+        self.lock
+            .check_location(self.tools.data())
+            .map_err(Error::GameState)?;
+        self.tools.check()?;
+        files::same_origin(&self.root, &self.folder)
     }
 
     fn check(&self) -> Result<(), Error> {
-        files::same_origin(&self.root, &self.folder)?;
-        self.lock
-            .check_location(self.data()?)
-            .map_err(Error::GameState)?;
+        self.guard()?;
         if let Some(current) = &self.current {
             files::same_origin(&self.root.join(CURRENT), current)?;
         }
         Ok(())
+    }
+
+    /// For a change that puts files into the loading view. Turning a mod off and removing one ask
+    /// for nothing of the kind: they are the way out when a mod cannot load, and two such mods must
+    /// not hold each other on.
+    fn check_enabled(&self, cancel: &Cancel) -> Result<(), Error> {
+        let mut enabled = self.store.installed.iter().filter(|item| item.enabled);
+        enabled.try_for_each(|item| loadable(&self.root, item, cancel))
     }
 
     pub(super) fn install(
@@ -427,7 +557,11 @@ impl Transaction {
             enabled: false,
         };
         item.enabled = self.store.conflicts(&item).is_empty();
+        if files::local(folder.path(), None, cancel)? != item.contents {
+            return Err(Error::Changed);
+        }
         self.store.installed.push(item);
+        self.check_enabled(cancel)?;
         sync_tree(folder.path())?;
         directory(&self.root)?.sync_all()?;
         self.publish(Some(folder), cancel)
@@ -436,41 +570,60 @@ impl Transaction {
     pub(super) fn toggle(mut self, item: &Installed, enabled: bool) -> Result<Store, Error> {
         let index = self.index(item)?;
         self.store.installed[index].enabled = enabled;
-        self.publish(None, &Cancel::default())
+        let cancel = Cancel::default();
+        if enabled {
+            // Two mods with one file are refused for that before the files are looked at.
+            self.store.validate()?;
+            self.check_enabled(&cancel)?;
+        }
+        self.publish(None, &cancel)
     }
 
+    /// Removes the files the record names, as they are by now. Whatever else a person put beside
+    /// them is refused by its place.
     pub(super) fn remove(mut self, item: &Installed) -> Result<Store, Error> {
         let index = self.index(item)?;
+        let cancel = Cancel::default();
         let package = self.root.join(&item.slot);
-        check_package(&self.root, item)?;
-        let mut folders = BTreeSet::new();
-        for name in item.contents.keys() {
-            for ancestor in Path::new(name).ancestors().skip(1) {
-                folders.insert(package.join(ancestor));
+        let original = match directory(&package) {
+            Ok(folder) => folder,
+            // The person deleted the package themselves: only its record is left to remove.
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                self.store.installed.remove(index);
+                return self.publish(None, &cancel);
+            }
+            Err(error) if error.kind() == ErrorKind::NotADirectory => {
+                return Err(Error::Stray(package));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        files::refuse_unrecorded(&package, &item.contents)?;
+        let mut folders = vec![package.clone()];
+        for folder in files::folders(item.contents.keys().map(String::as_str)) {
+            let folder = package.join(folder);
+            if folder.try_exists()? {
+                folders.push(folder);
             }
         }
-        let original = directory(&package)?;
         for folder in &folders {
             access(folder, Access::WRITE_OK).map_err(io::Error::from)?;
-            for entry in fs::read_dir(folder)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() && !folders.contains(&entry.path()) {
-                    return Err(Error::Store);
-                }
-            }
         }
         // A later unlink can fail after the first succeeded. The source of a local import
         // need no longer exist, and the old index alone cannot restore its bytes.
         let mut backup = Staged::new(&self.root, "removed-")?;
-        let cancel = Cancel::default();
-        if files::local(&package, Some(backup.path()), &cancel)? != item.contents {
-            return Err(Error::Changed);
-        }
+        let copied = files::payload(&package, &item.contents, Some(backup.path()), &cancel)?;
         sync_tree(backup.path())?;
         self.folder.sync_all()?;
+        let is_unchanged = || -> Result<(), Error> {
+            files::same_origin(&package, &original)?;
+            if files::payload(&package, &item.contents, None, &cancel)? != copied {
+                return Err(Error::Changed);
+            }
+            Ok(())
+        };
+        is_unchanged()?;
         self.store.installed.remove(index);
         let previous = self.switch(None, &cancel)?.ok_or(Error::Store)?;
-        let data = self.data()?;
         let current = self.root.join(CURRENT);
         let removal = Removal {
             root: identity(&self.folder)?,
@@ -482,12 +635,12 @@ impl Transaction {
             slot: item.slot.clone(),
             copy: identity(&backup.folder)?,
             backup: backup.name()?.to_owned(),
+            payload: digest(&copied)?,
         };
         let marker = self.root.join(UNDO);
         backup.keep = true;
         let check = || -> Result<(), Error> {
-            self.lock.check_location(data).map_err(Error::GameState)?;
-            files::same_origin(&self.root, &self.folder)?;
+            self.guard()?;
             previous.check()?;
             backup.check()?;
             if identity(&directory(&current)?)? != removal.current {
@@ -496,11 +649,10 @@ impl Transaction {
             Ok(())
         };
         check()?;
-        files::same_origin(&package, &original)?;
-        check_package(&self.root, item)?;
+        is_unchanged()?;
         publish::record(&marker, &removal)?;
         let cleanup = || -> Result<(), Error> {
-            for name in item.contents.keys() {
+            for name in copied.keys() {
                 check()?;
                 files::same_origin(&package, &original)?;
                 unlink(&package.join(name), AtFlags::empty())?;
@@ -523,20 +675,26 @@ impl Transaction {
             let undo = publish::fault::point(publish::fault::Point::Undo);
             #[cfg(not(test))]
             let undo: io::Result<()> = Ok(());
-            recover(data, &self.lock)?;
+            recover(&self.tools, &self.lock)?;
             undo?;
-            return Err(error);
+            return Err(match error {
+                // A file that arrived in the package since it was looked through.
+                Error::File(source) if source.kind() == ErrorKind::DirectoryNotEmpty => {
+                    Error::Changed
+                }
+                error => error,
+            });
         }
         check()?;
         publish::forget(&marker, &removal)?;
-        previous.clear()?;
+        previous.retire()?;
         backup.clear()?;
         Ok(self.store)
     }
 
     fn publish(self, package: Option<Staged>, cancel: &Cancel) -> Result<Store, Error> {
         if let Some(previous) = self.switch(package, cancel)? {
-            previous.clear()?;
+            previous.retire()?;
         }
         Ok(self.store)
     }
@@ -563,19 +721,13 @@ impl Transaction {
         index.write_all(&bytes)?;
         index.sync_all()?;
         sync_tree(next)?;
-        for item in &self.store.installed {
-            let path = self.root.join(&item.slot);
-            if files::local(&path, None, cancel)? != item.contents {
-                return Err(Error::Store);
-            }
-        }
         check_view(&active, &self.store)?;
         work.check()?;
         if let Some(package) = &package {
             package.check()?;
         }
         self.check()?;
-        let slot = Slot::open(self.data()?, &self.lock, &self.root.join(CURRENT))?;
+        let slot = Slot::open(&self.tools, &self.lock, &self.root.join(CURRENT))?;
         if !slot.matches(self.current.as_ref())? {
             return Err(Error::Changed);
         }
@@ -613,6 +765,21 @@ fn unlink(path: &Path, flags: AtFlags) -> Result<(), Error> {
     let name = path.file_name().ok_or(Error::Path)?;
     unlinkat(&folder, name, flags).map_err(io::Error::from)?;
     Ok(())
+}
+
+/// Removes a folder, unless something lies in it.
+fn remove_empty(folder: &Path) -> Result<(), Error> {
+    match unlink(folder, AtFlags::REMOVEDIR) {
+        Err(Error::File(error))
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        removed => removed,
+    }
 }
 
 fn sync_tree(folder: &Path) -> io::Result<()> {
@@ -663,6 +830,14 @@ mod tests {
     use crate::engine::mods::{inspect, remove, set_enabled};
     use crate::engine::setup;
     use crate::engine::state::{Folders, State};
+
+    fn active(data: &Path) -> Result<Option<PathBuf>, Error> {
+        super::active(&Tools::find(data)?)
+    }
+
+    fn read(data: &Path) -> Result<Store, Error> {
+        Store::read(data)
+    }
 
     fn prepared(data: &DataFolder, enabled: bool) {
         let tools = data.path().join("tools");

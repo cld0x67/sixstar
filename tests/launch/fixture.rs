@@ -17,6 +17,7 @@ use sixstar::engine::find::join::Joined;
 use sixstar::engine::hardware::Card;
 use sixstar::engine::launch::{self, Desktop, Inputs, Start};
 use sixstar::engine::list::Setting;
+use sixstar::engine::mods::Tools;
 use sixstar::engine::setup::{Host, Ready};
 use sixstar::engine::state::Settings;
 use tempfile::TempDir;
@@ -142,6 +143,7 @@ impl Fixture {
             prefix: self.path("data/game/prefix"),
             saves: self.path("data/game/data"),
             caches: self.path("data/game/cache"),
+            tools: Tools::find(&self.data()).expect("the tools folder"),
         }
     }
 

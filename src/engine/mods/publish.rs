@@ -11,8 +11,8 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use tempfile::{NamedTempFile, TempDir};
 
-use super::files::open_record;
-use super::{Error, GameLock, directory, same_origin};
+use super::files::open_own;
+use super::{Error, GameLock, Tools, directory, same_origin};
 
 #[cfg(test)]
 pub(in crate::engine) mod fault;
@@ -93,7 +93,7 @@ pub(super) fn record(path: &Path, value: &impl Serialize) -> Result<(), Error> {
 }
 
 pub(super) fn recorded<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
-    let file = match open_record(path) {
+    let file = match open_own(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
@@ -172,7 +172,7 @@ pub(super) fn selected(path: &Path) -> Result<Option<PathBuf>, Error> {
 /// The comparison is against the occupant seen *before* preparing the replacement, not
 /// whatever happens to be at that address when the transfer finishes.
 pub(in crate::engine) struct Slot<'a> {
-    data: &'a Path,
+    tools: &'a Tools,
     lock: &'a GameLock,
     parent: File,
     path: PathBuf,
@@ -181,13 +181,13 @@ pub(in crate::engine) struct Slot<'a> {
 
 impl<'a> Slot<'a> {
     pub(in crate::engine) fn open(
-        data: &'a Path,
+        tools: &'a Tools,
         lock: &'a GameLock,
         path: &Path,
     ) -> Result<Self, Error> {
         let parent = directory(path.parent().ok_or(Error::Path)?)?;
         let mut slot = Self {
-            data,
+            tools,
             lock,
             parent,
             path: path.to_owned(),
@@ -246,8 +246,9 @@ impl<'a> Slot<'a> {
 
     fn guard(&self) -> Result<(), Error> {
         self.lock
-            .check_location(self.data)
+            .check_location(self.tools.data())
             .map_err(Error::GameState)?;
+        self.tools.check()?;
         same_origin(self.path.parent().ok_or(Error::Path)?, &self.parent)
     }
 

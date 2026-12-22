@@ -1,12 +1,13 @@
 //! One set of path and work limits for local packages, archives and installed records.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{CWD, Dir, Mode, OFlags, ResolveFlags, mkdirat, openat2};
+use rustix::io::Errno;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{Cancel, Error, Installed, Sha256, fetch};
@@ -155,15 +156,33 @@ pub(super) fn validate(contents: &Contents) -> Result<(), Error> {
     Ok(())
 }
 
+/// Carries the refused link through an `io::Error` to the sentence that names it.
+#[derive(Debug, thiserror::Error)]
+#[error("{} is a link", .0.display())]
+pub(super) struct LinkAt(pub(super) PathBuf);
+
 fn open(path: &Path, flags: OFlags) -> io::Result<File> {
-    let fd = openat2(
+    match openat2(
         CWD,
         path,
         flags | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
-    )?;
-    Ok(File::from(fd))
+    ) {
+        Ok(fd) => Ok(File::from(fd)),
+        Err(Errno::LOOP) => Err(io::Error::other(LinkAt(first_link(path)))),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn first_link(path: &Path) -> PathBuf {
+    let mut way = PathBuf::new();
+    path.components()
+        .find_map(|part| {
+            way.push(part);
+            way.is_symlink().then(|| way.clone())
+        })
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// Keep the descriptor across the warning: a new file at the same path is a new choice,
@@ -195,21 +214,109 @@ pub(in crate::engine) fn directory(path: &Path) -> io::Result<File> {
 }
 
 pub(in crate::engine) fn open_file(path: &Path) -> io::Result<File> {
-    open_linked(path, 1)
-}
-
-/// A record gets its name as a second link, and a kill can come before the first one is gone.
-pub(super) fn open_record(path: &Path) -> io::Result<File> {
-    open_linked(path, 2)
-}
-
-fn open_linked(path: &Path, most: u64) -> io::Result<File> {
-    let file = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || !(1..=most).contains(&meta.nlink()) {
+    let file = open_own(path)?;
+    if file.metadata()?.nlink() != 1 {
         return Err(io::Error::other("not a private regular file"));
     }
     Ok(file)
+}
+
+/// A file of this launcher's own, which can have several names: a backup made of hard links gives
+/// each file a second one, and so does the step that names a recovery record.
+pub(super) fn open_own(path: &Path) -> io::Result<File> {
+    let file = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
+    }
+    Ok(file)
+}
+
+/// The file of an installed package, or `None` when no regular file is there any more.
+pub(super) fn kept(path: &Path) -> Result<Option<File>, Error> {
+    let there = match open(path, OFlags::PATH) {
+        Err(error) if is_gone(&error) => return Ok(None),
+        there => there?,
+    };
+    if !there.metadata()?.is_file() {
+        return Ok(None);
+    }
+    match open_own(path) {
+        Err(error) if is_gone(&error) => Ok(None),
+        file => Ok(Some(file?)),
+    }
+}
+
+fn is_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// The recorded files that an installed package still holds, with the bytes they have now, copied
+/// into `copy` when one is given. A person may have edited them, so no limit of an import counts.
+pub(super) fn payload(
+    package: &Path,
+    recorded: &Contents,
+    copy: Option<&Path>,
+    cancel: &Cancel,
+) -> Result<Contents, Error> {
+    let mut found = Contents::new();
+    for name in recorded.keys() {
+        let Some(mut file) = kept(&package.join(name))? else {
+            continue;
+        };
+        let mut output = copy.map(|root| create(root, name)).transpose()?;
+        let mut hash = fetch::Hasher::new();
+        let mut size = 0_u64;
+        fetch::read_pieces(&mut file, Error::File, |piece| {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            size = size.saturating_add(piece.len() as u64);
+            if let Some(output) = &mut output {
+                output.write_all(piece)?;
+            }
+            hash.update(piece);
+            Ok(())
+        })?;
+        if let Some(output) = output {
+            output.sync_all()?;
+        }
+        found.insert(name.clone(), (size, hash.finish()));
+    }
+    Ok(found)
+}
+
+/// Refuses, by its place, anything in an installed package that its record does not hold.
+pub(super) fn refuse_unrecorded(package: &Path, recorded: &Contents) -> Result<(), Error> {
+    let folders = folders(recorded.keys().map(String::as_str));
+    let mut pending = vec![package.to_owned()];
+    while let Some(folder) = pending.pop() {
+        directory(&folder)?;
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            // An editor's swap file can be gone again.
+            let meta = match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                meta => meta?,
+            };
+            if meta.is_symlink() {
+                return Err(Error::Linked(path));
+            }
+            let name = path.strip_prefix(package).ok().and_then(Path::to_str);
+            if meta.is_dir() && name.is_some_and(|name| folders.contains(name)) {
+                pending.push(path);
+            } else if !(meta.is_file() && name.is_some_and(|name| recorded.contains_key(name))) {
+                return Err(Error::Stray(path));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every folder on the way to these files, a folder before what lies in it.
+pub(super) fn folders<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    names
+        .flat_map(|name| name.match_indices('/').map(move |(at, _)| &name[..at]))
+        .collect()
 }
 
 pub(super) fn local(

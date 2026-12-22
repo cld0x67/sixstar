@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use sixstar::engine::fetch::Cancel;
 use sixstar::engine::mods::{self, Error, Store};
+use sixstar::engine::setup::SetupError;
 use sixstar::engine::state::{DataFolder, Folders, State};
 
 struct Fixture {
@@ -23,18 +24,29 @@ impl Fixture {
     fn new() -> Self {
         let folder = tempfile::tempdir().expect("private fixture");
         let root = folder.path().canonicalize().expect("resolve the fixture");
-        let mut state = State::open(Folders {
-            data: root.join("data"),
-            config: root.join("config"),
-        })
-        .expect("open the settings");
-        let exe = write(&root, "original/start.exe", b"MZ");
-        state.settings_mut().game_folder = Some(root.join("original"));
-        state.settings_mut().game_exe = Some(exe);
         Self {
             _root: folder,
+            data: judged(&root, "data"),
             root,
-            data: state.judge().expect("claim the data folder"),
+        }
+    }
+
+    /// The same fixture with a copy of its data folder in place of it, as a backup made of hard
+    /// links gives it: every file has a second name.
+    fn on_a_hard_link_copy(self) -> Self {
+        let Self {
+            _root: folder,
+            root,
+            data,
+        } = self;
+        let from = data.path().to_owned();
+        // One launcher at a time: the copy shares the lock's file.
+        drop(data);
+        link_all(&from, &root.join("copy"));
+        Self {
+            _root: folder,
+            data: judged(&root, "copy"),
+            root,
         }
     }
 
@@ -50,6 +62,49 @@ impl Fixture {
     }
 }
 
+fn judged(root: &Path, name: &str) -> DataFolder {
+    let mut state = State::open(Folders {
+        data: root.join(name),
+        config: root.join(format!("config of {name}")),
+    })
+    .expect("open the settings");
+    let exe = write(root, "original/start.exe", b"MZ");
+    state.settings_mut().game_folder = Some(root.join("original"));
+    state.settings_mut().game_exe = Some(exe);
+    state.judge().expect("claim the data folder")
+}
+
+fn link_all(from: &Path, into: &Path) {
+    fs::create_dir_all(into).expect("make a folder of the copy");
+    for entry in fs::read_dir(from).expect("list a folder") {
+        let path = entry.expect("an entry").path();
+        let copy = into.join(path.file_name().expect("a name"));
+        if path.is_symlink() || !path.is_dir() {
+            fs::hard_link(&path, &copy).expect("give a file its second name");
+        } else {
+            link_all(&path, &copy);
+        }
+    }
+}
+
+/// The index of the store, which holds what each installed mod is.
+fn index(data: &DataFolder) -> PathBuf {
+    data.path().join("tools/.mods/current/installed.json")
+}
+
+/// Turns every local mod of the store into one of the signed list, which no test here can install.
+fn as_listed(data: &DataFolder) -> Store {
+    let text = fs::read_to_string(index(data)).expect("read the index");
+    let listed = format!(
+        r#""origin":{{"Listed":{{"id":"sample","package":"{}"}}}}"#,
+        "0".repeat(64)
+    );
+    let changed = text.replace(r#""origin":"Local""#, &listed);
+    assert_ne!(changed, text, "a local mod");
+    fs::write(index(data), changed).expect("write the index");
+    Store::read(data.path()).expect("reopen the store")
+}
+
 fn write(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = root.join(name);
     fs::create_dir_all(path.parent().expect("a parent")).expect("make its folders");
@@ -58,10 +113,13 @@ fn write(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 }
 
 fn prepared_view(data: &DataFolder, root: &Path) -> PathBuf {
-    let sdl = data.path().join("tools/controller");
-    if !sdl.try_exists().expect("look for controller support") {
-        write(&sdl, "SDL3.dll", b"controller");
-    }
+    prepared(data, root).expect("prepare a build")
+}
+
+/// The build and the controller library lie outside the data folder, whatever its `tools` is.
+fn prepared(data: &DataFolder, root: &Path) -> Result<PathBuf, SetupError> {
+    let sdl = root.join("controller");
+    write(&sdl, "SDL3.dll", b"controller");
     let release = root.join("release/files");
     write(&release, "square.exe", b"inert");
     let build = sixstar::engine::builds::Installed {
@@ -71,9 +129,7 @@ fn prepared_view(data: &DataFolder, root: &Path) -> PathBuf {
         root: release,
         executable: "square.exe".into(),
     };
-    sixstar::engine::setup::prepare_build(data, &build, &sdl)
-        .expect("prepare a build")
-        .with_file_name("mods")
+    sixstar::engine::setup::prepare_build(data, &build, &sdl).map(|exe| exe.with_file_name("mods"))
 }
 
 #[test]
@@ -262,7 +318,8 @@ fn replacing_the_claimed_folder_does_not_redirect_confirmation() {
 #[test]
 fn a_replaced_payload_cannot_be_published_by_an_unrelated_change() {
     let fixture = Fixture::new();
-    let first = fixture.add(&write(&fixture.root, "first.dll", b"original"));
+    fixture.add(&write(&fixture.root, "first.dll", b"original"));
+    let first = as_listed(&fixture.data);
     let second = write(&fixture.root, "second.dll", b"other");
     let item = &first.installed()[0];
     let package = item.folder(&fixture.data);
@@ -274,18 +331,14 @@ fn a_replaced_payload_cannot_be_published_by_an_unrelated_change() {
     let moved = fixture.root.join("saved");
     fs::rename(&package, &moved).unwrap();
     write(&package, "first.dll", b"replaced");
-    assert!(matches!(
-        mods::set_enabled(&fixture.data, item, false),
-        Err(Error::Store)
-    ));
-    assert!(matches!(
-        mods::remove(&fixture.data, item),
-        Err(Error::Store)
-    ));
     let chosen = mods::inspect(&second).unwrap();
     assert!(matches!(
         chosen.import(&fixture.data, &Cancel::default()),
-        Err(Error::Store)
+        Err(Error::Edited(name)) if name == "first.dll"
+    ));
+    assert!(matches!(
+        prepared(&fixture.data, &fixture.root),
+        Err(SetupError::Mods(Error::Edited(name))) if name == "first.dll"
     ));
     assert_eq!(fixture.store(), first);
     assert_eq!(fs::read(moved.join("first.dll")).unwrap(), b"original");
@@ -293,6 +346,306 @@ fn a_replaced_payload_cannot_be_published_by_an_unrelated_change() {
     assert_eq!(fs::read_link(active.join("first.dll")).unwrap(), link);
     assert_eq!(fs::read_dir(&active).unwrap().count(), entries);
     assert_eq!(fs::read(view.join("first.dll")).unwrap(), b"replaced");
+    let off = mods::set_enabled(&fixture.data, item, false).unwrap();
+    assert_eq!(prepared_view(&fixture.data, &fixture.root), view);
+    assert_eq!(fs::read_dir(&view).unwrap().count(), 0);
+    assert_eq!(fs::read(package.join("first.dll")).unwrap(), b"replaced");
+    // Off, it is in nobody's way.
+    let both = fixture.add(&second);
+    assert_eq!(fs::read(view.join("second.dll")).unwrap(), b"other");
+    let left = mods::remove(&fixture.data, &off.installed()[0]).unwrap();
+    assert_eq!(left.installed(), &both.installed()[1..]);
+    assert!(!package.try_exists().unwrap());
+    assert_eq!(fs::read(moved.join("first.dll")).unwrap(), b"original");
+}
+
+/// Changed, emptied, grown and replaced by a new file of the same name.
+#[test]
+fn an_edited_mod_of_the_persons_own_loads_its_new_bytes_and_every_change_works() {
+    for edit in ["small", "", "a longer text than before", "replaced"] {
+        let fixture = Fixture::new();
+        let source = fixture.root.join("bundle");
+        write(&source, "one.asi", b"code");
+        write(&source, "prefs/size.ini", b"old");
+        let store = fixture.add(&source);
+        let item = &store.installed()[0];
+        let package = item.folder(&fixture.data);
+        let view = prepared_view(&fixture.data, &fixture.root);
+        // Through the start folder, as a person finds the files.
+        for name in ["one.asi", "prefs/size.ini"] {
+            if edit == "replaced" {
+                fs::rename(package.join(name), fixture.root.join("aside")).unwrap();
+                fs::write(package.join(name), edit).unwrap();
+            } else {
+                fs::write(view.join(name), edit).unwrap();
+            }
+        }
+        let loads = || {
+            assert_eq!(prepared_view(&fixture.data, &fixture.root), view);
+            for name in ["one.asi", "prefs/size.ini"] {
+                assert_eq!(fs::read_to_string(view.join(name)).unwrap(), edit);
+            }
+        };
+        loads();
+        // A file beside them is not loaded, and is none of the start's business.
+        let beside = write(&package, "prefs/.size.ini.swp", b"swap");
+        loads();
+        assert!(!view.join("prefs/.size.ini.swp").try_exists().unwrap());
+        fs::remove_file(beside).unwrap();
+        let other = fixture.add(&write(&fixture.root, "other.dll", b"other"));
+        loads();
+        assert_eq!(fs::read(view.join("other.dll")).unwrap(), b"other");
+        let off = mods::set_enabled(&fixture.data, &other.installed()[0], false).unwrap();
+        prepared_view(&fixture.data, &fixture.root);
+        assert!(!view.join("one.asi").try_exists().unwrap());
+        mods::set_enabled(&fixture.data, &off.installed()[0], true).unwrap();
+        loads();
+        mods::remove(&fixture.data, item).unwrap();
+        assert!(!package.try_exists().unwrap());
+        assert_eq!(fs::read(source.join("one.asi")).unwrap(), b"code");
+        fixture.add(&source);
+        prepared_view(&fixture.data, &fixture.root);
+        assert_eq!(fs::read(view.join("one.asi")).unwrap(), b"code");
+    }
+}
+
+/// Deleted and renamed files, and the whole package deleted, for a mod of the person's own and a
+/// listed one: the mod and its file are named, and off and gone it holds nobody up.
+#[test]
+fn a_mod_that_lost_a_file_is_named_and_can_be_switched_off_or_removed() {
+    for listed in [false, true] {
+        for loss in ["deleted", "renamed", "a folder", "the package"] {
+            let fixture = Fixture::new();
+            let source = fixture.root.join("bundle");
+            write(&source, "one.asi", b"code");
+            write(&source, "prefs/size.ini", b"small");
+            let added = fixture.add(&source);
+            let store = if listed {
+                as_listed(&fixture.data)
+            } else {
+                added
+            };
+            let item = &store.installed()[0];
+            let package = item.folder(&fixture.data);
+            let view = prepared_view(&fixture.data, &fixture.root);
+            let (lost, file) = match loss {
+                "deleted" | "renamed" => (package.join("one.asi"), "one.asi"),
+                "a folder" => (package.join("prefs"), "prefs/size.ini"),
+                _ => (package.clone(), "one.asi"),
+            };
+            let saved = if loss == "renamed" {
+                package.join("one.asi.off")
+            } else {
+                fixture.root.join("saved")
+            };
+            fs::rename(&lost, &saved).unwrap();
+            let is_named = |error: Error| {
+                assert!(
+                    matches!(&error, Error::Missing { name, file: gone } if name == "bundle" && gone == file),
+                    "{loss}: {error:?}"
+                );
+            };
+            match prepared(&fixture.data, &fixture.root) {
+                Err(SetupError::Mods(error)) => is_named(error),
+                other => panic!("{loss}: {other:?}"),
+            }
+            let off = mods::set_enabled(&fixture.data, item, false).unwrap();
+            let item = &off.installed()[0];
+            assert_eq!(prepared_view(&fixture.data, &fixture.root), view);
+            assert_eq!(fs::read_dir(&view).unwrap().count(), 0);
+            is_named(mods::set_enabled(&fixture.data, item, true).unwrap_err());
+            if loss == "renamed" {
+                // The file under its new name is not the mod's any more.
+                assert!(matches!(
+                    mods::remove(&fixture.data, item),
+                    Err(Error::Stray(path)) if path == saved
+                ));
+                fs::rename(&saved, fixture.root.join("saved")).unwrap();
+            }
+            assert_eq!(mods::remove(&fixture.data, item).unwrap(), Store::default());
+            assert!(!package.try_exists().unwrap());
+            assert!(fixture.root.join("saved").try_exists().unwrap());
+            prepared_view(&fixture.data, &fixture.root);
+            assert_eq!(fs::read_dir(&view).unwrap().count(), 0);
+        }
+    }
+}
+
+#[test]
+fn an_index_of_a_newer_launcher_is_told_from_a_damaged_one() {
+    let fixture = Fixture::new();
+    let store = fixture.add(&write(&fixture.root, "one.dll", b"one"));
+    let view = prepared_view(&fixture.data, &fixture.root);
+    let text = fs::read_to_string(index(&fixture.data)).unwrap();
+    assert!(text.starts_with(r#"{"format":1,"#), "{text}");
+    let newer = text.replacen(r#""format":1"#, r#""format":2,"groups":[]"#, 1);
+    let unknown = text.replacen(r#""format":1"#, r#""format":1,"groups":[]"#, 1);
+    let nothing = text.replacen(r#""format":1"#, r#""format":0"#, 1);
+    for (changed, is_newer) in [
+        (newer.as_str(), true),
+        (&unknown, false),
+        (&nothing, false),
+        ("", false),
+        ("[1", false),
+    ] {
+        fs::write(index(&fixture.data), changed).unwrap();
+        for error in [
+            Store::read(fixture.data.path()).unwrap_err(),
+            mods::remove(&fixture.data, &store.installed()[0]).unwrap_err(),
+            match prepared(&fixture.data, &fixture.root) {
+                Err(SetupError::Mods(error)) => error,
+                other => panic!("{other:?}"),
+            },
+        ] {
+            assert!(
+                if is_newer {
+                    matches!(error, Error::Newer)
+                } else {
+                    matches!(error, Error::Store)
+                },
+                "{changed}: {error:?}"
+            );
+        }
+        assert_eq!(fs::read_to_string(index(&fixture.data)).unwrap(), changed);
+    }
+    // An index from before the number was written has the first format.
+    fs::write(index(&fixture.data), text.replacen(r#""format":1,"#, "", 1)).unwrap();
+    assert_eq!(fixture.store(), store);
+    prepared_view(&fixture.data, &fixture.root);
+    assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+}
+
+/// Whether an error is the expected one and names this path.
+type Named<'a> = &'a dyn Fn(&Error, &Path) -> bool;
+
+/// Each way a link at `tools` can be wrong is refused for a start and a change alike, by the path
+/// a person has to look at, and nothing is written behind it.
+#[test]
+fn a_tools_link_that_leads_to_no_folder_of_its_own_is_named() {
+    let fixture = Fixture::new();
+    let root = &fixture.root;
+    let far = root.join("far");
+    fs::create_dir_all(far.join("inner")).unwrap();
+    let file = write(root, "file", b"a file");
+    let hop = root.join("hop");
+    symlink(&far, &hop).unwrap();
+    let game = fixture.data.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    let link = fixture.data.path().join("tools");
+    let mod_file = write(root, "one.dll", b"one");
+    let lost = |error: &Error, path: &Path| matches!(error, Error::LostTools { link: at, target } if *at == link && target == path);
+    let linked = |error: &Error, path: &Path| matches!(error, Error::Linked(at) if at == path);
+    let taken = |error: &Error, path: &Path| matches!(error, Error::TakenTools(at) if at == path);
+    let cases: [(PathBuf, PathBuf, Named<'_>); 8] = [
+        (root.join("absent"), root.join("absent"), &lost),
+        (file.clone(), file.clone(), &lost),
+        (hop.clone(), hop.clone(), &linked),
+        (hop.join("inner"), hop.clone(), &linked),
+        (link.clone(), link.clone(), &linked),
+        (root.join("original"), root.join("original"), &taken),
+        (game.clone(), game, &taken),
+        (
+            root.join("config of data"),
+            root.join("config of data"),
+            &taken,
+        ),
+    ];
+    // But for what `prepared` itself lays out.
+    let seen = || {
+        let mut found = entries(root);
+        found.retain(|path| {
+            !path.starts_with(root.join("controller")) && !path.starts_with(root.join("release"))
+        });
+        found
+    };
+    for (target, named, is_named) in cases {
+        symlink(&target, &link).unwrap();
+        let before = seen();
+        let chosen = mods::inspect(&mod_file).unwrap();
+        let refused = [
+            chosen
+                .import(&fixture.data, &Cancel::default())
+                .unwrap_err(),
+            match prepared(&fixture.data, root) {
+                Err(SetupError::Mods(error)) => error,
+                other => panic!("{}: {other:?}", target.display()),
+            },
+        ];
+        for error in refused {
+            assert!(is_named(&error, &named), "{}: {error:?}", target.display());
+        }
+        assert_eq!(seen(), before, "{}", target.display());
+        fs::remove_file(&link).unwrap();
+    }
+    assert_eq!(fs::read(file).unwrap(), b"a file");
+    // Pointed at a folder of its own again, by a path below the data folder's own parent.
+    symlink("../far/inner", &link).unwrap();
+    fixture.add(&mod_file);
+    let view = prepared_view(&fixture.data, root);
+    assert!(view.starts_with(far.join("inner")));
+    assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+}
+
+/// Everything below a folder, by its path.
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in fs::read_dir(folder).expect("list a folder") {
+            let path = entry.expect("an entry").path();
+            if !path.is_symlink() && path.is_dir() {
+                pending.push(path.clone());
+            }
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The one link at `tools` is followed; each part of the store that is one is refused.
+#[test]
+fn a_link_in_the_store_or_in_a_mod_is_named_also_behind_a_linked_tools_folder() {
+    for behind_a_link in [false, true] {
+        for part in [
+            "",
+            "current",
+            "current/active",
+            "package",
+            "package/one.dll",
+        ] {
+            let fixture = Fixture::new();
+            let tools = if behind_a_link {
+                let far = fixture.root.join("far");
+                fs::create_dir_all(&far).unwrap();
+                symlink(&far, fixture.data.path().join("tools")).unwrap();
+                far
+            } else {
+                fixture.data.path().join("tools")
+            };
+            let store = fixture.add(&write(&fixture.root, "one.dll", b"one"));
+            let view = prepared_view(&fixture.data, &fixture.root);
+            let slot = store.installed()[0].folder(&fixture.data);
+            let slot = slot.file_name().unwrap().to_str().unwrap();
+            let place = match part {
+                "" => tools.join(".mods"),
+                part => tools.join(".mods").join(part.replace("package", slot)),
+            };
+            let moved = fixture.root.join("moved");
+            fs::rename(&place, &moved).unwrap();
+            symlink(&moved, &place).unwrap();
+            let refused = prepared(&fixture.data, &fixture.root);
+            assert!(
+                matches!(&refused, Err(SetupError::Mods(Error::Linked(path))) if *path == place),
+                "{part}: {refused:?}"
+            );
+            assert_eq!(fs::read_link(&place).unwrap(), moved);
+            fs::remove_file(&place).unwrap();
+            fs::rename(&moved, &place).unwrap();
+            assert_eq!(prepared_view(&fixture.data, &fixture.root), view);
+            assert_eq!(fs::read(view.join("one.dll")).unwrap(), b"one");
+        }
+    }
 }
 
 #[test]
@@ -309,7 +662,7 @@ fn a_removal_that_cannot_clear_the_package_keeps_the_copy_and_record() {
     fs::create_dir_all(&unrecorded).unwrap();
     assert!(matches!(
         mods::remove(&fixture.data, item),
-        Err(Error::Store)
+        Err(Error::Stray(path)) if path == unrecorded
     ));
     assert_eq!(fixture.store(), before);
     assert_eq!(fs::read(package.join("piece.dll")).unwrap(), b"sample");

@@ -44,6 +44,8 @@ use sixstar::engine::launch::{Game, Outcome};
 use sixstar::engine::list::Lists;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::list::{CardMaker, List, Setting};
+#[cfg(target_os = "linux")]
+use sixstar::engine::mods::Tools;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::preset::{self, Launch};
 #[cfg(target_os = "linux")]
@@ -225,6 +227,8 @@ fn plan_on(
         |_| {},
     )
     .map_err(|error| error.to_string())?;
+    // Without it, a link to a drive that is not there would count as a game that was never set up.
+    Tools::find(state.data_folder()).map_err(|error| error.to_string())?;
     let files = Files::for_start(&updates, card, &settings.proton)
         .and_then(|files| {
             files.choose_build(&updates, state.data_folder(), settings.build.as_deref())

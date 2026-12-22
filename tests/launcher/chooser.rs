@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -399,6 +400,106 @@ fn local_file_and_folder_each_need_their_own_confirmation() {
     assert_eq!(fs::read(moved.join("shade.dll")).unwrap(), b"shade");
     assert_eq!(fs::read(moved.join("sizes.ini")).unwrap(), b"small");
     assert_eq!(home.settings(), before);
+}
+
+/// Settings that name a game, and a window whose portal gives these choices in turn.
+fn choosing(home: &Home, bus: &Bus, choices: &[PathBuf]) -> Run {
+    let mut settings = home.settings();
+    settings.game_folder = Some(home.game_folder("original"));
+    settings.game_exe = Some(home.exe("original/game.exe"));
+    settings
+        .save(&home.folders().config)
+        .expect("keep the settings");
+    let choices = choices
+        .iter()
+        .map(|path| format!("file://{}", path.display()))
+        .collect();
+    drop(portal(bus, Answer::InTurn(choices)));
+    let mut run = Run::start_with(
+        home,
+        &FakeCheck::default(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..Setup::default()
+        },
+    );
+    run.handle(Event::OpenMods);
+    run.until("the empty catalogue", |s| s.page == Page::Mods);
+    run
+}
+
+/// A home or a downloads folder on another drive: the person never sees that they pass a link.
+#[test]
+fn a_mod_is_found_through_a_linked_folder_and_refused_as_a_link() {
+    let home = Home::new("mod-behind-a-link");
+    let file = home.file("kit/shade.dll", b"shade");
+    let [linked, twice] = ["linked", "twice"].map(|name| home.root.join(name));
+    symlink(file.parent().unwrap(), &linked).unwrap();
+    symlink(&linked, &twice).unwrap();
+    symlink(&file, file.with_file_name("other.dll")).unwrap();
+    let bus = Bus::start(&home.root);
+    let choices = [
+        linked.join("shade.dll"),
+        twice.join("shade.dll"),
+        linked.join("other.dll"),
+        linked.clone(),
+    ];
+    let mut run = choosing(&home, &bus, &choices);
+    for request in [1, 2] {
+        run.handle(Event::Mod(ModAction::ChooseFile(request)));
+        let shown = run.until("the inspected selection", |s| {
+            s.mods
+                .warning
+                .as_ref()
+                .is_some_and(|w| w.request == request)
+        });
+        assert_eq!(shown.mods.warning.unwrap().name, "shade.dll");
+        run.handle(Event::Mod(ModAction::Discard(request)));
+    }
+    for (choose, name) in [
+        (ModAction::ChooseFile(3), "other.dll"),
+        (ModAction::ChooseFolder(4), "linked"),
+    ] {
+        run.handle(Event::Mod(choose));
+        let shown = run.until("the refused link", |s| {
+            s.mods
+                .problem
+                .as_ref()
+                .is_some_and(|why| why.contains(name))
+        });
+        assert_eq!(shown.mods.warning, None);
+    }
+    assert_eq!(Store::read(&home.folders().data).unwrap(), Store::default());
+}
+
+#[test]
+fn an_edited_mod_is_removed_and_added_again_from_the_window() {
+    let home = Home::new("mod-again");
+    let file = home.file("kit/shade.dll", b"shade");
+    let bus = Bus::start(&home.root);
+    let mut run = choosing(&home, &bus, &[file.clone(), file.clone()]);
+    let loads = home
+        .folders()
+        .data
+        .join("tools/.mods/current/active/shade.dll");
+    for request in [1, 2] {
+        run.handle(Event::Mod(ModAction::ChooseFile(request)));
+        run.until("the inspected selection", |s| s.mods.warning.is_some());
+        run.handle(Event::Mod(ModAction::Confirm(request)));
+        let shown = run.until(
+            "one enabled copy",
+            |s| matches!(s.mods.cards.as_slice(), [card] if card.enabled == Some(true)),
+        );
+        assert_eq!(fs::read(&loads).unwrap(), b"shade");
+        if request == 1 {
+            fs::write(&loads, b"brighter").unwrap();
+            let key = shown.mods.cards[0].key.clone();
+            run.handle(Event::Mod(ModAction::Remove(key)));
+            run.until("removed", |s| s.mods.cards.is_empty());
+            assert!(!loads.is_symlink());
+        }
+    }
+    assert_eq!(fs::read(file).unwrap(), b"shade");
 }
 
 #[test]

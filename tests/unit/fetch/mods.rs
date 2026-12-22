@@ -232,6 +232,143 @@ fn replacing_the_store_during_a_download_never_redirects_publication_or_cleanup(
 }
 
 #[test]
+fn a_tools_folder_that_changes_during_a_download_gets_no_mod() {
+    for replaced in [false, true] {
+        let root = Scratch::new("mod-tools-move");
+        let data = data(&root);
+        let place = root.canonicalize().unwrap();
+        let [first, second, aside] = ["first", "second", "aside"].map(|name| place.join(name));
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(second.join(".mods")).unwrap();
+        fs::write(second.join(".mods/keep"), b"not a mod").unwrap();
+        let link = data.path().join("tools");
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let server = Server::of(b"first");
+        let entry = package(&server, b"first", Kind::Plain, &["kit.asi"]);
+        let mut moved = false;
+        let result = mods::install_with(
+            &quick(server.door),
+            &data,
+            &entry,
+            &Cancel::default(),
+            &mut |progress| {
+                if progress.step == super::Step::Checking
+                    && progress.done == progress.total
+                    && !moved
+                {
+                    if replaced {
+                        fs::rename(&first, &aside).unwrap();
+                        fs::rename(&second, &first).unwrap();
+                    } else {
+                        fs::remove_file(&link).unwrap();
+                        std::os::unix::fs::symlink(&second, &link).unwrap();
+                    }
+                    moved = true;
+                }
+            },
+        );
+        assert!(moved);
+        result.unwrap_err();
+        let (checked, other) = if replaced {
+            (&aside, &first)
+        } else {
+            (&first, &second)
+        };
+        assert_eq!(fs::read(other.join(".mods/keep")).unwrap(), b"not a mod");
+        assert_eq!(fs::read_dir(other.join(".mods")).unwrap().count(), 1);
+        assert!(!checked.join(".mods/current").try_exists().unwrap());
+        fs::remove_dir_all(other).unwrap();
+        fs::rename(checked, other).unwrap();
+        assert_eq!(Store::read(data.path()).unwrap(), Store::default());
+        let store = install(&data, &server, &entry).unwrap();
+        assert_eq!(
+            fs::read(store.installed()[0].folder(&data).join("kit.asi")).unwrap(),
+            b"first"
+        );
+    }
+}
+
+/// A listed mod is the bytes its list pinned: an edit of the person's stops every start until the
+/// mod is off or gone, and neither of these ways out is refused.
+#[test]
+fn an_edited_listed_mod_never_loads_and_can_be_switched_off_removed_and_installed_again() {
+    let root = Scratch::new("mod-edited");
+    let data = data(&root);
+    let server = Server::of(b"pinned");
+    let entry = package(&server, b"pinned", Kind::Plain, &["kit.asi"]);
+    let local = root.join("other.dll");
+    fs::write(&local, b"other").unwrap();
+    let view = || mods::active(&mods::Tools::find(data.path()).unwrap());
+    let import = || {
+        mods::inspect(&local)
+            .unwrap()
+            .import(&data, &Cancel::default())
+    };
+    let edited = |name: &str| name == "Light";
+    for bytes in [b"edited".as_slice(), b"", b"pinned and more"] {
+        let on = install(&data, &server, &entry).unwrap();
+        let item = &on.installed()[0];
+        let file = item.folder(&data).join("kit.asi");
+        fs::write(&file, bytes).unwrap();
+        assert!(matches!(view(), Err(Error::Edited(name)) if edited(&name)));
+        assert!(matches!(import(), Err(Error::Edited(name)) if edited(&name)));
+        assert_eq!(Store::read(data.path()).unwrap(), on);
+        let off = mods::set_enabled(&data, item, false).unwrap();
+        let there = view().unwrap().unwrap();
+        assert_eq!(fs::read_dir(&there).unwrap().count(), 0);
+        let item = &off.installed()[0];
+        assert!(matches!(
+            mods::set_enabled(&data, item, true),
+            Err(Error::Edited(name)) if edited(&name)
+        ));
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(mods::remove(&data, item).unwrap(), Store::default());
+        assert!(!file.try_exists().unwrap());
+        let again = install(&data, &server, &entry).unwrap();
+        assert_eq!(fs::read(there.join("kit.asi")).unwrap(), b"pinned");
+        let file = again.installed()[0].folder(&data).join("kit.asi");
+        fs::write(&file, bytes).unwrap();
+        // Removed while it is on.
+        assert_eq!(
+            mods::remove(&data, &again.installed()[0]).unwrap(),
+            Store::default()
+        );
+        assert_eq!(fs::read_dir(view().unwrap().unwrap()).unwrap().count(), 0);
+    }
+    let on = install(&data, &server, &entry).unwrap();
+    let extra = on.installed()[0].folder(&data).join("notes.txt");
+    fs::write(&extra, b"mine").unwrap();
+    assert!(matches!(view(), Err(Error::Stray(path)) if path == extra));
+    fs::rename(&extra, root.join("notes.txt")).unwrap();
+    let there = view().unwrap().unwrap();
+    assert_eq!(fs::read(there.join("kit.asi")).unwrap(), b"pinned");
+}
+
+/// Each of two changed mods must not be what keeps the other one on.
+#[test]
+fn two_edited_listed_mods_can_both_be_switched_off() {
+    let root = Scratch::new("mods-edited");
+    let data = data(&root);
+    let server = Server::of(b"pinned");
+    let mut entry = package(&server, b"pinned", Kind::Plain, &["kit.asi"]);
+    install(&data, &server, &entry).unwrap();
+    entry.id = "second".to_owned();
+    entry.files[0].installed = vec!["set.asi".to_owned()];
+    let mut store = install(&data, &server, &entry).unwrap();
+    for (item, name) in store.installed().iter().zip(["kit.asi", "set.asi"]) {
+        fs::write(item.folder(&data).join(name), b"edited").unwrap();
+    }
+    for index in [0, 1] {
+        let item = store.installed()[index].clone();
+        store = mods::set_enabled(&data, &item, false).unwrap();
+    }
+    assert!(store.installed().iter().all(|item| !item.enabled()));
+    let tools = mods::Tools::find(data.path()).unwrap();
+    let view = mods::active(&tools).unwrap().unwrap();
+    assert_eq!(fs::read_dir(view).unwrap().count(), 0);
+}
+
+#[test]
 fn a_replaced_game_lock_stops_publication() {
     let root = Scratch::new("mod-lock-move");
     let data = data(&root);
@@ -365,7 +502,7 @@ fn plain_publication_needs_only_download_space_and_never_replaces_a_file() {
         b"exact"
     );
     assert_eq!(
-        fs::read(mods::active_path(data.path()).join("kit.dll")).unwrap(),
+        fs::read(data.path().join("tools/.mods/current/active/kit.dll")).unwrap(),
         b"exact"
     );
     let off = mods::set_enabled(&data, item, false).unwrap();

@@ -1134,6 +1134,10 @@ pub(crate) struct Known<'a> {
 #[cfg(target_os = "linux")]
 pub(crate) fn setup_error(error: &SetupError, known: &Known<'_>) -> String {
     match error {
+        // PLACEHOLDER(copy): nothing was chosen on the way to a start.
+        SetupError::Mods(crate::engine::mods::Error::Changed) => {
+            "The mod files changed just now. Press Play again.".to_owned()
+        }
         SetupError::Mods(error) => mod_error(error),
         SetupError::Cancelled => STOPPED.to_owned(),
         SetupError::Offline { missing, .. } => format!(
@@ -1190,7 +1194,64 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         Error::Package | Error::Download(FetchError::Archive { .. }) => {
             "The mod package is incomplete or unsafe."
         }
-        Error::Store => "The installed mod files don't match their records.",
+        Error::Store => {
+            "Your list of mods is damaged. Delete the folder tools/.mods in your data folder to \
+             play without mods, then add them again."
+        }
+        Error::Newer => {
+            "Your mods were last changed by a newer SixStar. Update this one, or delete the folder \
+             tools/.mods in your data folder to play without mods."
+        }
+        Error::Stray(path) => {
+            return format!(
+                "SixStar didn't put {} there. Move it out, then try again.",
+                mod_place(path)
+            );
+        }
+        Error::Edited(name) => {
+            return format!(
+                "The files of {name} were changed. Turn it off, or remove it and install it again."
+            );
+        }
+        Error::Missing { name, file } => {
+            return format!(
+                "{name} is missing its file {file}. Turn it off, or remove it and add it again."
+            );
+        }
+        Error::Linked(path) => {
+            return format!(
+                "{} is a link that SixStar doesn't follow. Use the real file or folder instead.",
+                mod_place(path)
+            );
+        }
+        Error::LostTools { target, .. } => {
+            return format!(
+                "The tools link in your data folder leads to {}, and there's no folder. Bring it \
+                 back, or delete the link to download everything again.",
+                mod_place(target)
+            );
+        }
+        Error::TakenTools(place) => {
+            return format!(
+                "The tools link in your data folder leads to {}, where the game or SixStar's own \
+                 settings are. Point it at another folder.",
+                mod_place(place)
+            );
+        }
+        Error::MovedTools => "The tools folder changed just now. Try again.",
+        Error::OwnFolder(path) => {
+            return format!(
+                "Your own mods are in the way at {}. Move them out, or turn every mod off on the \
+                 Mods page.",
+                mod_place(path)
+            );
+        }
+        Error::Prepared(path) => {
+            return format!(
+                "{} was changed by hand. Move it out, then press Play to make it again.",
+                mod_place(path)
+            );
+        }
         Error::Cancelled | Error::Download(FetchError::Cancelled) => "Cancelled.",
         Error::Download(FetchError::WrongSize { .. } | FetchError::WrongSha256 { .. }) => {
             "The download doesn't match the signed list."
@@ -1204,6 +1265,23 @@ pub(crate) fn mod_error(error: &crate::engine::mods::Error) -> String {
         Error::Download(_) => "The mod download failed. Check your connection and try again.",
     }
     .to_owned()
+}
+
+/// A file of the mods or of a prepared start as the person finds it from their data folder, also
+/// where `tools` leads to another drive; any other path whole. Quoted, because a name somebody else
+/// chose can hold characters that change the line.
+#[cfg(target_os = "linux")]
+fn mod_place(path: &Path) -> String {
+    let own = |part: &std::path::Component<'_>| {
+        matches!(part.as_os_str().to_str(), Some(".mods" | ".setup"))
+    };
+    let inside: std::path::PathBuf = path.components().skip_while(|part| !own(part)).collect();
+    let shown = if inside.as_os_str().is_empty() {
+        path.to_owned()
+    } else {
+        Path::new("tools").join(inside)
+    };
+    format!("{:?}", shown.to_string_lossy())
 }
 
 /// G7: the person cancelled the downloads.
@@ -1432,6 +1510,7 @@ pub(crate) fn game_error(error: &launch::StartError, known: &Known<'_>) -> Strin
         launch::StartError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
         launch::StartError::Sandbox(error) => sandbox_error(error, known),
         launch::StartError::Sound(error) => sound_error(error),
+        launch::StartError::Tools(error) => mod_error(error),
         launch::StartError::File { .. } | launch::StartError::Start(_) => FAULT.to_owned(),
     }
 }
@@ -1879,6 +1958,27 @@ mod tests {
         ];
         for (error, sentence) in cases {
             assert_eq!(join_error(&error, game, &known(&[])), sentence, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_of_the_mods_is_shown_from_the_data_folder_and_cannot_change_the_line() {
+        for (path, shown) in [
+            (
+                "/home/person/data/tools/.mods/current/active/foo.log",
+                r#""tools/.mods/current/active/foo.log""#,
+            ),
+            (
+                "/mnt/far/.setup/larp/v1/bin/mods",
+                r#""tools/.setup/larp/v1/bin/mods""#,
+            ),
+            (
+                "/mnt/far/.mods/a\u{202e}\nb",
+                r#""tools/.mods/a\u{202e}\nb""#,
+            ),
+            ("/mnt/hop", r#""/mnt/hop""#),
+        ] {
+            assert_eq!(mod_place(Path::new(path)), shown);
         }
     }
 

@@ -3,6 +3,7 @@
 #[path = "../common/mod_view.rs"]
 mod mod_view;
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +18,9 @@ use sixstar::engine::mods::{self, Store};
 use sixstar::engine::setup;
 use sixstar::engine::state::{Folders, Settings, State};
 use sixstar::engine::update::Updates;
-use sixstar::ui::{Event, Launcher, ModAction, Page, Parts, Portal, Stage};
+use sixstar::ui::{
+    Event, Launcher, ModAction, ModCard, Page, Parts, Portal, Screen, Stage, StartGame,
+};
 
 use super::fixture::{BUILT_IN, Fixture, win};
 use super::plan_on;
@@ -239,6 +242,416 @@ fn observe(
     Err(launch::StartError::AlreadyRunning)
 }
 
+/// The files the game would load, by their names. Empty also without a folder for them.
+type Loaded = Vec<(String, Vec<u8>)>;
+
+fn loaded(start: &Start) -> Loaded {
+    let exe = executable(start);
+    assert_eq!(fs::read(&exe).expect("the selected executable"), b"MZ");
+    let Ok(entries) = fs::read_dir(exe.with_file_name("mods")) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| {
+            let path = entry.expect("one directory entry").path();
+            let name = path.file_name().expect("a name").to_string_lossy();
+            (
+                name.into_owned(),
+                fs::read(&path).expect("a file the game can read"),
+            )
+        })
+        .collect()
+}
+
+/// Stands in for the game: it writes down what it would load.
+fn record(
+    start: &Start,
+    desktop: &launch::Desktop,
+    _told: Box<dyn FnMut(sixstar::engine::audio::Reach) + Send>,
+) -> Result<launch::Game, launch::StartError> {
+    let files = serde_json::to_vec(&loaded(start)).expect("the files as JSON");
+    fs::write(desktop.host.person_home.join("observed"), files).expect("record the files");
+    Err(launch::StartError::AlreadyRunning)
+}
+
+/// What the start gets, or why it is refused, as `--play` says it.
+fn command(fixture: &Fixture) -> Result<Loaded, String> {
+    plan_on(
+        true,
+        None,
+        folders(fixture),
+        Lists::open,
+        || Some(fixture.path("home")),
+        || panic!("sandbox is off"),
+        |_| {
+            let mut facts = report(Vec::new());
+            facts.card = Some(card("Test card", Maker::Amd, 16384));
+            facts
+        },
+    )
+    .map(|planned| loaded(&planned.start))
+}
+
+struct Window {
+    launcher: Launcher,
+    screens: mpsc::Receiver<Screen>,
+    /// The launcher shows a screen only when it differs from the last one.
+    last: RefCell<Option<Screen>>,
+    home: PathBuf,
+}
+
+impl Window {
+    fn open(fixture: &Fixture, start: StartGame) -> Self {
+        let config = folders(fixture).config;
+        let wayland = fixture.wayland();
+        let updates = Updates::start(offers(&config), &config, None, false, |_| {})
+            .expect("the update thread");
+        let (tx, screens) = mpsc::channel();
+        let parts = Parts {
+            folders: Ok(folders(fixture)),
+            home: Some(fixture.path("home")),
+            portal: Portal::at("unix:path=/nonexistent".into()),
+            exe_from_folder: sixstar::engine::find::exe_from_folder,
+            folder_from_exe: sixstar::engine::find::folder_from_exe,
+            check: Arc::new(move |_| {
+                let mut facts = report(Vec::new());
+                facts.card = Some(card("Test card", Maker::Amd, 16384));
+                facts.wayland = Some(wayland.clone());
+                facts
+            }),
+            trial: Arc::new(|| sixstar::engine::hardware::Sandbox::Works),
+            log: Arc::new(|_| {}),
+            prepare: setup::prepare,
+            reset: |_, _, _, _, _| panic!("unexpected reset"),
+            winecfg: |_, _, _, _, _, _| panic!("unexpected tool"),
+            start,
+            updates: Some(Arc::new(updates)),
+            look_up: Arc::new(|_, _| panic!("no lookups")),
+            install_build: Arc::new(|_, _, _, _, _| panic!("no downloads")),
+        };
+        let launcher = Launcher::start(parts, move |screen| {
+            drop(tx.send(screen));
+        })
+        .expect("start the launcher");
+        Self {
+            launcher,
+            screens,
+            last: RefCell::default(),
+            home: fixture.path("home"),
+        }
+    }
+
+    fn until(&self, want: impl Fn(&Screen) -> bool) -> Screen {
+        let mut last = self.last.borrow_mut();
+        loop {
+            if let Some(screen) = last.as_ref().filter(|screen| want(screen)) {
+                return screen.clone();
+            }
+            let next = self.screens.recv_timeout(Duration::from_secs(30));
+            *last = Some(next.expect("a screen"));
+        }
+    }
+
+    /// Presses Play: what the start got, or the sentence that refused it.
+    fn play(&self) -> Result<Loaded, String> {
+        self.launcher.handle(Event::Back);
+        self.until(|s| s.page == Page::Main && matches!(s.stage, Stage::Ready | Stage::Failed(_)));
+        self.launcher.handle(Event::Play);
+        self.until(|s| matches!(s.stage, Stage::Getting(_)));
+        let screen = self.until(|s| matches!(s.stage, Stage::Failed(_)));
+        let Stage::Failed(sentence) = screen.stage else {
+            unreachable!("the stage waited for")
+        };
+        let observed = self.home.join("observed");
+        match fs::read(&observed) {
+            Ok(files) => {
+                fs::remove_file(observed).expect("clear what was recorded");
+                Ok(serde_json::from_slice(&files).expect("the recorded files"))
+            }
+            Err(_) => Err(sentence),
+        }
+    }
+
+    /// The card of the one mod, or `None` when there is none.
+    fn card(&self) -> Option<ModCard> {
+        self.launcher.handle(Event::OpenMods);
+        let screen = self.until(|s| s.page == Page::Mods);
+        assert!(screen.mods.cards.len() < 2, "one mod");
+        screen.mods.cards.into_iter().next()
+    }
+
+    /// Carries out one action on the mod and gives its card once that is done.
+    fn change(&self, action: impl FnOnce(String) -> ModAction) -> Option<ModCard> {
+        let key = self.card().expect("a mod").key;
+        self.launcher.handle(Event::Mod(action(key)));
+        self.until(|s| s.mods.cards.iter().any(|card| card.work.is_some()));
+        self.until(|s| s.mods.cards.iter().all(|card| card.work.is_none()))
+            .mods
+            .cards
+            .into_iter()
+            .next()
+    }
+
+    fn turn(&self, on: bool) -> ModCard {
+        self.change(|key| ModAction::Enable(key, on))
+            .expect("the mod stays installed")
+    }
+}
+
+/// Plays both ways, which have to agree, and gives what loads or both refusals.
+fn play_both_ways(fixture: &Fixture) -> Result<Loaded, [String; 2]> {
+    let command = command(fixture);
+    let window = Window::open(fixture, record).play();
+    match (command, window) {
+        (Ok(command), Ok(window)) => {
+            assert_eq!(command, window);
+            Ok(window)
+        }
+        (Err(command), Err(window)) => Err([command, window]),
+        (command, window) => panic!("--play: {command:?}, the window: {window:?}"),
+    }
+}
+
+/// Both refusals name `what`, and none sends the person to look at permissions or free space.
+fn assert_named(fixture: &Fixture, what: &str) {
+    let refused = play_both_ways(fixture).expect_err("a refused start");
+    for sentence in refused {
+        assert!(sentence.contains(what), "{what}: {sentence}");
+        assert!(!sentence.contains("permission"), "{what}: {sentence}");
+    }
+}
+
+fn beam(bytes: &[u8]) -> Loaded {
+    vec![("beam.asi".to_owned(), bytes.to_vec())]
+}
+
+/// The one mod's own folder, below the store.
+fn package(fixture: &Fixture) -> PathBuf {
+    let store = Store::read(&fixture.data()).expect("the store");
+    let [item] = store.installed() else {
+        panic!("the installed copy")
+    };
+    let mut state = State::open(folders(fixture)).expect("open the settings");
+    item.folder(&state.judge().expect("claim the data folder"))
+}
+
+const ACTIVE: &str = "data/tools/.mods/current/active";
+
+#[test]
+fn an_edited_mod_of_the_persons_own_starts_both_ways_with_its_new_bytes() {
+    let fixture = installed();
+    assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+    for bytes in [b"brighter".as_slice(), b"", b"dim"] {
+        // Through the link the game loads it by.
+        fs::write(fixture.path(ACTIVE).join("beam.asi"), bytes).unwrap();
+        assert_eq!(play_both_ways(&fixture), Ok(beam(bytes)));
+    }
+    let window = Window::open(&fixture, record);
+    assert_eq!(window.turn(false).problem, None);
+    assert_eq!(window.play(), Ok(Vec::new()));
+    assert_eq!(window.turn(true).problem, None);
+    assert_eq!(window.play(), Ok(beam(b"dim")));
+    assert_eq!(window.change(ModAction::Remove), None);
+    assert_eq!(window.play(), Ok(Vec::new()));
+    drop(window);
+    assert_eq!(command(&fixture), Ok(Vec::new()));
+}
+
+/// Turned into a mod of the signed list, which these tests cannot install.
+#[test]
+fn an_edited_listed_mod_is_named_and_the_window_leads_back_to_play() {
+    let fixture = installed();
+    let index = fixture.path("data/tools/.mods/current/installed.json");
+    let text = fs::read_to_string(&index).unwrap();
+    let listed = format!(
+        r#""origin":{{"Listed":{{"id":"beam","package":"{}"}}}}"#,
+        "0".repeat(64)
+    );
+    let changed = text.replace(r#""origin":"Local""#, &listed);
+    assert_ne!(changed, text);
+    fs::write(index, changed).unwrap();
+    assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+    let file = package(&fixture).join("beam.asi");
+    fs::write(&file, b"other").unwrap();
+    assert_named(&fixture, "beam.asi");
+    let window = Window::open(&fixture, record);
+    let off = window.turn(false);
+    assert_eq!((off.enabled, off.problem), (Some(false), None));
+    assert_eq!(window.play(), Ok(Vec::new()));
+    let refused = window.turn(true);
+    assert_eq!(refused.enabled, Some(false));
+    assert!(refused.problem.is_some_and(|why| why.contains("beam.asi")));
+    assert_eq!(fs::read(&file).unwrap(), b"other");
+    assert_eq!(window.change(ModAction::Remove), None);
+    assert!(!file.try_exists().unwrap());
+    assert_eq!(window.play(), Ok(Vec::new()));
+}
+
+#[test]
+fn a_mod_without_its_file_is_named_and_the_window_leads_back_to_play() {
+    for remove in [false, true] {
+        let fixture = installed();
+        fs::remove_file(package(&fixture).join("beam.asi")).unwrap();
+        assert_named(&fixture, "beam.asi");
+        let window = Window::open(&fixture, record);
+        if remove {
+            assert_eq!(window.change(ModAction::Remove), None);
+        } else {
+            assert_eq!(window.turn(false).problem, None);
+        }
+        assert_eq!(window.play(), Ok(Vec::new()));
+    }
+}
+
+/// A file dropped there, and one an editor saved in the place of a link.
+#[test]
+fn a_file_dropped_among_the_mods_is_named_and_plays_once_it_is_moved_out() {
+    for name in ["notes.log", "beam.asi"] {
+        let fixture = installed();
+        assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+        let dropped = fixture.path(ACTIVE).join(name);
+        if name == "beam.asi" {
+            fs::remove_file(&dropped).unwrap();
+        }
+        fs::write(&dropped, b"mine").unwrap();
+        assert_named(&fixture, name);
+        let window = Window::open(&fixture, record);
+        let refused = window.turn(false);
+        assert_eq!(refused.enabled, Some(true));
+        assert!(refused.problem.is_some_and(|why| why.contains(name)));
+        assert_eq!(fs::read(&dropped).unwrap(), b"mine");
+        fs::rename(&dropped, fixture.path("out")).unwrap();
+        assert_eq!(window.play(), Ok(beam(b"light")));
+        drop(window);
+        assert_eq!(command(&fixture), Ok(beam(b"light")));
+        assert_eq!(fs::read(fixture.path("out")).unwrap(), b"mine");
+    }
+}
+
+/// Deleted while the window is open, broken first and as it was: the start and the page agree.
+#[test]
+fn a_deleted_store_starts_both_ways_without_mods_and_a_broken_one_says_how() {
+    for broken in [false, true] {
+        let fixture = installed();
+        assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+        let store = fixture.path("data/tools/.mods");
+        if broken {
+            fs::write(store.join("current/installed.json"), b"{").unwrap();
+            assert_named(&fixture, "tools/.mods");
+        }
+        let window = Window::open(&fixture, record);
+        assert_eq!(window.card().is_some(), !broken);
+        fs::remove_dir_all(&store).unwrap();
+        assert_eq!(window.play(), Ok(Vec::new()));
+        assert_eq!(window.card(), None);
+        let screen = {
+            window.launcher.handle(Event::Back);
+            window.until(|s| s.page == Page::Main);
+            window.launcher.handle(Event::OpenMods);
+            window.until(|s| s.page == Page::Mods)
+        };
+        assert_eq!(screen.mods.status, None);
+        drop(window);
+        assert_eq!(command(&fixture), Ok(Vec::new()));
+        assert!(!store.try_exists().unwrap());
+    }
+}
+
+fn move_tools_behind_a_link(fixture: &Fixture) -> PathBuf {
+    let tools = fixture.path("data/tools");
+    let place = fixture.path("drive");
+    fs::rename(&tools, &place).expect("move the folder");
+    // The Windows folder as this Proton left it at its new place: updating it needs a real one.
+    let mark = fixture.path("data/game/prefix/.sixstar-made");
+    let proton = fs::read_to_string(&mark).expect("the prefix's mark");
+    let inside = Path::new(&proton)
+        .strip_prefix(&tools)
+        .expect("a downloaded Proton");
+    let moved = place.join(inside);
+    fs::write(&mark, moved.as_os_str().as_encoded_bytes()).expect("mark the prefix");
+    std::os::unix::fs::symlink(&place, tools).expect("link to its new place");
+    place
+}
+
+#[test]
+fn a_tools_folder_moved_behind_a_link_plays_both_ways_and_a_lost_one_is_named() {
+    let fixture = installed();
+    assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+    let place = move_tools_behind_a_link(&fixture);
+    assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+    let window = Window::open(&fixture, record);
+    assert_eq!(window.turn(false).problem, None);
+    assert_eq!(window.play(), Ok(Vec::new()));
+    assert_eq!(window.turn(true).problem, None);
+    assert_eq!(window.play(), Ok(beam(b"light")));
+    drop(window);
+    let unplugged = fixture.path("unplugged");
+    fs::rename(&place, &unplugged).unwrap();
+    assert_named(&fixture, place.to_str().unwrap());
+    fs::rename(&unplugged, &place).unwrap();
+    assert_eq!(play_both_ways(&fixture), Ok(beam(b"light")));
+}
+
+/// The last moment a start can still be refused: everything is ready, and the game is not started.
+#[test]
+fn a_tools_folder_that_changes_after_the_setup_starts_nothing() {
+    for replaced in [false, true] {
+        let fixture = installed();
+        let place = move_tools_behind_a_link(&fixture);
+        let planned = plan_on(
+            true,
+            None,
+            folders(&fixture),
+            Lists::open,
+            || Some(fixture.path("home")),
+            || panic!("sandbox is off"),
+            |_| {
+                let mut facts = report(Vec::new());
+                facts.card = Some(card("Test card", Maker::Amd, 16384));
+                facts
+            },
+        )
+        .expect("a start behind the link");
+        assert!(executable(&planned.start).starts_with(&place));
+        assert!(planned.start.program.starts_with(&place));
+        let (link, aside) = (fixture.path("data/tools"), fixture.path("aside"));
+        // The same files at both places: only which folder it is tells them apart.
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .args([&place, &fixture.path("other")])
+            .status()
+            .expect("run cp");
+        assert!(copied.success());
+        if replaced {
+            fs::rename(&place, &aside).unwrap();
+            fs::rename(fixture.path("other"), &place).unwrap();
+        } else {
+            fs::rename(&link, &aside).unwrap();
+            std::os::unix::fs::symlink(fixture.path("other"), &link).unwrap();
+        }
+        let refused = launch::start(&planned.start, &fixture.desktop(), |_| {});
+        assert!(
+            matches!(
+                refused,
+                Err(launch::StartError::Tools(mods::Error::MovedTools))
+            ),
+            "{refused:?}"
+        );
+        assert!(!planned.start.batch.try_exists().unwrap());
+        // As it was, the same start goes ahead.
+        if replaced {
+            fs::rename(&place, fixture.path("other")).unwrap();
+            fs::rename(&aside, &place).unwrap();
+        } else {
+            fs::remove_file(&link).unwrap();
+            fs::rename(&aside, &link).unwrap();
+        }
+        let game = launch::start(&planned.start, &fixture.desktop(), |_| {}).expect("the start");
+        drop(game.wait());
+        assert!(planned.start.batch.try_exists().unwrap());
+    }
+}
+
 #[test]
 fn window_play_reaches_the_same_prepared_files_after_a_switch() {
     let fixture = installed();
@@ -247,41 +660,9 @@ fn window_play_reaches_the_same_prepared_files_after_a_switch() {
     let mut settings = Settings::load(&config).settings;
     settings.sandbox_off = false;
     settings.save(&config).unwrap();
-    let wayland = fixture.wayland();
-    let updates = Updates::start(offers(&config), &config, None, false, |_| {}).unwrap();
-    let (tx, rx) = mpsc::channel();
-    let parts = Parts {
-        folders: Ok(folders(&fixture)),
-        home: Some(fixture.path("home")),
-        portal: Portal::at("unix:path=/nonexistent".into()),
-        exe_from_folder: sixstar::engine::find::exe_from_folder,
-        folder_from_exe: sixstar::engine::find::folder_from_exe,
-        check: Arc::new(move |_| {
-            let mut facts = report(Vec::new());
-            facts.card = Some(card("Test card", Maker::Amd, 16384));
-            facts.wayland = Some(wayland.clone());
-            facts
-        }),
-        trial: Arc::new(|| sixstar::engine::hardware::Sandbox::Works),
-        log: Arc::new(|_| {}),
-        prepare: setup::prepare,
-        reset: |_, _, _, _, _| panic!("unexpected reset"),
-        winecfg: |_, _, _, _, _, _| panic!("unexpected tool"),
-        start: observe,
-        updates: Some(Arc::new(updates)),
-        look_up: Arc::new(|_, _| panic!("no lookups")),
-        install_build: Arc::new(|_, _, _, _, _| panic!("no downloads")),
-    };
-    let launcher = Launcher::start(parts, move |screen| {
-        drop(tx.send(screen));
-    })
-    .unwrap();
-    let until = |want: &dyn Fn(&sixstar::ui::Screen) -> bool| loop {
-        let screen = rx.recv_timeout(Duration::from_secs(30)).expect("a screen");
-        if want(&screen) {
-            break screen;
-        }
-    };
+    let window = Window::open(&fixture, observe);
+    let launcher = &window.launcher;
+    let until = |want: &dyn Fn(&Screen) -> bool| window.until(want);
     until(&|screen| {
         screen.stage == Stage::Ready
             && matches!(screen.builds.cards.as_slice(), [_, flat, deep] if flat.installed && deep.installed)

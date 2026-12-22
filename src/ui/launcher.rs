@@ -1199,7 +1199,10 @@ impl Worker {
             Event::ShowSection(section) => self.open(Page::Settings(section)),
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
-            Event::OpenMods => self.open(Page::Mods),
+            Event::OpenMods => {
+                self.library.reload();
+                self.open(Page::Mods);
+            }
             Event::Mod(action) => self.mod_action(action),
             Event::OpenSaves => self.open(Page::Saves),
             Event::OpenLogs => self.open(Page::Logs),

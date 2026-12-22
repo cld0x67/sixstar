@@ -53,6 +53,17 @@ struct Claim {
 pub struct DataFolder {
     path: PathBuf,
     claim: Arc<Claim>,
+    #[cfg(target_os = "linux")]
+    against: Arc<Against>,
+}
+
+/// What a data folder was judged against.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct Against {
+    config: PathBuf,
+    game_folder: PathBuf,
+    game_exe: PathBuf,
 }
 
 impl DataFolder {
@@ -72,6 +83,29 @@ impl DataFolder {
             return Err(io::Error::other("the data folder was replaced"));
         }
         Ok(())
+    }
+
+    /// Whether a link in the data folder may lead to `place`, a folder without links on its way: it
+    /// is neither the game's nor one the game may write, and shows nothing of the settings. A drive
+    /// that also holds the game is fine.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn may_lead_to(&self, place: &Path) -> bool {
+        let Against {
+            config,
+            game_folder,
+            game_exe,
+        } = &*self.against;
+        let writable = self.path.join("game");
+        let in_the_game = places(game_folder)
+            .iter()
+            .any(|folder| place.starts_with(folder))
+            || places(game_exe)
+                .iter()
+                .any(|exe| exe.parent() == Some(place));
+        check_config(place, config).is_ok()
+            && !in_the_game
+            && !place.starts_with(&writable)
+            && !writable.starts_with(place)
     }
 
     /// Whether `folder`, resolved as data folders are, is the claimed one.
@@ -189,6 +223,12 @@ impl State {
         check_game(&self.data, Some(game_folder), Some(game_exe))?;
         check_folder(&self.data)?;
         refuse_gone(&self.settings, &self.data)?;
+        #[cfg(target_os = "linux")]
+        let against = Arc::new(Against {
+            config: self.config.clone(),
+            game_folder: game_folder.clone(),
+            game_exe: game_exe.clone(),
+        });
         let claim = match &self.data_claim {
             Some(claim) => Arc::clone(claim),
             None => {
@@ -230,6 +270,8 @@ impl State {
         Ok(DataFolder {
             path: self.data.clone(),
             claim,
+            #[cfg(target_os = "linux")]
+            against,
         })
     }
 

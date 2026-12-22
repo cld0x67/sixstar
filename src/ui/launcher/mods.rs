@@ -99,6 +99,18 @@ impl Library {
         };
     }
 
+    /// Reads the store again: a person can repair, delete or change it with a file manager while
+    /// the window is open. Every card keeps its key and its problem while the store is the same.
+    pub(super) fn reload(&mut self) {
+        let Some(folder) = self.folder.clone().filter(|_| self.work.is_none()) else {
+            return;
+        };
+        match Store::read(&folder) {
+            Ok(store) if store == self.store => self.unreadable = None,
+            Ok(_) | Err(_) => self.load(Some(&folder)),
+        }
+    }
+
     fn installed_key(&self, item: &Installed) -> String {
         format!("{}:{}:{}", self.revision, item.slot(), item.enabled())
     }
@@ -479,7 +491,8 @@ impl Worker {
                             step: Step::Inspecting(cancel.clone()),
                         });
                         self.mod_thread(move |sender| {
-                            let answer = mods::inspect_kind(&path, Some(folder), &cancel);
+                            let answer = past_links(&path)
+                                .and_then(|path| mods::inspect_kind(&path, Some(folder), &cancel));
                             deliver(&sender, Message::Mod(Reply::Inspected(number, answer)));
                         });
                     }
@@ -639,6 +652,15 @@ impl Worker {
             }
         }
     }
+}
+
+/// A home or a downloads folder is often a link to another drive, and the person went through it to
+/// make the choice. The choice itself stays as it is, so that one which is a link is refused.
+fn past_links(path: &Path) -> Result<PathBuf, Error> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(Error::Path);
+    };
+    Ok(folder.canonicalize()?.join(name))
 }
 
 impl Change {

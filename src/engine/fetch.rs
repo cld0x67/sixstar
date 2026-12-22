@@ -185,11 +185,13 @@ pub fn fetch(
 /// Whether the package is complete in the data folder as [`Existing::Trust`] takes it, so that
 /// [`fetch`] would need no network for it. Changes nothing.
 pub fn is_complete(data_folder: &Path, package: &Package) -> bool {
+    is_complete_in(&data_folder.join(TOOLS_FOLDER), package)
+}
+
+/// As [`is_complete`], in this tools folder.
+pub(crate) fn is_complete_in(tools: &Path, package: &Package) -> bool {
     let job = package.job();
-    let version = data_folder
-        .join(TOOLS_FOLDER)
-        .join(job.name)
-        .join(job.version);
+    let version = tools.join(job.name).join(job.version);
     job.check().is_ok() && record::made_from(&version, &job).is_some()
 }
 
@@ -247,14 +249,20 @@ pub(crate) fn fetch_with(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf, FetchError> {
-    run(
-        conduct,
-        data_folder,
-        &package.job(),
-        existing,
-        cancel,
-        progress,
-    )
+    let tools = data_folder.join(TOOLS_FOLDER);
+    fetch_in(conduct, &tools, package, existing, cancel, progress)
+}
+
+/// As [`fetch_with`], into this tools folder, which is made when it is not there.
+pub(crate) fn fetch_in(
+    conduct: &Conduct,
+    tools: &Path,
+    package: &Package,
+    existing: Existing,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf, FetchError> {
+    run(conduct, tools, &package.job(), existing, cancel, progress)
 }
 
 /// Leaves a build's version complete under `tools/` as [`fetch`] leaves a package, and gives the
@@ -277,19 +285,13 @@ pub(crate) fn fetch_unpinned(
         // At least the archive itself; a disk that fills while unpacking says so then.
         unpacked_size: build.size,
     };
-    run(
-        conduct,
-        data_folder,
-        &job,
-        Existing::Check,
-        cancel,
-        progress,
-    )
+    let tools = data_folder.join(TOOLS_FOLDER);
+    run(conduct, &tools, &job, Existing::Check, cancel, progress)
 }
 
 fn run(
     conduct: &Conduct,
-    data_folder: &Path,
+    tools: &Path,
     job: &Job<'_>,
     existing: Existing,
     cancel: &Cancel,
@@ -297,7 +299,7 @@ fn run(
 ) -> Result<PathBuf, FetchError> {
     job.check()?;
     let mut reporter = Reporter::new(cancel, progress, conduct.report_every);
-    let places = Places::make(data_folder, job)?;
+    let places = Places::make(tools, job)?;
     let _claim = VersionClaim::acquire(&places, job)?;
     places.undo_half_switch()?;
     if record::holds(&places.version, job, existing, &mut reporter)? {
@@ -408,9 +410,8 @@ struct Places {
 impl Places {
     /// Makes the folders down to `tools/<name>/`, but never the data folder: one that is gone lies
     /// on a drive that is not there.
-    fn make(data_folder: &Path, job: &Job<'_>) -> Result<Self, FetchError> {
-        let tools = data_folder.join(TOOLS_FOLDER);
-        make_folder(&tools)?;
+    fn make(tools: &Path, job: &Job<'_>) -> Result<Self, FetchError> {
+        make_folder(tools)?;
         let folder = tools.join(job.name);
         make_folder(&folder)?;
         Ok(Self::in_folder(folder, job.version))

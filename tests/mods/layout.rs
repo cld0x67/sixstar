@@ -1,11 +1,14 @@
 use std::fs;
+use std::io;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use sixstar::engine::builds::Installed;
-use sixstar::engine::mods::{self, Error};
+use sixstar::engine::launch;
+use sixstar::engine::mods::{self, Error, Store};
 use sixstar::engine::setup::{self, SetupError};
 
-use super::{Fixture, write};
+use super::{Fixture, as_listed, index, write};
 
 fn build(fixture: &Fixture, id: &str, exe: &str) -> Installed {
     let root = fixture
@@ -298,6 +301,311 @@ fn a_replaced_root_loading_folder_cannot_shadow_the_selected_nested_view() {
     prepare(&fixture, &nested).unwrap_err();
     assert_eq!(fs::read(other).unwrap(), b"unexpected");
     assert_eq!(fs::read(active.join("leaf.dll")).unwrap(), b"chosen");
+}
+
+/// The way to use a mod before there was a page for them: beside the executable and at the root,
+/// as a folder and as a file.
+#[test]
+fn a_mods_folder_made_by_hand_starts_whenever_no_mod_is_on() {
+    for (id, exe, own) in [
+        ("square", "square.exe", "mods/own.asi"),
+        ("round", "bin/core.exe", "bin/mods/own.asi"),
+        ("tall", "bin/core.exe", "mods/own.asi"),
+        ("odd", "square.exe", "mods"),
+    ] {
+        let fixture = Fixture::new();
+        let build = build(&fixture, id, exe);
+        let started = prepare(&fixture, &build).unwrap();
+        let ready = started
+            .ancestors()
+            .nth(Path::new(exe).components().count())
+            .unwrap();
+        let folder = match own.strip_suffix("/own.asi") {
+            Some(folder) => {
+                let folder = ready.join(folder);
+                fs::create_dir_all(&folder).unwrap();
+                assert_eq!(prepare(&fixture, &build).unwrap(), started);
+                folder
+            }
+            None => ready.join(own),
+        };
+        let own = write(ready, own, b"own");
+        assert_eq!(prepare(&fixture, &build).unwrap(), started);
+        let store = fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        assert!(matches!(
+            prepare(&fixture, &build),
+            Err(SetupError::Mods(Error::OwnFolder(path))) if path == folder
+        ));
+        let off = mods::set_enabled(&fixture.data, &store.installed()[0], false).unwrap();
+        assert_eq!(prepare(&fixture, &build).unwrap(), started);
+        mods::remove(&fixture.data, &off.installed()[0]).unwrap();
+        assert_eq!(prepare(&fixture, &build).unwrap(), started);
+        assert_eq!(fs::read(&own).unwrap(), b"own");
+        // Moved out of the way, it leaves the place to the mods of the page.
+        fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        fs::rename(&folder, fixture.root.join("moved")).unwrap();
+        assert_eq!(
+            fs::read(view(&fixture, &build).join("one.asi")).unwrap(),
+            b"one"
+        );
+    }
+}
+
+#[test]
+fn an_empty_mods_folder_made_by_hand_gives_way_to_an_enabled_mod() {
+    for (id, exe) in [("square", "square.exe"), ("round", "bin/core.exe")] {
+        let fixture = Fixture::new();
+        let build = build(&fixture, id, exe);
+        fs::create_dir_all(view(&fixture, &build)).unwrap();
+        fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        let view = view(&fixture, &build);
+        assert_eq!(names(&view), ["one.asi"]);
+        assert_eq!(fs::read(view.join("one.asi")).unwrap(), b"one");
+    }
+}
+
+/// A link there leads the game to files nobody checked.
+#[test]
+fn a_mods_link_made_by_hand_is_named() {
+    let fixture = Fixture::new();
+    let build = build(&fixture, "square", "square.exe");
+    let place = view(&fixture, &build);
+    let own = write(&fixture.root, "own/own.asi", b"own");
+    symlink(own.parent().unwrap(), &place).unwrap();
+    assert!(matches!(
+        prepare(&fixture, &build),
+        Err(SetupError::Mods(Error::Linked(path))) if path == place
+    ));
+    assert_eq!(fs::read(own).unwrap(), b"own");
+}
+
+/// The loading view is one folder for a release without mods of its own, reached through a link,
+/// and a folder of the build's own for one that brings some.
+#[test]
+fn a_file_among_the_links_is_named_kept_and_leaves_nothing_behind_once_moved_out() {
+    let fixture = Fixture::new();
+    let plain = build(&fixture, "square", "square.exe");
+    let with_own = build(&fixture, "round", "bin/core.exe");
+    write(&with_own.root, "bin/mods/base.dll", b"base");
+    let source = fixture.root.join("bundle");
+    write(&source, "light.dll", b"light");
+    write(&source, "prefs/main.ini", b"setting");
+    let store = fixture.add(&source);
+    let item = &store.installed()[0];
+    let shared = view(&fixture, &plain);
+    let together = view(&fixture, &with_own);
+    let active = fixture.data.path().join("tools/.mods/current/active");
+    let out = fixture.root.join("out");
+    let is_refused = |build: &Installed, place: &Path| {
+        let refused = prepare(&fixture, build);
+        assert!(
+            matches!(&refused, Err(SetupError::Mods(Error::Stray(path))) if path == place),
+            "{}: {refused:?}",
+            place.display()
+        );
+    };
+    let is_whole = || {
+        assert_eq!(view(&fixture, &plain), shared);
+        assert_eq!(view(&fixture, &with_own), together);
+        assert_eq!(names(&shared), ["light.dll", "prefs"]);
+        assert_eq!(names(&together), ["base.dll", "light.dll", "prefs"]);
+        for view in [&shared, &together] {
+            assert_eq!(fs::read(view.join("light.dll")).unwrap(), b"light");
+            assert_eq!(fs::read(view.join("prefs/main.ini")).unwrap(), b"setting");
+        }
+    };
+    is_whole();
+    for name in [
+        "foo.log",
+        "extra/deep.dll",
+        "prefs/more.ini",
+        "nul\u{202e}.txt",
+    ] {
+        let file = write(&shared, name, b"mine");
+        let named = if name == "extra/deep.dll" {
+            active.join("extra")
+        } else {
+            active.join(name)
+        };
+        is_refused(&plain, &named);
+        is_refused(&with_own, &named);
+        for change in [
+            mods::set_enabled(&fixture.data, item, false),
+            mods::remove(&fixture.data, item),
+        ] {
+            assert!(matches!(change, Err(Error::Stray(path)) if path == named));
+        }
+        assert_eq!(fixture.store(), store);
+        assert_eq!(fs::read(file).unwrap(), b"mine");
+        fs::rename(&named, &out).unwrap();
+        is_whole();
+        if out.is_dir() {
+            fs::remove_dir_all(&out).unwrap();
+        } else {
+            fs::remove_file(&out).unwrap();
+        }
+    }
+    // An editor that saves by renaming, a link under another name, and links that are gone.
+    let link = active.join("light.dll");
+    fs::remove_file(&link).unwrap();
+    fs::write(&link, b"saved").unwrap();
+    is_refused(&plain, &link);
+    assert_eq!(fs::read(&link).unwrap(), b"saved");
+    fs::rename(&link, &out).unwrap();
+    is_whole();
+    let renamed = active.join("light.off");
+    fs::rename(&link, &renamed).unwrap();
+    is_refused(&plain, &renamed);
+    fs::rename(&renamed, &out).unwrap();
+    is_whole();
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(active.join("prefs")).unwrap();
+    is_whole();
+    // Beside the build's own mod, which the shared view does not hold.
+    let beside = write(&together, "bar.log", b"mine");
+    is_refused(&with_own, &beside);
+    assert_eq!(view(&fixture, &plain), shared);
+    mods::set_enabled(&fixture.data, item, false).unwrap();
+    is_refused(&with_own, &beside);
+    assert_eq!(fs::read(&beside).unwrap(), b"mine");
+    fs::rename(beside, out).unwrap();
+    assert_eq!(names(&view(&fixture, &with_own)), ["base.dll"]);
+}
+
+#[test]
+fn a_deleted_store_starts_without_mods_and_keeps_every_other_file() {
+    for emptied in [false, true] {
+        let fixture = Fixture::new();
+        let plain = build(&fixture, "square", "square.exe");
+        let with_own = build(&fixture, "round", "bin/core.exe");
+        write(&with_own.root, "bin/mods/base.dll", b"base");
+        let mod_file = write(&fixture.root, "one.asi", b"one");
+        fixture.add(&mod_file);
+        let shared = view(&fixture, &plain);
+        let together = view(&fixture, &with_own);
+        assert_eq!(names(&together), ["base.dll", "one.asi"]);
+        let own = write(&together, "own.asi", b"own");
+        let kept = write(shared.parent().unwrap(), "notes.txt", b"mine");
+        let store = fixture.data.path().join("tools/.mods");
+        fs::remove_dir_all(&store).unwrap();
+        if emptied {
+            fs::create_dir_all(&store).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                fs::symlink_metadata(view(&fixture, &plain))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotFound
+            );
+            assert_eq!(names(&view(&fixture, &with_own)), ["base.dll", "own.asi"]);
+            assert_eq!(fs::read(together.join("base.dll")).unwrap(), b"base");
+            assert_eq!(fs::read(&own).unwrap(), b"own");
+            assert_eq!(fs::read(&kept).unwrap(), b"mine");
+        }
+        assert_eq!(fixture.store(), Store::default());
+        // The next mod loads again, once the file among the links is out of its way.
+        fixture.add(&mod_file);
+        assert_eq!(names(&view(&fixture, &plain)), ["one.asi"]);
+        assert!(matches!(
+            prepare(&fixture, &with_own),
+            Err(SetupError::Mods(Error::Stray(path))) if path == own
+        ));
+        fs::rename(own, fixture.root.join("own.asi")).unwrap();
+        assert_eq!(names(&view(&fixture, &with_own)), ["base.dll", "one.asi"]);
+    }
+}
+
+/// What the refusal says works: with the folder deleted the build starts.
+#[test]
+fn a_damaged_store_refuses_a_start_until_it_is_deleted() {
+    for damage in [
+        "no index",
+        "a broken index",
+        "no view",
+        "no current",
+        "no records",
+        "a file",
+        "unreadable",
+    ] {
+        let fixture = Fixture::new();
+        let build = build(&fixture, "square", "square.exe");
+        fixture.add(&write(&fixture.root, "one.asi", b"one"));
+        let place = view(&fixture, &build);
+        let store = fixture.data.path().join("tools/.mods");
+        let mode = |mode| fs::set_permissions(&store, fs::Permissions::from_mode(mode)).unwrap();
+        match damage {
+            "no index" => fs::remove_file(index(&fixture.data)).unwrap(),
+            "a broken index" => fs::write(index(&fixture.data), b"{\"installed\":").unwrap(),
+            "no view" => fs::remove_dir_all(store.join("current/active")).unwrap(),
+            "no current" => fs::remove_dir_all(store.join("current")).unwrap(),
+            "no records" => {
+                fs::remove_dir_all(store.join("current")).unwrap();
+                fs::remove_file(store.join(".established")).unwrap();
+            }
+            "a file" => {
+                fs::remove_dir_all(&store).unwrap();
+                fs::write(&store, b"mine").unwrap();
+            }
+            _ => mode(0),
+        }
+        for _ in 0..2 {
+            let refused = prepare(&fixture, &build);
+            assert!(
+                match &refused {
+                    Err(SetupError::Mods(Error::File(error))) =>
+                        damage == "unreadable" && error.kind() == io::ErrorKind::PermissionDenied,
+                    Err(SetupError::Mods(Error::Store)) => damage != "unreadable",
+                    _ => false,
+                },
+                "{damage}: {refused:?}"
+            );
+            assert!(place.is_symlink(), "{damage}");
+        }
+        if damage == "a file" {
+            assert_eq!(fs::read(&store).unwrap(), b"mine");
+            fs::remove_file(&store).unwrap();
+        } else {
+            mode(0o755);
+            fs::remove_dir_all(&store).unwrap();
+        }
+        assert_eq!(view(&fixture, &build), place);
+        assert!(!place.is_symlink(), "{damage}");
+    }
+}
+
+#[test]
+fn a_hard_link_copy_of_the_data_folder_starts_and_changes_its_mods() {
+    let fixture = Fixture::new();
+    let first = build(&fixture, "square", "square.exe");
+    fixture.add(&write(&fixture.root, "one.dll", b"one"));
+    fixture.add(&write(&fixture.root, "two.dll", b"two"));
+    as_listed(&fixture.data);
+    fixture.add(&write(&fixture.root, "three.dll", b"three"));
+    view(&fixture, &first);
+    let original = fixture.data.path().to_owned();
+    let fixture = fixture.on_a_hard_link_copy();
+    let copied = build(&fixture, "square", "square.exe");
+    assert!(!launch::is_running(fixture.data.path()).unwrap());
+    let view_of = || view(&fixture, &copied);
+    assert!(view_of().starts_with(fixture.root.join("copy")));
+    assert_eq!(names(&view_of()), ["one.dll", "three.dll", "two.dll"]);
+    let mut store = fixture.store();
+    for index in [0, 1, 2] {
+        let item = store.installed()[index].clone();
+        store = mods::set_enabled(&fixture.data, &item, false).unwrap();
+    }
+    assert_eq!(names(&view_of()), Vec::<String>::new());
+    let on = mods::set_enabled(&fixture.data, &store.installed()[0], true).unwrap();
+    assert_eq!(fs::read(view_of().join("one.dll")).unwrap(), b"one");
+    mods::remove(&fixture.data, &on.installed()[1]).unwrap();
+    // The folder it was copied from kept every byte.
+    let active = original.join("tools/.mods/current/active");
+    assert_eq!(names(&active), ["one.dll", "three.dll", "two.dll"]);
+    for name in ["one", "two", "three"] {
+        let file = active.join(format!("{name}.dll"));
+        assert_eq!(fs::read_to_string(file).unwrap(), name);
+    }
 }
 
 #[test]

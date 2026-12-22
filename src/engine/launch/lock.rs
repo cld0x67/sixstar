@@ -115,13 +115,10 @@ fn lock_file(data_folder: &Path, create: bool) -> io::Result<File> {
         options.custom_flags(i32::try_from(flags.bits()).expect("open flags fit an int"));
     }
     let file = options.open(data_folder.join(FILE))?;
+    // A backup made of hard links gives the lock a second name, and it stays the same lock.
     #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(io::Error::other("the game lock is not a private file"));
-        }
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the game lock is not a regular file"));
     }
     Ok(file)
 }

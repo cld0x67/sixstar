@@ -3,6 +3,7 @@
 
 mod files;
 pub(super) mod publish;
+mod tools;
 mod transaction;
 
 use std::io;
@@ -15,8 +16,9 @@ use super::launch::GameLock;
 use super::list;
 use super::state::DataFolder;
 use files::{Contents, validate};
+pub use tools::Tools;
 use transaction::Transaction;
-pub(super) use transaction::recover;
+pub(super) use transaction::{gone, recover};
 
 pub(super) use files::{
     Budget, Names, component, create, directory, folded, open_file, path, same_origin,
@@ -27,8 +29,13 @@ const CURRENT: &str = "current";
 const ACTIVE: &str = "active";
 const INDEX: &str = "installed.json";
 const PACKAGES: usize = 256;
+/// The index format this launcher writes. An index of a higher one is a newer launcher's.
+const FORMAT: u32 = 1;
 
 /// Why an operation could not complete. Only a game lock can authorize a change.
+///
+/// A person can reach every file here with a file manager, so what they changed is named: the
+/// file, the folder or the mod.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the game or another change is using this data folder")]
@@ -51,21 +58,64 @@ pub enum Error {
     Limit,
     #[error("a mod package is missing a file or contains an unsafe member")]
     Package,
-    #[error("the mod store is incomplete or damaged")]
+    #[error("the records in tools/.mods are incomplete or damaged")]
     Store,
+    #[error("the records in tools/.mods come from a newer launcher")]
+    Newer,
+    /// Where the game loads mods from, or beside the files this launcher keeps for one.
+    #[error("{} is not from this launcher: move it out", .0.display())]
+    Stray(PathBuf),
+    #[error("the files of the listed mod {0:?} were changed: remove it and install it again")]
+    Edited(String),
+    #[error("the mod {name:?} has lost its file {file:?}: remove it and add it again")]
+    Missing { name: String, file: String },
+    #[error("{} is a link, which is not followed", .0.display())]
+    Linked(PathBuf),
+    #[error("the link {} leads to {}, which is no folder", link.display(), target.display())]
+    LostTools { link: PathBuf, target: PathBuf },
+    #[error("the link tools leads to {}, which overlaps the game or the launcher's own folders", .0.display())]
+    TakenTools(PathBuf),
+    #[error("the tools folder was replaced or its link was changed meanwhile")]
+    MovedTools,
+    /// A `mods` folder a person made where the enabled mods have to go.
+    #[error("{} is in the way of the enabled mods and not from this launcher", .0.display())]
+    OwnFolder(PathBuf),
+    #[error("the start folder {} was changed", .0.display())]
+    Prepared(PathBuf),
     #[error("cancelled")]
     Cancelled,
     #[error(transparent)]
     Download(#[from] fetch::FetchError),
     #[error("cannot read or write the mod files: {0}")]
-    File(#[from] io::Error),
+    File(#[source] io::Error),
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        match error.downcast::<files::LinkAt>() {
+            Ok(link) => Self::Linked(link.0),
+            Err(error) => Self::File(error),
+        }
+    }
 }
 
 /// The complete installation in one data folder, in installation order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Store {
+    /// An index from before the number has the first format.
+    #[serde(default)]
+    format: Format,
     installed: Vec<Installed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Format(u32);
+
+impl Default for Format {
+    fn default() -> Self {
+        Self(FORMAT)
+    }
 }
 
 /// A local package and a listed one never share an identity, even with the same name and id.
@@ -174,9 +224,28 @@ impl Store {
     /// preparation can put a displaced generation back in place.
     ///
     /// # Errors
-    /// Refuses damaged records and links in the store path.
+    /// Refuses damaged records and links in the store path, the one at `tools` aside.
     pub fn read(data: &Path) -> Result<Self, Error> {
-        transaction::read(data)
+        transaction::read(&Tools::find(data)?)
+    }
+
+    /// The format is looked at first: a newer index can hold what this launcher cannot read.
+    fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        struct Header {
+            #[serde(default)]
+            format: Format,
+        }
+        let header: Header = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
+        match header.format {
+            Format(FORMAT) => {}
+            Format(newer) if newer > FORMAT => return Err(Error::Newer),
+            Format(_) => return Err(Error::Store),
+        }
+        let store: Self = serde_json::from_slice(bytes).map_err(|_| Error::Store)?;
+        // What an index of this launcher never holds is damage, not a fault of the mod.
+        store.validate().map_err(|_| Error::Store)?;
+        Ok(store)
     }
 
     pub fn installed(&self) -> &[Installed] {
@@ -291,12 +360,13 @@ impl Selection {
     /// # Errors
     /// Refuses changed bytes or paths, a busy data folder and an incomplete copy.
     pub fn import(self, data: &DataFolder, cancel: &Cancel) -> Result<Store, Error> {
-        let store = data.path().join(ROOT);
+        let tools = Tools::judged(data)?;
+        let store = tools.store();
         if self.path.starts_with(&store) || store.starts_with(&self.path) {
             return Err(Error::Path);
         }
         files::same_origin(&self.path, &self.origin)?;
-        let change = Transaction::new(data)?;
+        let change = Transaction::new(data, tools)?;
         let dest = change.package()?;
         let contents = files::local(&self.path, Some(dest.path()), cancel)?;
         files::same_origin(&self.path, &self.origin)?;
@@ -327,7 +397,7 @@ pub(crate) fn install_with(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Store, Error> {
-    let change = Transaction::new(data)?;
+    let change = Transaction::new(data, Tools::judged(data)?)?;
     let origin = Origin::of(entry);
     if change
         .store
@@ -346,17 +416,18 @@ pub(crate) fn install_with(
 /// Changes only the loading view, without a download.
 ///
 /// # Errors
-/// Refuses a stale selection, a conflict, a busy folder or a failed publication.
+/// Refuses a stale selection, a conflict, a busy folder or a failed publication, and turning on
+/// while a file of an enabled mod is gone or a listed one was changed.
 pub fn set_enabled(data: &DataFolder, item: &Installed, enabled: bool) -> Result<Store, Error> {
-    Transaction::new(data)?.toggle(item, enabled)
+    Transaction::new(data, Tools::judged(data)?)?.toggle(item, enabled)
 }
 
-/// Removes just this installation, whether enabled or disabled.
+/// Removes just this installation, whether enabled or disabled, with the edits a person made to it.
 ///
 /// # Errors
-/// Refuses a stale selection, a busy folder or a failed publication.
+/// Refuses a stale selection, a busy folder, a file that is not the mod's or a failed publication.
 pub fn remove(data: &DataFolder, item: &Installed) -> Result<Store, Error> {
-    Transaction::new(data)?.remove(item)
+    Transaction::new(data, Tools::judged(data)?)?.remove(item)
 }
 
 pub(crate) fn lock(data: &Path) -> Result<GameLock, Error> {
@@ -366,10 +437,14 @@ pub(crate) fn lock(data: &Path) -> Result<GameLock, Error> {
         .ok_or(Error::Busy)
 }
 
-pub(super) fn active_path(data: &Path) -> PathBuf {
-    data.join(ROOT).join(CURRENT).join(ACTIVE)
+/// Where the loading view lies below any `tools` folder.
+pub(super) const VIEW: &str = ".mods/current/active";
+
+pub(super) fn active_path(tools: &Tools) -> PathBuf {
+    tools.path().join(VIEW)
 }
 
-pub(crate) fn active(data: &Path) -> Result<Option<PathBuf>, Error> {
-    transaction::active(data)
+/// The folder of links to every enabled file, or `None` when no mod was ever installed.
+pub(crate) fn active(tools: &Tools) -> Result<Option<PathBuf>, Error> {
+    transaction::active(tools)
 }
