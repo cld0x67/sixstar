@@ -22,8 +22,16 @@ use crate::paths::long_path;
 /// is 0.684.
 const EASE_OUT_AT_HALF: f64 = 0.684;
 
-/// The duration and the easing that the main screen's switches move with, as the markup states
-/// them.
+/// The milliseconds in a markup duration of `<number>ms`.
+fn milliseconds(duration: &str) -> u64 {
+    duration
+        .strip_suffix("ms")
+        .and_then(|millis| millis.parse().ok())
+        .unwrap_or_else(|| panic!("not a duration in ms: {duration}"))
+}
+
+/// The duration and the easing that the main screen's switches move with on the finished page,
+/// as the markup states them.
 fn motion() -> (Duration, String) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/controls.slint");
     let markup = fs::read_to_string(path).expect("read the markup of the controls");
@@ -41,11 +49,27 @@ fn motion() -> (Duration, String) {
             .to_owned()
     };
     let duration = value("duration");
-    let millis = duration
-        .strip_suffix("ms")
-        .and_then(|millis| millis.parse().ok())
-        .unwrap_or_else(|| panic!("not a duration in ms: {duration}"));
-    (Duration::from_millis(millis), value("easing"))
+    // The controls move at once while the opening shows its one picture of the page, and take
+    // the main screen's time once the window is finished.
+    let at_rest = match duration.split_once(" ? ") {
+        None => duration.as_str(),
+        Some(("Opening.finished", branches)) => {
+            let (finished, moving) = branches
+                .split_once(" : ")
+                .unwrap_or_else(|| panic!("not a finished-window duration: {duration}"));
+            assert_eq!(
+                milliseconds(moving),
+                0,
+                "the controls move at once during the opening: {duration}"
+            );
+            finished
+        }
+        Some(_) => panic!("not a duration in ms: {duration}"),
+    };
+    (
+        Duration::from_millis(milliseconds(at_rest)),
+        value("easing"),
+    )
 }
 
 /// Where the pictures of this file go.
