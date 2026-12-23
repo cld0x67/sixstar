@@ -199,7 +199,8 @@ impl Bench {
         let screen = self.screen();
         let line = match screen.stage {
             Stage::Advised(line) => Some(line),
-            Stage::Ready => None,
+            // A chosen build whose files are gone is refused beside Play, with no fix to offer.
+            Stage::Ready | Stage::Failed(_) => None,
             stage => panic!("{stage:?} beside Play"),
         };
         (line, screen.elevate)
