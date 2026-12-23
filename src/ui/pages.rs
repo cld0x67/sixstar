@@ -40,6 +40,8 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     }
     show_places(&view, screen);
     super::saves::display(window, &screen.saves);
+    super::storage::display(window, screen);
+    super::steam::display(window, screen);
     show_builds(
         &window.global::<BuildsView<'_>>(),
         &screen.builds,
@@ -63,6 +65,8 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     let has_controls = |section| match section {
         // Linux's alone: the Proton page, and the sandbox's own switch under Advanced.
         Section::Proton | Section::Advanced => sandboxed,
+        // Their engines are made for Linux and Windows alone.
+        Section::Storage | Section::AddToSteam => screen.platform != Platform::MacOs,
         _ => true,
     };
     let parts = |sections: &[Section]| -> Vec<PartView> {
@@ -559,6 +563,8 @@ fn folder_box(view: FolderBoxView) -> Option<FolderBox> {
 /// Calls `report` for everything a person does on these pages.
 pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     super::saves::on_event(window, report);
+    super::storage::on_event(window, report);
+    super::steam::on_event(window, report);
     let view = window.global::<SettingsView<'_>>();
     let with = |make: fn() -> Event| {
         let report = Rc::clone(report);

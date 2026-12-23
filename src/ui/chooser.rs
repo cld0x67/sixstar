@@ -16,11 +16,13 @@ pub struct Portal {
     choose: Chooser,
 }
 
-/// Why no window to choose in could be shown.
+/// Why no window to choose in could be shown, or no file manager opened the folder.
 #[derive(Debug, thiserror::Error)]
 pub enum PortalError {
     #[error("the system's window to choose in did not open: {0}")]
     Unopened(String),
+    #[error("no file manager opened {0}")]
+    NotOpened(String),
 }
 
 impl Portal {
@@ -49,6 +51,31 @@ impl Portal {
         start_in: Option<&Path>,
     ) -> Result<Option<PathBuf>, PortalError> {
         (self.choose)(choice, start_in)
+    }
+
+    /// Opens `folder` in the system's file manager, beside the window.
+    ///
+    /// # Errors
+    ///
+    /// A [`PortalError`] when no file manager answered.
+    pub fn open_folder(&self, folder: &Path) -> Result<(), PortalError> {
+        #[cfg(windows)]
+        let opened = std::process::Command::new("explorer")
+            .arg(folder)
+            .spawn()
+            .map(drop);
+        #[cfg(target_os = "macos")]
+        let opened = std::process::Command::new("open")
+            .arg(folder)
+            .status()
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other(format!("open exited with {status}")))
+                }
+            });
+        opened.map_err(|error| PortalError::NotOpened(error.to_string()))
     }
 }
 

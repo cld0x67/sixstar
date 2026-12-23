@@ -658,7 +658,7 @@ fn origin_note(origin: Origin) -> &'static str {
     }
 }
 
-fn path_view(path: &Path) -> PathView {
+pub(super) fn path_view(path: &Path) -> PathView {
     let whole = printable(&path.to_string_lossy());
     // Windows takes `\` as well as `/` between the names of a path.
     let name_at = whole

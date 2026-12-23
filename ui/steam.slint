@@ -1,0 +1,118 @@
+// The Add to Steam page: what it does and one button, then what the last press found and did,
+// and the command Flatpak Steam needs.
+
+import { Size, Theme } from "theme.slint";
+import { TextButton } from "controls.slint";
+import { Row } from "rows.slint";
+
+/// One line the page says under its button.
+export struct SteamLineView {
+    text: string,
+    error: bool,
+}
+
+export global SteamView {
+    /// A press is under way.
+    in property <bool> working;
+    /// Every Steam account already holds SixStar's entry: the button is spent.
+    in property <bool> added;
+    in property <[SteamLineView]> lines;
+    /// The command to copy when Flatpak Steam lacks the permission; empty otherwise.
+    in property <string> command;
+    callback add();
+    callback copy-command();
+}
+
+export component AddToSteamSection inherits VerticalLayout {
+    private property <bool> copied: false;
+    private property <string> shown-command: SteamView.command;
+
+    padding-top: Size.at(8, 12);
+    spacing: Size.at(8, 12);
+
+    changed shown-command => {
+        root.copied = false;
+    }
+
+    Row {
+        // PLACEHOLDER(copy): what Add to Steam does, in two sentences.
+        label: "Add SixStar to your Steam library.";
+        line: "Steam starts the game through SixStar, as a non-Steam shortcut.";
+        least-height: Size.at(40, 47);
+        // A steady room for the button keeps the words still while its word changes.
+        controls-width: max(add.width, Size.at(120, 140)) + 16 * Size.px;
+        last: true;
+
+        add := TextButton {
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            // PLACEHOLDER(copy): the Add to Steam button in each of its states, and its name.
+            text: SteamView.working ? "ADDING…"
+                : SteamView.added ? "ADDED" : "ADD TO STEAM";
+            name: SteamView.working ? "Adding SixStar to Steam"
+                : SteamView.added ? "Added to Steam" : "Add SixStar to Steam";
+            enabled: !SteamView.working && !SteamView.added;
+            activated => {
+                SteamView.add();
+            }
+        }
+    }
+
+    for line in SteamView.lines: Text {
+        text: line.text;
+        color: line.error ? Theme.error : Theme.white;
+        font-size: Size.at(12, 13);
+        line-height-factor: 19 / 15.6;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+    }
+
+    if SteamView.command != "": Rectangle {
+        height: command-text.preferred-height + Size.at(14, 16);
+        background: Theme.field;
+        border-width: Size.edge;
+        border-color: Theme.white.with-alpha(20%);
+        border-radius: 2 * Size.px;
+
+        command-text := Text {
+            x: Size.at(8, 10);
+            y: Size.at(7, 8);
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+            text: root.shown-command;
+            color: Theme.white;
+            font-family: Theme.log-font;
+            font-size: Size.at(12, 13);
+            // Two hyphens in a row stay two hyphens, never one joined glyph.
+            letter-spacing: Theme.dashes(self.text);
+            wrap: char-wrap;
+        }
+    }
+
+    if SteamView.command != "": HorizontalLayout {
+        spacing: 12 * Size.px;
+        alignment: start;
+        cross-axis-alignment: center;
+
+        copy := TextButton {
+            // PLACEHOLDER(copy): the button that copies the command.
+            text: "COPY COMMAND";
+            // PLACEHOLDER(copy): what a screen reader calls the copy button.
+            name: "Copy command";
+            activated => {
+                SteamView.copy-command();
+                root.copied = true;
+            }
+        }
+
+        if root.copied: Text {
+            horizontal-stretch: 1;
+            // PLACEHOLDER(copy): said after the command was copied.
+            text: "Copied to the clipboard.";
+            color: Theme.body;
+            font-size: Size.at(12, 13);
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+        }
+    }
+}

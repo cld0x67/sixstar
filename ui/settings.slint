@@ -6,9 +6,11 @@ import {
 import { MainView } from "main-page.slint";
 import { BuildsView, Scroller } from "builds.slint";
 import {
-    AddToSteamSection, KeyBindingsSection, ReleaseNotesSection, SourcesSection, StorageSection
+    KeyBindingsSection, ReleaseNotesSection, SourcesSection
 } from "coming.slint";
 import { GraphicsRowView, GraphicsSection } from "graphics.slint";
+import { StorageSection, StorageView } from "storage.slint";
+import { AddToSteamSection } from "steam.slint";
 import { Label, Line, Picker, Row, Switch } from "rows.slint";
 
 /// The place of the window that is in front. Logs is a part of Settings.
@@ -1236,6 +1238,7 @@ export component SettingsPage inherits Rectangle {
         SettingsView.adding-variable = false;
         SettingsView.name-refused = "";
         SettingsView.value-refused = "";
+        StorageView.asking = false;
     }
 
     /// The part's name over its controls.
@@ -1362,13 +1365,15 @@ export component SettingsPage inherits Rectangle {
     }
 
     body := Scroller {
-        visible: !root.logs && SettingsView.section != SectionView.graphics;
+        visible: !root.logs && SettingsView.section != SectionView.graphics
+            && SettingsView.section != SectionView.storage;
         x: root.part-x;
         y: heading-line.y + heading-line.height;
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
         active: SettingsView.page == PageView.settings
-            && SettingsView.section != SectionView.graphics && !root.logs;
+            && SettingsView.section != SectionView.graphics
+            && SettingsView.section != SectionView.storage && !root.logs;
         ring-room: 6 * Size.px;
         content-height: unsaved.y + unsaved.height;
 
@@ -1386,9 +1391,6 @@ export component SettingsPage inherits Rectangle {
             if SettingsView.section == SectionView.updates: UpdatesSection { }
             if SettingsView.section == SectionView.sources: SourcesSection { }
             if SettingsView.section == SectionView.advanced: AdvancedSection { }
-            if SettingsView.section == SectionView.storage: StorageSection {
-                data-folder: SettingsView.data-folder;
-            }
             if SettingsView.section == SectionView.key-bindings: KeyBindingsSection { }
             if SettingsView.section == SectionView.release-notes: ReleaseNotesSection { }
             if SettingsView.section == SectionView.add-to-steam: AddToSteamSection { }
@@ -1463,6 +1465,41 @@ export component SettingsPage inherits Rectangle {
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
         shown: root.shown;
+    }
+
+    // The Storage page scrolls its own body, and its question stands over it.
+    if SettingsView.section == SectionView.storage && !root.logs: StorageSection {
+        x: root.part-x;
+        y: heading-line.y + heading-line.height;
+        width: root.part-width;
+        height: root.height - root.bottom-edge - self.y;
+        in-front: root.visible && !root.logs && SettingsView.section == SectionView.storage;
+    }
+
+    if SettingsView.section == SectionView.storage && !root.logs && StorageView.asking
+        && StorageView.asked >= 0 && StorageView.asked < StorageView.rows.length: Rectangle {
+        x: root.part-x;
+        y: heading-line.y + heading-line.height;
+        width: root.part-width;
+        height: root.height - root.bottom-edge - self.y;
+
+        QuestionBox {
+            title: StorageView.rows[StorageView.asked].ask-title;
+            text: StorageView.rows[StorageView.asked].ask-text;
+            // PLACEHOLDER(copy): the safe answer of the Storage clear question.
+            safe-text: "CANCEL";
+            // PLACEHOLDER(copy): what a screen reader calls the safe answer.
+            safe-name: "Cancel";
+            // PLACEHOLDER(copy): the risky answer of the Storage clear question.
+            risky-text: "CLEAR";
+            risky-name: StorageView.rows[StorageView.asked].ask-name;
+            answered(risky) => {
+                StorageView.asking = false;
+                if (risky) {
+                    StorageView.clear(StorageView.rows[StorageView.asked].kind);
+                }
+            }
+        }
     }
 }
 

@@ -28,6 +28,10 @@ mod picture;
 mod play;
 #[cfg(any(target_os = "linux", windows))]
 mod saves;
+#[cfg(any(target_os = "linux", windows))]
+mod steam;
+#[cfg(any(target_os = "linux", windows))]
+mod storage;
 mod updates;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -493,6 +497,22 @@ enum Message {
     BuildWorked(u64, Worked),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
+    #[cfg(any(target_os = "linux", windows))]
+    StorageProgress(u64, crate::engine::storage::Progress),
+    #[cfg(any(target_os = "linux", windows))]
+    StorageMeasured(
+        u64,
+        Result<crate::engine::storage::Measured, crate::engine::storage::Error>,
+    ),
+    #[cfg(any(target_os = "linux", windows))]
+    StorageCleared(
+        u64,
+        Result<crate::engine::storage::Cleared, crate::engine::storage::Error>,
+    ),
+    #[cfg(any(target_os = "linux", windows))]
+    StorageOpened(u64, bool),
+    #[cfg(any(target_os = "linux", windows))]
+    SteamAdded(u64, Box<crate::engine::steam::Report>),
     #[cfg(target_os = "linux")]
     Mod(mods::Reply),
 }
@@ -814,6 +834,10 @@ struct Worker {
     shelf: Shelf,
     #[cfg(any(target_os = "linux", windows))]
     saves: saves::Work,
+    #[cfg(any(target_os = "linux", windows))]
+    steam: steam::Work,
+    #[cfg(any(target_os = "linux", windows))]
+    storage: storage::Work,
     #[cfg(target_os = "linux")]
     library: mods::Library,
 }
@@ -1200,6 +1224,10 @@ impl Worker {
             shelf: Shelf::default(),
             #[cfg(any(target_os = "linux", windows))]
             saves: saves::Work::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            steam: steam::Work::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            storage: storage::Work::default(),
             #[cfg(target_os = "linux")]
             library: mods::Library::default(),
         }
@@ -1247,6 +1275,22 @@ impl Worker {
                 Message::Job(number, told) => self.told(number, told),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Saves(number, answer) => self.saves_answered(number, *answer),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::StorageProgress(number, progress) => {
+                    self.storage_progress(number, &progress);
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::StorageMeasured(number, result) => {
+                    self.storage_measured(number, result);
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::StorageCleared(number, result) => {
+                    self.storage_cleared(number, result);
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::StorageOpened(number, opened) => self.storage_opened(number, opened),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::SteamAdded(number, report) => self.steam_added(number, &report),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::BuildsSeen(look, seen) => self.builds_seen(look, seen),
                 #[cfg(any(target_os = "linux", windows))]
@@ -1880,6 +1924,12 @@ impl Worker {
             Event::Saves(request, action) => self.save_action(request, action),
             Event::OpenLogs => self.open(Page::Logs),
             Event::PickLog(index) => self.read_log(index),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::ClearStorage(part) => self.storage_clear(part),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::OpenStorage(part) => self.storage_open(part),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::AddToSteam => self.steam_add(),
             Event::InterfaceSize(index) => {
                 if let Some(percent) = shown::INTERFACE_SIZES.get(index) {
                     self.more.interface_size = *percent;
@@ -2069,7 +2119,10 @@ impl Worker {
             | Event::CheckBuilds
             | Event::CancelBuild
             | Event::OpenBuildSheet
-            | Event::CloseBuildSheet => {}
+            | Event::CloseBuildSheet
+            | Event::ClearStorage(_)
+            | Event::OpenStorage(_)
+            | Event::AddToSteam => {}
         }
     }
 
@@ -2089,6 +2142,10 @@ impl Worker {
         #[cfg(target_os = "linux")]
         if page != self.screen.page {
             self.discard_mod();
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if page == Page::Settings(Section::Storage) {
+            self.storage_opened_page();
         }
         self.screen.page = page;
         if page == Page::Logs {
@@ -2794,6 +2851,8 @@ impl Worker {
         #[cfg(target_os = "linux")]
         self.end_mod_work();
         self.finish_saves();
+        self.finish_storage();
+        self.finish_steam();
         if let Some(job) = &self.job {
             job.cancel.cancel();
             if let Some(started) = &job.started
@@ -4213,7 +4272,9 @@ impl Worker {
         let work = self.build_work_underway();
         #[cfg(target_os = "linux")]
         let work = work.or_else(|| self.mod_work());
-        work.map(Stage::Blocked).or_else(|| self.save_stage())
+        work.map(Stage::Blocked)
+            .or_else(|| self.storage_stage())
+            .or_else(|| self.save_stage())
     }
 
     /// macOS starts no game in this version: the steps that play it there without SixStar stand
@@ -4297,6 +4358,7 @@ impl Worker {
         #[cfg(any(target_os = "linux", windows))]
         {
             self.show_saves();
+            self.show_storage();
             self.screen.saves.reading = self.saves.reading;
             self.forget_other_failure();
         }

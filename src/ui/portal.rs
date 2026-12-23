@@ -1,8 +1,10 @@
 //! Choosing a folder or a file in the desktop's own window, through the desktop portal's
-//! `org.freedesktop.portal.FileChooser` on the session bus.
+//! `org.freedesktop.portal.FileChooser` on the session bus, and opening a folder in the desktop's
+//! file manager.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fs::File;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -12,7 +14,7 @@ use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
 use zbus::names::{InterfaceName, MemberName};
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::zvariant::{Fd, ObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, OwnedMatchRule};
 
 use crate::ui::screen::{Choice, Which};
@@ -21,6 +23,9 @@ const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const BUS: &str = "org.freedesktop.DBus";
+const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
+const FILE_MANAGER_OBJECT: &str = "/org/freedesktop/FileManager1";
+const OPEN_URI: &str = "org.freedesktop.portal.OpenURI";
 /// How long the portal gets to open its window; the person then takes as long as they like.
 const OPEN_PATIENCE: Duration = Duration::from_secs(25);
 
@@ -33,7 +38,7 @@ pub struct Portal {
     address: Option<String>,
 }
 
-/// Why no window to choose in could be shown.
+/// Why no window to choose in could be shown, or no file manager opened the folder.
 #[derive(Debug, thiserror::Error)]
 pub enum PortalError {
     #[error("the desktop portal cannot be reached: {0}")]
@@ -44,6 +49,8 @@ pub enum PortalError {
     Gone,
     #[error("the desktop portal answered {0:?}, which is no local file")]
     NotAFile(String),
+    #[error("no file manager opened {0}")]
+    NotOpened(String),
 }
 
 impl Portal {
@@ -160,6 +167,107 @@ impl Portal {
         drop(rules);
         Err(PortalError::Gone)
     }
+
+    /// Opens `folder` in the desktop's file manager, beside the window: the file manager's own
+    /// `org.freedesktop.FileManager1` where the desktop has one, else the portal's
+    /// `OpenDirectory`. Blocks until the opener answered, so it belongs on a thread other than the
+    /// window's.
+    ///
+    /// # Errors
+    ///
+    /// A [`PortalError`] when no file manager answered or opened the folder.
+    pub fn open_folder(&self, folder: &Path) -> Result<(), PortalError> {
+        let builder = match &self.address {
+            None => Builder::session()?,
+            Some(address) => Builder::address(address.as_str())?,
+        };
+        let connection = builder.method_timeout(OPEN_PATIENCE).build()?;
+        let shown = connection.call_method(
+            Some(FILE_MANAGER),
+            FILE_MANAGER_OBJECT,
+            Some(FILE_MANAGER),
+            "ShowFolders",
+            &(vec![file_uri(folder)], String::new()),
+        );
+        if shown.is_ok() {
+            return Ok(());
+        }
+        // No file manager of its own on the bus: the portal opens the folder's directory.
+        let file = File::open(folder)
+            .map_err(|error| PortalError::NotOpened(format!("{}: {error}", folder.display())))?;
+        let token = format!(
+            "sixstar{}_{}",
+            std::process::id(),
+            TOKENS.fetch_add(1, Ordering::Relaxed)
+        );
+        let sender = connection.unique_name().map_or_else(String::new, |name| {
+            name.trim_start_matches(':').replace('.', "_")
+        });
+        let expected = format!("{OBJECT}/request/{sender}/{token}");
+        let all = MessageIterator::from(&connection);
+        let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
+        let options: HashMap<&str, Value<'_>> =
+            HashMap::from([("handle_token", Value::from(token.as_str()))]);
+        let reply = connection.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some(OPEN_URI),
+            "OpenDirectory",
+            &("", Fd::from(&file), options),
+        )?;
+        let handle: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;
+        if handle.as_str() != expected {
+            rules.push(listen(&connection, handle.as_str())?);
+        }
+        for message in all {
+            let message = message?;
+            let header = message.header();
+            if header.message_type() != Type::Signal {
+                continue;
+            }
+            let member = header.member().map(MemberName::as_str);
+            let interface = header.interface().map(InterfaceName::as_str);
+            match (interface, member) {
+                (Some(REQUEST), Some("Response"))
+                    if header.path().map(ObjectPath::as_str) == Some(handle.as_str()) =>
+                {
+                    let (code, _results): (u32, HashMap<String, OwnedValue>) =
+                        message.body().deserialize()?;
+                    return match code {
+                        0 => Ok(()),
+                        code => Err(PortalError::Ended(code)),
+                    };
+                }
+                (Some(BUS), Some("NameOwnerChanged")) => {
+                    let (name, _old, new): (String, String, String) =
+                        message.body().deserialize()?;
+                    if name == DESTINATION && new.is_empty() {
+                        return Err(PortalError::Gone);
+                    }
+                }
+                _ => {}
+            }
+        }
+        drop(rules);
+        Err(PortalError::Gone)
+    }
+}
+
+/// The `file://` address of a local folder, its other characters escaped.
+fn file_uri(path: &Path) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte == b'/' || byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+        {
+            uri.push(char::from(byte));
+        } else {
+            uri.push('%');
+            uri.push(char::from(HEX[usize::from(byte >> 4)]));
+            uri.push(char::from(HEX[usize::from(byte & 0xf)]));
+        }
+    }
+    uri
 }
 
 /// The bus's signal that the portal's name changed hands, or was given up.
@@ -233,5 +341,17 @@ mod tests {
         assert_eq!(path_of("file://other-host/a"), None);
         assert_eq!(path_of("file:///a%2"), None);
         assert_eq!(path_of("file:///a%zz"), None);
+    }
+
+    #[test]
+    fn a_folder_becomes_its_escaped_file_address() {
+        assert_eq!(
+            file_uri(Path::new("/mnt/my games/für")),
+            "file:///mnt/my%20games/f%C3%BCr"
+        );
+        assert_eq!(
+            file_uri(Path::new("/data/game/cache")),
+            "file:///data/game/cache"
+        );
     }
 }
