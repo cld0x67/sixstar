@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: ["dev-driver-build"]
+    branches: ["dev-driver-tests"]
   pull_request:
 
 # Least-privilege default: read-only token. A job that needs more opts back up
