@@ -14,6 +14,8 @@ use super::flush_folder;
 use crate::engine::fetch::Sha256;
 use crate::engine::list;
 use crate::engine::state::path_bytes;
+#[cfg(target_os = "linux")]
+use crate::engine::update::install::open_plain;
 
 /// The record's file in the config folder, and the temporary name its write uses beside it.
 pub(crate) const FILE: &str = "self-update.json";
@@ -165,7 +167,14 @@ pub(crate) fn write(folder: &Path, record: &Record) -> io::Result<()> {
     if bytes.len() > MAX_RECORD {
         return Err(ErrorKind::FileTooLarge.into());
     }
-    list::write_whole(folder, FILE, TEMP_FILE, &bytes)
+    list::write_whole(folder, FILE, TEMP_FILE, &bytes)?;
+    // FAT writes a renamed file's entry with the file, not with its folder: the record file's
+    // own flush puts its name in the config folder on the disk before the swap.
+    #[cfg(target_os = "linux")]
+    if let Some(file) = open_plain(&path_in(folder))? {
+        file.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Removes the record, and nothing of the person's beside it.

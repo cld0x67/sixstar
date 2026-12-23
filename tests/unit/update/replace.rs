@@ -2,6 +2,8 @@
 //! the replacement, the backup's end and Relaunch. The stand-in program is a small script in a
 //! folder of the test's own; nothing here starts a real update or touches the test program.
 
+#[cfg(not(windows))]
+use std::cell::RefCell;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -9,6 +11,8 @@ use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+#[cfg(not(windows))]
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -427,11 +431,15 @@ fn step_name(step: Step) -> &'static str {
         #[cfg(not(windows))]
         Step::BackupCopy => "backup_copy",
         Step::BeforeSwap => "before_swap",
+        #[cfg(not(windows))]
+        Step::Flushed => "flushed",
         #[cfg(windows)]
         Step::Aside => "aside",
         #[cfg(windows)]
         Step::SecondSwap => "second_swap",
         Step::Swapped => "swapped",
+        #[cfg(not(windows))]
+        Step::Retiring => "retiring",
     }
 }
 
@@ -449,11 +457,15 @@ fn step_from_name(name: &str) -> Step {
         #[cfg(not(windows))]
         "backup_copy" => Step::BackupCopy,
         "before_swap" => Step::BeforeSwap,
+        #[cfg(not(windows))]
+        "flushed" => Step::Flushed,
         #[cfg(windows)]
         "aside" => Step::Aside,
         #[cfg(windows)]
         "second_swap" => Step::SecondSwap,
         "swapped" => Step::Swapped,
+        #[cfg(not(windows))]
+        "retiring" => Step::Retiring,
         other => panic!("unknown step {other}"),
     }
 }
@@ -1539,6 +1551,70 @@ fn an_old_file_starting_while_a_record_names_it_removes_nothing_and_the_update_i
 }
 
 #[test]
+fn a_backup_that_is_a_second_name_of_the_file_at_the_path_is_removed_with_its_record() {
+    // A run stopped inside undo after removing the temporary, or a person deleting the temporary
+    // after a stop: the old launcher is at its path and the backup is a second name of it.
+    let stage = Stage::new("clean-linked-backup");
+    let place = &stage.place;
+    let record = stopped_record(place);
+    fs::hard_link(&place.launcher, place.backup_path()).unwrap();
+    record::write(&place.config, &record).unwrap();
+    let running = stage.running();
+    assert!(matches!(
+        running.installation(),
+        Installation::Unclear {
+            reason: Unclear::Linked,
+            ..
+        }
+    ));
+    window_started(&place.config, &running).unwrap();
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    assert!(!place.record_file().exists());
+    let running = Running::at(&place.launcher).unwrap();
+    assert_eq!(
+        running.installation(),
+        Installation::Replaceable {
+            path: place.launcher.clone()
+        }
+    );
+    let replaced = stage
+        .replace_running(&running)
+        .expect("the next click replaces");
+    assert_eq!(replaced.path, place.launcher);
+    assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_stopped_run_whose_temporary_was_deleted_by_hand_still_cleans_its_linked_backup() {
+    let stage = Stage::new("clean-linked-deleted-temp");
+    let place = &stage.place;
+    kill_at(&stage, Step::BeforeSwap);
+    assert!(place.temp_path().exists());
+    assert!(place.backup_path().exists());
+    fs::remove_file(place.temp_path()).unwrap();
+    let running = Running::at(&place.launcher).expect("the old launcher is at its path");
+    assert!(matches!(
+        running.installation(),
+        Installation::Unclear {
+            reason: Unclear::Linked,
+            ..
+        }
+    ));
+    window_started(&place.config, &running).unwrap();
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    assert!(!place.record_file().exists());
+    assert_eq!(run_launcher(&place.launcher), "old");
+    let replaced = stage
+        .replace_running(&Running::at(&place.launcher).unwrap())
+        .expect("the next click replaces");
+    assert_eq!(replaced.path, place.launcher);
+    assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
+}
+
+#[test]
 fn a_new_replacement_while_a_backup_stays_keeps_the_oldest_one_that_worked() {
     let stage = Stage::new("keep-oldest");
     let place = &stage.place;
@@ -1997,6 +2073,129 @@ fn a_kill_during_the_backup_copy_never_leaves_a_half_file_under_the_backup_name(
     assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
     assert_eq!(place.entries(), vec![app_name().to_owned()]);
     assert!(!place.record_file().exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_new_file_is_flushed_after_the_swap_and_before_the_backup_is_retired() {
+    let stage = Stage::new("flush-order");
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen_in_hook = Rc::clone(&seen);
+    let new_bytes = stage.new_bytes.clone();
+    let outcome = hook::during(
+        move |step, path| {
+            if step == Step::Flushed {
+                // The swap has happened by the time the new file is flushed.
+                assert_eq!(fs::read(path).unwrap(), new_bytes);
+            }
+            seen_in_hook.borrow_mut().push(step);
+            Ok(())
+        },
+        || {
+            let replaced = stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &Cancel::default(),
+                &mut |_| {},
+            );
+            if replaced.is_ok() {
+                let new_running = Running::at(&place.launcher).unwrap();
+                first_usable_state(&place.config, &new_running).unwrap();
+            }
+            replaced
+        },
+    );
+    drop((data, state));
+    outcome.expect("replace");
+    let seen = seen.borrow().clone();
+    let at = |wanted: Step| {
+        seen.iter()
+            .position(|step| *step == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} was not reached: {seen:?}"))
+    };
+    assert!(at(Step::BeforeSwap) < at(Step::Flushed), "{seen:?}");
+    assert!(at(Step::Flushed) < at(Step::Swapped), "{seen:?}");
+    assert!(at(Step::Swapped) < at(Step::Retiring), "{seen:?}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_flush_that_fails_before_the_backup_is_retired_keeps_it_and_the_record_for_the_next_start() {
+    let stage = Stage::new("retire-flush-fail");
+    let place = &stage.place;
+    stage.replace().unwrap();
+    let backup = place.backup_path();
+    let new_running = Running::at(&place.launcher).unwrap();
+    hook::during(
+        |step, _| {
+            if step == Step::Retiring {
+                Err(io::Error::other("no flush"))
+            } else {
+                Ok(())
+            }
+        },
+        || first_usable_state(&place.config, &new_running),
+    )
+    .expect("a failed flush does not fail the finished update");
+    assert_eq!(fs::read(&backup).unwrap(), script("old"));
+    assert!(place.record_file().exists());
+    assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
+    // The next start reaches its first usable state again and retires the backup and record.
+    first_usable_state(&place.config, &new_running).unwrap();
+    assert!(!backup.exists());
+    assert!(!place.record_file().exists());
+}
+
+#[test]
+fn running_current_keeps_the_file_it_started_from_even_after_the_path_holds_another() {
+    // The running test program is not touched: a copy of it runs from a folder of its own, where
+    // that copy is renamed and another file put at its path.
+    let scratch = Scratch::new("current-once");
+    let app = scratch.path().join("app");
+    fs::create_dir_all(&app).unwrap();
+    let program =
+        std::path::absolute(app.join(format!("sixstar{}", env::consts::EXE_SUFFIX))).unwrap();
+    fs::copy(env::current_exe().expect("this test program"), &program).unwrap();
+    let mut command = Command::new(&program);
+    command.args([
+        "engine::update::tests::replace::asks_current_again_after_the_swap",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+    ]);
+    let output = output_within(&mut command, Duration::from_secs(90));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
+}
+
+#[test]
+#[ignore = "started by the test above from a copy of this program in its own folder"]
+fn asks_current_again_after_the_swap() {
+    let path = std::env::current_exe().expect("the copied test program");
+    let first = Running::current().expect("the running file");
+    assert_eq!(first.path(), &path);
+    assert_eq!(
+        first.installation(),
+        Installation::Replaceable { path: path.clone() }
+    );
+    let moved = path.with_file_name("moved-sixstar");
+    fs::rename(&path, &moved).expect("rename the running file");
+    fs::write(&path, b"another program").expect("put another file at the path");
+    let second = Running::current().expect("the running file again");
+    assert_eq!(second.path(), &path);
+    assert_eq!(
+        second.installation(),
+        Installation::Unclear {
+            path,
+            reason: Unclear::PathChanged,
+        }
+    );
 }
 
 #[test]

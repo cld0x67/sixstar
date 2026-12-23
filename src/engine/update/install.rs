@@ -11,6 +11,7 @@ use std::io;
 #[cfg(windows)]
 use std::path::Component;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[cfg(unix)]
 use std::os::unix::fs::{FileExt as _, MetadataExt as _};
@@ -114,12 +115,28 @@ pub enum Unclear {
 }
 
 impl Running {
-    /// Asks the system for this program's own file. On Linux that is `/proc/self/exe`, which is the
+    /// Asks the system for this program's own file, once at the program's start: the first call
+    /// fixes the path and the file, and a later call gives back that same running file even after
+    /// a swap replaced the file at the path. On Linux that is `/proc/self/exe`, which is the
     /// AppImage itself: nothing is mounted or unpacked. A tool that starts AppImages, such as
     /// AppImageLauncher, answers `readlink` with the AppImage's path and runs a copy of its ELF
     /// part in memory: there the file at that path is the running program, taken as running only
     /// when the copy in memory is that file's ELF part with its magic bytes cleared.
     pub fn current() -> io::Result<Self> {
+        static CURRENT: OnceLock<Running> = OnceLock::new();
+        if let Some(running) = CURRENT.get() {
+            return running.at_same(running.path.clone());
+        }
+        let fresh = Self::resolve_current()?;
+        // Another thread may have asked at the same moment; either way the first answer stays.
+        drop(CURRENT.set(fresh));
+        let kept = CURRENT
+            .get()
+            .ok_or_else(|| io::Error::other("the running file was not kept"))?;
+        kept.at_same(kept.path.clone())
+    }
+
+    fn resolve_current() -> io::Result<Self> {
         let path = std::env::current_exe()?;
         #[cfg(target_os = "linux")]
         {

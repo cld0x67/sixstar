@@ -9,11 +9,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(windows))]
+use super::Step;
 use super::record::{self, Read as RecordRead, Record};
 use super::{
     Found, Lock, flush_folder, lock_path, look, path_identity, plain_sha, remove_plain, sha_of,
     take_lock,
 };
+#[cfg(not(windows))]
+use crate::engine::update::install::open_plain;
 use crate::engine::update::install::{Entry, Running, entry_at, identity_of};
 
 /// Why a fresh window start could not clean what a stopped replacement left.
@@ -163,6 +167,22 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<Running, C
                     path: record.path.clone(),
                     source,
                 })?;
+                // FAT writes a renamed file's entry with the file, not with its folder: the
+                // restored file's own flush puts its name at the path on the disk before the
+                // record goes.
+                #[cfg(not(windows))]
+                {
+                    let flushed = if restored_running {
+                        running.file().sync_all()
+                    } else {
+                        match open_plain(&record.path) {
+                            Ok(Some(file)) => file.sync_all(),
+                            Ok(None) => Ok(()),
+                            Err(source) => Err(source),
+                        }
+                    };
+                    flushed.map_err(|source| clean_io(&record.path, source))?;
+                }
             }
         }
         if matches!(
@@ -192,13 +212,26 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<Running, C
         Found::Missing => {
             // No stopped replacement before the swap. When the backup is still there the person
             // went back to it by hand: nothing is removed and the update is offered again.
-            // Without a backup nothing of the run is left beside the path.
-            if matches!(
-                look(&backup).map_err(|source| clean_io(&backup, source))?,
-                Found::Missing
-            ) {
+            // Without a backup nothing of the run is left beside the path. A backup that is a
+            // second name of the file at the path is what a stopped run left: removing it loses
+            // no bytes, and leaving it would make the launcher look hard-linked for good.
+            let backup_gone = match look(&backup).map_err(|source| clean_io(&backup, source))? {
+                Found::Missing => true,
+                Found::Plain
+                    if at_path_identity.is_some()
+                        && path_identity(&backup)
+                            .map_err(|source| clean_io(&backup, source))?
+                            == at_path_identity =>
+                {
+                    remove_plain(&backup).map_err(|source| clean_io(&backup, source))?;
+                    true
+                }
+                Found::Plain | Found::Other => false,
+            };
+            if backup_gone {
                 let aside_gone = clear_aside(record, folder, running).map_err(clean_aside)?;
                 let staging_gone = clear_staging(record, folder).map_err(clean_aside)?;
+                flush_folder(folder).map_err(|source| clean_io(folder, source))?;
                 if aside_gone && staging_gone {
                     record::remove(config)
                         .map_err(|source| clean_io(record::path_in(config), source))?;
@@ -215,15 +248,24 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<Running, C
             match look(&backup).map_err(|source| clean_io(&backup, source))? {
                 Found::Missing => {}
                 Found::Plain => {
-                    let kept = plain_sha(&backup)
-                        .map_err(|source| clean_io(&backup, source))?
-                        .map(|(_, sha256)| sha256);
-                    if kept == Some(record.old_sha256) {
-                        if old_at_path {
-                            remove_plain(&backup).map_err(|source| clean_io(&backup, source))?;
-                        } else {
-                            // The old bytes no longer lie at the path: this is their only copy.
-                            keep_backup = true;
+                    let same_as_path = at_path_identity.is_some()
+                        && path_identity(&backup).map_err(|source| clean_io(&backup, source))?
+                            == at_path_identity;
+                    if same_as_path {
+                        // A second name of the file at the path: no bytes are lost by removing it.
+                        remove_plain(&backup).map_err(|source| clean_io(&backup, source))?;
+                    } else {
+                        let kept = plain_sha(&backup)
+                            .map_err(|source| clean_io(&backup, source))?
+                            .map(|(_, sha256)| sha256);
+                        if kept == Some(record.old_sha256) {
+                            if old_at_path {
+                                remove_plain(&backup)
+                                    .map_err(|source| clean_io(&backup, source))?;
+                            } else {
+                                // The old bytes no longer lie at the path: this is their only copy.
+                                keep_backup = true;
+                            }
                         }
                     }
                 }
@@ -302,6 +344,7 @@ fn clean_when_new(
     );
     if backup_missing && aside_gone && staging_gone && running_at_path {
         // Nothing is left for this program's first usable state to retire.
+        flush_folder(folder).map_err(|source| clean_io(folder, source))?;
         record::remove(config).map_err(|source| clean_io(record::path_in(config), source))?;
     }
     Ok(())
@@ -421,6 +464,19 @@ pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), Retire
     })?;
     if sha256 != record.new_sha256 {
         return Ok(());
+    }
+    // The new file at the path must be on the disk under its name before the backup goes: on FAT
+    // a folder flush does not write a rename, while the file's own flush does. A failure keeps the
+    // backup and the record for the next start to try again; the update itself already finished.
+    #[cfg(not(windows))]
+    {
+        let flushed = running
+            .file()
+            .sync_all()
+            .and_then(|()| super::hook::at(Step::Retiring, &record.path));
+        if flushed.is_err() {
+            return Ok(());
+        }
     }
     let backup = record.backup_path(folder);
     match look(&backup).map_err(|source| RetireError::Io {

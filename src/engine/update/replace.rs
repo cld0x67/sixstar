@@ -172,6 +172,9 @@ pub(super) enum Step {
     BackupCopy,
     /// Just before the swap, after the old file was checked at its path once more.
     BeforeSwap,
+    /// Unix: the new file is at the path and flushed to the disk, before the folder is flushed.
+    #[cfg(not(windows))]
+    Flushed,
     /// Windows: the old file was renamed to its backup or aside name, before the new one takes
     /// its place.
     #[cfg(windows)]
@@ -181,6 +184,10 @@ pub(super) enum Step {
     SecondSwap,
     /// Step 6: the new file is at the path.
     Swapped,
+    /// Unix: the new program's first usable state has flushed the file at the path to the disk
+    /// and is about to retire the backup; an error here counts as the flush failing.
+    #[cfg(not(windows))]
+    Retiring,
 }
 
 #[cfg(test)]
@@ -858,6 +865,12 @@ impl Updates {
             {
                 fs::rename(&temp_path, &path)
                     .map_err(|source| step_error(ReplaceStep::Swap, path.clone(), source))?;
+                // FAT writes a renamed file's entry with the file, not with its folder: flush the
+                // new file so the path names it on the disk before the backup can be removed.
+                if let Some(new) = &made.temp_held {
+                    drop(new.sync_all());
+                }
+                drop(hook::at(Step::Flushed, &path));
                 // The swap is done; a folder that cannot be flushed does not undo it.
                 drop(flush_folder(&folder));
             }
@@ -1102,8 +1115,8 @@ fn make_backup(
 }
 
 /// Copies the file at `from` into a new file at `staging`, checks its bytes against `want`, and
-/// then puts it at `to` without replacing anything that lies there. A kill leaves the partial copy
-/// under `staging`, never under the backup's name.
+/// then puts it at `to` without replacing anything that lies there, flushed under its new name
+/// before the swap. A kill leaves the partial copy under `staging`, never under the backup's name.
 #[cfg(not(windows))]
 fn copy_backup(from: &Path, staging: &Path, to: &Path, want: Sha256) -> Result<(), BackupFailure> {
     let mut options = OpenOptions::new();
@@ -1138,17 +1151,28 @@ fn copy_backup(from: &Path, staging: &Path, to: &Path, want: Sha256) -> Result<(
         }
         Ok(())
     })();
-    drop(output);
     if let Err(error) = copied {
         // The file is this run's own: it was made with `create_new`.
+        drop(output);
         drop(remove_plain(staging));
         return Err(BackupFailure::Failed(error));
     }
-    if let Err(failure) = publish_backup(staging, to) {
+    let published = publish_backup(staging, to);
+    if let Err(failure) = published {
+        drop(output);
         return match remove_plain(staging) {
             Ok(()) => Err(failure),
             Err(error) => Err(BackupFailure::Failed(error)),
         };
+    }
+    // FAT writes a renamed file's entry with the file, not with its folder: the copied backup's
+    // own flush puts it under the backup name on the disk before the swap frees the old file.
+    let flushed = output.sync_all();
+    drop(output);
+    if let Err(source) = flushed {
+        // The backup just published is this run's own copy.
+        drop(remove_plain(to));
+        return Err(BackupFailure::Failed(source));
     }
     Ok(())
 }
@@ -1236,6 +1260,13 @@ impl Made {
                 // Anything else under the staging name is left for the record's cleanup to report.
                 Ok(Found::Other) | Err(_) => left = true,
             }
+        }
+        if let Some(folder) = record.path.parent()
+            && flush_folder(folder).is_err()
+        {
+            // What this undo removed may not be on the disk yet: keep the record so the next
+            // window start cleans again.
+            left = true;
         }
         if self.moved_old.is_some() || (!old_at_path && self.backup_made.is_some()) || left {
             // Keep the record for the next window start to clean what could not be removed now.
