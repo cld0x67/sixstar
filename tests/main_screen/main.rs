@@ -16,6 +16,8 @@ mod controls;
 #[cfg(target_os = "linux")]
 mod finished;
 #[cfg(target_os = "linux")]
+mod graphics;
+#[cfg(target_os = "linux")]
 mod layout;
 #[cfg(target_os = "linux")]
 mod logs;

@@ -1,14 +1,30 @@
 //! One screen for each state the main screen can be in. Versions, paths and log lines are samples.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use sixstar::engine::list::{CardMaker, Lists, Size};
+use sixstar::engine::preset::{Card, Computer, graphics as preset_graphics};
 use sixstar::ui::{
-    AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, LogLines, LogText,
-    Logs, More, Offer, Offered, Origin, Page, Phase, Picture, ProfileSetting, Progress,
-    ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Source,
-    Stage, Step, UpdateSettings, WindowSettings,
+    AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
+    LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Progress,
+    ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Stage,
+    Step, UpdateSettings, WindowSettings,
 };
+
+/// Any well-formed key: a list read as the built-in one is not checked against it.
+const KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
+const BUILT_IN: &str = include_str!("../../src/engine/list/built-in.json");
+
+/// The list the launcher is built with.
+pub(crate) fn built_in() -> sixstar::engine::list::List {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("graphics-list");
+    Lists::open_from(&folder, KEY, BUILT_IN)
+        .expect("the built-in list")
+        .current()
+        .clone()
+}
 
 pub(crate) const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
 
@@ -208,6 +224,38 @@ pub(crate) fn filled(path: impl AsRef<Path>, origin: Origin) -> Slot {
     }
 }
 
+/// The Graphics page's rows for the built-in Very High preset on an AMD card at 1440p, with one
+/// change of the person's to the frame-rate cap.
+pub(crate) fn graphics() -> GraphicsSettings {
+    let list = built_in();
+    let preset = list
+        .presets
+        .iter()
+        .find(|preset| preset.id == "very-high")
+        .expect("the Very High preset");
+    let computer = Computer {
+        card: Some(Card {
+            name: "Radeon RX 7900 XTX".into(),
+            maker: Some(CardMaker::Amd),
+            video_memory: Some(24 << 30),
+        }),
+        ram: Some(64 << 30),
+        threads: Some(24),
+        display: Some(Size {
+            width: 2560,
+            height: 1440,
+        }),
+    };
+    let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
+    let mut settings = GraphicsSettings::from_engine(
+        &preset_graphics(Some(preset), &computer, &changes),
+        false,
+        &changes,
+    );
+    settings.changed = true;
+    settings
+}
+
 /// More settings on `section`, over the found main screen, with every part filled as a person may
 /// have it.
 pub(crate) fn settings(section: Section) -> Screen {
@@ -215,16 +263,10 @@ pub(crate) fn settings(section: Section) -> Screen {
         name: name.into(),
         refused: None,
     };
-    let setting = |name: &str, choices: &[&str], chosen, source| ProfileSetting {
-        name: name.into(),
-        choices: choices.iter().copied().map(String::from).collect(),
-        chosen,
-        source,
-        problem: None,
-    };
-    Screen {
+    let screen = Screen {
         page: Page::Settings(section),
         more: More {
+            graphics: Box::default(),
             proton: ProtonSettings {
                 builds: vec![build("8.0"), build("9.0"), build("GE-Proton 11-17")],
                 chosen: 1,
@@ -265,17 +307,34 @@ pub(crate) fn settings(section: Section) -> Screen {
             },
             advanced: AdvancedSettings {
                 sandbox_off: false,
-                profile: vec![
-                    setting("LARP_UPSCALER", &["off", "dlss", "fsr"], 2, Source::Larp),
-                    setting("LARP_FRAME_RATE", &["30", "40", "60"], 2, Source::Measured),
-                    setting("LARP_SHARPENING", &["0", "1"], 0, Source::Person),
-                ],
                 changed: true,
             },
             window: WindowSettings::default(),
             unsaved: None,
         },
         ..found()
+    };
+    if section != Section::Graphics {
+        return screen;
+    }
+    Screen {
+        picture: Picture {
+            profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
+                .map(String::from)
+                .to_vec(),
+            chosen: 4,
+            reason: Reason::PickedFor {
+                card: "Radeon RX 7900 XTX".into(),
+                memory_gb: 24,
+            },
+            line: Some("1440p on a 16:9 screen of 1440p or more, full textures.".into()),
+            ..Picture::default()
+        },
+        more: More {
+            graphics: Box::new(graphics()),
+            ..screen.more
+        },
+        ..screen
     }
 }
 

@@ -15,7 +15,7 @@ use crate::opened::Opened;
 
 /// What stands before a part's own words: the rail with the launcher's version, the title, and
 /// the list of Settings with its three groups. The places that are still to come are not there.
-const HEAD: [&str; 18] = [
+const HEAD: [&str; 19] = [
     "SIXSTAR",
     "Launcher 0.1.0",
     "Play",
@@ -25,6 +25,7 @@ const HEAD: [&str; 18] = [
     "Settings",
     "SETTINGS",
     "GAME",
+    "Graphics",
     "Proton",
     "Folders",
     "Updates",
@@ -55,7 +56,8 @@ const FAULT: &str = "Internal error. Send the report from Logs.";
 type Reports = Vec<(&'static str, Event)>;
 
 /// The parts the list of Settings names, top to bottom.
-pub(crate) const LISTED: [Section; 6] = [
+pub(crate) const LISTED: [Section; 7] = [
+    Section::Graphics,
     Section::Proton,
     Section::Folders,
     Section::Updates,
@@ -180,26 +182,10 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "ADVANCED",
                 "Sandbox",
                 "The game sees only its own folders and the extra folders.",
-                "PICTURE SETTINGS",
-                "LARP_UPSCALER",
-                "larp's recommendation",
-                "fsr",
-                "LARP_FRAME_RATE",
-                "Measured by us",
-                "60",
-                "LARP_SHARPENING",
-                "Set by you",
-                "0",
                 "BACK TO RECOMMENDED",
             ],
             with(&[
                 ("Sandbox", Event::SandboxOff(true)),
-                ("Previous LARP_UPSCALER", Event::PickProfileSetting(0, 1)),
-                ("Next LARP_UPSCALER", Event::PickProfileSetting(0, 0)),
-                ("Previous LARP_FRAME_RATE", Event::PickProfileSetting(1, 1)),
-                ("Next LARP_FRAME_RATE", Event::PickProfileSetting(1, 0)),
-                ("Previous LARP_SHARPENING", Event::PickProfileSetting(2, 1)),
-                ("Next LARP_SHARPENING", Event::PickProfileSetting(2, 1)),
                 ("Back to recommended", Event::Recommended(Section::Advanced)),
             ]),
         ),
@@ -1446,13 +1432,24 @@ pub(crate) fn long_folders() -> Screen {
 #[test]
 fn long_values_break_no_layout() {
     let screen = long_folders();
-    // The longest value the table of settings has, and a long name of an installed Proton.
-    let mut advanced = screens::settings(Section::Advanced);
-    advanced.more.advanced.profile[0].choices[2] = "ultra performance".to_owned();
+    // The longest value the table of settings has, a long name of an installed Proton, and the
+    // Graphics page with its long option labels.
+    let mut graphics = screens::settings(Section::Graphics);
+    if let Some(row) = graphics
+        .more
+        .graphics
+        .rows
+        .iter_mut()
+        .find(|row| row.name == "LARP_UPSCALER")
+    {
+        row.value = "ultra performance".into();
+        row.choices.push("ultra performance".into());
+        row.chosen = row.choices.len() - 1;
+    }
     let mut proton = screens::settings(Section::Proton);
     proton.more.proton.builds[1].name = "GE-Proton11-17-custom".to_owned();
     let opened = Opened::new(&screen, SIZES[0]);
-    for screen in [screen, advanced, proton] {
+    for screen in [screen, graphics, proton] {
         opened.display(&screen);
         for (width, height) in SIZES {
             opened.headless.resize(width, height);
@@ -1702,17 +1699,39 @@ fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build
 }
 
 #[test]
-fn advanced_settings_name_their_source() {
-    let opened = Opened::new(&screens::settings(Section::Advanced), SIZES[0]);
+fn graphics_rows_name_their_source() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
+    let first = screens::settings(Section::Graphics);
+    let index = first
+        .more
+        .graphics
+        .rows
+        .iter()
+        .position(|row| {
+            row.kind == sixstar::ui::GraphicsKind::Option && row.source == Some(Source::Larp)
+        })
+        .expect("a row from the preset");
     for (source, words) in [
         (Source::Larp, "larp's recommendation"),
         (Source::Measured, "Measured by us"),
         (Source::Person, "Set by you"),
+        (Source::Default, "larp's default"),
+        (Source::Proton, "Set on the Proton page"),
     ] {
-        let mut screen = screens::settings(Section::Advanced);
-        screen.more.advanced.profile.truncate(1);
-        screen.more.advanced.profile[0].source = source;
+        let mut screen = screens::settings(Section::Graphics);
+        let label = screen.more.graphics.rows[index].label.clone();
+        let row = &mut screen.more.graphics.rows[index];
+        row.source = Some(source);
+        row.line = words.to_owned();
         opened.display(&screen);
-        opened.text(words);
+        // Other rows may say the same words: the line stands under its own row's label.
+        let label_box = opened.text(&label).edges;
+        let under = opened.texts().into_iter().any(|text| {
+            text.text == words
+                && (text.edges.left - label_box.left).abs() <= 0.5
+                && text.edges.top >= label_box.bottom - 0.5
+                && text.edges.top <= label_box.bottom + 12.0
+        });
+        assert!(under, "no {words:?} under {label:?}: {:?}", opened.texts());
     }
 }

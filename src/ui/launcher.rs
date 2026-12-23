@@ -30,7 +30,7 @@ mod play;
 mod saves;
 mod updates;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -58,10 +58,9 @@ use crate::engine::hardware::{HeapError, Raised};
 use crate::engine::launch::Desktop;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch::{self, Game, Holder, Start};
-use crate::engine::list::{Build as ListBuild, Larp, Lists, Setting, System};
+use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, Size};
-#[cfg(target_os = "linux")]
 use crate::engine::preset;
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
@@ -1856,6 +1855,7 @@ impl Worker {
             }
             Event::OpenSettings => self.open(self.settings_part),
             Event::ShowSection(section) => self.open(Page::Settings(section)),
+            Event::SetGraphics(name, value) => self.pick_graphics(&name, &value),
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
             Event::OpenMods => {
@@ -1902,12 +1902,16 @@ impl Worker {
                         self.changed(spot);
                     }
                     // Later rows bring these parts, and with them what they recommend.
-                    Section::Graphics
-                    | Section::Sources
+                    Section::Sources
                     | Section::Storage
                     | Section::KeyBindings
                     | Section::ReleaseNotes
                     | Section::AddToSteam => {}
+                    Section::Graphics => {
+                        self.more.profile = Profile::automatic();
+                        self.more.profile_switches.clear();
+                        self.changed(spot);
+                    }
                     Section::Proton => {
                         self.more.reset(Part::Proton);
                         #[cfg(target_os = "linux")]
@@ -1931,7 +1935,7 @@ impl Worker {
                         self.changed(spot);
                     }
                     Section::Advanced => {
-                        reset_advanced(&mut self.more);
+                        self.more.reset(Part::Advanced);
                         self.changed(spot);
                     }
                 }
@@ -1988,8 +1992,6 @@ impl Worker {
             Event::CancelLauncher => self.cancel_launcher(),
             #[cfg(any(target_os = "linux", windows))]
             Event::PickProfile(index) => self.pick_profile(index),
-            #[cfg(any(target_os = "linux", windows))]
-            Event::PickProfileSetting(index, choice) => self.pick_profile_setting(index, choice),
             #[cfg(any(target_os = "linux", windows))]
             Event::ApplyFix => self.apply_fix(),
             #[cfg(any(target_os = "linux", windows))]
@@ -2054,7 +2056,6 @@ impl Worker {
             | Event::ApplyFix
             | Event::CopyReport
             | Event::OpenFullLog
-            | Event::PickProfileSetting(..)
             | Event::PickProton(_)
             | Event::ResetWindowsFolder
             | Event::OpenWinecfg
@@ -3303,11 +3304,7 @@ impl Worker {
         let settings = &self.more;
         let recommended = |part: Part| {
             let mut recommended = settings.clone();
-            if part == Part::Advanced {
-                reset_advanced(&mut recommended);
-            } else {
-                recommended.reset(part);
-            }
+            recommended.reset(part);
             recommended == *settings
         };
         let (larp_version, tested_proton) = self.next_versions();
@@ -3319,17 +3316,14 @@ impl Worker {
             drop(tested_proton);
             (shown::ProtonSettings::default(), None)
         };
-        #[cfg(any(target_os = "linux", windows))]
-        let profile = self.profile_settings();
-        // Nothing starts with a preset on macOS yet.
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let profile = Vec::new();
+        let graphics = self.graphics_shown();
         #[cfg(target_os = "linux")]
         let verdicts = self.extra_verdicts();
         // No sandbox judges extra folders elsewhere.
         #[cfg(not(target_os = "linux"))]
         let verdicts: Option<&[Option<String>]> = None;
         More {
+            graphics: Box::new(graphics),
             proton,
             folders: shown::FolderSettings {
                 data_folder: self.shown_data_folder(),
@@ -3366,7 +3360,6 @@ impl Worker {
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.
                 sandbox_off: Platform::THIS == Platform::Linux && settings.sandbox_off,
-                profile,
                 changed: !recommended(Part::Advanced),
             },
             window: shown::WindowSettings {
@@ -3377,6 +3370,73 @@ impl Worker {
             },
             unsaved: self.unsaved_spot,
         }
+    }
+
+    /// The Graphics page's rows for the preset that counts, the computer, the HDR switch and the
+    /// person's changes.
+    fn graphics_shown(&self) -> shown::GraphicsSettings {
+        let changes = &self.more.profile_switches;
+        #[cfg(any(target_os = "linux", windows))]
+        let built = self.with_pick(|_, computer, picked, _| {
+            let picked = picked
+                .filter(|picked| self.report.is_some() || picked.reason == preset::Reason::Chosen);
+            preset::graphics(picked.map(|picked| picked.preset), computer, changes)
+        });
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let built: Option<preset::Graphics> = None;
+        let built =
+            built.unwrap_or_else(|| preset::graphics(None, &preset::Computer::default(), changes));
+        let mut graphics = shown::GraphicsSettings::from_engine(&built, self.more.hdr, changes);
+        graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
+            || !self.more.profile_switches.is_empty();
+        graphics
+    }
+
+    /// Sets the Graphics option `name` to `value` as the person's single change; the preset's own
+    /// value takes it away again. The Proton page's switches own their names, so no change of them
+    /// is kept here.
+    fn pick_graphics(&mut self, name: &str, value: &str) {
+        let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name) else {
+            return;
+        };
+        if allowed.switch_decided() || Setting::new(name, value).is_err() {
+            return;
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        let without_changes = self.with_pick(|_, computer, picked, _| {
+            let picked = picked
+                .filter(|picked| self.report.is_some() || picked.reason == preset::Reason::Chosen);
+            preset::graphics(
+                picked.map(|picked| picked.preset),
+                computer,
+                &BTreeMap::new(),
+            )
+        });
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let without_changes: Option<preset::Graphics> = None;
+        let without_changes = without_changes.unwrap_or_else(|| {
+            preset::graphics(None, &preset::Computer::default(), &BTreeMap::new())
+        });
+        let is_recommended = without_changes
+            .rows
+            .iter()
+            .find(|row| row.name == name)
+            .is_some_and(|row| {
+                matches!(&row.value, preset::RowValue::Preset(preset) if preset.value == value)
+            });
+        if is_recommended {
+            self.more.profile_switches.remove(name);
+        } else {
+            self.more
+                .profile_switches
+                .insert(name.to_owned(), value.to_owned());
+        }
+        let rows = self.graphics_shown().rows;
+        let spot = rows
+            .iter()
+            .position(|row| row.kind == shown::GraphicsKind::Option && row.name == name)
+            .unwrap_or(0);
+        self.changed(Spot::Graphics(spot));
     }
 
     /// The Proton section as Settings hold it, `changed` from the recommended values, with the
@@ -4364,14 +4424,6 @@ fn same_build(one: &Proton, other: &Proton) -> bool {
         (Proton::Installed { path, .. }, Proton::Installed { path: other, .. }) => path == other,
         _ => false,
     }
-}
-
-/// Sets back what the Advanced page holds: the sandbox, the preset picked for the computer and the
-/// single changes to it.
-fn reset_advanced(settings: &mut Settings) {
-    settings.reset(Part::Advanced);
-    settings.profile = Profile::automatic();
-    settings.profile_switches.clear();
 }
 
 /// Sets a Wayland driver option to 1, or removes it.

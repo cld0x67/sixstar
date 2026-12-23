@@ -302,6 +302,7 @@ fn play_holds_its_parts_in_two_columns_with_the_panel_under_its_line() {
 #[test]
 fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it() {
     let list = [
+        "Graphics",
         "Proton",
         "Folders",
         "Updates",
@@ -469,16 +470,6 @@ fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str
         ("builds", on(Page::Builds, screens::found()), vec![]),
         ("mods", on(Page::Mods, screens::found()), vec![]),
         ("saves", on(Page::Saves, screens::found()), vec![]),
-        (
-            "graphics",
-            settings(Section::Graphics),
-            vec![
-                "Save as preset",
-                "Graphics back to recommended",
-                "Import",
-                "Export",
-            ],
-        ),
         ("sources", settings(Section::Sources), vec!["Add source"]),
         ("storage", settings(Section::Storage), vec!["Clear caches"]),
         ("key-bindings", settings(Section::KeyBindings), vec![]),
@@ -550,7 +541,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .count();
             let cards = usize::from(matches!(
                 place,
-                "graphics" | "sources" | "storage" | "key-bindings" | "release-notes"
+                "sources" | "storage" | "key-bindings" | "release-notes"
             ));
             assert_eq!(on_cards, cards, "{what}: marks on no control");
 
@@ -603,17 +594,7 @@ fn empty_mods_offers_both_local_choices_without_a_waiting_control() {
 fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
     let settings = |section| screens::settings(section);
     // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 6] = [
-        (
-            settings(Section::Graphics),
-            "GRAPHICS",
-            &[
-                "PRESET",
-                "Balanced",
-                "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.",
-                "larp's settings show up here.",
-            ],
-        ),
+    let places: [(Screen, &str, &[&str]); 5] = [
         (
             settings(Section::Sources),
             "SOURCES",

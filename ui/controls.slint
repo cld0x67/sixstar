@@ -200,6 +200,12 @@ export component Control {
     in property <length> ring-y: 0px;
     in property <length> ring-width: self.width;
     in property <length> ring-height: self.height;
+    /// The box the keyboard's focus stands for, around `focus-box-margin`: a box that scrolls
+    /// brings all of it into view. Zero stands for the control's own origin, as every control
+    /// did before.
+    in property <length> focus-box-width: 0px;
+    in property <length> focus-box-height: 0px;
+    in property <length> focus-box-margin: 0px;
     out property <bool> has-hover: touch.has-hover;
     /// A pointer's button is held down on it.
     out property <bool> pressed: touch.pressed;
@@ -220,6 +226,20 @@ export component Control {
     public function take-focus() {
         root.by-pointer = Press.by-pointer;
         focus.focus();
+    }
+
+    /// A list that keeps only the rows in view asks this control to take the keyboard; the row
+    /// is made before that, so the call comes from its `init`.
+    in property <bool> wanted;
+    init => {
+        if (self.wanted) {
+            self.take-focus();
+        }
+    }
+    changed wanted => {
+        if (self.wanted) {
+            self.take-focus();
+        }
     }
 
     // With its ring, which a box that scrolls would otherwise cut off at its edge.
@@ -265,10 +285,10 @@ export component Control {
     @children
 
     focus := FocusScope {
-        x: 0;
-        y: 0;
-        width: 0;
-        height: 0;
+        x: -root.focus-box-margin;
+        y: -root.focus-box-margin;
+        width: root.focus-box-width + 2 * root.focus-box-margin;
+        height: root.focus-box-height + 2 * root.focus-box-margin;
         enabled: root.usable;
         focus-lost(reason) => {
             if (reason != FocusReason.window-activation) {
@@ -320,7 +340,7 @@ export component BalancedLine inherits Text {
     }
 }
 
-component Chevron inherits Path {
+export component Chevron inherits Path {
     in property <bool> left;
 
     stroke: Theme.white;
@@ -804,6 +824,9 @@ export component StepDot inherits Control {
 
     width: 20 * Size.px;
     height: 24 * Size.px;
+    focus-box-width: self.width;
+    focus-box-height: self.height;
+    focus-box-margin: 4 * Size.px;
     ring-x: dot.x;
     ring-y: dot.y;
     ring-width: dot.width;

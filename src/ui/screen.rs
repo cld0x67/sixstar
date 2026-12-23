@@ -1,11 +1,15 @@
 //! What the window shows and what a person did in it, with nothing about how it is drawn.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::saves::{SaveAction, SavesPage};
+use super::words;
+use crate::engine::list::{
+    Control as SettingControl, DefaultValue, F10, Heading, Source as ListSource,
+};
 
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,11 +396,7 @@ impl Section {
 
 /// The places whose part of the program is still to come, each with what it waits for. The window
 /// leaves out every way to them; a place comes back once it leaves this list.
-pub const TO_COME: [(Page, &str); 6] = [
-    (
-        Page::Settings(Section::Graphics),
-        "larp's settings one by one, and presets of the person's own",
-    ),
+pub const TO_COME: [(Page, &str); 5] = [
     (
         Page::Settings(Section::Sources),
         "adding download addresses, list hosts and a larp repository",
@@ -431,6 +431,7 @@ impl Page {
 /// recommended ones.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct More {
+    pub graphics: Box<GraphicsSettings>,
     pub proton: ProtonSettings,
     pub folders: FolderSettings,
     pub updates: UpdateSettings,
@@ -454,8 +455,8 @@ pub enum Spot {
     Sandbox,
     /// The preset on Play.
     Preset,
-    /// The row at this index into [`AdvancedSettings::profile`].
-    ProfileSetting(usize),
+    /// The Graphics row at this index into [`GraphicsSettings::rows`].
+    Graphics(usize),
     InterfaceSize,
     StartMaximized,
     /// The section's "Back to recommended".
@@ -662,24 +663,417 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdvancedSettings {
     pub sandbox_off: bool,
-    /// The picture profile's settings, one by one.
-    pub profile: Vec<ProfileSetting>,
     pub changed: bool,
 }
 
-/// One setting of the picture profile and the values it can take.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProfileSetting {
-    pub name: String,
-    pub choices: Vec<String>,
-    /// Index into `choices`; one past the end stands for the last.
-    pub chosen: usize,
-    pub source: Source,
-    /// Why the person's change does not reach the game.
-    pub problem: Option<String>,
+/// The Graphics page: larp's settings in larp's order and the section's changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphicsSettings {
+    pub rows: Vec<GraphicsRow>,
+    /// Every value a row can show, with its changed mark, for the width of the value column.
+    pub values: Vec<String>,
+    pub changed: bool,
 }
 
-/// Who says that a profile's setting is right.
+/// One line of the Graphics page: a group heading, a sentence over an untested group, or an option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsKind {
+    Heading,
+    Note,
+    Option,
+}
+
+/// The control an option's row shows; [`None`](GraphicsControl::None) for a row the Proton page's
+/// switches own and for a line without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsControl {
+    None,
+    Switch,
+    Picker,
+    Slider,
+}
+
+/// One line of the Graphics page, with what it shows and reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent mark of one row"
+)]
+pub struct GraphicsRow {
+    pub kind: GraphicsKind,
+    pub label: String,
+    /// The quiet line under the label: where its value comes from, the preset's value beside the
+    /// person's, and "next start".
+    pub line: String,
+    /// Why the person's change to this option cannot be used.
+    pub problem: Option<String>,
+    /// The option's name in the table of settings; empty for a heading or a note.
+    pub name: String,
+    pub control: GraphicsControl,
+    /// The value in effect as the person reads it.
+    pub value: String,
+    /// The control's stops: larp's choices, any value in effect outside them, and `default`.
+    pub choices: Vec<String>,
+    /// Index into `choices`.
+    pub chosen: usize,
+    /// A slider's stops: larp's own numeric choices, never a value between them.
+    pub stops: Vec<String>,
+    /// Each stop's place along the track in thousandths, from 0 at its left end to 1000 at its
+    /// right one.
+    pub stop_positions: Vec<i32>,
+    /// For each percent from the track's left end to its right one, the stop nearest to it: the
+    /// value a click there picks.
+    pub pick_table: Vec<String>,
+    /// Where the current value stands along the track in thousandths, or -1 for a value that is
+    /// no point of the scale (larp's default), which shows a dimmed track and no handle.
+    pub handle_position: i32,
+    /// The switch is on.
+    pub on: bool,
+    /// The values a switch gives when it is flipped on and off.
+    pub on_value: String,
+    pub off_value: String,
+    pub changed: bool,
+    /// The Proton page's switches decide this option: no control, a way there.
+    pub proton: bool,
+    pub source: Option<Source>,
+    pub next_start: bool,
+    /// The row the keyboard reaches before and after this one in [`GraphicsSettings::rows`], or -1.
+    pub next_focus: i32,
+    pub prev_focus: i32,
+}
+
+impl GraphicsSettings {
+    /// The Graphics page's lines for the options `graphics` lists, for the HDR switch's value and
+    /// the person's changes. `profile` comes with the key bindings and has no row here: 144
+    /// options.
+    #[must_use]
+    pub fn from_engine(
+        graphics: &crate::engine::preset::Graphics,
+        hdr: bool,
+        changes: &BTreeMap<String, String>,
+    ) -> Self {
+        let mut rows: Vec<GraphicsRow> = Vec::new();
+        let mut previous: Option<Heading> = None;
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for row in &graphics.rows {
+            // `profile` comes with the key bindings: the page has no row for it.
+            if row.name == "profile" {
+                continue;
+            }
+            let heading = row.option.heading;
+            if previous != Some(heading) {
+                rows.push(text_row(GraphicsKind::Heading, heading_label(heading)));
+                if is_untested(heading) {
+                    rows.push(text_row(
+                        GraphicsKind::Note,
+                        words::graphics_untested().to_owned(),
+                    ));
+                }
+                previous = Some(heading);
+            }
+            names.insert(row.name);
+            rows.push(option_row(row, hdr, &graphics.launch.unusable));
+        }
+        for change in &graphics.launch.unusable {
+            if names.contains(change.name.as_str()) || change.name == "profile" {
+                continue;
+            }
+            let mut extra = text_row(GraphicsKind::Option, change.name.clone());
+            words::source(Source::Person).clone_into(&mut extra.line);
+            extra.problem = Some(words::unusable_change(&change.name));
+            extra.name.clone_from(&change.name);
+            extra.value = changes.get(&change.name).cloned().unwrap_or_default();
+            extra.changed = true;
+            extra.source = Some(Source::Person);
+            rows.push(extra);
+        }
+        let focusable: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.kind == GraphicsKind::Option
+                    && (row.control != GraphicsControl::None || row.proton)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for (at, &index) in focusable.iter().enumerate() {
+            rows[index].prev_focus = at
+                .checked_sub(1)
+                .and_then(|before| focusable.get(before))
+                .map_or(-1, |&row| i32::try_from(row).unwrap_or(-1));
+            rows[index].next_focus = focusable
+                .get(at + 1)
+                .map_or(-1, |&row| i32::try_from(row).unwrap_or(-1));
+        }
+        let mut values: BTreeSet<String> = BTreeSet::new();
+        for row in &rows {
+            if row.kind != GraphicsKind::Option
+                || (row.control == GraphicsControl::None && !row.proton)
+            {
+                continue;
+            }
+            for choice in &row.choices {
+                let display = display_value(choice);
+                values.insert(display.clone());
+                // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
+                values.insert(format!("{display} *"));
+            }
+            if !row.value.is_empty() {
+                values.insert(row.value.clone());
+                // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
+                values.insert(format!("{} *", row.value));
+            }
+        }
+        Self {
+            rows,
+            values: values.into_iter().collect(),
+            changed: false,
+        }
+    }
+}
+
+fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
+    GraphicsRow {
+        kind,
+        label,
+        line: String::new(),
+        problem: None,
+        name: String::new(),
+        control: GraphicsControl::None,
+        value: String::new(),
+        choices: Vec::new(),
+        chosen: 0,
+        stops: Vec::new(),
+        stop_positions: Vec::new(),
+        pick_table: Vec::new(),
+        handle_position: -1,
+        on: false,
+        on_value: String::new(),
+        off_value: String::new(),
+        changed: false,
+        proton: false,
+        source: None,
+        next_start: false,
+        next_focus: -1,
+        prev_focus: -1,
+    }
+}
+
+fn option_row(
+    row: &crate::engine::preset::Row,
+    hdr: bool,
+    unusable: &[crate::engine::preset::Unusable],
+) -> GraphicsRow {
+    let next_start = row.option.next_start;
+    let (raw, display, source, changed, beside) = if row.switch_decided {
+        let raw = if hdr { "on" } else { "off" };
+        (raw.to_owned(), raw.to_owned(), Source::Proton, false, None)
+    } else {
+        match &row.value {
+            crate::engine::preset::RowValue::Preset(preset) => (
+                preset.value.clone(),
+                display_value(&preset.value),
+                source_of(preset.source),
+                false,
+                None,
+            ),
+            crate::engine::preset::RowValue::Person { value, preset } => (
+                value.clone(),
+                display_value(value),
+                Source::Person,
+                true,
+                preset.as_ref().map(|preset| display_value(&preset.value)),
+            ),
+            crate::engine::preset::RowValue::Default => {
+                let raw = default_raw(row.option);
+                (
+                    raw.to_owned(),
+                    display_value(raw),
+                    Source::Default,
+                    false,
+                    None,
+                )
+            }
+        }
+    };
+    let control = if row.switch_decided {
+        GraphicsControl::None
+    } else {
+        match row.control {
+            SettingControl::Switch => GraphicsControl::Switch,
+            SettingControl::Picker => GraphicsControl::Picker,
+            SettingControl::Slider => GraphicsControl::Slider,
+        }
+    };
+    let chosen = row
+        .choices
+        .iter()
+        .position(|choice| choice == &raw)
+        .unwrap_or(0);
+    let (stops, stop_positions, pick_table, handle_position) = slider_geometry(row, control, &raw);
+    let switch = control == GraphicsControl::Switch;
+    let on = switch && (raw == "on" || raw == "1");
+    let (on_value, off_value) = if switch {
+        let on_token = if row.choices.iter().any(|choice| choice == "on") {
+            "on"
+        } else {
+            "1"
+        };
+        let off_token = if row.choices.iter().any(|choice| choice == "off") {
+            "off"
+        } else {
+            "0"
+        };
+        (on_token.to_owned(), off_token.to_owned())
+    } else {
+        (String::new(), String::new())
+    };
+    let line = words::graphics_line(words::source(source), beside.as_deref(), next_start);
+    let problem = if row.switch_decided {
+        None
+    } else {
+        unusable
+            .iter()
+            .find(|change| change.name == row.name)
+            .map(|_| words::unusable_change(row.option.label))
+    };
+    GraphicsRow {
+        kind: GraphicsKind::Option,
+        label: row.option.label.to_owned(),
+        line,
+        problem,
+        name: row.name.to_owned(),
+        control,
+        value: display,
+        choices: row.choices.clone(),
+        chosen,
+        stops,
+        stop_positions,
+        pick_table,
+        handle_position,
+        on,
+        on_value,
+        off_value,
+        changed,
+        proton: row.switch_decided,
+        source: Some(source),
+        next_start,
+        next_focus: -1,
+        prev_focus: -1,
+    }
+}
+
+fn heading_label(heading: Heading) -> String {
+    match heading.section() {
+        Some(section) => format!(
+            "{} - {}",
+            heading.group().to_uppercase(),
+            section.to_uppercase()
+        ),
+        None => heading.group().to_uppercase(),
+    }
+}
+
+fn is_untested(heading: Heading) -> bool {
+    matches!(
+        heading,
+        Heading::Quality | Heading::Shadows | Heading::Textures | Heading::WaterAndVolumetrics
+    )
+}
+
+fn source_of(source: ListSource) -> Source {
+    match source {
+        ListSource::Larp => Source::Larp,
+        ListSource::Measured => Source::Measured,
+    }
+}
+
+fn default_raw(option: &F10) -> &'static str {
+    match option.default {
+        DefaultValue::Choice(value) => value,
+        DefaultValue::Own(_) | DefaultValue::Dynamic => "default",
+    }
+}
+
+/// Where a slider's stops and its current value stand along its track, in thousandths from the
+/// track's left end: larp's numeric choices in order, the stop nearest to each percent of the
+/// track, and the value's own place, or -1 where the value is no point of the scale (larp's
+/// default) and shows no handle. A numeric value outside larp's stops extends the scale to
+/// cover it, so the handle stands at the place its number gives it.
+fn slider_geometry(
+    row: &crate::engine::preset::Row,
+    control: GraphicsControl,
+    raw: &str,
+) -> (Vec<String>, Vec<i32>, Vec<String>, i32) {
+    if control != GraphicsControl::Slider {
+        return (Vec::new(), Vec::new(), Vec::new(), -1);
+    }
+    let stops: Vec<(String, f64)> = row
+        .option
+        .choices
+        .iter()
+        .filter_map(|choice| number(choice).map(|n| ((*choice).to_owned(), n)))
+        .collect();
+    let Some(first) = stops.first() else {
+        return (Vec::new(), Vec::new(), Vec::new(), -1);
+    };
+    let value = number(raw);
+    let mut lo = first.1;
+    let mut hi = first.1;
+    for &(_, n) in &stops {
+        lo = lo.min(n);
+        hi = hi.max(n);
+    }
+    if let Some(value) = value {
+        lo = lo.min(value);
+        hi = hi.max(value);
+    }
+    let place = |n: f64| -> i32 {
+        if hi > lo {
+            (((n - lo) / (hi - lo)) * 1000.0).round() as i32
+        } else {
+            0
+        }
+    };
+    let names: Vec<String> = stops.iter().map(|(name, _)| name.clone()).collect();
+    let positions: Vec<i32> = stops.iter().map(|&(_, n)| place(n)).collect();
+    let handle = value.map_or(-1, place);
+    // One entry for each percent of the track: the stop nearest to that place. The slider reads
+    // them from `share * 100.0`.
+    let table = (0..=100)
+        .map(|percent| {
+            let share = percent * 10;
+            let mut best = 0;
+            let mut closest = i32::MAX;
+            for (index, &position) in positions.iter().enumerate() {
+                let distance = (position - share).abs();
+                if distance < closest {
+                    closest = distance;
+                    best = index;
+                }
+            }
+            names[best].clone()
+        })
+        .collect();
+    (names, positions, table, handle)
+}
+
+fn number(value: &str) -> Option<f64> {
+    let value = value.trim_end_matches('%');
+    let value = value.strip_prefix('+').unwrap_or(value);
+    value.parse().ok()
+}
+
+/// The value as the person reads it: larp's own default marker is the word "Default".
+fn display_value(raw: &str) -> String {
+    if raw == "default" {
+        words::graphics_default_value().to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Who says that a setting's value is right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// larp's own recommendation.
@@ -688,6 +1082,10 @@ pub enum Source {
     Measured,
     /// Changed by the person.
     Person,
+    /// Neither the preset nor the person sets it: larp's own default.
+    Default,
+    /// The Proton page's switches decide this option.
+    Proton,
 }
 
 /// The logs of the game's last starts.
@@ -1093,8 +1491,8 @@ pub enum Event {
     /// Downloads the newer launcher.
     GetLauncher,
     CancelLauncher,
-    /// Indices into [`AdvancedSettings::profile`] and that setting's choices.
-    PickProfileSetting(usize, usize),
+    /// Sets the option `name` of the table of settings to `value`, as the person's single change.
+    SetGraphics(String, String),
     /// `true` only after the person confirmed it.
     SandboxOff(bool),
     /// Index into [`INTERFACE_SIZES`].
