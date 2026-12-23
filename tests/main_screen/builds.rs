@@ -66,6 +66,8 @@ fn v2() -> BuildOffer {
     BuildOffer {
         version: "v2".to_owned(),
         size: 96 << 20,
+        repair: false,
+        changed: false,
     }
 }
 
@@ -680,6 +682,8 @@ fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
                     offer: Some(BuildOffer {
                         version: "v1".to_owned(),
                         size: 96 << 20,
+                        repair: true,
+                        changed: false,
                     }),
                     ..card("Wide", Some("v1"), true)
                 },
@@ -688,7 +692,22 @@ fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
         )
     };
     let opened = Opened::new(&damaged, SIZES[0]);
-    opened.text("v1 · Installed · files missing or changed");
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        let picture = opened.headless.picture(width, height);
+        picture
+            .write(&pictures("builds").join(format!("builds-damaged-repair-{width}x{height}.ppm")));
+        let detail = opened.text("v1 · Installed · files missing or changed");
+        assert!(
+            detail.edges.right <= picture.width as f32 && detail.edges.left >= 0.0,
+            "{width}x{height}: {detail:?}"
+        );
+        opened.assert_tidy_in_view(&format!("damaged build at {width}x{height}"));
+    }
+    opened.headless.resize(SIZES[0].0, SIZES[0].1);
+    opened.settle();
     let install = opened.control("Install Wide");
     assert!(install.enabled);
     assert!(opened.control("Remove Wide").enabled);

@@ -17,8 +17,12 @@ use super::{Cause, Kind, PlayChoice, SYSTEM, Worker};
 
 /// What a game was started with.
 pub(super) struct Run {
-    /// larp's official release by its version, or a maker's build by its name and version.
+    /// larp's official release by its version, a maker's build by its name and version, or the
+    /// larp of a repository link by its host and owner and its version.
     pub(super) larp: String,
+    /// The same for the copied report, which leaves the link out: a larp from a repository is
+    /// named by its version and marked as not the official release there.
+    pub(super) report_larp: String,
     /// It is larp's official release, the only one the known fixes are written for.
     pub(super) official: bool,
     pub(super) proton: String,
@@ -211,7 +215,7 @@ impl Worker {
         }
         let card = crashed.run.card.as_ref().map(watch::Card::from);
         let about = About {
-            larp: &crashed.run.larp,
+            larp: &crashed.run.report_larp,
             proton: &crashed.run.proton,
             card: card.as_ref(),
         };

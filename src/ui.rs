@@ -9,6 +9,7 @@ mod pages;
 mod portal;
 mod saves;
 mod screen;
+mod sources;
 mod steam;
 mod storage;
 mod view;
@@ -43,9 +44,10 @@ pub use screen::{
     GraphicsNotice, GraphicsRow, GraphicsSettings, INTERFACE_SIZES, LauncherAction, LogLines,
     LogText, Logs, Match, ModAction, ModCard, ModWarning, Mods, More, NewLauncher, Offer, Offered,
     Origin, Page, Phase, Picture, Platform, Progress, ProtonBuild, ProtonSettings, ProtonSwitch,
-    Readiness, Reason, Run, Running, Screen, Section, Slot, Source, Spot, Stage, SteamLine,
-    SteamPage, Step, StorageBuild, StorageClear, StorageKind, StorageLine, StoragePage,
-    StoragePart, TO_COME, UntestedCard, UpdateSettings, Variable, Which, WindowSettings,
+    Readiness, Reason, Run, Running, Screen, Section, Slot, Source, SourceKind, SourceRow,
+    SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
+    StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard, UpdateSettings,
+    Variable, Which, WindowSettings,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

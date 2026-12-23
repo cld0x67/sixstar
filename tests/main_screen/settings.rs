@@ -15,7 +15,7 @@ use crate::opened::Opened;
 
 /// What stands before a part's own words: the rail with the launcher's version, the title, and
 /// the list of Settings with its three groups. The places that are still to come are not there.
-const HEAD: [&str; 21] = [
+const HEAD: [&str; 22] = [
     "SIXSTAR",
     "Launcher 0.1.0",
     "Play",
@@ -29,6 +29,7 @@ const HEAD: [&str; 21] = [
     "Proton",
     "Folders",
     "Updates",
+    "Sources",
     "Advanced",
     "Storage",
     "WINDOW",
@@ -58,11 +59,12 @@ const FAULT: &str = "Internal error. Send the report from Logs.";
 type Reports = Vec<(&'static str, Event)>;
 
 /// The parts the list of Settings names, top to bottom.
-pub(crate) const LISTED: [Section; 9] = [
+pub(crate) const LISTED: [Section; 10] = [
     Section::Graphics,
     Section::Proton,
     Section::Folders,
     Section::Updates,
+    Section::Sources,
     Section::Advanced,
     Section::Storage,
     Section::AddToSteam,
