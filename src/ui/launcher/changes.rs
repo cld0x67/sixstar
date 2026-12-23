@@ -1,7 +1,7 @@
 //! The question about settings changed in the game: reading larp's files for the save set the
 //! next start uses, keeping the changed values and putting SixStar's back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -70,6 +70,8 @@ pub(super) struct Work {
     /// The window came to the front: look once more, for a game that changed the files outside
     /// it or for changes in them.
     recheck: bool,
+    /// Play was pressed while a look at larp's files ran: start it once the look has answered.
+    play_waiting: bool,
     epoch: u64,
 }
 
@@ -81,10 +83,18 @@ pub(super) enum Answer {
 }
 
 impl Worker {
-    /// A game ended: ask about its changes once more.
+    /// A game ended, or a save set, restore or import changed the files: ask about its changes
+    /// once more, and let Play wait for the look.
     pub(super) fn changes_ended(&mut self) {
         self.changes.dismissed = None;
         self.changes.ask_again = true;
+    }
+
+    /// Whether a look at larp's files runs now: Play waits for it, as it does at the start.
+    pub(super) fn wait_for_look(&mut self) -> bool {
+        let under_way = self.changes.in_flight.is_some();
+        self.changes.play_waiting = under_way;
+        under_way
     }
 
     /// Escape on the changed-in-game question: silent until the next game or opening.
@@ -249,6 +259,10 @@ impl Worker {
             self.changes.known.clear();
             self.changes.open.clear();
         }
+        if self.changes.play_waiting {
+            self.changes.play_waiting = false;
+            self.begin(play::Kind::Game);
+        }
     }
 
     /// Takes the answer of Keep or Go back.
@@ -259,6 +273,7 @@ impl Worker {
         self.changes.answered = None;
         match answered {
             Answered::Kept(Ok(changes)) => {
+                let answered: BTreeSet<String> = changes.keys().cloned().collect();
                 let before: Vec<(String, Option<String>)> = changes
                     .keys()
                     .map(|name| (name.clone(), self.more.profile_switches.get(name).cloned()))
@@ -296,7 +311,7 @@ impl Worker {
                     self.changes.error = None;
                     self.changes.last_checked = None;
                     self.changes.dismissed = None;
-                    self.record_files();
+                    self.record_files(&answered);
                 }
             }
             Answered::Restored(Ok(())) => {
@@ -404,7 +419,7 @@ impl Worker {
         Some((Key { set, inputs }, settings))
     }
 
-    fn data_claimed(&mut self) -> Option<DataFolder> {
+    pub(super) fn data_claimed(&mut self) -> Option<DataFolder> {
         self.state.as_mut()?.judge().ok()
     }
 
@@ -460,13 +475,38 @@ impl Worker {
     }
 
     /// Records larp's files as they are, once the settings with the person's kept changes were
-    /// saved. A refusal leaves the record as it was, so the next start asks again.
-    fn record_files(&mut self) {
+    /// saved. `answered` holds the options the person answered Keep for. A refusal leaves the
+    /// record as it was, so the next start asks again.
+    fn record_files(&mut self, answered: &BTreeSet<String>) {
+        let result = self.with_files_target(|target| target.record_files(answered));
+        if let Err(error) = result {
+            self.log("the record of the game's settings files", &error);
+        }
+    }
+
+    /// Records the file's value of the one option `name` as settled, so that the next start gives
+    /// larp SixStar's value over the game's change. A refusal leaves the record as it was.
+    pub(super) fn settle_files(&mut self, name: &str) -> Result<(), GraphicsError> {
+        self.with_files_target(|target| target.settle(name))
+    }
+
+    /// Runs `read` on the target of larp's files for the next start, from the settings now in
+    /// memory and the data folder they name.
+    fn with_files_target<T>(
+        &mut self,
+        read: impl FnOnce(&Target<'_>) -> Result<T, GraphicsError>,
+    ) -> Result<T, GraphicsError> {
         let Some((_, settings)) = self.current_settings() else {
-            return;
+            return Err(GraphicsError::File {
+                path: self.data_folder().unwrap_or_default(),
+                reason: "the settings are not open".to_owned(),
+            });
         };
         let Some(data) = self.data_claimed() else {
-            return;
+            return Err(GraphicsError::File {
+                path: self.data_folder().unwrap_or_default(),
+                reason: "the data folder is not open".to_owned(),
+            });
         };
         let computer = self.computer();
         let preset = Self::preset_of(self.updates.as_ref(), &computer, &settings);
@@ -477,21 +517,14 @@ impl Worker {
             &settings,
             self.updates.as_deref(),
         );
-        let result = (|| -> Result<(), GraphicsError> {
-            let saves =
-                Saves::open(data.clone(), &settings).map_err(|error| GraphicsError::File {
-                    path: data.path().to_owned(),
-                    reason: error.to_string(),
-                })?;
-            let root = saves.root();
-            let title = saves.id();
-            Target::new(data.path(), &root, title, &settings, &preset)
-                .with_own(&own)
-                .record_files()
-        })();
-        if let Err(error) = result {
-            self.log("the record of the game's settings files", &error);
-        }
+        let saves = Saves::open(data.clone(), &settings).map_err(|error| GraphicsError::File {
+            path: data.path().to_owned(),
+            reason: error.to_string(),
+        })?;
+        let root = saves.root();
+        let title = saves.id();
+        let target = Target::new(data.path(), &root, title, &settings, &preset).with_own(&own);
+        read(&target)
     }
 }
 
@@ -552,5 +585,71 @@ pub(super) fn read_import(
         Ok(import) => Ok(import),
         Err(export::ImportError::TooLarge) => Err(words::ImportProblem::TooLarge),
         Err(export::ImportError::NotText) => Err(words::ImportProblem::NotSettings),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::engine::hardware::Report;
+    use crate::engine::list::Lists;
+    use crate::engine::update::Updates;
+    use crate::ui::launcher::tests::{home_folders, parts_on};
+    use crate::ui::screen::Event;
+
+    /// F3: Play pressed while the window looks at larp's files waits for the look and starts once
+    /// it has answered.
+    #[test]
+    fn play_waits_for_a_look_at_the_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, _) = home_folders(root);
+        let updates = Arc::new(
+            Updates::start(
+                Lists::open(&folders.config),
+                &folders.config,
+                None,
+                false,
+                |_| {},
+            )
+            .unwrap(),
+        );
+        let parts = parts_on(root, folders, updates);
+        let (sender, receiver) = mpsc::channel();
+        let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+        worker.open_state();
+        // The window opens with the automatic pick and no report: no look at the files runs yet.
+        worker.show();
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        });
+        let (key, _) = worker.current_settings().expect("the settings are open");
+        worker.changes.epoch = 1;
+        worker.changes.in_flight = Some(1);
+        worker.changes.pending_key = Some(key.clone());
+        worker.changes.last_checked = Some(key.clone());
+        worker.event(Event::Play);
+        assert!(worker.job.is_none(), "Play started before the look ended");
+        assert!(worker.changes.play_waiting);
+        worker.changes_checked(1, &key, Some(Vec::new()));
+        assert!(worker.job.is_some(), "Play did not start after the look");
+        while worker.job.is_some() {
+            let message = receiver
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the job's answer");
+            if let Message::Job(number, told) = message {
+                worker.told(number, told);
+            }
+        }
     }
 }

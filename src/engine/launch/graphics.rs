@@ -312,7 +312,9 @@ impl<'a> Target<'a> {
                     entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
                 }
                 Action::LeftAlone | Action::Keep | Action::Write(_) | Action::Launch(_) => {
-                    entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    if !state.keep_record {
+                        entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    }
                 }
             }
         }
@@ -322,13 +324,16 @@ impl<'a> Target<'a> {
 
     /// Records the files as they are now: the value of every offered option as larp's files hold
     /// it. Called once the settings with the kept single changes are saved, so a value whose save
-    /// failed never enters the record as a settled value.
+    /// failed never enters the record as a settled value. An option in `answered` is recorded as
+    /// the person's answer to the changed-in-game question; every other option whose file already
+    /// held SixStar's value while the record held another keeps the record's old entry, so that
+    /// going back to an earlier preset asks instead of overwriting the game's value.
     ///
     /// # Errors
     ///
     /// [`Error::Busy`] while a game runs, or an [`Error::File`] when the files or the record
     /// cannot be read or written.
-    pub fn record_files(&self) -> Result<(), Error> {
+    pub fn record_files(&self, answered: &BTreeSet<String>) -> Result<(), Error> {
         let layout = self.layout()?;
         let _lock = self.game_lock()?;
         let (files, record) = read_snapshot(&layout, self.data_folder)?;
@@ -336,7 +341,32 @@ impl<'a> Target<'a> {
         let states = classify(&files, &record, self.settings, self.preset, &own);
         let mut entries = record.entries.clone();
         for state in &states {
+            if state.keep_record && !answered.contains(state.allowed.name) {
+                continue;
+            }
             entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+        }
+        write_record(&layout, self.data_folder, &record, &entries)?;
+        Ok(())
+    }
+
+    /// Records the file's value of the one option `name` as settled, so that the next start gives
+    /// larp SixStar's value over it: the person asked for that value by name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`] while a game runs, or an [`Error::File`] when the files or the record
+    /// cannot be read or written.
+    pub fn settle(&self, name: &str) -> Result<(), Error> {
+        let layout = self.layout()?;
+        let _lock = self.game_lock()?;
+        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let own = self.own_list();
+        let mut entries = record.entries.clone();
+        for state in classify(&files, &record, self.settings, self.preset, &own) {
+            if state.allowed.name == name {
+                entries.insert(name.to_owned(), state.file_value);
+            }
         }
         write_record(&layout, self.data_folder, &record, &entries)?;
         Ok(())
@@ -386,7 +416,9 @@ impl<'a> Target<'a> {
                     }
                 }
                 Action::LeftAlone | Action::Keep | Action::Write(_) | Action::Launch(_) => {
-                    entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    if !state.keep_record {
+                        entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    }
                 }
             }
         }
@@ -499,15 +531,21 @@ fn prepare_inner(
         match &state.action {
             Action::Open => {}
             Action::LeftAlone | Action::Keep => {
-                entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                if !state.keep_record {
+                    entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                }
             }
             Action::Launch(place) => {
                 routes.insert(allowed.name, *place);
-                entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                if !state.keep_record {
+                    entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                }
             }
             Action::Write(value) => {
                 apply_write(&mut files, f10, value);
-                entries.insert(allowed.name.to_owned(), record_value(f10, &defaults, value));
+                if !state.keep_record {
+                    entries.insert(allowed.name.to_owned(), record_value(f10, &defaults, value));
+                }
                 if let Some(text) = written_text(f10, value) {
                     listed[kind_index(f10.saved)].push((f10.key.to_owned(), text));
                 }
@@ -948,6 +986,9 @@ struct OptionState {
     file_value: String,
     effective: Option<String>,
     open: Option<Change>,
+    /// The file already held SixStar's value while the record held another: the record keeps its
+    /// old entry, so a value changed in the game stays one until it is answered.
+    keep_record: bool,
 }
 
 fn classify(
@@ -978,6 +1019,9 @@ fn classify(
         let recorded_canonical = recorded.as_deref().map(|text| canonical_file(f10, text));
         let effective_value = effective.get(allowed.name).cloned();
         let effective_canonical = effective_canonical(f10, &defaults, effective_value.as_deref());
+        let keep_record = recorded_canonical
+            .as_ref()
+            .is_some_and(|recorded| *recorded != file_value && file_value == effective_canonical);
         let changed = match &recorded_canonical {
             Some(recorded) => file_value != *recorded && file_value != effective_canonical,
             None => file_value != default && file_value != effective_canonical,
@@ -1029,6 +1073,7 @@ fn classify(
             file_value,
             effective: effective_value,
             open,
+            keep_record,
         });
     }
     states

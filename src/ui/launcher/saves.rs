@@ -103,6 +103,10 @@ pub(super) struct Answer {
     title: Option<u32>,
     choice: bool,
     notice: Option<String>,
+    /// A restore, a switch of the save set or another write into the set in use: the window looks
+    /// at larp's files again before Play starts with them. A plain backup changes no file the
+    /// start reads.
+    moved_files: bool,
 }
 
 struct Job {
@@ -125,6 +129,10 @@ impl Job {
             title,
             choice: matches!(self.action, SaveAction::Private(_)),
             notice,
+            moved_files: !matches!(
+                self.action,
+                SaveAction::Backup | SaveAction::Refresh | SaveAction::Automatic(_)
+            ),
         }
     }
 
@@ -680,6 +688,10 @@ impl Worker {
             self.saves.notice = answer.notice;
         }
         self.screen.saves.notice.clone_from(&self.saves.notice);
+        if answer.moved_files {
+            // Restored, imported or moved files can hold other settings than the record.
+            self.changes_ended();
+        }
     }
 
     pub(super) fn starting_game(&mut self, title: u32) -> bool {

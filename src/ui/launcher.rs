@@ -2364,6 +2364,9 @@ impl Worker {
         if self.job.is_some() || self.ready_to_begin(kind).is_some() {
             return;
         }
+        if kind.is_game() && self.wait_for_look() {
+            return;
+        }
         let Some(updates) = self.updates.clone() else {
             return;
         };

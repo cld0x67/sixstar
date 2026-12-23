@@ -1436,3 +1436,396 @@ fn a_newer_launchers_profile_fields_survive_recommended_and_reselecting() {
     assert_eq!(saved["profile"]["name"], "very-high", "{saved}");
     assert_eq!(saved["profile"]["source"], "hardware", "{saved}");
 }
+
+fn settings_file_last(home: &Home, key: &str) -> Option<String> {
+    let text = fs::read_to_string(title_folder(home).join("settings.ini")).ok()?;
+    text.lines()
+        .rfind(|line| line.trim_start().starts_with(key))
+        .map(|line| line.trim().to_owned())
+}
+
+/// F2: a value changed in larp's menu stays a change when a later preset wants the same value.
+/// Walking the review's four starts, answering Keep or Go back then asks nothing twice.
+#[test]
+fn a_preset_with_the_games_value_leaves_it_to_ask_on_the_way_back() {
+    for keep_answer in [true, false] {
+        let home = Home::new("presets-games-value");
+        let mut settings = picked(&home);
+        settings.profile = Profile::named("balanced".to_owned());
+        keep(&home, &settings);
+        let settings_file = title_folder(&home).join("settings.ini");
+        let record_file = record_folder(&home).join("graphics.json");
+        let marker = home.root.join("ran-once");
+        say(
+            &home,
+            "stand-in.sh",
+            &format!(
+                "if [ ! -e '{m}' ]; then\n  touch '{m}'\n  printf 'upscaler_mode = quality\\n' \
+                 >> '{f}'\nfi\nexit 0",
+                m = marker.display(),
+                f = settings_file.display(),
+            ),
+        );
+        let mut run = Run::start_with(&home, &check(), parts());
+        ready(&mut run);
+        run.saves_read();
+        // Start 1: Balanced writes balanced; the menu changes it to quality.
+        run.handle(Event::Play);
+        run.until("the question after the first game", |screen| {
+            screen.changes.showing
+                && screen.changes.rows.iter().any(|row| {
+                    row.label == "Upscaler mode"
+                        && row.sixstar == "balanced"
+                        && row.game == "quality"
+                })
+        });
+        // Step 2: Escape closes the question.
+        run.handle(Event::DismissChanges);
+        run.until("dismissed", |screen| !screen.changes.showing);
+
+        // Start 2: High, whose value is also quality, keeps the old record entry.
+        run.handle(Event::PickProfile(3));
+        run.until("High chosen", |screen| screen.picture.chosen == 3);
+        run.saves_read();
+        run.handle(Event::Play);
+        run.until("the High game ended", |screen| {
+            screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+        });
+        let record = fs::read_to_string(&record_file).expect("the record");
+        assert!(
+            record.contains("\"LARP_UPSCALER_SCALE\":\"balanced\""),
+            "the High start recorded the menu's value: {record}"
+        );
+
+        // Start 3: back on Balanced the start asks instead of overwriting.
+        run.handle(Event::PickProfile(2));
+        run.until("Balanced chosen", |screen| screen.picture.chosen == 2);
+        run.saves_read();
+        run.handle(Event::Play);
+        let shown = run.until("the question on the way back", |screen| {
+            screen.changes.showing
+                && screen.changes.rows.iter().any(|row| {
+                    row.label == "Upscaler mode"
+                        && row.sixstar == "balanced"
+                        && row.game == "quality"
+                })
+        });
+        assert_eq!(
+            shown
+                .changes
+                .rows
+                .iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Upscaler mode"],
+            "another setting came to the question"
+        );
+        assert_eq!(
+            settings_file_last(&home, "upscaler_mode").as_deref(),
+            Some("upscaler_mode = quality"),
+            "the start overwrote the menu's value"
+        );
+        if keep_answer {
+            run.handle(Event::KeepChanges);
+        } else {
+            run.handle(Event::RestoreChanges);
+        }
+        run.until("answered", |screen| {
+            !screen.changes.showing && screen.changes.rows.is_empty()
+        });
+        let expected = if keep_answer {
+            "upscaler_mode = quality"
+        } else {
+            "upscaler_mode = balanced"
+        };
+        assert_eq!(
+            settings_file_last(&home, "upscaler_mode").as_deref(),
+            Some(expected)
+        );
+        if keep_answer {
+            assert_eq!(
+                home.settings()
+                    .profile_switches
+                    .get("LARP_UPSCALER_SCALE")
+                    .map(String::as_str),
+                Some("quality")
+            );
+            let record = fs::read_to_string(&record_file).expect("the record");
+            assert!(
+                record.contains("\"LARP_UPSCALER_SCALE\":\"quality\""),
+                "Keep did not record the kept value: {record}"
+            );
+            // Back to the preset's own value: the answered change is gone for good.
+            run.handle(Event::SetGraphics(
+                "LARP_UPSCALER_SCALE".to_owned(),
+                "balanced".to_owned(),
+            ));
+            run.until("the page value cleared", |screen| {
+                !screen.more.graphics.has_changes
+            });
+        } else {
+            let record = fs::read_to_string(&record_file).expect("the record");
+            assert!(
+                record.contains("\"LARP_UPSCALER_SCALE\":\"balanced\""),
+                "Go back did not record SixStar's value: {record}"
+            );
+        }
+
+        // Start 4: one change answered once is not asked again; Balanced writes its value.
+        run.saves_read();
+        run.handle(Event::Play);
+        run.until("the answered game ended", |screen| {
+            screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+        });
+        assert_eq!(
+            settings_file_last(&home, "upscaler_mode").as_deref(),
+            Some("upscaler_mode = balanced")
+        );
+        drop(run);
+    }
+}
+
+/// F3: an import changes which settings differ from larp's files, so the window looks at them
+/// again even when the person closed an earlier question with Escape.
+#[test]
+fn an_import_looks_at_larps_files_again() {
+    let home = Home::new("presets-import-look");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    say(&home, "stand-in.sh", "exit 0");
+    let settings_file = title_folder(&home).join("settings.ini");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the first game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("gamma = 12\n");
+    fs::write(&settings_file, &text).expect("write the game's change");
+    run.launcher.came_to_front();
+    run.until("the question", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    run.handle(Event::DismissChanges);
+    run.until("dismissed", |screen| !screen.changes.showing);
+    let file = home.root.join("import.ini");
+    fs::write(
+        &file,
+        "[larp-settings]\nformat = larp-settings\nversion = 1\n\n[settings]\ngamma = 15\n",
+    )
+    .expect("write the import file");
+    run.handle(Event::Import);
+    run.until("the typed import path", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::ImportPath { .. }))
+    });
+    run.handle(Event::ImportPath(file.to_string_lossy().into_owned()));
+    run.until("the import line", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Imported 1 setting!" && !notice.failed)
+    });
+    let shown = run.until("the question after the import", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.sixstar == "15" && row.game == "12")
+    });
+    assert_eq!(
+        shown
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Imported 1 setting!")
+    );
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get("gamma")
+            .map(String::as_str),
+        Some("15")
+    );
+}
+
+/// F4: UPDATE, SAVE AS and RENAME carry settings this launcher's table does not take, and the
+/// export leaves them out.
+#[test]
+fn own_preset_operations_carry_unknown_settings_and_export_leaves_them_out() {
+    let home = Home::new("presets-f4-unknowns");
+    keep(&home, &picked(&home));
+    let path = home.folders().config.join("settings.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings")).expect("the settings file");
+    saved["own_presets"] = serde_json::json!([{
+        "name": "Mine",
+        "settings": {
+            "gamma": "15",
+            "future_option": "kept",
+            "LARP_FRAME_RATE": "abc",
+            "LARP_DLSS_PATH": "C:\\x.dll",
+            "sandbox_off": "true"
+        },
+        "future_entry": "kept"
+    }]);
+    saved["profile"] = serde_json::json!({"kind": "own", "name": "Mine"});
+    saved["profile_switches"] = serde_json::json!({
+        "gamma": "20",
+        "future_change": "from-single",
+        "LARP_DLSS_PATH": "D:\\single.dll"
+    });
+    fs::write(&path, serde_json::to_vec(&saved).expect("the settings"))
+        .expect("write the settings file");
+    let mut run = Run::start_with(&home, &check(), parts());
+    run.until("the own preset", |screen| {
+        screen.more.graphics.own.as_deref() == Some("Mine")
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "gamma")
+    });
+
+    // SAVE AS carries the preset's and the single changes' unknown names into the new preset.
+    run.handle(Event::OpenSavePreset);
+    run.until("the save form", |screen| {
+        form_of(screen) == Some(GraphicsForm::Save { refused: None })
+    });
+    run.handle(Event::SubmitPreset("New".to_owned()));
+    run.until("the saved preset", |screen| {
+        form_of(screen).is_none() && screen.more.graphics.own.as_deref() == Some("New")
+    });
+    let expected = [
+        ("gamma", "20"),
+        ("future_option", "kept"),
+        ("LARP_FRAME_RATE", "abc"),
+        ("LARP_DLSS_PATH", "D:\\single.dll"),
+        ("sandbox_off", "true"),
+        ("future_change", "from-single"),
+    ];
+    let after_save = home.settings();
+    assert_eq!(after_save.profile, Profile::own("New".to_owned()));
+    let new = after_save
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "New")
+        .expect("the new preset");
+    for (name, value) in expected {
+        assert_eq!(
+            new.settings.get(name).map(String::as_str),
+            Some(value),
+            "save as: {name}"
+        );
+    }
+    assert!(after_save.profile_switches.is_empty());
+
+    // UPDATE keeps the unknown names in the preset while taking the page's value.
+    run.handle(Event::SetGraphics("gamma".to_owned(), "25".to_owned()));
+    run.until("the page change", |screen| {
+        screen.more.graphics.has_changes
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "gamma" && row.value == "25")
+    });
+    run.handle(Event::UpdatePreset);
+    run.until("the updated preset", |screen| {
+        !screen.more.graphics.has_changes && screen.more.graphics.own.as_deref() == Some("New")
+    });
+    let after_update = home.settings();
+    let updated = after_update
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "New")
+        .expect("the updated preset");
+    assert_eq!(
+        updated.settings.get("gamma").map(String::as_str),
+        Some("25")
+    );
+    for (name, value) in [
+        ("future_option", "kept"),
+        ("LARP_FRAME_RATE", "abc"),
+        ("LARP_DLSS_PATH", "D:\\single.dll"),
+        ("sandbox_off", "true"),
+        ("future_change", "from-single"),
+    ] {
+        assert_eq!(
+            updated.settings.get(name).map(String::as_str),
+            Some(value),
+            "update: {name}"
+        );
+    }
+
+    // RENAME keeps the preset and its unknown settings, with its future fields.
+    run.handle(Event::OpenRenamePreset);
+    run.until("the rename form", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::Rename { .. }))
+    });
+    run.handle(Event::SubmitPreset("Renamed".to_owned()));
+    run.until("the renamed preset", |screen| {
+        form_of(screen).is_none() && screen.more.graphics.own.as_deref() == Some("Renamed")
+    });
+    let renamed = home.settings();
+    assert_eq!(renamed.profile, Profile::own("Renamed".to_owned()));
+    let preset = renamed
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "Renamed")
+        .expect("the renamed preset");
+    for (name, value) in [
+        ("future_option", "kept"),
+        ("LARP_FRAME_RATE", "abc"),
+        ("LARP_DLSS_PATH", "D:\\single.dll"),
+        ("sandbox_off", "true"),
+        ("future_change", "from-single"),
+    ] {
+        assert_eq!(
+            preset.settings.get(name).map(String::as_str),
+            Some(value),
+            "rename: {name}"
+        );
+    }
+
+    // The export leaves those names out.
+    let target = home.root.join("export.ini");
+    run.handle(Event::Export);
+    run.until("the typed export path", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::ExportPath { .. }))
+    });
+    run.handle(Event::ExportPath(target.to_string_lossy().into_owned()));
+    run.until("the export line", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| !notice.failed)
+    });
+    let text = fs::read_to_string(&target).expect("the exported file");
+    assert!(text.contains("gamma = 25"), "{text}");
+    for name in [
+        "future_option",
+        "future_change",
+        "LARP_DLSS_PATH",
+        "sandbox_off",
+        "frame_rate = abc",
+    ] {
+        assert!(!text.contains(name), "{name} in {text}");
+    }
+}

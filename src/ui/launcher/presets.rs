@@ -290,6 +290,8 @@ impl Worker {
                     failed: false,
                 });
                 self.changed(Spot::Preset);
+                // Imported values change which settings differ from the game's files.
+                self.changes_ended();
             }
             Err(problem) => {
                 self.graphics_notice = Some(GraphicsNotice {
