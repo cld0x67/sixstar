@@ -5,15 +5,18 @@
 #[path = "support/minisign.rs"]
 mod minisign_support;
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use aws_lc_rs::digest;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use sixstar::engine::builds;
-use sixstar::engine::fetch::Cancel;
+use sixstar::engine::fetch::{Cancel, Kind, Sha256};
 use sixstar::engine::launch;
 use sixstar::engine::list::{Accepted, Build, Lists, System};
 use sixstar::engine::state::{DataFolder, Folders, Settings, State};
@@ -151,36 +154,94 @@ impl Version {
     }
 }
 
-fn version(data: &Path, package: &str, version_name: &str, files: &[(&str, usize)]) -> Version {
-    let folder = data.join("tools").join(package).join(version_name);
-    fs::create_dir_all(&folder).expect("make the version folder");
+/// The record the fetch part writes beside a version's files, as a test reads it back. The fetch
+/// part's own `Record` is out of a test's reach.
+#[derive(Deserialize)]
+struct ReadRecord {
+    sha256: Sha256,
+    kind: Kind,
+    entries: Vec<(OsString, ReadEntry)>,
+}
+
+#[derive(Deserialize)]
+enum ReadEntry {
+    Folder,
+    File {
+        size: u64,
+        sha256: Sha256,
+        executable: bool,
+    },
+    Link {
+        target: OsString,
+    },
+}
+
+fn sha256_of(bytes: &[u8]) -> Sha256 {
+    let sum = digest::digest(&digest::SHA256, bytes);
+    let mut out = [0; 32];
+    out.copy_from_slice(sum.as_ref());
+    Sha256::from(out)
+}
+
+/// Writes the files of one version below `folder/files` and its record beside them as the fetch
+/// part writes one, then reads the record back. Returns the bytes of the record and of the files.
+fn write_version(folder: &Path, sha256: Sha256, files: &[(&str, usize)]) -> (u64, u64) {
+    fs::create_dir_all(folder.join("files")).expect("make the version folder");
     let mut entries = Vec::new();
     let mut file_bytes = 0_u64;
-    for (name, len) in files {
-        let path = folder.join("files").join(name);
-        write_file(&path, &vec![b'x'; *len]);
-        file_bytes += *len as u64;
+    for &(name, len) in files {
+        let content = vec![b'x'; len];
+        write_file(&folder.join("files").join(name), &content);
+        file_bytes += len as u64;
         entries.push(json!([
-            name,
+            OsString::from(name),
             {
                 "File": {
-                    "size": *len as u64,
-                    "sha256": "22".repeat(32),
+                    "size": len as u64,
+                    "sha256": sha256_of(&content),
                     "executable": false,
                 }
             }
         ]));
     }
     let record = json!({
-        "sha256": "33".repeat(32),
-        "kind": "Zip",
+        "sha256": sha256,
+        "kind": Kind::Zip,
         "entries": entries,
     });
-    let record_bytes = serde_json::to_vec(&record).expect("the record as JSON");
-    fs::write(folder.join("record.json"), &record_bytes).expect("write the record");
+    let bytes = serde_json::to_vec(&record).expect("the record as JSON");
+    let read: ReadRecord = serde_json::from_slice(&bytes).expect("the record reads back");
+    assert_eq!(read.sha256, sha256);
+    assert_eq!(read.kind, Kind::Zip);
+    assert_eq!(read.entries.len(), files.len());
+    for ((name, entry), &(file, len)) in read.entries.iter().zip(files) {
+        assert_eq!(name, &OsString::from(file), "an entry's name");
+        match entry {
+            ReadEntry::File {
+                size,
+                sha256: sum,
+                executable,
+            } => {
+                assert_eq!(*size, len as u64);
+                assert_eq!(*sum, sha256_of(&vec![b'x'; len]));
+                assert!(!executable);
+            }
+            ReadEntry::Folder => panic!("a folder entry for {file}"),
+            ReadEntry::Link { target } => {
+                panic!("a link entry for {file} to {}", target.display());
+            }
+        }
+    }
+    fs::write(folder.join("record.json"), &bytes).expect("write the record");
+    (bytes.len() as u64, file_bytes)
+}
+
+fn version(data: &Path, package: &str, version_name: &str, files: &[(&str, usize)]) -> Version {
+    let folder = data.join("tools").join(package).join(version_name);
+    let (record, file_bytes) = write_version(&folder, Sha256::from([0x33; 32]), files);
     Version {
         path: folder,
-        record: record_bytes.len() as u64,
+        record,
         files: file_bytes,
     }
 }
@@ -200,19 +261,8 @@ fn install_build(data: &Path, build: &Build, version: &str, files: &[(&str, usiz
     let source = builds::Source::of(build);
     let maker = data.join("tools").join(format!("maker-{}", source.key()));
     let slot = maker.join(version);
-    let mut file_bytes = 0_u64;
-    for (name, len) in files {
-        write_file(&slot.join("files").join(name), &vec![b'x'; *len]);
-        file_bytes += *len as u64;
-    }
-    let sha = "a".repeat(64);
-    let record = serde_json::to_vec(&json!({
-        "sha256": &sha,
-        "kind": "Zip",
-        "entries": [],
-    }))
-    .expect("the record as JSON");
-    fs::write(slot.join("record.json"), &record).expect("write the record");
+    let sha = Sha256::from([0xaa; 32]);
+    let (record, file_bytes) = write_version(&slot, sha, files);
     let marker = maker.join(".installed.json");
     let installed = serde_json::to_vec(&json!({
         "source": &source,
@@ -220,14 +270,14 @@ fn install_build(data: &Path, build: &Build, version: &str, files: &[(&str, usiz
         "published": 100,
         "fraction": "",
         "alternate": false,
-        "sha256": &sha,
+        "sha256": sha,
     }))
     .expect("the installed record as JSON");
     fs::write(&marker, &installed).expect("write the installed record");
     Built {
         maker,
         slot,
-        slot_bytes: record.len() as u64 + file_bytes,
+        slot_bytes: record + file_bytes,
         marker,
         marker_bytes: installed.len() as u64,
     }
@@ -738,6 +788,111 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
     assert_eq!(after.total, before.total - freed);
 }
 
+#[test]
+fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() {
+    let scratch = Scratch::new("unreadable-record");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let build = fast_build();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+
+    // A record file that cannot be read: damaged bytes, and a newer SixStar's shape.
+    let damaged_record = b"{ not a record";
+    let damaged = data.join("tools/larp/v1.2.8");
+    write_file(&damaged.join("files/bin/larp.exe"), &[b'x'; 10]);
+    write_file(&damaged.join("record.json"), damaged_record);
+
+    let newer_record = br#"{"format":2,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","files":[]}"#;
+    let newer = data.join("tools/larp/v1.2.7");
+    write_file(&newer.join("files/bin/larp.exe"), &[b'x'; 11]);
+    write_file(&newer.join("record.json"), newer_record);
+
+    let damaged_proton_record = b"not json";
+    let damaged_proton = data.join("tools/proton/GE-Proton11-10");
+    write_file(&damaged_proton.join("files/proton"), &[b'x'; 7]);
+    write_file(&damaged_proton.join("record.json"), damaged_proton_record);
+
+    let damaged_build_record = b"{}";
+    let damaged_build = built.maker.join("v0");
+    write_file(&damaged_build.join("files/bin/run.exe"), &[b'x'; 5]);
+    write_file(&damaged_build.join("record.json"), damaged_build_record);
+
+    // No record file with a files folder: a cut-off unpacking goes whole.
+    let cut_off = data.join("tools/larp/v1.2.5");
+    write_file(&cut_off.join("files/bin/larp.exe"), &[b'x'; 13]);
+
+    let old = version(&data, "larp", "v1.2.0", &[("bin/larp.exe", 6)]);
+
+    let before = measure_quiet(&data, &context);
+    let damaged_bytes = damaged_record.len() as u64 + 10;
+    let newer_bytes = newer_record.len() as u64 + 11;
+    let damaged_proton_bytes = damaged_proton_record.len() as u64 + 7;
+    let damaged_build_bytes = damaged_build_record.len() as u64 + 5;
+    assert_eq!(
+        part_bytes(&before, Part::GameData),
+        damaged_bytes + newer_bytes + damaged_build_bytes + built.slot_bytes + built.marker_bytes
+    );
+    assert_eq!(part_bytes(&before, Part::Proton), damaged_proton_bytes);
+    assert_eq!(
+        part_bytes(&before, Part::DownloadedUpdates),
+        old.bytes() + 13
+    );
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old.bytes() + 13);
+    assert_eq!(
+        cleared.stayed,
+        vec![
+            Stayed {
+                path: PathBuf::from("tools/larp/v1.2.7"),
+                why: Reason::UnreadableRecord,
+            },
+            Stayed {
+                path: PathBuf::from("tools/larp/v1.2.8"),
+                why: Reason::UnreadableRecord,
+            },
+            Stayed {
+                path: PathBuf::from(format!(
+                    "tools/maker-{}/v0",
+                    builds::Source::of(&build).key()
+                )),
+                why: Reason::UnreadableRecord,
+            },
+            Stayed {
+                path: PathBuf::from("tools/proton/GE-Proton11-10"),
+                why: Reason::UnreadableRecord,
+            },
+        ]
+    );
+    assert!(damaged.join("files/bin/larp.exe").is_file());
+    assert!(newer.join("files/bin/larp.exe").is_file());
+    assert!(damaged_proton.join("files/proton").is_file());
+    assert!(damaged_build.join("files/bin/run.exe").is_file());
+    assert!(!old.path.exists());
+    assert!(!cut_off.exists());
+    assert!(built.slot.join("files/bin/run.exe").is_file());
+    assert!(built.marker.is_file());
+
+    let after = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&after, Part::GameData),
+        part_bytes(&before, Part::GameData)
+    );
+    assert_eq!(
+        part_bytes(&after, Part::Proton),
+        part_bytes(&before, Part::Proton)
+    );
+    assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
+    assert_eq!(after.total, before.total - cleared.freed);
+}
+
 fn pending_yes(scratch: &Scratch, old: &Value, new: &Value, parts: &[UpdatePart]) -> Updates {
     let update_folder = scratch.path().join("updates");
     fs::create_dir_all(&update_folder).expect("make the update folder");
@@ -922,8 +1077,10 @@ fn the_way_back_stays_while_other_choices_are_made() {
     let scratch = Scratch::new("way-back-choices");
     let data_folder = claim(&scratch);
     let data = data_folder.path().to_owned();
-    let old = signed_list("v1.3.0", "GE-Proton11-17", 10);
-    let new = signed_list("v1.3.1", "GE-Proton11-19", 11);
+    let mut old = signed_list("v1.3.0", "GE-Proton11-17", 10);
+    let mut new = signed_list("v1.3.1", "GE-Proton11-19", 11);
+    with_build(&mut old);
+    with_build(&mut new);
     let updates = pending_yes(
         &scratch,
         &old,
@@ -1204,8 +1361,13 @@ fn a_file_where_a_folder_belongs_is_left_with_its_reason() {
     assert!(!old.path.exists());
 }
 
+/// What keeps the cache folder from being emptied: a read-only folder on Unix, and on Windows an
+/// open handle without sharing, because deleting a read-only file succeeds there.
 #[cfg(unix)]
-fn make_unremovable(data: &Path) {
+struct Unremovable;
+
+#[cfg(unix)]
+fn make_unremovable(data: &Path) -> Unremovable {
     use std::os::unix::fs::PermissionsExt;
 
     fs::set_permissions(
@@ -1213,10 +1375,11 @@ fn make_unremovable(data: &Path) {
         fs::Permissions::from_mode(0o500),
     )
     .expect("make the cache folder read-only");
+    Unremovable
 }
 
 #[cfg(unix)]
-fn restore_removable(data: &Path) {
+fn restore_removable(data: &Path, _held: Unremovable) {
     use std::os::unix::fs::PermissionsExt;
 
     fs::set_permissions(
@@ -1227,25 +1390,29 @@ fn restore_removable(data: &Path) {
 }
 
 #[cfg(windows)]
-fn make_unremovable(data: &Path) {
+struct Unremovable(std::fs::File);
+
+#[cfg(windows)]
+fn make_unremovable(data: &Path) -> Unremovable {
+    use std::os::windows::fs::OpenOptionsExt;
+
     let file = data.join("game/cache/larp/cache.bin");
-    let mut permissions = fs::metadata(&file).expect("the cache file").permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&file, permissions).expect("make the cache file read-only");
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .expect("open the cache file without sharing");
+    Unremovable(held)
 }
 
 #[cfg(windows)]
-#[expect(
-    clippy::permissions_set_readonly_false,
-    reason = "the Windows read-only attribute is cleared to let the test clean up"
-)]
-fn restore_removable(data: &Path) {
-    let file = data.join("game/cache/larp/cache.bin");
-    let mut permissions = fs::metadata(&file).expect("the cache file").permissions();
-    permissions.set_readonly(false);
-    fs::set_permissions(&file, permissions).expect("let the cache file be removed");
+fn restore_removable(_data: &Path, held: Unremovable) {
+    let Unremovable(file) = held;
+    drop(file);
 }
 
+/// On Windows the clear waits out the one-second patience for a file another program holds open,
+/// so this test takes about a second there.
 #[test]
 fn a_read_only_cache_folder_leaves_what_it_cannot_remove_and_clears_the_rest() {
     let scratch = Scratch::new("read-only-cache");
@@ -1261,18 +1428,22 @@ fn a_read_only_cache_folder_leaves_what_it_cannot_remove_and_clears_the_rest() {
     sized(&data.join("game/cache/z-cache/nv.bin"), 5);
     let save = data.join("game/data/00000000/saves/slot");
     write_file(&save, b"save");
-    make_unremovable(&data);
+    let held = make_unremovable(&data);
 
     let cleared =
         storage::clear(&data_folder, Clearable::ShaderCache, &context).expect("the clear");
-    restore_removable(&data);
+    restore_removable(&data, held);
+    #[cfg(unix)]
+    let why = Reason::PermissionDenied;
+    #[cfg(windows)]
+    let why = Reason::InUse;
     assert_eq!(
         cleared,
         Cleared {
             freed: 5,
             stayed: vec![Stayed {
                 path: PathBuf::from("game/cache/larp"),
-                why: Reason::PermissionDenied,
+                why,
             }],
         }
     );
