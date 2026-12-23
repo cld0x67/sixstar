@@ -1,7 +1,8 @@
 //! The Windows calls the engine needs and std does not make: the graphics cards' answers through
 //! DXGI and Direct3D 12, a process created inside a job that ends with the launcher, a program run
-//! with administrator rights, and a few of Windows' own settings. Everything here sits behind safe
-//! functions; each `unsafe` block holds one call, with what keeps it sound beside it.
+//! with administrator rights, whether Steam runs, and a few of Windows' own settings. Everything
+//! here sits behind safe functions; each `unsafe` block holds one call, with what keeps it sound
+//! beside it.
 
 #![expect(
     unsafe_code,
@@ -21,8 +22,8 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
-    ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    WIN32_ERROR,
+    ERROR_NO_MORE_FILES, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
@@ -38,6 +39,9 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows::Win32::System::JobObjects::{
@@ -609,6 +613,74 @@ pub(crate) fn registry_texts(
             .map(OsString::from_wide)
             .collect()
     }))
+}
+
+/// The Steam folder this computer's registry names, where Steam is installed.
+pub(crate) fn steam_folder() -> Option<PathBuf> {
+    let value = |hive: Hive, key: &str, name: &str| {
+        registry_text(hive, key, OsStr::new(name))
+            .ok()
+            .flatten()
+            .filter(|text| !text.is_empty())
+    };
+    [
+        (Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath"),
+        (
+            Hive::LocalMachine,
+            r"SOFTWARE\WOW6432Node\Valve\Steam",
+            "InstallPath",
+        ),
+        (Hive::LocalMachine, r"SOFTWARE\Valve\Steam", "InstallPath"),
+    ]
+    .into_iter()
+    .find_map(|(hive, key, name)| value(hive, key, name))
+    .map(|text| PathBuf::from(text.to_string_lossy().replace('/', "\\")))
+    .filter(|folder| folder.is_dir())
+}
+
+/// Whether a process whose program is `steam.exe`, in any case, runs now.
+///
+/// # Errors
+///
+/// When Windows cannot take a snapshot of its processes or read it.
+pub(crate) fn steam_running() -> io::Result<bool> {
+    // SAFETY: asks for a snapshot of every process; no handle is borrowed.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?;
+    // SAFETY: the snapshot is new and nothing else holds it.
+    let snapshot = unsafe { own(snapshot) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_u32::<PROCESSENTRY32W>(),
+        ..PROCESSENTRY32W::default()
+    };
+    // SAFETY: `entry` holds its own size and lives for the call.
+    match unsafe { Process32FirstW(handle(&snapshot), &raw mut entry) } {
+        Ok(()) => {}
+        Err(error) if no_more_processes(&error) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    loop {
+        let name = entry
+            .szExeFile
+            .split(|&unit| unit == 0)
+            .next()
+            .unwrap_or(&[]);
+        if OsString::from_wide(name)
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("steam.exe"))
+        {
+            return Ok(true);
+        }
+        // SAFETY: as for the first entry; the snapshot and `entry` live for the call.
+        match unsafe { Process32NextW(handle(&snapshot), &raw mut entry) } {
+            Ok(()) => {}
+            Err(error) if no_more_processes(&error) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn no_more_processes(error: &windows::core::Error) -> bool {
+    error.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0)
 }
 
 /// A number of the registry; `None` where the key or the value is not there.

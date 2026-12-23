@@ -25,6 +25,8 @@ pub mod setup;
 #[path = "engine/setup/windows.rs"]
 pub mod setup;
 pub mod state;
+#[cfg(any(target_os = "linux", windows))]
+pub mod steam;
 
 #[cfg(test)]
 #[path = "../tests/unit/fetch/server.rs"]
