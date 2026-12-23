@@ -3,8 +3,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{ALLOWED, CardMaker, Control, Fault, List, Source};
-use sixstar::engine::preset::{Graphics, Launch, PresetValue, Row, RowValue, Unusable, graphics};
+use sixstar::engine::list::{ALLOWED, CardMaker, Control, Fault, List};
+use sixstar::engine::preset::{
+    Graphics, Launch, PresetOrigin, PresetRef, PresetSource, PresetValue, Row, RowValue, Unusable,
+    graphics,
+};
+use sixstar::engine::state::OwnPreset;
 
 use crate::{card, computer, list, preset};
 
@@ -29,7 +33,11 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
         { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
     ]));
     let computer = computer(Some(card("Card", Some(CardMaker::Amd), Some(8192))), None);
-    let page = graphics(Some(&list.presets[0]), &computer, &BTreeMap::new());
+    let page = graphics(
+        Some(PresetRef::Listed(&list.presets[0])),
+        &computer,
+        &BTreeMap::new(),
+    );
     assert_eq!(page.rows.len(), 145);
     let keys: Vec<&str> = page.rows.iter().map(|row| row.option.key).collect();
     let table: Vec<&str> = ALLOWED
@@ -47,7 +55,7 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
         rate.value,
         RowValue::Preset(PresetValue {
             value: "30".to_owned(),
-            source: Source::Larp,
+            source: PresetSource::Larp,
         })
     );
 
@@ -114,13 +122,17 @@ fn conditional_choices_pick_the_first_fit_with_its_source() {
     ]));
     let picked = |maker, mib, display| {
         let computer = computer(Some(card("Card", Some(maker), Some(mib))), display);
-        let page = graphics(Some(&list.presets[0]), &computer, &BTreeMap::new());
+        let page = graphics(
+            Some(PresetRef::Listed(&list.presets[0])),
+            &computer,
+            &BTreeMap::new(),
+        );
         (
             row(&page, "resolution").value.clone(),
             row(&page, "upscaler").value.clone(),
         )
     };
-    let from_preset = |value: &str, source: Source| {
+    let from_preset = |value: &str, source: PresetSource| {
         RowValue::Preset(PresetValue {
             value: value.to_owned(),
             source,
@@ -129,29 +141,29 @@ fn conditional_choices_pick_the_first_fit_with_its_source() {
     assert_eq!(
         picked(CardMaker::Nvidia, 24_576, Some((3840, 2160))),
         (
-            from_preset("3840x2160", Source::Measured),
-            from_preset("dlss", Source::Larp),
+            from_preset("3840x2160", PresetSource::Measured),
+            from_preset("dlss", PresetSource::Larp),
         )
     );
     assert_eq!(
         picked(CardMaker::Nvidia, 24_576, Some((2560, 1440))),
         (
-            from_preset("2560x1440", Source::Larp),
-            from_preset("dlss", Source::Larp),
+            from_preset("2560x1440", PresetSource::Larp),
+            from_preset("dlss", PresetSource::Larp),
         )
     );
     assert_eq!(
         picked(CardMaker::Amd, 16_384, Some((1920, 1080))),
         (
-            from_preset("1920x1080", Source::Larp),
-            from_preset("fsr", Source::Measured),
+            from_preset("1920x1080", PresetSource::Larp),
+            from_preset("fsr", PresetSource::Measured),
         )
     );
     assert_eq!(
         picked(CardMaker::Amd, 16_384, Some((3840, 2160))),
         (
-            from_preset("2560x1440", Source::Larp),
-            from_preset("fsr", Source::Measured),
+            from_preset("2560x1440", PresetSource::Larp),
+            from_preset("fsr", PresetSource::Measured),
         )
     );
 }
@@ -168,7 +180,11 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
         ("LARP_FRAME_RATE".to_owned(), "75".to_owned()),
         ("--stream-budget".to_owned(), "2400".to_owned()),
     ]);
-    let page = graphics(Some(&list.presets[0]), &computer, &changes);
+    let page = graphics(
+        Some(PresetRef::Listed(&list.presets[0])),
+        &computer,
+        &changes,
+    );
     let rate = row(&page, "frame_rate");
     assert_eq!(
         rate.value,
@@ -176,7 +192,7 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
             value: "75".to_owned(),
             preset: Some(PresetValue {
                 value: "30".to_owned(),
-                source: Source::Larp,
+                source: PresetSource::Larp,
             }),
         }
     );
@@ -189,7 +205,7 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
             value: "2400".to_owned(),
             preset: Some(PresetValue {
                 value: "3000".to_owned(),
-                source: Source::Larp,
+                source: PresetSource::Larp,
             }),
         }
     );
@@ -202,7 +218,7 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
         row(&page, "resolution").value,
         RowValue::Preset(PresetValue {
             value: "1920x1080".to_owned(),
-            source: Source::Larp,
+            source: PresetSource::Larp,
         })
     );
     assert_eq!(page.launch.value("LARP_FRAME_RATE"), Some("75"));
@@ -222,7 +238,11 @@ fn an_unusable_change_stays_unusable_and_leaves_the_preset_value() {
         ("gamma".to_owned(), "31".to_owned()),
         ("style".to_owned(), "compact".to_owned()),
     ]);
-    let page = graphics(Some(&list.presets[0]), &computer, &changes);
+    let page = graphics(
+        Some(PresetRef::Listed(&list.presets[0])),
+        &computer,
+        &changes,
+    );
     assert_eq!(
         page.launch.unusable,
         Launch::new(Some(&list.presets[0]), &computer, &changes).unusable
@@ -261,14 +281,14 @@ fn an_unusable_change_stays_unusable_and_leaves_the_preset_value() {
         row(&page, "resolution").value,
         RowValue::Preset(PresetValue {
             value: "1920x1080".to_owned(),
-            source: Source::Larp,
+            source: PresetSource::Larp,
         })
     );
     assert_eq!(
         row(&page, "gamma").value,
         RowValue::Preset(PresetValue {
             value: "15".to_owned(),
-            source: Source::Larp,
+            source: PresetSource::Larp,
         })
     );
     assert_eq!(row(&page, "style").value, RowValue::Default);
@@ -284,14 +304,18 @@ fn default_in_effect_is_a_choice_of_its_row() {
         ("style".to_owned(), "default".to_owned()),
         ("panel_opacity".to_owned(), "default".to_owned()),
     ]);
-    let page = graphics(Some(&list.presets[0]), &computer, &changes);
+    let page = graphics(
+        Some(PresetRef::Listed(&list.presets[0])),
+        &computer,
+        &changes,
+    );
     let vignette = row(&page, "vignette");
     assert_eq!(stops(vignette), ["off", "on", "default"]);
     assert_eq!(
         vignette.value,
         RowValue::Preset(PresetValue {
             value: "default".to_owned(),
-            source: Source::Larp,
+            source: PresetSource::Larp,
         })
     );
     let style = row(&page, "style");
@@ -323,14 +347,18 @@ fn default_suppresses_only_the_value_it_replaces() {
     ]));
     let computer = computer(None, None);
     let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "default".to_owned())]);
-    let page = graphics(Some(&list.presets[0]), &computer, &changes);
+    let page = graphics(
+        Some(PresetRef::Listed(&list.presets[0])),
+        &computer,
+        &changes,
+    );
     assert_eq!(
         row(&page, "resolution").value,
         RowValue::Person {
             value: "default".to_owned(),
             preset: Some(PresetValue {
                 value: "1920x1080".to_owned(),
-                source: Source::Larp,
+                source: PresetSource::Larp,
             }),
         }
     );
@@ -338,7 +366,7 @@ fn default_suppresses_only_the_value_it_replaces() {
         row(&page, "frame_rate").value,
         RowValue::Preset(PresetValue {
             value: "30".to_owned(),
-            source: Source::Larp,
+            source: PresetSource::Larp,
         })
     );
     assert_eq!(
@@ -363,5 +391,58 @@ fn default_suppresses_only_the_value_it_replaces() {
     assert_eq!(
         page.launch.variables().collect::<Vec<_>>(),
         Vec::<(&str, &str)>::new()
+    );
+}
+
+#[test]
+fn an_own_presets_values_are_told_apart_from_the_lists_and_from_a_change() {
+    let computer = computer(None, None);
+    let own = OwnPreset::new(
+        "Mine".to_owned(),
+        BTreeMap::from([
+            ("gamma".to_owned(), "15".to_owned()),
+            ("panel_opacity".to_owned(), "75".to_owned()),
+            ("sync_interval".to_owned(), "9".to_owned()),
+            ("future_option".to_owned(), "kept".to_owned()),
+        ]),
+    );
+    let changes = BTreeMap::from([("panel_opacity".to_owned(), "50".to_owned())]);
+    let page = graphics(Some(PresetRef::Own(&own)), &computer, &changes);
+    assert_eq!(
+        row(&page, "gamma").value,
+        RowValue::Preset(PresetValue {
+            value: "15".to_owned(),
+            source: PresetSource::Own,
+        })
+    );
+    assert_eq!(
+        row(&page, "panel_opacity").value,
+        RowValue::Person {
+            value: "50".to_owned(),
+            preset: Some(PresetValue {
+                value: "75".to_owned(),
+                source: PresetSource::Own,
+            }),
+        }
+    );
+    assert_eq!(row(&page, "sync_interval").value, RowValue::Default);
+    assert_eq!(page.launch.origin, PresetOrigin::Own);
+    assert_eq!(page.launch.value("gamma"), Some("15"));
+    assert_eq!(page.launch.value("panel_opacity"), Some("50"));
+    assert_eq!(
+        page.launch.unusable,
+        [
+            Unusable {
+                name: "future_option".to_owned(),
+                why: Fault::UnknownSetting("future_option".to_owned()),
+            },
+            Unusable {
+                name: "sync_interval".to_owned(),
+                why: Fault::Value {
+                    name: "sync_interval",
+                    value: "9".to_owned(),
+                },
+            },
+        ]
     );
 }

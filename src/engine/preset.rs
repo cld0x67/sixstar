@@ -5,6 +5,7 @@
 //! settings, apart from the list, so a new list keeps them; they win over the automatic pick.
 
 mod crash;
+mod own;
 mod rows;
 
 use std::collections::BTreeMap;
@@ -12,9 +13,11 @@ use std::collections::BTreeMap;
 #[cfg(any(target_os = "linux", windows))]
 use super::hardware::Report;
 use super::list::{CardMaker, Fault, List, Place, Preset, Setting, Size, Source, When};
+use super::state::{OwnPreset, Profile};
 
 pub use crash::{Run, fix};
-pub use rows::{Graphics, PresetValue, Row, RowValue, graphics};
+pub use own::{PresetChoice, PresetError, choose, delete, rename, save_as, update};
+pub use rows::{Graphics, PresetSource, PresetValue, Row, RowValue, graphics};
 
 const MIB: u64 = 1 << 20;
 /// larp's recommender gives advice from here down and changes no setting for it.
@@ -186,19 +189,7 @@ pub enum Advice {
 /// Picks the preset the person chose, or else one by the card's video memory. `None` only when the
 /// list holds no preset.
 pub fn pick<'a>(list: &'a List, computer: &Computer, chosen: Option<&str>) -> Option<Picked<'a>> {
-    let advice = [
-        computer
-            .ram
-            .filter(|&ram| ram <= LITTLE_RAM)
-            .map(Advice::LittleRam),
-        computer
-            .threads
-            .filter(|&threads| threads <= FEW_THREADS)
-            .map(Advice::FewThreads),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let advice = advice(computer);
     if let Some(preset) = chosen.and_then(|id| list.presets.iter().find(|preset| preset.id == id)) {
         return Some(Picked {
             preset,
@@ -228,6 +219,94 @@ pub fn pick<'a>(list: &'a List, computer: &Computer, chosen: Option<&str>) -> Op
         gone: chosen.map(str::to_owned),
         advice,
     })
+}
+
+/// What larp would advise about, without a change to the preset.
+fn advice(computer: &Computer) -> Vec<Advice> {
+    [
+        computer
+            .ram
+            .filter(|&ram| ram <= LITTLE_RAM)
+            .map(Advice::LittleRam),
+        computer
+            .threads
+            .filter(|&threads| threads <= FEW_THREADS)
+            .map(Advice::FewThreads),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// A preset a caller shows or starts with: one of the signed list's or one the person saved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PresetRef<'a> {
+    /// A preset of the signed list.
+    Listed(&'a Preset),
+    /// A preset the person saved.
+    Own(&'a OwnPreset),
+}
+
+impl PresetRef<'_> {
+    /// The launch these settings give for `computer`, with the person's changes over them.
+    pub fn launch(self, computer: &Computer, changes: &BTreeMap<String, String>) -> Launch {
+        match self {
+            Self::Listed(preset) => Launch::new(Some(preset), computer, changes),
+            Self::Own(preset) => Launch::own(preset, changes),
+        }
+    }
+}
+
+/// The preset that counts for a computer: one of the list's or one of the person's own.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Chosen<'a> {
+    /// One of the signed list's presets.
+    Listed(Picked<'a>),
+    /// One of the person's own presets.
+    Own(OwnPicked<'a>),
+}
+
+/// The person's own preset that counts, and what larp would advise about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnPicked<'a> {
+    pub preset: &'a OwnPreset,
+    pub advice: Vec<Advice>,
+}
+
+impl<'a> Chosen<'a> {
+    /// The preset as a [`PresetRef`], for the Graphics page or a launch.
+    pub fn preset(&self) -> PresetRef<'a> {
+        match self {
+            Self::Listed(picked) => PresetRef::Listed(picked.preset),
+            Self::Own(picked) => PresetRef::Own(picked.preset),
+        }
+    }
+}
+
+/// The preset that counts for `computer`: the chosen own preset, else the chosen signed-list
+/// preset, else one picked by the card's video memory, with what larp would advise. An own preset
+/// name that no longer exists falls back to the automatic pick and is named in `gone`.
+pub fn resolve<'a>(
+    list: &'a List,
+    computer: &Computer,
+    profile: &Profile,
+    own: &'a [OwnPreset],
+) -> Option<Chosen<'a>> {
+    if let Some(name) = profile.own_name() {
+        if let Some(preset) = own.iter().find(|preset| preset.name == name) {
+            return Some(Chosen::Own(OwnPicked {
+                preset,
+                advice: advice(computer),
+            }));
+        }
+        return pick(list, computer, None).map(|picked| {
+            Chosen::Listed(Picked {
+                gone: Some(name.to_owned()),
+                ..picked
+            })
+        });
+    }
+    pick(list, computer, profile.listed()).map(Chosen::Listed)
 }
 
 /// The first preset whose limits hold `memory`; else, for a card in a gap or above every limit, the
@@ -339,8 +418,21 @@ pub fn frames(preset: &Preset, card: Option<&Card>) -> Option<Frames> {
 pub struct Launch {
     /// One for each name, the preset's in its order, then the person's own additions.
     pub settings: Vec<Applied>,
-    /// The person's changes this launcher's table does not take.
+    /// The person's changes this launcher's table does not take, and an own preset's settings
+    /// this launcher's table does not take.
     pub unusable: Vec<Unusable>,
+    /// Whether the preset's values came from the signed list or from an own preset. For an own
+    /// preset, [`By::Preset`] is the preset and [`By::Person`] is the person's single change.
+    pub origin: PresetOrigin,
+}
+
+/// Where a launch's preset values came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetOrigin {
+    /// A preset of the signed list.
+    Listed,
+    /// A preset the person saved.
+    Own,
 }
 
 /// One setting, and who wants it.
@@ -372,40 +464,78 @@ impl Launch {
         computer: &Computer,
         changes: &BTreeMap<String, String>,
     ) -> Self {
-        let mut settings: Vec<Applied> = Vec::new();
+        let mut launch = Self {
+            settings: Vec::new(),
+            unusable: Vec::new(),
+            origin: PresetOrigin::Listed,
+        };
         for choice in preset.iter().flat_map(|preset| &preset.settings) {
             let name = choice.setting.name();
             if fits(&choice.when, computer)
-                && !settings.iter().any(|set| set.setting.name() == name)
+                && !launch.settings.iter().any(|set| set.setting.name() == name)
             {
-                settings.push(Applied {
+                launch.settings.push(Applied {
                     setting: choice.setting.clone(),
                     by: By::Preset(choice.source),
                 });
             }
         }
-        let mut unusable = Vec::new();
-        for (name, value) in changes {
-            let setting = match Setting::new(name, value) {
-                Ok(setting) => setting,
-                Err(why) => {
-                    unusable.push(Unusable {
-                        name: name.clone(),
-                        why,
-                    });
-                    continue;
-                }
-            };
-            let applied = Applied {
-                setting,
-                by: By::Person,
-            };
-            match settings.iter_mut().find(|set| set.setting.name() == name) {
-                Some(set) => *set = applied,
-                None => settings.push(applied),
+        launch.overlay(changes);
+        launch
+    }
+
+    /// The settings of an own preset, in setting-name order, with the person's changes over them.
+    /// A setting the table does not take is left out with its reason; the rest applies. An own
+    /// preset's values carry [`By::Preset`] with [`Source::Larp`] because the list's source does
+    /// not know them, and [`Self::origin`] tells them apart from a listed preset's.
+    pub fn own(preset: &OwnPreset, changes: &BTreeMap<String, String>) -> Self {
+        let mut launch = Self {
+            settings: Vec::new(),
+            unusable: Vec::new(),
+            origin: PresetOrigin::Own,
+        };
+        for (name, value) in &preset.settings {
+            match Setting::new(name, value) {
+                Ok(setting) => launch.settings.push(Applied {
+                    setting,
+                    by: By::Preset(Source::Larp),
+                }),
+                Err(why) => launch.unusable.push(Unusable {
+                    name: name.clone(),
+                    why,
+                }),
             }
         }
-        Self { settings, unusable }
+        launch.overlay(changes);
+        launch
+    }
+
+    /// Lays the person's changes over the settings, by name. A change the table does not take is
+    /// left out; a name an own preset's setting was left out for is the change's alone now.
+    fn overlay(&mut self, changes: &BTreeMap<String, String>) {
+        for (name, value) in changes {
+            self.unusable.retain(|left_out| left_out.name != *name);
+            match Setting::new(name, value) {
+                Ok(setting) => {
+                    let applied = Applied {
+                        setting,
+                        by: By::Person,
+                    };
+                    match self
+                        .settings
+                        .iter_mut()
+                        .find(|set| set.setting.name() == name)
+                    {
+                        Some(set) => *set = applied,
+                        None => self.settings.push(applied),
+                    }
+                }
+                Err(why) => self.unusable.push(Unusable {
+                    name: name.clone(),
+                    why,
+                }),
+            }
+        }
     }
 
     /// The value larp is started with for `name`, when it is set.

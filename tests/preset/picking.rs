@@ -1,8 +1,11 @@
 //! Which preset counts for a computer, and why.
 
+use std::collections::BTreeMap;
+
 use serde_json::json;
 use sixstar::engine::list::CardMaker;
-use sixstar::engine::preset::{Advice, Computer, Reason, pick};
+use sixstar::engine::preset::{Advice, Chosen, Computer, OwnPicked, Picked, Reason, pick, resolve};
+use sixstar::engine::state::{OwnPreset, Profile};
 
 use crate::{card, computer, list, preset};
 
@@ -189,4 +192,80 @@ fn ram_and_threads_give_advice_and_leave_the_preset() {
     assert_eq!(with(Some(sixteen + 1), Some(9)), []);
     assert_eq!(with(Some(8 << 30), Some(16)), [Advice::LittleRam(8 << 30)]);
     assert_eq!(with(None, None), []);
+}
+
+#[test]
+fn a_chosen_own_preset_is_told_apart_from_a_listed_preset_with_the_same_name() {
+    let mut high = preset("high", 0, None, json!([]));
+    high["name"] = json!("High");
+    let list = list(json!([high]), json!([]));
+    let computer = computer(Some(card("Card", Some(CardMaker::Amd), Some(5000))), None);
+    let own = [OwnPreset::new(
+        "High".to_owned(),
+        BTreeMap::from([("gamma".to_owned(), "15".to_owned())]),
+    )];
+
+    let chosen = resolve(&list, &computer, &Profile::own("High".to_owned()), &own).unwrap();
+    assert!(
+        matches!(&chosen, Chosen::Own(picked) if picked.preset.name == "High"),
+        "{chosen:?}"
+    );
+    assert!(matches!(
+        chosen.preset(),
+        sixstar::engine::preset::PresetRef::Own(_)
+    ));
+    // A string equal to a listed id still counts as an own name when the choice says own.
+    let chosen = resolve(&list, &computer, &Profile::own("high".to_owned()), &[]).unwrap();
+    assert!(
+        matches!(
+            &chosen,
+            Chosen::Listed(Picked {
+                reason: Reason::Card { .. },
+                gone: Some(gone),
+                ..
+            }) if gone == "high"
+        ),
+        "{chosen:?}"
+    );
+
+    let chosen = resolve(&list, &computer, &Profile::named("high".to_owned()), &own).unwrap();
+    assert!(
+        matches!(
+            &chosen,
+            Chosen::Listed(Picked {
+                preset,
+                reason: Reason::Chosen,
+                gone: None,
+                ..
+            }) if preset.id == "high"
+        ),
+        "{chosen:?}"
+    );
+
+    let chosen = resolve(&list, &computer, &Profile::own("gone".to_owned()), &own).unwrap();
+    assert!(
+        matches!(
+            &chosen,
+            Chosen::Listed(Picked {
+                preset,
+                reason: Reason::Card { .. },
+                gone: Some(gone),
+                ..
+            }) if preset.id == "high" && gone == "gone"
+        ),
+        "{chosen:?}"
+    );
+
+    let low = Computer {
+        ram: Some(8 << 30),
+        threads: Some(4),
+        ..computer.clone()
+    };
+    let chosen = resolve(&list, &low, &Profile::own("High".to_owned()), &own).unwrap();
+    match &chosen {
+        Chosen::Own(OwnPicked { advice, .. }) => {
+            assert_eq!(advice, &[Advice::LittleRam(8 << 30), Advice::FewThreads(4)])
+        }
+        other @ Chosen::Listed(_) => panic!("the own preset does not count: {other:?}"),
+    }
 }

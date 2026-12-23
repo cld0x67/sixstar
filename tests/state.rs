@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -18,8 +18,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::state::{
-    DataFolder, DataFolderError, ExtraFolder, Folders, Profile, Proton, RunLog, SaveError, Section,
-    Settings, SourceError, SourcePart, Sources, StartError, State, Unreadable, past_runs,
+    DataFolder, DataFolderError, ExtraFolder, Folders, NamedKind, OwnPreset, Profile, Proton,
+    RunLog, SaveError, Section, Settings, SourceError, SourcePart, Sources, StartError, State,
+    Unreadable, past_runs,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -226,6 +227,13 @@ fn all_changed(root: &Path) -> Settings {
     settings
         .profile_switches
         .insert("scale".to_owned(), "0.5".to_owned());
+    settings.own_presets = vec![OwnPreset::new(
+        "Mine".to_owned(),
+        BTreeMap::from([
+            ("gamma".to_owned(), "15".to_owned()),
+            ("LARP_FRAME_RATE".to_owned(), "60".to_owned()),
+        ]),
+    )];
     settings.proton = Proton::installed(root.join("proton"));
     settings
         .wayland_driver_options
@@ -1147,6 +1155,7 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
     let changed = all_changed(&root);
     for section in [
         Section::Front,
+        Section::Graphics,
         Section::Folders,
         Section::Proton,
         Section::Updates,
@@ -1164,6 +1173,10 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
                 expected.controllers = true;
                 expected.network = false;
                 expected.microphone = false;
+                expected.profile = Profile::automatic();
+                expected.profile_switches.clear();
+            }
+            Section::Graphics => {
                 expected.profile = Profile::automatic();
                 expected.profile_switches.clear();
             }
@@ -3829,4 +3842,200 @@ fn a_newer_private_choice_keeps_its_unknown_field_on_rechoose() {
     .expect("parse settings");
     assert_eq!(saved["private_saves"].as_array().unwrap().len(), 1);
     assert_eq!(saved["private_saves"][0]["future"], true);
+}
+
+#[test]
+fn own_presets_and_an_own_choice_come_back_equal_and_a_newer_files_fields_stay() {
+    let root = scratch("own-roundtrip");
+    let config = root.join("config");
+    let mut settings = Settings::default();
+    settings.profile = Profile::own("Mine".to_owned());
+    settings.network = true;
+    settings.own_presets = vec![
+        OwnPreset::new(
+            "Mine".to_owned(),
+            BTreeMap::from([
+                ("gamma".to_owned(), "15".to_owned()),
+                ("LARP_FRAME_RATE".to_owned(), "60".to_owned()),
+            ]),
+        ),
+        OwnPreset::new(
+            "Second".to_owned(),
+            BTreeMap::from([("style".to_owned(), "classic".to_owned())]),
+        ),
+    ];
+    settings.save(&config).expect("save the settings");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(saved["profile"]["kind"], "own");
+    assert_eq!(saved["profile"]["name"], "Mine");
+    assert_eq!(saved["own_presets"][0]["name"], "Mine");
+    assert_eq!(saved["own_presets"][1]["name"], "Second");
+    assert_eq!(
+        saved["own_presets"][0]["settings"],
+        serde_json::json!({"gamma": "15", "LARP_FRAME_RATE": "60"})
+    );
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_eq!(loaded.settings, settings);
+    assert_ne!(
+        Profile::own("High".to_owned()),
+        Profile::named("High".to_owned())
+    );
+
+    fs::write(
+        config.join("settings.json"),
+        r#"{"version": 1, "profile": {"kind": "named", "name": "high"}}"#,
+    )
+    .expect("write an older file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_eq!(loaded.settings.own_presets, []);
+    assert_eq!(loaded.settings.profile, Profile::named("high".to_owned()));
+
+    let newer = serde_json::json!({
+        "version": 2,
+        "sound": false,
+        "future_setting": {"deep": [1, true, "kept"]},
+        "own_presets": [{
+            "name": "Mine",
+            "settings": {"gamma": "15", "future_option": "kept"},
+            "future_entry": {"deep": [1, true]},
+        }],
+        "profile": {"kind": "own", "name": "Mine", "source": "measured"},
+    });
+    fs::write(config.join("settings.json"), newer.to_string()).expect("write the newer settings");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert!(matches!(
+        &loaded.settings.profile,
+        Profile::Named {
+            name,
+            kind: NamedKind::Own,
+            ..
+        } if name == "Mine"
+    ));
+    assert_eq!(loaded.settings.own_presets[0].name, "Mine");
+    assert_eq!(
+        loaded.settings.own_presets[0]
+            .settings
+            .get("future_option")
+            .map(String::as_str),
+        Some("kept")
+    );
+    loaded
+        .settings
+        .save(&config)
+        .expect("save over the newer file");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(saved["future_setting"], newer["future_setting"]);
+    assert_eq!(saved["profile"]["kind"], "own");
+    assert_eq!(saved["profile"]["name"], "Mine");
+    assert_eq!(saved["profile"]["source"], "measured");
+    assert_eq!(saved["own_presets"][0]["settings"]["future_option"], "kept");
+    assert_eq!(
+        saved["own_presets"][0]["future_entry"],
+        newer["own_presets"][0]["future_entry"]
+    );
+}
+
+#[test]
+fn an_older_launcher_keeps_own_presets_and_an_own_choice_through_a_save() {
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum TodayProfile {
+        Automatic {
+            #[serde(flatten)]
+            unknown: serde_json::Map<String, serde_json::Value>,
+        },
+        Named {
+            name: String,
+            #[serde(flatten)]
+            unknown: serde_json::Map<String, serde_json::Value>,
+        },
+        #[serde(untagged)]
+        Unknown {
+            kind: String,
+            #[serde(flatten)]
+            unknown: serde_json::Map<String, serde_json::Value>,
+        },
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct TodaySettings {
+        version: u32,
+        sound: bool,
+        profile: TodayProfile,
+        #[serde(flatten)]
+        unknown: serde_json::Map<String, serde_json::Value>,
+    }
+
+    let root = scratch("own-older");
+    let config = root.join("config");
+    let mut settings = Settings::default();
+    settings.profile = Profile::own("Mine".to_owned());
+    settings.own_presets = vec![OwnPreset::new(
+        "Mine".to_owned(),
+        BTreeMap::from([("gamma".to_owned(), "15".to_owned())]),
+    )];
+    settings.save(&config).expect("save the settings");
+    let original: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+
+    let mut today: TodaySettings =
+        serde_json::from_value(original.clone()).expect("an older launcher reads the file");
+    assert!(
+        matches!(
+            &today.profile,
+            TodayProfile::Unknown { kind, unknown }
+                if kind == "own"
+                    && unknown.get("name") == Some(&serde_json::json!("Mine"))
+        ),
+        "{:?}",
+        today.profile
+    );
+    today.sound = false;
+    let saved = serde_json::to_value(&today).expect("an older launcher writes the file");
+    assert_eq!(saved["own_presets"], original["own_presets"]);
+    assert_eq!(saved["profile"], original["profile"]);
+    assert_eq!(saved["sound"], false);
+}
+
+#[test]
+fn back_to_recommended_of_graphics_clears_changes_and_keeps_own_presets() {
+    let root = scratch("graphics-reset");
+    let mut settings = all_changed(&root);
+    settings.profile = Profile::own("Mine".to_owned());
+    let mut expected = settings.clone();
+    expected.profile = Profile::automatic();
+    expected.profile_switches.clear();
+    assert!(settings.reset(Section::Graphics));
+    assert_eq!(settings, expected);
+    assert_eq!(settings.own_presets, expected.own_presets);
+    assert!(!settings.reset(Section::Graphics));
+    assert_eq!(settings, expected);
+
+    // A newer launcher's field inside an already automatic choice stays and is no change.
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    fs::write(
+        config.join("settings.json"),
+        r#"{"version": 2, "profile": {"kind": "automatic", "source": "hardware"}}"#,
+    )
+    .expect("write the newer settings");
+    let mut loaded = Settings::load(&config).settings;
+    assert!(!loaded.reset(Section::Graphics));
+    loaded.save(&config).expect("save the settings");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(saved["profile"]["source"], "hardware");
 }
