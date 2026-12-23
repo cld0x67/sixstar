@@ -12,6 +12,7 @@ use tokio::runtime::{self, Runtime};
 use super::{Found, LookupError, Mark, Release, Source};
 use crate::engine::fetch::{
     Archive, Asset, Cancel, Download, MAX_TEXT, Proxy, PublicResolver, Split, Sums, is_plain_name,
+    refuses_host,
 };
 use crate::engine::list::{self, Build, CardMaker, Date, System};
 
@@ -87,7 +88,7 @@ impl Pace {
     }
 }
 
-/// The proxy a lookup of the larp from a person's repository goes through: by hand in a test,
+/// The proxy a lookup of the larp from a person's repository may go through: by hand in a test,
 /// else as the environment names one.
 fn proxy_of(pace: &Pace) -> Option<Proxy> {
     #[cfg(test)]
@@ -143,25 +144,24 @@ pub(crate) fn newest_for(
     let address = pace.address(releases);
     let linked = matches!(select, Select::Larp { .. });
     let proxy = if linked { proxy_of(pace) } else { None };
-    if linked
-        && proxy.is_some()
+    let network =
+        Network::new(pace, linked, proxy.as_ref()).map_err(|detail| LookupError::NoConnection {
+            address: address.clone(),
+            detail,
+        })?;
+    // A name whose lookup runs out of time is one this computer cannot resolve.
+    if proxy.is_some()
         && !pace.is_door(&address)
-        && let Some(host) = reqwest::Url::parse(&address)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-        && crate::engine::fetch::refuses_host(&host)
+        && let Ok(url) = reqwest::Url::parse(&address)
+        && let Some(host) = url.host_str()
+        && network.wait(cancel, refuses_host(host))? == Some(true)
     {
         return Err(LookupError::Repository {
             repository: repository.clone(),
             detail: format!("{repository} names this computer or a private network"),
         });
     }
-    let body = Network::new(pace, linked, proxy.as_ref())
-        .map_err(|detail| LookupError::NoConnection {
-            address: address.clone(),
-            detail,
-        })?
-        .get(&address, cancel)?;
+    let body = network.get(&address, cancel)?;
     let releases: Vec<RawRelease> =
         serde_json::from_slice(&body).map_err(|error| LookupError::Unreadable {
             address: address.clone(),
@@ -668,24 +668,13 @@ impl Network {
             .connect_timeout(pace.connect)
             .default_headers(headers)
             .https_only(!cfg!(test));
+        #[cfg(test)]
+        if let Some(proxy) = &pace.proxy {
+            builder = proxy.configure(builder);
+        }
+        // A build of the signed list is looked up with no address check of ours.
         if linked {
-            builder = builder.no_proxy();
-            match proxy {
-                Some(proxy) => {
-                    builder = builder.dns_resolver(PublicResolver::behind(proxy));
-                    builder = proxy.configure(builder);
-                }
-                None => {
-                    builder = builder.dns_resolver(PublicResolver::DIRECT);
-                }
-            }
-        } else {
-            // A build of the signed list is looked up as on the base: no address check of ours,
-            // and the environment's proxy as reqwest reads it (a test gives one by hand).
-            #[cfg(test)]
-            if let Some(proxy) = &pace.proxy {
-                builder = proxy.configure(builder);
-            }
+            builder = builder.dns_resolver(PublicResolver::behind(proxy));
         }
         let client = builder.build().map_err(|error| detail_of(&error))?;
         Ok(Self {
@@ -727,6 +716,21 @@ impl Network {
             }
             Ok(body)
         };
+        self.wait(cancel, work)?.unwrap_or_else(|| {
+            Err(LookupError::Slow {
+                address: address.to_owned(),
+                limit: self.answer.as_millis(),
+            })
+        })
+    }
+
+    /// Waits for `work`, for at most as long as an answer may take; nothing comes back when that
+    /// time ran out. A cancel ends the wait at once.
+    fn wait<T>(
+        &self,
+        cancel: &Cancel,
+        work: impl Future<Output = T>,
+    ) -> Result<Option<T>, LookupError> {
         let runtime = self
             .runtime
             .as_ref()
@@ -735,12 +739,7 @@ impl Network {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err(LookupError::Cancelled),
-                done = tokio::time::timeout(self.answer, work) => {
-                    done.unwrap_or_else(|_late| Err(LookupError::Slow {
-                        address: address.to_owned(),
-                        limit: self.answer.as_millis(),
-                    }))
-                }
+                done = tokio::time::timeout(self.answer, work) => Ok(done.ok()),
             }
         })
     }

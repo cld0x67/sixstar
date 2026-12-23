@@ -903,20 +903,46 @@ fn a_links_download_behind_a_proxy_judges_its_host_before_the_request() {
 
 #[test]
 fn a_proxys_link_host_is_judged_locally_before_the_request() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let refuses = |host: &str, addresses: Option<Vec<SocketAddr>>| {
+        let found = addresses.ok_or_else(|| io::Error::other("no such name"));
+        runtime.block_on(refuses_host_when(host, std::future::ready(found)))
+    };
     let local = SocketAddr::from(([127, 0, 0, 1], 443));
+    let private = SocketAddr::from(([10, 1, 2, 3], 443));
     let public = SocketAddr::from(([8, 8, 8, 8], 443));
-    assert!(refuses_host_when("forge.example", |_| Some(vec![local])));
-    assert!(refuses_host_when("forge.example", |_| {
-        Some(vec![SocketAddr::from(([10, 1, 2, 3], 443))])
-    }));
-    assert!(!refuses_host_when("forge.example", |_| Some(vec![
-        local, public
-    ])));
-    assert!(!refuses_host_when("forge.example", |_| Some(vec![public])));
-    assert!(!refuses_host_when("forge.example", |_| None));
-    assert!(refuses_host_when("localhost", |_| None));
-    assert!(refuses_host_when("127.0.0.1", |_| None));
-    assert!(refuses_host_when("100.64.0.1", |_| None));
-    assert!(!refuses_host_when("198.18.0.1", |_| None));
-    assert!(refuses_host("localhost"));
+    assert!(refuses("forge.example", Some(vec![local])));
+    assert!(refuses("forge.example", Some(vec![private])));
+    // One local address is enough, wherever it stands: the proxy picks which one it takes.
+    assert!(refuses("forge.example", Some(vec![local, public])));
+    assert!(refuses("forge.example", Some(vec![public, private])));
+    assert!(!refuses("forge.example", Some(vec![public])));
+    assert!(!refuses("forge.example", None));
+    assert!(refuses("localhost", None));
+    assert!(refuses("127.0.0.1", None));
+    assert!(refuses("100.64.0.1", None));
+    assert!(!refuses("198.18.0.1", None));
+    assert!(runtime.block_on(refuses_host("localhost")));
+}
+
+/// The resolver lets a proxy's host be a local one only under the name read here, and it is asked
+/// for the name as the address spells it.
+#[test]
+fn a_proxys_host_is_read_from_every_address_a_proxy_can_have() {
+    for (address, host) in [
+        ("proxy.lan:3128", Some("proxy.lan")),
+        ("http://proxy.lan:3128", Some("proxy.lan")),
+        ("https://Proxy.LAN", Some("Proxy.LAN")),
+        ("socks5h://proxy.lan:1080/", Some("proxy.lan")),
+        ("user:pass@proxy.lan:3128", Some("proxy.lan")),
+        ("http://user:p%40ss@proxy.lan:3128/", Some("proxy.lan")),
+        // An address reqwest passes over names a host too many, which changes nothing.
+        ("socks://proxy.lan:1080/", Some("proxy.lan")),
+        ("proxy.lan:3128/", Some("proxy.lan")),
+        ("", None),
+    ] {
+        assert_eq!(Proxy::host_of(address), host, "{address:?}");
+    }
 }

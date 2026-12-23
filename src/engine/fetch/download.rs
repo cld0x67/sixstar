@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::{self, Runtime};
 
 use super::record::{Sha256, sha256_of};
-use super::{Conduct, FetchError, Job, Places, Reporter, Step, on_disk, system};
+use super::{
+    Conduct, FetchError, Job, Places, PublicResolver, Reporter, Step, on_disk, refuses_host, system,
+};
+use crate::engine::list::is_local_host;
 
 const MOST_REDIRECTS: usize = 10;
 /// A try that brought this much makes the tries count from the start again, so a line that drops
@@ -229,10 +232,15 @@ impl Loading<'_, '_> {
             address: address.to_owned(),
         })?;
         for _ in 0..=MOST_REDIRECTS {
-            if !self
-                .conduct
-                .allows(&url, self.job.own_source, self.network.behind_proxy)
-            {
+            let allowed = self.network.wait(
+                self.reporter,
+                self.conduct.silence,
+                self.conduct
+                    .allows(&url, self.job.own_source, self.network.behind_proxy),
+            )?;
+            // Only a name's lookup can run out of time, and that name is one this computer
+            // cannot resolve.
+            if allowed == Some(false) {
                 return Err(FetchError::NotHttps {
                     address: url.to_string(),
                 });
@@ -342,9 +350,9 @@ impl Conduct {
     /// Whether a request may go to `url`. The test door's stand-in server is always allowed.
     /// For the larp of a person's repository (`own_source`), `https` only, a local host is
     /// refused before the request and, behind a proxy (`behind_proxy`), a host that this computer
-    /// looks up only to local addresses too. Any other download goes as on the base: `https` and
-    /// no address check of ours.
-    fn allows(&self, url: &Url, own_source: bool, behind_proxy: bool) -> bool {
+    /// looks up to any local address too. Any other download needs `https` and gets no address
+    /// check of ours.
+    async fn allows(&self, url: &Url, own_source: bool, behind_proxy: bool) -> bool {
         #[cfg(test)]
         if let Some(door) = self.door
             && url.scheme() == "http"
@@ -362,9 +370,9 @@ impl Conduct {
             return false;
         };
         !if behind_proxy {
-            crate::engine::fetch::refuses_host(host)
+            refuses_host(host).await
         } else {
-            crate::engine::list::is_local_host(host)
+            is_local_host(host)
         }
     }
 }
@@ -403,7 +411,7 @@ struct Network {
     client: Client,
     /// Empty only while the value is dropped.
     runtime: Option<Runtime>,
-    /// Whether requests go through a proxy: the link's host is then judged before each request.
+    /// Whether requests may go through a proxy: the link's host is then judged before each one.
     behind_proxy: bool,
 }
 
@@ -422,41 +430,23 @@ impl Network {
             .redirect(redirect::Policy::none())
             .connect_timeout(conduct.connect)
             .default_headers(headers);
-        let mut behind_proxy = false;
+        #[cfg(test)]
+        if let Some(proxy) = &conduct.proxy {
+            builder = proxy.configure(builder);
+        }
+        #[cfg(test)]
+        let proxy = conduct.proxy.clone();
+        #[cfg(not(test))]
+        let proxy = super::Proxy::from_environment();
+        let proxy = proxy.filter(|_| own_source);
         if own_source {
-            let proxy = {
-                #[cfg(test)]
-                {
-                    conduct.proxy.clone()
-                }
-                #[cfg(not(test))]
-                {
-                    crate::engine::fetch::Proxy::from_environment()
-                }
-            };
-            builder = builder.no_proxy();
-            match &proxy {
-                Some(proxy) => {
-                    builder =
-                        builder.dns_resolver(crate::engine::fetch::PublicResolver::behind(proxy));
-                    builder = proxy.configure(builder);
-                    behind_proxy = true;
-                }
-                None => {
-                    builder = builder.dns_resolver(crate::engine::fetch::PublicResolver::DIRECT);
-                }
-            }
-        } else {
-            #[cfg(test)]
-            if let Some(proxy) = &conduct.proxy {
-                builder = proxy.configure(builder);
-            }
+            builder = builder.dns_resolver(PublicResolver::behind(proxy.as_ref()));
         }
         let client = builder.build().map_err(detail_of)?;
         Ok(Self {
             client,
             runtime: Some(runtime),
-            behind_proxy,
+            behind_proxy: proxy.is_some(),
         })
     }
 

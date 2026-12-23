@@ -385,7 +385,7 @@ fn judged(
     match owner(view, release, current) {
         Err(SetupError::Mods(mods::Error::Stray(_))) if !any_on => {
             if let Some(current) = current {
-                unlink(&store_links(view, current)?, slot)?;
+                unlink(&links_into(view, current)?, slot)?;
             }
             Ok(Owner::Person)
         }
@@ -409,29 +409,29 @@ fn unlink_store(
     tools: &Tools,
     slot: &Slot<'_>,
 ) -> Result<(), SetupError> {
-    let left = store_links(view, current)?;
+    let left = links_into(view, current)?;
     if !left.is_empty() && !mods::gone(tools)? {
         return Err(mods::Error::Store.into());
     }
     unlink(&left, slot)
 }
 
-/// The links at `view`, or it itself, that lead to the enabled mods.
-fn store_links(view: &Path, current: &Path) -> Result<Vec<PathBuf>, SetupError> {
+/// The links at `view`, or it itself, that lead to `mods`: the enabled ones or a release's own.
+fn links_into(view: &Path, mods: &Path) -> Result<Vec<PathBuf>, SetupError> {
     let meta = match fs::symlink_metadata(view) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         meta => meta.map_err(|source| on_disk(view, source))?,
     };
     Ok(if meta.is_symlink() {
         let target = fs::read_link(view).map_err(|source| on_disk(view, source))?;
-        (target == current)
+        (target == mods)
             .then(|| view.to_owned())
             .into_iter()
             .collect()
     } else if meta.is_dir() {
         entries(view)?
             .into_iter()
-            .filter(|entry| leads_into(entry, [current]))
+            .filter(|entry| leads_into(entry, [mods]))
             .map(|entry| entry.path())
             .collect()
     } else {
@@ -580,9 +580,16 @@ impl ModLayout {
         }
         let parent = view.parent().ok_or(mods::Error::Path)?;
         let (next, expected) = match self {
-            // The links to a deleted store are gone by now, so these lead to a release that no
-            // longer brings what they name.
-            Self::Empty => return Err(mods::Error::Prepared(view.to_owned()).into()),
+            Self::Empty => {
+                // The links to a deleted store are gone by now, so these lead to a release that
+                // no longer brings what they name, and load nothing.
+                unlink(&links_into(view, release)?, slot)?;
+                return if self.matches(view)? {
+                    Ok(())
+                } else {
+                    Err(mods::Error::Prepared(view.to_owned()).into())
+                };
+            }
             Self::Link(target) => {
                 let next = tempfile::Builder::new()
                     .prefix(".view-")

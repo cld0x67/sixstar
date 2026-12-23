@@ -516,6 +516,86 @@ fn a_build_installed_again_under_its_version_starts_with_the_enabled_mods() {
     assert_eq!(names(&folder), ["v1"]);
 }
 
+/// A maker can put another file under the same version, so that the release at the same place loses
+/// its `mods` folders or gains them: the start folder follows, and a person's own mod and a mod
+/// turned on in the launcher stay.
+#[test]
+fn a_release_that_drops_or_adds_its_mods_folders_in_place_still_starts() {
+    let release = |data: &DataFolder, has_mods: bool| {
+        let root = data.path().join("tools/swapped");
+        if root.try_exists().unwrap() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("bin/low.exe"), b"low").unwrap();
+        if has_mods {
+            for (folder, name) in [("mods", "top.dll"), ("bin/mods", "base.dll")] {
+                fs::create_dir_all(root.join(folder)).unwrap();
+                fs::write(root.join(folder).join(name), name).unwrap();
+            }
+        }
+        Installed {
+            source: [6; 32].into(),
+            id: "swapped".into(),
+            root,
+            executable: "bin/low.exe".into(),
+            ..bare(data)
+        }
+    };
+    // What lies beside the executable without the release's own mods, and with them. A folder that
+    // holds a mod of the person's alone is theirs and gets none of the release's.
+    for (what, without, with) in [
+        ("nothing", &[][..], &["base.dll"][..]),
+        ("a person's own mod", &["mine.dll"], &["mine.dll"]),
+        (
+            "a mod turned on",
+            &["cfg", "extra.asi"],
+            &["base.dll", "cfg", "extra.asi"],
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let data = claim(&root);
+        builds(&data);
+        if what == "a mod turned on" {
+            import(&root, &data);
+        }
+        let tools = data.path().join("tools");
+        let start = |has_mods| {
+            let build = release(&data, has_mods);
+            let exe = prepare_build(&data, &build, &tools)
+                .unwrap_or_else(|error| panic!("{what}, {has_mods}: {error}"));
+            assert_eq!(fs::read(&exe).unwrap(), b"low", "{what}");
+            exe.with_file_name("mods")
+        };
+        let listed = |folder: &Path| match fs::read_dir(folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            _ => names(folder),
+        };
+        let beside = start(true);
+        let top = beside.ancestors().nth(2).unwrap().join("mods");
+        let mine = beside.join("mine.dll");
+        if what == "a person's own mod" {
+            fs::write(&mine, b"mine").unwrap();
+        }
+        for (has_mods, expected, above) in
+            [(false, without, &[][..]), (true, with, &["top.dll"][..])]
+        {
+            for _ in 0..2 {
+                assert_eq!(start(has_mods), beside, "{what}");
+                assert_eq!(listed(&beside), expected, "{what}, {has_mods}");
+                assert_eq!(listed(&top), above, "{what}, {has_mods}");
+            }
+            if what == "a person's own mod" {
+                assert_eq!(fs::read(&mine).unwrap(), b"mine");
+            }
+            if what == "a mod turned on" {
+                assert_eq!(fs::read(beside.join("extra.asi")).unwrap(), b"code");
+            }
+        }
+    }
+}
+
 /// The memory drive, which no folder for tests shares with the computer's disks.
 fn other_drive(root: &Path) -> tempfile::TempDir {
     let folder = tempfile::tempdir_in("/dev/shm").unwrap();

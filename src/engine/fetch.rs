@@ -26,13 +26,14 @@ mod unpack;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
-use std::net::ToSocketAddrs;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::engine::list::is_local_host;
 use crate::engine::state::{self, DataFolder};
 
 pub use record::{ParseSha256Error, Sha256};
@@ -88,8 +89,7 @@ pub(crate) struct Unpinned {
     pub(crate) version: String,
     pub(crate) alternate: bool,
     /// Whether this is the larp from the repository link a person named: its hosts and redirects
-    /// are checked, and the environment's proxy is read for it. A build of the signed list is
-    /// downloaded as on the base, with no address check of ours.
+    /// are checked. A build of the signed list is downloaded with no address check of ours.
     pub(crate) own_source: bool,
     pub(crate) download: Download,
     pub(crate) sums: Option<Sums>,
@@ -352,123 +352,91 @@ impl Conduct {
     }
 }
 
-/// A proxy that requests for the larp of a person's repository go through: one the environment
-/// names for HTTPS, read as reqwest reads it, or one a test gives its client by hand.
-#[derive(Clone)]
+/// The proxies the environment names for HTTPS requests. Which of them a request goes through is
+/// reqwest's own reading; this holds every host it could take, whether reqwest takes it or not.
+/// One too many is harmless, because behind any proxy a link's host is judged before the request.
+#[derive(Debug, Clone)]
 pub(crate) struct Proxy {
-    /// The proxy's address, parsed as reqwest parses one, credentials included.
-    url: reqwest::Url,
-    /// The hosts that bypass the proxy, as `NO_PROXY` lists them.
-    bypass: Option<String>,
-}
-
-impl std::fmt::Debug for Proxy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut shown = self.url.clone();
-        if let Err(_cleared) = shown.set_password(None) {}
-        f.debug_struct("Proxy")
-            .field("url", &shown)
-            .field("bypass", &self.bypass)
-            .finish()
-    }
+    hosts: Vec<String>,
+    /// The proxy a test gives its client by hand; the released program's client reads its own.
+    #[cfg(test)]
+    by_hand: reqwest::Proxy,
 }
 
 impl Proxy {
-    /// The proxy the environment names for HTTPS requests, as reqwest reads it: `HTTPS_PROXY`
-    /// or `https_proxy`, then `ALL_PROXY` or `all_proxy`; `NO_PROXY` or `no_proxy` lists the
-    /// hosts that bypass it. A request in the CGI environment has none, as reqwest gives it none.
-    #[cfg_attr(
-        test,
-        expect(dead_code, reason = "a test gives its client the proxy by hand")
-    )]
+    /// Nothing when no variable names a host: without its feature `system-proxy`, reqwest takes a
+    /// proxy for HTTPS from these variables alone.
+    #[cfg(not(test))]
     pub(crate) fn from_environment() -> Option<Self> {
-        if std::env::var_os("REQUEST_METHOD").is_some() {
-            return None;
-        }
-        let first = |names: [&str; 2]| names.into_iter().find_map(|name| std::env::var(name).ok());
-        let https = first(["HTTPS_PROXY", "https_proxy"]);
-        let all = first(["ALL_PROXY", "all_proxy"]);
-        let url = [https, all]
+        let hosts: Vec<String> = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
             .into_iter()
-            .flatten()
-            .find_map(|address| Self::url_of(&address))?;
-        let bypass = first(["NO_PROXY", "no_proxy"]);
-        Some(Self { url, bypass })
+            .filter_map(|name| std::env::var(name).ok())
+            .filter_map(|address| Self::host_of(&address).map(str::to_owned))
+            .collect();
+        (!hosts.is_empty()).then_some(Self { hosts })
     }
 
     /// The proxy a test gives its client by hand, at `address`; `bypass` is its `NO_PROXY` list.
     #[cfg(test)]
     pub(crate) fn by_hand(address: &str, bypass: Option<&str>) -> Self {
         Self {
-            url: Self::url_of(address).expect("a proxy address"),
-            bypass: bypass.map(str::to_owned),
+            hosts: Self::host_of(address)
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+            by_hand: reqwest::Proxy::all(address)
+                .expect("a proxy address")
+                .no_proxy(bypass.and_then(reqwest::NoProxy::from_string)),
         }
     }
 
-    /// The address of a proxy as reqwest reads one: with its scheme, an address without one
-    /// taken as HTTP, and only the schemes reqwest's matcher accepts.
-    fn url_of(address: &str) -> Option<reqwest::Url> {
-        let accepted = |url: &reqwest::Url| {
-            matches!(
-                url.scheme(),
-                "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h"
-            )
-        };
-        reqwest::Url::parse(address)
-            .ok()
-            .filter(|url| url.has_host() && accepted(url))
-            .or_else(|| {
-                reqwest::Url::parse(&format!("http://{address}"))
-                    .ok()
-                    .filter(reqwest::Url::has_host)
-            })
+    /// The host in a proxy's address, spelled as it is there, because the resolver is asked for
+    /// that spelling. It is never asked for an IP address, so an IPv6 one need not come out whole.
+    fn host_of(address: &str) -> Option<&str> {
+        let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let host = authority.rsplit('@').next()?.split(':').next()?;
+        (!host.is_empty()).then_some(host)
     }
 
-    /// The host the proxy answers at: the resolver is asked for it, and it is reachable however
-    /// it names this computer or a private network.
-    pub(crate) fn host(&self) -> Option<&str> {
-        self.url.host_str()
-    }
-
-    /// Adds this proxy to `builder`, with the hosts of `bypass` going straight to them.
+    /// Adds the proxy a test gave by hand to `builder`.
+    #[cfg(test)]
     pub(crate) fn configure(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-        let proxy = reqwest::Proxy::all(self.url.clone())
-            .expect("a parsed proxy address with a host")
-            .no_proxy(
-                self.bypass
-                    .as_deref()
-                    .and_then(reqwest::NoProxy::from_string),
-            );
-        builder.proxy(proxy)
+        builder.proxy(self.by_hand.clone())
     }
 }
 
-/// Whether a proxy's request for `host` must not be sent: a local name or address, or a name
-/// this computer looks up only to local addresses. A name this computer cannot resolve is not
-/// refused, because behind a proxy only the proxy may know it.
-pub(crate) fn refuses_host(host: &str) -> bool {
-    refuses_host_when(host, |host| {
-        (host, 0_u16)
-            .to_socket_addrs()
-            .ok()
-            .map(Iterator::collect::<Vec<std::net::SocketAddr>>)
-    })
+/// Whether a request for `host` that a proxy may carry must not be sent: a local name or address,
+/// or a name with any local address, because the proxy picks which one it connects to. A name this
+/// computer cannot resolve is not refused, because behind a proxy only the proxy may know it.
+pub(crate) async fn refuses_host(host: &str) -> bool {
+    refuses_host_when(host, look_up(host.to_owned())).await
 }
 
-fn refuses_host_when(
+async fn refuses_host_when(
     host: &str,
-    look_up: impl FnOnce(&str) -> Option<Vec<std::net::SocketAddr>>,
+    addresses: impl Future<Output = io::Result<Vec<SocketAddr>>>,
 ) -> bool {
-    if crate::engine::list::is_local_host(host) {
-        return true;
-    }
-    let Some(addresses) = look_up(host) else {
-        return false;
-    };
-    !addresses.is_empty()
-        && addresses
-            .iter()
-            .all(|address| crate::engine::list::is_local_host(&address.ip().to_string()))
+    is_local_host(host)
+        || addresses
+            .await
+            .is_ok_and(|addresses| addresses.iter().any(is_local))
+}
+
+/// The addresses the system gives for `host`. The lookup itself cannot be ended, so it runs on a
+/// thread of its own and the caller can stop waiting for it.
+async fn look_up(host: String) -> io::Result<Vec<SocketAddr>> {
+    tokio::task::spawn_blocking(move || {
+        (host.as_str(), 0_u16)
+            .to_socket_addrs()
+            .map(Iterator::collect)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn is_local(address: &SocketAddr) -> bool {
+    is_local_host(&address.ip().to_string())
 }
 
 /// Resolves host names through the system and drops every address that names this computer or a
@@ -479,19 +447,16 @@ fn refuses_host_when(
 /// the request instead.
 #[derive(Debug, Clone)]
 pub(crate) struct PublicResolver {
-    /// The proxy's own host, which resolves without the public check.
-    proxy: Option<String>,
+    /// The hosts that resolve without the public check.
+    proxies: Vec<String>,
 }
 
 impl PublicResolver {
-    /// The resolver for a request that goes straight to its host.
-    pub(crate) const DIRECT: Self = Self { proxy: None };
-
-    /// The resolver for a request behind `proxy`: the proxy's own host resolves however it names
-    /// this computer or a private network, and every other host is checked as [`Self::DIRECT`].
-    pub(crate) fn behind(proxy: &Proxy) -> Self {
+    /// The resolver for requests that may go through `proxy`: its hosts resolve however they name
+    /// this computer or a private network, and every other host is checked.
+    pub(crate) fn behind(proxy: Option<&Proxy>) -> Self {
         Self {
-            proxy: proxy.host().map(str::to_owned),
+            proxies: proxy.map_or_else(Vec::new, |proxy| proxy.hosts.clone()),
         }
     }
 }
@@ -499,33 +464,28 @@ impl PublicResolver {
 impl reqwest::dns::Resolve for PublicResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
-        let proxy = self.proxy.clone();
+        let is_proxy = self
+            .proxies
+            .iter()
+            .any(|proxy| proxy.eq_ignore_ascii_case(&host));
         Box::pin(async move {
             let refused = |detail: String| -> Box<dyn std::error::Error + Send + Sync> {
                 Box::new(io::Error::new(ErrorKind::PermissionDenied, detail))
             };
-            let through_proxy = proxy
-                .as_deref()
-                .is_some_and(|proxy| proxy.eq_ignore_ascii_case(&host));
-            if !through_proxy && crate::engine::list::is_local_host(&host) {
+            if !is_proxy && is_local_host(&host) {
                 return Err(refused(
                     "the host names this computer or a private network".to_owned(),
                 ));
             }
-            let looked = tokio::task::spawn_blocking(move || {
-                (host.as_str(), 0_u16)
-                    .to_socket_addrs()
-                    .map(Iterator::collect::<Vec<_>>)
-            })
-            .await
-            .map_err(|error| refused(error.to_string()))?
-            .map_err(|error| refused(error.to_string()))?;
-            if through_proxy {
+            let looked = look_up(host)
+                .await
+                .map_err(|error| refused(error.to_string()))?;
+            if is_proxy {
                 return Ok(Box::new(looked.into_iter()) as reqwest::dns::Addrs);
             }
-            let public: Vec<std::net::SocketAddr> = looked
+            let public: Vec<SocketAddr> = looked
                 .into_iter()
-                .filter(|address| !crate::engine::list::is_local_host(&address.ip().to_string()))
+                .filter(|address| !is_local(address))
                 .collect();
             if public.is_empty() {
                 return Err(refused(
