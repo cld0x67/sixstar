@@ -467,6 +467,10 @@ fn is_local(address: &SocketAddr) -> bool {
     is_local_host(&address.ip().to_string())
 }
 
+/// What every refusal of a host that names this computer or a private network says, so that the
+/// release lookup can tell it from a network that is down.
+pub(crate) const PRIVATE_NETWORK: &str = "this computer or a private network";
+
 /// Resolves host names through the system and drops every address that names this computer or a
 /// private network: a public name that resolves only there is refused where the connection is
 /// made. The release lookup and downloads of the larp from a person's repository connect through
@@ -501,9 +505,7 @@ impl reqwest::dns::Resolve for PublicResolver {
                 Box::new(io::Error::new(ErrorKind::PermissionDenied, detail))
             };
             if !is_proxy && is_local_host(&host) {
-                return Err(refused(
-                    "the host names this computer or a private network".to_owned(),
-                ));
+                return Err(refused(format!("the host names {PRIVATE_NETWORK}")));
             }
             let looked = look_up(host)
                 .await
@@ -516,9 +518,9 @@ impl reqwest::dns::Resolve for PublicResolver {
                 .filter(|address| !is_local(address))
                 .collect();
             if public.is_empty() {
-                return Err(refused(
-                    "the host only resolves to this computer or a private network".to_owned(),
-                ));
+                return Err(refused(format!(
+                    "the host only resolves to {PRIVATE_NETWORK}"
+                )));
             }
             Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
         })

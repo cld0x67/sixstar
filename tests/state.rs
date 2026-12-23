@@ -1399,7 +1399,7 @@ fn every_source_part_comes_back_in_order_and_reset_clears_only_sources() {
 }
 
 #[test]
-fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_once_in_range() {
+fn removing_a_source_address_or_list_host_removes_only_one_that_is_there_once() {
     let parts = [
         (
             SourcePart::Larp,
@@ -1434,10 +1434,13 @@ fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_on
     ];
     let mut sources = Sources::default();
     for (part, _, _) in parts {
-        assert_eq!(sources.remove_address(part, 0), None);
+        assert_eq!(
+            sources.remove_address(part, "https://absent.example/larp.zip"),
+            None
+        );
         assert_eq!(sources.addresses(part), &[] as &[String]);
     }
-    assert_eq!(sources.remove_host(0), None);
+    assert_eq!(sources.remove_host("https://absent.example/list/"), None);
     assert_eq!(sources.hosts(), &[] as &[String]);
 
     for (part, first, second) in parts {
@@ -1456,7 +1459,10 @@ fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_on
             .iter()
             .map(|&(other, _, _)| (other, sources.addresses(other).to_vec()))
             .collect();
-        assert_eq!(sources.remove_address(part, 2), None);
+        assert_eq!(
+            sources.remove_address(part, "https://absent.example/larp.zip"),
+            None
+        );
         assert_eq!(
             sources
                 .addresses(part)
@@ -1467,16 +1473,16 @@ fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_on
             "{part:?}"
         );
         assert_eq!(
-            sources.remove_address(part, 0).as_deref(),
+            sources.remove_address(part, first).as_deref(),
             Some(first),
             "{part:?}"
         );
         assert_eq!(
-            sources.remove_address(part, 0).as_deref(),
+            sources.remove_address(part, second).as_deref(),
             Some(second),
             "{part:?}"
         );
-        assert_eq!(sources.remove_address(part, 0), None, "{part:?}");
+        assert_eq!(sources.remove_address(part, first), None, "{part:?}");
         assert_eq!(sources.addresses(part), &[] as &[String], "{part:?}");
         for (other, kept) in &before {
             if *other != part {
@@ -1485,7 +1491,7 @@ fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_on
         }
     }
 
-    assert_eq!(sources.remove_host(2), None);
+    assert_eq!(sources.remove_host("https://absent.example/list/"), None);
     assert_eq!(
         sources
             .hosts()
@@ -1498,14 +1504,18 @@ fn removing_a_source_address_or_list_host_is_a_no_op_out_of_range_and_removes_on
         ]
     );
     assert_eq!(
-        sources.remove_host(1).as_deref(),
+        sources
+            .remove_host("https://host-two.example/list/")
+            .as_deref(),
         Some("https://host-two.example/list/")
     );
     assert_eq!(
-        sources.remove_host(0).as_deref(),
+        sources
+            .remove_host("https://host-one.example/list/")
+            .as_deref(),
         Some("https://host-one.example/list/")
     );
-    assert_eq!(sources.remove_host(0), None);
+    assert_eq!(sources.remove_host("https://host-one.example/list/"), None);
     assert_eq!(sources.hosts(), &[] as &[String]);
 }
 
@@ -1951,6 +1961,64 @@ fn a_malformed_stored_source_is_ignored_at_use_and_kept_through_an_unrelated_sav
     );
     assert_eq!(saved["sources"]["future_source"], 7);
     assert_eq!(saved["network"], true);
+}
+
+/// F8: a row shows the usable addresses alone, and removing one removes that address from the
+/// stored list however many unusable ones lie before it.
+#[test]
+fn a_removed_address_is_chosen_by_its_text_not_its_place_among_the_shown_ones() {
+    let root = scratch("sources-remove-address");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let stored = serde_json::json!({
+        "version": 2,
+        "sources": {
+            "larp": [
+                "http://bad.example/first.zip",
+                "https://good.example/one.zip",
+                "https://good.example/two.zip"
+            ],
+            "hosts": [
+                "https://bad.example/list",
+                "https://good.example/list/",
+                "https://other.example/list/"
+            ]
+        }
+    });
+    fs::write(config.join("settings.json"), stored.to_string()).expect("write the stored settings");
+    let mut sources = Settings::load(&config).settings.sources;
+    assert_eq!(
+        sources
+            .valid_addresses(SourcePart::Larp)
+            .collect::<Vec<_>>(),
+        vec![
+            "https://good.example/one.zip",
+            "https://good.example/two.zip"
+        ]
+    );
+    assert_eq!(
+        sources
+            .remove_address(SourcePart::Larp, "https://good.example/two.zip")
+            .as_deref(),
+        Some("https://good.example/two.zip")
+    );
+    assert_eq!(
+        sources.addresses(SourcePart::Larp),
+        [
+            "http://bad.example/first.zip",
+            "https://good.example/one.zip"
+        ]
+    );
+    assert_eq!(
+        sources
+            .remove_host("https://other.example/list/")
+            .as_deref(),
+        Some("https://other.example/list/")
+    );
+    assert_eq!(
+        sources.hosts(),
+        ["https://bad.example/list", "https://good.example/list/"]
+    );
 }
 
 #[test]

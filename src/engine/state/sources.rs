@@ -78,10 +78,11 @@ impl Sources {
             .filter_map(|address| list::is_address(address.as_str()).then_some(address.as_str()))
     }
 
-    /// Removes the address at `index` of `part`, when it is there.
-    pub fn remove_address(&mut self, part: SourcePart, index: usize) -> Option<String> {
+    /// Removes the first address of `part` equal to `address`, when it is there.
+    pub fn remove_address(&mut self, part: SourcePart, address: &str) -> Option<String> {
         let addresses = self.addresses_mut(part);
-        (index < addresses.len()).then(|| addresses.remove(index))
+        let index = addresses.iter().position(|stored| stored == address)?;
+        Some(addresses.remove(index))
     }
 
     /// Adds a list host if it is an `https://` base ending in `/`.
@@ -109,9 +110,10 @@ impl Sources {
             .filter_map(|host| list::is_host_base(host.as_str()).then_some(host.as_str()))
     }
 
-    /// Removes the list host at `index`, when it is there.
-    pub fn remove_host(&mut self, index: usize) -> Option<String> {
-        (index < self.hosts.len()).then(|| self.hosts.remove(index))
+    /// Removes the first list host equal to `host`, when it is there.
+    pub fn remove_host(&mut self, host: &str) -> Option<String> {
+        let index = self.hosts.iter().position(|stored| stored == host)?;
+        Some(self.hosts.remove(index))
     }
 
     /// Sets the larp repository the person chose, if it is a repository link.

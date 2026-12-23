@@ -201,10 +201,10 @@ pub(crate) fn installed_saves_id(installed: &Installed) -> String {
 }
 
 /// The id the saves layer and the shader cache know the build a start with these settings uses
-/// by: the signed list's chosen build, or a repository link's larp installed in `data_folder`,
-/// from its source; `None` for the official larp. Outside Linux no repository larp starts, so
-/// only a chosen build is named.
-pub fn saves_build_id(settings: &Settings, data_folder: &Path) -> Option<String> {
+/// by: the signed list's chosen build, or a repository link's larp from its source, installed or
+/// not; `None` for the official larp. Outside Linux no repository larp starts, so only a chosen
+/// build is named.
+pub fn saves_build_id(settings: &Settings, _data_folder: &Path) -> Option<String> {
     if let Some(id) = &settings.build {
         return Some(id.clone());
     }
@@ -212,16 +212,10 @@ pub fn saves_build_id(settings: &Settings, data_folder: &Path) -> Option<String>
     {
         let link = settings.sources.valid_larp_repository()?;
         let build = larp_build(link).ok()?;
-        match installed_check(data_folder, &build) {
-            InstalledCheck::Ready(_) | InstalledCheck::Broken => {
-                Some(repository_larp_id(Source::of(&build).key()))
-            }
-            InstalledCheck::Absent => None,
-        }
+        Some(repository_larp_id(Source::of(&build).key()))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = data_folder;
         None
     }
 }
@@ -540,6 +534,7 @@ pub fn installed(data_folder: &Path, build: &Build) -> Option<Installed> {
 }
 
 /// What the data folder holds of `build`'s version in use.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InstalledCheck {
     /// The version is whole: its record reads, its files are there as the record names them and
@@ -574,6 +569,7 @@ pub(crate) fn installed_state(
 
 /// Whether the build is whole, absent or has lost files its record names. Asks no network, reads
 /// names and sizes only and changes nothing.
+#[cfg(target_os = "linux")]
 pub(crate) fn installed_check(data_folder: &Path, build: &Build) -> InstalledCheck {
     match installed_found(data_folder, build) {
         Ok(InstalledFound::Ready(installed, _record)) => InstalledCheck::Ready(installed),
@@ -645,8 +641,8 @@ fn installed_found(
 
 /// How the larp of the repository the person named stands for a start.
 enum Choice {
-    /// No link is set, the link names no repository, or a build of the signed list is chosen: the
-    /// official larp starts.
+    /// No link is set, the link names no repository, a build of the signed list is chosen, or
+    /// this system has no start for a larp from a repository: the official larp starts.
     Official,
     /// The repository's larp is installed and confirmed: it starts in larp's place.
     #[cfg(target_os = "linux")]
@@ -661,9 +657,6 @@ enum Choice {
     /// The repository's larp is installed here, and the person has not confirmed it.
     #[cfg(target_os = "linux")]
     NotConfirmed(Build),
-    /// The repository's larp is installed here, and cannot start on this system yet.
-    #[cfg(not(target_os = "linux"))]
-    Unsupported(Box<Build>),
 }
 
 /// The one rule for which larp a start uses: `--play`, `print-start`, the window's Play, the
@@ -675,28 +668,28 @@ fn larp_choice(settings: &Settings, data_folder: &Path) -> Choice {
     let Some(link) = settings.sources.valid_larp_repository() else {
         return Choice::Official;
     };
-    let Ok(build) = larp_build(link) else {
-        return Choice::Official;
-    };
-    let found = installed_check(data_folder, &build);
-    // No repository larp starts outside Linux yet. One whose files lie here is refused, never
-    // replaced by the official larp; with none here (a settings file from another system) the
-    // official larp keeps starting.
+    // No larp from a repository starts outside Linux yet. The page is right that a saved link
+    // changes nothing outside its own Sources row there, the files a data folder shared with Linux
+    // may hold included: the official larp starts as if no link were set.
     #[cfg(not(target_os = "linux"))]
-    let choice = match found {
-        InstalledCheck::Absent => Choice::Official,
-        InstalledCheck::Ready(_) | InstalledCheck::Broken => Choice::Unsupported(Box::new(build)),
-    };
+    {
+        let _ = (link, data_folder);
+        Choice::Official
+    }
     #[cfg(target_os = "linux")]
-    let choice = match found {
-        InstalledCheck::Absent => Choice::NotInstalled(build),
-        InstalledCheck::Broken => Choice::Incomplete(build),
-        InstalledCheck::Ready(installed) if larp_confirmed(settings, &build) => {
-            Choice::Ready(Box::new(build), *installed)
+    {
+        let Ok(build) = larp_build(link) else {
+            return Choice::Official;
+        };
+        match installed_check(data_folder, &build) {
+            InstalledCheck::Absent => Choice::NotInstalled(build),
+            InstalledCheck::Broken => Choice::Incomplete(build),
+            InstalledCheck::Ready(installed) if larp_confirmed(settings, &build) => {
+                Choice::Ready(Box::new(build), *installed)
+            }
+            InstalledCheck::Ready(_) => Choice::NotConfirmed(build),
         }
-        InstalledCheck::Ready(_) => Choice::NotConfirmed(build),
-    };
-    choice
+    }
 }
 
 /// The larp from the person's repository that a start uses: the build its link gives and the
@@ -790,9 +783,6 @@ pub enum StartError {
     /// it after the warning.
     #[error("the larp from {repository} is not confirmed")]
     LarpNotConfirmed { repository: String },
-    /// The larp from the person's repository cannot be started on this system yet.
-    #[error("the larp from {repository} cannot start on this system yet")]
-    LarpUnsupported { repository: String },
 }
 
 /// The files of the next start: the signed list's for `card`, with the build the person chose
@@ -805,8 +795,8 @@ pub enum StartError {
 /// # Errors
 ///
 /// [`StartError::Files`] when the list names nothing a start needs or the chosen build is
-/// unavailable, and [`StartError::LarpNotInstalled`] or [`StartError::LarpNotConfirmed`] when the
-/// named repository's larp cannot start here.
+/// unavailable, and [`StartError::LarpNotInstalled`], [`StartError::LarpIncomplete`] or
+/// [`StartError::LarpNotConfirmed`] when the named repository's larp cannot start here.
 #[cfg(target_os = "linux")]
 pub fn start_files(
     updates: &Updates,
@@ -863,9 +853,9 @@ fn apply_larp(
     }
 }
 
-/// As [`start_files`] on Windows, where no repository larp starts yet: a link whose larp is
-/// installed here is refused rather than replaced by the signed list's, and one not installed
-/// here leaves the official larp's files as they are.
+/// As [`start_files`] on Windows, where no larp from a repository starts yet: a saved link
+/// changes nothing outside its own Sources row, so the official larp's files stand in larp's
+/// place as if no link were set, whatever files the data folder holds.
 #[cfg(windows)]
 pub fn start_files(
     updates: &Updates,
@@ -873,9 +863,9 @@ pub fn start_files(
     settings: &Settings,
     data_folder: &Path,
 ) -> Result<Files, StartError> {
-    let files =
-        Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)?;
-    refuse_larp(files, settings, data_folder)
+    let _ = data_folder;
+    Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)
+        .map_err(StartError::Files)
 }
 
 /// As [`start_files_before`] on Windows.
@@ -886,20 +876,9 @@ pub fn start_files_before(
     settings: &Settings,
     data_folder: &Path,
 ) -> Option<Result<Files, StartError>> {
-    Files::for_start_before(updates, card, &settings.sources).map(|result| {
-        let files = result?;
-        refuse_larp(files, settings, data_folder)
-    })
-}
-
-#[cfg(windows)]
-fn refuse_larp(files: Files, settings: &Settings, data_folder: &Path) -> Result<Files, StartError> {
-    match larp_choice(settings, data_folder) {
-        Choice::Official => Ok(files),
-        Choice::Unsupported(build) => Err(StartError::LarpUnsupported {
-            repository: build.repository,
-        }),
-    }
+    let _ = data_folder;
+    Files::for_start_before(updates, card, &settings.sources)
+        .map(|result| result.map_err(StartError::Files))
 }
 
 /// Installs the release as the build's version in use, beside larp and every other build, and
@@ -1562,6 +1541,9 @@ pub enum LookupError {
     /// it has no start on this system yet.
     #[error("{detail}")]
     Repository { repository: String, detail: String },
+    /// The address's host names this computer or a private network, so the lookup refuses it.
+    #[error("{address} names this computer or a private network")]
+    PrivateNetwork { address: String },
     #[error("no connection to {address}: {detail}")]
     NoConnection { address: String, detail: String },
     #[error("{address} answered with HTTP status {status}")]

@@ -85,6 +85,22 @@ pub(super) struct Seen {
     installed: BTreeMap<String, Installed>,
     /// The version of larp's official release that the next start uses, and whether it is there.
     official: Option<(String, bool)>,
+    /// The larp of the repository link the settings name: its repository and its installed
+    /// version, when one is set on Linux.
+    link: Option<(String, Option<Installed>)>,
+    /// Installations no list or setting names any more, such as a removed link's larp: each is
+    /// theirs and removable as any build is.
+    leftovers: Vec<builds::Unlisted>,
+}
+
+/// The key a build's card, consent, problem and work answer under: its id, or the source of a
+/// larp from a repository, which is never a build of the signed list.
+fn card_key(build: &Build) -> String {
+    if builds::is_repository_larp_build(build) {
+        format!("source:{}", build.repository)
+    } else {
+        build.id.clone()
+    }
 }
 
 /// The install or removal under way, with the build entry and consent it was accepted for.
@@ -189,6 +205,17 @@ impl Worker {
 
     /// Whether the list in use still names the entry `source` was taken from.
     fn source_matches(&self, id: &str, source: &Source) -> bool {
+        if let Some(build) = self.link_build()
+            && card_key(&build) == id
+            && Source::of(&build) == *source
+        {
+            return true;
+        }
+        if let Some(build) = self.leftover_build(id)
+            && Source::of(&build) == *source
+        {
+            return true;
+        }
         self.offered(id)
             .is_some_and(|build| Source::of(&build) == *source)
     }
@@ -200,6 +227,47 @@ impl Worker {
             .into_iter()
             .find(|build| build.id == id)
             .map_or_else(|| id.to_owned(), |build| build.name)
+    }
+
+    /// The name a build is shown by on the Getting ready list and the run: the larp of a
+    /// repository link by its host and owner, every other by its list name.
+    #[cfg(target_os = "linux")]
+    pub(super) fn larp_build_name(
+        &self,
+        installed: &Installed,
+        data_folder: &std::path::Path,
+    ) -> String {
+        if builds::is_repository_larp(installed) {
+            return builds::repository_of(data_folder, installed).map_or_else(
+                || words::LARP_YOUR_REPOSITORY.to_owned(),
+                |repository| words::larp_card_name(&repository),
+            );
+        }
+        self.build_name(&installed.id)
+    }
+
+    /// The larp build the repository link in the settings names, on Linux alone: there it takes
+    /// larp's official card; on other systems a larp from a repository cannot start yet.
+    pub(super) fn link_build(&self) -> Option<Build> {
+        #[cfg(target_os = "linux")]
+        {
+            let link = self.more.sources.valid_larp_repository()?;
+            builds::larp_build(link).ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// The name a build's own failure sentences call it by: the larp from a repository names its
+    /// source, every other its list name.
+    fn shown_build_name(&self, build: &Build) -> String {
+        if builds::is_repository_larp_build(build) {
+            words::larp_build_label(&build.repository)
+        } else {
+            self.build_name(&build.id)
+        }
     }
 
     pub(super) fn build_target_changed(&mut self) {
@@ -216,6 +284,7 @@ impl Worker {
             return;
         };
         let offered = self.offered_builds();
+        let link = self.link_build();
         self.shelf.looks = self.shelf.looks.wrapping_add(1);
         let (look, sender) = (self.shelf.looks, self.sender.clone());
         let card = self.known_card.clone();
@@ -236,6 +305,21 @@ impl Worker {
                 let there = fetch::is_complete(&data_folder, &files.larp);
                 (files.larp.version, there)
             });
+            let link_key = link.as_ref().map(|build| Source::of(build).key());
+            let link = link.map(|build| {
+                let installed = builds::installed(&data_folder, &build);
+                (build.repository, installed)
+            });
+            let mut known: Vec<_> = offered
+                .iter()
+                .map(|build| Source::of(build).key())
+                .collect();
+            if let Some(key) = link_key {
+                known.push(key);
+            }
+            let mut leftovers = builds::unlisted(&data_folder, &known);
+            // A build of the signed list keeps its own card, even one not offered right now.
+            leftovers.retain(|leftover| builds::is_repository_larp_build(&leftover.build));
             deliver(
                 &sender,
                 Message::BuildsSeen(
@@ -244,6 +328,8 @@ impl Worker {
                         target: data_folder,
                         installed,
                         official,
+                        link,
+                        leftovers,
                     },
                 ),
             );
@@ -257,15 +343,144 @@ impl Worker {
         }
     }
 
-    fn installed_build(&self, build: &Build) -> Option<&Installed> {
+    pub(super) fn installed_build(&self, build: &Build) -> Option<&Installed> {
         let source = Source::of(build);
-        if self.more.warned_sources.get(&build.id) != Some(&source) {
+        let seen = self.shelf.seen.as_ref()?;
+        if Some(&seen.target) != self.data_folder().as_ref() {
             return None;
         }
+        if let Some(installed) = seen.installed.get(&build.id)
+            && installed.source == source.key()
+            && self.more.warned_sources.get(&build.id) == Some(&source)
+        {
+            return Some(installed);
+        }
+        if let Some((repository, Some(installed))) = &seen.link
+            && *repository == build.repository
+            && installed.source == source.key()
+            && builds::larp_confirmed(&self.more, build)
+        {
+            return Some(installed);
+        }
+        seen.leftovers
+            .iter()
+            .find(|leftover| {
+                leftover.build.repository == build.repository
+                    && leftover.installed.source == source.key()
+                    && card_key(&leftover.build) == card_key(build)
+            })
+            .map(|leftover| &leftover.installed)
+    }
+
+    /// The larp a leftover card names, by its card id.
+    fn leftover_build(&self, id: &str) -> Option<Build> {
         let seen = self.shelf.seen.as_ref()?;
-        let installed = seen.installed.get(&build.id)?;
-        (installed.source == source.key() && Some(&seen.target) == self.data_folder().as_ref())
-            .then_some(installed)
+        if Some(&seen.target) != self.data_folder().as_ref() {
+            return None;
+        }
+        seen.leftovers
+            .iter()
+            .find(|leftover| card_key(&leftover.build) == id)
+            .map(|leftover| leftover.build.clone())
+    }
+
+    /// The repository of the larp whose save set is `larp-<32 hex>`, from the link in the settings
+    /// or an installation under the data folder; `None` when neither names it.
+    pub(super) fn saves_repository(&self, id: &str) -> Option<String> {
+        let hash = id.strip_prefix("larp-")?;
+        let matches = |build: &Build| Source::of(build).key().to_string().starts_with(hash);
+        if let Some(build) = self.link_build()
+            && matches(&build)
+        {
+            return Some(build.repository);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let data = self.data_folder()?;
+            let mut known: Vec<_> = self
+                .offered_builds()
+                .iter()
+                .map(|build| Source::of(build).key())
+                .collect();
+            if let Some(build) = self.link_build() {
+                known.push(Source::of(&build).key());
+            }
+            builds::unlisted(&data, &known)
+                .into_iter()
+                .find(|leftover| matches(&leftover.build))
+                .map(|leftover| leftover.build.repository)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// The installed version of the link's larp, as the last look found it, and whether its files
+    /// are missing or changed.
+    pub(super) fn link_installed_version(&self, repository: &str) -> Option<(String, bool)> {
+        let seen = self.shelf.seen.as_ref()?;
+        if Some(&seen.target) != self.data_folder().as_ref() {
+            return None;
+        }
+        let (repo, installed) = seen.link.as_ref()?;
+        if repo != repository {
+            return None;
+        }
+        installed
+            .as_ref()
+            .map(|installed| (installed.version.clone(), installed.damaged))
+    }
+
+    /// What the link's larp or a leftover card of this repository failed at, under its card and
+    /// on the offer of the link's larp.
+    pub(super) fn link_problem(&self, repository: &str) -> Option<String> {
+        let build = builds::larp_build(repository).ok()?;
+        let source = Source::of(&build);
+        let target = self.data_folder()?;
+        self.shelf
+            .problems
+            .get(&card_key(&build))
+            .filter(|problem| problem.source == source && problem.target == Some(target))
+            .map(|problem| problem.sentence.clone())
+    }
+
+    /// Notes why the link's larp cannot be installed or removed now, beside its card.
+    pub(super) fn link_refuse(&mut self, build: &Build, sentence: String) {
+        self.shelf.problems.insert(
+            card_key(build),
+            Problem {
+                source: Source::of(build),
+                target: self.data_folder(),
+                sentence,
+            },
+        );
+    }
+
+    /// What the install or removal of the link's larp is doing, while it runs for this build.
+    pub(super) fn link_shown_work(&self, build: &Build) -> Option<BuildWork> {
+        let work = self.shelf.work.as_ref()?;
+        (Source::of(&work.build) == Source::of(build) && work.consent.target == self.data_folder())
+            .then(|| work.shown())
+    }
+
+    /// Whether an install or removal of a repository larp for `repository` is under way.
+    pub(super) fn link_work_in_progress(&self, repository: &str) -> bool {
+        self.shelf.work.as_ref().is_some_and(|work| {
+            builds::is_repository_larp_build(&work.build) && work.build.repository == repository
+        })
+    }
+
+    /// Forgets why the link's larp failed before, when the link comes or goes.
+    pub(super) fn link_forget(&mut self, repository: &str) {
+        if let Ok(build) = builds::larp_build(repository) {
+            self.shelf.problems.remove(&card_key(&build));
+        }
+    }
+
+    /// Whether any install or removal of a build is under way.
+    pub(super) fn any_build_work(&self) -> bool {
+        self.shelf.work.is_some()
     }
 
     fn stamp(&self, id: &str) -> u64 {
@@ -288,8 +503,9 @@ impl Worker {
 
     /// The token the card of `build` shows and has shown while its consent is unchanged.
     fn card_consent(&mut self, build: &Build) -> String {
+        let key = card_key(build);
         let now = self.consent_now(build);
-        if let Some((token, stored, shown)) = self.shelf.consents.get(&build.id)
+        if let Some((token, stored, shown)) = self.shelf.consents.get(&key)
             && *stored == now
             && shown.as_ref() == self.installed_build(build)
         {
@@ -298,20 +514,19 @@ impl Worker {
         self.shelf.consent_next = self.shelf.consent_next.wrapping_add(1);
         let token = self.shelf.consent_next;
         let shown = self.installed_build(build).cloned();
-        self.shelf
-            .consents
-            .insert(build.id.clone(), (token, now, shown));
+        self.shelf.consents.insert(key, (token, now, shown));
         token.to_string()
     }
 
     /// The build entry a consent was shown for, while it is still the build, its source and its
     /// install target that consent names.
     fn consented(&self, build: &BuildRef, consent: &str) -> Option<Build> {
-        let BuildRef::Id(id) = build else {
-            return None;
+        let entry = match build {
+            BuildRef::Official => self.link_build()?,
+            BuildRef::Id(id) => self.offered(id).or_else(|| self.leftover_build(id))?,
         };
-        let entry = self.offered(id)?;
-        let (token, stored, shown) = self.shelf.consents.get(id)?;
+        let key = card_key(&entry);
+        let (token, stored, shown) = self.shelf.consents.get(&key)?;
         (*stored == self.consent_now(&entry)
             && shown.as_ref() == self.installed_build(&entry)
             && token.to_string() == consent)
@@ -329,7 +544,7 @@ impl Worker {
     /// Whether the list still names the build and the install target a work was accepted for.
     fn work_current(&self, build: &Build, consent: &Consent) -> bool {
         let source = Source::of(build);
-        self.source_matches(&build.id, &source) && self.consent_now(build) == *consent
+        self.source_matches(&card_key(build), &source) && self.consent_now(build) == *consent
     }
 
     /// Makes `build` the build Play starts, where it can start: larp's official release, which
@@ -383,6 +598,10 @@ impl Worker {
         if running || self.external_game.is_some() {
             return Some(words::BUILDS_WHILE_PLAYING.to_owned());
         }
+        #[cfg(any(target_os = "linux", windows))]
+        if self.storage_stage().is_some() {
+            return Some(words::BUILDS_WHILE_CLEARING.to_owned());
+        }
         if self.state.is_none()
             && let Some(Unopened::DataFolder(sentence) | Unopened::Other(sentence)) =
                 &self.state_problem
@@ -423,7 +642,7 @@ impl Worker {
                 self.log("the data folder", &error);
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.shelf.problems.insert(
-                    build.id.clone(),
+                    card_key(build),
                     Problem {
                         source: Source::of(build),
                         target: self.data_folder(),
@@ -445,6 +664,10 @@ impl Worker {
         let Some(entry) = self.consented(build, consent) else {
             return;
         };
+        if builds::is_repository_larp_build(&entry) {
+            self.install_linked_larp(entry, warned);
+            return;
+        }
         let id = entry.id.clone();
         // The window asks first; an install that gets here unasked does nothing.
         let source = Source::of(&entry);
@@ -508,6 +731,110 @@ impl Worker {
         });
     }
 
+    /// Installs or updates the larp of the repository link in use, from the update its last look
+    /// offered. A link whose warning the person has not answered with install yet is installed
+    /// only with `warned`, which confirms the link then.
+    fn install_linked_larp(&mut self, entry: Build, warned: bool) {
+        if self.builds_unavailable().is_some() || self.shelf.work.is_some() {
+            return;
+        }
+        let confirmed = builds::larp_confirmed(&self.more, &entry);
+        if !warned && !confirmed {
+            return;
+        }
+        let Some(update) = self.source_offer_update_cloned() else {
+            // The repository has not answered yet: the warning's answer is kept, and the
+            // download starts once its look offers a release.
+            if !confirmed && warned {
+                self.source_confirm(&entry);
+            }
+            self.source_install_pending();
+            return;
+        };
+        let id = card_key(&entry);
+        self.bump_stamp(&id);
+        let Some(data) = self.judged_for(&entry) else {
+            return;
+        };
+        if !confirmed && warned {
+            self.source_confirm(&entry);
+        }
+        self.source_install_cleared();
+        self.shelf.problems.remove(&id);
+        let entry_id = entry.repository.clone();
+        if !self.begin_link_install(entry, data, update) {
+            self.link_refuse_repository(&entry_id, words::BUILD_BUSY.to_owned());
+        }
+    }
+
+    /// Starts installing the release `update` as the link's larp, from its repository's newest
+    /// release, beside whatever version is installed. Returns whether the work began.
+    pub(super) fn begin_link_install(
+        &mut self,
+        build: Build,
+        data: DataFolder,
+        update: builds::Update,
+    ) -> bool {
+        if self.shelf.work.is_some() {
+            return false;
+        }
+        let id = card_key(&build);
+        let number = self.next_build_number();
+        let cancel = Cancel::default();
+        self.shelf.problems.remove(&id);
+        let work = Work {
+            number,
+            consent: self.consent_now(&build),
+            build: build.clone(),
+            data: data.clone(),
+            removing: false,
+            cancel: cancel.clone(),
+            progress: None,
+        };
+        let sender = self.sender.clone();
+        #[cfg(test)]
+        let door = self.source_door.clone();
+        self.begin_build_work(work, move || {
+            let tell = |worked| deliver(&sender, Message::BuildWorked(number, worked));
+            #[cfg(test)]
+            let installed = match &door {
+                Some(door) => builds::install_update_with(
+                    &door.conduct,
+                    data.path(),
+                    &build,
+                    &update,
+                    &cancel,
+                    &mut |progress| {
+                        tell(Worked::Progress(progress));
+                    },
+                ),
+                None => builds::install_update(&data, &build, &update, &cancel, &mut |progress| {
+                    tell(Worked::Progress(progress));
+                }),
+            };
+            #[cfg(not(test))]
+            let installed =
+                builds::install_update(&data, &build, &update, &cancel, &mut |progress| {
+                    tell(Worked::Progress(progress));
+                });
+            drop(data);
+            tell(Worked::Installed(installed));
+        });
+        if self.shelf.work.is_some() {
+            // A look at the same link's repository ends without a trace; the install's end asks
+            // the repository anew.
+            self.end_source_look(true);
+        }
+        true
+    }
+
+    /// Notes why the link's larp cannot be installed now, beside its card.
+    fn link_refuse_repository(&mut self, repository: &str, sentence: String) {
+        if let Ok(build) = builds::larp_build(repository) {
+            self.link_refuse(&build, sentence);
+        }
+    }
+
     /// Removes the installed build the person confirmed, while the card's consent still names
     /// it, its source and its install target; the choice of the build Play starts stays.
     pub(super) fn remove_build(&mut self, build: &BuildRef, consent: &str) {
@@ -517,7 +844,7 @@ impl Worker {
         let Some(entry) = self.consented(build, consent) else {
             return;
         };
-        let id = entry.id.clone();
+        let id = card_key(&entry);
         let Some(expected) = self.installed_build(&entry).cloned() else {
             return;
         };
@@ -526,6 +853,8 @@ impl Worker {
             return;
         };
         self.shelf.problems.remove(&id);
+        let linked = builds::is_repository_larp_build(&entry);
+        let current = self.larp_source_repository().as_deref() == Some(entry.repository.as_str());
         let number = self.next_build_number();
         let sender = self.sender.clone();
         let work = Work {
@@ -545,6 +874,11 @@ impl Worker {
                 Message::BuildWorked(number, Worked::Removed(removed)),
             );
         });
+        if linked && current && self.shelf.work.is_some() {
+            // A look at the link's own repository ends without a trace; the removal's end asks
+            // anew. Another link's leftover leaves the look in use alone.
+            self.end_source_look(true);
+        }
     }
 
     fn next_build_number(&mut self) -> u64 {
@@ -564,7 +898,7 @@ impl Worker {
             Err(error) => {
                 self.log(&format!("the {name} thread"), &error);
                 self.shelf.problems.insert(
-                    work.build.id.clone(),
+                    card_key(&work.build),
                     Problem {
                         source: Source::of(&work.build),
                         target: work.consent.target,
@@ -593,7 +927,10 @@ impl Worker {
             return;
         };
         let (build, consent) = (work.build.clone(), work.consent.clone());
-        let (id, source) = (build.id.clone(), Source::of(&build));
+        let target = consent.target.clone();
+        let work_data = work.data.clone();
+        let (id, source) = (card_key(&build), Source::of(&build));
+        let linked = builds::is_repository_larp_build(&build);
         let current = self.work_current(&build, &consent);
         match worked {
             Worked::Found(release) => {
@@ -620,20 +957,62 @@ impl Worker {
                 self.bump_stamp(&id);
                 match installed {
                     Ok(installed) => {
+                        if linked {
+                            self.source_installed(&build.repository, target.as_deref());
+                        }
                         if current {
                             self.shelf.problems.remove(&id);
-                            if let Some(seen) = &mut self.shelf.seen {
+                            if let Some(seen) = &mut self.shelf.seen
+                                && !linked
+                            {
                                 seen.installed.insert(id, installed);
                             }
                             self.files_looked_for();
+                            // The system check judged the space and the larp of the first Play
+                            // while the link's larp was missing; it asks again now it is there.
+                            if linked {
+                                self.start_check();
+                            }
                         }
                     }
                     // The version before stays, and the card says what it said before.
-                    Err(InstallError::Cancelled) => {}
+                    Err(InstallError::Cancelled) => {
+                        if linked {
+                            self.source_install_ended(&build.repository, target.as_deref());
+                        }
+                        if current && linked {
+                            let previous = builds::installed(work_data.path(), &build).map_or(
+                                words::PreviousLarp::Absent,
+                                |installed| {
+                                    if installed.damaged {
+                                        words::PreviousLarp::Damaged
+                                    } else {
+                                        words::PreviousLarp::Whole
+                                    }
+                                },
+                            );
+                            let sentence = words::larp_download_cancelled(
+                                &words::larp_build_label(&build.repository),
+                                previous,
+                            );
+                            self.shelf.problems.insert(
+                                id,
+                                Problem {
+                                    source,
+                                    target: self.data_folder(),
+                                    sentence,
+                                },
+                            );
+                        }
+                    }
                     Err(error) => {
                         self.log("the install of a build", &error);
+                        if linked {
+                            self.source_install_ended(&build.repository, target.as_deref());
+                        }
                         if current {
-                            let sentence = words::install_error(&error, &self.build_name(&id));
+                            let sentence =
+                                words::install_error(&error, &self.shown_build_name(&build));
                             self.shelf.problems.insert(
                                 id,
                                 Problem {
@@ -652,17 +1031,26 @@ impl Worker {
                 self.bump_stamp(&id);
                 match removed {
                     Ok(()) => {
+                        if linked {
+                            self.source_after_removal(&build.repository, target.as_deref());
+                        }
                         if current {
                             self.shelf.problems.remove(&id);
-                            if let Some(seen) = &mut self.shelf.seen {
+                            if let Some(seen) = &mut self.shelf.seen
+                                && !linked
+                            {
                                 seen.installed.remove(&id);
                             }
                         }
                     }
                     Err(error) => {
                         self.log("the removal of a build", &error);
+                        if linked {
+                            self.source_install_ended(&build.repository, target.as_deref());
+                        }
                         if current {
-                            let sentence = words::remove_error(&error, &self.build_name(&id));
+                            let sentence =
+                                words::remove_error(&error, &self.shown_build_name(&build));
                             self.shelf.problems.insert(
                                 id,
                                 Problem {
@@ -814,18 +1202,82 @@ impl Worker {
     pub(super) fn builds_shown(&mut self) -> Builds {
         let offered = self.offered_builds();
         let target = self.data_folder();
-        let mut consents = vec![String::new()];
+        let link = self.link_build();
+        let official = self
+            .shelf
+            .seen
+            .as_ref()
+            .and_then(|seen| seen.official.clone());
+        let leftovers: Vec<builds::Unlisted> = self
+            .shelf
+            .seen
+            .as_ref()
+            .filter(|seen| Some(&seen.target) == target.as_ref())
+            .map_or_else(Vec::new, |seen| seen.leftovers.clone());
+        let leftovers: Vec<builds::Unlisted> = leftovers
+            .into_iter()
+            .filter(|leftover| {
+                !offered
+                    .iter()
+                    .any(|build| card_key(build) == card_key(&leftover.build))
+            })
+            .collect();
+        let link_installed = link
+            .as_ref()
+            .and_then(|build| self.installed_build(build))
+            .map(|installed| installed.version.clone());
+        let link_offer = link
+            .as_ref()
+            .and_then(|build| self.source_card_offer(build));
+        let link_ask_first = link
+            .as_ref()
+            .is_none_or(|build| !builds::larp_confirmed(&self.more, build));
+        let link_work = link.as_ref().and_then(|build| self.link_shown_work(build));
+        let link_problem = link.as_ref().and_then(|build| {
+            let source = Source::of(build);
+            self.shelf
+                .problems
+                .get(&card_key(build))
+                .filter(|problem| problem.source == source && problem.target == target)
+                .map(|problem| problem.sentence.clone())
+                .or_else(|| self.source_look_problem(&build.repository))
+                .or_else(|| self.source_refusal_problem())
+        });
+        let mut consents = vec![
+            link.as_ref()
+                .map_or_else(String::new, |build| self.card_consent(build)),
+        ];
         for build in &offered {
             consents.push(self.card_consent(build));
         }
-        let seen = self.shelf.seen.as_ref();
-        let official = seen.and_then(|seen| seen.official.clone());
-        let mut cards = vec![BuildCard::official(
-            official.as_ref().map(|(version, _)| version.clone()),
-            official.is_some_and(|(_, there)| there),
-        )];
+        for leftover in &leftovers {
+            consents.push(self.card_consent(&leftover.build));
+        }
+        let mut cards = vec![match &link {
+            Some(build) => BuildCard {
+                id: BuildRef::Official,
+                name: words::larp_card_name(&build.repository),
+                line: words::LINK_BUILD_LINE.to_owned(),
+                source: BuildSource::Link,
+                version: link_installed.clone(),
+                installed: link_installed.is_some(),
+                offer: link_offer,
+                ask_first: link_ask_first,
+                work: link_work,
+                problem: link_problem,
+            },
+            None => BuildCard::official(
+                official.as_ref().map(|(version, _)| version.clone()),
+                official.is_some_and(|(_, there)| there),
+            ),
+        }];
         let mut ids = vec![None];
-        let mut work_shown = false;
+        let mut work_shown = cards.first().is_some_and(|card| {
+            matches!(
+                card.work,
+                Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
+            )
+        });
         for build in &offered {
             let source = Source::of(build);
             let installed = self.installed_build(build);
@@ -838,6 +1290,8 @@ impl Worker {
                 .map(|offer| BuildOffer {
                     version: offer.version,
                     size: offer.size,
+                    repair: installed.is_some_and(|installed| installed.damaged),
+                    changed: false,
                 });
             let work = match &self.shelf.work {
                 Some(work)
@@ -877,6 +1331,34 @@ impl Worker {
                     .map(|problem| problem.sentence.clone()),
             });
             ids.push(Some(build.id.clone()));
+        }
+        // A larp a removed link left behind: listed as any installed build is, removable, and not
+        // a choice for Play.
+        for leftover in &leftovers {
+            let key = card_key(&leftover.build);
+            let source = Source::of(&leftover.build);
+            let installed = self.installed_build(&leftover.build);
+            let installed = installed.is_some();
+            let version = Some(leftover.installed.version.clone());
+            let problem = self
+                .shelf
+                .problems
+                .get(&key)
+                .filter(|problem| problem.source == source && problem.target == target)
+                .map(|problem| problem.sentence.clone());
+            cards.push(BuildCard {
+                id: BuildRef::Id(key.clone()),
+                name: words::larp_card_name(&leftover.build.repository),
+                line: words::LINK_BUILD_LINE.to_owned(),
+                source: BuildSource::Unlisted,
+                version,
+                installed,
+                offer: None,
+                ask_first: false,
+                work: None,
+                problem,
+            });
+            ids.push(Some(key));
         }
         // A chosen build that this computer is not offered still shows as the one Play starts, so
         // that Play is never taken to start another.
@@ -925,7 +1407,7 @@ impl Worker {
             chosen,
             sheet: self.shelf.sheet,
             unavailable,
-            checking: self.shelf.check.is_some(),
+            checking: self.shelf.check.is_some() || self.source_look_running(),
             busy,
             hidden_work,
         }

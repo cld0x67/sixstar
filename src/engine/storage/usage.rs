@@ -335,7 +335,6 @@ fn link_refused(error: &builds::StartError) -> bool {
         builds::StartError::LarpNotInstalled { .. }
             | builds::StartError::LarpIncomplete { .. }
             | builds::StartError::LarpNotConfirmed { .. }
-            | builds::StartError::LarpUnsupported { .. }
     )
 }
 

@@ -224,9 +224,6 @@ fn the_copied_report_leaves_out_the_persons_names_and_addresses() {
     sources
         .add_address(SourcePart::Larp, "https://nas.stripes-lan.example/larp.zip")
         .expect("an address");
-    sources
-        .set_larp_repository("https://github.com/zebra/striped-larp")
-        .expect("a repository");
     keep(&home, &settings);
     let inside = home.root.display();
     say(
@@ -235,7 +232,7 @@ fn the_copied_report_leaves_out_the_persons_names_and_addresses() {
         &format!(
             "cat <<'LINE'\nopened {inside}/saves/one.sav\nuser zebra on stripes\nfrom \
              https://nas.stripes-lan.example/larp.zip via nas.stripes-lan.example\nbuilt from \
-             zebra/striped-larp at https://github.com/zebra/striped-larp/releases\nthe last \
+             zebra/striped-larp at https://forge.invalid/zebra/striped-larp/releases\nthe last \
              line\n[larp exited with code -1073741819]\nLINE\nexit 5"
         ),
     );
@@ -243,6 +240,13 @@ fn the_copied_report_leaves_out_the_persons_names_and_addresses() {
     ready(&mut run);
     run.handle(Event::Play);
     assert_eq!(crash(&mut run).crash.report, None);
+    // The report is copied while a repository link is set, though no game ran with it: the link's
+    // host, owner and repository must still be taken out of the report.
+    let link = "https://forge.invalid/zebra/striped-larp";
+    run.handle(Event::UseLarpSource(link.to_owned()));
+    run.until("the link saved", |screen| {
+        screen.more.sources.repository.as_deref() == Some(link)
+    });
     run.handle(Event::CopyReport);
     let first = run
         .until("a report", |screen| screen.crash.report.is_some())
@@ -263,7 +267,7 @@ fn the_copied_report_leaves_out_the_persons_names_and_addresses() {
         "zebra",
         "stripes",
         "nas.",
-        "github.com",
+        "forge.invalid",
         "striped-larp",
     ] {
         assert!(!text.contains(&hidden.to_lowercase()), "{hidden}: {text}");

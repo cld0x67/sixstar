@@ -8,10 +8,10 @@ use sixstar::engine::list::{CardMaker, Lists, Overrides, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
     AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
-    LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Progress,
-    ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Stage,
-    SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
-    UpdateSettings, WindowSettings,
+    LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
+    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section,
+    Slot, SourceKind, SourceRow, SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild,
+    StorageKind, StorageLine, StoragePage, StoragePart, UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.
@@ -199,6 +199,8 @@ pub(crate) fn offered() -> Screen {
         notes: "All shaders compile again on next launch (10-30min).".into(),
         size: 2_900_000_000,
         waits: false,
+        cancels: false,
+        source_larp: false,
         problem: None,
     }];
     screen.last_game = Some(
@@ -223,6 +225,72 @@ pub(crate) fn filled(path: impl AsRef<Path>, origin: Origin) -> Slot {
     Slot::Filled {
         path: path.as_ref().to_owned(),
         origin,
+    }
+}
+
+/// The Sources page with a row for each part this system uses, each with a sample official
+/// address of the signed list, and no address or link of the person's.
+pub(crate) fn sources_sample() -> SourceSettings {
+    let row = |kind, name: &str, official: &[&str]| SourceRow {
+        kind,
+        name: name.to_owned(),
+        added: Vec::new(),
+        official: official
+            .iter()
+            .map(|address| (*address).to_owned())
+            .collect(),
+    };
+    let larp = row(
+        SourceKind::Larp,
+        "larp (official)",
+        &[
+            "https://downloads.example/larp/larp-1.3.1-linux-linux-FULL.zip",
+            "https://mirror.example/larp/larp-1.3.1-linux-linux-FULL.zip",
+        ],
+    );
+    let proton = row(
+        SourceKind::Proton,
+        "Proton",
+        &["https://downloads.example/proton/GE-Proton11-19-x86_64.tar.gz"],
+    );
+    let umu = row(
+        SourceKind::Umu,
+        "umu",
+        &["https://downloads.example/umu/umu-launcher-1.4.4-zipapp.tar"],
+    );
+    let runtime = row(
+        SourceKind::Runtime,
+        "umu's runtime",
+        &["https://downloads.example/runtime/SteamLinuxRuntime_4.tar.xz"],
+    );
+    let sdl3 = row(
+        SourceKind::Sdl3,
+        "SDL3.dll",
+        &["https://downloads.example/sdl/SDL3-3.4.22-win32-x64.zip"],
+    );
+    let compiler = row(
+        SourceKind::D3dCompiler,
+        "d3dcompiler_47.dll",
+        &["https://downloads.example/sdk/d3dcompiler_47.cab"],
+    );
+    let hosts = row(
+        SourceKind::Hosts,
+        "List hosts",
+        &["https://list.example/sixstar/list/"],
+    );
+    let rows = if Platform::THIS == Platform::Linux {
+        vec![larp, proton, umu, runtime, sdl3, compiler, hosts]
+    } else {
+        vec![larp, sdl3, compiler, hosts]
+    };
+    SourceSettings {
+        repository: None,
+        line: "Checked against SixStar's signed list.".to_owned(),
+        problem: None,
+        rows,
+        changed: false,
+        unchecked: false,
+        locked: None,
     }
 }
 
@@ -317,6 +385,7 @@ pub(crate) fn settings(section: Section) -> Screen {
                 sandbox_off: false,
                 changed: true,
             },
+            sources: sources_sample(),
             window: WindowSettings::default(),
             unsaved: None,
         },

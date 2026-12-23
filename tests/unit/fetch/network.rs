@@ -927,6 +927,21 @@ fn a_proxys_link_host_is_judged_locally_before_the_request() {
     assert!(runtime.block_on(refuses_host("localhost")));
 }
 
+/// The resolver's refusal of a local host carries the words the release lookup tells apart from a
+/// network that is down.
+#[test]
+fn the_resolvers_refusal_of_a_local_host_names_this_computer_or_a_private_network() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let resolver = PublicResolver::behind(None);
+    let name = "localhost".parse::<reqwest::dns::Name>().expect("a name");
+    let Err(error) = runtime.block_on(reqwest::dns::Resolve::resolve(&resolver, name)) else {
+        panic!("a local host was resolved");
+    };
+    assert!(error.to_string().contains(PRIVATE_NETWORK), "{error}");
+}
+
 /// The resolver lets a proxy's host be a local one only under the name read here, and it is asked
 /// for the name as the address spells it.
 #[test]

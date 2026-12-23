@@ -66,6 +66,7 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
     ] {
         let run = Run {
             larp: "v1.3.1".to_owned(),
+            report_larp: "v1.3.1".to_owned(),
             official,
             proton: "GE-Proton11-17".to_owned(),
             card: None,
@@ -94,5 +95,78 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
             Some("larp says: Engine breakpoint / assertion (int3)")
         );
         assert_eq!(shown.cause.as_deref(), cause, "official: {official}");
+    }
+}
+
+/// The copied report of a game started with the larp of a repository link leaves the link out,
+/// its host, owner and repository alike, and still names the version that ran.
+#[test]
+fn the_copied_report_leaves_the_link_out() {
+    let folder = tempfile::tempdir().expect("a test folder");
+    let folders = Folders {
+        config: folder.path().join("config"),
+        data: folder.path().join("data"),
+    };
+    let updates = Updates::start(
+        Lists::open(&folders.config),
+        &folders.config,
+        None,
+        false,
+        |_| {},
+    )
+    .expect("the update thread");
+    let (sender, _messages) = mpsc::channel();
+    let parts = parts_on(folder.path(), folders, updates.into());
+    let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+    let link = "https://forge.example/maker/larp";
+    worker
+        .more
+        .sources
+        .set_larp_repository(link)
+        .expect("a repository link");
+    let run = Run {
+        larp: "larp (forge.example/maker) v1.3.1".to_owned(),
+        report_larp: "v1.3.1".to_owned(),
+        official: false,
+        proton: "GE-Proton11-17".to_owned(),
+        card: None,
+        computer: Computer::default(),
+        launch: play::with_page_settings(
+            crate::engine::preset::Launch::new(
+                Overrides::strict(),
+                None,
+                &Computer::default(),
+                &std::collections::BTreeMap::new(),
+            ),
+            &worker.more,
+        ),
+        choice: None,
+    };
+    let mut outcome = native_crash();
+    outcome
+        .ending
+        .last_lines
+        .push("sixstar: larp from https://forge.example/maker/larp, version v1.3.1".to_owned());
+    worker.after = Some(After {
+        stage: Stage::Crashed(Vec::new()),
+        failure: None,
+        crash: worker.crashed(run, &outcome),
+        played: None,
+        no_backup: None,
+    });
+    worker.copy_report();
+    let shown = worker.crash_shown();
+    let report = shown.report.expect("the copied report");
+    assert!(
+        report.text.contains("larp: v1.3.1"),
+        "the report names the version: {}",
+        report.text
+    );
+    for hidden in [
+        "forge.example",
+        "maker/larp",
+        "https://forge.example/maker/larp",
+    ] {
+        assert!(!report.text.contains(hidden), "{hidden}: {}", report.text);
     }
 }

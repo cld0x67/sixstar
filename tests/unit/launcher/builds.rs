@@ -758,6 +758,8 @@ fn play_with_a_damaged_chosen_build_refuses_and_installing_repairs_it() {
                 offer: Some(BuildOffer {
                     version: "v1".to_owned(),
                     size: v1.release.size,
+                    repair: true,
+                    changed: false,
                 }),
                 ask_first: false,
                 ..listed("fast", "Fast")
@@ -979,6 +981,8 @@ fn a_newer_release_is_offered_and_its_update_replaces_the_build_once_whole() {
             offer: Some(BuildOffer {
                 version: "v2".to_owned(),
                 size: v2.release.size,
+                repair: false,
+                changed: false,
             }),
             ..installed("v1")
         })
@@ -1191,6 +1195,8 @@ fn a_removed_build_takes_only_its_own_files_and_the_choice_stays() {
                 offer: Some(BuildOffer {
                     version: "v1".to_owned(),
                     size: v1.release.size,
+                    repair: false,
+                    changed: false,
                 }),
                 ask_first: false,
                 ..listed("fast", "Fast")
@@ -1290,6 +1296,8 @@ fn a_cancelled_install_leaves_the_build_as_it_was_and_play_waits_for_it() {
             offer: Some(BuildOffer {
                 version: "v1".to_owned(),
                 size: v1.release.size,
+                repair: false,
+                changed: false,
             }),
             ask_first: false,
             ..listed("fast", "Fast")
@@ -1489,6 +1497,8 @@ fn a_failed_install_says_why_and_keeps_the_build_as_it_was() {
             offer: Some(BuildOffer {
                 version: "v1".to_owned(),
                 size: v1.release.size,
+                repair: false,
+                changed: false,
             }),
             ask_first: false,
             problem: Some(
@@ -1562,7 +1572,9 @@ fn a_control_letter_in_a_chosen_builds_id_is_printed_plain() {
         finding(&v1.release, &Arc::default()),
         installing(&[&v1]),
     ));
-    run.ready();
+    run.until("the check answered", |screen| {
+        screen.stage != Stage::Checking
+    });
     run.handle(Event::Play);
     let refused = run.until("Play refused", |screen| {
         matches!(screen.stage, Stage::Failed(_))
@@ -2811,20 +2823,66 @@ fn the_saved_choice_cannot_override_the_current_system_or_card() {
     assert_eq!(confirmed.build.as_deref(), Some("fast"));
     let mut windows = restricted.clone();
     windows["systems"] = json!(["windows"]);
-    for (entry, maker) in [
-        (&windows, Some(Maker::Amd)),
-        (&restricted, Some(Maker::Nvidia)),
-        (&restricted, Some(Maker::Other)),
-        (&restricted, None),
+    let awaited = || BuildCard {
+        source: BuildSource::Unlisted,
+        ask_first: false,
+        ..listed("fast", "Fast")
+    };
+    let amd = "This build needs an AMD card. Pick another one.";
+    // Each card keeps the build's own name, line and reason beside the saved choice.
+    for (entry, maker, expected) in [
+        (
+            &windows,
+            Some(Maker::Amd),
+            BuildCard {
+                name: "fast".to_owned(),
+                line: String::new(),
+                problem: Some(crate::ui::words::BUILD_NOT_LISTED.to_owned()),
+                ..awaited()
+            },
+        ),
+        (
+            &restricted,
+            Some(Maker::Nvidia),
+            BuildCard {
+                problem: Some(amd.to_owned()),
+                ..awaited()
+            },
+        ),
+        (
+            &restricted,
+            Some(Maker::Other),
+            BuildCard {
+                problem: Some(amd.to_owned()),
+                ..awaited()
+            },
+        ),
+        (
+            &restricted,
+            None,
+            BuildCard {
+                problem: Some(amd.to_owned()),
+                ..awaited()
+            },
+        ),
     ] {
         direct.swap_list(updates(
             &fixture.folders.config,
             std::slice::from_ref(entry),
         ));
         direct.worker.report.as_mut().unwrap().card = maker.map(card);
+        direct.worker.look_at_builds();
+        let latest = direct.worker.shelf.looks;
+        loop {
+            let (look, seen) = direct.held_look();
+            direct.worker.builds_seen(look, seen);
+            if look == latest {
+                break;
+            }
+        }
         let screen = direct.screen();
         assert_eq!(screen.builds.chosen, 1);
-        assert_eq!(screen.builds.cards[1].source, BuildSource::Unlisted);
+        assert_eq!(screen.builds.cards[1], expected);
         assert!(!screen.builds.cards[1].can_start());
         direct.handle(Event::Play);
         assert!(direct.worker.job.is_none());
@@ -3172,6 +3230,8 @@ fn a_refused_newest_release_withdraws_both_install_and_update_until_a_valid_look
         let offer = Some(BuildOffer {
             version: "v1".into(),
             size: candidate.len() as u64,
+            repair: false,
+            changed: false,
         });
         for refused in [
             json!([v1, missing]),
@@ -3209,7 +3269,9 @@ fn a_refused_newest_release_withdraws_both_install_and_update_until_a_valid_look
             screen.builds.cards[1].offer,
             Some(BuildOffer {
                 version: "v2".into(),
-                size: newer.len() as u64
+                size: newer.len() as u64,
+                repair: false,
+                changed: false,
             })
         );
         let token = consent_for(&screen, "fast");

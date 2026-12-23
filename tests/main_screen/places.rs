@@ -306,6 +306,7 @@ fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it()
         "Proton",
         "Folders",
         "Updates",
+        "Sources",
         "Advanced",
         "Storage",
         "Add to Steam",
@@ -472,7 +473,7 @@ fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str
         ("builds", on(Page::Builds, screens::found()), vec![]),
         ("mods", on(Page::Mods, screens::found()), vec![]),
         ("saves", on(Page::Saves, screens::found()), vec![]),
-        ("sources", settings(Section::Sources), vec!["Add source"]),
+        ("sources", settings(Section::Sources), vec![]),
         ("storage", settings(Section::Storage), vec![]),
         ("key-bindings", settings(Section::KeyBindings), vec![]),
         ("release-notes", settings(Section::ReleaseNotes), vec![]),
@@ -537,10 +538,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .iter()
                 .filter(|mark| !waiting.iter().any(|control| control.edges.contains(**mark)))
                 .count();
-            let cards = usize::from(matches!(
-                place,
-                "sources" | "key-bindings" | "release-notes"
-            ));
+            let cards = usize::from(matches!(place, "key-bindings" | "release-notes"));
             assert_eq!(on_cards, cards, "{what}: marks on no control");
 
             // The keyboard passes them: Tab goes once round, through the rail first, without
@@ -592,15 +590,7 @@ fn empty_mods_offers_both_local_choices_without_a_waiting_control() {
 fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
     let settings = |section| screens::settings(section);
     // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 3] = [
-        (
-            settings(Section::Sources),
-            "SOURCES",
-            &[
-                "larp comes from its official releases.",
-                "No other sources yet.",
-            ],
-        ),
+    let places: [(Screen, &str, &[&str]); 2] = [
         (
             settings(Section::KeyBindings),
             "KEY BINDINGS",

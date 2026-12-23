@@ -802,6 +802,32 @@ fn the_links_lookup_behind_a_proxy_judges_its_host_before_the_request() {
     );
 }
 
+/// The release lookup's own reason for a failed request: a host the resolver refused as private
+/// is its own kind, never a network that is down.
+#[test]
+fn a_request_refused_as_private_is_not_a_network_that_is_down() {
+    let address = "https://internal.example/api/v1/repos/maker/larp/releases?limit=30";
+    let refused = release::connection_error(
+        address,
+        format!(
+            "error sending request for url ({address}): client error (Connect): dns error: failed \
+             to lookup address information: the host names {}",
+            crate::engine::fetch::PRIVATE_NETWORK
+        ),
+    );
+    assert!(
+        matches!(refused, LookupError::PrivateNetwork { .. }),
+        "{refused:?}"
+    );
+    let down = release::connection_error(
+        address,
+        "error sending request for url: client error (Connect): dns error: failed to lookup \
+         address information: Name or service not known"
+            .to_owned(),
+    );
+    assert!(matches!(down, LookupError::NoConnection { .. }), "{down:?}");
+}
+
 /// The build for `link`, which names a repository.
 fn build_larp(link: &str) -> Build {
     larp_build(link).expect("a repository link")
@@ -1405,6 +1431,11 @@ mod start_choice {
         );
         assert_eq!(tree(&data), before);
         assert_eq!(larp_in_use(&settings, &data), None);
+        assert_eq!(
+            saves_build_id(&settings, &data),
+            Some("larp-64be97e313cbac9005a9b7054a6db4b1".to_owned()),
+            "the saves name the link's larp before it is installed"
+        );
 
         // Installed and confirmed, it starts in larp's place and the official larp is not downloaded.
         let archive = larp_zip(b"the fork");
@@ -1477,7 +1508,10 @@ mod start_choice {
             .set_larp_repository(other)
             .expect("another link");
         let other_build = build_larp(other);
-        assert_eq!(saves_build_id(&settings, &data), None);
+        assert_eq!(
+            saves_build_id(&settings, &data),
+            Some(repository_larp_id(Source::of(&other_build).key()))
+        );
         assert_eq!(
             repository_larp_id(Source::of(&other_build).key()),
             "larp-5599dc1d513f1a33794555857fe96111"
@@ -1849,8 +1883,9 @@ mod start_choice {
     }
 }
 
-/// On Windows no repository larp starts yet: every function says so, nothing is downloaded, and a
-/// link that is only set in the settings leaves the official larp starting.
+/// On Windows no repository larp starts yet: a saved link changes nothing outside its Sources row,
+/// installed or not, so the official larp starts; lookups and installs say so and download
+/// nothing.
 #[cfg(windows)]
 mod windows_link {
     use super::*;
@@ -1895,8 +1930,8 @@ mod windows_link {
         );
         assert_eq!(tree(&data), before);
 
-        // Installed and confirmed: every function says it cannot start here, and nothing is
-        // downloaded again.
+        // Installed and confirmed: a saved link still changes nothing outside its own row, so the
+        // official larp starts as if no link were set, and nothing is downloaded again.
         let archive = larp_zip(b"windows larp");
         let forge = Forge::start();
         let asset = served(
@@ -1931,19 +1966,11 @@ mod windows_link {
         )
         .expect("the install");
         assert!(installed_larp.root.join("bin/larp.exe").is_file());
-        assert!(matches!(
-            larp_choice(&settings, &data),
-            Choice::Unsupported(_)
-        ));
+        assert!(matches!(larp_choice(&settings, &data), Choice::Official));
         assert_eq!(larp_in_use(&settings, &data), None);
-        let refused =
-            start_files(&updates, Some(&card), &settings, &data).expect_err("cannot start here");
-        assert_eq!(
-            refused,
-            StartError::LarpUnsupported {
-                repository: link.to_owned(),
-            }
-        );
+        let files =
+            start_files(&updates, Some(&card), &settings, &data).expect("the official larp starts");
+        assert_eq!(files.larp.version, "v1.3.1");
         let asked = forge.asked().len();
         let before_install = tree(&data);
         let refused = install_update(
