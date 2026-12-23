@@ -263,11 +263,15 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
 
     // Back to recommended returns to the automatic pick and leaves the own preset saved.
     run.handle(Event::Recommended(Section::Graphics));
+    // The own preset stays on offer, after SixStar's five.
     let shown = run.until("back to recommended", |screen| {
         screen.more.graphics.own.is_none()
-            && screen.picture.profiles.len() == 5
-            && screen.picture.own.iter().all(|own| !own)
+            && screen.picture.own == [false, false, false, false, false, true]
     });
+    assert_eq!(
+        shown.picture.profiles.last().map(String::as_str),
+        Some("Renamed")
+    );
     assert_eq!(home.settings().profile, Profile::automatic());
     assert!(home.settings().profile_switches.is_empty());
     assert_eq!(home.settings().own_presets.len(), 1);
@@ -1329,7 +1333,8 @@ fn a_newer_launchers_profile_fields_survive_recommended_and_reselecting() {
             .picture
             .profiles
             .get(screen.picture.chosen)
-            .is_some_and(|name| name == "very-high")
+            .is_some_and(|name| name == "Very High")
+            && screen.picture.reason == Reason::ChosenByPerson
     });
     let index = shown.picture.chosen;
     run.handle(Event::PickProfile(index));

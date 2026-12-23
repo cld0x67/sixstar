@@ -223,10 +223,10 @@ component StorageRow inherits Rectangle {
         height: self.preferred-height;
         spacing: 0;
 
+        // No `alignment` here nor on the build rows: with one, Slint gives every cell its preferred
+        // width and ignores `horizontal-stretch`, and each size stands right behind its name.
         title-row := HorizontalLayout {
-            width: root.words-width;
             spacing: 12 * Size.px;
-            alignment: start;
             cross-axis-alignment: center;
 
             Text {
@@ -264,9 +264,7 @@ component StorageRow inherits Rectangle {
         }
 
         for build in root.entry.builds: HorizontalLayout {
-            width: root.words-width;
             spacing: 12 * Size.px;
-            alignment: start;
             cross-axis-alignment: center;
 
             Text {

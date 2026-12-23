@@ -470,6 +470,20 @@ impl Direct {
         }
     }
 
+    /// The next look at the data folder, kept from the worker. The check of larp's settings files,
+    /// which every screen may begin, answers in between.
+    fn held_look(&mut self) -> (u64, super::Seen) {
+        loop {
+            match self.messages.recv_timeout(WAIT).expect("a look") {
+                Message::BuildsSeen(look, seen) => return (look, seen),
+                Message::ChangesChecked(number, key, opened) => {
+                    self.worker.changes_checked(number, &key, opened);
+                }
+                _ => panic!("expected a look at the data folder"),
+            }
+        }
+    }
+
     fn handle(&mut self, event: Event) {
         self.worker.event(event);
     }
@@ -2950,9 +2964,7 @@ fn a_successful_late_transfer_cannot_supply_the_new_source_after_a_restart() {
     assert_eq!(fs::read(&old).unwrap(), b"one");
     assert!(!new.exists());
     assert_eq!(fixture.settings().warned_sources, original);
-    let Message::BuildsSeen(look, seen) = direct.messages.recv_timeout(WAIT).unwrap() else {
-        panic!("missing completion scan");
-    };
+    let (look, seen) = direct.held_look();
     direct.worker.builds_seen(look, seen);
     assert_eq!(direct.screen().builds.cards[1], listed("fast", "Fast"));
     drop(direct);
@@ -3202,14 +3214,7 @@ fn a_scan_and_a_removal_belong_to_one_folder_and_one_published_installation() {
             let initial = consent_for(&direct.screen(), "fast");
             direct.handle(Event::InstallBuild(id.clone(), initial, true));
             direct.pump("first installed", |s| s.builds.cards[1].installed);
-            let scan = |direct: &Direct| {
-                let Message::BuildsSeen(look, seen) = direct.messages.recv_timeout(WAIT).unwrap()
-                else {
-                    panic!("expected a scan");
-                };
-                (look, seen)
-            };
-            let (look, seen) = scan(&direct);
+            let (look, seen) = direct.held_look();
             direct.worker.builds_seen(look, seen);
             let original = consent_for(&direct.screen(), "fast");
             let root = fixture.root.path().canonicalize().unwrap();
@@ -3236,9 +3241,9 @@ fn a_scan_and_a_removal_belong_to_one_folder_and_one_published_installation() {
             assert!(direct.worker.data_folder_problem.is_some());
             assert_eq!(direct.screen().builds.cards[1], installed("v1"));
             assert_eq!(fixture.settings().data_folder, None);
-            let (old, old_seen) = scan(&direct);
+            let (old, old_seen) = direct.held_look();
             direct.worker.change_data_folder(Some(other.clone()));
-            let (new, new_seen) = scan(&direct);
+            let (new, new_seen) = direct.held_look();
             let pending = direct.screen();
             let interim = consent_for(&pending, "fast");
             assert_ne!(interim, original);
@@ -3285,7 +3290,7 @@ fn a_scan_and_a_removal_belong_to_one_folder_and_one_published_installation() {
                 direct.worker.look_at_builds();
                 let latest = direct.worker.shelf.looks;
                 loop {
-                    let (look, seen) = scan(&direct);
+                    let (look, seen) = direct.held_look();
                     direct.worker.builds_seen(look, seen);
                     if look == latest {
                         break;
@@ -4564,13 +4569,7 @@ fn the_official_card_follows_the_data_folder_in_use_and_its_last_look() {
         direct.worker.parts.prepare = bringing_larp;
         assert!(!direct.screen().builds.cards[0].installed);
         direct.worker.look_at_builds();
-        let Message::BuildsSeen(look, before) = direct
-            .messages
-            .recv_timeout(WAIT)
-            .expect("the look before larp was there")
-        else {
-            panic!("expected a look at the data folder")
-        };
+        let (look, before) = direct.held_look();
 
         direct.handle(Event::Play);
         assert!(direct.worker.job.is_some());

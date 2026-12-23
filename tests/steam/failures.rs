@@ -319,13 +319,10 @@ fn a_config_folder_link_is_followed_for_the_icon() {
         ICON
     );
     let entry = one_entry(&home.shortcuts_path(&root, "12345"));
-    let icon = entry.text("icon").expect("the icon field");
-    assert!(
-        Path::new(icon)
-            .file_name()
-            .is_some_and(|name| name == "steam-icon.png"),
-        "{icon}"
-    );
+    // Through the link, so that the entry stays right when what the link leads to is moved.
+    let icon = places.config.join("steam-icon.png");
+    assert_eq!(entry.text("icon"), Some(icon.to_string_lossy().as_ref()));
+    assert_eq!(fs::read(&icon).expect("the icon the entry names"), ICON);
     assert!(
         fs::symlink_metadata(&home.config).is_ok(),
         "the config link stays"

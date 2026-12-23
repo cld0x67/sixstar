@@ -664,11 +664,12 @@ fn wanted_for(root: &Root, places: &Places) -> Result<Wanted, Failure> {
             ],
         })
     } else {
-        // The person's config folder may be a link to another place; write where it really leads,
-        // as the Steam folders are resolved.
+        // The person's config folder may be a link to another place: the icon is written where it
+        // really leads, and the entry names it through the link, which stays right when the person
+        // moves what the link leads to.
         let config = crate::engine::state::resolve(&places.config);
-        let icon_path = config.join(ICON_FILE);
-        let icon_text = path_text(&icon_path)?;
+        let named = places.config.join(ICON_FILE);
+        let icon_text = path_text(&named)?;
         let start = places
             .launcher
             .parent()
@@ -681,7 +682,7 @@ fn wanted_for(root: &Root, places: &Places) -> Result<Wanted, Failure> {
             icon: icon_text.to_owned(),
             artifacts: vec![PendingArtifact {
                 name: ICON_FILE,
-                path: icon_path,
+                path: config.join(ICON_FILE),
                 folder_path: config,
                 bytes: ICON.to_vec(),
                 mode: 0o600,

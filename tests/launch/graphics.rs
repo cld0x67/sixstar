@@ -421,8 +421,8 @@ fn larp_numbers_name_choices_whose_text_is_no_number() {
     let preset = [
         Setting::new("vignette", "on").expect("on the table"),
         Setting::new("language", "pl").expect("on the table"),
-        Setting::new("upscaler_mode", "balanced").expect("on the table"),
-        Setting::new("resolution", "3840x2160").expect("on the table"),
+        Setting::new("LARP_UPSCALER_SCALE", "balanced").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "3840x2160").expect("on the table"),
     ];
     let target = Target::new(&data, &saves, 0, &settings, &preset);
     assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
@@ -484,9 +484,10 @@ fn a_renamed_old_key_is_the_option_larp_reads() {
     let start = plan_from(&fixture, &saves, &preset);
     let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    // The start writes the rest: SixStar's own frame-rate cap, in a section of its own.
     assert_eq!(
         fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
-        original,
+        format!("{original}[picture]\nframe_rate = 60\n"),
         "a start leaves the person's old-key line alone while the change is open"
     );
     let changes = target.keep().expect("keep");
@@ -501,7 +502,7 @@ fn a_renamed_old_key_is_the_option_larp_reads() {
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
     assert_eq!(
         fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
-        "[untested]\ntex_lod_scale_buildings = 2\n"
+        "[untested]\ntex_lod_scale_buildings = 2\n[picture]\nframe_rate = 60\n"
     );
 }
 

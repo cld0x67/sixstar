@@ -246,7 +246,6 @@ gamma = 5
         ("exposure", "+0.25"),
         ("style", "new"),
         ("sensitivity", "2"),
-        ("invert_y", "0"),
         ("profile", "modern"),
         ("panel_opacity", "75"),
         ("panel_color", "plum"),
@@ -258,7 +257,7 @@ gamma = 5
         parse(text.as_bytes()),
         Ok(Import {
             settings: expected,
-            skipped: 13,
+            skipped: 14,
         })
     );
 }
@@ -940,6 +939,25 @@ fn a_value_larp_exports_with_no_table_choice_is_skipped_and_counted() {
         Ok(Import {
             settings: vec![Setting::new("sensitivity", "1.5").unwrap()],
             skipped: 0,
+        })
+    );
+}
+
+/// larp's import reads the switches of `[controls]` by their words and skips what is none, where
+/// its reader of `controls.ini` falls back to a value: a shared file with `enabled = no` turns the
+/// mouse and keyboard off, and a word nobody knows changes nothing.
+#[test]
+fn an_import_reads_the_controls_as_larps_import_not_as_controls_ini() {
+    let text = "[larp-settings]\nformat = larp-settings\nversion = 1\n[menu]\nstyle = NEW\n[controls]\nenabled = no\ninvert_y = yes\nwheel_invert = 2\nkeyboard_driving = maybe\nvehicle_auto_center = 2\nsensitivity = nan\n";
+    let expected: Vec<Setting> = [("style", "new"), ("invert_y", "1"), ("enabled", "off")]
+        .into_iter()
+        .map(|(name, value)| Setting::new(name, value).unwrap())
+        .collect();
+    assert_eq!(
+        parse(text.as_bytes()),
+        Ok(Import {
+            settings: expected,
+            skipped: 4,
         })
     );
 }

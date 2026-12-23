@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::engine::list::{CardMaker, Size};
@@ -12,7 +13,7 @@ use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_grap
 use sixstar::engine::state::OwnPreset;
 use sixstar::ui::{
     ChangedOption, ChangesQuestion, Event, GraphicsForm, GraphicsKind, GraphicsNotice,
-    GraphicsSettings, Page, Picture, Reason, Screen, Section, Source, Spot,
+    GraphicsSettings, Page, Picture, Reason, Screen, Section, Source, Spot, Stage,
 };
 use slint::platform::Key;
 
@@ -61,15 +62,14 @@ fn assert_actions_lay_out(what: &str, rows: &[Vec<Edges>]) {
             );
         }
     }
-    let right = rows[0][0].right;
-    for row in rows {
-        let last = row.last().expect("an action in the row");
-        assert!(
-            (last.right - right).abs() < 0.75,
-            "{what}: a row ends at {} against {right}",
-            last.right
-        );
-    }
+    let ends: Vec<f32> = rows
+        .iter()
+        .map(|row| row.last().expect("an action in the row").right)
+        .collect();
+    assert!(
+        ends.iter().all(|end| (end - ends[0]).abs() < 0.75),
+        "{what}: the rows end at {ends:?}"
+    );
     let mut gaps = Vec::new();
     for row in rows {
         for pair in row.windows(2) {
@@ -346,13 +346,22 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
     assert_eq!(opened.events(), [Event::DeletePreset("My Preset".into())]);
 }
 
-/// W8-b: the save form has its name field focused, saves on Enter, closes on Escape and CANCEL,
-/// and a refused name stays beside the field with what was typed.
+/// The Graphics page with `form` opened on it, as the click on the form's button opens it.
+fn with_form(form: GraphicsForm) -> Opened {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
+    opened.display(&form_screen(form));
+    opened
+}
+
+/// Runs `check` in a thread of its own: a thread draws into one window for good.
+fn in_its_own_window(check: impl FnOnce() + Send + 'static) {
+    thread::spawn(check).join().expect("the check holds");
+}
+
+/// W8-b: the save form has its name field focused and saves on Enter.
 #[test]
-fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
-    let page = screens::settings(Section::Graphics);
-    let opened = Opened::new(&page, SIZES[0]);
-    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
+fn the_save_form_focuses_its_field_and_saves() {
+    let opened = with_form(GraphicsForm::Save { refused: None });
     assert_eq!(opened.focused().as_deref(), Some("Preset name"));
     assert!(
         !opened.words().iter().any(|word| word == "PRESET"),
@@ -383,25 +392,35 @@ fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
     opened.events();
     opened.headless.press(Key::Return);
     assert_eq!(opened.events(), [Event::SubmitPreset("My Preset".into())]);
+}
 
-    let opened = Opened::new(&page, SIZES[0]);
-    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
-    opened.events();
-    opened.headless.press(Key::Escape);
-    assert_eq!(opened.events(), [Event::ClosePresetForm]);
+/// W8-b: Escape and CANCEL each close the save form without saving.
+#[test]
+fn escape_and_cancel_close_the_save_form() {
+    let ways: [fn(&Opened); 2] = [
+        |opened| opened.headless.press(Key::Escape),
+        |opened| {
+            opened
+                .headless
+                .click(opened.control("Cancel").edges.centre());
+        },
+    ];
+    for close in ways {
+        in_its_own_window(move || {
+            let opened = with_form(GraphicsForm::Save { refused: None });
+            opened.events();
+            close(&opened);
+            assert_eq!(opened.events(), [Event::ClosePresetForm]);
+        });
+    }
+}
 
-    let opened = Opened::new(&page, SIZES[0]);
-    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
-    opened
-        .headless
-        .click(opened.control("Cancel").edges.centre());
-    assert_eq!(opened.events(), [Event::ClosePresetForm]);
-
-    // A refused name says why beside the field and keeps what was typed.
-    let opened = Opened::new(&page, SIZES[0]);
-    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
+/// W8-b: a refused name says why beside the field and keeps what was typed.
+#[test]
+fn a_refused_preset_name_stays_in_its_field_with_the_reason_beside_it() {
+    let opened = with_form(GraphicsForm::Save { refused: None });
     opened.headless.type_text("Balanced");
-    let mut refused = form_screen(GraphicsForm::Save {
+    let refused = form_screen(GraphicsForm::Save {
         refused: Some("One of SixStar's presets already has that name.".into()),
     });
     for (width, height) in SIZES {
@@ -430,26 +449,27 @@ fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
         opened.events().contains(&Event::PresetNameEdited),
         "editing the name clears its refusal"
     );
+}
 
-    // Rename is the same form with the old name in it.
-    let opened = Opened::new(&page, SIZES[0]);
-    opened.display(&form_screen(GraphicsForm::Rename {
+/// W8-c: rename is the same form with the old name in it, and a save that could not be written
+/// says so beside the form and under the card.
+#[test]
+fn the_rename_form_holds_the_old_name_and_a_failed_save_says_so() {
+    let opened = with_form(GraphicsForm::Rename {
         from: "My Preset".into(),
         refused: None,
-    }));
+    });
     assert_eq!(opened.focused().as_deref(), Some("Preset name"));
     assert_eq!(opened.field("Preset name").value, "My Preset");
     opened.events();
     opened.headless.press(Key::Return);
     assert_eq!(opened.events(), [Event::SubmitPreset("My Preset".into())]);
-    refused = form_screen(GraphicsForm::Rename {
+    opened.display(&form_screen(GraphicsForm::Rename {
         from: "My Preset".into(),
         refused: Some("Another of your presets already has that name.".into()),
-    });
-    opened.display(&refused);
+    }));
     opened.text("Another of your presets already has that name.");
 
-    // A save that could not be written says so beside the form.
     let mut unsaved = form_screen(GraphicsForm::Save { refused: None });
     unsaved.more.unsaved = Some(Spot::Preset);
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
@@ -471,43 +491,45 @@ fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
 fn the_typed_path_box_opens_where_no_dialog_answers() {
     const WHY: &str =
         "The file chooser needs xdg-desktop-portal. Until it's installed, type the path.";
-    for (form, typed, event, closed) in [
+    for (form, typed, event) in [
         (
             GraphicsForm::ExportPath { why: WHY.into() },
             "/mnt/out.ini",
             Event::ExportPath("/mnt/out.ini".into()),
-            Event::ClosePresetForm,
         ),
         (
             GraphicsForm::ImportPath { why: WHY.into() },
             "/mnt/in.ini",
             Event::ImportPath("/mnt/in.ini".into()),
-            Event::ClosePresetForm,
         ),
     ] {
-        let screen = form_screen(form.clone());
-        let page = screens::settings(Section::Graphics);
-        let opened = Opened::new(&page, SIZES[0]);
-        opened.display(&screen);
-        assert_eq!(
-            opened.focused().as_deref(),
-            Some("Settings file path"),
-            "{form:?}"
-        );
-        opened.text(WHY);
-        if let GraphicsForm::ExportPath { .. } = form {
-            opened.assert_tidy_in_view("export path box");
-        }
-        opened.headless.type_text(typed);
-        opened.events();
-        opened.headless.press(Key::Return);
-        assert_eq!(opened.events(), [event], "{form:?}");
-
-        let opened = Opened::new(&page, SIZES[0]);
-        opened.display(&screen);
-        opened.events();
-        opened.headless.press(Key::Escape);
-        assert_eq!(opened.events(), [closed], "{form:?} Escape");
+        let escaped = form.clone();
+        in_its_own_window(move || {
+            let opened = with_form(form.clone());
+            assert_eq!(
+                opened.focused().as_deref(),
+                Some("Settings file path"),
+                "{form:?}"
+            );
+            opened.text(WHY);
+            if let GraphicsForm::ExportPath { .. } = form {
+                opened.assert_tidy_in_view("export path box");
+            }
+            opened.headless.type_text(typed);
+            opened.events();
+            opened.headless.press(Key::Return);
+            assert_eq!(opened.events(), [event], "{form:?}");
+        });
+        in_its_own_window(move || {
+            let opened = with_form(escaped.clone());
+            opened.events();
+            opened.headless.press(Key::Escape);
+            assert_eq!(
+                opened.events(),
+                [Event::ClosePresetForm],
+                "{escaped:?} Escape"
+            );
+        });
     }
 }
 
@@ -788,10 +810,20 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
     }
 }
 
-/// W9-c, graphics.md: the changed-in-game question is a box over the page, from two rows to
-/// thirty, with KEEP focused, both answers reported and Escape closing it.
+/// Whether the changed-in-game question stands over the page. Looking at the window also makes and
+/// takes away what a changed screen brought or ended, as its next picture would: without a look
+/// between two screens the question of the one stays for the other.
+fn asks_about_changes(opened: &Opened) -> bool {
+    opened
+        .words()
+        .iter()
+        .any(|word| word.starts_with("Keep the settings the game changed"))
+}
+
+/// W9-c, graphics.md: the changed-in-game question is a box over the page with KEEP focused each
+/// time it comes, both answers reported and Escape closing it.
 #[test]
-fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
+fn the_changed_question_lists_its_options_and_focuses_keep() {
     let screen = changed_screen(two_changes());
     let page = screens::found();
     let opened = Opened::new(&page, SIZES[0]);
@@ -799,6 +831,7 @@ fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
         opened.display(&page);
+        assert!(!asks_about_changes(&opened), "{what}: nothing changed");
         opened.clear_focus();
         opened.display(&screen);
         opened.headless.point_at((1.0, 1.0));
@@ -848,7 +881,7 @@ fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
     assert_eq!(opened.events(), []);
 
     // A problem under the list is shown in the error colour.
-    let mut failed = screen.clone();
+    let mut failed = screen;
     failed.changes.problem = Some("The game is still running. Close it first.".into());
     opened.display(&failed);
     assert_eq!(
@@ -857,8 +890,11 @@ fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
             .color,
         [0xFE, 0xC4, 0xD7]
     );
+}
 
-    // Thirty changed options scroll inside the box; the last one comes into view.
+/// W9-c: thirty changed options scroll inside the question; the last one comes into view.
+#[test]
+fn thirty_changed_options_scroll_inside_the_question() {
     let rows: Vec<ChangedOption> = (1..=30)
         .map(|index| ChangedOption {
             label: format!("Change {index}"),
@@ -867,10 +903,14 @@ fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
         })
         .collect();
     let many = changed_screen(rows);
-    let opened = Opened::new(&many, SIZES[0]);
+    let page = screens::found();
+    let opened = Opened::new(&page, SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        // A question that stays keeps how far its list was scrolled.
+        opened.display(&page);
+        assert!(!asks_about_changes(&opened), "{what}: nothing changed");
         opened.display(&many);
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
@@ -913,18 +953,19 @@ fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
             "{what}: the last row never came into view"
         );
     }
+}
 
-    // It does not cover a crash panel while that stands in front, and waits for its turn.
-    let mut crashed = screen;
-    crashed.stage = sixstar::ui::Stage::Crashed(vec!["00:14:41 game   stopped, exit 1".into()]);
+/// graphics.md: the changed-in-game question does not cover a crash panel while that stands in
+/// front, and takes its turn on another page.
+#[test]
+fn the_changed_question_leaves_a_crash_panel_in_front() {
+    let mut crashed = changed_screen(two_changes());
+    crashed.stage = Stage::Crashed(vec!["00:14:41 game   stopped, exit 1".into()]);
     let opened = Opened::new(&crashed, SIZES[0]);
     opened.text("THE GAME STOPPED");
     opened.control("Open full log");
     assert!(
-        !opened
-            .words()
-            .iter()
-            .any(|word| word.starts_with("Keep the settings the game changed")),
+        !asks_about_changes(&opened),
         "the changed question covers the crash panel"
     );
     // On another page the crash panel is not in front, and the question takes its turn.
@@ -953,10 +994,7 @@ fn the_changed_question_waits_for_another_question() {
     opened.display(&with_changes);
     opened.text(question);
     assert!(
-        !opened
-            .words()
-            .iter()
-            .any(|word| word.starts_with("Keep the settings the game changed")),
+        !asks_about_changes(&opened),
         "the changed question covered another question"
     );
     opened

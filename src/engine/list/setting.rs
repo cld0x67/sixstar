@@ -361,8 +361,9 @@ impl F10 {
         )
     }
 
-    /// The value of this option's table that `text`, as found in larp's own file or export, means,
-    /// or `None` when larp's reader for that file would not take it. The file is the one
+    /// The value of this option's table that `text`, as found in larp's own file, means, or `None`
+    /// when larp's reader for that file would not take it ([`F10::read_export`] reads larp's
+    /// settings export, whose reader is another one). The file is the one
     /// [`F10::saved`] names: `settings.ini` matches a choice's text in any case, one of larp's own
     /// numbers for the choices ([`Numbers`]; `0.30` is `0.3`, `1` is `on` for a switch), `default`,
     /// and for `resolution` the words `4k`, `2160p`, `1440p`, `1080p`, `936p` and `720p`;
@@ -378,6 +379,23 @@ impl F10 {
             Destination::Picture | Destination::Untested => self.read_settings(text),
             Destination::MenuStyle => self.choices.iter().copied().find(|choice| *choice == text),
             Destination::Controls => self.read_controls(text),
+        }
+    }
+
+    /// The value of this option's table that `text` means in larp's settings export, or `None`
+    /// where larp's import skips the line. The import reads `[settings]` as `settings.ini`, takes
+    /// a choice of `[menu]` in any case, and in `[controls]` takes `1`, `on`, `true` and `yes`, or
+    /// `0`, `off`, `false` and `no`, for every switch alike. It skips any other text there, where
+    /// larp's reader of `controls.ini` falls back to a value of its own.
+    pub fn read_export(&self, text: &str) -> Option<&'static str> {
+        match self.saved {
+            Destination::Picture | Destination::Untested => self.read_settings(text),
+            Destination::MenuStyle => self
+                .choices
+                .iter()
+                .copied()
+                .find(|choice| choice.eq_ignore_ascii_case(text)),
+            Destination::Controls => self.read_exported_controls(text),
         }
     }
 
@@ -505,15 +523,36 @@ impl F10 {
                 if !number.is_finite() || number < 0.01 {
                     return self.default_value();
                 }
-                return self.choices.iter().copied().find(|choice| {
-                    choice
-                        .parse::<f64>()
-                        .is_ok_and(|choice| (choice - number).abs() < 1e-4)
-                });
+                return self.sensitivity_choice(number);
             }
             _ => return None,
         };
         self.choices.contains(&choice).then_some(choice)
+    }
+
+    fn read_exported_controls(&self, text: &str) -> Option<&'static str> {
+        let lowered = text.trim().to_ascii_lowercase();
+        let (on, off) = match self.key {
+            "enabled" | "keyboard_driving" | "vehicle_auto_center" => ("on", "off"),
+            "invert_y" | "wheel_invert" => ("1", "0"),
+            "sensitivity" => return self.sensitivity_choice(lowered.parse().ok()?),
+            _ => return self.read_controls(text),
+        };
+        let choice = match lowered.as_str() {
+            "1" | "on" | "true" | "yes" => on,
+            "0" | "off" | "false" | "no" => off,
+            "auto" | "delay" | "pc" if self.key == "vehicle_auto_center" => "auto",
+            _ => return None,
+        };
+        self.choices.contains(&choice).then_some(choice)
+    }
+
+    fn sensitivity_choice(&self, number: f64) -> Option<&'static str> {
+        self.choices.iter().copied().find(|choice| {
+            choice
+                .parse::<f64>()
+                .is_ok_and(|choice| (choice - number).abs() < 1e-4)
+        })
     }
 
     /// larp's default choice for the option when it is one of the choices.

@@ -243,6 +243,23 @@ fn kind_of(part: storage::Part) -> StorageKind {
     }
 }
 
+/// Every screen until the launcher has taken what was handed to it so far. It takes events in
+/// order, and `maximized`, another value than the window's setting has now, is the last of them. A
+/// span of time cannot tell: while a game holds the folder, each screen of the page waits for the
+/// lock before it shows.
+fn until_taken(run: &mut Run, maximized: bool) -> Vec<Screen> {
+    run.handle(Event::StartMaximized(maximized));
+    let mut shown = Vec::new();
+    loop {
+        let screen = run.next();
+        let taken = screen.more.window.start_maximized == maximized;
+        shown.push(screen);
+        if taken {
+            return shown;
+        }
+    }
+}
+
 /// The page answers a click while a large folder is still being counted; while a game runs or
 /// SixStar gets things ready CLEAR is dimmed and refuses; and while a clear runs Play waits.
 #[test]
@@ -309,7 +326,7 @@ fn storage_answers_while_counting_and_holds_clears_and_play_against_the_lock() {
     );
     assert!(!blocked.storage.counting);
     run.handle(Event::ClearStorage(StorageClear::Logs));
-    let quiet = run.during(Duration::from_millis(250));
+    let quiet = until_taken(&mut run, true);
     assert!(
         quiet.iter().all(|screen| screen.storage.clearing.is_none()),
         "a clear started while the game held the folder"
@@ -332,7 +349,7 @@ fn storage_answers_while_counting_and_holds_clears_and_play_against_the_lock() {
     });
     assert!(matches!(busy.stage, Stage::Getting(_)));
     run.handle(Event::ClearStorage(StorageClear::ShaderCache));
-    let quiet = run.during(Duration::from_millis(250));
+    let quiet = until_taken(&mut run, false);
     assert!(
         quiet.iter().all(|screen| screen.storage.clearing.is_none()),
         "a clear started while SixStar got things ready"
@@ -345,25 +362,24 @@ fn storage_answers_while_counting_and_holds_clears_and_play_against_the_lock() {
             && screen.storage.blocked.is_none()
     });
 
-    // While the clear runs, Play waits: its click is refused, and it is accepted once the clear
-    // ended.
+    // While the clear runs, Play waits and says so from the clear's first screen on: its click is
+    // refused, and it is accepted once the clear ended.
     run.handle(Event::ClearStorage(StorageClear::ShaderCache));
-    run.until("clearing the cache", |screen| {
+    let clearing = run.until("clearing the cache", |screen| {
         screen.page == Page::Settings(Section::Storage)
             && screen.storage.clearing == Some(StorageClear::ShaderCache)
     });
+    assert!(
+        matches!(&clearing.stage, Stage::Blocked(why) if why.contains("Play waits")),
+        "Play did not say it waits for the clear: {:?}",
+        clearing.stage
+    );
     run.handle(Event::Play);
-    let mut waited = false;
     let mut played_while_clearing = false;
     let cleared = loop {
         let shown = run.next();
         if matches!(shown.stage, Stage::Getting(_) | Stage::Running(_)) {
             played_while_clearing = true;
-        }
-        if shown.storage.clearing.is_some()
-            && matches!(&shown.stage, Stage::Blocked(why) if why.contains("Play waits"))
-        {
-            waited = true;
         }
         if shown.page == Page::Settings(Section::Storage)
             && shown.storage.clearing.is_none()
@@ -374,7 +390,6 @@ fn storage_answers_while_counting_and_holds_clears_and_play_against_the_lock() {
         }
     };
     assert!(!played_while_clearing, "Play started while the clear ran");
-    assert!(waited, "Play did not say it waits for the clear");
     assert_eq!(bytes_of(&cleared, StorageKind::ShaderCache), Some(0));
     assert!(!cleared.storage.lines[0].error);
     assert_ne!(cleared.storage.lines[0].text, "");

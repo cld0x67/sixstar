@@ -120,8 +120,8 @@ pub fn render(effective: &[Setting]) -> String {
 }
 
 /// Reads bytes as larp's export format: every key naming an offered option of the table in its
-/// section with a value larp's reader for that option's file takes ([`F10::read`]) becomes a
-/// setting; every other key is skipped and counted, never an error. A comment behind a value and
+/// section with a value larp's import takes ([`F10::read_export`]) becomes a setting; every other
+/// key is skipped and counted, never an error. A comment behind a value and
 /// a quoted value are read as larp's settings file reader reads them.
 ///
 /// # Errors
@@ -220,7 +220,7 @@ fn take(section: &str, key: &str, value: &str) -> Taken {
     let Some((allowed, option)) = row(section, key) else {
         return Taken::Skipped;
     };
-    let Some(value) = option.read(value) else {
+    let Some(value) = option.read_export(value) else {
         return Taken::Skipped;
     };
     match Setting::new(allowed.name, value) {

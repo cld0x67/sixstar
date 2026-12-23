@@ -177,8 +177,8 @@ impl Clearing {
             self.stay(path, Reason::NotAFile);
             return;
         }
-        match delete_file(path) {
-            Ok(()) => self.count_removed(path, &meta),
+        match self.remove_name(path, &meta) {
+            Ok(()) => {}
             Err(error) if vanished(&error) => {}
             Err(error) => self.stay(path, reason_of(&error)),
         }
@@ -319,8 +319,8 @@ impl Clearing {
                 let own = fs::read_link(&path)
                     .is_ok_and(|target| roots.iter().any(|root| target.starts_with(root)));
                 if own {
-                    match delete_file(&path) {
-                        Ok(()) => self.count_removed(&path, &meta),
+                    match self.remove_name(&path, &meta) {
+                        Ok(()) => {}
                         Err(error) if vanished(&error) => {}
                         Err(error) => {
                             self.stay(&path, reason_of(&error));
@@ -346,8 +346,8 @@ impl Clearing {
             } else if meta.is_file() {
                 let own = identity_of(&path, &meta).is_some_and(|id| sources.contains(&id));
                 if own {
-                    match delete_file(&path) {
-                        Ok(()) => self.count_removed(&path, &meta),
+                    match self.remove_name(&path, &meta) {
+                        Ok(()) => {}
                         Err(error) if vanished(&error) => {}
                         Err(error) => {
                             self.stay(&path, reason_of(&error));
@@ -545,11 +545,8 @@ impl Clearing {
                 Err(error) => Err(reason_of(&error)),
             };
         }
-        match delete_file(path) {
-            Ok(()) => {
-                self.count_removed(path, &meta);
-                Ok(())
-            }
+        match self.remove_name(path, &meta) {
+            Ok(()) => Ok(()),
             Err(error) if vanished(&error) => Ok(()),
             Err(error) => Err(reason_of(&error)),
         }
@@ -573,18 +570,16 @@ impl Clearing {
         Ok(names)
     }
 
-    /// Adds the bytes the removed name frees: a link's own bytes, or a file's when no other name
-    /// still holds them.
-    fn count_removed(&mut self, path: &Path, meta: &Metadata) {
-        let bytes = if is_link(meta) || !meta.is_file() {
-            meta.len()
-        } else {
-            match link_count(path, meta) {
-                Some(1) => meta.len(),
-                _ => 0,
-            }
-        };
-        self.freed = self.freed.saturating_add(bytes);
+    /// Deletes the file or link at `path` and adds the bytes that frees: a link's own bytes, or a
+    /// file's when no other name still holds them. Windows counts a file's names through its path,
+    /// so they are counted while the file is still there.
+    fn remove_name(&mut self, path: &Path, meta: &Metadata) -> io::Result<()> {
+        let frees = is_link(meta) || !meta.is_file() || link_count(path, meta) == Some(1);
+        delete_file(path)?;
+        if frees {
+            self.freed = self.freed.saturating_add(meta.len());
+        }
+        Ok(())
     }
 }
 
