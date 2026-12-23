@@ -4,14 +4,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use sixstar::engine::builds;
 use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
 use sixstar::engine::setup::{self, Files};
-use sixstar::engine::state::{Proton, Sources, State};
+use sixstar::engine::state::{Proton, Settings, Sources, State};
 use sixstar::engine::update::Updates;
 
 use crate::fixture::{BUILT_IN, Fixture, copy_into, environment, sandbox_off_settings, tree, win};
@@ -232,6 +233,242 @@ fn play_and_print_start_say_how_much_is_still_to_download_and_download_nothing()
     }
     assert!(!launch::is_running(&fixture.data()).expect("ask the lock"));
     assert_eq!(fixture.log_text(), "");
+}
+
+/// Installs a larp from the repository `link` names as the window's install leaves it in the
+/// fixture's data folder, and gives the settings that name and confirm it.
+fn install_linked_larp(fixture: &Fixture, link: &str, version: &str) -> Settings {
+    let build = builds::larp_build(link).expect("a repository link");
+    let source = builds::Source::of(&build);
+    let tool = format!("maker-{}", source.key());
+    let package = json!({"sha256": "0".repeat(64)});
+    let folder = fixture.version(&tool, version, &package, &json!("Zip"));
+    let bin = folder.join("files/bin");
+    fs::create_dir_all(&bin).expect("the fork's bin folder");
+    fs::write(bin.join("larp.exe"), b"MZ").expect("the fork's larp.exe");
+    let record = json!({
+        "source": source,
+        "version": version,
+        "published": 1,
+        "fraction": "",
+        "alternate": false,
+        "sha256": "0".repeat(64),
+    });
+    fs::write(folder.with_file_name(".installed.json"), record.to_string())
+        .expect("the fork's record");
+    let mut settings = sandbox_off_settings(fixture);
+    settings
+        .sources
+        .set_larp_repository(link)
+        .expect("a repository link");
+    settings.confirmed_larp = Some(source);
+    settings
+}
+
+/// A repository link the fixture's installed larp comes from, its version, and where its start
+/// folder holds the program.
+const LINKED: &str = "https://forge.example/maker/larp";
+const LINKED_VERSION: &str = "v2.0.0";
+
+fn linked_program(fixture: &Fixture) -> PathBuf {
+    let build = builds::larp_build(LINKED).expect("a repository link");
+    let key = builds::Source::of(&build).key();
+    fixture.path(&format!(
+        "data/tools/.setup/makers/{key}/{LINKED_VERSION}/bin/larp.exe"
+    ))
+}
+
+/// The value of a variable in `print-start`'s output.
+fn start_variable(printed: &str, name: &str) -> String {
+    let prefix = format!("  {name}=");
+    printed
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .unwrap_or_else(|| panic!("no {name} in {printed}"))
+        .to_owned()
+}
+
+#[test]
+fn print_start_names_the_linked_larps_program_and_play_starts_it_without_downloading() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let official_program = start_variable(&printed, "SIXSTAR_LARP");
+    let official_files = tree(&fixture.path("data/tools/larp"));
+    let official_prepared = tree(&fixture.path("data/tools/.setup/larp"));
+
+    // print-start names the fork's program, keeps its terminal lines as they are, and starts no
+    // download of the signed list's larp.
+    let settings = install_linked_larp(&fixture, LINKED, LINKED_VERSION);
+    fixture.write_settings(&settings);
+    let before = tree(&fixture.path("data/tools"));
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let program = linked_program(&fixture);
+    assert_eq!(
+        start_variable(&printed, "SIXSTAR_LARP"),
+        win(&program),
+        "{printed}"
+    );
+    assert!(!printed.contains(&official_program), "{printed}");
+    assert!(!printed.contains("larp from"), "{printed}");
+    assert_eq!(tree(&fixture.path("data/tools/larp")), official_files);
+    assert_eq!(
+        tree(&fixture.path("data/tools/.setup/larp")),
+        official_prepared
+    );
+    let after = tree(&fixture.path("data/tools"));
+    let added: Vec<&(PathBuf, bool, u64)> = after
+        .iter()
+        .filter(|entry| !before.contains(entry))
+        .collect();
+    let makers = fixture.path("data/tools/.setup/makers");
+    assert!(
+        added.iter().all(|(path, _, _)| path.starts_with(&makers)),
+        "{added:?}"
+    );
+
+    // Without the link, the official larp's program is named and the fork is not.
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(start_variable(&printed, "SIXSTAR_LARP"), official_program);
+    assert!(!printed.contains(&win(&program)), "{printed}");
+
+    // --play, called as Steam calls it, starts the fork's program, writes the link and version
+    // into the run log, gives it a shader cache of its own, and leaves the official larp's
+    // version record as it was.
+    fixture.write_settings(&settings);
+    let steam = [
+        ("SteamAppId", "1"),
+        ("STEAM_COMPAT_DATA_PATH", "/opt/steam/prefix"),
+        ("SteamPath", "/opt/steam"),
+    ];
+    let (code, _stdout, said) = run_with(&fixture, &["--play"], &steam);
+    assert_eq!(code, Some(0), "{said}");
+    let log = fixture.latest_log_text();
+    assert!(
+        log.starts_with("sixstar: larp from https://forge.example/maker/larp, version v2.0.0\n"),
+        "{log}"
+    );
+    let game = environment(&log);
+    assert_eq!(game.get("SIXSTAR_LARP"), Some(&win(&program)), "{log}");
+    assert_eq!(
+        game.get("LARP_CACHE_DIR"),
+        Some(&win(&fixture.path("data/game/cache/build-6c617270"))),
+        "{log}"
+    );
+    assert_eq!(
+        game.get("LARP_DATA_DIR"),
+        Some(&win(&fixture.path("data/game/data"))),
+        "{log}"
+    );
+    let record: Value = serde_json::from_slice(
+        &fs::read(fixture.path("home/.config/sixstar/updates.json")).expect("the versions kept"),
+    )
+    .expect("the record as JSON");
+    assert!(record["larp"]["in_use"].is_null(), "{record}");
+    assert!(record["proton"]["in_use"].is_object(), "{record}");
+    assert_eq!(tree(&fixture.path("data/tools/larp")), official_files);
+    assert_eq!(
+        tree(&fixture.path("data/tools/.setup/larp")),
+        official_prepared
+    );
+
+    // The signed list's larp is not needed at all: with its files gone, the fork still starts
+    // and its files are not downloaded again.
+    fs::remove_dir_all(fixture.path("data/tools/larp")).expect("remove the official larp");
+    fs::remove_dir_all(fixture.path("data/tools/.setup/larp")).expect("remove its links");
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(start_variable(&printed, "SIXSTAR_LARP"), win(&program));
+    let (code, _stdout, said) = run_with(&fixture, &["--play"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        fixture
+            .latest_log_text()
+            .starts_with("sixstar: larp from https://forge.example/maker/larp, version v2.0.0\n")
+    );
+    assert!(!fixture.path("data/tools/larp").exists());
+
+    // The official larp starts as it did, with nothing added to its run log.
+    let official = Fixture::new();
+    official.set_up(PLAY_GAME);
+    official.write_settings(&sandbox_off_settings(&official));
+    let (code, printed, said) = run_with(&official, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let official_start = start_variable(&printed, "SIXSTAR_LARP");
+    let (code, _stdout, said) = run_with(&official, &["--play"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let log = official.latest_log_text();
+    assert!(!log.contains("larp from"), "{log}");
+    let game = environment(&log);
+    assert_eq!(game.get("SIXSTAR_LARP"), Some(&official_start), "{log}");
+    assert_eq!(
+        game.get("LARP_CACHE_DIR"),
+        Some(&win(&official.path("data/game/cache/larp"))),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_linked_larp_that_is_not_installed_refuses_and_a_bad_link_starts_the_official_larp() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    fixture.write_settings(&sandbox_off_settings(&fixture));
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    let official_program = start_variable(&printed, "SIXSTAR_LARP");
+
+    let mut settings = sandbox_off_settings(&fixture);
+    settings
+        .sources
+        .set_larp_repository(LINKED)
+        .expect("a repository link");
+    fixture.write_settings(&settings);
+    let before = tree(&fixture.data());
+    let expected = "sixstar: the game is not set up: the larp from https://forge.example/maker/larp \
+                    is not installed yet; get it in SixStar's window\n";
+    for argument in ["--play", "print-start"] {
+        let (code, printed, said) = run_with(&fixture, &[argument], &[]);
+        assert_eq!((code, printed.as_str()), (Some(2), ""), "{argument}");
+        assert_eq!(said, expected, "{argument}");
+        assert_eq!(tree(&fixture.data()), before, "{argument}");
+    }
+
+    // A link typed with `/releases` at its end names no repository: the official larp starts and
+    // nothing is asked of the link.
+    let link = sandbox_off_settings(&fixture);
+    let mut stored = serde_json::to_value(&link).expect("the settings as JSON");
+    stored["sources"] = json!({"larp_repository": "https://forge.example/maker/larp/releases"});
+    fs::write(
+        fixture.path("home/.config/sixstar/settings.json"),
+        stored.to_string(),
+    )
+    .expect("write the stored link");
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(start_variable(&printed, "SIXSTAR_LARP"), official_program);
+
+    // A settings file from before the sources setting starts the official larp too.
+    let old = sandbox_off_settings(&fixture);
+    let mut stored = serde_json::to_value(&old).expect("the settings as JSON");
+    stored["version"] = json!(1);
+    stored
+        .as_object_mut()
+        .expect("the settings by name")
+        .remove("sources");
+    assert!(stored.get("sources").is_none());
+    fs::write(
+        fixture.path("home/.config/sixstar/settings.json"),
+        stored.to_string(),
+    )
+    .expect("write the older settings");
+    let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(start_variable(&printed, "SIXSTAR_LARP"), official_program);
 }
 
 /// The files of the built-in list as `--play` reads them.

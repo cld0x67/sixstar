@@ -635,6 +635,97 @@ fn the_build_choice_and_the_persons_sources_are_kept_side_by_side() {
     assert_eq!(read(), expected);
 }
 
+/// The unchecked larp source the person confirmed comes back across a save, follows another
+/// window's change only where this one did not change it, and goes with the sources section.
+#[test]
+fn the_confirmed_larp_source_is_kept_and_cleared_with_the_sources_section() {
+    use sixstar::engine::builds;
+
+    let root = scratch("confirmed-larp");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let file = config.join("settings.json");
+    let link = "https://forge.example/maker/larp";
+    let build = builds::larp_build(link).expect("a repository link");
+    let source = builds::Source::of(&build);
+    let other = builds::Source::of(
+        &builds::larp_build("https://forge.example/maker/other").expect("another link"),
+    );
+
+    // A settings file from before has none.
+    fs::write(&file, r#"{"version": 1, "sound": false}"#).expect("write an older file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_eq!(loaded.settings.confirmed_larp, None);
+
+    let mut settings = Settings::default();
+    settings
+        .choose_larp_source(Some(link))
+        .expect("a repository link");
+    settings.confirm_larp(&build);
+    assert_eq!(settings.confirmed_larp, Some(source.clone()));
+    // Another link forgets the confirmation of the one before, and a bad link changes nothing.
+    settings
+        .choose_larp_source(Some("https://forge.example/maker/other"))
+        .expect("another link");
+    assert_eq!(settings.confirmed_larp, None);
+    assert_eq!(
+        settings.sources.larp_repository(),
+        Some("https://forge.example/maker/other")
+    );
+    assert_eq!(
+        settings.choose_larp_source(Some("not a repository")),
+        Err(SourceError::Repository("not a repository".to_owned()))
+    );
+    assert_eq!(
+        settings.sources.larp_repository(),
+        Some("https://forge.example/maker/other")
+    );
+    settings
+        .choose_larp_source(Some(link))
+        .expect("the first link again");
+    settings.confirm_larp(&build);
+    settings.save(&config).expect("save the settings");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("the saved file")).expect("the JSON");
+    assert_eq!(saved["confirmed_larp"]["repository"], link);
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none(), "{:?}", loaded.unreadable);
+    assert_eq!(loaded.settings.confirmed_larp, Some(source.clone()));
+    assert_eq!(loaded.settings, settings);
+
+    // A window that read none of it takes the file's confirmation; one that changed it keeps its
+    // own over the file's.
+    let read = Settings::default();
+    assert_eq!(
+        read.clone()
+            .on_top_of(&read, settings.clone())
+            .confirmed_larp,
+        Some(source.clone())
+    );
+    let mut mine = read.clone();
+    mine.confirmed_larp = Some(other.clone());
+    assert_eq!(
+        mine.on_top_of(&read, settings.clone()).confirmed_larp,
+        Some(other)
+    );
+
+    // "Back to recommended" of the sources clears the link and the confirmation, and nothing else.
+    settings.sound = false;
+    settings.daily_update_check = false;
+    assert!(settings.reset(Section::Updates));
+    assert_eq!(settings.confirmed_larp, Some(source));
+    assert!(settings.reset(Section::Sources));
+    assert_eq!(settings.confirmed_larp, None);
+    assert_eq!(settings.sources.larp_repository(), None);
+    assert!(!settings.sound);
+    assert!(settings.daily_update_check);
+    settings.save(&config).expect("save the reset");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).expect("the saved file")).expect("the JSON");
+    assert_eq!(saved.get("confirmed_larp"), None);
+}
+
 // The XDG base directory rule is Linux's.
 #[cfg(target_os = "linux")]
 #[test]

@@ -32,7 +32,6 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::fetch::Cancel;
 use crate::engine::hardware::Card;
-use crate::engine::setup;
 use crate::engine::state::{DataFolder, Settings};
 use crate::engine::update::Updates;
 
@@ -212,7 +211,7 @@ pub enum Error {
     #[error("cannot tell which files the next start uses: there is no signed list")]
     NoList,
     #[error("cannot tell which files the next start uses: {0}")]
-    Usage(#[source] setup::FilesError),
+    Usage(#[source] crate::engine::builds::StartError),
     #[error("cannot use {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
 }

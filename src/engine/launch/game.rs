@@ -170,7 +170,7 @@ pub fn start(
             }
         })?;
     }
-    let log = OpenOptions::new()
+    let mut log = OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
@@ -179,6 +179,13 @@ pub fn start(
             path: start.log.clone(),
             source,
         })?;
+    if let Some(line) = &start.larp_log {
+        let text = format!("{line}\n");
+        io::Write::write_all(&mut log, text.as_bytes()).map_err(|source| StartError::File {
+            path: start.log.clone(),
+            source,
+        })?;
+    }
     let started = Instant::now();
     let mut pads = Pads::default();
     let (process, audio) = match &start.isolation {
@@ -656,6 +663,7 @@ mod tests {
             route: None,
             larp_arguments: Vec::new(),
             log: PathBuf::from("/data/logs/run.log"),
+            larp_log: None,
             data_folder: PathBuf::from("/data"),
             tools: mods::Tools::find(Path::new("/nonexistent")).expect("nothing is there"),
             isolation: Isolation::None,
@@ -725,6 +733,7 @@ mod tests {
             route: None,
             larp_arguments: Vec::new(),
             log: PathBuf::from("/data/logs/run.log"),
+            larp_log: None,
             data_folder: PathBuf::from("/data"),
             tools: mods::Tools::find(Path::new("/nonexistent")).expect("nothing is there"),
             isolation: Isolation::None,
