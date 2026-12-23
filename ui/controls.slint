@@ -220,6 +220,8 @@ export component Control {
     private property <length> ring-reach: self.ring-gap + self.ring-border;
 
     callback activated();
+    /// The keyboard came to it, whatever brought it there.
+    callback came();
 
     /// Takes the keyboard from the press that led here: with a ring after a key, without one
     /// after a click.
@@ -229,11 +231,14 @@ export component Control {
     }
 
     /// A list that keeps only the rows in view asks this control to take the keyboard; the row
-    /// is made before that, so the call comes from its `init`.
+    /// may be made only then, so the call comes from its `init`.
     in property <bool> wanted;
     init => {
         if (self.wanted) {
             self.take-focus();
+            // `changed has-focus` starts to watch after `init`, and never sees this one.
+            BoxLeaving.arrive();
+            root.came();
         }
     }
     changed wanted => {
@@ -250,6 +255,7 @@ export component Control {
                 self.absolute-position.x,
                 self.absolute-position.y + self.ring-y - self.ring-reach,
                 self.ring-height + 2 * self.ring-reach);
+            root.came();
         }
     }
 
@@ -289,6 +295,8 @@ export component Control {
         y: -root.focus-box-margin;
         width: root.focus-box-width + 2 * root.focus-box-margin;
         height: root.focus-box-height + 2 * root.focus-box-margin;
+        // It lies over the control: a click it took for itself would never reach `touch`.
+        focus-on-click: false;
         enabled: root.usable;
         focus-lost(reason) => {
             if (reason != FocusReason.window-activation) {

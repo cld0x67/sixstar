@@ -413,13 +413,17 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     replace(&view.get_graphics_rows(), rows, |model| {
         view.set_graphics_rows(model);
     });
+    // One text for each column, a value to a line: its widest line is the column's width.
+    let column = |values: &[String]| -> SharedString {
+        let lines: Vec<String> = values.iter().map(|value| printable(value)).collect();
+        lines.join("\n").into()
+    };
     replace(
         &view.get_graphics_values(),
-        more.graphics
-            .values
-            .iter()
-            .map(|value| printable(value).into())
-            .collect(),
+        vec![
+            column(&more.graphics.picker_values),
+            column(&more.graphics.slider_values),
+        ],
         |model| view.set_graphics_values(model),
     );
     view.set_graphics_changed(more.graphics.changed);
