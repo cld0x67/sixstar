@@ -1062,3 +1062,228 @@ fn unusable_changes_show_p4_and_keep_the_preset_value() {
         145
     );
 }
+
+/// F1: the crash panel's fix writes over a value changed in larp's menu for that one option,
+/// starts the game with it, and another open change still asks afterwards.
+#[test]
+fn the_fix_after_a_crash_writes_over_an_f10_change_and_starts() {
+    let home = Home::new("rest-fix-f10");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    let settings_file = home.folders().data.join("game/data/00000000/settings.ini");
+    let marker = home.root.join("ran-once");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "if [ ! -e '{m}' ]; then\n  touch '{m}'\n  printf 'upscaler_mode = native\\ngamma = \
+             14\\n' >> '{f}'\n  {crash}\nfi\nexit 0",
+            m = marker.display(),
+            f = settings_file.display(),
+            crash = NATIVE_CRASH,
+        ),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+    run.saves_read();
+    run.handle(Event::ApplyFix);
+    let shown = run.until("the question after the fixed game", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "14")
+    });
+    assert!(
+        home.root.join("prepared").exists(),
+        "the fixed game did not start"
+    );
+    assert_eq!(
+        shown
+            .changes
+            .rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Gamma"],
+        "the settled option came back to the question"
+    );
+    let text = fs::read_to_string(&settings_file).expect("settings.ini");
+    let last = text
+        .lines()
+        .rfind(|line| line.trim_start().starts_with("upscaler_mode"))
+        .map(|line| line.trim().to_owned());
+    assert_eq!(last.as_deref(), Some("upscaler_mode = quality"), "{text}");
+    assert!(
+        text.lines().any(|line| line.trim() == "gamma = 14"),
+        "{text}"
+    );
+    let kept = home.settings();
+    assert_eq!(
+        kept.profile_switches.get(SCALE).map(String::as_str),
+        Some("quality")
+    );
+    assert_eq!(kept.profile_switches.len(), 1);
+}
+
+/// F1: a fix whose setting goes by variable, because its value is outside larp's menu choices,
+/// settles that option and reaches the next game as the variable.
+#[test]
+fn the_fix_after_a_crash_goes_by_variable_outside_the_menu() {
+    let home = Home::new("rest-fix-f10-variable");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    let settings_file = home.folders().data.join("game/data/00000000/settings.ini");
+    let marker = home.root.join("ran-once");
+    let seen = home.root.join("frame-rate");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "if [ ! -e '{m}' ]; then\n  touch '{m}'\n  printf 'frame_rate = 60\\n' >> '{f}'\n  \
+             {crash}\nfi\nprintf '%s\\n' \"$LARP_FRAME_RATE\" > '{seen}'\nexit 0",
+            m = marker.display(),
+            f = settings_file.display(),
+            crash = NATIVE_CRASH,
+            seen = seen.display(),
+        ),
+    );
+    let updates = updates_over(&home, |list| {
+        list["fixes"] = serde_json::json!([{
+            "id": "frame-rate-fix",
+            "crash": {
+                "exit_codes": [-2_147_483_645],
+                "log": [
+                    "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2219650",
+                    "rax 0x1 rdx 0x882000",
+                    "rdx 0x882000 rsi"
+                ]
+            },
+            "cause": "A frame-rate fix.",
+            "setting": {"name": "LARP_FRAME_RATE", "value": "75"}
+        }]);
+    });
+    let mut run = Run::start_with(
+        &home,
+        &FakeCheck::default(),
+        Parts {
+            updates: Some(updates),
+            ..parts()
+        },
+    );
+    ready(&mut run);
+    run.handle(Event::Play);
+    assert_eq!(
+        crash(&mut run).crash.fix.as_deref(),
+        Some("LARP_FRAME_RATE")
+    );
+    fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+    run.saves_read();
+    run.handle(Event::ApplyFix);
+    run.until("the fixed game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    assert_eq!(
+        fs::read_to_string(&seen).expect("what the game got").trim(),
+        "75"
+    );
+    let text = fs::read_to_string(&settings_file).expect("settings.ini");
+    let last = text
+        .lines()
+        .rfind(|line| line.trim_start().starts_with("frame_rate"))
+        .map(|line| line.trim().to_owned());
+    assert_eq!(
+        last.as_deref(),
+        Some("frame_rate = 60"),
+        "the menu's line changed on a variable route"
+    );
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get("LARP_FRAME_RATE")
+            .map(String::as_str),
+        Some("75")
+    );
+}
+
+/// A Balanced start whose menu change to native upscaling ends in the known crash.
+fn crash_after_menu_change(home: &Home) {
+    let mut settings = picked(home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(home, &settings);
+    let settings_file = home.folders().data.join("game/data/00000000/settings.ini");
+    say(
+        home,
+        "stand-in.sh",
+        &format!(
+            "printf 'upscaler_mode = native\\n' >> '{}'\n{NATIVE_CRASH}",
+            settings_file.display()
+        ),
+    );
+}
+
+/// F1: while another holder keeps the game lock, the crash panel's button says so beside Play
+/// and starts nothing, leaving the person's change as it was.
+#[test]
+fn the_fix_after_a_crash_says_so_while_the_game_lock_is_held() {
+    let home = Home::new("rest-fix-locked");
+    crash_after_menu_change(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+    run.saves_read();
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.folders().data.join("game.lock"))
+        .expect("the lock file");
+    lock.lock().expect("hold the game lock");
+    run.handle(Event::ApplyFix);
+    let refused = run.until("the busy sentence", |screen| {
+        screen.stage == Stage::Failed("The game is still running. Close it first.".to_owned())
+    });
+    assert!(
+        !home.root.join("prepared").exists(),
+        "a game started while the lock was held"
+    );
+    assert_eq!(refused.crash.fix, None);
+    assert!(home.settings().profile_switches.is_empty());
+    drop(lock);
+}
+
+/// F1: when the settings cannot be saved, the crash panel's button says so beside Play, puts the
+/// change back and starts nothing.
+#[test]
+fn the_fix_after_a_crash_says_so_when_the_settings_cannot_be_saved() {
+    let home = Home::new("rest-fix-unsaved");
+    crash_after_menu_change(&home);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE));
+    fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
+    run.saves_read();
+    run.handle(Event::ApplyFix);
+    let refused = run.until("the unsaved sentence", |screen| {
+        screen.stage == Stage::Failed("Couldn't save changes.".to_owned())
+    });
+    assert!(
+        !home.root.join("prepared").exists(),
+        "a game started without saved settings"
+    );
+    assert_eq!(refused.crash.fix, None);
+    assert_eq!(refused.more.unsaved, None);
+    assert!(home.settings().profile_switches.is_empty());
+    fs::remove_dir_all(&blocker).expect("free the way");
+}

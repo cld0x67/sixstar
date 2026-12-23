@@ -23,7 +23,8 @@ pub struct Row {
     /// The control's stops: larp's F10 choices, any value in effect this launcher's table accepts
     /// outside them, and `default` when larp's default is not one of them.
     pub choices: Vec<String>,
-    /// The value in effect: the person's change, else the preset's, else larp's default.
+    /// The value in effect: the person's change, else the preset's, else SixStar's own default
+    /// for the option, else larp's default.
     pub value: RowValue,
     /// Whether the Proton page's switches decide this option.
     pub switch_decided: bool,
@@ -57,18 +58,23 @@ pub enum RowValue {
         value: String,
         preset: Option<PresetValue>,
     },
-    /// Neither sets one: larp's default.
+    /// Neither the person nor the preset sets it: SixStar's own default for the option, which the
+    /// start gives larp unless a change or the preset overrides it.
+    Own { value: String },
+    /// Neither sets one and SixStar has no own default: larp's default.
     Default,
 }
 
-/// The Graphics page's rows for the preset that counts, a computer and the person's changes: all
-/// 145 options in larp's F10 group order. A change the table cannot use comes back in the launch's
+/// The Graphics page's rows for the preset that counts, a computer, the person's changes and the
+/// values SixStar gives larp itself ([`crate::engine::launch::graphics::own_defaults`]): all 145
+/// options in larp's F10 group order. A change the table cannot use comes back in the launch's
 /// `unusable` list and leaves a preset's value in its row; an own preset's setting the table
 /// cannot use comes back there too and leaves the row as if the preset set none.
 pub fn graphics(
     preset: Option<PresetRef<'_>>,
     computer: &Computer,
     changes: &BTreeMap<String, String>,
+    own: &[(&'static str, &'static str)],
 ) -> Graphics {
     let launch = match preset {
         Some(preset) => preset.launch(computer, changes),
@@ -77,7 +83,7 @@ pub fn graphics(
     let mut rows = Vec::new();
     for allowed in ALLOWED {
         if let Some(option) = &allowed.f10 {
-            rows.push(row(allowed, option, preset, computer, changes));
+            rows.push(row(allowed, option, preset, computer, changes, own));
         }
     }
     Graphics { rows, launch }
@@ -89,6 +95,7 @@ fn row(
     preset: Option<PresetRef<'_>>,
     computer: &Computer,
     changes: &BTreeMap<String, String>,
+    own: &[(&'static str, &'static str)],
 ) -> Row {
     let name = allowed.name;
     let from_preset = preset.and_then(|preset| value_of(preset, name, computer));
@@ -96,6 +103,9 @@ fn row(
         .get(name)
         .filter(|value| Setting::new(name, value.as_str()).is_ok())
         .cloned();
+    let from_own = own.iter().find_map(|&(own_name, value)| {
+        (own_name == name && Setting::new(name, value).is_ok()).then(|| value.to_owned())
+    });
     let value = if let Some(value) = change {
         RowValue::Person {
             value,
@@ -103,12 +113,14 @@ fn row(
         }
     } else if let Some(preset) = from_preset {
         RowValue::Preset(preset)
+    } else if let Some(value) = from_own {
+        RowValue::Own { value }
     } else {
         RowValue::Default
     };
     let current = match &value {
         RowValue::Preset(preset) => Some(preset.value.as_str()),
-        RowValue::Person { value, .. } => Some(value.as_str()),
+        RowValue::Person { value, .. } | RowValue::Own { value } => Some(value.as_str()),
         RowValue::Default => None,
     };
     let control = option.control();

@@ -37,12 +37,17 @@ use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::LogError;
 use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::steam;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::storage;
 use crate::engine::update::{Checked, LauncherError};
 use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
 use crate::ui::screen::{
-    BuildWork, Ending, Offered, Platform, Progress, Section, Source, UntestedCard, Which,
+    BuildWork, Ending, Offered, Platform, Progress, Section, Source, SteamLine, StorageClear,
+    StorageKind, UntestedCard, Which,
 };
 #[cfg(target_os = "linux")]
 use crate::ui::view::printable;
@@ -1215,6 +1220,10 @@ fn offline(missing: u64) -> String {
 pub(crate) fn setup_error(error: &SetupError) -> String {
     match error {
         SetupError::Cancelled => STOPPED.to_owned(),
+        // PLACEHOLDER(copy): a setup refused while another operation uses the data folder.
+        SetupError::Busy => "Couldn't get the game ready: another operation is using the data \
+                             folder. Try again when it finishes."
+            .to_owned(),
         SetupError::Offline { missing, .. } => offline(*missing),
         SetupError::Fetch {
             part,
@@ -2178,6 +2187,10 @@ pub(crate) fn getting_launcher(version: &str, percent: u8) -> String {
     format!("Getting SixStar {version}: {percent}%.")
 }
 
+/// In place of the download's button while a clear holds the data folder.
+// PLACEHOLDER(copy): why the newer launcher cannot be downloaded during a clear.
+pub(crate) const LAUNCHER_WAITS: &str = "Clearing files. The download waits until it finishes.";
+
 /// U17, as it stands while the new launcher is a file beside this one.
 pub(crate) fn launcher_saved(version: &str, folder: &Path, home: Option<&Path>) -> String {
     // PLACEHOLDER(copy): the approved sentence for a launcher that replaces its own file does not
@@ -2241,10 +2254,15 @@ pub(crate) fn source(source: Source) -> &'static str {
         Source::Person => "Set by you",
         // PLACEHOLDER(copy): the line under a setting whose value comes from the person's own preset.
         Source::Own => "Set by your preset",
+        // PLACEHOLDER(copy): the line under a setting SixStar's own default gives larp.
+        Source::Sixstar => "SixStar's default",
         // PLACEHOLDER(copy): the line under a setting neither the preset nor the person sets.
         Source::Default => "larp's default",
         // PLACEHOLDER(copy): the line under a setting the Proton page's switches decide.
         Source::Proton => "Set on the Proton page",
+        // PLACEHOLDER(copy): the line under a setting left to larp's own menu where there is no
+        // Proton page.
+        Source::LarpMenu => "Set in larp's own menu",
     }
 }
 
@@ -2313,9 +2331,18 @@ pub(crate) fn import_failed(problem: ImportProblem) -> String {
     }
 }
 
-/// The line under the preset card after an import.
+// PLACEHOLDER(copy): the reason after the count when an import skipped a name the Proton page's
+// switches own.
+const IMPORT_PROTON_SWITCHES: &str = "The Proton page sets HDR, ntsync and its other switches.";
+
+// PLACEHOLDER(copy): the line when a settings file held no setting the launcher takes, only names
+// it knew and left out.
+const NOTHING_IMPORTED: &str = "Nothing was imported.";
+
+/// The line under the preset card after an import. `proton_switches` says a skipped name is one
+/// the Proton page's switches own.
 // PLACEHOLDER(copy): the line under the preset card after an import.
-pub(crate) fn import_done(imported: usize, skipped: usize) -> String {
+pub(crate) fn import_done(imported: usize, skipped: usize, proton_switches: bool) -> String {
     let setting = |count: usize| {
         if count == 1 {
             "1 setting".to_owned()
@@ -2323,8 +2350,26 @@ pub(crate) fn import_done(imported: usize, skipped: usize) -> String {
             format!("{count} settings")
         }
     };
+    let reason = if proton_switches {
+        format!(" {IMPORT_PROTON_SWITCHES}")
+    } else {
+        String::new()
+    };
+    if imported == 0 {
+        return if skipped == 0 {
+            format!("{NOTHING_IMPORTED}{reason}")
+        } else {
+            format!("{NOTHING_IMPORTED} {} left out.{reason}", setting(skipped))
+        };
+    }
     if skipped == 0 {
         format!("Imported {}!", setting(imported))
+    } else if proton_switches {
+        format!(
+            "Imported {}. {} left out. {IMPORT_PROTON_SWITCHES}",
+            setting(imported),
+            setting(skipped)
+        )
     } else {
         format!(
             "Imported {}. {} left out.",
@@ -2491,6 +2536,401 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
         format!("1 {one} ago")
     } else {
         format!("{count} {many} ago")
+    }
+}
+
+/// A size on the Storage page: "0 B", "512 B", "34 MB", "2.4 GB", never more than there is.
+pub(crate) fn storage_size(bytes: u64) -> String {
+    storage_size_of(storage_shown(bytes))
+}
+
+/// The bytes a row's shown size stands for, in tenths of a byte: whole bytes below a KiB, whole
+/// KiB and MiB, and tenths of a GiB above, so that a total of those sizes is counted exactly.
+fn storage_shown(bytes: u64) -> u128 {
+    const KIB: u64 = 1 << 10;
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    if bytes == 0 {
+        return 0;
+    }
+    if bytes < KIB {
+        u128::from(bytes) * 10
+    } else if bytes < MIB {
+        u128::from(bytes / KIB) * u128::from(KIB) * 10
+    } else if bytes < GIB {
+        u128::from(bytes / MIB) * u128::from(MIB) * 10
+    } else {
+        let tenths = u128::from(bytes) * 10 / u128::from(GIB);
+        tenths * u128::from(GIB)
+    }
+}
+
+/// Writes tenths of a byte as a size on the Storage page.
+fn storage_size_of(tenths_of_byte: u128) -> String {
+    const KIB: u128 = 1 << 10;
+    const MIB: u128 = 1 << 20;
+    const GIB: u128 = 1 << 30;
+    if tenths_of_byte == 0 {
+        format!("0{NO_BREAK_SPACE}B")
+    } else if tenths_of_byte < 10 * KIB {
+        format!("{}{NO_BREAK_SPACE}B", tenths_of_byte / 10)
+    } else if tenths_of_byte < 10 * MIB {
+        format!("{}{NO_BREAK_SPACE}KB", tenths_of_byte / (10 * KIB))
+    } else if tenths_of_byte < 10 * GIB {
+        format!("{}{NO_BREAK_SPACE}MB", tenths_of_byte / (10 * MIB))
+    } else {
+        let tenths = tenths_of_byte / GIB;
+        format!("{}.{}{NO_BREAK_SPACE}GB", tenths / 10, tenths % 10)
+    }
+}
+
+/// The large total under the Storage page's line: "8.4 GB used". It is the sum of the sizes its
+/// rows show, so that the rows always add up to it.
+// PLACEHOLDER(copy): the Storage page's total line.
+pub(crate) fn storage_total(sizes: impl IntoIterator<Item = u64>) -> String {
+    let tenths: u128 = sizes.into_iter().map(storage_shown).sum();
+    format!("{} used", storage_size_of(tenths))
+}
+
+/// The name and quiet line of one part of the data folder, as the Storage page lists them.
+// PLACEHOLDER(copy): the six part names and their quiet lines.
+pub(crate) fn storage_part(part: StorageKind) -> (&'static str, &'static str) {
+    match part {
+        StorageKind::GameData => ("Game data (larp)", "larp and its files"),
+        StorageKind::Proton => ("Proton", "downloaded Proton builds"),
+        StorageKind::WindowsFolder => ("Windows folder", "the Windows folder for the game"),
+        StorageKind::ShaderCache => ("Shader cache", "rebuilt as you play"),
+        StorageKind::DownloadedUpdates => ("Downloaded updates", "kept for the next Play"),
+        StorageKind::Logs => ("Logs", "run logs and crash reports"),
+    }
+}
+
+/// The question CLEAR asks: its title, what goes and what stays with the bytes it frees, and the
+/// name a screen reader calls its confirming answer.
+// PLACEHOLDER(copy): the clear questions and their answers.
+pub(crate) fn storage_ask(part: StorageClear, bytes: u64) -> (String, String, String) {
+    let size = storage_size(bytes);
+    match part {
+        StorageClear::ShaderCache => (
+            "Clear shader cache?".to_owned(),
+            format!(
+                "Frees {size}. The shader cache is deleted and the game rebuilds it on the next \
+                 Play.\nYour saves, settings and every other part stay."
+            ),
+            "Clear shader cache".to_owned(),
+        ),
+        StorageClear::DownloadedUpdates => (
+            "Clear downloaded updates?".to_owned(),
+            format!(
+                "Frees {size}. Older downloads and unfinished ones are deleted.\nVersions the \
+                 next Play uses, your saves and settings stay."
+            ),
+            "Clear downloaded updates".to_owned(),
+        ),
+        StorageClear::Logs => (
+            "Clear logs?".to_owned(),
+            "Run logs and the setup log are deleted.\nYour play time, the last game's stats, \
+             your saves and settings stay."
+                .to_owned(),
+            "Clear logs".to_owned(),
+        ),
+    }
+}
+
+/// The line after a clear: how much space it freed.
+// PLACEHOLDER(copy): the line after a clear.
+pub(crate) fn storage_freed(freed: u64) -> String {
+    if freed == 0 {
+        "Nothing was freed.".to_owned()
+    } else {
+        format!("Freed {}.", storage_size(freed))
+    }
+}
+
+/// What the Storage page shows in a row whose part is being cleared.
+// PLACEHOLDER(copy): the Storage row while its part is cleared.
+pub(crate) const STORAGE_CLEARING: &str = "Clearing…";
+// PLACEHOLDER(copy): when no file manager answers the Storage row's click.
+pub(crate) const STORAGE_OPEN_FAILED: &str = "Couldn't open the folder in the file manager.";
+// PLACEHOLDER(copy): why CLEAR is dimmed while the game runs.
+pub(crate) const STORAGE_WHILE_PLAYING: &str = "CLEAR waits while the game runs.";
+// PLACEHOLDER(copy): why CLEAR is dimmed while SixStar gets things ready or downloads.
+pub(crate) const STORAGE_BUSY: &str = "CLEAR waits while SixStar gets things ready or downloads.";
+// PLACEHOLDER(copy): beside Play while a clear holds the data folder.
+pub(crate) const STORAGE_CLEARING_PLAY: &str = "Clearing files. Play waits until it finishes.";
+
+#[cfg(any(target_os = "linux", windows))]
+/// What a clear could not remove, with whose path it is and why it stayed.
+// PLACEHOLDER(copy): what a clear could not remove and why.
+pub(crate) fn storage_stayed(path: &Path, why: storage::Reason) -> String {
+    let shown = super::view::printable(&path.to_string_lossy());
+    format!("Couldn't remove {shown}: {}.", reason_words(why))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+// PLACEHOLDER(copy): why each kept entry stayed, in a person's words.
+fn reason_words(why: storage::Reason) -> &'static str {
+    match why {
+        storage::Reason::Link => "it's a link, so SixStar didn't follow it",
+        storage::Reason::NotAFolder => "a file is in its place",
+        storage::Reason::NotAFile => "a folder is in its place",
+        storage::Reason::UnreadableRecord => "SixStar can't tell what version it is",
+        storage::Reason::PermissionDenied => "you don't have permission to remove it",
+        storage::Reason::InUse => "another program is using it",
+        storage::Reason::Other(kind) => match kind {
+            std::io::ErrorKind::PermissionDenied => "you don't have permission to remove it",
+            std::io::ErrorKind::NotFound => "it's already gone",
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                "the drive is full"
+            }
+            std::io::ErrorKind::ReadOnlyFilesystem => "the drive is read-only",
+            _ => "the system refused to remove it",
+        },
+    }
+}
+
+/// A system error as it reads after "Couldn't clear {path}: {reason}."
+#[cfg(any(target_os = "linux", windows))]
+// PLACEHOLDER(copy): a system error's reason in a sentence.
+fn io_words(kind: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind;
+    match kind {
+        ErrorKind::PermissionDenied => "permission denied",
+        ErrorKind::NotFound => "it's no longer there",
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the drive is full",
+        ErrorKind::ReadOnlyFilesystem => "the drive is read-only",
+        _ => "the system refused it",
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+/// Why a clear did not run.
+// PLACEHOLDER(copy): why a clear did not run.
+pub(crate) fn storage_clear_problem(error: &storage::Error) -> String {
+    match error {
+        storage::Error::Cancelled => "Clearing was stopped.".to_owned(),
+        storage::Error::Busy => {
+            "Couldn't clear: the game or another operation is using the data folder.".to_owned()
+        }
+        storage::Error::NoList | storage::Error::Usage(_) => "Couldn't clear downloaded updates: \
+            SixStar can't tell which versions a start still uses."
+            .to_owned(),
+        storage::Error::File { path, source } => format!(
+            "Couldn't clear {}: {}.",
+            super::view::printable(&path.to_string_lossy()),
+            io_words(source.kind())
+        ),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+/// Why the sizes could not be counted.
+// PLACEHOLDER(copy): why the sizes could not be counted.
+pub(crate) fn storage_measure_problem(error: &storage::Error) -> String {
+    match error {
+        storage::Error::Cancelled => "Counting was stopped.".to_owned(),
+        storage::Error::File { path, source } => format!(
+            "Couldn't count {}: {}.",
+            super::view::printable(&path.to_string_lossy()),
+            io_words(source.kind())
+        ),
+        _ => "Couldn't count the data folder.".to_owned(),
+    }
+}
+
+// PLACEHOLDER(copy): the Flatpak Steam permission sentence and its command.
+pub(crate) const STEAM_FLATPAK: &str = "Flatpak Steam needs permission to start SixStar on your computer. Run this command, then \
+     restart Steam:";
+// PLACEHOLDER(copy): the command that grants Flatpak Steam the permission its shortcut needs.
+pub(crate) const STEAM_FLATPAK_COMMAND: &str =
+    "flatpak override --user --talk-name=org.freedesktop.Flatpak com.valvesoftware.Steam";
+// PLACEHOLDER(copy): when Add to Steam cannot name SixStar's own program file.
+pub(crate) const STEAM_NO_FILE: &str =
+    "Couldn't add SixStar: it couldn't find its own program file. Start SixStar again.";
+
+#[cfg(any(target_os = "linux", windows))]
+/// What Add to Steam says after a press: the lines under its button, the Flatpak command when its
+/// permission is missing, and whether every Steam account already holds SixStar's entry.
+// PLACEHOLDER(copy): every sentence Add to Steam shows for its outcomes.
+pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, bool) {
+    use crate::engine::steam::{FlatpakGrant, Outcome};
+    let mut lines = Vec::new();
+    if !report.found {
+        lines.push(SteamLine {
+            text: "SixStar found no Steam installation.".to_owned(),
+            error: false,
+        });
+        return (lines, String::new(), false);
+    }
+    for folder in &report.folder_failures {
+        // PLACEHOLDER(copy): a Steam folder whose accounts could not be read.
+        let shown_root = super::view::printable(&folder.root.to_string_lossy());
+        let shown_root = if folder.flatpak {
+            format!("{shown_root} (Flatpak)")
+        } else {
+            shown_root
+        };
+        lines.push(SteamLine {
+            text: format!(
+                "Steam folder {shown_root}: {}.",
+                steam_problem(&folder.failure)
+            ),
+            error: true,
+        });
+    }
+    let users = &report.users;
+    if users.is_empty() {
+        if report.folder_failures.is_empty() {
+            lines.push(SteamLine {
+                text: "SixStar found Steam, but no Steam accounts in it.".to_owned(),
+                error: false,
+            });
+        }
+        return (lines, String::new(), false);
+    }
+    let settled = report.folder_failures.is_empty()
+        && users.iter().all(|user| {
+            matches!(
+                user.outcome,
+                Outcome::Added | Outcome::Corrected | Outcome::AlreadyThere
+            )
+        });
+    let added_any = users
+        .iter()
+        .any(|user| matches!(user.outcome, Outcome::Added | Outcome::Corrected));
+    if users.len() == 1 {
+        let outcome = &users[0].outcome;
+        lines.push(SteamLine {
+            text: match outcome {
+                Outcome::Added => {
+                    "Added to your Steam library! Steam shows it after its next start.".to_owned()
+                }
+                Outcome::Corrected => {
+                    "Updated in your Steam library. Steam shows it after its next start.".to_owned()
+                }
+                Outcome::AlreadyThere => "SixStar is already in your Steam library.".to_owned(),
+                Outcome::Failed(failure) => steam_failure(failure),
+            },
+            error: matches!(outcome, Outcome::Failed(_)),
+        });
+    } else {
+        for user in users {
+            let who = if user.flatpak {
+                format!("Steam account {} (Flatpak)", user.id)
+            } else {
+                format!("Steam account {}", user.id)
+            };
+            lines.push(match &user.outcome {
+                Outcome::Added => SteamLine {
+                    text: format!("{who}: added."),
+                    error: false,
+                },
+                Outcome::Corrected => SteamLine {
+                    text: format!("{who}: updated."),
+                    error: false,
+                },
+                Outcome::AlreadyThere => SteamLine {
+                    text: format!("{who}: already there."),
+                    error: false,
+                },
+                Outcome::Failed(failure) => SteamLine {
+                    text: format!("{who}: {}", steam_failure_clause(failure)),
+                    error: true,
+                },
+            });
+        }
+        if added_any {
+            lines.push(SteamLine {
+                text: "Steam shows it after its next start.".to_owned(),
+                error: false,
+            });
+        }
+    }
+    let flatpak_got = users.iter().any(|user| {
+        user.flatpak
+            && matches!(
+                user.outcome,
+                Outcome::Added | Outcome::Corrected | Outcome::AlreadyThere
+            )
+    });
+    let command = if report.flatpak_grant == FlatpakGrant::Missing && flatpak_got {
+        lines.push(SteamLine {
+            text: STEAM_FLATPAK.to_owned(),
+            error: true,
+        });
+        STEAM_FLATPAK_COMMAND.to_owned()
+    } else {
+        String::new()
+    };
+    (lines, command, settled)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+// PLACEHOLDER(copy): Add to Steam's sentences for one account that failed.
+fn steam_failure(failure: &steam::Failure) -> String {
+    use crate::engine::steam::Failure;
+    match failure {
+        Failure::SteamRunning => "Steam is running. Close it, then try again.".to_owned(),
+        Failure::SteamUnknown { .. } => {
+            "SixStar couldn't tell whether Steam is running. Nothing was changed.".to_owned()
+        }
+        Failure::Changed(_) => {
+            format!("Can't add SixStar: {}. Try again.", steam_problem(failure))
+        }
+        other => format!("Can't add SixStar: {}.", steam_problem(other)),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+// PLACEHOLDER(copy): one account's failure after "Steam account {id}: ".
+fn steam_failure_clause(failure: &steam::Failure) -> String {
+    use crate::engine::steam::Failure;
+    match failure {
+        Failure::SteamRunning => {
+            "not changed: Steam is running. Close it, then try again.".to_owned()
+        }
+        Failure::SteamUnknown { .. } => {
+            "not changed: couldn't tell whether Steam is running.".to_owned()
+        }
+        Failure::Changed(_) => format!("not changed: {}. Try again.", steam_problem(failure)),
+        other => format!("not changed: {}.", steam_problem(other)),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+// PLACEHOLDER(copy): why a shortcut file could not be read or written, naming its path.
+fn steam_problem(failure: &steam::Failure) -> String {
+    use crate::engine::steam::Failure;
+    let shown = |path: &Path| super::view::printable(&path.to_string_lossy());
+    match failure {
+        Failure::NotShortcuts(path) => {
+            format!(
+                "{} isn't a Steam shortcuts file, so it was left as it was",
+                shown(path)
+            )
+        }
+        // PLACEHOLDER(copy): a shortcuts file larger than the size SixStar reads.
+        Failure::TooLarge(path) => {
+            format!(
+                "{} is too large for SixStar to change, so it was left as it was",
+                shown(path)
+            )
+        }
+        Failure::Read { path, .. } => format!("couldn't read {}", shown(path)),
+        Failure::Write { path, .. } => format!("couldn't write {}", shown(path)),
+        // PLACEHOLDER(copy): another program saved the shortcuts file during the press.
+        Failure::Changed(path) => format!("another program just changed {}", shown(path)),
+        Failure::Unsafe(path) => {
+            format!(
+                "{} is a link or an unsafe entry, so it was left alone",
+                shown(path)
+            )
+        }
+        Failure::NotUtf8(path) => format!("{} can't hold SixStar's shortcut", shown(path)),
+        Failure::ReadBack(path) => format!("{} didn't read back as it was written", shown(path)),
+        Failure::SteamRunning | Failure::SteamUnknown { .. } => {
+            unreachable!("the running state has its own sentence")
+        }
     }
 }
 
@@ -3664,5 +4104,349 @@ mod tests {
             .as_deref(),
             Some(super::GRAPHICS_IN_THE_WAY)
         );
+    }
+
+    #[test]
+    fn storage_sizes_read_as_bytes_megabytes_and_gigabytes() {
+        assert_eq!(storage_size(0), "0\u{a0}B");
+        assert_eq!(storage_size(1023), "1023\u{a0}B");
+        assert_eq!(storage_size(1024), "1\u{a0}KB");
+        assert_eq!(storage_size(620 * (1 << 20)), "620\u{a0}MB");
+        assert_eq!(storage_size(9_027_400_501), "8.4\u{a0}GB");
+        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB used");
+        assert_eq!(storage_freed(0), "Nothing was freed.");
+        assert_eq!(storage_freed(5), "Freed 5\u{a0}B.");
+    }
+
+    /// F1: the total adds up the sizes the rows show, so the displayed rows and the displayed
+    /// total agree however each one is rounded down.
+    #[test]
+    fn storage_totals_are_the_sum_of_the_sizes_their_rows_show() {
+        // Rows show 3, 4, 3, 2, 7 and 8 KB: 27 KB, though the exact sum is 29670 bytes.
+        assert_eq!(
+            storage_total([3474, 4174, 3852, 2248, 7239, 8683]),
+            "27\u{a0}KB used"
+        );
+        // Rows show 1 KB, 362 B, 195 B, 1 KB, 0 B and 1001 B: 3606 B, shown as 3 KB.
+        assert_eq!(
+            storage_total([1500, 362, 195, 1700, 0, 1001]),
+            "3\u{a0}KB used"
+        );
+        // Rows show 2.4, 1.8 and 3.1 GB, then 620, 480 and 34 MB: 8.4 GB together.
+        assert_eq!(
+            storage_total([
+                24 * (1 << 30) / 10 + 1,
+                18 * (1 << 30) / 10 + 1,
+                31 * (1 << 30) / 10 + 1,
+                620 * (1 << 20),
+                480 * (1 << 20),
+                34 * (1 << 20),
+            ]),
+            "8.4\u{a0}GB used"
+        );
+    }
+
+    #[test]
+    fn the_clear_questions_name_what_goes_and_stays_and_its_size() {
+        for (part, bytes, frees, goes, stays) in [
+            (
+                StorageClear::ShaderCache,
+                620 * (1 << 20),
+                Some("Frees 620\u{a0}MB."),
+                "shader cache",
+                "saves",
+            ),
+            (
+                StorageClear::DownloadedUpdates,
+                480 * (1 << 20),
+                Some("Frees 480\u{a0}MB."),
+                "downloads",
+                "next Play uses",
+            ),
+            (
+                StorageClear::Logs,
+                34 * (1 << 20),
+                None,
+                "Run logs",
+                "play time",
+            ),
+        ] {
+            let (title, text, name) = storage_ask(part, bytes);
+            assert!(title.ends_with('?'), "{title}");
+            assert!(name.starts_with("Clear "), "{name}");
+            match frees {
+                Some(frees) => assert!(text.contains(frees), "{text}"),
+                None => assert!(!text.contains("Frees"), "{text}"),
+            }
+            assert!(text.contains(goes), "{text}");
+            assert!(text.contains(stays), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_a_clear_left_names_its_path_with_a_person_s_reason() {
+        use crate::engine::storage::Reason;
+        let path = Path::new("game/cache/larp");
+        let link = storage_stayed(path, Reason::Link);
+        assert!(link.contains("game/cache/larp"), "{link}");
+        assert!(link.contains("link"), "{link}");
+        assert_ne!(
+            link.trim_end_matches('.'),
+            "Couldn't remove game/cache/larp"
+        );
+        for (reason, words) in [
+            (Reason::NotAFolder, "file"),
+            (Reason::NotAFile, "folder"),
+            (Reason::UnreadableRecord, "version"),
+            (Reason::PermissionDenied, "permission"),
+            (Reason::InUse, "program"),
+        ] {
+            let line = storage_stayed(path, reason);
+            assert!(line.contains(words), "{line}");
+        }
+        let busy = storage_clear_problem(&storage::Error::Busy);
+        assert!(busy.contains("data folder"), "{busy}");
+        let no_list = storage_clear_problem(&storage::Error::NoList);
+        assert!(no_list.contains("downloaded updates"), "{no_list}");
+        let file = storage_clear_problem(&storage::Error::File {
+            path: PathBuf::from("/data/logs"),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        });
+        assert!(
+            file.contains("/data/logs") && file.contains("permission"),
+            "{file}"
+        );
+        let count = storage_measure_problem(&storage::Error::File {
+            path: PathBuf::from("/data/game/cache/bad"),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        });
+        assert!(count.contains("/data/game/cache/bad"), "{count}");
+        assert!(!count.contains("remove"), "{count}");
+    }
+
+    #[test]
+    fn add_to_steam_says_each_account_s_outcome_and_the_flatpak_command() {
+        use crate::engine::steam::{Failure, FlatpakGrant, Outcome, Report, User};
+        let user = |id: &str, flatpak: bool, outcome: Outcome| User {
+            root: Path::new("/home/someone/.local/share/Steam").into(),
+            flatpak,
+            id: id.to_owned(),
+            file: PathBuf::from(format!("/steam/userdata/{id}/config/shortcuts.vdf")),
+            outcome,
+        };
+        let report = |found, flatpak_grant, users| Report {
+            found,
+            flatpak_grant,
+            users,
+            folder_failures: Vec::new(),
+        };
+
+        let none = steam_report(&report(false, FlatpakGrant::NotInstalled, Vec::new()));
+        assert_eq!(none.0.len(), 1);
+        assert!(!none.0[0].error);
+        assert!(!none.2 && none.1.is_empty());
+
+        let no_users = steam_report(&report(true, FlatpakGrant::NotInstalled, Vec::new()));
+        assert_eq!(no_users.0.len(), 1);
+        assert!(!no_users.0[0].error);
+        assert!(!no_users.2 && no_users.1.is_empty());
+
+        let added = steam_report(&report(
+            true,
+            FlatpakGrant::NotInstalled,
+            vec![user("100", false, Outcome::Added)],
+        ));
+        assert_eq!(added.0.len(), 1);
+        assert!(added.2 && !added.0[0].error);
+        assert_eq!(added.1, "");
+
+        let there = steam_report(&report(
+            true,
+            FlatpakGrant::NotInstalled,
+            vec![user("100", false, Outcome::AlreadyThere)],
+        ));
+        assert!(there.2);
+        assert_eq!(there.0.len(), 1);
+
+        // Two accounts, each with its own outcome; the added one is not hidden by the failed one.
+        let mixed = steam_report(&report(
+            true,
+            FlatpakGrant::NotInstalled,
+            vec![
+                user("100", false, Outcome::Added),
+                user(
+                    "200",
+                    false,
+                    Outcome::Failed(Failure::NotShortcuts(PathBuf::from(
+                        "/steam/userdata/200/config/shortcuts.vdf",
+                    ))),
+                ),
+            ],
+        ));
+        assert!(!mixed.2, "the button is spent though an account failed");
+        assert_eq!(mixed.0.len(), 3);
+        assert!(!mixed.0[0].error && mixed.0[0].text.contains("100"));
+        assert!(
+            mixed.0[1].error
+                && mixed.0[1].text.contains("200")
+                && mixed.0[1]
+                    .text
+                    .contains("/steam/userdata/200/config/shortcuts.vdf")
+        );
+        assert!(!mixed.0[2].error && mixed.0[2].text.contains("Steam shows it"));
+
+        // Running Steam keeps the button ready, and differs from an unknown state.
+        let running = steam_report(&report(
+            true,
+            FlatpakGrant::NotInstalled,
+            vec![user("100", false, Outcome::Failed(Failure::SteamRunning))],
+        ));
+        let unknown = steam_report(&report(
+            true,
+            FlatpakGrant::NotInstalled,
+            vec![user(
+                "100",
+                false,
+                Outcome::Failed(Failure::SteamUnknown {
+                    reason: "no process list".into(),
+                }),
+            )],
+        ));
+        assert!(!running.2 && running.0[0].error);
+        assert!(!unknown.2 && unknown.0[0].error);
+        assert_ne!(running.0[0].text, unknown.0[0].text);
+
+        // Every file failure names the file.
+        for (failure, path) in [
+            (
+                Failure::NotShortcuts(PathBuf::from("/a/shortcuts.vdf")),
+                "/a/shortcuts.vdf",
+            ),
+            (
+                Failure::Read {
+                    path: PathBuf::from("/b/shortcuts.vdf"),
+                    reason: "denied".into(),
+                },
+                "/b/shortcuts.vdf",
+            ),
+            (
+                Failure::Write {
+                    path: PathBuf::from("/c/shortcuts.vdf"),
+                    reason: "full".into(),
+                },
+                "/c/shortcuts.vdf",
+            ),
+            (
+                Failure::Changed(PathBuf::from("/h/shortcuts.vdf")),
+                "/h/shortcuts.vdf",
+            ),
+            (
+                Failure::Unsafe(PathBuf::from("/d/shortcuts.vdf")),
+                "/d/shortcuts.vdf",
+            ),
+            (
+                Failure::NotUtf8(PathBuf::from("/e/shortcuts.vdf")),
+                "/e/shortcuts.vdf",
+            ),
+            (
+                Failure::ReadBack(PathBuf::from("/f/shortcuts.vdf")),
+                "/f/shortcuts.vdf",
+            ),
+            (
+                Failure::TooLarge(PathBuf::from("/g/shortcuts.vdf")),
+                "/g/shortcuts.vdf",
+            ),
+        ] {
+            let one = steam_report(&report(
+                true,
+                FlatpakGrant::NotInstalled,
+                vec![user("100", false, Outcome::Failed(failure))],
+            ));
+            assert!(one.0[0].error, "{path}");
+            assert!(one.0[0].text.contains(path), "{}", one.0[0].text);
+            assert!(!one.2);
+        }
+
+        // Flatpak Steam without its permission: the sentence and the one command, two hyphens
+        // each time.
+        let flatpak = steam_report(&report(
+            true,
+            FlatpakGrant::Missing,
+            vec![user("100", true, Outcome::Added)],
+        ));
+        assert!(flatpak.2);
+        assert_eq!(flatpak.0.len(), 2);
+        assert!(flatpak.0[1].error);
+        assert_eq!(flatpak.1, STEAM_FLATPAK_COMMAND);
+        assert_eq!(flatpak.1.matches("--").count(), 2);
+        let granted = steam_report(&report(
+            true,
+            FlatpakGrant::Granted,
+            vec![user("100", true, Outcome::Added)],
+        ));
+        assert_eq!(granted.0.len(), 1);
+        assert_eq!(granted.1, "");
+
+        // The command shows only when a Flatpak account really got the entry.
+        let missed = steam_report(&report(
+            true,
+            FlatpakGrant::Missing,
+            vec![user(
+                "100",
+                true,
+                Outcome::Failed(Failure::NotShortcuts(PathBuf::from("/s/shortcuts.vdf"))),
+            )],
+        ));
+        assert_eq!(missed.1, "");
+        let native_only = steam_report(&report(
+            true,
+            FlatpakGrant::Missing,
+            vec![user("100", false, Outcome::Added)],
+        ));
+        assert_eq!(native_only.1, "");
+
+        // A Steam folder whose accounts could not be read is named, not called empty.
+        let unreadable = steam_report(&Report {
+            found: true,
+            flatpak_grant: FlatpakGrant::NotInstalled,
+            users: Vec::new(),
+            folder_failures: vec![crate::engine::steam::FolderFailure {
+                root: PathBuf::from("/home/someone/.local/share/Steam"),
+                flatpak: false,
+                failure: Failure::Unsafe(PathBuf::from(
+                    "/home/someone/.local/share/Steam/userdata",
+                )),
+            }],
+        });
+        assert_eq!(unreadable.0.len(), 1);
+        assert!(unreadable.0[0].error);
+        assert!(
+            unreadable.0[0].text.contains("Steam folder")
+                && unreadable.0[0]
+                    .text
+                    .contains("/home/someone/.local/share/Steam/userdata")
+                && unreadable.0[0].text.contains("link")
+        );
+        assert!(!unreadable.2 && unreadable.1.is_empty());
+    }
+
+    /// K1: a settings file whose only known names were left out says nothing was imported, with
+    /// the skipped count and the reason, not that nothing happened at all.
+    #[test]
+    fn an_import_of_only_left_out_names_does_not_say_nothing_happened() {
+        let skipped_one = import_done(0, 1, true);
+        let imported_one = import_done(5, 1, true);
+        let suffix = imported_one
+            .strip_prefix("Imported 5 settings.")
+            .expect("the count first");
+        assert!(
+            !skipped_one.starts_with("Imported"),
+            "a zero import is not a positive count: {skipped_one:?}"
+        );
+        assert!(
+            skipped_one.ends_with(suffix),
+            "the skipped count and reason follow the prefix: {skipped_one:?}"
+        );
+        assert_ne!(skipped_one, import_done(0, 1, false));
     }
 }

@@ -119,6 +119,10 @@ export global MainView {
     in property <[SwitchView]> switches;
 
     in property <[string]> profiles;
+    /// The shown preset name cut for a line shortened in its middle: its beginning and the end
+    /// that stays whole.
+    in property <string> profile-start;
+    in property <string> profile-end;
     /// Which of the profiles the person saved themselves, in the same order.
     in property <[bool]> profile-owns;
     in property <int> profile;
@@ -573,6 +577,38 @@ component ProfilePicker inherits Rectangle {
     private property <bool> own: MainView.profile-own-at(MainView.profile);
     private property <length> mark-room: self.own ? mark.preferred-width + 8 * Size.px : 0px;
     private property <length> dot-width: min(20 * Size.px, self.width / max(1, self.count));
+    private property <string> name-text: MainView.profile-start + MainView.profile-end;
+    private property <length> name-x: root.arrow-size + 12 * Size.px;
+    private property <length> name-width: self.width - 2 * root.name-x - root.mark-room;
+    /// The name does not fit its line even at its smaller size: its middle is cut.
+    private property <bool> shortened: name-at-small.preferred-width > root.name-width + 0.5px;
+    private property <bool> name-split: root.shortened && MainView.profile-start != "";
+    /// The dot the keyboard is on: the keyboard in the picker reads its preset's whole name.
+    private property <int> ringed-dot: -1;
+    changed count => {
+        root.ringed-dot = -1;
+    }
+    /// How far under the picker's row the whole-name box starts: clear of the arrow's ring.
+    private property <length> box-gap: 6 * Size.px;
+    /// The whole preset name while the pointer is on the name or the keyboard is in the picker.
+    /// The box stands under the row, over the dots, so the arrows, their ring and the shortened
+    /// name stay in view.
+    out property <Unfolding> unfolding: {
+        path: root.name-split
+            && (name-hover.has-hover || previous.has-ring || next.has-ring
+                || (root.ringed-dot >= 0 && root.ringed-dot < root.count))
+            ? root.name-text : "",
+        note: "",
+        by-pointer: name-hover.has-hover,
+        ring: !name-hover.has-hover,
+        x: root.absolute-position.x + 12 * Size.px,
+        y: root.absolute-position.y + root.arrow-size + root.box-gap + 8 * Size.px,
+        width: max(0px, root.width - 24 * Size.px),
+        pad-x: 12 * Size.px,
+        pad-y: 8 * Size.px,
+        keep-top: root.absolute-position.y,
+        keep-bottom: root.absolute-position.y + root.arrow-size,
+    };
 
     /// The height of the box it scrolls in.
     in property <length> room;
@@ -612,7 +648,8 @@ component ProfilePicker inherits Rectangle {
             : root.page-end - root.dots-y - 5 * Size.px
     }
 
-    if root.count > 1: ArrowButton {
+    previous := ArrowButton {
+        visible: root.count > 1;
         x: 0;
         y: 0;
         width: root.arrow-size;
@@ -624,30 +661,92 @@ component ProfilePicker inherits Rectangle {
         }
     }
 
-    // A name too long for one line at its full size gets smaller, and one too long even then is
-    // cut with an ellipsis inside the room between the arrows and the mark of an own preset.
-    name := Text {
-        x: root.arrow-size + 12 * Size.px;
+    // A name too long for one line at its full size gets smaller; one too long even then is cut
+    // in its middle inside the room between the arrows and the mark of an own preset: its
+    // beginning elides and its end stays whole. The whole name shows under the picker's row while
+    // the pointer is on it or the keyboard is in the picker.
+    name := Rectangle {
+        x: root.name-x;
         y: 0;
-        width: parent.width - 2 * self.x - root.mark-room;
+        width: root.name-width;
         height: root.arrow-size;
-        text: MainView.profiles[MainView.profile] + (MainView.profile-chosen ? " *" : "");
-        color: Theme.white;
-        font-size: name-at-full.preferred-width > self.width ? Size.at(14, 15) : Size.at(19, 21);
-        font-weight: 500;
-        letter-spacing: Theme.dashes(self.text);
-        overflow: elide;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        accessible-role: text;
+        accessible-label: root.name-text;
 
-        name-at-full := Text {
-            visible: false;
-            text: parent.text;
-            font-size: Size.at(19, 21);
+        if !root.name-split: Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            text: root.name-text;
+            color: Theme.white;
+            font-size: name-at-full.preferred-width > root.name-width
+                ? Size.at(14, 15) : Size.at(19, 21);
             font-weight: 500;
-            letter-spacing: parent.letter-spacing;
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
             accessible-role: none;
         }
+
+        if root.name-split: HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            spacing: 0;
+
+            Text {
+                horizontal-stretch: 1;
+                height: root.arrow-size;
+                text: MainView.profile-start;
+                color: Theme.white;
+                font-size: Size.at(14, 15);
+                font-weight: 500;
+                letter-spacing: Theme.dashes(self.text);
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Text {
+                horizontal-stretch: 0;
+                height: root.arrow-size;
+                text: MainView.profile-end;
+                color: Theme.white;
+                font-size: Size.at(14, 15);
+                font-weight: 500;
+                letter-spacing: Theme.dashes(self.text);
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    name-at-full := Text {
+        visible: false;
+        text: root.name-text;
+        font-size: Size.at(19, 21);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    name-at-small := Text {
+        visible: false;
+        text: root.name-text;
+        font-size: Size.at(14, 15);
+        font-weight: 500;
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    name-hover := TouchArea {
+        x: root.name-x;
+        y: 0;
+        width: root.name-width;
+        height: root.arrow-size;
     }
 
     // A quiet mark beside a preset the person saved.
@@ -667,7 +766,8 @@ component ProfilePicker inherits Rectangle {
         accessible-role: none;
     }
 
-    if root.count > 1: ArrowButton {
+    next := ArrowButton {
+        visible: root.count > 1;
         x: parent.width - self.width;
         y: 0;
         width: root.arrow-size;
@@ -750,6 +850,14 @@ component ProfilePicker inherits Rectangle {
                 if (self.reached) {
                     FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y,
                         min(root.room, root.height - root.dots-y));
+                }
+            }
+            property <bool> ringed: self.has-ring;
+            changed ringed => {
+                if (self.ringed) {
+                    root.ringed-dot = index;
+                } else if (root.ringed-dot == index) {
+                    root.ringed-dot = -1;
                 }
             }
         }
@@ -1217,12 +1325,15 @@ component OfferNotice inherits Rectangle {
 }
 
 /// A path and its note, unfolded over the short form: the first letter stays where it was, unless
-/// the window ends below before the box does. Then the box moves up as far as it needs.
+/// the window ends below before the box does. Then the box moves up as far as it needs. A trailing
+/// ` *` keeps to the word before it, so it never stands on a line of its own.
 export component WholePath inherits Rectangle {
     in property <Unfolding> unfolding;
     /// The part of the window, from top to bottom, that the box stays in.
     in property <length> room-top;
     in property <length> room-bottom;
+    /// The text as wrapped: a trailing ` *` stays with the word before it.
+    private property <string> text: self.unfolding.path.replace-all(" *", "\u{a0}*");
     /// The path breaks only between its names where that still fits below its first letter, and
     /// anywhere else, so that a longer one keeps its place or at least shows whole.
     private property <bool> names-fit:
@@ -1256,7 +1367,7 @@ export component WholePath inherits Rectangle {
         y: root.unfolding.pad-y;
         width: root.unfolding.width;
         height: note.y - self.y;
-        text: root.unfolding.path;
+        text: root.text;
         color: Theme.white;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
@@ -1270,7 +1381,7 @@ export component WholePath inherits Rectangle {
     names := Text {
         visible: false;
         width: root.unfolding.width;
-        text: root.unfolding.path;
+        text: root.text;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
         letter-spacing: path.letter-spacing;
@@ -1644,8 +1755,10 @@ export component MainPage inherits Rectangle {
     out property <Unfolding> unfolding: root.first(
         root.first(root.placed(folder.unfolding, folder.x, folder.y),
             root.placed(exe.unfolding, exe.x, exe.y)),
-        root.first(root.placed(folder-matches.unfolding, folder-matches.x, folder-matches.y),
-            root.placed(exe-matches.unfolding, exe-matches.x, exe-matches.y)));
+        root.first(
+            root.first(root.placed(folder-matches.unfolding, folder-matches.x, folder-matches.y),
+                root.placed(exe-matches.unfolding, exe-matches.x, exe-matches.y)),
+            profile.unfolding));
 
     pure function first(one: Unfolding, other: Unfolding) -> Unfolding {
         root.rank(other) > root.rank(one) ? other : one

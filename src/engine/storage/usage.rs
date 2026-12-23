@@ -1,6 +1,11 @@
 //! What a next start and its way back use, asked of the code that picks a start's files.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::path::{Component, Path};
 
 use crate::engine::builds;
@@ -13,9 +18,17 @@ use crate::engine::update::Updates;
 use super::{Context, Error, Part};
 
 #[cfg(target_os = "linux")]
-const PACKAGES: [&str; 6] = ["larp", "proton", "umu", "sdl3", "d3dcompiler", "runtime"];
+const PACKAGES: [&str; 7] = [
+    "larp",
+    "proton",
+    "umu",
+    "sdl3",
+    "d3dcompiler",
+    "runtime",
+    "sixstar",
+];
 #[cfg(target_os = "windows")]
-const PACKAGES: [&str; 2] = ["larp", "sdl3"];
+const PACKAGES: [&str; 3] = ["larp", "sdl3", "sixstar"];
 
 /// Why the files of a start cannot be told.
 pub(super) enum Failure {
@@ -41,6 +54,7 @@ pub(super) fn package(name: &str) -> Option<&'static str> {
 pub(super) fn package_part(name: &str) -> Part {
     match name {
         "proton" | "runtime" => Part::Proton,
+        "sixstar" => Part::DownloadedUpdates,
         _ => Part::GameData,
     }
 }
@@ -70,6 +84,9 @@ pub(super) struct Layout {
     pub(super) known: bool,
     used: BTreeMap<String, BTreeSet<String>>,
     builds: BTreeMap<String, BuildFolder>,
+    /// The names of the larp's prepared folders (`tools/.setup/larp/`) that a next start or its
+    /// way back uses.
+    prepared: BTreeSet<String>,
     pub(super) installed: Vec<BuildRow>,
 }
 
@@ -80,6 +97,7 @@ impl Layout {
             known: false,
             used: BTreeMap::new(),
             builds: BTreeMap::new(),
+            prepared: BTreeSet::new(),
             installed: Vec::new(),
         }
     }
@@ -92,6 +110,12 @@ impl Layout {
 
     pub(super) fn build(&self, folder: &str) -> Option<&BuildFolder> {
         self.builds.get(folder)
+    }
+
+    /// Whether a prepared larp folder of this name belongs to a next start or its way back.
+    pub(super) fn uses_prepared(&self, name: &OsStr) -> bool {
+        name.to_str()
+            .is_some_and(|name| self.prepared.contains(name))
     }
 }
 
@@ -112,10 +136,16 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         .map(|name| ((*name).to_owned(), BTreeSet::new()))
         .collect();
     let mut chosen = None;
-    add_packages(&mut used, &current, &mut chosen);
-    add_packages(&mut used, &official, &mut chosen);
+    add_packages(&mut used, data_folder, &current, &mut chosen);
+    add_packages(&mut used, data_folder, &official, &mut chosen);
     if let Some(files) = &way_back {
-        add_packages(&mut used, files, &mut chosen);
+        add_packages(&mut used, data_folder, files, &mut chosen);
+    }
+    let mut prepared = BTreeSet::new();
+    add_prepared(&mut prepared, data_folder, &current);
+    add_prepared(&mut prepared, data_folder, &official);
+    if let Some(files) = &way_back {
+        add_prepared(&mut prepared, data_folder, files);
     }
 
     let mut builds = BTreeMap::new();
@@ -126,8 +156,8 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         let Ok(folder) = builds::folder_name(build, key) else {
             continue;
         };
-        match builds::installed(data_folder, build) {
-            Some(found) => {
+        match builds::installed_state(data_folder, build) {
+            Ok(Some(found)) => {
                 let parsed = build_slot(data_folder, &found.root);
                 let slot = match parsed {
                     Some((found_folder, slot)) if found_folder == folder => {
@@ -150,7 +180,18 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                     },
                 );
             }
-            None => {
+            Err(builds::UnreadableInstalled) => {
+                // The record is there but cannot be read: which version is installed cannot be
+                // told, so the folder stays whole and is never cleared.
+                builds.insert(
+                    folder,
+                    BuildFolder {
+                        slot: None,
+                        installed: true,
+                    },
+                );
+            }
+            Ok(None) => {
                 builds.insert(
                     folder,
                     BuildFolder {
@@ -186,8 +227,26 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         known: true,
         used,
         builds,
+        prepared,
         installed,
     })
+}
+
+/// Adds the prepared larp folder a start of `files` uses, when one can be named.
+#[cfg(target_os = "linux")]
+fn add_prepared(prepared: &mut BTreeSet<String>, _data_folder: &Path, files: &setup::Files) {
+    prepared.insert(format!("{}+{}", files.larp.version, files.sdl3.version));
+}
+
+/// Adds the prepared larp folder a start of `files` uses, when one can be named.
+#[cfg(windows)]
+fn add_prepared(prepared: &mut BTreeSet<String>, data_folder: &Path, files: &setup::Files) {
+    if let Some(name) = setup::prepared_larp(data_folder, files)
+        .file_name()
+        .and_then(OsStr::to_str)
+    {
+        prepared.insert(name.to_owned());
+    }
 }
 
 /// The choices a person goes back to in one click: larp's official release in place of a chosen
@@ -249,9 +308,16 @@ fn before_files(
     }
 }
 
+/// `path` without links, or as it is where it cannot be followed.
+#[cfg(target_os = "linux")]
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_missing| path.to_owned())
+}
+
 #[cfg(target_os = "linux")]
 fn add_packages(
     used: &mut BTreeMap<String, BTreeSet<String>>,
+    data_folder: &Path,
     files: &setup::Files,
     chosen: &mut Option<builds::Installed>,
 ) {
@@ -268,8 +334,14 @@ fn add_packages(
         *chosen = Some(installed.clone());
     }
     add(used, larp);
-    if let setup::Proton::Download(package) = proton {
-        add(used, package);
+    match proton {
+        setup::Proton::Download(package) => add(used, package),
+        setup::Proton::Installed(path) => {
+            // One Steam lists through a link can lie in the data folder, and its path has no links.
+            if let Some((package, version)) = build_slot(&real(data_folder), &real(path)) {
+                used.entry(package).or_default().insert(version);
+            }
+        }
     }
     add(used, umu);
     add(used, sdl3);
@@ -280,6 +352,7 @@ fn add_packages(
 #[cfg(windows)]
 fn add_packages(
     used: &mut BTreeMap<String, BTreeSet<String>>,
+    _data_folder: &Path,
     files: &setup::Files,
     chosen: &mut Option<builds::Installed>,
 ) {

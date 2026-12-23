@@ -383,6 +383,184 @@ fn choose_sets_the_preset_kind_and_refuses_an_unknown_choice() {
     assert_eq!(settings, before);
 }
 
+/// R3 F3: choosing the preset that is chosen already changes nothing: the stored choice keeps the
+/// fields a newer launcher wrote inside it.
+#[test]
+fn choosing_the_same_preset_again_keeps_the_profile_as_it_was() {
+    let list = list_of();
+    let mut listed = settings_from(&json!({
+        "version": 1,
+        "profile": {"kind": "named", "name": "high", "source": "hardware"}
+    }));
+    let before = listed.clone();
+    choose(&mut listed, &list, PresetChoice::Listed("high".to_owned())).unwrap();
+    assert_eq!(listed, before);
+
+    let mut own_chosen = settings_from(&json!({
+        "version": 1,
+        "own_presets": [{"name": "Mine", "settings": {"gamma": "15"}}],
+        "profile": {"kind": "own", "name": "Mine", "source": "measured"}
+    }));
+    let before = own_chosen.clone();
+    choose(&mut own_chosen, &list, PresetChoice::Own("Mine".to_owned())).unwrap();
+    assert_eq!(own_chosen, before);
+
+    // Another choice replaces the profile, as a choice of its own.
+    let mut other = listed.clone();
+    other.own_presets = vec![own("Mine", &[("gamma", "15")])];
+    choose(&mut other, &list, PresetChoice::Own("Mine".to_owned())).unwrap();
+    assert_eq!(other.profile, Profile::own("Mine".to_owned()));
+}
+
+/// F4: UPDATE and SAVE AS carry on what this launcher's table does not take, in the preset and
+/// among the single changes; RENAME leaves them untouched.
+#[test]
+fn own_preset_operations_carry_settings_this_table_does_not_take() {
+    let list = list_of();
+    let computer = amd();
+    let raw = json!({
+        "version": 1,
+        "own_presets": [
+            {
+                "name": "Mine",
+                "settings": {
+                    "gamma": "15",
+                    "future_option": "kept",
+                    "LARP_FRAME_RATE": "abc",
+                    "LARP_DLSS_PATH": "C:\\x.dll",
+                    "sandbox_off": "true"
+                },
+                "future_entry": "kept"
+            },
+            {"name": "Other", "settings": {"gamma": "10", "future_other": "stays"}}
+        ],
+        "profile": {"kind": "own", "name": "Mine"},
+        "profile_switches": {
+            "gamma": "20",
+            "future_change": "from-single",
+            "LARP_DLSS_PATH": "D:\\single.dll"
+        }
+    });
+    let kept = [
+        ("future_option", "kept"),
+        ("LARP_FRAME_RATE", "abc"),
+        ("sandbox_off", "true"),
+        ("future_change", "from-single"),
+        ("LARP_DLSS_PATH", "D:\\single.dll"),
+    ];
+
+    let mut settings = settings_from(&raw);
+    update(&mut settings, &list, &computer, "Mine").unwrap();
+    let updated = settings.own_presets[0].settings.clone();
+    assert_eq!(updated.get("gamma").map(String::as_str), Some("20"));
+    for (name, value) in kept {
+        assert_eq!(
+            updated.get(name).map(String::as_str),
+            Some(value),
+            "update: {name}"
+        );
+    }
+    assert_eq!(settings.profile_switches, BTreeMap::new());
+    assert_eq!(
+        saved_json(&settings)["own_presets"][0]["future_entry"],
+        json!("kept")
+    );
+
+    let mut settings = settings_from(&raw);
+    save_as(&mut settings, &list, &computer, "New").unwrap();
+    assert_eq!(settings.profile, Profile::own("New".to_owned()));
+    let saved = settings
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "New")
+        .expect("the new preset")
+        .settings
+        .clone();
+    assert_eq!(saved.get("gamma").map(String::as_str), Some("20"));
+    for (name, value) in kept {
+        assert_eq!(
+            saved.get(name).map(String::as_str),
+            Some(value),
+            "save as: {name}"
+        );
+    }
+    assert_eq!(settings.profile_switches, BTreeMap::new());
+
+    // SAVE AS from a listed preset carries the unknown single changes alone.
+    let mut listed = settings_from(&json!({
+        "version": 1,
+        "profile": {"kind": "named", "name": "high"},
+        "profile_switches": {
+            "gamma": "20",
+            "future_change": "from-single",
+            "LARP_DLSS_PATH": "D:\\single.dll"
+        }
+    }));
+    save_as(&mut listed, &list, &computer, "Listed Copy").unwrap();
+    let saved = listed.own_presets[0].settings.clone();
+    assert_eq!(saved.get("gamma").map(String::as_str), Some("20"));
+    assert_eq!(
+        saved.get("future_change").map(String::as_str),
+        Some("from-single")
+    );
+    assert_eq!(
+        saved.get("LARP_DLSS_PATH").map(String::as_str),
+        Some("D:\\single.dll")
+    );
+
+    // RENAME keeps the preset's unknown settings, its fields and the unknown single changes.
+    let mut settings = settings_from(&raw);
+    rename(&mut settings, &list, "Mine", "Renamed").unwrap();
+    assert_eq!(settings.profile, Profile::own("Renamed".to_owned()));
+    let renamed = settings
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "Renamed")
+        .expect("the renamed preset")
+        .settings
+        .clone();
+    for (name, value) in [
+        ("future_option", "kept"),
+        ("LARP_FRAME_RATE", "abc"),
+        ("LARP_DLSS_PATH", "C:\\x.dll"),
+        ("sandbox_off", "true"),
+    ] {
+        assert_eq!(
+            renamed.get(name).map(String::as_str),
+            Some(value),
+            "rename: {name}"
+        );
+    }
+    assert_eq!(
+        settings
+            .profile_switches
+            .get("future_change")
+            .map(String::as_str),
+        Some("from-single")
+    );
+    assert_eq!(
+        saved_json(&settings)["own_presets"][0]["future_entry"],
+        json!("kept")
+    );
+
+    // UPDATE of an own preset that is not chosen keeps its own unknown settings too.
+    let mut settings = settings_from(&raw);
+    update(&mut settings, &list, &computer, "Other").unwrap();
+    let other = settings
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "Other")
+        .expect("Other")
+        .settings
+        .clone();
+    assert_eq!(other.get("future_other").map(String::as_str), Some("stays"));
+    assert_eq!(other.get("gamma").map(String::as_str), Some("20"));
+    assert_eq!(
+        other.get("future_change").map(String::as_str),
+        Some("from-single")
+    );
+}
+
 #[test]
 fn unknown_and_bad_settings_in_an_own_preset_stay_untouched_through_a_save() {
     let raw = json!({

@@ -93,6 +93,41 @@ fn the_question_keeps_its_receipt_and_cancel_returns_to_the_same_row() {
 }
 
 #[test]
+fn an_empty_list_of_backups_asks_for_a_save_only_where_none_is() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13/saves");
+    fs::create_dir_all(&dir).unwrap();
+    let opened = Opened::new(&page(), SIZES[0]);
+    for (width, height) in SIZES {
+        opened.headless.resize(width, height);
+        for (progress, automatic, name) in [
+            (false, true, "no-save"),
+            (true, true, "no-backup-automatic"),
+            (true, false, "no-backup-by-hand"),
+        ] {
+            let mut empty = page();
+            empty.saves.rows = Vec::new();
+            empty.saves.progress = progress;
+            empty.saves.automatic = automatic;
+            opened.display(&empty);
+            opened.settle();
+            opened.assert_tidy_in_view(name);
+            opened
+                .headless
+                .picture(width, height)
+                .write(&dir.join(format!("{name}-{width}x{height}.ppm")));
+            let lines: Vec<String> = opened
+                .words()
+                .into_iter()
+                .filter(|line| line.contains("No backups yet"))
+                .collect();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(lines[0].contains("Save in the game"), !progress);
+            assert_eq!(lines[0].contains("next game"), progress && automatic);
+        }
+    }
+}
+
+#[test]
 fn a_reset_saves_page_closes_a_stale_question_and_play_waits_only_for_a_live_read() {
     let opened = Opened::new(&page(), SIZES[0]);
     for state in [SaveState::ChooseGame, SaveState::Reading, SaveState::Failed] {

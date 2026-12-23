@@ -31,6 +31,9 @@ const RECORD_TEMP: &str = "graphics.json.new";
 const LIMIT: u64 = 1 << 20;
 /// larp's word for its own default in `settings.ini`, and for no line in the other two files.
 const DEFAULT: &str = "default";
+/// Recorded for a value changed in the game that a later start happened to want. It is no value of
+/// any option, so whatever the file holds then counts as changed until the person answers.
+const UNANSWERED: &str = "(unanswered)";
 
 /// A reason the start refuses, found while the files were read or written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +149,59 @@ pub fn own_defaults(
     defaults
 }
 
+/// [`own_defaults`] for the larp the setup prepared for `files` in `data_folder`, found where
+/// `setup::prepare_parts` and `setup::larp` put it: the folder of links for the official release
+/// (`tools/.setup/larp/<larp version>+<SDL3 version>/bin`), or the maker's prepared folder for a
+/// build. Only the fixed defaults when that folder has no FSR loader there.
+#[must_use]
+#[cfg(target_os = "linux")]
+pub fn own_defaults_for(
+    data_folder: &Path,
+    card: Option<&crate::engine::hardware::Card>,
+    files: &crate::engine::setup::Files,
+) -> Vec<(&'static str, &'static str)> {
+    let Some(card) = card.filter(|card| card.maker == crate::engine::hardware::Maker::Amd) else {
+        return fixed_defaults().to_vec();
+    };
+    let Ok(tools) = crate::engine::mods::Tools::find(data_folder) else {
+        return fixed_defaults().to_vec();
+    };
+    let larp_bin = match &files.build {
+        Some(build) => crate::engine::builds::prepared_folder(tools.path(), build.source)
+            .join(&build.version)
+            .join(build.executable.parent().unwrap_or_else(|| Path::new(""))),
+        None => tools
+            .path()
+            .join(".setup")
+            .join(&files.larp.name)
+            .join(format!("{}+{}", files.larp.version, files.sdl3.version))
+            .join("bin"),
+    };
+    own_defaults(Some(card), &larp_bin.join("larp.exe"))
+}
+
+/// [`own_defaults`] for the next start from `data_folder` with `settings`, for the window's
+/// Graphics page and question, which hold no prepared start: the start's files are read from the
+/// signed list and the setup's folder, as `launch::plan` finds them. The fixed defaults when the
+/// list names no files for this computer.
+#[must_use]
+#[cfg(target_os = "linux")]
+pub fn own_defaults_of(
+    data_folder: &Path,
+    card: Option<&crate::engine::hardware::Card>,
+    settings: &Settings,
+    updates: &crate::engine::update::Updates,
+) -> Vec<(&'static str, &'static str)> {
+    let Some(card) = card.filter(|card| card.maker == crate::engine::hardware::Maker::Amd) else {
+        return fixed_defaults().to_vec();
+    };
+    match crate::engine::setup::Files::for_start_chosen(updates, Some(card), settings, data_folder)
+    {
+        Ok(files) => own_defaults_for(data_folder, Some(card), &files),
+        Err(_) => fixed_defaults().to_vec(),
+    }
+}
+
 /// The values SixStar itself gives larp through its files on Windows: the frame rate cap 60,
 /// DualSense adaptive triggers on and button icons auto, as the launcher's own variables gave
 /// them before they went by file.
@@ -230,9 +286,10 @@ impl<'a> Target<'a> {
     }
 
     /// Keeps each changed value the table takes as the person's single change and records the
-    /// files as they are. Returns the changes to save in `Settings::profile_switches`; the caller
-    /// saves the settings, and until then a changed option the table takes stays open, so a crash
-    /// between the two asks again rather than losing the value.
+    /// files as they are for every other option. Returns the changes to save in
+    /// `Settings::profile_switches`; the caller saves the settings and then calls
+    /// [`Target::record_files`], and until then a changed option the table takes stays open, so a
+    /// crash before that asks again rather than losing the value.
     ///
     /// # Errors
     ///
@@ -240,13 +297,7 @@ impl<'a> Target<'a> {
     /// cannot be read or written.
     pub fn keep(&self) -> Result<BTreeMap<String, String>, Error> {
         let layout = self.layout()?;
-        let lock = GameLock::take(self.data_folder).map_err(|source| Error::File {
-            path: self.data_folder.join(super::lock::FILE),
-            reason: source.to_string(),
-        })?;
-        if lock.is_none() {
-            return Err(Error::Busy);
-        }
+        let _lock = self.game_lock()?;
         let (files, record) = read_snapshot(&layout, self.data_folder)?;
         let own = self.own_list();
         let states = classify(&files, &record, self.settings, self.preset, &own);
@@ -264,12 +315,64 @@ impl<'a> Target<'a> {
                     entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
                 }
                 Action::LeftAlone | Action::Keep | Action::Write(_) | Action::Launch(_) => {
-                    entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    if !state.keep_record {
+                        entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    }
                 }
             }
         }
         write_record(&layout, self.data_folder, &record, &entries)?;
         Ok(changes)
+    }
+
+    /// Records the files as they are now: the value of every offered option as larp's files hold
+    /// it. Called once the settings with the kept single changes are saved, so a value whose save
+    /// failed never enters the record as a settled value. An option in `answered` is recorded as
+    /// the person's answer to the changed-in-game question; every other option whose file already
+    /// held SixStar's value while the record held another keeps the record's old entry, so that
+    /// going back to an earlier preset asks instead of overwriting the game's value.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`] while a game runs, or an [`Error::File`] when the files or the record
+    /// cannot be read or written.
+    pub fn record_files(&self, answered: &BTreeSet<String>) -> Result<(), Error> {
+        let layout = self.layout()?;
+        let _lock = self.game_lock()?;
+        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let own = self.own_list();
+        let states = classify(&files, &record, self.settings, self.preset, &own);
+        let mut entries = record.entries.clone();
+        for state in &states {
+            if state.keep_record && !answered.contains(state.allowed.name) {
+                continue;
+            }
+            entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+        }
+        write_record(&layout, self.data_folder, &record, &entries)?;
+        Ok(())
+    }
+
+    /// Records the file's value of the one option `name` as settled, so that the next start gives
+    /// larp SixStar's value over it: the person asked for that value by name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Busy`] while a game runs, or an [`Error::File`] when the files or the record
+    /// cannot be read or written.
+    pub fn settle(&self, name: &str) -> Result<(), Error> {
+        let layout = self.layout()?;
+        let _lock = self.game_lock()?;
+        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let own = self.own_list();
+        let mut entries = record.entries.clone();
+        for state in classify(&files, &record, self.settings, self.preset, &own) {
+            if state.allowed.name == name {
+                entries.insert(name.to_owned(), state.file_value);
+            }
+        }
+        write_record(&layout, self.data_folder, &record, &entries)?;
+        Ok(())
     }
 
     /// Writes SixStar's values over every open change and records the files as they then stand.
@@ -280,13 +383,7 @@ impl<'a> Target<'a> {
     /// cannot be read or written.
     pub fn restore(&self) -> Result<(), Error> {
         let layout = self.layout()?;
-        let lock = GameLock::take(self.data_folder).map_err(|source| Error::File {
-            path: self.data_folder.join(super::lock::FILE),
-            reason: source.to_string(),
-        })?;
-        if lock.is_none() {
-            return Err(Error::Busy);
-        }
+        let _lock = self.game_lock()?;
         let (mut files, record) = read_snapshot(&layout, self.data_folder)?;
         let original = files.clone();
         let defaults = Defaults::of(&files);
@@ -322,7 +419,9 @@ impl<'a> Target<'a> {
                     }
                 }
                 Action::LeftAlone | Action::Keep | Action::Write(_) | Action::Launch(_) => {
-                    entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    if !state.keep_record {
+                        entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    }
                 }
             }
         }
@@ -360,6 +459,17 @@ impl<'a> Target<'a> {
 
     fn layout(&self) -> Result<Layout, Error> {
         Layout::new(self.data_folder, self.saves_root, self.title_id).map_err(Error::from)
+    }
+
+    /// The game lock of the data folder: [`Error::Busy`] while a game runs.
+    fn game_lock(&self) -> Result<GameLock, Error> {
+        match GameLock::take(self.data_folder).map_err(|source| Error::File {
+            path: self.data_folder.join(super::lock::FILE),
+            reason: source.to_string(),
+        })? {
+            Some(lock) => Ok(lock),
+            None => Err(Error::Busy),
+        }
     }
 
     fn own_list(&self) -> Vec<(&'static str, &'static str)> {
@@ -424,19 +534,28 @@ fn prepare_inner(
         match &state.action {
             Action::Open => {}
             Action::LeftAlone | Action::Keep => {
-                entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                if !state.keep_record {
+                    entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                }
             }
             Action::Launch(place) => {
                 routes.insert(allowed.name, *place);
-                entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                if !state.keep_record {
+                    entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                }
             }
             Action::Write(value) => {
                 apply_write(&mut files, f10, value);
-                entries.insert(allowed.name.to_owned(), record_value(f10, &defaults, value));
+                if !state.keep_record {
+                    entries.insert(allowed.name.to_owned(), record_value(f10, &defaults, value));
+                }
                 if let Some(text) = written_text(f10, value) {
                     listed[kind_index(f10.saved)].push((f10.key.to_owned(), text));
                 }
             }
+        }
+        if state.keep_record {
+            entries.insert(allowed.name.to_owned(), UNANSWERED.to_owned());
         }
     }
     let mut files_out = Vec::new();
@@ -696,22 +815,91 @@ impl FileSet {
         }
     }
 
-    /// The raw text of the option's last line, or `None` when its line is missing. In
-    /// `controls.ini` its own key wins over the older `mouse_sensitivity` key, as larp reads them.
-    fn current_raw(&self, f10: &F10) -> Option<String> {
+    /// The value larp's own file reader gets for the option, as a table value, or the raw text of
+    /// the line larp reads when no line holds a value larp takes (`ditto`, a sensitivity outside
+    /// the table). `None` when larp reads no value: a line larp skips is no value, and a key in
+    /// the wrong case names no option of larp's. The line larp reads is the last one his reader
+    /// takes:
+    ///
+    /// - `settings.ini`: larp matches the key exactly, renames an old key of [`F10::renamed_key`]
+    ///   to its current one, and keeps the last line whose value its parser takes (a bad line is
+    ///   warned about and skipped, so an earlier good line still counts). Where no line is taken,
+    ///   the last non-empty line's text stays the option's raw value.
+    /// - `menu_style.ini`: larp matches the key exactly and drops an empty value line.
+    /// - `controls.ini`: larp lowercases keys, splits at `;` or `#`, drops an empty value line, and
+    ///   its own key wins over the older `mouse_sensitivity` key for `sensitivity`.
+    fn value_of(&self, f10: &F10) -> Option<String> {
         let file = self.file(f10.saved);
-        let mut exact = None;
-        let mut alias = None;
-        for line in &file.lines {
-            if let Some(entry) = parse_entry(file.kind, file.encoding, &line.units) {
-                if entry.key.eq_ignore_ascii_case(f10.key) {
-                    exact = Some(entry.value);
-                } else if f10.matches_key(&entry.key) {
-                    alias = Some(entry.value);
+        match file.kind {
+            Kind::Settings => {
+                let mut taken: Option<&'static str> = None;
+                let mut raw: Option<String> = None;
+                for line in &file.lines {
+                    let Some(entry) = settings_entry(file.encoding, &line.units) else {
+                        continue;
+                    };
+                    if !key_matches(Kind::Settings, f10, &entry.key) {
+                        continue;
+                    }
+                    let text = entry.value.trim();
+                    if let Some(value) = f10.read(text) {
+                        taken = Some(value);
+                    } else if !text.is_empty() {
+                        raw = Some(text.to_owned());
+                    }
                 }
+                taken.map(str::to_owned).or(raw)
+            }
+            Kind::Menu => {
+                let mut value = None;
+                for line in &file.lines {
+                    let Some(entry) = menu_entry(file.encoding, &line.units) else {
+                        continue;
+                    };
+                    if !key_matches(Kind::Menu, f10, &entry.key) || entry.value.is_empty() {
+                        continue;
+                    }
+                    value = Some(
+                        f10.read(&entry.value)
+                            .map_or_else(|| entry.value.trim().to_owned(), str::to_owned),
+                    );
+                }
+                value
+            }
+            Kind::Controls => {
+                let mut exact = None;
+                let mut alias = None;
+                for line in &file.lines {
+                    let Some(entry) = controls_entry(file.encoding, &line.units) else {
+                        continue;
+                    };
+                    if entry.value.is_empty() {
+                        continue;
+                    }
+                    if entry.key == f10.key {
+                        exact = Some(entry.value);
+                    } else if f10.matches_key(&entry.key) {
+                        alias = Some(entry.value);
+                    }
+                }
+                let text = exact.or(alias)?;
+                Some(
+                    f10.read(&text)
+                        .map_or_else(|| text.trim().to_owned(), str::to_owned),
+                )
             }
         }
-        exact.or(alias)
+    }
+}
+
+/// Whether `key`, as written in larp's file, names the option `f10` with larp's reader of that
+/// file: exact in `settings.ini` (and [`F10::renamed_key`]'s old keys) and `menu_style.ini`,
+/// and any case in `controls.ini`.
+fn key_matches(kind: Kind, f10: &F10, key: &str) -> bool {
+    match kind {
+        Kind::Settings => key == f10.key || F10::renamed_key(key) == Some(f10.key),
+        Kind::Menu => key == f10.key,
+        Kind::Controls => f10.matches_key(key),
     }
 }
 
@@ -804,6 +992,9 @@ struct OptionState {
     file_value: String,
     effective: Option<String>,
     open: Option<Change>,
+    /// The file already held SixStar's value while the record held another: no answer but the
+    /// person's settles it, so a value changed in the game stays one until it is answered.
+    keep_record: bool,
 }
 
 fn classify(
@@ -829,13 +1020,21 @@ fn classify(
             continue;
         }
         let default = default_value(f10, &defaults);
-        let file_value = files
-            .current_raw(f10)
-            .map_or_else(|| default.clone(), |raw| canonical_file(f10, &raw));
+        let file_value = files.value_of(f10).unwrap_or_else(|| default.clone());
         let recorded = record.entries.get(allowed.name).cloned();
-        let recorded_canonical = recorded.as_deref().map(|text| canonical_file(f10, text));
+        let unanswered = recorded.as_deref() == Some(UNANSWERED);
+        let recorded_canonical = recorded.map(|text| {
+            if unanswered {
+                text
+            } else {
+                canonical_file(f10, &text)
+            }
+        });
         let effective_value = effective.get(allowed.name).cloned();
         let effective_canonical = effective_canonical(f10, &defaults, effective_value.as_deref());
+        let keep_record = recorded_canonical
+            .as_ref()
+            .is_some_and(|recorded| *recorded != file_value && file_value == effective_canonical);
         let changed = match &recorded_canonical {
             Some(recorded) => file_value != *recorded && file_value != effective_canonical,
             None => file_value != default && file_value != effective_canonical,
@@ -852,6 +1051,7 @@ fn classify(
             };
             (Action::Open, Some(change))
         } else if let Some(recorded) = &recorded_canonical
+            && !unanswered
             && *recorded != default
             && kept_value(allowed, recorded).is_none()
             && !settings.profile_switches.contains_key(allowed.name)
@@ -871,6 +1071,9 @@ fn classify(
                     }
                 }
                 Some(_) => Action::Write(DEFAULT.to_owned()),
+                // `keyboard_driving`'s default follows `profile`, which larp keeps in sync with the
+                // line it writes itself: SixStar never removes a line larp may have written.
+                None if f10.key == "keyboard_driving" => Action::Keep,
                 None => match &recorded_canonical {
                     Some(recorded) if *recorded != default => Action::Write(DEFAULT.to_owned()),
                     _ => Action::Keep,
@@ -884,6 +1087,7 @@ fn classify(
             file_value,
             effective: effective_value,
             open,
+            keep_record,
         });
     }
     states
@@ -951,11 +1155,7 @@ impl Defaults {
             .find_map(|allowed| allowed.f10.as_ref().filter(|f10| f10.key == "profile"))
             .map_or_else(
                 || "classic".to_owned(),
-                |f10| {
-                    files
-                        .current_raw(f10)
-                        .map_or_else(|| default_choice(f10), |raw| canonical_file(f10, &raw))
-                },
+                |f10| files.value_of(f10).unwrap_or_else(|| default_choice(f10)),
             );
         let keyboard_driving = if profile.eq_ignore_ascii_case("classic") {
             "on"
@@ -971,7 +1171,7 @@ impl Defaults {
 fn default_choice(f10: &F10) -> String {
     match f10.default {
         DefaultValue::Choice(choice) | DefaultValue::Own(choice) => choice.to_owned(),
-        DefaultValue::Dynamic => DEFAULT.to_owned(),
+        DefaultValue::Dynamic | DefaultValue::FollowsProfile => DEFAULT.to_owned(),
     }
 }
 
@@ -1191,10 +1391,16 @@ impl TextFile {
             .rev()
             .find_map(|(index, line)| {
                 parse_entry(self.kind, self.encoding, &line.units)
-                    .filter(|entry| entry.key.eq_ignore_ascii_case(f10.key))
+                    .filter(|entry| match self.kind {
+                        Kind::Controls => entry.key == f10.key,
+                        _ => key_matches(self.kind, f10, &entry.key),
+                    })
                     .map(|entry| (index, entry.span))
             });
         let found = exact.or_else(|| {
+            if self.kind != Kind::Controls {
+                return None;
+            }
             self.lines
                 .iter()
                 .enumerate()
@@ -1258,7 +1464,7 @@ impl TextFile {
     fn remove_key(&mut self, f10: &F10) {
         self.lines.retain(|line| {
             parse_entry(self.kind, self.encoding, &line.units)
-                .is_none_or(|entry| !f10.matches_key(&entry.key))
+                .is_none_or(|entry| !key_matches(self.kind, f10, &entry.key))
         });
     }
 

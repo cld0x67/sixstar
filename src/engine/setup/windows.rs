@@ -32,6 +32,7 @@ use serde::de::IgnoredAny;
 
 use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress, Sha256, Step};
 use crate::engine::hardware::Card;
+use crate::engine::launch::lock::GameLock;
 use crate::engine::list::{self, CardMaker, Component, List, System};
 use crate::engine::state::{DataFolder, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
@@ -160,6 +161,8 @@ pub enum FilesError {
 pub enum SetupError {
     #[error("cancelled")]
     Cancelled,
+    #[error("another operation is using this data folder")]
+    Busy,
     /// No connection to any host before the first byte of this call.
     #[error("offline, with {missing} bytes still to download: {source}")]
     Offline { missing: u64, source: FetchError },
@@ -285,8 +288,26 @@ pub fn prepare(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
-    // Only what other launchers are told depends on the mark.
-    if let Err(_unmarked) = data_folder.mark_setup() {}
+    // The mark tells other launchers this Play gets the game ready; a DataFolder that already
+    // holds it for its own start keeps it. A second setup or a clear is refused.
+    if let Err(error) = data_folder.mark_setup() {
+        return Err(match error.kind() {
+            io::ErrorKind::WouldBlock => SetupError::Busy,
+            _ => SetupError::File {
+                path: data_folder.path().to_owned(),
+                source: error,
+            },
+        });
+    }
+    // The game lock keeps a clear, a game and a second setup away for the whole setup, as on
+    // Linux; it is let go when the setup returns, before a start takes it again.
+    let Some(_lock) = GameLock::take(data_folder.path()).map_err(|source| SetupError::File {
+        path: data_folder.path().to_owned(),
+        source,
+    })?
+    else {
+        return Err(SetupError::Busy);
+    };
     prepare_with(
         &fetch::Conduct::RELEASED,
         data_folder.path(),

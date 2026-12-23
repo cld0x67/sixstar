@@ -3,7 +3,11 @@
 
 use std::fs;
 use std::path::PathBuf;
+#[cfg(any(target_os = "linux", windows))]
+use std::sync::Mutex;
 use std::sync::{Arc, mpsc};
+#[cfg(any(target_os = "linux", windows))]
+use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -27,7 +31,9 @@ use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::SetupError;
 #[cfg(any(target_os = "linux", windows))]
-use crate::ui::screen::{Offered, Stage};
+use crate::ui::screen::{Offered, Stage, StorageClear};
+#[cfg(any(target_os = "linux", windows))]
+use crate::ui::words;
 
 const WAIT: Duration = Duration::from_secs(30);
 const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
@@ -789,6 +795,99 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
         Some("127.0.0.1 is unreachable. Check your network.")
     );
     assert_eq!(launcher.action, LauncherAction::Get(7));
+}
+
+/// A clear deletes what is left of downloads, so the newer launcher's download and a clear never
+/// run side by side: each waits for the other and says so.
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn the_newer_launchers_download_and_a_clear_wait_for_each_other() {
+    /// Every screen asks the clock, so holding this holds the launcher before its next event.
+    static HOLD: Mutex<()> = Mutex::new(());
+    fn held_day() -> SystemTime {
+        let _until_let_go = HOLD.lock();
+        test_day()
+    }
+
+    let host = Host::new();
+    let mut built_in = list(10);
+    let file = |system: &str| {
+        json!({
+            "system": system,
+            "file": {
+                "addresses": ["https://127.0.0.1/sixstar-9.0.0"],
+                "size": 7,
+                "sha256": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                "kind": "plain",
+            },
+        })
+    };
+    built_in["launcher"] = json!({
+        "version": "9.0.0",
+        "news": "It flies.",
+        "files": [file("linux"), file("windows")],
+    });
+    let fixture = Fixture::new(built_in, &[host.address()]);
+    without_daily(&fixture);
+    let log = fixture.folders.data.join("logs/sixstar-run-000001.log");
+    let write_log = || {
+        fs::create_dir_all(log.parent().expect("a folder")).expect("make the logs folder");
+        fs::write(&log, b"a run").expect("write a log");
+    };
+    write_log();
+    let mut run = fixture.start_with(|parts| parts.clock = held_day);
+    run.launcher.handle(Event::ShowSection(Section::Storage));
+    let is_free = |screen: &Screen| {
+        screen.page == Page::Settings(Section::Storage)
+            && !screen.storage.counting
+            && screen.storage.clearing.is_none()
+            && screen.storage.blocked.is_none()
+    };
+    let shown = |screen: &Screen| {
+        let launcher = screen.more.updates.new_launcher.as_ref();
+        launcher.map(|launcher| (launcher.line.clone(), launcher.failed, launcher.action))
+    };
+    run.until("CLEAR is free", |screen| {
+        is_free(screen) && shown(screen) == Some((None, false, LauncherAction::Get(7)))
+    });
+
+    // Both clicks wait in line before the clear begins, so its end comes after the second.
+    let held = HOLD.lock();
+    run.launcher.handle(Event::StartMaximized(true));
+    run.launcher.handle(Event::ClearStorage(StorageClear::Logs));
+    run.launcher.handle(Event::GetLauncher);
+    drop(held);
+    let clearing = run.until("the clear", |screen| screen.storage.clearing.is_some());
+    assert_eq!(
+        shown(&clearing),
+        Some((
+            Some(words::LAUNCHER_WAITS.to_owned()),
+            false,
+            LauncherAction::None
+        ))
+    );
+    // Nobody answers at its address, and the tries of a download take seconds.
+    let cleared = run.until("the end of the clear", |screen| {
+        screen.storage.clearing.is_none()
+    });
+    assert_eq!(
+        shown(&cleared),
+        Some((None, false, LauncherAction::Get(7))),
+        "a download began beside the clear"
+    );
+    assert!(!log.exists());
+
+    run.until("CLEAR is free again", is_free);
+    write_log();
+    run.launcher.handle(Event::GetLauncher);
+    let busy = run.until("the download", |screen| {
+        shown(screen).is_some_and(|(_, _, action)| action == LauncherAction::Cancel)
+    });
+    assert_eq!(busy.storage.blocked.as_deref(), Some(words::STORAGE_BUSY));
+    run.launcher.handle(Event::ClearStorage(StorageClear::Logs));
+    run.launcher.handle(Event::CancelLauncher);
+    run.until("the end of the download", is_free);
+    assert!(log.exists(), "a clear began beside the download");
 }
 
 /// U8: a damaged kept list at the start says so on the Updates page and keeps the built-in list.

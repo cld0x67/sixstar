@@ -28,6 +28,8 @@ const STEPS: usize = 5;
 const STEPS_UNDER_ABOUT: usize = 3;
 /// Letters of a file name that stay readable however little room there is.
 const NAME_END: usize = 14;
+/// Letters of a preset name that stay readable in the narrowest preset picker.
+const PRESET_NAME_END: usize = 12;
 
 const NO_BREAK_SPACE: char = '\u{a0}';
 
@@ -168,6 +170,15 @@ impl AppWindow {
             Reason::Unknown { card } => printable(&words::unknown_card(card.as_deref())).into(),
         });
         view.set_profile_chosen(matches!(reason, Reason::ChosenByPerson));
+        let mut shown_name = profiles
+            .get(chosen)
+            .map_or_else(String::new, |name| printable(name));
+        if matches!(reason, Reason::ChosenByPerson) {
+            shown_name.push_str(" *");
+        }
+        let (start, end) = preset_name_parts(&shown_name);
+        view.set_profile_start(start.into());
+        view.set_profile_end(end.into());
         view.set_profile_line(pages::text(line.as_deref()));
         view.set_profile_short(pages::text(short.as_deref()));
         replace(
@@ -662,7 +673,7 @@ fn origin_note(origin: Origin) -> &'static str {
     }
 }
 
-fn path_view(path: &Path) -> PathView {
+pub(super) fn path_view(path: &Path) -> PathView {
     let whole = printable(&path.to_string_lossy());
     // Windows takes `\` as well as `/` between the names of a path.
     let name_at = whole
@@ -683,6 +694,17 @@ fn path_view(path: &Path) -> PathView {
         name_end: name_end.into(),
         whole: whole.into(),
     }
+}
+
+/// A preset name's beginning and its last letters, which a line shortened in its middle keeps.
+fn preset_name_parts(name: &str) -> (String, String) {
+    let end_at = name
+        .char_indices()
+        .rev()
+        .nth(PRESET_NAME_END - 1)
+        .map_or(0, |(at, _)| at);
+    let (start, end) = name.split_at(end_at);
+    (start.to_owned(), end.to_owned())
 }
 
 /// A line break or another control character inside a name or a log line would leave its row.

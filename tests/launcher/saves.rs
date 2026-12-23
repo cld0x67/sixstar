@@ -1,8 +1,9 @@
 use std::fs;
 
+use sixstar::engine::hardware::Maker;
 use sixstar::engine::saves::{Kind, Saves};
-use sixstar::engine::state::State;
-use sixstar::ui::{Event, SaveAction, SaveState, Stage};
+use sixstar::engine::state::{Profile, State};
+use sixstar::ui::{Event, Page, SaveAction, SaveState, Stage};
 
 use super::{FakeCheck, Home, Run, keep, parts, picked, ready, say};
 
@@ -141,6 +142,27 @@ fn with_progress(home: &Home) -> std::path::PathBuf {
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("slot"), b"old").unwrap();
     folder
+}
+
+/// A person whose save is there is not told to save in the game first.
+#[test]
+fn the_page_knows_a_save_without_a_backup_from_no_save_at_all() {
+    for saved in [false, true] {
+        let home = Home::new("saves-first-backup");
+        if saved {
+            with_progress(&home);
+        } else {
+            keep(&home, &picked(&home));
+        }
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::OpenSaves);
+        let page = run.until("the page", |screen| {
+            screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+        });
+        assert_eq!(page.saves.rows, []);
+        assert_eq!(page.saves.progress, saved);
+    }
 }
 
 /// Presses Play until the saves refuse it, and waits until the window has found the same.
@@ -699,6 +721,148 @@ fn a_window_that_waited_for_another_one_changes_only_its_own_switch() {
         (kept.automatic_backups, kept.sound, kept.network),
         (false, true, true)
     );
+}
+
+/// F3: after a restore the window looks at larp's files again, so the question about the backup's
+/// other settings stands before Play starts with them.
+#[test]
+fn a_restore_looks_at_larps_files_again_before_play() {
+    let home = Home::new("saves-restore-look");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    let slot = home.folders().data.join("game/data/00000000/saves/slot");
+    fs::create_dir_all(slot.parent().expect("the saves folder")).expect("make the saves folder");
+    fs::write(&slot, b"old").expect("write progress");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("printf new > '{}'\nexit 0", slot.display()),
+    );
+    let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 24 << 10), parts());
+    ready(&mut run);
+    run.saves_read();
+    run.handle(Event::Play);
+    let first = run.until("the first game ended", |screen| {
+        matches!(screen.stage, Stage::Closed | Stage::Stopped) && !screen.saves.rows.is_empty()
+    });
+    let id = first.saves.rows[0].id.clone();
+    run.handle(Event::PickProfile(3));
+    run.until("High chosen", |screen| screen.picture.chosen == 3);
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the High game ended", |screen| {
+        matches!(screen.stage, Stage::Closed | Stage::Stopped)
+    });
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(page.saves.request, SaveAction::Restore(id)));
+    run.until("restored", |screen| {
+        screen.saves.state == SaveState::Ready
+            && screen.saves.notice.as_deref() == Some("Saves restored!")
+    });
+    let shown = run.until("the question after the restore", |screen| {
+        screen.changes.showing
+            && screen.changes.rows.iter().any(|row| {
+                row.label == "Upscaler mode" && row.sixstar == "quality" && row.game == "balanced"
+            })
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Frame-rate cap" && row.sixstar == "60" && row.game == "30")
+    });
+    assert!(shown.changes.rows.len() >= 2, "{:?}", shown.changes.rows);
+}
+
+/// F3: a plain backup is no reason to ask a question the person closed with Escape again.
+#[test]
+fn a_backup_does_not_bring_back_a_dismissed_question() {
+    let home = Home::new("saves-backup-dismissed");
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let title = home.folders().data.join("game/data/00000000");
+    let slot = title.join("saves/slot");
+    fs::create_dir_all(slot.parent().expect("the saves folder")).expect("make the saves folder");
+    fs::write(&slot, b"old").expect("write progress");
+    fs::write(title.join("settings.ini"), "gamma = 12\n").expect("write the game's change");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    run.until("the question", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    run.handle(Event::DismissChanges);
+    run.until("dismissed", |screen| !screen.changes.showing);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(page.saves.request, SaveAction::Backup));
+    run.until("the backup", |screen| screen.saves.rows.len() == 1);
+    run.handle(Event::Back);
+    run.until("Play", |screen| screen.page == Page::Main);
+    let screens = run.during(std::time::Duration::from_millis(400));
+    assert!(
+        screens
+            .iter()
+            .all(|screen| !screen.changes.showing && screen.changes.rows.is_empty()),
+        "a plain backup asked the dismissed question again: {screens:?}"
+    );
+}
+
+/// F3: a switch between shared and own saves looks at larp's files again, also back on a set
+/// whose question was closed with Escape before.
+#[test]
+fn a_save_set_switch_looks_at_larps_files_again() {
+    let home = Home::new("saves-switch-look");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    let title = home.folders().data.join("game/data/00000000");
+    let slot = title.join("saves/slot");
+    fs::create_dir_all(slot.parent().expect("the saves folder")).expect("make the saves folder");
+    fs::write(&slot, b"old").expect("write progress");
+    fs::write(title.join("settings.ini"), "gamma = 12\n").expect("write the game's change");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    run.until("the question", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    run.handle(Event::DismissChanges);
+    run.until("dismissed", |screen| !screen.changes.showing);
+    run.handle(Event::OpenSaves);
+    let page = run.until("Saves", |screen| {
+        screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+    });
+    run.handle(Event::Saves(page.saves.request, SaveAction::Private(true)));
+    let separate = run.until("the question on the separate set", |screen| {
+        screen.page == Page::Saves
+            && screen.saves.state == SaveState::Ready
+            && screen.saves.private
+            && screen.changes.showing
+            && screen.changes.rows.iter().any(|row| row.label == "Gamma")
+    });
+    run.handle(Event::Saves(
+        separate.saves.request,
+        SaveAction::Private(false),
+    ));
+    run.until("the question on shared again", |screen| {
+        screen.page == Page::Saves
+            && screen.saves.state == SaveState::Ready
+            && !screen.saves.private
+            && screen.changes.showing
+            && screen.changes.rows.iter().any(|row| row.label == "Gamma")
+    });
 }
 
 #[test]

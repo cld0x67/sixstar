@@ -82,14 +82,39 @@ impl Worker {
             .collect()
     }
 
-    /// What the card lacks for `picked` with what the Proton page's own settings make of `launch`.
+    /// What the card lacks for `picked` with the values larp is really started with: the preset
+    /// and the person's changes, an open change's value as the game's file holds it (the start
+    /// leaves those lines and gives larp no variable for them), and the Proton page's own settings
+    /// over both.
     fn shortage(
         &self,
         computer: &Computer,
         picked: &Picked<'_>,
         launch: &Launch,
     ) -> Option<preset::Short> {
-        let launch = play::with_page_settings(launch.clone(), &self.more);
+        let mut launch = launch.clone();
+        for change in &self.changes.known {
+            match Setting::new(change.name, &change.file) {
+                Ok(setting) => {
+                    let applied = preset::Applied {
+                        setting,
+                        by: preset::By::Person,
+                    };
+                    match launch
+                        .settings
+                        .iter_mut()
+                        .find(|set| set.setting.name() == change.name)
+                    {
+                        Some(set) => *set = applied,
+                        None => launch.settings.push(applied),
+                    }
+                }
+                Err(_) => launch
+                    .settings
+                    .retain(|set| set.setting.name() != change.name),
+            }
+        }
+        let launch = play::with_page_settings(launch, &self.more);
         preset::short(computer, picked.preset, &launch)
     }
 

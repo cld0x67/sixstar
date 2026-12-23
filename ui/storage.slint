@@ -1,0 +1,442 @@
+// The Storage page: the data folder's six parts with their sizes, the bar that shows how they
+// share the space, the six rows with CLEAR on the three that can be cleared, and a click on a row
+// that opens its folder.
+
+import { Size, Theme } from "theme.slint";
+import { Control, Hairline, Heading, Motion, TextButton } from "controls.slint";
+import { Scroller } from "builds.slint";
+import { PathView } from "main-page.slint";
+
+/// A part of the data folder, in the order the page lists them.
+export enum StorageKindView {
+    game-data, proton, windows-folder, shader-cache, downloaded-updates, logs
+}
+
+/// One installed build under Game data.
+export struct StorageBuildView {
+    name: string,
+    size: string,
+}
+
+/// One row of the Storage page.
+export struct StorageRowView {
+    kind: StorageKindView,
+    name: string,
+    line: string,
+    /// Its size as the count gave it, "…" while unknown, or "Clearing…" while it clears.
+    size: string,
+    /// CLEAR stands on this row: a clearable part that holds something.
+    clearable: bool,
+    /// CLEAR can be pressed now.
+    clear-enabled: bool,
+    /// A clear of this part is under way.
+    clearing: bool,
+    /// The part's folder is there, so a click opens it.
+    openable: bool,
+    builds: [StorageBuildView],
+    ask-title: string,
+    ask-text: string,
+    ask-name: string,
+}
+
+/// One part of the bar under the total.
+export struct StorageSegment {
+    kind: StorageKindView,
+    stretch: float,
+}
+
+/// A line under the rows: what a clear freed or left, or what failed.
+export struct StorageNote {
+    text: string,
+    error: bool,
+}
+
+export global StorageView {
+    /// The data folder, split for a line that keeps its last part when cut.
+    in property <PathView> folder;
+    /// The total, large: "8.4 GB used", or "…" while nothing is counted yet.
+    in property <string> total;
+    /// A count is under way.
+    in property <bool> counting;
+    in property <[StorageRowView]> rows;
+    /// One colour per part holding something, in the rows' order.
+    in property <[StorageSegment]> segments;
+    in property <[StorageNote]> lines;
+    /// Why CLEAR cannot be pressed now, one line; empty while it can.
+    in property <string> blocked;
+    /// The CLEAR question stands over the page, asking about `asked`.
+    in-out property <bool> asking;
+    in-out property <int> asked;
+    callback clear(kind: StorageKindView);
+    callback open(kind: StorageKindView);
+
+    /// The colour of each part, in the rows' order.
+    public pure function tint(kind: StorageKindView) -> color {
+        kind == StorageKindView.game-data ? Theme.pink
+            : kind == StorageKindView.proton ? #A68AD8
+            : kind == StorageKindView.windows-folder ? Theme.error
+            : kind == StorageKindView.shader-cache ? #FFD27A
+            : kind == StorageKindView.downloaded-updates ? Theme.body : Theme.muted
+    }
+}
+
+/// "Data folder: ..." on one line: a path too long loses its middle, never its last part.
+component FolderLine inherits Rectangle {
+    in property <PathView> path;
+    // PLACEHOLDER(copy): the prefix before the data folder's path.
+    private property <string> prefix: "Data folder: ";
+    private property <bool> shortened: full.preferred-width > self.width;
+    private property <bool> name-fits: tail.preferred-width + 40 * Size.px <= self.width;
+
+    height: Size.at(17, 19);
+    accessible-role: text;
+    accessible-label: self.prefix + root.path.whole;
+
+    full := Text {
+        visible: false;
+        text: root.prefix + root.path.whole;
+        font-size: Size.at(13, 14);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    tail := Text {
+        visible: false;
+        text: root.prefix + root.path.name;
+        font-size: Size.at(13, 14);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    if !root.shortened: Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.prefix + root.path.whole;
+        color: Theme.body;
+        font-size: Size.at(13, 14);
+        line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    if root.shortened: HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: 0;
+
+        Text {
+            text: root.prefix;
+            color: Theme.body;
+            font-size: Size.at(13, 14);
+            line-height-factor: 19 / 16.8;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
+            color: Theme.body;
+            font-size: Size.at(13, 14);
+            line-height-factor: 19 / 16.8;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.name-fits ? root.path.name : root.path.name-end;
+            color: Theme.body;
+            font-size: Size.at(13, 14);
+            line-height-factor: 19 / 16.8;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+/// One part of the data folder: its colour, name, quiet line, builds and size, CLEAR when it can
+/// be cleared, and a click that opens its folder when that folder is there.
+component StorageRow inherits Rectangle {
+    in property <StorageRowView> entry;
+    in property <color> tint;
+    callback ask-cleared();
+    callback opened();
+
+    private property <length> clear-col: Size.at(68, 80);
+    private property <length> size-col: Size.at(68, 80);
+    private property <length> pad: Size.at(5, 7);
+    private property <length> words-x: 10 * Size.px + 11 * Size.px;
+    private property <length> clear-gap: 8 * Size.px;
+    /// Every row's size ends on this one edge, left of the CLEAR column, whether the row shows
+    /// CLEAR or not.
+    private property <length> size-end: root.width - self.clear-col - root.clear-gap;
+    private property <length> words-width: root.size-end - self.words-x;
+
+    height: words.preferred-height + 2 * self.pad;
+
+    Rectangle {
+        visible: root.entry.openable;
+        x: 0;
+        y: 0;
+        width: root.entry.clearable ? root.width - root.clear-col : root.width;
+        height: parent.height;
+        border-radius: 2 * Size.px;
+        background: open.has-hover || open.pressed ? Theme.white.with-alpha(8%)
+            : Theme.white.with-alpha(0%);
+        animate background { duration: Motion.duration; easing: Motion.easing; }
+    }
+
+    open := Control {
+        visible: root.entry.openable;
+        x: 0;
+        y: 0;
+        width: root.entry.clearable ? root.width - root.clear-col : root.width;
+        height: parent.height;
+        // PLACEHOLDER(copy): what a screen reader calls a row that opens its folder.
+        name: "Open " + root.entry.name;
+        activated => { root.opened(); }
+    }
+
+    Rectangle {
+        x: 0;
+        y: words.y + max(0px, (title-row.height - self.height) / 2);
+        width: 10 * Size.px;
+        height: 10 * Size.px;
+        border-radius: 1 * Size.px;
+        background: root.tint;
+    }
+
+    words := VerticalLayout {
+        x: root.words-x;
+        y: root.pad;
+        width: root.words-width;
+        height: self.preferred-height;
+        spacing: 0;
+
+        // No `alignment` here nor on the build rows: with one, Slint gives every cell its preferred
+        // width and ignores `horizontal-stretch`, and each size stands right behind its name.
+        title-row := HorizontalLayout {
+            spacing: 12 * Size.px;
+            cross-axis-alignment: center;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.entry.name;
+                color: Theme.white;
+                font-size: Size.at(14, 15);
+                font-weight: 600;
+                line-height-factor: 19 / 18;
+                letter-spacing: Theme.dashes(self.text);
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                width: root.size-col;
+                text: root.entry.size;
+                color: Theme.white;
+                font-size: Size.at(13, 14);
+                font-weight: 500;
+                letter-spacing: Theme.dashes(self.text);
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: root.entry.line;
+            color: Theme.body;
+            font-size: Size.at(11, 12);
+            line-height-factor: 17 / 15.6;
+            letter-spacing: Theme.dashes(self.text);
+            overflow: elide;
+        }
+
+        for build in root.entry.builds: HorizontalLayout {
+            spacing: 12 * Size.px;
+            cross-axis-alignment: center;
+
+            Text {
+                horizontal-stretch: 1;
+                text: build.name;
+                color: Theme.body;
+                font-size: Size.at(11, 12);
+                line-height-factor: 17 / 14.4;
+                letter-spacing: Theme.dashes(self.text);
+                overflow: elide;
+            }
+
+            Text {
+                width: root.size-col;
+                text: build.size;
+                color: Theme.body;
+                font-size: Size.at(11, 12);
+                line-height-factor: 17 / 14.4;
+                letter-spacing: Theme.dashes(self.text);
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+        }
+    }
+
+    clear := TextButton {
+        visible: root.entry.clearable;
+        x: root.width - self.width;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        // PLACEHOLDER(copy): the action that asks to clear a part.
+        text: "CLEAR";
+        name: "Clear " + root.entry.name;
+        enabled: root.entry.clear-enabled;
+        activated => {
+            root.ask-cleared();
+        }
+    }
+
+    Hairline {
+        y: parent.height - self.height;
+        strength: 18%;
+    }
+}
+
+export component StorageSection inherits Rectangle {
+    /// The section is in front: its page can be scrolled and clicked.
+    in property <bool> in-front;
+
+    scroller := Scroller {
+        visible: !StorageView.asking;
+        active: root.in-front && !StorageView.asking;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        ring-room: 6 * Size.px;
+        content-height: body.y + body.height + Size.at(8, 12);
+
+        body := VerticalLayout {
+            x: 0;
+            y: Size.at(6, 10);
+            width: scroller.inner-width;
+            height: self.preferred-height;
+            spacing: Size.at(6, 8);
+
+            FolderLine {
+                path: StorageView.folder;
+            }
+
+            HorizontalLayout {
+                height: Size.at(22, 26);
+                spacing: 10 * Size.px;
+
+                total := Text {
+                    text: StorageView.total;
+                    color: Theme.white;
+                    font-size: Size.at(18, 20);
+                    font-weight: 500;
+                    letter-spacing: Theme.dashes(self.text);
+                    vertical-alignment: bottom;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    // PLACEHOLDER(copy): how many parts the total spans, beside it.
+                    text: "across 6 parts";
+                    color: Theme.body;
+                    font-size: Size.at(12, 13);
+                    letter-spacing: Theme.dashes(self.text);
+                    vertical-alignment: bottom;
+                }
+            }
+
+            Rectangle {
+                height: 12 * Size.px;
+                border-radius: 2 * Size.px;
+                clip: true;
+                background: Theme.white.with-alpha(10%);
+
+                HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: 0;
+
+                    for segment in StorageView.segments: Rectangle {
+                        min-width: 4 * Size.px;
+                        horizontal-stretch: segment.stretch;
+                        background: StorageView.tint(segment.kind);
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Size.at(2, 8);
+            }
+
+            Heading {
+                height: 22 * Size.px;
+                // PLACEHOLDER(copy): the heading over the six rows.
+                text: "WHAT TAKES THE SPACE";
+                font-size: Size.at(12, 13);
+            }
+
+            rows := VerticalLayout {
+                spacing: 0;
+
+                for row[index] in StorageView.rows: StorageRow {
+                    entry: row;
+                    tint: StorageView.tint(row.kind);
+                    ask-cleared => {
+                        StorageView.asked = index;
+                        StorageView.asking = true;
+                    }
+                    opened => {
+                        StorageView.open(row.kind);
+                    }
+                }
+            }
+
+            if StorageView.lines.length > 0: VerticalLayout {
+                spacing: 3 * Size.px;
+
+                for line in StorageView.lines: Text {
+                    text: line.text;
+                    color: line.error ? Theme.error : Theme.body;
+                    font-size: Size.at(12, 13);
+                    line-height-factor: 17 / 15.6;
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                }
+            }
+
+            if StorageView.blocked != "": Text {
+                text: StorageView.blocked;
+                color: Theme.body;
+                font-size: Size.at(12, 13);
+                line-height-factor: 17 / 15.6;
+                letter-spacing: Theme.dashes(self.text);
+                wrap: word-wrap;
+            }
+
+            Text {
+                // PLACEHOLDER(copy): the line under the rows on what clearing caches does.
+                text: "Clearing caches frees space. The game rebuilds or downloads what it needs on the next Play.";
+                color: Theme.body;
+                font-size: Size.at(12, 13);
+                line-height-factor: 17 / 15.6;
+                letter-spacing: Theme.dashes(self.text);
+                wrap: word-wrap;
+            }
+        }
+    }
+}
