@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::ui::{ProfileSetting, Progress, Reason, Screen, Section, Source, Stage, Step};
+use sixstar::ui::{Progress, Reason, Screen, Section, Stage, Step};
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
@@ -102,67 +102,6 @@ fn a_switch_without_a_line_has_its_name_at_its_middle() {
         let above = opened.text("Microphone").edges.top - row.top;
         assert!((above - 8.0).abs() <= 0.1, "{width}x{height}: {above}");
         write_picture(&opened, "switch-names", (width, height));
-    }
-}
-
-/// The arrows of all choices in Advanced stand in two columns, whatever is chosen; a value with no
-/// room between them is cut, and a screen reader still says all of it.
-#[test]
-fn the_choices_of_advanced_stand_in_one_column() {
-    let long = "a value that is much longer than any the table of settings has".to_owned();
-    let mut screen = screens::settings(Section::Advanced);
-    let row = |name: &str, choices: &[&str]| ProfileSetting {
-        name: name.into(),
-        choices: choices.iter().copied().map(String::from).collect(),
-        chosen: 0,
-        source: Source::Larp,
-        problem: None,
-    };
-    screen.more.advanced.profile = vec![
-        row("LARP_UPSCALER", &["off", "fsr"]),
-        row("LARP_FRAME_RATE", &["30"]),
-        row("LARP_UPSCALER_SCALE", &["quality", "ultra performance"]),
-    ];
-    let mut stepped = screen.clone();
-    stepped.more.advanced.profile[2].chosen = 1;
-    let mut too_long = screen.clone();
-    too_long.more.advanced.profile[0].choices[0].clone_from(&long);
-    let opened = Opened::new(&screen, SIZES[0]);
-    for (width, height) in SIZES {
-        opened.headless.resize(width, height);
-        let columns = |screen: &Screen, what: &str| {
-            opened.display(screen);
-            let what = format!("{what} at {width}x{height}");
-            let arrows = |which: &str| {
-                ["LARP_UPSCALER", "LARP_UPSCALER_SCALE"]
-                    .map(|name| opened.control(&format!("{which} {name}")).edges)
-            };
-            let [first, second] = arrows("Previous");
-            assert!(
-                (first.left - second.left).abs() <= 0.1,
-                "{what}: {first:?}, {second:?}"
-            );
-            let [next, below] = arrows("Next");
-            let switch = switch_box(&opened, "Sandbox");
-            for right in [next.right, below.right] {
-                assert!(
-                    (right - switch.right).abs() <= 0.1,
-                    "{what}: {right}, {switch:?}"
-                );
-            }
-            first.left
-        };
-        let left = columns(&screen, "as it opens");
-        assert!((columns(&stepped, "one step on") - left).abs() <= 0.1);
-        write_picture(&opened, "advanced-column", (width, height));
-        columns(&too_long, "with a value too long");
-        assert!(opened.text(&long).is_cut, "{width}x{height}");
-        let said = opened.nodes().iter().any(|node| node.name == long);
-        assert!(
-            said,
-            "{width}x{height}: the whole value for a screen reader"
-        );
-        write_picture(&opened, "advanced-column-long", (width, height));
     }
 }
 
@@ -309,12 +248,11 @@ fn the_dots_under_a_preset_are_whole_at_any_height() {
 /// beside the box, which stays where it was scrolled to.
 #[test]
 fn a_page_stands_still_when_the_keyboard_leaves_it() {
-    let mut long = screens::settings(Section::Advanced);
-    let row = long.more.advanced.profile[0].clone();
-    long.more.advanced.profile = (0..14)
-        .map(|index| ProfileSetting {
-            name: format!("LARP_SETTING_{index}"),
-            ..row.clone()
+    let mut long = screens::settings(Section::Proton);
+    long.more.proton.variables = (0..14)
+        .map(|index| sixstar::ui::Variable {
+            name: format!("LARP_GUARD_HOT_{index}"),
+            value: "1".into(),
         })
         .collect();
     let opened = Opened::new(&long, SIZES[0]);

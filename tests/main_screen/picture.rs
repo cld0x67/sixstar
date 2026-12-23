@@ -83,7 +83,7 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
     let mut screen = screens::settings(Section::Graphics);
     screen.picture.reason = Reason::ChosenByPerson;
     let opened = Opened::new(&screen, SIZES[0]);
-    opened.text("Balanced *");
+    opened.text("Very High *");
     assert!(
         !opened
             .words()

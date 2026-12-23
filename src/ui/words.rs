@@ -2220,13 +2220,45 @@ pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Opti
     })
 }
 
-/// Who says that a profile's setting is right.
+/// Who says that a setting's value is right.
 pub(crate) fn source(source: Source) -> &'static str {
     match source {
         Source::Larp => "larp's recommendation",
         Source::Measured => "Measured by us",
         Source::Person => "Set by you",
+        // PLACEHOLDER(copy): the line under a setting neither the preset nor the person sets.
+        Source::Default => "larp's default",
+        // PLACEHOLDER(copy): the line under a setting the Proton page's switches decide.
+        Source::Proton => "Set on the Proton page",
     }
+}
+
+/// The quiet line under an option's label on the Graphics page: where its value comes from, the
+/// preset's value beside the person's, and the next-start mark where larp takes it at a start.
+pub(crate) fn graphics_line(source: &str, preset: Option<&str>, next_start: bool) -> String {
+    let mut line = source.to_owned();
+    // PLACEHOLDER(copy): the preset's value named on a row the person changed.
+    if let Some(value) = preset {
+        line.push_str(" - preset ");
+        line.push_str(value);
+    }
+    // PLACEHOLDER(copy): the mark on a row larp takes only at the next start.
+    if next_start {
+        line.push_str(" - next start");
+    }
+    line
+}
+
+/// The value shown for larp's own default marker.
+// PLACEHOLDER(copy): the value of an option whose default is the title's own.
+pub(crate) fn graphics_default_value() -> &'static str {
+    "Default"
+}
+
+/// The quiet sentence that opens each group larp has not tested.
+// PLACEHOLDER(copy): the sentence that opens each untested group on the Graphics page.
+pub(crate) fn graphics_untested() -> &'static str {
+    "Untested by larp."
 }
 
 /// How long ago `then` was. The window has no time zone, so it never names a time of day.

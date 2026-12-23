@@ -1,0 +1,162 @@
+// The building blocks every Settings page shares: a row with its words on the left and room for
+// controls on the right, its parts, a switch and a picker.
+
+import { Size, Theme } from "theme.slint";
+import { ArrowButton, Control, FittedText, Hairline, Motion, SwitchBox } from "controls.slint";
+
+export component Label inherits Text {
+    color: Theme.white;
+    font-size: Size.at(14, 15);
+    line-height-factor: 19 / 18;
+    letter-spacing: Theme.dashes(self.text);
+    wrap: word-wrap;
+    vertical-alignment: center;
+}
+
+export component Line inherits Text {
+    color: Theme.body;
+    font-size: Size.at(12, 13);
+    line-height-factor: 17 / 15.6;
+    letter-spacing: Theme.dashes(self.text);
+    wrap: word-wrap;
+}
+
+/// A row with its words on the left and room for controls on the right, which its children fill.
+export component Row inherits Rectangle {
+    in property <string> label;
+    in property <string> line;
+    /// Why the row's value cannot be used, under its line.
+    in property <string> problem;
+    in property <length> least-height: 47 * Size.px;
+    /// What the controls on the right take, with the gap before them.
+    in property <length> controls-width;
+    in property <bool> last;
+    in property <TextWrap> label-wrap: word-wrap;
+    private property <length> words-width: self.width - self.controls-width;
+
+    /// What its words need, and at least `least-height`.
+    out property <length> needed-height:
+        max(self.least-height, words.preferred-height + 14 * Size.px);
+
+    height: self.needed-height;
+
+    words := VerticalLayout {
+        x: 0;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.words-width;
+        height: self.preferred-height;
+        spacing: 2 * Size.px;
+
+        Label {
+            text: root.label;
+            wrap: root.label-wrap;
+        }
+
+        if root.line != "": Line {
+            text: root.line;
+        }
+
+        if root.problem != "": Line {
+            text: root.problem;
+            color: Theme.error;
+        }
+    }
+
+    @children
+
+    Hairline {
+        visible: !root.last;
+        y: parent.height - self.height;
+        strength: 18%;
+    }
+}
+
+export component Switch inherits Control {
+    in property <bool> on;
+    in property <length> trailing;
+
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    ring-x: box.x;
+    ring-y: box.y;
+    ring-width: box.width;
+    ring-height: box.height;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+
+    box := SwitchBox {
+        x: parent.width - self.width - root.trailing;
+        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        on: root.on;
+        hover: root.has-hover;
+        pressed: root.pressed;
+    }
+}
+
+/// Two round arrows with the value between them. With one value only the value stands there.
+export component Picker inherits Rectangle {
+    in property <string> value;
+    in property <bool> value-dim;
+    in property <int> chosen;
+    in property <int> count;
+    in property <string> previous-name;
+    in property <string> next-name;
+    in property <length> arrow-size;
+    /// The values have a first and a last one: an arrow at an end leads nowhere.
+    in property <bool> ends;
+    /// The widest value of the pickers it stands in one column with; 0 for one that stands alone.
+    in property <length> column;
+
+    callback pick(index: int);
+
+    // As wide as the sketch's, and wider for a longer value, up to where the words beside it
+    // still have room.
+    // On whole pixels, so that the arrows and their rings stay sharp.
+    width: clamp(
+        ceil((max(value.full-width, self.column) + 2 * self.arrow-size + 16 * Size.px) / 1px) * 1px,
+        144 * Size.px, 224 * Size.px);
+    height: self.arrow-size;
+
+    if root.count > 1: ArrowButton {
+        x: 0;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        left: true;
+        name: root.previous-name;
+        enabled: !root.ends || root.chosen > 0;
+        opacity: self.enabled ? 1 : 0.4;
+        activated => {
+            root.pick(mod(root.chosen + root.count - 1, root.count));
+        }
+    }
+
+    // Without arrows or a column to stand in, it ends where the other controls end.
+    value := FittedText {
+        property <bool> alone: root.count <= 1 && root.column == 0px;
+        x: self.alone ? 0px : root.arrow-size + 4 * Size.px;
+        width: parent.width - 2 * self.x;
+        text: root.value;
+        color: root.value-dim ? Theme.body : Theme.white;
+        animate color { duration: Motion.duration; easing: Motion.easing; }
+        full-size: 15 * Size.px;
+        least-size: 12 * Size.px;
+        font-weight: 500;
+        horizontal-alignment: self.alone ? TextHorizontalAlignment.right
+            : TextHorizontalAlignment.center;
+    }
+
+    if root.count > 1: ArrowButton {
+        x: parent.width - self.width;
+        width: root.arrow-size;
+        height: root.arrow-size;
+        name: root.next-name;
+        enabled: !root.ends || root.chosen < root.count - 1;
+        opacity: self.enabled ? 1 : 0.4;
+        activated => {
+            root.pick(mod(root.chosen + 1, root.count));
+        }
+    }
+}

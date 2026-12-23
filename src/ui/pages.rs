@@ -4,22 +4,22 @@
 mod mods;
 
 use std::any::Any;
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString};
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
-    AppWindow, BuildCardView, BuildsView, FolderBoxView, FolderView, PageView, PartView,
-    ProfileSettingView, RunView, SectionView, SettingsView, SpotView,
+    AppWindow, BuildCardView, BuildsView, FolderBoxView, FolderView, GraphicsControlKind,
+    GraphicsRowKind, GraphicsRowView, PageView, PartView, RunView, SectionView, SettingsView,
+    SpotView,
 };
 use crate::ui::screen::{
-    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, FolderBox, LauncherAction,
-    LogLines, LogText, Logs, More, NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen,
-    Section, Spot, Variable,
+    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, FolderBox, GraphicsControl,
+    GraphicsKind, LauncherAction, LogLines, LogText, Logs, More, NewLauncher, Page, Platform,
+    Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -61,10 +61,8 @@ fn show_places(view: &SettingsView<'_>, screen: &Screen) {
     view.set_saves_here(Page::Saves.is_here() && screen.platform != Platform::MacOs);
     let sandboxed = screen.platform == Platform::Linux;
     let has_controls = |section| match section {
-        // Linux's alone, where the game runs under Proton in the sandbox.
-        Section::Proton => sandboxed,
-        // The sandbox's switch, and the settings of a preset.
-        Section::Advanced => sandboxed || !screen.more.advanced.profile.is_empty(),
+        // Linux's alone: the Proton page, and the sandbox's own switch under Advanced.
+        Section::Proton | Section::Advanced => sandboxed,
         _ => true,
     };
     let parts = |sections: &[Section]| -> Vec<PartView> {
@@ -221,17 +219,15 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
         Some(Spot::DailyCheck) => (SpotView::Daily, 0),
         Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
-        Some(Spot::ProfileSetting(index)) => {
-            (SpotView::ProfileSetting, i32::try_from(index).unwrap_or(-1))
-        }
         Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
         Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
         // Every section has one: the one of the section in front.
         Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
             (SpotView::Recommended, 0)
         }
-        // The line beside Play says it for the preset, which stands on the same page.
-        None | Some(Spot::Recommended(_) | Spot::Preset) => (SpotView::None, 0),
+        // A Graphics row's sentence is put beside it with its row; the line beside Play says it
+        // for the preset, which stands on the same page.
+        None | Some(Spot::Graphics(_) | Spot::Recommended(_) | Spot::Preset) => (SpotView::None, 0),
     };
     view.set_unsaved(words::NOT_SAVED.into());
     view.set_unsaved_at(spot);
@@ -344,41 +340,81 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     view.set_daily(updates.daily);
     view.set_updates_changed(updates.changed);
 
+    // The Graphics page: a changed row says beside it why its last change could not be saved.
+    let unsaved_row = match more.unsaved {
+        Some(Spot::Graphics(row)) => Some(row),
+        _ => None,
+    };
+    let rows: Vec<GraphicsRowView> = more
+        .graphics
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut problem = row.problem.clone().unwrap_or_default();
+            if unsaved_row == Some(index) {
+                problem = if problem.is_empty() {
+                    words::NOT_SAVED.to_owned()
+                } else {
+                    format!("{problem}\n{}", words::NOT_SAVED)
+                };
+            }
+            let last = more
+                .graphics
+                .rows
+                .get(index + 1)
+                .is_none_or(|next| next.kind != GraphicsKind::Option);
+            GraphicsRowView {
+                kind: match row.kind {
+                    GraphicsKind::Heading => GraphicsRowKind::Heading,
+                    GraphicsKind::Note => GraphicsRowKind::Note,
+                    GraphicsKind::Option => GraphicsRowKind::Option,
+                },
+                label: printable(&row.label).into(),
+                line: printable(&row.line).into(),
+                problem: printable(&problem).into(),
+                name: printable(&row.name).into(),
+                control: match row.control {
+                    GraphicsControl::None => GraphicsControlKind::None,
+                    GraphicsControl::Switch => GraphicsControlKind::Switch,
+                    GraphicsControl::Picker => GraphicsControlKind::Picker,
+                    GraphicsControl::Slider => GraphicsControlKind::Slider,
+                },
+                value: printable(&row.value).into(),
+                choices: ModelRc::new(VecModel::from(
+                    row.choices
+                        .iter()
+                        .map(|choice| printable(choice).into())
+                        .collect::<Vec<SharedString>>(),
+                )),
+                chosen: i32::try_from(row.chosen).unwrap_or(0),
+                on: row.on,
+                on_value: printable(&row.on_value).into(),
+                off_value: printable(&row.off_value).into(),
+                changed: row.changed,
+                proton: row.proton,
+                last,
+                next_focus: row.next_focus,
+                prev_focus: row.prev_focus,
+            }
+        })
+        .collect();
+    replace(&view.get_graphics_rows(), rows, |model| {
+        view.set_graphics_rows(model);
+    });
+    replace(
+        &view.get_graphics_values(),
+        more.graphics
+            .values
+            .iter()
+            .map(|value| printable(value).into())
+            .collect(),
+        |model| view.set_graphics_values(model),
+    );
+    view.set_graphics_changed(more.graphics.changed);
+
     let advanced = &more.advanced;
     view.set_sandbox_off(advanced.sandbox_off);
-    replace(
-        &view.get_profile_settings(),
-        advanced
-            .profile
-            .iter()
-            .map(|setting| {
-                let chosen = setting.chosen.min(setting.choices.len().saturating_sub(1));
-                ProfileSettingView {
-                    name: printable(&setting.name).into(),
-                    source: words::source(setting.source).into(),
-                    value: setting
-                        .choices
-                        .get(chosen)
-                        .map_or_else(SharedString::new, |value| printable(value).into()),
-                    chosen: i32::try_from(chosen).unwrap_or(0),
-                    count: i32::try_from(setting.choices.len()).unwrap_or(i32::MAX),
-                    problem: text(setting.problem.as_deref()),
-                }
-            })
-            .collect(),
-        |model| view.set_profile_settings(model),
-    );
-    let values: BTreeSet<SharedString> = advanced
-        .profile
-        .iter()
-        .flat_map(|setting| &setting.choices)
-        .map(|value| printable(value).into())
-        .collect();
-    replace(
-        &view.get_profile_values(),
-        values.into_iter().collect(),
-        |model| view.set_profile_values(model),
-    );
     view.set_advanced_changed(advanced.changed);
 
     // The window itself shows the interface sizes on offer and the one drawn: its display has a
@@ -643,13 +679,9 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
         let report = Rc::clone(report);
         move |off| report(Event::SandboxOff(off))
     });
-    view.on_pick_profile_setting({
+    view.on_set_graphics({
         let report = Rc::clone(report);
-        move |index, choice| {
-            if let (Ok(index), Ok(choice)) = (usize::try_from(index), usize::try_from(choice)) {
-                report(Event::PickProfileSetting(index, choice));
-            }
-        }
+        move |name, value| report(Event::SetGraphics(name.to_string(), value.to_string()))
     });
     view.on_add_variable({
         let report = Rc::clone(report);

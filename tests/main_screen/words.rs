@@ -21,10 +21,11 @@ const SWITCHES: [&str; 5] = [
     "Microphone",
     "Don't allow the game to access your microphone.",
 ];
-const PROFILE: [&str; 3] = [
+const PROFILE: [&str; 4] = [
     "GRAPHICS",
     "Balanced",
     "Recommended for your Radeon RX 7900 XTX, 24\u{a0}GB.",
+    "OPEN GRAPHICS",
 ];
 const FOUND_SLOTS: [&str; 5] = [
     "Game folder",

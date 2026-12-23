@@ -37,11 +37,12 @@ pub use saves::{BackupRow, SaveAction, SaveState, SavesPage};
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
     Choice, CopiedReport, CrashNews, Elevate, Ending, Event, ExtraFolder, FolderBox,
-    FolderSettings, Getting, INTERFACE_SIZES, LauncherAction, LogLines, LogText, Logs, Match,
-    ModAction, ModCard, ModWarning, Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase,
-    Picture, Platform, ProfileSetting, Progress, ProtonBuild, ProtonSettings, ProtonSwitch,
-    Readiness, Reason, Run, Running, Screen, Section, Slot, Source, Spot, Stage, Step, TO_COME,
-    UntestedCard, UpdateSettings, Variable, Which, WindowSettings,
+    FolderSettings, Getting, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings,
+    INTERFACE_SIZES, LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard,
+    ModWarning, Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform,
+    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Run, Running, Screen,
+    Section, Slot, Source, Spot, Stage, Step, TO_COME, UntestedCard, UpdateSettings, Variable,
+    Which, WindowSettings,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

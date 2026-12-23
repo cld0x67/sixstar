@@ -222,6 +222,20 @@ export component Control {
         focus.focus();
     }
 
+    /// A list that keeps only the rows in view asks this control to take the keyboard; the row
+    /// is made before that, so the call comes from its `init`.
+    in property <bool> wanted;
+    init => {
+        if (self.wanted) {
+            self.take-focus();
+        }
+    }
+    changed wanted => {
+        if (self.wanted) {
+            self.take-focus();
+        }
+    }
+
     // With its ring, which a box that scrolls would otherwise cut off at its edge.
     changed has-focus => {
         if (self.has-focus) {
@@ -320,7 +334,7 @@ export component BalancedLine inherits Text {
     }
 }
 
-component Chevron inherits Path {
+export component Chevron inherits Path {
     in property <bool> left;
 
     stroke: Theme.white;
