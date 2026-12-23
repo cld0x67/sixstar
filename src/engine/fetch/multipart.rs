@@ -11,6 +11,9 @@ use super::{
     Split, Step, Sums, download, on_disk,
 };
 
+pub(super) const PIECE: &str = "piece";
+pub(super) const PIECE_SOURCE: &str = "piece.json";
+
 /// The digest the maker's list names for the archive; nothing where it has no line for it.
 pub(super) fn listed(
     conduct: &Conduct,
@@ -36,8 +39,8 @@ pub(super) fn listed(
 /// Where a file beside the archive is loaded, apart from an archive that a later try goes on with.
 fn piece_of(places: &Places) -> Places {
     Places {
-        download: places.work.join("piece"),
-        source: places.work.join("piece.json"),
+        download: places.work.join(PIECE),
+        source: places.work.join(PIECE_SOURCE),
         ..places.clone()
     }
 }

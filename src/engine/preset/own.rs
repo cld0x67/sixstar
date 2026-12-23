@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use super::{Computer, Launch, resolve};
-use crate::engine::list::List;
+use super::{Chosen, Computer, Launch, resolve};
+use crate::engine::list::{List, Setting};
 use crate::engine::state::{NamedKind, OwnPreset, Profile, Settings};
 
 /// The longest own preset name, in characters.
@@ -55,7 +55,7 @@ pub fn save_as(
     name: &str,
 ) -> Result<(), PresetError> {
     let name = checked_name(name, list, &settings.own_presets, None)?;
-    let values = effective(settings, list, computer);
+    let values = effective(settings, list, computer, None);
     settings
         .own_presets
         .push(OwnPreset::new(name.clone(), values));
@@ -78,7 +78,8 @@ pub fn update(
     name: &str,
 ) -> Result<(), PresetError> {
     let index = find_own(&settings.own_presets, name)?;
-    settings.own_presets[index].settings = effective(settings, list, computer);
+    let values = effective(settings, list, computer, Some(&settings.own_presets[index]));
+    settings.own_presets[index].settings = values;
     settings.profile_switches.clear();
     Ok(())
 }
@@ -134,6 +135,8 @@ pub fn delete(settings: &mut Settings, name: &str) -> Result<(), PresetError> {
 }
 
 /// Chooses a preset of the list or one of the person's own. The person's single changes stay.
+/// Choosing the preset that is chosen already changes nothing: the stored choice keeps the fields
+/// a newer launcher wrote inside it.
 ///
 /// # Errors
 ///
@@ -149,23 +152,41 @@ pub fn choose(
             if !list.presets.iter().any(|preset| preset.id == id) {
                 return Err(PresetError::UnknownListed);
             }
+            if settings.profile.listed() == Some(id.as_str()) {
+                return Ok(());
+            }
             settings.profile = Profile::named(id);
         }
         PresetChoice::Own(name) => {
             find_own(&settings.own_presets, &name)?;
+            if settings.profile.own_name() == Some(name.as_str()) {
+                return Ok(());
+            }
             settings.profile = Profile::own(name);
         }
     }
     Ok(())
 }
 
-/// The settings larp is started with from `settings` on `computer`, by setting name.
-fn effective(settings: &Settings, list: &List, computer: &Computer) -> BTreeMap<String, String> {
-    let launch = match resolve(list, computer, &settings.profile, &settings.own_presets) {
+/// The settings larp is started with from `settings` on `computer`, by setting name, textually
+/// carrying on every setting this launcher's table does not take: among the person's single
+/// changes, in the chosen own preset, and in `target`, the own preset an update replaces.
+fn effective(
+    settings: &Settings,
+    list: &List,
+    computer: &Computer,
+    target: Option<&OwnPreset>,
+) -> BTreeMap<String, String> {
+    let chosen = resolve(list, computer, &settings.profile, &settings.own_presets);
+    let own = match chosen.as_ref() {
+        Some(Chosen::Own(picked)) => Some(picked.preset),
+        Some(Chosen::Listed(_)) | None => None,
+    };
+    let launch = match chosen {
         Some(chosen) => chosen.preset().launch(computer, &settings.profile_switches),
         None => Launch::new(None, computer, &settings.profile_switches),
     };
-    launch
+    let mut values: BTreeMap<String, String> = launch
         .settings
         .into_iter()
         .map(|applied| {
@@ -174,7 +195,25 @@ fn effective(settings: &Settings, list: &List, computer: &Computer) -> BTreeMap<
                 applied.setting.value().to_owned(),
             )
         })
-        .collect()
+        .collect();
+    // What this launcher's table does not take stays for the launcher that wrote it.
+    for left in &launch.unusable {
+        if let Some(value) = settings
+            .profile_switches
+            .get(&left.name)
+            .or_else(|| own?.settings.get(&left.name))
+        {
+            values.insert(left.name.clone(), value.clone());
+        }
+    }
+    if let Some(target) = target {
+        for (name, value) in &target.settings {
+            if Setting::new(name, value).is_err() {
+                values.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    values
 }
 
 fn find_own(own: &[OwnPreset], name: &str) -> Result<usize, PresetError> {

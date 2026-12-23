@@ -1,10 +1,10 @@
 //! larp's settings export file, written and read through the table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use sixstar::engine::list::export::{FILE_NAME, Import, ImportError, MAX_BYTES, parse, render};
-use sixstar::engine::list::{ALLOWED, Destination, F10, Setting};
+use sixstar::engine::list::{ALLOWED, DefaultValue, Destination, F10, Setting};
 use sixstar::engine::preset::{Computer, Launch};
 use sixstar::engine::state::{Profile, Settings};
 
@@ -94,20 +94,27 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
                 if saved != section {
                     return None;
                 }
-                let value = match f10.key {
-                    "console" => "series-s",
-                    "resolution" => "1920x1080",
-                    "gamma" => "7",
-                    "style" => "new",
-                    "sensitivity" => "1.50",
-                    "profile" => "modern",
+                let written = match f10.key {
+                    "console" => "series-s".to_owned(),
+                    "resolution" => "1920x1080".to_owned(),
+                    "gamma" => "7".to_owned(),
+                    "style" => "new".to_owned(),
+                    "sensitivity" => "1.50".to_owned(),
+                    "profile" => "modern".to_owned(),
+                    "keyboard_driving" => "0".to_owned(),
                     "frame_rate" => return None,
-                    _ => "default",
+                    _ if saved == "settings" => "default".to_owned(),
+                    _ => match f10.default {
+                        DefaultValue::Choice(choice) => f10.write(choice)?,
+                        DefaultValue::Own(_)
+                        | DefaultValue::Dynamic
+                        | DefaultValue::FollowsProfile => return None,
+                    },
                 };
-                if (saved == "menu" || saved == "controls") && value == "default" {
+                if written == "default" && saved != "settings" {
                     return None;
                 }
-                Some((f10.key.to_owned(), value.to_owned()))
+                Some((f10.key.to_owned(), written))
             })
             .collect::<Vec<_>>();
         expected.push((section.to_owned(), lines));
@@ -154,11 +161,36 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
         changed,
         [
             ("--console", "series-s"),
+            ("LARP_DISPLAY_MODE", "windowed"),
             ("LARP_RESOLUTION", "1920x1080"),
+            ("stretch", "0"),
             ("gamma", "7"),
             ("style", "new"),
+            ("see", "20"),
+            ("text", "small"),
             ("sensitivity", "1.5"),
+            ("invert_y", "0"),
+            ("wheel_invert", "0"),
+            ("vehicle_auto_center", "on"),
+            ("keyboard_driving", "off"),
+            ("controls", "auto"),
+            ("prompts", "auto"),
+            ("ds_triggers", "auto"),
+            ("ds_trigger_strength", "strong"),
+            ("ds_lightbar", "dynamic"),
+            ("ds_haptics", "auto"),
+            ("haptics_gain", "8"),
             ("profile", "modern"),
+            ("enabled", "on"),
+            ("advisor", "1"),
+            ("perf_overlay", "0"),
+            ("panel_corner", "top-left"),
+            ("panel_scale", "100"),
+            ("panel_opacity", "50"),
+            ("panel_color", "black"),
+            ("panel_small_detail", "1"),
+            ("fg_backend", "ngx"),
+            ("mfg_unlocker", "0"),
         ]
     );
 }
@@ -226,6 +258,7 @@ gamma = 5
         Ok(Import {
             settings: expected,
             skipped: 14,
+            switch_decided: BTreeSet::from(["LARP_HDR"]),
         })
     );
 }
@@ -273,6 +306,7 @@ fn a_wrong_header_key_is_skipped_and_the_file_still_applies() {
             Ok(Import {
                 settings: vec![setting.clone()],
                 skipped,
+                switch_decided: BTreeSet::new(),
             }),
             "{text}"
         );
@@ -295,6 +329,7 @@ fn a_file_over_the_limit_or_not_text_is_refused() {
         Ok(Import {
             settings: Vec::new(),
             skipped: 0,
+            switch_decided: BTreeSet::new(),
         }),
         "the limit itself is read"
     );
@@ -319,6 +354,7 @@ fn a_megabyte_file_returns_a_bounded_result() {
         Ok(Import {
             settings: Vec::new(),
             skipped: 1,
+            switch_decided: BTreeSet::new(),
         })
     );
 
@@ -342,6 +378,7 @@ fn a_megabyte_file_returns_a_bounded_result() {
         Ok(Import {
             settings: vec![Setting::new("gamma", "15").unwrap()],
             skipped: unknown,
+            switch_decided: BTreeSet::new(),
         })
     );
 }
@@ -355,6 +392,7 @@ fn an_import_reads_utf16_with_a_mark() {
             Setting::new("style", "new").unwrap(),
         ],
         skipped: 0,
+        switch_decided: BTreeSet::new(),
     });
     let mut little = vec![0xFF, 0xFE];
     let mut big = vec![0xFE, 0xFF];
@@ -387,6 +425,7 @@ fn an_import_changes_only_the_persons_single_changes_and_replaces_only_its_keys(
     )
     .unwrap();
     assert_eq!(first.skipped, 1);
+    assert_eq!(first.switch_decided, BTreeSet::from(["LARP_HDR"]));
     first.apply(&mut settings.profile_switches);
 
     expected.profile_switches = BTreeMap::from([
@@ -621,6 +660,7 @@ fn a_larp_written_export_imports_every_section_skipping_only_the_proton_owned_na
 
     let imported = parse(LARP_EXPORT.as_bytes()).unwrap();
     assert_eq!(imported.skipped, 1);
+    assert_eq!(imported.switch_decided, BTreeSet::from(["LARP_HDR"]));
     assert_eq!(imported.settings.len(), expected.len());
     let got: BTreeMap<&str, &str> = imported
         .settings
@@ -631,6 +671,44 @@ fn a_larp_written_export_imports_every_section_skipping_only_the_proton_owned_na
     for (name, value) in &expected {
         assert_eq!(got.get(name).copied(), Some(value.as_str()), "{name}");
     }
+}
+
+/// W7-h: an import says which skipped names the Proton page's switches own, all seven of
+/// `SWITCH_DECIDED`, in any case and any section, alongside skips of other kinds.
+#[test]
+fn an_import_names_every_proton_page_switch_it_skipped_and_no_other_skip() {
+    let text = "[larp-settings]\nformat = larp-settings\nversion = 1\n\
+[settings]\nproton_enable_hdr = 1\nDXVK_HDR = 1\nLARP_HDR = 0\nhdr = on\n\
+PROTON_NO_NTSYNC = 1\nproton_force_hdr = 1\nPROTON_NO_WM_DECORATION = 1\n\
+WaylandDrv_RawInput = 1\ngamma = 15\nstream_budget = 4096\nunknown_key = 1\n\
+frame_rate = 75\n[menu]\nhdr = on\nPROTON_NO_NTSYNC = 0\n";
+    let imported = parse(text.as_bytes()).unwrap();
+    assert_eq!(
+        imported.settings,
+        vec![Setting::new("gamma", "15").unwrap()]
+    );
+    assert_eq!(
+        imported.switch_decided,
+        BTreeSet::from([
+            "DXVK_HDR",
+            "LARP_HDR",
+            "PROTON_ENABLE_HDR",
+            "PROTON_FORCE_HDR",
+            "PROTON_NO_NTSYNC",
+            "PROTON_NO_WM_DECORATION",
+            "WAYLANDDRV_RAWINPUT",
+        ])
+    );
+    // Eight switch-owned lines in `[settings]` (two name LARP_HDR), then the three skips of
+    // other kinds; in `[menu]` the switch-owned name is still switch-owned and `hdr` there is
+    // simply the wrong section, not a name the switches own.
+    assert_eq!(imported.skipped, 13);
+
+    let other = "[larp-settings]\nformat = larp-settings\nversion = 1\n\
+[settings]\ngamma = 15\nstream_budget = 4096\nunknown_key = 1\n";
+    let imported = parse(other.as_bytes()).unwrap();
+    assert_eq!(imported.skipped, 2);
+    assert!(imported.switch_decided.is_empty());
 }
 
 #[test]
@@ -658,6 +736,27 @@ fn the_f10_table_reads_each_file_by_its_own_rules() {
         ("frame_rate", "75", None),
         ("language", "EN", Some("en")),
         ("language", "auto", None),
+        // larp's own numbers for choices whose text is no number.
+        ("vignette", "1", Some("on")),
+        ("vignette", "0", Some("off")),
+        ("vignette", "2", None),
+        ("language", "3", Some("pl")),
+        ("upscaler", "1", Some("dlss")),
+        ("upscaler", "2", Some("fsr")),
+        ("upscaler", "3", None),
+        ("upscaler_mode", "0.58", Some("balanced")),
+        ("upscaler_mode", "1", Some("native")),
+        ("upscaler_sharpening", "0", Some("off")),
+        ("hud_placement", "1", Some("screen edges")),
+        ("texture_detail", "2", Some("2 levels down")),
+        ("frame_generation", "2", Some("3x")),
+        ("frame_generator", "3", Some("mvfg")),
+        ("reflex", "2", Some("boost")),
+        ("hud_scale", "1.5", Some("150%")),
+        ("resolution", "251660400", Some("3840x2160")),
+        ("resolution", "125830200", Some("1920x1080")),
+        ("hdr_paper_white", "100", Some("100")),
+        ("gamma", "15.0", Some("15")),
         // menu_style.ini: the exact text.
         ("style", "new", Some("new")),
         ("style", "NEW", None),
@@ -670,19 +769,22 @@ fn the_f10_table_reads_each_file_by_its_own_rules() {
         ("console", "SERIES-S", None),
         ("display_mode", "fullscreen", None),
         ("stream_budget", "default", Some("default")),
-        // controls.ini: larp's own spellings and a number for sensitivity.
+        // controls.ini: each key's own truth words as larp reads them.
         ("enabled", "1", Some("on")),
         ("enabled", "0", Some("off")),
         ("enabled", "YES", Some("on")),
         ("enabled", "false", Some("off")),
-        ("enabled", "default", None),
+        ("enabled", "off", Some("off")),
+        ("enabled", "no", Some("on")),
+        ("enabled", "default", Some("on")),
         ("keyboard_driving", "true", Some("on")),
         ("keyboard_driving", "on", Some("on")),
         ("keyboard_driving", "off", Some("off")),
-        ("keyboard_driving", "2", None),
+        ("keyboard_driving", "yes", Some("off")),
+        ("keyboard_driving", "2", Some("off")),
         ("invert_y", "1", Some("1")),
         ("invert_y", "true", Some("1")),
-        ("invert_y", "yes", Some("1")),
+        ("invert_y", "yes", Some("0")),
         ("invert_y", "on", Some("1")),
         ("invert_y", "0", Some("0")),
         ("invert_y", "false", Some("0")),
@@ -696,7 +798,7 @@ fn the_f10_table_reads_each_file_by_its_own_rules() {
         ("vehicle_auto_center", "PC", Some("auto")),
         ("vehicle_auto_center", "yes", Some("on")),
         ("vehicle_auto_center", "no", Some("off")),
-        ("vehicle_auto_center", "2", None),
+        ("vehicle_auto_center", "2", Some("on")),
         ("sensitivity", "1.50", Some("1.5")),
         ("sensitivity", "1.5", Some("1.5")),
         ("sensitivity", "1", Some("1")),
@@ -706,7 +808,7 @@ fn the_f10_table_reads_each_file_by_its_own_rules() {
         ("sensitivity", "0.25", Some("0.25")),
         ("sensitivity", " 1.50 ", Some("1.5")),
         ("sensitivity", "1.10", None),
-        ("sensitivity", "nan", None),
+        ("sensitivity", "nan", Some("1")),
         ("sensitivity", "0.01", None),
         ("profile", "classic", Some("classic")),
         ("profile", "MODERN", Some("modern")),
@@ -860,6 +962,7 @@ keyboard_driving = \"YES\" ; spelling\n";
         Ok(Import {
             settings: expected,
             skipped: 2,
+            switch_decided: BTreeSet::new(),
         })
     );
 }
@@ -875,6 +978,7 @@ fn a_value_larp_exports_with_no_table_choice_is_skipped_and_counted() {
                 Setting::new("enabled", "on").unwrap(),
             ],
             skipped: 2,
+            switch_decided: BTreeSet::new(),
         })
     );
     let later = "[larp-settings]\nformat = larp-settings\nversion = 1\n[controls]\nsensitivity = 1.10\nsensitivity = 1.50\n";
@@ -883,6 +987,101 @@ fn a_value_larp_exports_with_no_table_choice_is_skipped_and_counted() {
         Ok(Import {
             settings: vec![Setting::new("sensitivity", "1.5").unwrap()],
             skipped: 0,
+            switch_decided: BTreeSet::new(),
         })
+    );
+}
+
+/// larp's import reads the switches of `[controls]` by their words and skips what is none, where
+/// its reader of `controls.ini` falls back to a value: a shared file with `enabled = no` turns the
+/// mouse and keyboard off, and a word nobody knows changes nothing.
+#[test]
+fn an_import_reads_the_controls_as_larps_import_not_as_controls_ini() {
+    let text = "[larp-settings]\nformat = larp-settings\nversion = 1\n[menu]\nstyle = NEW\n[controls]\nenabled = no\ninvert_y = yes\nwheel_invert = 2\nkeyboard_driving = maybe\nvehicle_auto_center = 2\nsensitivity = nan\n";
+    let expected: Vec<Setting> = [("style", "new"), ("invert_y", "1"), ("enabled", "off")]
+        .into_iter()
+        .map(|(name, value)| Setting::new(name, value).unwrap())
+        .collect();
+    assert_eq!(
+        parse(text.as_bytes()),
+        Ok(Import {
+            settings: expected,
+            skipped: 4,
+            switch_decided: BTreeSet::new(),
+        })
+    );
+}
+
+/// R3 F1: an option standing on its default in `menu_style.ini` or `controls.ini` is exported
+/// with larp's concrete default value, as larp's own export writes it, and imports back to the
+/// same effective value.
+#[test]
+fn menu_and_controls_defaults_are_exported_with_larps_values() {
+    let text = render(&[]);
+    for line in [
+        "style = classic",
+        "see = 20",
+        "text = small",
+        "console = series-x",
+        "display_mode = windowed",
+        "enabled = 1",
+        "sensitivity = 1.00",
+        "invert_y = 0",
+        "wheel_invert = 0",
+        "vehicle_auto_center = 1",
+        "keyboard_driving = 1",
+        "profile = classic",
+        "panel_opacity = 50",
+    ] {
+        assert!(text.lines().any(|own| own == line), "{line:?} in {text}");
+    }
+
+    let imported = parse(text.as_bytes()).unwrap();
+    assert_eq!(imported.skipped, 0);
+    let got: BTreeMap<&str, &str> = imported
+        .settings
+        .iter()
+        .map(|setting| (setting.name(), setting.value()))
+        .collect();
+    for (name, value) in [
+        ("style", "classic"),
+        ("see", "20"),
+        ("text", "small"),
+        ("--console", "series-x"),
+        ("enabled", "on"),
+        ("sensitivity", "1"),
+        ("invert_y", "0"),
+        ("wheel_invert", "0"),
+        ("vehicle_auto_center", "on"),
+        ("keyboard_driving", "on"),
+        ("profile", "classic"),
+        ("panel_opacity", "50"),
+    ] {
+        assert_eq!(got.get(name).copied(), Some(value), "{name}");
+    }
+    assert_eq!(render(&imported.settings), text);
+}
+
+/// R1 F2, R1 F5, R3 F4/F5: an import reads larp's own numbers for named choices and the old keys
+/// larp renames in `[settings]`.
+#[test]
+fn an_import_reads_larps_numbers_and_renamed_old_keys() {
+    let text = "[larp-settings]\nformat = larp-settings\nversion = 1\n[settings]\nresolution = 125830200\nvignette = 1\nlanguage = 3\nupscaler = 2\ntex_lod_scale_buildings = 0.75\n";
+    let imported = parse(text.as_bytes()).unwrap();
+    assert_eq!(imported.skipped, 0);
+    let got: Vec<(&str, &str)> = imported
+        .settings
+        .iter()
+        .map(|setting| (setting.name(), setting.value()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("LARP_RESOLUTION", "1920x1080"),
+            ("vignette", "on"),
+            ("language", "pl"),
+            ("LARP_UPSCALER", "fsr"),
+            ("texture_distance_buildings", "0.75"),
+        ]
     );
 }

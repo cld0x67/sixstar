@@ -5,12 +5,12 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, openat2, renameat, renameat_with,
-    unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, openat2, renameat,
+    renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 
-use super::MAX_ENTRIES;
+use super::{MAX_ENTRIES, Over};
 
 const BELOW: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
@@ -47,6 +47,12 @@ impl Folder {
     pub(crate) fn below(&self, name: &OsStr) -> io::Result<Self> {
         let fd = openat2(&self.0, name, DIRECTORY, Mode::empty(), BELOW).map_err(fail)?;
         Ok(Self(File::from(fd)))
+    }
+
+    /// Whether `name` is a plain file in this folder: not a folder and not a link.
+    pub(crate) fn is_plain_file(&self, name: &OsStr) -> bool {
+        statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
     }
 
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
@@ -122,9 +128,10 @@ impl Folder {
         file.sync_all()
     }
 
-    /// Renames `from` to `to` inside this folder; `replace` lets it replace an entry already there.
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr, replace: bool) -> io::Result<()> {
-        if replace {
+    /// Renames `from` to `to` inside this folder, over nothing but what `over` allows there.
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr, over: Over<'_>) -> io::Result<()> {
+        over.check(self, to)?;
+        if !matches!(over, Over::Nothing) {
             return Ok(renameat(&self.0, from, &self.0, to)?);
         }
         match renameat_with(&self.0, from, &self.0, to, RenameFlags::NOREPLACE) {

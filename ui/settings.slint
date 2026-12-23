@@ -1,4 +1,5 @@
 import { Size, Theme } from "theme.slint";
+import { Opening } from "stars.slint";
 import {
     Asking, BoxLeaving, Control, Field, FocusSpot, Hairline, Motion, Press, Question, PathEntry,
     SelectedBar, TextBox, TextButton
@@ -6,9 +7,11 @@ import {
 import { MainView } from "main-page.slint";
 import { BuildsView, Scroller } from "builds.slint";
 import {
-    AddToSteamSection, KeyBindingsSection, ReleaseNotesSection, SourcesSection, StorageSection
+    KeyBindingsSection, ReleaseNotesSection, SourcesSection
 } from "coming.slint";
 import { GraphicsRowView, GraphicsSection, PresetFormKind } from "graphics.slint";
+import { StorageSection, StorageView } from "storage.slint";
+import { AddToSteamSection } from "steam.slint";
 import { Label, Line, Picker, Row, Switch } from "rows.slint";
 
 /// The place of the window that is in front. Logs is a part of Settings.
@@ -994,6 +997,8 @@ export component QuestionBox inherits Rectangle {
     in property <string> risky-text;
     in property <string> risky-name;
     in property <bool> risky-enabled: true;
+    /// The opening has ended: the keyboard is the question's from then on.
+    private property <bool> opening-over: Opening.finished;
 
     callback answered(risky: bool);
 
@@ -1073,8 +1078,17 @@ export component QuestionBox inherits Rectangle {
         }
     }
 
+    // The opening holds the keyboard until it ends: the safe answer takes it then, and a
+    // question that comes after the opening takes it at once.
     init => {
-        safe.focus();
+        if (self.opening-over) {
+            safe.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            safe.focus();
+        }
     }
 }
 
@@ -1225,6 +1239,7 @@ export component SettingsPage inherits Rectangle {
         SettingsView.adding-variable = false;
         SettingsView.name-refused = "";
         SettingsView.value-refused = "";
+        StorageView.asking = false;
     }
 
     /// The part's name over its controls.
@@ -1351,13 +1366,15 @@ export component SettingsPage inherits Rectangle {
     }
 
     body := Scroller {
-        visible: !root.logs && SettingsView.section != SectionView.graphics;
+        visible: !root.logs && SettingsView.section != SectionView.graphics
+            && SettingsView.section != SectionView.storage;
         x: root.part-x;
         y: heading-line.y + heading-line.height;
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
         active: SettingsView.page == PageView.settings
-            && SettingsView.section != SectionView.graphics && !root.logs;
+            && SettingsView.section != SectionView.graphics
+            && SettingsView.section != SectionView.storage && !root.logs;
         ring-room: 6 * Size.px;
         content-height: unsaved.y + unsaved.height;
 
@@ -1375,9 +1392,6 @@ export component SettingsPage inherits Rectangle {
             if SettingsView.section == SectionView.updates: UpdatesSection { }
             if SettingsView.section == SectionView.sources: SourcesSection { }
             if SettingsView.section == SectionView.advanced: AdvancedSection { }
-            if SettingsView.section == SectionView.storage: StorageSection {
-                data-folder: SettingsView.data-folder;
-            }
             if SettingsView.section == SectionView.key-bindings: KeyBindingsSection { }
             if SettingsView.section == SectionView.release-notes: ReleaseNotesSection { }
             if SettingsView.section == SectionView.add-to-steam: AddToSteamSection { }
@@ -1428,6 +1442,8 @@ export component SettingsPage inherits Rectangle {
         values: SettingsView.graphics-values;
         preset: MainView.profiles.length > 0
             ? MainView.profiles[MainView.profile] + (MainView.profile-chosen ? " *" : "") : "";
+        preset-start: MainView.profile-start;
+        preset-end: MainView.profile-end;
         own-name: SettingsView.own-preset-name;
         own-preset: SettingsView.graphics-own;
         has-changes: SettingsView.graphics-has-changes;
@@ -1492,6 +1508,41 @@ export component SettingsPage inherits Rectangle {
         width: root.part-width;
         height: root.height - root.bottom-edge - self.y;
         shown: root.shown;
+    }
+
+    // The Storage page scrolls its own body, and its question stands over it.
+    if SettingsView.section == SectionView.storage && !root.logs: StorageSection {
+        x: root.part-x;
+        y: heading-line.y + heading-line.height;
+        width: root.part-width;
+        height: root.height - root.bottom-edge - self.y;
+        in-front: root.visible && !root.logs && SettingsView.section == SectionView.storage;
+    }
+
+    if SettingsView.section == SectionView.storage && !root.logs && StorageView.asking
+        && StorageView.asked >= 0 && StorageView.asked < StorageView.rows.length: Rectangle {
+        x: root.part-x;
+        y: heading-line.y + heading-line.height;
+        width: root.part-width;
+        height: root.height - root.bottom-edge - self.y;
+
+        QuestionBox {
+            title: StorageView.rows[StorageView.asked].ask-title;
+            text: StorageView.rows[StorageView.asked].ask-text;
+            // PLACEHOLDER(copy): the safe answer of the Storage clear question.
+            safe-text: "CANCEL";
+            // PLACEHOLDER(copy): what a screen reader calls the safe answer.
+            safe-name: "Cancel";
+            // PLACEHOLDER(copy): the risky answer of the Storage clear question.
+            risky-text: "CLEAR";
+            risky-name: StorageView.rows[StorageView.asked].ask-name;
+            answered(risky) => {
+                StorageView.asking = false;
+                if (risky) {
+                    StorageView.clear(StorageView.rows[StorageView.asked].kind);
+                }
+            }
+        }
     }
 }
 
@@ -1597,6 +1648,8 @@ export component Questions inherits Rectangle {
 /// scrolling list, KEEP focused and GO BACK beside it.
 export component ChangedQuestion inherits Rectangle {
     private property <length> box-width: min(472 * Size.px, self.width - 56 * Size.px);
+    /// The opening has ended: the keyboard is the question's from then on.
+    private property <bool> opening-over: Opening.finished;
     private property <length> row-height: Size.at(38, 44);
     private property <length> most-height: max(140 * Size.px, self.height - 32 * Size.px);
     private property <length> problem-height: SettingsView.changes-problem == ""
@@ -1675,7 +1728,9 @@ export component ChangedQuestion inherits Rectangle {
                 y: words.y + words.height + 12 * Size.px;
                 width: root.box-width - 44 * Size.px - 10 * Size.px;
                 height: root.list-height;
-                active: true;
+                // Its rows hold no control: the keyboard's going to KEEP or GO BACK leaves it where
+                // it stands.
+                active: false;
                 content-height: SettingsView.changes-rows.length * root.row-height;
 
                 for row[index] in SettingsView.changes-rows: Rectangle {
@@ -1756,7 +1811,16 @@ export component ChangedQuestion inherits Rectangle {
         }
     }
 
+    // The opening holds the keyboard until it ends: KEEP takes it then, and a question that comes
+    // after the opening takes it at once.
     init => {
-        keep.focus();
+        if (self.opening-over) {
+            keep.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            keep.focus();
+        }
     }
 }

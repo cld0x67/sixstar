@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use crate::engine::hardware::Card;
 use crate::engine::launch::Outcome;
+use crate::engine::launch::graphics::Error as GraphicsError;
 use crate::engine::list::{Fix, Remedy, Setting};
 use crate::engine::preset::{self, Computer, Launch};
 use crate::engine::watch::{self, About, Ending, Verdict};
 use crate::ui::screen::{CopiedReport, CrashNews, Page, Spot};
 use crate::ui::words;
 
-use super::{Kind, PlayChoice, SYSTEM, Worker};
+use super::{Cause, Kind, PlayChoice, SYSTEM, Worker};
 
 /// What a game was started with.
 pub(super) struct Run {
@@ -65,7 +66,7 @@ impl Worker {
         })
     }
 
-    fn last_crash(&self) -> Option<&Crashed> {
+    pub(super) fn last_crash(&self) -> Option<&Crashed> {
         self.after.as_ref()?.crash.as_ref()
     }
 
@@ -100,7 +101,10 @@ impl Worker {
             .then_some(setting)
     }
 
-    /// Makes the change the crash's button names the person's own, and starts the game again.
+    /// Makes the change the crash's button names the person's own, settles that one option's
+    /// record so the next start writes it over a value changed in larp's menu, and starts the
+    /// game again. When the settings cannot be saved, the files cannot be settled or a game
+    /// holds the lock, it says so beside Play and starts nothing.
     pub(super) fn apply_fix(&mut self) {
         if self.job.is_some() || self.ready_to_begin(Kind::Game).is_some() {
             return;
@@ -113,19 +117,80 @@ impl Worker {
             return;
         };
         let (name, value) = (setting.name().to_owned(), setting.value().to_owned());
+        if let Some(data) = self.data_claimed()
+            && matches!(crate::engine::launch::is_running(data.path()), Ok(true))
+        {
+            self.refused(
+                Kind::Game,
+                words::changes_error(&GraphicsError::Busy),
+                Cause::Start,
+            );
+            return;
+        }
         // An extra variable of the name counts over the preset's settings: the change goes where
         // the person set it.
-        match self.more.extra_variables.get_mut(&name) {
-            Some(own) => {
-                *own = value;
-                self.changed(Spot::Variables);
-            }
-            None => {
-                self.more.profile_switches.insert(name, value);
-                self.changed(Spot::Preset);
-            }
+        let in_extra = self.more.extra_variables.contains_key(&name);
+        let previous = if in_extra {
+            self.more.extra_variables.get(&name).cloned()
+        } else {
+            self.more.profile_switches.get(&name).cloned()
+        };
+        let (spot, was_unsaved, was_spot) = (
+            if in_extra {
+                Spot::Variables
+            } else {
+                Spot::Preset
+            },
+            self.unsaved,
+            self.unsaved_spot,
+        );
+        let target = if in_extra {
+            &mut self.more.extra_variables
+        } else {
+            &mut self.more.profile_switches
+        };
+        target.insert(name.clone(), value);
+        self.changed(spot);
+        if self.unsaved {
+            self.undo_fix(&name, in_extra, previous.as_deref());
+            self.unsaved = was_unsaved;
+            self.unsaved_spot = was_spot;
+            self.refused(Kind::Game, words::NOT_SAVED.to_owned(), Cause::Start);
+            return;
+        }
+        if !in_extra && let Err(error) = self.settle_files(&name) {
+            self.undo_fix(&name, in_extra, previous.as_deref());
+            self.save();
+            self.unsaved_spot = self.unsaved.then_some(spot);
+            self.refused(Kind::Game, words::changes_error(&error), Cause::Start);
+            return;
         }
         self.begin(Kind::Game);
+    }
+
+    /// Puts the option `name` back to `previous` in the window's settings and the state's.
+    fn undo_fix(&mut self, name: &str, in_extra: bool, previous: Option<&str>) {
+        let restore = |target: &mut std::collections::BTreeMap<String, String>| match previous {
+            Some(value) => {
+                target.insert(name.to_owned(), value.to_owned());
+            }
+            None => {
+                target.remove(name);
+            }
+        };
+        if in_extra {
+            restore(&mut self.more.extra_variables);
+        } else {
+            restore(&mut self.more.profile_switches);
+        }
+        if let Some(state) = self.state.as_mut() {
+            let settings = state.settings_mut();
+            if in_extra {
+                restore(&mut settings.extra_variables);
+            } else {
+                restore(&mut settings.profile_switches);
+            }
+        }
     }
 
     /// Hands the window the report of the crash in front, without the person's names, folders and

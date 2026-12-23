@@ -103,6 +103,10 @@ pub(super) struct Answer {
     title: Option<u32>,
     choice: bool,
     notice: Option<String>,
+    /// A restore, a switch of the save set or another write into the set in use: the window looks
+    /// at larp's files again before Play starts with them. A plain backup changes no file the
+    /// start reads.
+    moved_files: bool,
 }
 
 struct Job {
@@ -125,6 +129,10 @@ impl Job {
             title,
             choice: matches!(self.action, SaveAction::Private(_)),
             notice,
+            moved_files: !matches!(
+                self.action,
+                SaveAction::Backup | SaveAction::Refresh | SaveAction::Automatic(_)
+            ),
         }
     }
 
@@ -598,6 +606,13 @@ impl Worker {
         self.saves.title = current;
         self.forget_other_ending();
         let writing = self.saves.writing;
+        // A restore can have changed the files although it failed, and a later look can finish it.
+        if answer.moved_files
+            || matches!(&answer.result, Ok((_, inventory)) if inventory.recovery.is_some())
+        {
+            // Restored or moved files can hold other settings than the record.
+            self.files_moved();
+        }
         self.saves.reading = false;
         self.saves.writing = false;
         let (saves, inventory) = match answer.result {
@@ -642,6 +657,7 @@ impl Worker {
             self.more.clone_from(state.settings());
         }
         self.saves.blocked = inventory.missing.then(|| MISSING.to_owned());
+        self.screen.saves.progress = inventory.progress;
         self.saves.backups = inventory.backups;
         self.screen.saves.rows = self.saves.backups.iter().map(row).collect();
         self.screen.saves.stored = inventory

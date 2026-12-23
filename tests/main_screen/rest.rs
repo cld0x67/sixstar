@@ -63,10 +63,8 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
         to_come,
         [
             Page::Settings(Section::Sources),
-            Page::Settings(Section::Storage),
             Page::Settings(Section::KeyBindings),
             Page::Settings(Section::ReleaseNotes),
-            Page::Settings(Section::AddToSteam),
         ]
     );
     for (page, waits_for) in TO_COME {
@@ -74,10 +72,8 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
     }
     let hidden = [
         "Sources",
-        "Storage",
         "Key bindings",
         "Release notes",
-        "Add to Steam",
         "NOT BUILT",
         "Apply fix and start",
     ];

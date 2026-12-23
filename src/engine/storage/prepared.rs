@@ -1,0 +1,137 @@
+//! What SixStar made itself in the folders it prepares larp in (`tools/.setup/larp/`), told from
+//! what a person or larp put there.
+
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, Metadata};
+use std::path::{Path, PathBuf};
+
+use crate::engine::fetch;
+
+use super::TOOLS;
+use super::below::{is_link, vanished};
+use super::scan::{FILES_FOLDER, Identity, identity_of};
+
+/// What proves an entry of one prepared folder SixStar's own: a link into its tools, or a second
+/// name of a file in the versions the folder was made from.
+pub(super) struct Own {
+    sources: HashSet<Identity>,
+    roots: [PathBuf; 3],
+}
+
+impl Own {
+    /// Of the prepared folder `name` below the data folder `root`.
+    pub(super) fn of(root: &Path, name: &OsStr) -> Self {
+        let tools = root.join(TOOLS);
+        let mut sources = HashSet::new();
+        let versions = made_from(name);
+        for (package, version) in ["larp", "sdl3"].into_iter().zip(versions) {
+            // A clear that was stopped leaves the version under the name it was set aside with.
+            for folder in fs::read_dir(tools.join(package))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = folder.file_name();
+                if fetch::name_before(&name).or_else(|| name.to_str()) == Some(version) {
+                    collect_identities(&folder.path().join(FILES_FOLDER), &mut sources);
+                }
+            }
+        }
+        Self {
+            sources,
+            roots: [
+                tools.join("larp"),
+                tools.join("sdl3"),
+                tools.join(".mods").join("current").join("active"),
+            ],
+        }
+    }
+
+    /// Whether SixStar made the file or link at `path`.
+    pub(super) fn made(&self, path: &Path, meta: &Metadata) -> bool {
+        if is_link(meta) {
+            return fs::read_link(path)
+                .is_ok_and(|target| self.roots.iter().any(|root| target.starts_with(root)));
+        }
+        meta.is_file() && identity_of(path, meta).is_some_and(|id| self.sources.contains(&id))
+    }
+
+    /// Whether SixStar made anything below `folder`.
+    pub(super) fn made_any(&self, folder: &Path) -> bool {
+        let mut stack = vec![folder.to_owned()];
+        while let Some(folder) = stack.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !is_link(&meta) && meta.is_dir() {
+                    stack.push(path);
+                } else if self.made(&path, &meta) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The versions of larp and `SDL3.dll` in a prepared folder's name, whatever a clear or an
+/// unfinished setup put around it.
+fn made_from(name: &OsStr) -> impl Iterator<Item = &str> {
+    let name = fetch::name_before(name)
+        .or_else(|| name.to_str())
+        .unwrap_or("");
+    name.strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".work"))
+        .unwrap_or(name)
+        .split('+')
+}
+
+/// Whether a switch of the folder `name` in `folders` was cut off. The next start puts such a folder
+/// back from its note, `.<name>.pending`, and refuses to go on when it is gone; only that note says
+/// whose a folder with `.prior-` in front is.
+pub(super) fn is_switching(folders: &Path, name: &OsStr) -> bool {
+    if name.as_encoded_bytes().starts_with(b".prior-") {
+        // Without the names no note is ruled out.
+        let Ok(mut entries) = fs::read_dir(folders) else {
+            return true;
+        };
+        return entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                entry.file_name().as_encoded_bytes().ends_with(b".pending")
+            })
+        });
+    }
+    let mut note = OsString::from(".");
+    note.push(name);
+    note.push(".pending");
+    match fs::symlink_metadata(folders.join(note)) {
+        Ok(_) => true,
+        Err(error) => !vanished(&error),
+    }
+}
+
+/// Adds the identities of every regular file below `folder`; links are not followed.
+fn collect_identities(folder: &Path, sources: &mut HashSet<Identity>) {
+    let mut stack = vec![folder.to_owned()];
+    while let Some(folder) = stack.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file()
+                && let Some(id) = identity_of(&path, &meta)
+            {
+                sources.insert(id);
+            }
+        }
+    }
+}

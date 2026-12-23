@@ -37,6 +37,7 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &BTreeMap::new(),
+        &[],
     );
     assert_eq!(page.rows.len(), 145);
     let keys: Vec<&str> = page.rows.iter().map(|row| row.option.key).collect();
@@ -126,6 +127,7 @@ fn conditional_choices_pick_the_first_fit_with_its_source() {
             Some(PresetRef::Listed(&list.presets[0])),
             &computer,
             &BTreeMap::new(),
+            &[],
         );
         (
             row(&page, "resolution").value.clone(),
@@ -184,6 +186,7 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
+        &[],
     );
     let rate = row(&page, "frame_rate");
     assert_eq!(
@@ -242,6 +245,7 @@ fn an_unusable_change_stays_unusable_and_leaves_the_preset_value() {
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
+        &[],
     );
     assert_eq!(
         page.launch.unusable,
@@ -308,6 +312,7 @@ fn default_in_effect_is_a_choice_of_its_row() {
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
+        &[],
     );
     let vignette = row(&page, "vignette");
     assert_eq!(stops(vignette), ["off", "on", "default"]);
@@ -351,6 +356,7 @@ fn default_suppresses_only_the_value_it_replaces() {
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
+        &[],
     );
     assert_eq!(
         row(&page, "resolution").value,
@@ -380,7 +386,7 @@ fn default_suppresses_only_the_value_it_replaces() {
     assert_eq!(page.launch.unusable, []);
 
     let alone = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "default".to_owned())]);
-    let page = graphics(None, &computer, &alone);
+    let page = graphics(None, &computer, &alone, &[]);
     assert_eq!(
         row(&page, "resolution").value,
         RowValue::Person {
@@ -407,7 +413,7 @@ fn an_own_presets_values_are_told_apart_from_the_lists_and_from_a_change() {
         ]),
     );
     let changes = BTreeMap::from([("panel_opacity".to_owned(), "50".to_owned())]);
-    let page = graphics(Some(PresetRef::Own(&own)), &computer, &changes);
+    let page = graphics(Some(PresetRef::Own(&own)), &computer, &changes, &[]);
     assert_eq!(
         row(&page, "gamma").value,
         RowValue::Preset(PresetValue {
@@ -444,5 +450,68 @@ fn an_own_presets_values_are_told_apart_from_the_lists_and_from_a_change() {
                 },
             },
         ]
+    );
+}
+
+/// R3 F2: the page shows SixStar's own default where the start writes it, under the preset and
+/// the person's change, and larp's default only where neither sets one.
+#[test]
+fn sixstars_own_defaults_stand_under_the_preset_and_the_persons_change() {
+    let own = [
+        ("LARP_FRAME_RATE", "60"),
+        ("ds_triggers", "1"),
+        ("prompts", "auto"),
+    ];
+    let computer = computer(None, None);
+    let page = graphics(None, &computer, &BTreeMap::new(), &own);
+    assert_eq!(
+        row(&page, "frame_rate").value,
+        RowValue::Own {
+            value: "60".to_owned(),
+        }
+    );
+    assert_eq!(
+        row(&page, "ds_triggers").value,
+        RowValue::Own {
+            value: "1".to_owned(),
+        }
+    );
+    let prompts = row(&page, "prompts");
+    assert_eq!(
+        prompts.value,
+        RowValue::Own {
+            value: "auto".to_owned(),
+        }
+    );
+    assert_eq!(stops(prompts), ["auto", "xbox", "playstation", "keys"]);
+    assert_eq!(row(&page, "vignette").value, RowValue::Default);
+
+    // The person's change wins over SixStar's own default, without a preset value beside it.
+    let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
+    let page = graphics(None, &computer, &changes, &own);
+    assert_eq!(
+        row(&page, "frame_rate").value,
+        RowValue::Person {
+            value: "75".to_owned(),
+            preset: None,
+        }
+    );
+
+    // The preset's value wins over SixStar's own default.
+    let list = one(json!([
+        { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
+    ]));
+    let page = graphics(
+        Some(PresetRef::Listed(&list.presets[0])),
+        &computer,
+        &BTreeMap::new(),
+        &own,
+    );
+    assert_eq!(
+        row(&page, "frame_rate").value,
+        RowValue::Preset(PresetValue {
+            value: "30".to_owned(),
+            source: PresetSource::Larp,
+        })
     );
 }

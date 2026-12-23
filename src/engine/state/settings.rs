@@ -433,31 +433,42 @@ impl Settings {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let temporary = config_folder.join(TEMP_FILE);
-        // A link to a file of the person can have the name already: it is removed, never opened.
-        match fs::remove_file(&temporary) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            Ok(()) | Err(_) => {}
+        let written = (|| -> io::Result<()> {
+            // A link to a file of the person can have the name already: it is removed, never
+            // opened.
+            match fs::remove_file(&temporary) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                Ok(()) | Err(_) => {}
+            }
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut file = options.open(&temporary)?;
+            #[cfg(test)]
+            fault::point("temporary")?;
+            #[cfg(unix)]
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            // A start that could not move an unreadable file aside left it in place.
+            if Self::load(config_folder).unreadable.is_some() {
+                move_aside(config_folder)?;
+            }
+            #[cfg(test)]
+            fault::point("rename")?;
+            fs::rename(&temporary, config_folder.join(FILE))?;
+            #[cfg(target_os = "linux")]
+            File::open(config_folder)?.sync_all()?;
+            // No way to flush a folder's own list of names exists on macOS or Windows; the file's
+            // bytes are on the disk by now.
+            Ok(())
+        })();
+        if written.is_err() {
+            drop(fs::remove_file(&temporary));
         }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(&temporary)?;
-        #[cfg(unix)]
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        // A start that could not move an unreadable file aside left it in place.
-        if Self::load(config_folder).unreadable.is_some() {
-            move_aside(config_folder)?;
-        }
-        fs::rename(&temporary, config_folder.join(FILE))?;
-        #[cfg(target_os = "linux")]
-        File::open(config_folder)?.sync_all()?;
-        // No way to flush a folder's own list of names exists on macOS or Windows; the file's
-        // bytes are on the disk by now.
-        Ok(())
+        written
     }
 }
 
@@ -1030,9 +1041,91 @@ mod optional_path_bytes {
     }
 }
 
+/// Lets an inline test make a step of [`Settings::write`] fail once the temporary file is made,
+/// to see the temporary removed and the first error kept.
+#[cfg(test)]
+mod fault {
+    use std::cell::RefCell;
+    use std::io;
+
+    type Act = Box<dyn FnOnce() -> io::Result<()>>;
+
+    thread_local! {
+        static AT: RefCell<Option<(&'static str, Act)>> = const { RefCell::new(None) };
+    }
+
+    /// Has `act` run once, when the write reaches `step`.
+    pub(super) fn at(step: &'static str, act: impl FnOnce() -> io::Result<()> + 'static) {
+        AT.with_borrow_mut(|at| *at = Some((step, Box::new(act))));
+    }
+
+    /// Runs the act waiting for `step`; any other step passes.
+    pub(super) fn point(step: &'static str) -> io::Result<()> {
+        AT.with_borrow_mut(|at| match at.take() {
+            Some((waiting, act)) if waiting == step => act(),
+            other => {
+                *at = other;
+                Ok(())
+            }
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::io::ErrorKind;
+
+    use super::fault;
     use super::path_bytes::utf16_le_bytes;
+    use super::{SaveError, Settings};
+
+    /// A save that fails after its temporary file is made removes the temporary, keeps the
+    /// settings file's bytes and returns the first error, also when the cleanup fails too.
+    #[test]
+    fn a_save_that_fails_after_the_temporary_is_made_removes_it_and_keeps_the_first_error() {
+        let folder = tempfile::tempdir().expect("a folder for the test");
+        let config = folder.path().join("config");
+        let temporary = config.join("settings.json.tmp");
+        for (step, cleanup_fails) in [("temporary", false), ("rename", false), ("rename", true)] {
+            Settings::default()
+                .save(&config)
+                .expect("save the first settings");
+            let before = fs::read(config.join("settings.json")).expect("read the saved settings");
+            let changed = Settings {
+                sound: false,
+                ..Settings::default()
+            };
+            let at = temporary.clone();
+            fault::at(step, move || {
+                if cleanup_fails {
+                    fs::remove_file(&at).expect("take the temporary away");
+                    fs::create_dir_all(&at).expect("take the temporary name with a folder");
+                    fs::write(at.join("in-the-way"), "a file").expect("keep it a folder");
+                }
+                Err(ErrorKind::StorageFull.into())
+            });
+            let error = changed.save(&config).expect_err("the save fails");
+            assert!(
+                matches!(
+                    &error,
+                    SaveError::Io { source, .. } if source.kind() == ErrorKind::StorageFull
+                ),
+                "{step}, cleanup fails: {cleanup_fails}: {error:?}"
+            );
+            assert_eq!(
+                fs::read(config.join("settings.json")).expect("the stored settings"),
+                before,
+                "{step}: the settings file changed"
+            );
+            if cleanup_fails {
+                fs::remove_dir_all(&temporary).expect("free the temporary name");
+            } else {
+                assert!(!temporary.exists(), "{step}: the temporary stayed behind");
+            }
+            assert_eq!(Settings::load(&config).settings, Settings::default());
+        }
+    }
 
     /// Every UTF-16 code unit round-trips through the bytes, a surrogate half and an astral pair
     /// included, and the bytes are little endian.

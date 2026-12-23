@@ -71,6 +71,13 @@ pub(super) struct Shelf {
     sheet: bool,
 }
 
+impl Shelf {
+    /// Whether an install or removal of a build is under way.
+    pub(super) fn working(&self) -> bool {
+        self.work.is_some()
+    }
+}
+
 /// What the data folder holds of the builds.
 pub(super) struct Seen {
     target: PathBuf,

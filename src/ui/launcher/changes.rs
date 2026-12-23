@@ -1,8 +1,8 @@
 //! The question about settings changed in the game: reading larp's files for the save set the
 //! next start uses, keeping the changed values and putting SixStar's back.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
@@ -49,6 +49,17 @@ pub(super) enum Answered {
     Restored(Result<(), GraphicsError>),
 }
 
+/// Whether other files or settings were put in place that the window has not looked at yet.
+#[derive(Default, PartialEq, Eq)]
+enum Moved {
+    #[default]
+    No,
+    /// The next look is at them, and Play waits for it.
+    Yes,
+    /// Play was pressed meanwhile and starts once the look has answered.
+    PlayWaits,
+}
+
 /// What the window knows of the changed-in-game question.
 #[derive(Default)]
 pub(super) struct Work {
@@ -60,6 +71,9 @@ pub(super) struct Work {
     pending_key: Option<Key>,
     in_flight: Option<u64>,
     open: Vec<Change>,
+    /// The open changes the last check found, kept beyond Escape so the memory warning beside
+    /// Play speaks of the values larp gets from the files.
+    pub(super) known: Vec<Change>,
     answered: Option<u64>,
     error: Option<String>,
     /// A game ended or the window opened: ask even for a key already checked.
@@ -67,6 +81,7 @@ pub(super) struct Work {
     /// The window came to the front: look once more, for a game that changed the files outside
     /// it or for changes in them.
     recheck: bool,
+    moved: Moved,
     epoch: u64,
 }
 
@@ -82,6 +97,22 @@ impl Worker {
     pub(super) fn changes_ended(&mut self) {
         self.changes.dismissed = None;
         self.changes.ask_again = true;
+    }
+
+    /// A restore, an import or a switch of the save set put other files or settings in place: ask
+    /// about them once more, and before the next game starts.
+    pub(super) fn files_moved(&mut self) {
+        self.changes_ended();
+        self.changes.moved = Moved::Yes;
+    }
+
+    /// Whether Play waits for the look at files that were moved, which runs now.
+    pub(super) fn wait_for_look(&mut self) -> bool {
+        let waits = self.changes.moved != Moved::No && self.changes.in_flight.is_some();
+        if waits {
+            self.changes.moved = Moved::PlayWaits;
+        }
+        waits
     }
 
     /// Escape on the changed-in-game question: silent until the next game or opening.
@@ -123,6 +154,8 @@ impl Worker {
         }
         let computer = self.computer();
         let preset = Self::preset_of(self.updates.as_ref(), &computer, &settings);
+        let card = self.card();
+        let updates = self.updates.clone();
         self.changes.epoch = self.changes.epoch.wrapping_add(1);
         let number = self.changes.epoch;
         self.changes.answered = Some(number);
@@ -141,7 +174,14 @@ impl Worker {
                     })?;
                     let root = saves.root();
                     let title = saves.id();
-                    let target = Target::new(data.path(), &root, title, &settings, &preset);
+                    let own = window_own_defaults(
+                        data.path(),
+                        card.as_ref(),
+                        &settings,
+                        updates.as_deref(),
+                    );
+                    let target =
+                        Target::new(data.path(), &root, title, &settings, &preset).with_own(&own);
                     match answer {
                         Answer::Keep => Ok(Answered::Kept(target.keep())),
                         Answer::Restore => Ok(Answered::Restored(target.restore())),
@@ -230,10 +270,19 @@ impl Worker {
             return;
         }
         self.changes.pending_key = None;
+        let moved = std::mem::take(&mut self.changes.moved);
         if let Some(opened) = opened {
+            self.changes.known.clone_from(&opened);
             self.changes.open = opened;
         } else {
+            self.changes.known.clear();
             self.changes.open.clear();
+        }
+        // What the look found is asked before the game starts, but for the crash panel, whose
+        // button is an answer of its own.
+        let asks = !self.changes.open.is_empty() && self.last_crash().is_none();
+        if moved == Moved::PlayWaits && !asks {
+            self.begin(play::Kind::Game);
         }
     }
 
@@ -245,17 +294,50 @@ impl Worker {
         self.changes.answered = None;
         match answered {
             Answered::Kept(Ok(changes)) => {
+                let answered: BTreeSet<String> = changes.keys().cloned().collect();
+                let before: Vec<(String, Option<String>)> = changes
+                    .keys()
+                    .map(|name| (name.clone(), self.more.profile_switches.get(name).cloned()))
+                    .collect();
                 for (name, value) in changes {
                     self.more.profile_switches.insert(name, value);
                 }
-                self.changes.open.clear();
-                self.changes.error = None;
-                self.changes.last_checked = None;
-                self.changes.dismissed = None;
                 self.changed(Spot::Preset);
+                if self.unsaved {
+                    // The settings file lacks the kept values: they are put back and the question
+                    // stays open with its changes and says why, so the next start asks again
+                    // rather than recording a value the settings do not hold.
+                    for (name, value) in before {
+                        match value {
+                            Some(value) => {
+                                self.more
+                                    .profile_switches
+                                    .insert(name.clone(), value.clone());
+                                if let Some(state) = self.state.as_mut() {
+                                    state.settings_mut().profile_switches.insert(name, value);
+                                }
+                            }
+                            None => {
+                                self.more.profile_switches.remove(&name);
+                                if let Some(state) = self.state.as_mut() {
+                                    state.settings_mut().profile_switches.remove(&name);
+                                }
+                            }
+                        }
+                    }
+                    self.changes.error = Some(words::NOT_SAVED.to_owned());
+                } else {
+                    self.changes.open.clear();
+                    self.changes.known.clear();
+                    self.changes.error = None;
+                    self.changes.last_checked = None;
+                    self.changes.dismissed = None;
+                    self.record_files(&answered);
+                }
             }
             Answered::Restored(Ok(())) => {
                 self.changes.open.clear();
+                self.changes.known.clear();
                 self.changes.error = None;
             }
             Answered::Kept(Err(error)) | Answered::Restored(Err(error)) => {
@@ -276,6 +358,8 @@ impl Worker {
         };
         let computer = self.computer();
         let preset = Self::preset_of(self.updates.as_ref(), &computer, &settings);
+        let card = self.card();
+        let updates = self.updates.clone();
         self.changes.epoch = self.changes.epoch.wrapping_add(1);
         let number = self.changes.epoch;
         self.changes.in_flight = Some(number);
@@ -296,7 +380,14 @@ impl Worker {
                     .and_then(|saves| {
                         let root = saves.root();
                         let title = saves.id();
+                        let own = window_own_defaults(
+                            data.path(),
+                            card.as_ref(),
+                            &settings,
+                            updates.as_deref(),
+                        );
                         Target::new(data.path(), &root, title, &settings, &preset)
+                            .with_own(&own)
                             .open_changes()
                             .map_err(|error| error.to_string())
                     });
@@ -349,7 +440,7 @@ impl Worker {
         Some((Key { set, inputs }, settings))
     }
 
-    fn data_claimed(&mut self) -> Option<DataFolder> {
+    pub(super) fn data_claimed(&mut self) -> Option<DataFolder> {
         self.state.as_mut()?.judge().ok()
     }
 
@@ -378,6 +469,112 @@ impl Worker {
         .map(|applied| applied.setting)
         .collect()
     }
+
+    /// The card the system check last named, if any.
+    fn card(&self) -> Option<crate::engine::hardware::Card> {
+        self.report
+            .as_ref()
+            .and_then(|report| report.card.clone())
+            .or_else(|| self.known_card.clone())
+    }
+
+    /// The values SixStar gives larp itself for `settings` on this computer and data folder, as
+    /// the next start plans them: the frame rate cap and the Windows defaults, and on Linux an AMD
+    /// card's upscaler when the prepared larp brings its FSR loader.
+    pub(super) fn own_defaults_for(
+        &self,
+        settings: &Settings,
+    ) -> Vec<(&'static str, &'static str)> {
+        window_own_defaults(
+            self.data_folder()
+                .as_deref()
+                .unwrap_or_else(|| Path::new("")),
+            self.card().as_ref(),
+            settings,
+            self.updates.as_deref(),
+        )
+    }
+
+    /// Records larp's files as they are, once the settings with the person's kept changes were
+    /// saved. `answered` holds the options the person answered Keep for. A refusal leaves the
+    /// record as it was, so the next start asks again.
+    fn record_files(&mut self, answered: &BTreeSet<String>) {
+        let result = self.with_files_target(|target| target.record_files(answered));
+        if let Err(error) = result {
+            self.log("the record of the game's settings files", &error);
+        }
+    }
+
+    /// Records the file's value of the one option `name` as settled, so that the next start gives
+    /// larp SixStar's value over the game's change. A refusal leaves the record as it was.
+    pub(super) fn settle_files(&mut self, name: &str) -> Result<(), GraphicsError> {
+        self.with_files_target(|target| target.settle(name))
+    }
+
+    /// Runs `read` on the target of larp's files for the next start, from the settings now in
+    /// memory and the data folder they name.
+    fn with_files_target<T>(
+        &mut self,
+        read: impl FnOnce(&Target<'_>) -> Result<T, GraphicsError>,
+    ) -> Result<T, GraphicsError> {
+        let Some((_, settings)) = self.current_settings() else {
+            return Err(GraphicsError::File {
+                path: self.data_folder().unwrap_or_default(),
+                reason: "the settings are not open".to_owned(),
+            });
+        };
+        let Some(data) = self.data_claimed() else {
+            return Err(GraphicsError::File {
+                path: self.data_folder().unwrap_or_default(),
+                reason: "the data folder is not open".to_owned(),
+            });
+        };
+        let computer = self.computer();
+        let preset = Self::preset_of(self.updates.as_ref(), &computer, &settings);
+        let card = self.card();
+        let own = window_own_defaults(
+            data.path(),
+            card.as_ref(),
+            &settings,
+            self.updates.as_deref(),
+        );
+        let saves = Saves::open(data.clone(), &settings).map_err(|error| GraphicsError::File {
+            path: data.path().to_owned(),
+            reason: error.to_string(),
+        })?;
+        let root = saves.root();
+        let title = saves.id();
+        let target = Target::new(data.path(), &root, title, &settings, &preset).with_own(&own);
+        read(&target)
+    }
+}
+
+/// The values SixStar gives larp for the next start from `data` with `settings`, as
+/// `launch::plan` finds them: the fixed ones, and on Linux the AMD upscaler's when the larp the
+/// setup prepared has its FSR loader. Without a list or a data folder, only the fixed defaults.
+fn window_own_defaults(
+    data: &Path,
+    card: Option<&crate::engine::hardware::Card>,
+    settings: &Settings,
+    updates: Option<&crate::engine::update::Updates>,
+) -> Vec<(&'static str, &'static str)> {
+    #[cfg(target_os = "linux")]
+    {
+        if data.as_os_str().is_empty() {
+            return crate::engine::launch::graphics::own_defaults(None, Path::new(""));
+        }
+        match updates {
+            Some(updates) => {
+                crate::engine::launch::graphics::own_defaults_of(data, card, settings, updates)
+            }
+            None => crate::engine::launch::graphics::own_defaults(None, Path::new("")),
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = (data, card, settings, updates);
+        crate::engine::launch::graphics::own_defaults(None, Path::new(""))
+    }
 }
 
 fn shown(raw: &str) -> String {
@@ -405,9 +602,78 @@ pub(super) fn read_import(
         }
     };
     match export::parse(&bytes) {
-        Ok(import) if import.settings.is_empty() => Err(words::ImportProblem::NotSettings),
+        Ok(import) if import.settings.is_empty() && import.switch_decided.is_empty() => {
+            Err(words::ImportProblem::NotSettings)
+        }
         Ok(import) => Ok(import),
         Err(export::ImportError::TooLarge) => Err(words::ImportProblem::TooLarge),
         Err(export::ImportError::NotText) => Err(words::ImportProblem::NotSettings),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::engine::hardware::Report;
+    use crate::engine::list::Lists;
+    use crate::engine::update::Updates;
+    use crate::ui::launcher::tests::{home_folders, parts_on};
+    use crate::ui::screen::Event;
+
+    /// F3: Play pressed while the window looks at larp's files waits for the look and starts once
+    /// it has answered.
+    #[test]
+    fn play_waits_for_a_look_at_the_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (folders, _) = home_folders(root);
+        let updates = Arc::new(
+            Updates::start(
+                Lists::open(&folders.config),
+                &folders.config,
+                None,
+                false,
+                |_| {},
+            )
+            .unwrap(),
+        );
+        let parts = parts_on(root, folders, updates);
+        let (sender, receiver) = mpsc::channel();
+        let mut worker = Worker::new(parts, Box::new(|_| {}), sender);
+        worker.open_state();
+        // The window opens with the automatic pick and no report: no look at the files runs yet.
+        worker.show();
+        worker.report = Some(Report {
+            cards: Vec::new(),
+            card: None,
+            wayland: None,
+            memory: None,
+            threads: None,
+            display: None,
+            problems: Vec::new(),
+        });
+        let (key, _) = worker.current_settings().expect("the settings are open");
+        worker.changes.epoch = 1;
+        worker.changes.in_flight = Some(1);
+        worker.changes.moved = Moved::Yes;
+        worker.changes.pending_key = Some(key.clone());
+        worker.changes.last_checked = Some(key.clone());
+        worker.event(Event::Play);
+        assert!(worker.job.is_none(), "Play started before the look ended");
+        assert!(worker.changes.moved == Moved::PlayWaits);
+        worker.changes_checked(1, &key, Some(Vec::new()));
+        assert!(worker.job.is_some(), "Play did not start after the look");
+        while worker.job.is_some() {
+            let message = receiver
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the job's answer");
+            if let Message::Job(number, told) = message {
+                worker.told(number, told);
+            }
+        }
     }
 }

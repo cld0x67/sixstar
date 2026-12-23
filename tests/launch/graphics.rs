@@ -1,7 +1,7 @@
 //! The engine interface the window asks about the save set the next start uses: its open changes,
 //! Keep and Restore.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -355,4 +355,717 @@ fn keyboard_driving_profile_and_a_missing_line_follow_larps_files() {
         .map(|change| (change.name, change.file.as_str()))
         .collect();
     assert_eq!(listed, [("keyboard_driving", "on")]);
+}
+
+/// R2 G2: a profile change or key rebind in larp's F10 menu leaves `keyboard_driving` as larp
+/// wrote it; SixStar records it and never removes or flips the line.
+#[test]
+fn a_profile_switch_in_larp_keeps_its_keyboard_driving_line() {
+    for (first, second, line) in [
+        (
+            "profile = classic\nkeyboard_driving = 1\n",
+            "profile = modern\nkeyboard_driving = 1\njump = E\n",
+            "keyboard_driving = 1",
+        ),
+        (
+            "profile = modern\nkeyboard_driving = 0\n",
+            "profile = classic\nkeyboard_driving = 0\njump = E\n",
+            "keyboard_driving = 0",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.umu("exit 0");
+        let title = fixture.path("data/game/data/00000000");
+        fs::create_dir_all(&title).expect("make the title's folder");
+        fs::write(title.join("controls.ini"), first).expect("write controls.ini");
+        let data = fixture.data();
+        let saves = fixture.path("data/game/data");
+        let settings = quiet_settings();
+        let ready = fixture.ready();
+        let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+        Target::new(&data, &saves, 0, &settings, &[])
+            .with_own(&own)
+            .record_files(&BTreeSet::new())
+            .expect("record the files");
+        fs::write(title.join("controls.ini"), second).expect("write the profile change");
+        let target = Target::new(&data, &saves, 0, &settings, &[]).with_own(&own);
+        assert_eq!(
+            target.open_changes().expect("the open changes"),
+            Vec::new(),
+            "{second:?}"
+        );
+        let start = plan_from(&fixture, &saves, &[]);
+        let outcome =
+            run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+        let text = fs::read_to_string(title.join("controls.ini")).expect("controls.ini");
+        assert!(text.contains(line), "{second:?} -> {text:?}");
+    }
+}
+
+/// R1 F2, R3 F4: larp's numbers name choices whose text is no number; the file holds the option's
+/// value and asks nothing.
+#[test]
+fn larp_numbers_name_choices_whose_text_is_no_number() {
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("settings.ini"),
+        "vignette = 1\nlanguage = 3\nupscaler_mode = 0.58\nresolution = 251660400\n",
+    )
+    .expect("write settings.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("vignette", "on").expect("on the table"),
+        Setting::new("language", "pl").expect("on the table"),
+        Setting::new("LARP_UPSCALER_SCALE", "balanced").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "3840x2160").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+    assert_eq!(target.keep().expect("keep"), BTreeMap::new());
+    let target = Target::new(&data, &saves, 0, &settings, &[]);
+    fs::write(title.join("settings.ini"), "vignette = 1\n").expect("write the switch");
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
+/// R1 F6: each key of `controls.ini` reads its truth words as larp's source reads them, so a kept
+/// value does not flip larp's effective value.
+#[test]
+fn larp_controls_truth_words_are_read_as_larp_reads_them() {
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("controls.ini"),
+        "profile = classic\ninvert_y = yes\nwheel_invert = yes\nenabled = no\nkeyboard_driving = \
+         yes\nvehicle_auto_center = 2\nsensitivity = nan\n",
+    )
+    .expect("write controls.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("invert_y", "0").expect("on the table"),
+        Setting::new("wheel_invert", "0").expect("on the table"),
+        Setting::new("enabled", "on").expect("on the table"),
+        Setting::new("keyboard_driving", "off").expect("on the table"),
+        Setting::new("vehicle_auto_center", "on").expect("on the table"),
+        Setting::new("sensitivity", "1").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
+/// R1 F5: larp's renamed old keys are the option larp reads: asked about, kept, and edited in
+/// place rather than overwritten by a second line.
+#[test]
+fn a_renamed_old_key_is_the_option_larp_reads() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    let original = "[untested]\ntex_lod_scale_buildings = 0.75\n";
+    fs::write(title.join("settings.ini"), original).expect("write settings.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [Setting::new("texture_distance_buildings", "1").expect("on the table")];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    let open = target.open_changes().expect("the open changes");
+    let listed: Vec<(&str, &str)> = open
+        .iter()
+        .map(|change| (change.name, change.file.as_str()))
+        .collect();
+    assert_eq!(listed, [("texture_distance_buildings", "0.75")]);
+    let start = plan_from(&fixture, &saves, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    // The start writes the rest: SixStar's own frame-rate cap, in a section of its own.
+    assert_eq!(
+        fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
+        format!("{original}[picture]\nframe_rate = 60\n"),
+        "a start leaves the person's old-key line alone while the change is open"
+    );
+    let changes = target.keep().expect("keep");
+    assert_eq!(
+        changes,
+        BTreeMap::from([("texture_distance_buildings".to_owned(), "0.75".to_owned())])
+    );
+    target
+        .record_files(&BTreeSet::new())
+        .expect("record the kept files");
+    let later = [Setting::new("texture_distance_buildings", "2").expect("on the table")];
+    let start = plan_from(&fixture, &saves, &later);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
+        "[untested]\ntex_lod_scale_buildings = 2\n[picture]\nframe_rate = 60\n"
+    );
+}
+
+/// R1 F3: larp matches keys in `settings.ini` and `menu_style.ini` exactly: a key in another case
+/// is no option of larp's, stays untouched, and the option's own line is added.
+#[test]
+fn a_key_in_the_wrong_case_is_no_option_of_larps() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(title.join("settings.ini"), "GAMMA = 7\n").expect("write settings.ini");
+    fs::write(title.join("menu_style.ini"), "STYLE = new\n").expect("write menu_style.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("gamma", "15").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+    let start = plan_from(&fixture, &saves, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let text = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line.trim() == "GAMMA = 7"),
+        "{text:?}"
+    );
+    assert!(
+        text.lines().any(|line| line.trim() == "gamma = 15"),
+        "{text:?}"
+    );
+    let menu = fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini");
+    assert!(
+        menu.lines().any(|line| line.trim() == "STYLE = new"),
+        "{menu:?}"
+    );
+    assert!(
+        menu.lines().any(|line| line.trim() == "style = new"),
+        "{menu:?}"
+    );
+}
+
+/// R1 F4: a repeated key reads the last line larp's reader takes; a line larp skips (no value, or
+/// no value of the option) does not hide the earlier one.
+#[test]
+fn a_repeated_key_reads_the_last_line_larp_takes() {
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("settings.ini"),
+        "gamma = 10\ngamma = banana\nframe_rate = 60\nframe_rate = \n",
+    )
+    .expect("write settings.ini");
+    fs::write(title.join("menu_style.ini"), "style = new\nstyle =\n")
+        .expect("write menu_style.ini");
+    fs::write(title.join("controls.ini"), "enabled = 0\nenabled =\n").expect("write controls.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("gamma", "10").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+        Setting::new("enabled", "off").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
+fn last_value(file: &Path, key: &str) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    text.lines()
+        .rfind(|line| line.trim_start().starts_with(key))
+        .map(|line| line.trim().to_owned())
+}
+
+fn files_target<'a>(
+    data: &'a Path,
+    saves: &'a Path,
+    settings: &'a Settings,
+    preset: &'a [Setting],
+    own: &'a [(&'static str, &'static str)],
+) -> Target<'a> {
+    Target::new(data, saves, 0, settings, preset).with_own(own)
+}
+
+/// F1: the crash panel's fix settles the one option's record so the next start writes SixStar's
+/// value over a value changed in larp's menu: by file, and by variable for a value outside the
+/// menu's choices. Another open change still asks afterwards.
+#[test]
+fn settle_writes_the_fix_over_an_open_change_and_leaves_another_open() {
+    // By file: Balanced writes upscaler_mode = balanced; the menu changes it to native and gamma
+    // to 14. The fix is LARP_UPSCALER_SCALE = quality.
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let balanced = [Setting::new("LARP_UPSCALER_SCALE", "balanced").expect("on the table")];
+    let start = plan_from(&fixture, &saves, &balanced);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let settings_file = title.join("settings.ini");
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("upscaler_mode = native\ngamma = 14\n");
+    fs::write(&settings_file, &text).expect("write the menu's changes");
+
+    let fix = [Setting::new("LARP_UPSCALER_SCALE", "quality").expect("on the table")];
+    let fix_target = files_target(&data, &saves, &settings, &fix, &own);
+    let changes = fix_target.open_changes().expect("the open changes");
+    let open: Vec<(&str, &str)> = changes
+        .iter()
+        .map(|change| (change.name, change.file.as_str()))
+        .collect();
+    assert_eq!(open, [("gamma", "14"), ("LARP_UPSCALER_SCALE", "native")]);
+    fix_target
+        .settle("LARP_UPSCALER_SCALE")
+        .expect("settle the fix's option");
+    let changes = fix_target.open_changes().expect("the open changes");
+    let open: Vec<(&str, &str)> = changes
+        .iter()
+        .map(|change| (change.name, change.file.as_str()))
+        .collect();
+    assert_eq!(
+        open,
+        [("gamma", "14")],
+        "settling answered one option alone"
+    );
+
+    let start = plan_from(&fixture, &saves, &fix);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        last_value(&settings_file, "upscaler_mode").as_deref(),
+        Some("upscaler_mode = quality"),
+        "the fix was not written over the menu's value"
+    );
+    assert!(
+        fs::read_to_string(&settings_file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line.trim() == "gamma = 14"),
+        "the other change was overwritten"
+    );
+    let after = Target::new(&data, &saves, 0, &settings, &fix).with_own(&own);
+    let open: Vec<&str> = after
+        .open_changes()
+        .expect("the open changes")
+        .iter()
+        .map(|change| change.name)
+        .collect();
+    assert_eq!(open, ["gamma"], "the other change still asks");
+
+    // By variable: the fix's value 75 is outside larp's menu choices, so the option goes by
+    // LARP_FRAME_RATE while the menu's line stays in the file.
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let slow = [Setting::new("LARP_FRAME_RATE", "30").expect("on the table")];
+    let start = plan_from(&fixture, &saves, &slow);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let settings_file = title.join("settings.ini");
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("frame_rate = 60\n");
+    fs::write(&settings_file, &text).expect("write the menu's change");
+    let fix = [Setting::new("LARP_FRAME_RATE", "75").expect("on the table")];
+    let target = Target::new(&data, &saves, 0, &settings, &fix).with_own(&own);
+    let open = target.open_changes().expect("the open changes");
+    assert_eq!(open.len(), 1, "{open:?}");
+    target
+        .settle("LARP_FRAME_RATE")
+        .expect("settle the fix's option");
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+    let start = plan_from(&fixture, &saves, &fix);
+    let rate = start
+        .variables
+        .iter()
+        .find(|(name, _)| name.as_os_str() == "LARP_FRAME_RATE")
+        .map(|(_, value)| value.to_string_lossy().into_owned());
+    assert_eq!(
+        rate.as_deref(),
+        Some("75"),
+        "the fix did not go by variable"
+    );
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        last_value(&settings_file, "frame_rate").as_deref(),
+        Some("frame_rate = 60"),
+        "the menu's line changed on a variable route"
+    );
+}
+
+/// F2: a value changed in larp's menu stays a change when the next start's preset wants the same
+/// value. The starts walk the review's four, then a person's page value, with Keep and Go back
+/// answering for good so no start asks twice for one answered change.
+#[test]
+fn a_preset_that_wants_the_games_value_leaves_the_record_alone() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let balanced = [Setting::new("LARP_UPSCALER_SCALE", "balanced").expect("on the table")];
+    let high = [Setting::new("LARP_UPSCALER_SCALE", "quality").expect("on the table")];
+    let start = |preset: &[Setting]| {
+        let start = plan_from(&fixture, &saves, preset);
+        let outcome =
+            run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    };
+    let recorded = || -> Option<String> {
+        let bytes = fs::read(data.join("save-store/00000000/graphics.json")).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        value["folders"]["game/data/00000000"]["LARP_UPSCALER_SCALE"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    // Start 1: Balanced writes balanced and records it; the menu changes it to quality.
+    start(&balanced);
+    let settings_file = title.join("settings.ini");
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("upscaler_mode = quality\n");
+    fs::write(&settings_file, &text).expect("write the menu's change");
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open")
+            .len(),
+        1
+    );
+
+    // Start 2: High wants the value the file holds. It asks nothing and settles nothing.
+    start(&high);
+    assert_eq!(
+        files_target(&data, &saves, &settings, &high, &own)
+            .open_changes()
+            .expect("open"),
+        Vec::new()
+    );
+    assert_eq!(recorded().as_deref(), Some("(unanswered)"));
+
+    // Start 3: back on Balanced the change is still open, and the start leaves the line.
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open")
+            .len(),
+        1
+    );
+    start(&balanced);
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open")
+            .len(),
+        1
+    );
+    assert_eq!(
+        last_value(&settings_file, "upscaler_mode").as_deref(),
+        Some("upscaler_mode = quality")
+    );
+
+    // Start 4: Keep answers the change. The record takes the kept files, and clearing the page
+    // value then asks nothing more.
+    let changes = files_target(&data, &saves, &settings, &balanced, &own)
+        .keep()
+        .expect("keep the change");
+    assert_eq!(
+        changes.get("LARP_UPSCALER_SCALE").map(String::as_str),
+        Some("quality")
+    );
+    let answered: BTreeSet<String> = changes.keys().cloned().collect();
+    let mut with_change = settings.clone();
+    with_change.profile_switches.extend(changes);
+    let kept_preset: Vec<Setting> = sixstar::engine::preset::Launch::new(
+        None,
+        &sixstar::engine::preset::Computer::default(),
+        &with_change.profile_switches,
+    )
+    .settings
+    .into_iter()
+    .map(|applied| applied.setting)
+    .collect();
+    Target::new(&data, &saves, 0, &with_change, &kept_preset)
+        .with_own(&own)
+        .record_files(&answered)
+        .expect("record the kept files");
+    assert_eq!(recorded().as_deref(), Some("quality"));
+    let cleared = files_target(&data, &saves, &settings, &balanced, &own);
+    assert_eq!(cleared.open_changes().expect("open"), Vec::new());
+    start(&balanced);
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open"),
+        Vec::new()
+    );
+    assert_eq!(
+        last_value(&settings_file, "upscaler_mode").as_deref(),
+        Some("upscaler_mode = balanced")
+    );
+
+    // Go back in between: the restored files are recorded, the later preset writes its own value
+    // and going back asks nothing.
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let start = |preset: &[Setting]| {
+        let start = plan_from(&fixture, &saves, preset);
+        let outcome =
+            run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    };
+    start(&balanced);
+    let settings_file = title.join("settings.ini");
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("upscaler_mode = quality\n");
+    fs::write(&settings_file, &text).expect("write the menu's change");
+    files_target(&data, &saves, &settings, &balanced, &own)
+        .restore()
+        .expect("go back to Balanced");
+    assert_eq!(
+        last_value(&settings_file, "upscaler_mode").as_deref(),
+        Some("upscaler_mode = balanced")
+    );
+    start(&high);
+    assert_eq!(
+        files_target(&data, &saves, &settings, &high, &own)
+            .open_changes()
+            .expect("open"),
+        Vec::new()
+    );
+    start(&balanced);
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open"),
+        Vec::new()
+    );
+    assert_eq!(
+        last_value(&settings_file, "upscaler_mode").as_deref(),
+        Some("upscaler_mode = balanced")
+    );
+
+    // A person's page value asking for the same value: the start settles nothing, and
+    // clearing the page value asks once more.
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let start = |preset: &[Setting]| {
+        let start = plan_from(&fixture, &saves, preset);
+        let outcome =
+            run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    };
+    let recorded = || -> Option<String> {
+        let bytes = fs::read(data.join("save-store/00000000/graphics.json")).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        value["folders"]["game/data/00000000"]["LARP_UPSCALER_SCALE"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    start(&balanced);
+    let settings_file = title.join("settings.ini");
+    let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+    text.push_str("upscaler_mode = quality\n");
+    fs::write(&settings_file, &text).expect("write the menu's change");
+    let mut page = settings.clone();
+    page.profile_switches
+        .insert("LARP_UPSCALER_SCALE".to_owned(), "quality".to_owned());
+    let page_target = Target::new(&data, &saves, 0, &page, &high).with_own(&own);
+    assert_eq!(page_target.open_changes().expect("open"), Vec::new());
+    start(&high);
+    assert_eq!(recorded().as_deref(), Some("(unanswered)"));
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open")
+            .len(),
+        1,
+        "clearing the page value lost the menu's change"
+    );
+    files_target(&data, &saves, &settings, &balanced, &own)
+        .restore()
+        .expect("go back to Balanced");
+    assert_eq!(
+        files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open"),
+        Vec::new()
+    );
+}
+
+/// F2: answering Keep or Go back for another changed option leaves an option whose file already
+/// held the preset's value unanswered, so going back still asks about it.
+#[test]
+fn keep_or_go_back_for_another_change_keeps_the_games_value_open() {
+    for keep_answer in [true, false] {
+        let fixture = Fixture::new();
+        fixture.umu("exit 0");
+        let title = fixture.path("data/game/data/00000000");
+        let data = fixture.data();
+        let saves = fixture.path("data/game/data");
+        let settings = quiet_settings();
+        let ready = fixture.ready();
+        let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+        let balanced = [Setting::new("LARP_UPSCALER_SCALE", "balanced").expect("on the table")];
+        let high = [Setting::new("LARP_UPSCALER_SCALE", "quality").expect("on the table")];
+        let start = |preset: &[Setting]| {
+            let start = plan_from(&fixture, &saves, preset);
+            let outcome =
+                run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+            assert_eq!(outcome.ending.verdict, Verdict::Ended);
+        };
+        let recorded = || -> Option<String> {
+            let bytes = fs::read(data.join("save-store/00000000/graphics.json")).ok()?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            value["folders"]["game/data/00000000"]["LARP_UPSCALER_SCALE"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        start(&balanced);
+        let settings_file = title.join("settings.ini");
+        let mut text = fs::read_to_string(&settings_file).expect("settings.ini");
+        text.push_str("upscaler_mode = quality\ngamma = 12\n");
+        fs::write(&settings_file, &text).expect("write the menu's changes");
+        // High wants quality: only gamma is open, and the upscaler stays unanswered.
+        start(&high);
+        let open: Vec<&str> = files_target(&data, &saves, &settings, &high, &own)
+            .open_changes()
+            .expect("open")
+            .iter()
+            .map(|change| change.name)
+            .collect();
+        assert_eq!(open, ["gamma"]);
+        if keep_answer {
+            let changes = files_target(&data, &saves, &settings, &high, &own)
+                .keep()
+                .expect("keep gamma");
+            assert_eq!(changes.get("gamma").map(String::as_str), Some("12"));
+            let answered: BTreeSet<String> = changes.keys().cloned().collect();
+            let mut kept = settings.clone();
+            kept.profile_switches.extend(changes);
+            let mut preset = high.to_vec();
+            preset.push(Setting::new("gamma", "12").expect("on the table"));
+            Target::new(&data, &saves, 0, &kept, &preset)
+                .with_own(&own)
+                .record_files(&answered)
+                .expect("record the kept files");
+            assert_eq!(recorded().as_deref(), Some("(unanswered)"));
+        } else {
+            files_target(&data, &saves, &settings, &high, &own)
+                .restore()
+                .expect("go back on gamma");
+            assert_eq!(recorded().as_deref(), Some("(unanswered)"));
+            let text = fs::read_to_string(&settings_file).expect("settings.ini");
+            assert!(
+                text.lines().any(|line| line.trim() == "gamma = default"),
+                "{text}"
+            );
+        }
+        // Back on Balanced, the upscaler's menu change is still one.
+        let open: Vec<&str> = files_target(&data, &saves, &settings, &balanced, &own)
+            .open_changes()
+            .expect("open")
+            .iter()
+            .map(|change| change.name)
+            .collect();
+        assert_eq!(open, ["LARP_UPSCALER_SCALE"]);
+    }
+}
+
+/// A value the game goes back to is a change too: no later start takes it for SixStar's own,
+/// whichever of larp's files holds it.
+#[test]
+fn a_second_change_in_the_game_back_to_an_older_value_is_asked_about() {
+    for (name, file, key, first, second) in [
+        (
+            "LARP_UPSCALER_SCALE",
+            "settings.ini",
+            "upscaler_mode",
+            "balanced",
+            "quality",
+        ),
+        (
+            "--console",
+            "menu_style.ini",
+            "console",
+            "series-s",
+            "series-x",
+        ),
+        ("invert_y", "controls.ini", "invert_y", "0", "1"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.umu("exit 0");
+        let title = fixture.path("data/game/data/00000000");
+        let data = fixture.data();
+        let saves = fixture.path("data/game/data");
+        let settings = quiet_settings();
+        let ready = fixture.ready();
+        let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+        let one = [Setting::new(name, first).expect("on the table")];
+        let other = [Setting::new(name, second).expect("on the table")];
+        let start = |preset: &[Setting]| {
+            let start = plan_from(&fixture, &saves, preset);
+            let outcome =
+                run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+            assert_eq!(outcome.ending.verdict, Verdict::Ended);
+        };
+        let in_the_game = |value: &str| {
+            let path = title.join(file);
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let mut lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.split('=').next().map(str::trim) != Some(key))
+                .collect();
+            let changed = format!("{key} = {value}");
+            lines.push(&changed);
+            fs::write(&path, lines.join("\n") + "\n").expect("write the menu's change");
+        };
+        let open = |preset: &[Setting]| -> Vec<&'static str> {
+            files_target(&data, &saves, &settings, preset, &own)
+                .open_changes()
+                .expect("open")
+                .iter()
+                .map(|change| change.name)
+                .collect()
+        };
+        start(&one);
+        in_the_game(second);
+        start(&other);
+        assert_eq!(open(&other), Vec::<&str>::new(), "{name}");
+        in_the_game(first);
+        assert_eq!(open(&other), [name]);
+        start(&other);
+        assert_eq!(open(&other), [name], "{name}: the start took it back");
+    }
 }

@@ -43,6 +43,10 @@ pub struct BackupRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the page shows"
+)]
 pub struct SavesPage {
     pub request: u64,
     pub state: SaveState,
@@ -52,6 +56,8 @@ pub struct SavesPage {
     pub private: bool,
     pub build: String,
     pub stored: Vec<String>,
+    /// The save set in use holds progress. Counts once the state is [`SaveState::Ready`].
+    pub progress: bool,
     pub rows: Vec<BackupRow>,
     pub notice: Option<String>,
     /// Counts the answers to what the person pressed, each of which the page brings into view.
@@ -68,6 +74,7 @@ impl Default for SavesPage {
             private: false,
             build: super::words::OFFICIAL_BUILD.into(),
             stored: Vec::new(),
+            progress: false,
             rows: Vec::new(),
             notice: None,
             answers: 0,
@@ -120,6 +127,13 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         SaveState::Ready => "Builds share progress by default.",
     };
     view.set_status(page.notice.as_deref().unwrap_or(line).into());
+    // PLACEHOLDER(copy): no completed backup, and when the first one comes.
+    let no_backups = match (page.progress, page.automatic) {
+        (false, _) => "No backups yet. Save in the game first.",
+        (true, true) => "No backups yet. The first one comes after your next game.",
+        (true, false) => "No backups yet.",
+    };
+    view.set_no_backups(no_backups.into());
     let bytes = page
         .rows
         .iter()

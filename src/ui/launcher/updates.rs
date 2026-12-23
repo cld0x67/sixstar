@@ -31,6 +31,13 @@ pub(super) struct News {
     downloads: u64,
 }
 
+impl News {
+    /// Whether a newer launcher is being downloaded now.
+    pub(super) fn downloading(&self) -> bool {
+        self.launcher.is_some()
+    }
+}
+
 /// The newer launcher being downloaded.
 struct Download {
     number: u64,
@@ -116,6 +123,19 @@ impl Worker {
     #[cfg(not(any(target_os = "linux", windows)))]
     #[expect(clippy::unused_self, reason = "the other systems look at their game")]
     fn game_underway(&self) -> bool {
+        false
+    }
+
+    /// Whether the Storage page clears a part of the data folder now.
+    #[cfg(any(target_os = "linux", windows))]
+    fn clear_underway(&self) -> bool {
+        self.storage_stage().is_some()
+    }
+
+    /// macOS has no Storage page yet.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[expect(clippy::unused_self, reason = "the other systems look at their clear")]
+    fn clear_underway(&self) -> bool {
         false
     }
 
@@ -215,7 +235,8 @@ impl Worker {
                 action: LauncherAction::None,
             });
         };
-        let get = if self.game_underway() {
+        let clearing = self.clear_underway();
+        let get = if self.game_underway() || clearing {
             LauncherAction::None
         } else {
             LauncherAction::Get(size)
@@ -241,6 +262,7 @@ impl Worker {
                 false,
                 LauncherAction::None,
             ),
+            (None, _) if clearing => (Some(words::LAUNCHER_WAITS.to_owned()), false, get),
             (None, Some(Ended::Failed(sentence))) => (Some(sentence.clone()), true, get),
             (None, None) => (None, false, get),
         };
@@ -365,9 +387,9 @@ impl Worker {
     }
 
     /// Downloads the newer launcher beside the window, once the data folder it goes through is
-    /// judged.
+    /// judged. Never beside a clear, which deletes what a cut-off download left.
     pub(super) fn get_launcher(&mut self) {
-        if self.game_underway() || self.news.launcher.is_some() {
+        if self.game_underway() || self.clear_underway() || self.news.launcher.is_some() {
             return;
         }
         let Some(updates) = self.updates.clone() else {
