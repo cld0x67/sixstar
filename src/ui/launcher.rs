@@ -32,6 +32,7 @@ mod play;
 mod presets;
 #[cfg(any(target_os = "linux", windows))]
 mod saves;
+mod selfupdate;
 mod sources;
 #[cfg(any(target_os = "linux", windows))]
 mod steam;
@@ -104,6 +105,8 @@ use builds::{Seen, Shelf, Worked};
 use crash::Crashed;
 #[cfg(any(target_os = "linux", windows))]
 use play::{Calls, Job, Kind, Refusal, Started, Told};
+pub(super) use selfupdate::Relaunch;
+use selfupdate::Stayed;
 use updates::{LauncherTold, News};
 
 /// The system this program runs on, as the signed list names it.
@@ -132,6 +135,10 @@ const EXTERNAL_POLL: Duration = Duration::from_millis(200);
 /// longer is another window.
 #[cfg(any(target_os = "linux", windows))]
 const LETTING_GO: Duration = Duration::from_secs(5);
+/// How often a window refused because another launcher holds the settings or the data folder asks
+/// again, until they open.
+#[cfg(any(target_os = "linux", windows))]
+const REFUSED_POLL: Duration = Duration::from_secs(1);
 
 /// Asks the system check; blocks for as long as the drivers take.
 #[cfg(any(target_os = "linux", windows))]
@@ -371,7 +378,7 @@ fn game_runs(_chosen: &Path) -> io::Result<bool> {
 #[derive(Debug)]
 pub struct Launcher {
     sender: mpsc::Sender<Message>,
-    worker: Option<thread::JoinHandle<()>>,
+    worker: Option<thread::JoinHandle<Option<Relaunch>>>,
 }
 
 impl Launcher {
@@ -381,7 +388,35 @@ impl Launcher {
     /// # Errors
     ///
     /// The system refused a thread.
-    pub fn start(mut parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
+    pub fn start(parts: Parts, show: impl Fn(Screen) + Send + 'static) -> io::Result<Self> {
+        Self::start_parts(parts, selfupdate::Work::default(), show)
+    }
+
+    /// Starts like [`Launcher::start`], with the running file the window was started as: the
+    /// window cleans what a stopped replacement left and offers to replace it.
+    pub fn start_with_running(
+        parts: Parts,
+        running: update::Running,
+        show: impl Fn(Screen) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_parts(parts, selfupdate::Work::of(running), show)
+    }
+
+    /// Starts like [`Launcher::start`], in the window whose Relaunch did not start the new file:
+    /// the Updates page is in front and says why.
+    pub(super) fn start_after(
+        parts: Parts,
+        stayed: Stayed,
+        show: impl Fn(Screen) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_parts(parts, selfupdate::Work::after(stayed), show)
+    }
+
+    fn start_parts(
+        mut parts: Parts,
+        own: selfupdate::Work,
+        show: impl Fn(Screen) + Send + 'static,
+    ) -> io::Result<Self> {
         let (sender, receiver) = mpsc::channel();
         // Ends with the update thread, whose side of the channel goes with it.
         if let Some(events) = parts.update_events.take() {
@@ -394,7 +429,7 @@ impl Launcher {
                     }
                 })?;
         }
-        let worker = Worker::new(parts, Box::new(show), sender.clone());
+        let worker = Worker::with_own(parts, own, Box::new(show), sender.clone());
         let worker = thread::Builder::new()
             .name("launcher".into())
             .spawn(move || worker.run(&receiver))?;
@@ -407,6 +442,11 @@ impl Launcher {
     /// Hands over what the person did; returns at once.
     pub fn handle(&self, event: Event) {
         self.send(Message::Event(event));
+    }
+
+    /// The window painted the page once the opening was over and the system check had answered.
+    pub fn page_shown(&self) {
+        self.send(Message::PageShown);
     }
 
     /// The window came back to the front: whatever the person fixed meanwhile is looked at again.
@@ -426,6 +466,17 @@ impl Launcher {
     #[cfg(not(any(target_os = "linux", windows)))]
     pub fn shown_on(&self, _width: u32, _height: u32) {}
 
+    /// Ends as dropping it does, and gives back what starts the new file when the window closed for
+    /// Relaunch.
+    pub(super) fn close(mut self) -> Option<Relaunch> {
+        self.end()
+    }
+
+    fn end(&mut self) -> Option<Relaunch> {
+        self.send(Message::Quit);
+        self.worker.take()?.join().ok().flatten()
+    }
+
     fn send(&self, message: Message) {
         deliver(&self.sender, message);
     }
@@ -434,10 +485,7 @@ impl Launcher {
 impl Drop for Launcher {
     /// Ends the thread and waits for it, so the folders it claims are let go before this returns.
     fn drop(&mut self) {
-        self.send(Message::Quit);
-        if let Some(worker) = self.worker.take() {
-            drop(worker.join());
-        }
+        drop(self.end());
     }
 }
 
@@ -463,6 +511,10 @@ enum Message {
     Update(update::Event),
     /// What the download of a newer launcher of this number tells.
     NewLauncher(u64, LauncherTold),
+    /// What the window learned of its own running file at the start.
+    SelfUpdate(Box<selfupdate::Started>),
+    /// The page was painted after the opening and the system check had answered.
+    PageShown,
     /// The text of a log, by the number of the read; `None` where it could not be read.
     LogRead(u64, Option<LogLines>),
     /// The installed Protons the picker lists after the tested one.
@@ -819,6 +871,8 @@ struct Worker {
     extra_judged: Option<(FolderInputs, Option<Vec<Option<String>>>)>,
     updates: Option<Arc<Updates>>,
     news: News,
+    /// This program's own file, and the newer one that replaced it.
+    own: selfupdate::Work,
     /// Counts the crash reports copied.
     #[cfg(any(target_os = "linux", windows))]
     copies: i32,
@@ -829,6 +883,13 @@ struct Worker {
     /// When a game outside the window was first seen ended while its start still held the folders.
     #[cfg(any(target_os = "linux", windows))]
     letting_go: Option<Instant>,
+    /// When a window refused because another launcher holds the settings or the data folder last
+    /// asked again, by [`Parts::clock`]: `None` while no such refusal stands.
+    #[cfg(any(target_os = "linux", windows))]
+    refused_at: Option<SystemTime>,
+    /// When the data folder was last looked at for a game from outside the window.
+    #[cfg(any(target_os = "linux", windows))]
+    looked_outside: Instant,
     /// The job under way: the game from Play to its end, a reset of the Windows folder or winecfg.
     #[cfg(any(target_os = "linux", windows))]
     job: Option<Underway>,
@@ -1192,16 +1253,33 @@ enum CheckRun {
 }
 
 impl Worker {
+    #[cfg(test)]
     fn new(parts: Parts, show: Box<dyn Fn(Screen) + Send>, sender: mpsc::Sender<Message>) -> Self {
-        Self {
+        Self::with_own(parts, selfupdate::Work::default(), show, sender)
+    }
+
+    fn with_own(
+        parts: Parts,
+        own: selfupdate::Work,
+        show: Box<dyn Fn(Screen) + Send>,
+        sender: mpsc::Sender<Message>,
+    ) -> Self {
+        // A window that goes on after Relaunch says on the Updates page why.
+        let goes_on = own.is_replaced();
+        let mut worker = Self {
             updates: parts.updates.clone(),
             news: News::default(),
+            own,
             #[cfg(any(target_os = "linux", windows))]
             copies: 0,
             #[cfg(any(target_os = "linux", windows))]
             external_game: None,
             #[cfg(any(target_os = "linux", windows))]
             letting_go: None,
+            #[cfg(any(target_os = "linux", windows))]
+            refused_at: None,
+            #[cfg(any(target_os = "linux", windows))]
+            looked_outside: Instant::now(),
             #[cfg(any(target_os = "linux", windows))]
             job: None,
             #[cfg(any(target_os = "linux", windows))]
@@ -1299,10 +1377,18 @@ impl Worker {
             importing: None,
             #[cfg(any(target_os = "linux", windows))]
             changes: changes::Work::default(),
+        };
+        if goes_on {
+            worker.settings_part = Page::Settings(Section::Updates);
+            worker.screen.page = worker.settings_part;
         }
+        worker
     }
 
-    fn run(mut self, receiver: &mpsc::Receiver<Message>) {
+    /// Runs until the window is gone. Gives back what starts the new file when the window closed
+    /// for Relaunch.
+    fn run(mut self, receiver: &mpsc::Receiver<Message>) -> Option<Relaunch> {
+        self.start_self_update();
         if self.updates.is_none()
             && let Ok(folders) = &self.parts.folders
         {
@@ -1312,36 +1398,24 @@ impl Worker {
         self.look_again();
         self.show();
         loop {
-            let Some(message) = self.next(receiver) else {
-                return;
-            };
+            let message = self.next(receiver)?;
             match message {
                 Message::Quit => {
                     self.quit();
                     self.finish_search(receiver);
-                    return;
+                    return self.own.leave();
                 }
-                Message::Event(event) => self.event(event),
+                Message::Event(event) => {
+                    if self.takes(&event) {
+                        self.event(event);
+                    }
+                }
+                Message::PageShown => self.page_shown(),
+                Message::SelfUpdate(started) => self.self_update_started(*started),
                 #[cfg(target_os = "linux")]
                 Message::Mod(reply) => self.mod_reply(reply),
                 // Whatever the person installed, plugged in or fixed meanwhile.
-                Message::Front => {
-                    #[cfg(any(target_os = "linux", windows))]
-                    self.refresh_saves();
-                    if self.state.is_none() {
-                        self.open_state();
-                    }
-                    #[cfg(any(target_os = "linux", windows))]
-                    self.recheck_changes();
-                    self.look_again();
-                    self.judged = None;
-                    #[cfg(any(target_os = "linux", windows))]
-                    if matches!(self.failed_on(), Some(Cause::DataFolder)) {
-                        self.after = None;
-                    } else {
-                        self.look_at_failure();
-                    }
-                }
+                Message::Front => self.front(),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Job(number, told) => self.told(number, told),
                 #[cfg(any(target_os = "linux", windows))]
@@ -1442,25 +1516,55 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Imported(number, result) => self.imported(number, result),
             }
+            self.go_on_with_relaunch();
             self.show();
         }
     }
 
     /// The next message; `None` once nobody can send one. While a game started outside the window
-    /// holds the folders, whether it still runs is looked at between messages.
+    /// holds the folders, or Relaunch is on show, who holds the data folder is looked at by the
+    /// clock, however many messages come in between; and a window refused because another launcher
+    /// holds the settings or the data folder asks again by its clock until they open.
     #[cfg(any(target_os = "linux", windows))]
     fn next(&mut self, receiver: &mpsc::Receiver<Message>) -> Option<Message> {
-        while self.external_game.is_some() {
-            match receiver.recv_timeout(EXTERNAL_POLL) {
-                Ok(message) => return Some(message),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.watch_external_game();
+        loop {
+            let watched = self.external_game.is_some() || self.watching_relaunch();
+            let watch_left =
+                watched.then(|| EXTERNAL_POLL.saturating_sub(self.looked_outside.elapsed()));
+            let refused_left = self.refused_left();
+            let (left, refused_next) = match (watch_left, refused_left) {
+                (Some(watch), Some(refused)) => {
+                    if watch < refused {
+                        (watch, false)
+                    } else {
+                        (refused, true)
+                    }
+                }
+                (Some(watch), None) => (watch, false),
+                (None, Some(refused)) => (refused, true),
+                (None, None) => return receiver.recv().ok(),
+            };
+            if !left.is_zero() {
+                match receiver.recv_timeout(left) {
+                    Ok(message) => return Some(message),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                }
+            }
+            if refused_next {
+                // The clock says whether the time to ask again has come: a timeout can be a
+                // moment early or the clock moved back, and then the wait goes on.
+                if self.refused_left().is_some_and(|left| left.is_zero()) {
+                    self.ask_again();
                     self.show();
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                continue;
             }
+            self.watch_external_game();
+            self.look_outside();
+            self.looked_outside = Instant::now();
+            self.show();
         }
-        receiver.recv().ok()
     }
 
     /// The next message; `None` once nobody can send one. macOS starts no game, from outside the
@@ -1517,6 +1621,10 @@ impl Worker {
             Err(error) => {
                 self.log("the folders", error);
                 self.state_problem = Some(Unopened::Other(words::folder_error(error)));
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    self.refused_at = None;
+                }
                 return;
             }
         };
@@ -1543,6 +1651,7 @@ impl Worker {
                     {
                         let why = words::mod_error(&crate::engine::mods::Error::GameState(error));
                         self.state_problem = Some(Unopened::Other(why));
+                        self.refused_at = None;
                         if !self.touched {
                             self.load(&Settings::load(&folders.config).settings);
                         }
@@ -1560,6 +1669,7 @@ impl Worker {
                 self.cancel_launcher();
                 self.external_game = Some(chosen);
                 self.letting_go = None;
+                self.refused_at = None;
                 self.state_problem = Some(Unopened::Other(words::RUNNING_ELSEWHERE.to_owned()));
                 if !self.touched {
                     self.load(&Settings::load(&folders.config).settings);
@@ -1586,6 +1696,7 @@ impl Worker {
                 #[cfg(any(target_os = "linux", windows))]
                 {
                     self.letting_go = None;
+                    self.refused_at = None;
                 }
                 self.state_problem = None;
                 self.data_folder_problem = None;
@@ -1622,6 +1733,11 @@ impl Worker {
                         self.letting_go = None;
                     }
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                let held_elsewhere = matches!(
+                    error,
+                    StartError::ConfigInUse { .. } | StartError::DataInUse { .. }
+                );
                 let sentence = words::start_error(&error, self.parts.home.as_deref());
                 self.state_problem = Some(match error {
                     StartError::DataFolder(_) => {
@@ -1641,7 +1757,60 @@ impl Worker {
                 if !self.touched {
                     self.load(&Settings::load(&folders.config).settings);
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                {
+                    // Another launcher holding the settings or the data folder may let go at any
+                    // moment: the window asks again by its clock until they open.
+                    self.refused_at = held_elsewhere.then(|| (self.parts.clock)());
+                }
             }
+        }
+    }
+
+    /// The window came to the front, or the settings another launcher held opened at last:
+    /// whatever the person fixed or changed meanwhile is looked at again.
+    fn front(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        self.refresh_saves();
+        if self.state.is_none() {
+            self.open_state();
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        self.recheck_changes();
+        self.look_again();
+        self.judged = None;
+        #[cfg(any(target_os = "linux", windows))]
+        if matches!(self.failed_on(), Some(Cause::DataFolder)) {
+            self.after = None;
+        } else {
+            self.look_at_failure();
+        }
+    }
+
+    /// How long until a refused window asks again for the folders another launcher holds; `None`
+    /// while no such refusal stands or a game started outside is looked after by its own rule.
+    #[cfg(any(target_os = "linux", windows))]
+    fn refused_left(&self) -> Option<Duration> {
+        if self.external_game.is_some() {
+            return None;
+        }
+        let asked = self.refused_at?;
+        // A clock moved back since the last ask counts as the wait being over: asking now takes
+        // the new time as the start.
+        let waited = (self.parts.clock)()
+            .duration_since(asked)
+            .unwrap_or(REFUSED_POLL);
+        Some(REFUSED_POLL.saturating_sub(waited))
+    }
+
+    /// Asks again for the settings and the data folder another launcher held. Once they open,
+    /// everything the window shows is looked at as when it comes to the front; until then only
+    /// the folders are asked for.
+    #[cfg(any(target_os = "linux", windows))]
+    fn ask_again(&mut self) {
+        self.open_state();
+        if self.state.is_some() {
+            self.front();
         }
     }
 
@@ -2166,8 +2335,9 @@ impl Worker {
                     self.take_offer(what, version);
                 }
             }
-            Event::GetLauncher => self.get_launcher(),
+            Event::GetLauncher(clicked) => self.get_launcher(clicked),
             Event::CancelLauncher => self.cancel_launcher(),
+            Event::Relaunch => self.try_relaunch(),
             #[cfg(any(target_os = "linux", windows))]
             Event::PickProfile(index) => self.pick_profile(index),
             #[cfg(any(target_os = "linux", windows))]
@@ -3044,6 +3214,7 @@ impl Worker {
         #[cfg(target_os = "linux")]
         self.end_mod_work();
         self.finish_saves();
+        self.finish_changes();
         self.finish_storage();
         self.finish_steam();
         if let Some(job) = &self.job {
@@ -3614,7 +3785,7 @@ impl Worker {
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
                 offers: self.source_offers(self.offers_shown()),
-                new_launcher: self.new_launcher_shown(),
+                new_launcher: self.own.notice.clone(),
                 ..shown::UpdateSettings::default()
             },
             sources: self.sources_shown(),
@@ -4619,6 +4790,7 @@ impl Worker {
     fn show(&mut self) {
         self.source_sync();
         self.judge_data_folder();
+        self.own.notice = self.launcher_notice();
         #[cfg(target_os = "linux")]
         self.judge_extra_folders();
         #[cfg(any(target_os = "linux", windows))]
@@ -4655,6 +4827,8 @@ impl Worker {
             self.screen.mods = self.mods_shown();
         }
         self.screen.ready = self.readiness();
+        self.screen.check_answered = self.check_answered();
+        self.check_usable();
         #[cfg(target_os = "linux")]
         {
             self.screen.untested_card = self.untested_card();
@@ -4856,6 +5030,10 @@ pub(crate) fn test_person() -> Person {
 #[cfg(test)]
 #[path = "../../tests/unit/launcher/updates.rs"]
 mod update_tests;
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+#[path = "../../tests/unit/launcher/selfupdate.rs"]
+mod self_update_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../../tests/unit/launcher/crash.rs"]

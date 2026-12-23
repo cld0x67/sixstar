@@ -75,7 +75,7 @@ pub fn window_started(config: &Path, running: &Running) -> Result<Running, Clean
     // Without a record there is nothing to clean; a fresh start writes nothing into the config
     // folder, not even the lock file.
     match record::read(config) {
-        RecordRead::None | RecordRead::Unreadable(_) => return same_running(running),
+        RecordRead::None | RecordRead::Unreadable { .. } => return same_running(running),
         RecordRead::Some(_) => {}
     }
     let _lock = match take_lock(config).map_err(|source| clean_io(lock_path(config), source))? {
@@ -85,7 +85,7 @@ pub fn window_started(config: &Path, running: &Running) -> Result<Running, Clean
     };
     let record = match record::read(config) {
         // A record this launcher cannot read is never acted on.
-        RecordRead::None | RecordRead::Unreadable(_) => return same_running(running),
+        RecordRead::None | RecordRead::Unreadable { .. } => return same_running(running),
         RecordRead::Some(record) => *record,
     };
     clean(config, &record, running)
@@ -425,7 +425,8 @@ fn retire_staging(failure: AsideFailure) -> RetireError {
 /// The window's first usable state: its first screen after the system check, painted. Removes the
 /// backup an update kept, and then the record, only when this program is the file at the recorded
 /// path with the recorded SHA-256. No helper command and no window that closes before this state
-/// calls it.
+/// calls it, nor one that could not open its settings, as beside another open window: that one is
+/// not usable yet, and this function cannot tell.
 ///
 /// # Errors
 ///
@@ -434,7 +435,7 @@ fn retire_staging(failure: AsideFailure) -> RetireError {
 pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), RetireError> {
     match record::read(config) {
         RecordRead::None => return Ok(()),
-        RecordRead::Unreadable(source) => {
+        RecordRead::Unreadable { source, .. } => {
             return Err(RetireError::RecordUnreadable {
                 path: record::path_in(config),
                 source,
@@ -451,7 +452,7 @@ pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), Retire
     };
     let record = match record::read(config) {
         RecordRead::None => return Ok(()),
-        RecordRead::Unreadable(source) => {
+        RecordRead::Unreadable { source, .. } => {
             return Err(RetireError::RecordUnreadable {
                 path: record::path_in(config),
                 source,
