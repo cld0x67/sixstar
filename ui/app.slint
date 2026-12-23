@@ -55,6 +55,11 @@ export component AppWindow inherits Window {
     /// whose smallest window it has room for.
     in property <length> display-width;
     in property <length> display-height;
+    /// The system check has answered: the first screen after it is the new program's first usable
+    /// state. macOS runs no check, so it is answered from the start.
+    in property <bool> checked-answered;
+    /// The page was shown once the opening was over and the system check had answered.
+    callback page-shown();
 
     private property <bool> opening-started;
     private property <bool> opening-skipped;
@@ -106,6 +111,15 @@ export component AppWindow inherits Window {
             Opening.finished = true;
             Opening.page = self.blank;
             Opening.release-art();
+        }
+    }
+
+    // The first state a person can use: the page, once the opening is over and the system check
+    // has answered. The opening is no usable state.
+    private property <bool> usable: self.opened && self.checked-answered;
+    changed usable => {
+        if (self.usable) {
+            root.page-shown();
         }
     }
     function finish() {

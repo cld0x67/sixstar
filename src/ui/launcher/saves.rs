@@ -72,7 +72,7 @@ pub(super) struct Work {
     reset: u64,
     title: Option<u32>,
     pub(super) reading: bool,
-    writing: bool,
+    pub(super) writing: bool,
     refresh: bool,
     blocked: Option<String>,
     pub(super) notice: Option<String>,
@@ -326,10 +326,18 @@ impl Worker {
     }
 
     pub(super) fn finish_saves(&mut self) {
+        let joined = !self.saves.pending.is_empty();
         for (_, _, thread) in self.saves.pending.drain(..) {
             if let Err(panic) = thread.join() {
                 std::panic::resume_unwind(panic);
             }
+        }
+        if joined {
+            // The answers of the joined jobs are gone with them: the window shows the saves as
+            // they are, not as still being worked on.
+            self.saves.reading = false;
+            self.saves.writing = false;
+            self.reset_saves(self.save_context());
         }
     }
 

@@ -12,9 +12,9 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
-    AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
+    AppWindow, BoxLeaving, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView, PresetFormKind,
-    RunView, SectionView, SettingsView, SpotView,
+    Question, RunView, SectionView, SettingsView, SpotView,
 };
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
@@ -261,19 +261,27 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
 
 /// The newer launcher on the Updates page.
 fn show_new_launcher(view: &SettingsView<'_>, launcher: Option<&NewLauncher>) {
-    let (action, name) = match launcher.map(|launcher| launcher.action) {
-        None | Some(LauncherAction::None) => (SharedString::new(), ""),
-        Some(LauncherAction::Get(size)) => (words::download(size).into(), words::DOWNLOAD_NAME),
-        Some(LauncherAction::Cancel) => ("CANCEL".into(), words::CANCEL_DOWNLOAD_NAME),
+    let (action, name, cancels, relaunches) = match launcher.map(|launcher| launcher.action) {
+        None | Some(LauncherAction::None) => (SharedString::new(), "", false, false),
+        Some(LauncherAction::Get(size)) => (
+            words::download(size).into(),
+            words::DOWNLOAD_NAME,
+            false,
+            false,
+        ),
+        Some(LauncherAction::Cancel) => ("CANCEL".into(), words::CANCEL_DOWNLOAD_NAME, true, false),
+        Some(LauncherAction::Relaunch) => {
+            (words::RELAUNCH.into(), words::RELAUNCH_NAME, false, true)
+        }
     };
     view.set_new_launcher(text(launcher.map(|launcher| launcher.sentence.as_str())));
     view.set_new_launcher_line(text(launcher.and_then(|launcher| launcher.line.as_deref())));
     view.set_new_launcher_failed(launcher.is_some_and(|launcher| launcher.failed));
     view.set_new_launcher_action(action);
     view.set_new_launcher_name(name.into());
-    view.set_new_launcher_cancels(
-        launcher.is_some_and(|launcher| launcher.action == LauncherAction::Cancel),
-    );
+    view.set_new_launcher_cancels(cancels);
+    view.set_new_launcher_relaunches(relaunches);
+    view.set_new_launcher_enabled(launcher.is_none_or(|launcher| launcher.enabled));
 }
 
 /// `sandboxed` on Linux, the one system whose sandbox shows the game extra folders.
@@ -708,6 +716,20 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_check_updates(with(|| Event::CheckUpdates));
     view.on_get_launcher(with(|| Event::GetLauncher));
     view.on_cancel_launcher(with(|| Event::CancelLauncher));
+    view.on_relaunch({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move || {
+            // Relaunch closes the window as closing it by hand does: a box open to type a path
+            // leaves first and hands over what was typed.
+            if let Some(window) = window.upgrade() {
+                window.global::<Question<'_>>().invoke_discard_selection();
+                window.global::<BoxLeaving<'_>>().invoke_ask();
+                slint::platform::update_timers_and_animations();
+            }
+            report(Event::Relaunch);
+        }
+    });
     view.on_pick_build(index(Event::PickProton));
     view.on_remove_variable(index(Event::RemoveVariable));
     view.on_remove_extra_folder(index(Event::RemoveExtraFolder));

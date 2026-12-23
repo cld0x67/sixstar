@@ -61,6 +61,7 @@ impl AppWindow {
     /// ```
     pub fn display(&self, screen: &Screen) {
         let view = self.global::<MainView<'_>>();
+        self.set_checked_answered(screen.check_answered);
 
         let sandboxed = screen.platform == Platform::Linux;
         view.set_sandboxed(sandboxed);
@@ -277,8 +278,19 @@ impl AppWindow {
         // The game the person closed the window over has ended: the window goes as asked. One the
         // platform cannot hide stays open, and its close button then closes it at once.
         if screen.close {
+            self.leave_for_close();
             let _shown = self.hide();
         }
+    }
+
+    /// What the window does before it goes, closed by hand or by Relaunch: an open box leaves
+    /// and takes what was typed, and a selection is dropped.
+    fn leave_for_close(&self) {
+        self.global::<Question<'_>>().invoke_discard_selection();
+        // An open box hears of it only once the markup's change handlers run, and nothing runs
+        // them for a window that is gone.
+        self.global::<BoxLeaving<'_>>().invoke_ask();
+        slint::platform::update_timers_and_animations();
     }
 
     /// What the panel after a crash says and offers. A report asked for goes on the clipboard here,
@@ -358,11 +370,7 @@ impl AppWindow {
                     CloseRequestResponse::KeepWindowShown
                 }
                 Some(window) => {
-                    window.global::<Question<'_>>().invoke_discard_selection();
-                    // An open box hears of it only once the markup's change handlers run, and
-                    // nothing runs them for a window that is gone.
-                    window.global::<BoxLeaving<'_>>().invoke_ask();
-                    slint::platform::update_timers_and_animations();
+                    window.leave_for_close();
                     CloseRequestResponse::HideWindow
                 }
                 None => CloseRequestResponse::HideWindow,

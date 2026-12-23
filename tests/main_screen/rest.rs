@@ -350,6 +350,7 @@ fn downloading() -> NewLauncher {
         line: Some("Getting SixStar 0.2.0: 41%.".into()),
         failed: false,
         action: LauncherAction::Cancel,
+        enabled: true,
     }
 }
 

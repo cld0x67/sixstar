@@ -115,6 +115,10 @@ export global SettingsView {
     in property <string> new-launcher-name;
     /// The button stops the download instead of starting it.
     in property <bool> new-launcher-cancels;
+    /// The button starts the new version that already replaced this program's file.
+    in property <bool> new-launcher-relaunches;
+    /// The button takes a click: Relaunch waits, dimmed, while a game runs or gets ready.
+    in property <bool> new-launcher-enabled: true;
     in property <bool> daily;
     in property <bool> updates-changed;
 
@@ -188,6 +192,7 @@ export global SettingsView {
     callback check-updates();
     callback get-launcher();
     callback cancel-launcher();
+    callback relaunch();
     callback daily-check(on: bool);
     /// Sets the setting `name` to `value`, as the person's single change.
     callback set-graphics(name: string, value: string);
@@ -856,6 +861,7 @@ component UpdatesSection inherits VerticalLayout {
 
         launcher := TextButton {
             visible: SettingsView.new-launcher-action != "";
+            enabled: SettingsView.new-launcher-enabled;
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: SettingsView.new-launcher-action;
@@ -863,6 +869,8 @@ component UpdatesSection inherits VerticalLayout {
             activated => {
                 if (SettingsView.new-launcher-cancels) {
                     SettingsView.cancel-launcher();
+                } else if (SettingsView.new-launcher-relaunches) {
+                    SettingsView.relaunch();
                 } else {
                     SettingsView.get-launcher();
                 }

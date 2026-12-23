@@ -40,6 +40,9 @@ pub struct Screen {
     /// The system the window runs on, which decides its permanent lines and whether the sandbox's
     /// switches and pages are there.
     pub platform: Platform,
+    /// The system check has answered: the first screen after it is the new program's first usable
+    /// state. macOS runs no check, so it is answered from the start.
+    pub check_answered: bool,
     /// The graphics card the game runs on, where its maker's cards are untested on Linux.
     pub untested_card: Option<UntestedCard>,
     /// The button beside the advice in front that fixes it with administrator rights.
@@ -75,6 +78,7 @@ impl Default for Screen {
             close: false,
             maximize: false,
             platform: Platform::THIS,
+            check_answered: false,
             untested_card: None,
             elevate: Elevate::default(),
             crash: CrashNews::default(),
@@ -783,6 +787,8 @@ pub struct NewLauncher {
     /// The line says why it failed.
     pub failed: bool,
     pub action: LauncherAction,
+    /// The button takes a click: Relaunch waits while a game runs or gets ready.
+    pub enabled: bool,
 }
 
 /// What the button beside a newer launcher does.
@@ -793,6 +799,8 @@ pub enum LauncherAction {
     /// Downloads this many bytes.
     Get(u64),
     Cancel,
+    /// Starts the new version, which replaced this program's own file.
+    Relaunch,
 }
 
 impl Default for UpdateSettings {
@@ -1723,6 +1731,8 @@ pub enum Event {
     /// Downloads the newer launcher.
     GetLauncher,
     CancelLauncher,
+    /// Starts the new launcher that replaced this program's own file, and closes this window.
+    Relaunch,
     /// Sets the option `name` of the table of settings to `value`, as the person's single change.
     SetGraphics(String, String),
     /// Opens the form that saves the current settings as an own preset.

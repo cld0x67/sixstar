@@ -62,14 +62,31 @@ pub enum Error {
 
 /// Shows the window connected to the engine through `parts`, and returns once it is closed.
 pub fn run(parts: Parts) -> Result<(), Error> {
+    // Which installation this is, asked once at the program's start, before the window opens, and
+    // handed on to the window.
+    let running = match crate::engine::update::Running::current() {
+        Ok(running) => Some(running),
+        Err(error) => {
+            (parts.log)(&format!("the running file: {error}"));
+            None
+        }
+    };
     let window = open()?;
     let weak = window.as_weak();
-    let launcher = Launcher::start(parts, move |screen| {
+    let show = move |screen| {
         // A window that closed meanwhile shows nothing more.
         let _closed = weak.upgrade_in_event_loop(move |window| window.display(&screen));
-    })
+    };
+    let launcher = match running {
+        Some(running) => Launcher::start_with_running(parts, running, show),
+        None => Launcher::start(parts, show),
+    }
     .map_err(Error::Launcher)?;
     let launcher = Rc::new(launcher);
+    window.on_page_shown({
+        let launcher = Rc::clone(&launcher);
+        move || launcher.page_shown()
+    });
     window.on_event({
         let launcher = Rc::clone(&launcher);
         move |event| launcher.handle(event)

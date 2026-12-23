@@ -516,6 +516,11 @@ impl Worker {
             .map(|_| Stage::Blocked(words::STORAGE_CLEARING_PLAY.to_owned()))
     }
 
+    /// Whether a clear of the data folder's parts runs now.
+    pub(super) fn storage_clearing(&self) -> bool {
+        self.storage.clearing.is_some()
+    }
+
     /// Cancels a count and waits for a clear before the window closes.
     pub(super) fn finish_storage(&mut self) {
         self.stop_measure();
