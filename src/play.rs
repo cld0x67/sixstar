@@ -826,6 +826,7 @@ mod mod_start;
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::fs;
     use std::path::PathBuf;
@@ -836,7 +837,7 @@ mod tests {
     use sixstar::engine::state::SourcePart;
     use sixstar::engine::watch::{Crash, Ending};
 
-    use super::fixture::{Fixture, copy_into, sandbox_off_settings, tree, win};
+    use super::fixture::{Fixture, copy_into, environment, sandbox_off_settings, tree, win};
     use super::*;
 
     const PERSONAL_LARP: [&str; 2] = [
@@ -2231,7 +2232,7 @@ mod tests {
     #[test]
     fn both_commands_use_the_prepared_executable_of_the_saved_build() {
         const BATCH: &str = "@echo off\r\n\
-            \"%SIXSTAR_LARP%\" run \"%SIXSTAR_GAME%\" --execute \"--console\" \"series-x\" \
+            \"%SIXSTAR_LARP%\" run \"%SIXSTAR_GAME%\" --execute \
             >> \"%SIXSTAR_LOG%\" 2>&1\r\n\
             set LARP_RC=%ERRORLEVEL%\r\n\
             echo [larp exited with code %LARP_RC%] >> \"%SIXSTAR_LOG%\"\r\n\
@@ -2273,7 +2274,6 @@ mod tests {
                     ("SIXSTAR_GAME", win(&joined)),
                     ("SIXSTAR_LOG", win(&fixture.log())),
                     ("LARP_DATA_DIR", win(&fixture.path("data/game/data"))),
-                    ("LARP_RESOLUTION", "3840x2160".to_owned()),
                 ];
                 let mut started = false;
                 let (code, printed, said) = command_on(&fixture, play, open, |planned| {
@@ -2283,7 +2283,11 @@ mod tests {
                     assert_eq!(start.arguments, ["cmd", "/c", "sixstar-start.cmd"]);
                     assert_eq!(start.batch, batch);
                     assert_eq!(start.batch_text, BATCH);
-                    assert_eq!(start.larp_arguments, ["--console", "series-x"]);
+                    assert!(
+                        start.larp_arguments.is_empty(),
+                        "{:?}",
+                        start.larp_arguments
+                    );
                     for (name, value) in &paths {
                         assert_eq!(
                             start
@@ -2294,6 +2298,32 @@ mod tests {
                             "{name}"
                         );
                     }
+                    let file = |name: &str| {
+                        start
+                            .graphics
+                            .files
+                            .iter()
+                            .find(|file| file.name == name)
+                            .unwrap_or_else(|| panic!("{name} planned"))
+                    };
+                    let settings_file = file("settings.ini");
+                    assert!(
+                        settings_file
+                            .values
+                            .iter()
+                            .any(|(key, value)| key == "resolution" && value == "3840x2160"),
+                        "{:?}",
+                        settings_file.values
+                    );
+                    let menu_file = file("menu_style.ini");
+                    assert!(
+                        menu_file
+                            .values
+                            .iter()
+                            .any(|(key, value)| key == "console" && value == "series-x"),
+                        "{:?}",
+                        menu_file.values
+                    );
                     Ok(0)
                 });
                 assert_eq!(code, ExitCode::SUCCESS, "{prepared}, play={play}: {said}");
@@ -2328,11 +2358,27 @@ mod tests {
                         assert_eq!(values, [value], "{name}");
                     }
                     let lines = BATCH.lines().collect::<Vec<_>>().join("\n  ");
-                    assert!(printed.ends_with(&format!(
-                        "batch file {}:\n  {lines}\nlog: {}\nsandbox: off\n",
-                        batch.display(),
-                        fixture.log().display()
-                    )));
+                    assert!(
+                        printed.contains(&format!(
+                            "batch file {}:\n  {lines}\nlog: {}\nsandbox: off\ngraphics files:\n",
+                            batch.display(),
+                            fixture.log().display()
+                        )),
+                        "{printed}"
+                    );
+                    let settings_line = printed
+                        .lines()
+                        .find(|line| line.starts_with("  settings.ini: "))
+                        .expect("the settings file line");
+                    assert!(
+                        settings_line.contains("resolution = 3840x2160"),
+                        "{settings_line}"
+                    );
+                    let menu_line = printed
+                        .lines()
+                        .find(|line| line.starts_with("  menu_style.ini: "))
+                        .expect("the menu file line");
+                    assert!(menu_line.contains("console = series-x"), "{menu_line}");
                 }
             }
         }
@@ -2438,6 +2484,363 @@ mod tests {
                 id: "fast".to_owned(),
                 name: Some("Fast".to_owned()),
             })
+        );
+    }
+
+    /// G-keep: a game's change to `gamma` and `frame_rate` is left alone by a second start through
+    /// `--play`; Keep returns the person's changes to save and asks nothing after they are saved;
+    /// Restore writes SixStar's values back; an unchanged run finds nothing to ask. The command runs
+    /// with a computer of the test's own, so the test needs no graphics card of the host.
+    #[test]
+    fn g_keep_a_games_changes_survive_play_and_keep_and_restore_settle_them() {
+        use sixstar::engine::list::Setting;
+        use sixstar::engine::preset::{Card as PresetCard, Computer, Launch};
+
+        const CHANGING: &str = "printf 'gamma = 10\\nframe_rate = 60\\n' >> data/00000000/settings.ini; \
+                                 echo '[larp exited with code 0]'";
+        let fixture = Fixture::new();
+        fixture.set_up(CHANGING);
+        let mut settings = sandbox_off_settings(&fixture);
+        settings.profile = Profile::named("balanced".to_owned());
+        fixture.write_settings(&settings);
+        let planned = plan_on(&fixture, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the first start");
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        let settings_file = fixture.path("data/game/data/00000000/settings.ini");
+        let changed = fs::read_to_string(&settings_file).expect("read settings.ini");
+        assert!(changed.contains("frame_rate = 30\n"), "{changed}");
+        assert!(
+            changed.trim_end().ends_with("gamma = 10\nframe_rate = 60"),
+            "{changed}"
+        );
+
+        // A second start through --play leaves both lines alone and gives larp no variable for them.
+        fixture.set_up("env | sort; echo '[larp exited with code 0]'");
+        let planned = plan_on(&fixture, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the second start");
+        assert_eq!(
+            planned.start.variables.get(OsStr::new("LARP_FRAME_RATE")),
+            None,
+            "the second start gave larp a variable for an open change"
+        );
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        assert_eq!(
+            fs::read_to_string(&settings_file).expect("read settings.ini"),
+            changed
+        );
+
+        let lists = Lists::open(&fixture.path("home/.config/sixstar"));
+        let balanced = lists
+            .current()
+            .presets
+            .iter()
+            .find(|preset| preset.id == "balanced")
+            .expect("the built-in list has Balanced");
+        let computer = Computer {
+            card: Some(PresetCard {
+                name: "a card".into(),
+                maker: None,
+                video_memory: None,
+            }),
+            ram: Some(16 << 30),
+            threads: Some(8),
+            display: None,
+        };
+        let preset = |changes: &BTreeMap<String, String>| -> Vec<Setting> {
+            Launch::new(Some(balanced), &computer, changes)
+                .settings
+                .into_iter()
+                .map(|applied| applied.setting)
+                .collect()
+        };
+        let before = preset(&settings.profile_switches);
+        let data_folder = fixture.data();
+        let saves_root = fixture.path("data/game/data");
+        let target = sixstar::engine::launch::graphics::Target::new(
+            &data_folder,
+            &saves_root,
+            0,
+            &settings,
+            &before,
+        );
+        let open = target.open_changes().expect("the open changes");
+        let listed: Vec<(&str, &str, &str)> = open
+            .iter()
+            .map(|change| (change.name, change.sixstar.as_str(), change.file.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [("LARP_FRAME_RATE", "30", "60"), ("gamma", "default", "10"),]
+        );
+        assert_eq!(open[0].key, "frame_rate");
+        assert_eq!(open[0].label, "Frame-rate cap");
+        assert_eq!(open[1].key, "gamma");
+        assert_eq!(open[1].label, "Gamma");
+
+        let changes = target.keep().expect("keep");
+        assert_eq!(
+            changes,
+            BTreeMap::from([
+                ("LARP_FRAME_RATE".to_owned(), "60".to_owned()),
+                ("gamma".to_owned(), "10".to_owned()),
+            ])
+        );
+        let mut saved = settings.clone();
+        saved.profile_switches.extend(changes);
+        fixture.write_settings(&saved);
+        let after = preset(&saved.profile_switches);
+        let settled = sixstar::engine::launch::graphics::Target::new(
+            &data_folder,
+            &saves_root,
+            0,
+            &saved,
+            &after,
+        );
+        assert_eq!(settled.open_changes().expect("open"), Vec::new());
+        let planned = plan_on(&fixture, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the third start");
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        assert_eq!(settled.open_changes().expect("open"), Vec::new());
+
+        // Restore brings SixStar's values back over the changes and asks nothing after.
+        let restoring = Fixture::new();
+        restoring.set_up(CHANGING);
+        let mut settings = sandbox_off_settings(&restoring);
+        settings.profile = Profile::named("balanced".to_owned());
+        restoring.write_settings(&settings);
+        let planned = plan_on(&restoring, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the first start of the restoring fixture");
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        let preset_before = preset(&settings.profile_switches);
+        let restoring_data = restoring.data();
+        let restoring_saves = restoring.path("data/game/data");
+        let target = sixstar::engine::launch::graphics::Target::new(
+            &restoring_data,
+            &restoring_saves,
+            0,
+            &settings,
+            &preset_before,
+        );
+        assert_eq!(target.open_changes().expect("open").len(), 2);
+        target.restore().expect("restore");
+        let restored = fs::read_to_string(restoring.path("data/game/data/00000000/settings.ini"))
+            .expect("read settings.ini");
+        assert!(
+            restored
+                .trim_end()
+                .ends_with("gamma = default\nframe_rate = 30"),
+            "{restored}"
+        );
+        assert_eq!(target.open_changes().expect("open"), Vec::new());
+        restoring.set_up("env | sort; echo '[larp exited with code 0]'");
+        let planned = plan_on(&restoring, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the start after the restore");
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        assert_eq!(target.open_changes().expect("open"), Vec::new());
+    }
+
+    /// The bench refuses while the files hold changes from the game, because it would measure the
+    /// wrong picture, and changes nothing. The command runs with a computer of the test's own, so
+    /// the test needs no graphics card of the host.
+    #[test]
+    fn bench_refuses_while_the_files_hold_changes_from_the_game() {
+        let fixture = Fixture::new();
+        fixture.set_up("env | sort; echo '[larp exited with code 0]'");
+        let mut settings = sandbox_off_settings(&fixture);
+        settings.profile = Profile::named("balanced".to_owned());
+        fixture.write_settings(&settings);
+        let planned = plan_on(&fixture, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the first start");
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        let settings_file = fixture.path("data/game/data/00000000/settings.ini");
+        let before = fs::read_to_string(&settings_file).expect("read settings.ini");
+        assert!(before.contains("frame_rate = 30\n"), "{before}");
+        let changed = format!("{before}gamma = 10\n");
+        fs::write(&settings_file, &changed).expect("the game's change");
+        let error = plan_on(
+            &fixture,
+            true,
+            Some(&Changes {
+                sandbox_off: true,
+                ..Changes::default()
+            }),
+            Lists::open,
+            |_| found_report(Some((3840, 2160)), true),
+        )
+        .err()
+        .expect("the bench is refused");
+        assert_eq!(
+            error,
+            "the game's settings hold changes from the last game: keep or restore them in \
+             SixStar's window first"
+        );
+        assert_eq!(fs::read_to_string(&settings_file).expect("read"), changed);
+    }
+
+    /// U19-b with U18: `print-start`, `--play`, `bench` and an own preset chosen in the settings give
+    /// the same values by the same routes. The commands run with a computer of the test's own, so
+    /// the test needs no graphics card of the host.
+    #[test]
+    fn print_start_play_bench_and_an_own_preset_give_the_same_routes() {
+        use sixstar::engine::state::OwnPreset;
+
+        const LOCAL_PLAY: &str =
+            "env | sort\ncat sixstar-start.cmd\necho '[larp exited with code 0]'\n";
+        let own = BTreeMap::from([
+            ("gamma".to_owned(), "20".to_owned()),
+            ("style".to_owned(), "new".to_owned()),
+            ("sensitivity".to_owned(), "1.5".to_owned()),
+            ("LARP_FRAME_RATE".to_owned(), "75".to_owned()),
+            ("--stream-budget".to_owned(), "2400".to_owned()),
+            ("profile".to_owned(), "modern".to_owned()),
+        ]);
+        let configure = |fixture: &Fixture| {
+            let mut settings = sandbox_off_settings(fixture);
+            settings.own_presets = vec![OwnPreset::new("Mine".to_owned(), own.clone())];
+            settings.profile = Profile::own("Mine".to_owned());
+            fixture.write_settings(&settings);
+        };
+
+        let printing = Fixture::new();
+        printing.set_up(LOCAL_PLAY);
+        configure(&printing);
+        let (code, printed, said) = command_on(&printing, false, Lists::open, |_| {
+            panic!("print-start started a game")
+        });
+        assert_eq!(code, ExitCode::SUCCESS, "{said}");
+        assert_eq!(said, "");
+        assert!(printed.contains("LARP_FRAME_RATE=75"), "{printed}");
+        assert!(
+            printed.contains("\"--stream-budget\" \"2400\""),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("settings.ini:") && printed.contains("gamma = 20"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("menu_style.ini:") && printed.contains("style = new"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("controls.ini:") && printed.contains("sensitivity = 1.50"),
+            "{printed}"
+        );
+        assert!(!printed.contains("profile ="), "{printed}");
+        for hidden in ["gamma", "style", "sensitivity", "profile"] {
+            assert!(
+                !printed.contains(&format!("  {hidden}=")),
+                "{hidden}: {printed}"
+            );
+        }
+
+        let playing = Fixture::new();
+        playing.set_up(LOCAL_PLAY);
+        configure(&playing);
+        let planned = plan_on(&playing, true, None, Lists::open, |_| {
+            found_report(Some((3840, 2160)), true)
+        })
+        .expect("the play start");
+        for hidden in ["gamma", "style", "sensitivity", "profile"] {
+            assert_eq!(
+                planned.start.variables.get(OsStr::new(hidden)),
+                None,
+                "{hidden}"
+            );
+        }
+        assert_eq!(play_to_end(&planned), Ok(0));
+        drop(planned);
+        let play_title = playing.path("data/game/data/00000000");
+        let settings_text =
+            fs::read_to_string(play_title.join("settings.ini")).expect("read settings.ini");
+        assert!(settings_text.contains("gamma = 20\n"), "{settings_text}");
+        assert!(!settings_text.contains("frame_rate"), "{settings_text}");
+        assert_eq!(
+            fs::read_to_string(play_title.join("menu_style.ini")).expect("read menu_style.ini"),
+            "style = new\n"
+        );
+        assert_eq!(
+            fs::read_to_string(play_title.join("controls.ini")).expect("read controls.ini"),
+            "sensitivity = 1.50\n"
+        );
+        let play_log = playing.latest_log_text();
+        assert_eq!(
+            environment(&play_log)
+                .get("LARP_FRAME_RATE")
+                .map(String::as_str),
+            Some("75")
+        );
+        assert!(
+            play_log.contains("\"--stream-budget\" \"2400\""),
+            "{play_log}"
+        );
+
+        let benching = Fixture::new();
+        benching.set_up(LOCAL_PLAY);
+        configure(&benching);
+        let planned = plan_on(
+            &benching,
+            true,
+            Some(&Changes {
+                sandbox_off: true,
+                ..Changes::default()
+            }),
+            Lists::open,
+            |_| found_report(Some((3840, 2160)), true),
+        )
+        .expect("the bench start");
+        assert!(!planned.record);
+        for hidden in ["gamma", "style", "sensitivity", "profile"] {
+            assert_eq!(
+                planned.start.variables.get(OsStr::new(hidden)),
+                None,
+                "{hidden}"
+            );
+        }
+        let (game, signals) = super::start(&planned).expect("the bench game starts");
+        let outcome = watch_to_end(game);
+        assert_eq!(
+            outcome.ending.verdict,
+            sixstar::engine::watch::Verdict::Ended
+        );
+        drop(signals);
+        drop(planned);
+        let bench_title = benching.path("data/game/data/00000000");
+        for name in ["settings.ini", "menu_style.ini", "controls.ini"] {
+            assert_eq!(
+                fs::read(bench_title.join(name)).expect("read the bench's file"),
+                fs::read(play_title.join(name)).expect("read the play's file"),
+                "{name}"
+            );
+        }
+        let bench_log = benching.latest_log_text();
+        assert_eq!(
+            environment(&bench_log)
+                .get("LARP_FRAME_RATE")
+                .map(String::as_str),
+            Some("75")
+        );
+        assert!(
+            bench_log.contains("\"--stream-budget\" \"2400\""),
+            "{bench_log}"
         );
     }
 }

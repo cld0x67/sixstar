@@ -170,7 +170,9 @@ fn second_start_while_a_game_runs_is_refused() {
     drop(game.wait());
     lock_frees(&fixture);
     fixture.umu("exit 0");
-    let again = launch::start(&start, &fixture.desktop(), |_| {}).expect("a start after the end");
+    // The first game wrote larp's files, so the next start is planned anew, as every caller does.
+    let again = launch::start(&fixture.silent(), &fixture.desktop(), |_| {})
+        .expect("a start after the end");
     assert_eq!(run_to_end(again).ending.verdict, Verdict::Ended);
 }
 

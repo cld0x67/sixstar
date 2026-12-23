@@ -772,8 +772,13 @@ fn play_starts_the_game_and_stop_ends_it() {
             })
     });
     assert!(matches!(shown.stage, Stage::Running(_)));
-    let log = run_log(&home);
-    assert!(log.contains("LARP_RESOLUTION=2560x1440"), "{log}");
+    let settings_ini =
+        fs::read_to_string(home.folders().data.join("game/data/00000000/settings.ini"))
+            .expect("read settings.ini");
+    assert!(
+        settings_ini.contains("resolution = 2560x1440\n"),
+        "{settings_ini}"
+    );
 
     run.handle(Event::Stop);
     running(&mut run, Phase::Stopping);
@@ -797,7 +802,16 @@ fn play_at(
     say(
         home,
         "stand-in.sh",
-        "printf 'LARP_RESOLUTION=%s\\n' \"$LARP_RESOLUTION\"\necho '[larp exited with code 0]'",
+        "res=\"${LARP_RESOLUTION:-}\"\n\
+         if [ -z \"$res\" ] && [ -f data/00000000/settings.ini ]; then\n\
+         \x20 while IFS= read -r line; do\n\
+         \x20   case \"$line\" in\n\
+         \x20     \"resolution = \"*) res=\"${line#resolution = }\" ;;\n\
+         \x20   esac\n\
+         \x20 done < data/00000000/settings.ini\n\
+         fi\n\
+         printf 'LARP_RESOLUTION=%s\\n' \"$res\"\n\
+         echo '[larp exited with code 0]'",
     );
     let check = FakeCheck::four_k(Maker::Amd, mib);
     let setup = Parts {

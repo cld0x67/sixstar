@@ -257,7 +257,12 @@ fn planned(
         .iter()
         .map(|(name, value)| format!("{}={}", name.display(), value.display()))
         .collect();
-    lines.push(start.larp_arguments.join(" "));
+    lines.push(format!("arguments: {}", start.larp_arguments.join(" ")));
+    for file in &start.graphics.files {
+        for (key, value) in &file.values {
+            lines.push(format!("{key}={value}"));
+        }
+    }
     fs::write(
         desktop.host.person_home.join("planned"),
         lines.join("\n") + "\n",
@@ -270,36 +275,39 @@ fn planned(
 /// next start gives larp, on a card that would be given another.
 #[test]
 fn the_picked_preset_is_the_one_that_starts_after_a_restart() {
-    // The built-in list's presets in its order: larp's arguments, the output on a 4K display with
-    // a card of 16 GB, the upscaling and the textures.
+    // The built-in list's presets in its order: the arguments, the output on a 4K display with a
+    // card of 16 GB, the upscaling and the textures (the last three in larp's own file), and the
+    // console in `menu_style.ini`.
     let presets = [
         (
             "very-low",
-            "--console series-s --stream-budget 2400",
+            "--stream-budget 2400",
             ["1280x720", "performance", "2 levels down"],
+            "series-s",
         ),
         (
             "low",
-            "--console series-s --stream-budget 2400",
+            "--stream-budget 2400",
             ["1920x1080", "performance", "2 levels down"],
+            "series-s",
         ),
         (
             "balanced",
-            "--console series-s",
+            "",
             ["1920x1080", "balanced", "1 level down"],
+            "series-s",
         ),
-        (
-            "high",
-            "--console series-s",
-            ["2560x1440", "quality", "full"],
-        ),
+        ("high", "", ["2560x1440", "quality", "full"], "series-s"),
         (
             "very-high",
-            "--console series-x",
+            "",
             ["2560x1440", "quality", "full"],
+            "series-x",
         ),
     ];
-    for (index, (id, arguments, [output, scale, textures])) in presets.into_iter().enumerate() {
+    for (index, (id, arguments, [output, scale, textures], console)) in
+        presets.into_iter().enumerate()
+    {
         let home = Home::new(&format!("rest-preset-{id}"));
         keep(&home, &picked(&home));
         let check = FakeCheck::four_k(Maker::Amd, 16 << 10);
@@ -330,11 +338,12 @@ fn the_picked_preset_is_the_one_that_starts_after_a_restart() {
         });
         let plan = fs::read_to_string(home.root.join("planned")).expect("the plan");
         for wanted in [
-            format!("LARP_RESOLUTION={output}"),
-            format!("{SCALE}={scale}"),
-            format!("LARP_TEXTURE_DETAIL={textures}"),
-            "LARP_UPSCALER=fsr".to_owned(),
-            arguments.to_owned(),
+            format!("arguments: {arguments}"),
+            format!("resolution={output}"),
+            format!("upscaler_mode={scale}"),
+            format!("texture_detail={textures}"),
+            "upscaler=fsr".to_owned(),
+            format!("console={console}"),
         ] {
             assert!(
                 plan.lines().any(|line| line == wanted),
