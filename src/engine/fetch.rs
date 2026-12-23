@@ -26,6 +26,7 @@ mod unpack;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -338,6 +339,46 @@ impl Conduct {
             report_every: Duration::ZERO,
             door: Some(door),
         }
+    }
+}
+
+/// Resolves host names through the system and drops every address that names this computer or a
+/// private network: a public name that resolves only there is refused where the connection is
+/// made. The release lookup and downloads without a pinned hash connect through it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let refused = |detail: String| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(io::Error::new(ErrorKind::PermissionDenied, detail))
+            };
+            if crate::engine::list::is_local_host(&host) {
+                return Err(refused(
+                    "the host names this computer or a private network".to_owned(),
+                ));
+            }
+            let looked = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0_u16)
+                    .to_socket_addrs()
+                    .map(Iterator::collect::<Vec<_>>)
+            })
+            .await
+            .map_err(|error| refused(error.to_string()))?
+            .map_err(|error| refused(error.to_string()))?;
+            let public: Vec<std::net::SocketAddr> = looked
+                .into_iter()
+                .filter(|address| !crate::engine::list::is_local_host(&address.ip().to_string()))
+                .collect();
+            if public.is_empty() {
+                return Err(refused(
+                    "the host only resolves to this computer or a private network".to_owned(),
+                ));
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -837,7 +878,7 @@ pub enum FetchError {
     },
     #[error("{address} answered with HTTP status {status}")]
     Status { address: String, status: u16 },
-    #[error("{address} is not an HTTPS address")]
+    #[error("{address} is not an HTTPS address to a public host")]
     NotHttps { address: String },
     #[error("{address} sends {}, expected {expected} bytes", found.map_or_else(|| "another size".to_owned(), |found| format!("{found} bytes")))]
     WrongSize {

@@ -76,6 +76,13 @@ pub(crate) enum Select {
     /// The signed list's build: its one archive asset, or the parts its selector names.
     List,
     /// The larp from the person's repository: its one file by name for this system and card maker.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(
+            dead_code,
+            reason = "the public lookup refuses on Windows; the tests still drive it"
+        )
+    )]
     Larp {
         system: System,
         maker: Option<CardMaker>,
@@ -97,6 +104,9 @@ pub(crate) fn newest_for(
 ) -> Result<Found, LookupError> {
     let repository = &build.repository;
     let releases = releases_of(repository, select).ok_or_else(|| LookupError::Repository {
+        detail: format!(
+            "{repository} is not a public repository address like https://host/owner/name"
+        ),
         repository: repository.clone(),
     })?;
     let address = pace.address(releases);
@@ -225,6 +235,9 @@ fn releases_of(repository: &str, select: Select) -> Option<String> {
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return None;
     }
+    if list::is_local_host(host) || host.contains([':', '@']) {
+        return None;
+    }
     let github = host.eq_ignore_ascii_case(GITHUB);
     let query = match select {
         Select::List => "",
@@ -291,10 +304,21 @@ fn test_door_address(_address: &str) -> bool {
     false
 }
 
+/// The host of a plain `https://` address, before its first `/`.
+fn address_host(address: &str) -> Option<&str> {
+    address
+        .strip_prefix("https://")?
+        .split_once('/')
+        .map(|(host, _path)| host)
+}
+
 /// Whether `address` is the HTTPS address of a file the launcher takes a download from: a test
-/// build also takes the local stand-in server, the door its requests go through.
+/// build also takes the local stand-in server, the door its requests go through; any public host
+/// is taken for the file itself, and a local or private host is not.
 fn takes_address(address: &str) -> bool {
-    list::is_address(address) || test_door_address(address)
+    test_door_address(address)
+        || (list::is_address(address)
+            && address_host(address).is_some_and(|host| !list::is_local_host(host)))
 }
 
 /// The release's one full larp package for `system` and a card of `maker`, at an address the
@@ -343,8 +367,14 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
         let name = selected.ok_or(Unfit::NoArchive)?;
         let (_, archive) = archive_of(&name).ok_or(Unfit::NoArchive)?;
         let (size, split) = numbered(&release.assets, &name, count).ok_or(Unfit::NoArchive)?;
+        if split.parts.iter().any(|part| !takes_address(&part.address)) {
+            return Err(Unfit::Address(name));
+        }
         // Parts are an archive only as one whole set, a list of their sums included.
-        let sums = sums_for(&release.assets, &name).map_err(|_| Unfit::NoArchive)?;
+        let sums = sums_for(&release.assets, &name).map_err(|unfit| match unfit {
+            Unfit::Address(asset) => Unfit::Address(asset),
+            _ => Unfit::NoArchive,
+        })?;
         return Ok(Package {
             asset: name,
             size,
@@ -373,14 +403,19 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
         (!elsewhere).then_some((asset, archive))
     });
     match (found.next(), found.next()) {
-        (Some((one, archive)), None) => Ok(Package {
-            asset: one.name.clone(),
-            size: one.size,
-            archive,
-            download: Download::Single(one.browser_download_url.clone()),
-            sums: sums_for(&release.assets, &one.name)?,
-            mark: one.mark(),
-        }),
+        (Some((one, archive)), None) => {
+            if !takes_address(&one.browser_download_url) {
+                return Err(Unfit::Address(one.name.clone()));
+            }
+            Ok(Package {
+                asset: one.name.clone(),
+                size: one.size,
+                archive,
+                download: Download::Single(one.browser_download_url.clone()),
+                sums: sums_for(&release.assets, &one.name)?,
+                mark: one.mark(),
+            })
+        }
         (None, _) => Err(Unfit::NoArchive),
         (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
             [first, second]
@@ -397,10 +432,15 @@ fn sums_for(assets: &[RawAsset], archive: &str) -> Result<Option<Sums>, Unfit> {
     let mut lists = assets.iter().filter(|asset| asset.name == SUMS);
     match (lists.next(), lists.next()) {
         (None, _) => Ok(None),
-        (Some(list), None) if (1..=MAX_TEXT).contains(&list.size) => Ok(Some(Sums {
-            list: list.file(),
-            archive: archive.to_owned(),
-        })),
+        (Some(list), None) if (1..=MAX_TEXT).contains(&list.size) => {
+            if !takes_address(&list.browser_download_url) {
+                return Err(Unfit::Address(list.name.clone()));
+            }
+            Ok(Some(Sums {
+                list: list.file(),
+                archive: archive.to_owned(),
+            }))
+        }
         (Some(_), _) => Err(Unfit::Sums),
     }
 }
@@ -596,6 +636,7 @@ impl Network {
             .connect_timeout(pace.connect)
             .default_headers(headers)
             .https_only(!cfg!(test))
+            .dns_resolver(crate::engine::fetch::PublicResolver)
             .build()
             .map_err(|error| detail_of(&error))?;
         Ok(Self {

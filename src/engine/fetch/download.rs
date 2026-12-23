@@ -41,9 +41,11 @@ pub(super) fn download(
         conduct,
         job,
         reporter,
-        network: Network::new(conduct).map_err(|detail| FetchError::NoConnection {
-            address: job.addresses.join(", "),
-            detail,
+        network: Network::new(conduct, job.sha256.is_none()).map_err(|detail| {
+            FetchError::NoConnection {
+                address: job.addresses.join(", "),
+                detail,
+            }
         })?,
         part,
     };
@@ -227,7 +229,7 @@ impl Loading<'_, '_> {
             address: address.to_owned(),
         })?;
         for _ in 0..=MOST_REDIRECTS {
-            if !self.conduct.allows(&url) {
+            if !self.conduct.allows(&url, self.job.sha256.is_none()) {
                 return Err(FetchError::NotHttps {
                     address: url.to_string(),
                 });
@@ -334,7 +336,7 @@ impl Loading<'_, '_> {
 }
 
 impl Conduct {
-    fn allows(&self, url: &Url) -> bool {
+    fn allows(&self, url: &Url, unpinned: bool) -> bool {
         #[cfg(test)]
         if let Some(door) = self.door
             && url.scheme() == "http"
@@ -343,6 +345,10 @@ impl Conduct {
             return true;
         }
         url.scheme() == "https"
+            && (!unpinned
+                || url
+                    .host_str()
+                    .is_some_and(|host| !crate::engine::list::is_local_host(host)))
     }
 }
 
@@ -383,7 +389,7 @@ struct Network {
 }
 
 impl Network {
-    fn new(conduct: &Conduct) -> Result<Self, String> {
+    fn new(conduct: &Conduct, unpinned: bool) -> Result<Self, String> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -393,12 +399,14 @@ impl Network {
             ACCEPT_ENCODING,
             reqwest::header::HeaderValue::from_static("identity"),
         )]);
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(redirect::Policy::none())
             .connect_timeout(conduct.connect)
-            .default_headers(headers)
-            .build()
-            .map_err(detail_of)?;
+            .default_headers(headers);
+        if unpinned {
+            builder = builder.dns_resolver(crate::engine::fetch::PublicResolver);
+        }
+        let client = builder.build().map_err(detail_of)?;
         Ok(Self {
             client,
             runtime: Some(runtime),

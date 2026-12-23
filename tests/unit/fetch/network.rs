@@ -499,6 +499,59 @@ fn a_redirect_without_https_is_refused_before_a_request_goes_there() {
 }
 
 #[test]
+fn a_download_without_a_pinned_hash_refuses_a_local_address_at_once_and_on_a_redirect() {
+    let data = Scratch::new("redirect-local");
+    let server = Server::start(|_, _, stream| {
+        head(
+            stream,
+            "302 Found",
+            "Location: https://127.0.0.1:9/file\r\nContent-Length: 0\r\n",
+        )
+    });
+    for address in [
+        server.address("file"),
+        "https://127.0.0.1:9/file".to_owned(),
+        "https://localhost/file".to_owned(),
+        "https://10.0.0.5/file".to_owned(),
+        "https://192.168.1.1/file".to_owned(),
+        "https://169.254.169.254/file".to_owned(),
+        "https://2130706433/file".to_owned(),
+        "https://[::1]/file".to_owned(),
+    ] {
+        let unpinned = Unpinned {
+            name: "build".to_owned(),
+            version: "v1".to_owned(),
+            alternate: false,
+            download: Download::Single(address.clone()),
+            sums: None,
+            size: 4,
+            archive: Archive::Zip,
+        };
+        let result = fetch_unpinned(
+            &Conduct::through(server.door),
+            &data.join("tools"),
+            &unpinned,
+            &Cancel::default(),
+            &mut |_| {},
+        );
+        let refused = match &result {
+            Err(FetchError::NotHttps { address }) => address.clone(),
+            other => panic!("{address}: {other:?}"),
+        };
+        if address.starts_with("http://") {
+            assert_eq!(refused, "https://127.0.0.1:9/file", "{address}");
+        } else {
+            let sent = reqwest::Url::parse(&address)
+                .expect("an address")
+                .to_string();
+            assert_eq!(refused, sent, "{address}");
+        }
+    }
+    // Only the stand-in server was asked, before its redirect led nowhere.
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
 fn redirects_in_a_circle_end() {
     let data = Scratch::new("circle");
     let server = Server::start(|_, _, stream| {

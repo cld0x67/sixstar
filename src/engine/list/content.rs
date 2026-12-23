@@ -6,6 +6,7 @@
 //! still works; so does a sort with more entries than reading is worth.
 
 use std::collections::HashSet;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
 
 use minisign_verify::PublicKey;
@@ -977,19 +978,142 @@ fn test_host_base(text: &str) -> bool {
             .is_ok_and(|number| number != 0 && number.to_string() == port)
 }
 
+/// Whether `host` names this computer or a private network: `localhost` or a name under it, or a
+/// loopback, private, link-local or unspecified address, in every spelling IPv4 and IPv6 allow.
+/// Brackets around an IPv6 address, a zone index after `%` and a trailing dot are read as part
+/// of the host.
+pub fn is_local_host(host: &str) -> bool {
+    const LOCAL_NAMES: [&str; 9] = [
+        "localhost",
+        "localhost.localdomain",
+        "localhost4",
+        "localhost4.localdomain4",
+        "localhost6",
+        "localhost6.localdomain6",
+        "ip6-localhost",
+        "ip6-loopback",
+        "local",
+    ];
+    let inside = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    let inside = inside.split('%').next().unwrap_or(inside);
+    let name = inside.trim_end_matches('.').to_ascii_lowercase();
+    if LOCAL_NAMES.contains(&name.as_str())
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, last)| last == "localhost" || last == "local")
+    {
+        return true;
+    }
+    if let Ok(address) = name.parse::<Ipv6Addr>() {
+        return local_v6(address);
+    }
+    ipv4_any(&name).is_some_and(local_v4)
+}
+
+fn local_v4(address: Ipv4Addr) -> bool {
+    let octets = address.octets();
+    octets[0] == 0
+        || octets[0] == 10
+        || octets[0] == 127
+        || (octets[0] == 169 && octets[1] == 254)
+        || (octets[0] == 172 && octets[1] & 0xf0 == 16)
+        || (octets[0] == 192 && octets[1] == 168)
+        || address.is_broadcast()
+}
+
+fn local_v6(address: Ipv6Addr) -> bool {
+    if address.is_loopback() || address.is_unspecified() {
+        return true;
+    }
+    let segments = address.segments();
+    let first = segments[0];
+    // Link-local fe80::/10, unique local fc00::/7 and the deprecated site-local fec0::/10.
+    if first & 0xffc0 == 0xfe80 || first & 0xffc0 == 0xfec0 || first & 0xfe00 == 0xfc00 {
+        return true;
+    }
+    let nat64 = segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0];
+    let embedded = segments[..5] == [0, 0, 0, 0, 0] && (segments[5] == 0 || segments[5] == 0xffff);
+    if nat64 || embedded {
+        return local_v4(Ipv4Addr::new(
+            (segments[6] >> 8) as u8,
+            segments[6] as u8,
+            (segments[7] >> 8) as u8,
+            segments[7] as u8,
+        ));
+    }
+    false
+}
+
+/// An IPv4 address in any spelling `inet_aton` reads: decimal, octal with a leading zero, hex
+/// with `0x`, and the short forms whose last part fills the bytes that are left.
+fn ipv4_any(host: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let (last, leading) = parts.split_last()?;
+    let mut numbers = Vec::with_capacity(leading.len());
+    for part in leading {
+        let number = number_part(part)?;
+        if number > 0xff {
+            return None;
+        }
+        numbers.push(number);
+    }
+    let last = number_part(last)?;
+    let shift = 8 * (4 - leading.len() as u32);
+    if last > (1_u64 << shift) - 1 {
+        return None;
+    }
+    let mut value = 0_u64;
+    for number in numbers {
+        value = (value << 8) | number;
+    }
+    let value = (value << shift) | last;
+    u32::try_from(value).ok().map(Ipv4Addr::from)
+}
+
+fn number_part(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let (digits, radix) =
+        if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            (hex, 16)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (part, 8)
+        } else {
+            (part, 10)
+        };
+    let allowed = |byte: u8| match radix {
+        16 => byte.is_ascii_hexdigit(),
+        8 => (b'0'..=b'7').contains(&byte),
+        _ => byte.is_ascii_digit(),
+    };
+    if digits.is_empty() || !digits.bytes().all(allowed) {
+        return None;
+    }
+    u64::from_str_radix(digits, radix).ok()
+}
+
 /// A repository's own page on a forge, the form a release lookup can name: nothing after its
-/// owner and name, with an optional trailing `/` or `.git`.
+/// owner and name, with an optional trailing `/` or `.git`, and no local or private host.
 pub fn is_repository_link(text: &str) -> bool {
     if !is_address(text) || text.contains('?') {
         return false;
     }
-    let Some(path) = text
+    let Some((host, path)) = text
         .strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
-        .map(|(_, path)| path)
     else {
         return false;
     };
+    if is_local_host(host) {
+        return false;
+    }
     let path = path.strip_suffix('/').unwrap_or(path);
     let Some((owner, name)) = path.split_once('/') else {
         return false;
@@ -1010,14 +1134,18 @@ fn in_path(byte: u8) -> bool {
 }
 
 /// A repository's own page on a forge, the form a release lookup can name: nothing after its
-/// owner and name.
+/// owner and name, and no local or private host.
 fn is_repository(text: &str) -> bool {
     is_address(text)
         && text
             .strip_prefix("https://")
             .and_then(|rest| rest.split_once('/'))
-            .and_then(|(_, path)| path.split_once('/'))
-            .is_some_and(|(owner, name)| is_word(owner) && is_word(name))
+            .is_some_and(|(host, path)| {
+                !is_local_host(host)
+                    && path
+                        .split_once('/')
+                        .is_some_and(|(owner, name)| is_word(owner) && is_word(name))
+            })
 }
 
 /// A path inside a download, as it is installed below a folder of the launcher's own.
