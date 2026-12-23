@@ -957,6 +957,89 @@ fn a_file_replaced_at_the_path_before_the_swap_keeps_the_old_backup_and_the_fore
     }
 }
 
+/// A file at the path that is the listed update when another launcher put it there is told apart
+/// from a foreign file: nothing is downloaded or swapped, the record names it for Relaunch, and
+/// Relaunch starts it.
+#[test]
+fn a_file_that_is_the_listed_update_already_is_told_apart_and_relaunch_starts_it() {
+    let marker_root = Scratch::new("already-listed-marker");
+    let marker = marker_root.path().join("started.txt");
+    let new_bytes = started_script(&marker);
+
+    // Before the click: the other window had already put the listed update at the path.
+    let stage = Stage::with_new("already-listed-before", &new_bytes);
+    let place = &stage.place;
+    let running = stage.running();
+    fs::remove_file(&place.launcher).unwrap();
+    fs::write(&place.launcher, &new_bytes).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&place.launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = stage.replace_running(&running);
+    assert!(
+        matches!(
+            &result,
+            Err(ReplaceError::AlreadyReplaced { path, version })
+                if path == &place.launcher && version == "0.2.0"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        stage.host.paths(),
+        Vec::<String>::new(),
+        "nothing was downloaded"
+    );
+    assert!(place.record_file().exists(), "the record for Relaunch");
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    relaunch(&place.config).expect("start the listed update");
+    assert!(wait_for(&marker).contains("new"));
+    drop(stage);
+
+    // During the download: the other window's swap landed before this one looked again.
+    let marker = marker_root.path().join("started-during.txt");
+    let new_bytes = started_script(&marker);
+    let stage = Stage::with_new("already-listed-during", &new_bytes);
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let launcher = place.launcher.clone();
+    let result = hook::during(
+        move |step, _| {
+            if step == Step::Downloaded {
+                fs::remove_file(&launcher)?;
+                fs::write(&launcher, &new_bytes)?;
+                #[cfg(unix)]
+                fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &Cancel::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    assert!(
+        matches!(
+            &result,
+            Err(ReplaceError::AlreadyReplaced { path, version })
+                if path == &place.launcher && version == "0.2.0"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(stage.host.paths().len(), 1);
+    assert!(place.record_file().exists(), "the record for Relaunch");
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    relaunch(&place.config).expect("start the listed update");
+    assert!(wait_for(&marker).contains("new"));
+    drop(stage);
+    drop(marker_root);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_loses_its_write_permission_leaves_the_old_file_and_its_reasons() {

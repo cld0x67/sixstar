@@ -18,7 +18,7 @@ use crate::engine::find;
 use crate::engine::list::{CardMaker, Lists};
 use crate::engine::state::{DataFolder, Folders, Settings};
 use crate::engine::update::tests::{Host, Key, gone};
-use crate::engine::update::{Part, Updates};
+use crate::engine::update::{LauncherOffer, Part, Updates};
 use crate::ui::Portal;
 use crate::ui::screen::{Event, LauncherAction, Page, Screen, Section};
 
@@ -745,13 +745,22 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
     newer["launcher"]["files"] = json!([file("linux"), file("windows"), file("macos")]);
     host.put_list("sixstar.json", &newer, &fixture.key);
     run.checked();
+    let offer = LauncherOffer {
+        serial: 12,
+        version: "9.0.0".to_owned(),
+        size: 7,
+        sha256: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+            .parse()
+            .expect("a SHA-256"),
+    };
+    let get = LauncherAction::Get(offer.clone());
     let shown = run.until("its file", |screen| {
         screen
             .more
             .updates
             .new_launcher
             .as_ref()
-            .is_some_and(|launcher| launcher.action == LauncherAction::Get(7))
+            .is_some_and(|launcher| launcher.action == get)
     });
     let launcher = shown.more.updates.new_launcher.expect("the launcher");
     assert_eq!(
@@ -764,9 +773,9 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
     // One click starts it, and Cancel stops it: nothing is left to say.
     let now = |screen: &Screen| {
         let launcher = screen.more.updates.new_launcher.as_ref();
-        launcher.map(|launcher| (launcher.line.clone(), launcher.action))
+        launcher.map(|launcher| (launcher.line.clone(), launcher.action.clone()))
     };
-    run.launcher.handle(Event::GetLauncher);
+    run.launcher.handle(Event::GetLauncher(offer.clone()));
     run.until("the download", |screen| {
         now(screen)
             == Some((
@@ -776,11 +785,11 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
     });
     run.launcher.handle(Event::CancelLauncher);
     run.until("cancelled", |screen| {
-        now(screen) == Some((None, LauncherAction::Get(7)))
+        now(screen) == Some((None, get.clone()))
     });
 
     // Nobody answers at its address: the reason stands there, and the button again.
-    run.launcher.handle(Event::GetLauncher);
+    run.launcher.handle(Event::GetLauncher(offer));
     let shown = run.until("the failed download", |screen| {
         screen
             .more
@@ -794,7 +803,7 @@ fn a_newer_launcher_is_announced_and_downloaded_on_a_click() {
         launcher.line.as_deref(),
         Some("127.0.0.1 is unreachable. Check your network.")
     );
-    assert_eq!(launcher.action, LauncherAction::Get(7));
+    assert_eq!(launcher.action, get);
 }
 
 /// A clear deletes what is left of downloads, so the newer launcher's download and a clear never
@@ -845,17 +854,26 @@ fn the_newer_launchers_download_and_a_clear_wait_for_each_other() {
     };
     let shown = |screen: &Screen| {
         let launcher = screen.more.updates.new_launcher.as_ref();
-        launcher.map(|launcher| (launcher.line.clone(), launcher.failed, launcher.action))
+        launcher.map(|launcher| {
+            (
+                launcher.line.clone(),
+                launcher.failed,
+                launcher.action.clone(),
+            )
+        })
     };
-    run.until("CLEAR is free", |screen| {
-        is_free(screen) && shown(screen) == Some((None, false, LauncherAction::Get(7)))
+    let free = run.until("CLEAR is free", |screen| {
+        is_free(screen) && matches!(shown(screen), Some((None, false, LauncherAction::Get(_))))
     });
+    let Some((_, _, LauncherAction::Get(offer))) = shown(&free) else {
+        unreachable!("waited for it");
+    };
 
     // Both clicks wait in line before the clear begins, so its end comes after the second.
     let held = HOLD.lock();
     run.launcher.handle(Event::StartMaximized(true));
     run.launcher.handle(Event::ClearStorage(StorageClear::Logs));
-    run.launcher.handle(Event::GetLauncher);
+    run.launcher.handle(Event::GetLauncher(offer.clone()));
     drop(held);
     let clearing = run.until("the clear", |screen| screen.storage.clearing.is_some());
     assert_eq!(
@@ -872,14 +890,14 @@ fn the_newer_launchers_download_and_a_clear_wait_for_each_other() {
     });
     assert_eq!(
         shown(&cleared),
-        Some((None, false, LauncherAction::Get(7))),
+        Some((None, false, LauncherAction::Get(offer.clone()))),
         "a download began beside the clear"
     );
     assert!(!log.exists());
 
     run.until("CLEAR is free again", is_free);
     write_log();
-    run.launcher.handle(Event::GetLauncher);
+    run.launcher.handle(Event::GetLauncher(offer));
     let busy = run.until("the download", |screen| {
         shown(screen).is_some_and(|(_, _, action)| action == LauncherAction::Cancel)
     });
