@@ -351,3 +351,110 @@ fn scratch_missing() -> PathBuf {
     let scratch = Scratch::new("install-missing");
     scratch.path().join("there-is-no-file")
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_started_through_the_preload_shim_is_replaceable_at_its_path() {
+    use aws_lc_rs::digest;
+
+    use crate::engine::fetch::Sha256;
+
+    let scratch = Scratch::new("install-shim");
+    let path = stand_in(&scratch, "app", "Sixstar.AppImage");
+    let mut elf: Vec<u8> = vec![0; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    elf[6] = 1;
+    elf[8..11].copy_from_slice(b"AI\x02");
+    for (index, byte) in elf[12..].iter_mut().enumerate() {
+        *byte = u8::try_from(index % 251).unwrap();
+    }
+    let mut named = elf.clone();
+    named.extend_from_slice(b"squashfs with the desktop file and the icon");
+    fs::write(&path, &named).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut copied = elf.clone();
+    copied[8..11].fill(0);
+    let copy = scratch.path().join("shim-copy");
+    fs::write(&copy, &copied).unwrap();
+    let exe = fs::File::open(&copy).unwrap();
+    let running =
+        crate::engine::update::install::from_exe(path.clone(), exe, Some(path.as_os_str()))
+            .unwrap();
+    assert_eq!(running.path(), path);
+    assert_eq!(
+        running.installation(),
+        Installation::Replaceable { path: path.clone() }
+    );
+    let expected: [u8; 32] = digest::digest(&digest::SHA256, &named)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        crate::engine::update::replace::sha_of(running.file()).unwrap(),
+        (u64::try_from(named.len()).unwrap(), Sha256::from(expected))
+    );
+    assert_eq!(
+        running.file().metadata().unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+
+    // Without the shim's redirection another file of the same bytes at the path is not the
+    // running file.
+    let normal_copy = scratch.path().join("normal-copy");
+    fs::write(&normal_copy, &named).unwrap();
+    let exe = fs::File::open(&normal_copy).unwrap();
+    let normal = crate::engine::update::install::from_exe(path.clone(), exe, None).unwrap();
+    assert_eq!(normal.installation(), unclear(&path, Unclear::PathChanged));
+
+    // Under the shim, a path that now holds another program is a real mismatch.
+    let other_app = scratch.path().join("other/Sixstar.AppImage");
+    fs::create_dir_all(other_app.parent().unwrap()).unwrap();
+    let mut another = named.clone();
+    another[20] ^= 0xff;
+    fs::write(&other_app, &another).unwrap();
+    let copy_again = scratch.path().join("shim-copy-again");
+    fs::write(&copy_again, &copied).unwrap();
+    let exe = fs::File::open(&copy_again).unwrap();
+    let mismatched = crate::engine::update::install::from_exe(
+        other_app.clone(),
+        exe,
+        Some(other_app.as_os_str()),
+    )
+    .unwrap();
+    assert_eq!(
+        mismatched.installation(),
+        unclear(&other_app, Unclear::PathChanged)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_files_owner_is_asked_of_the_system_and_a_foreign_owner_replaces_nothing() {
+    let scratch = Scratch::new("install-owner");
+    let own = stand_in(&scratch, "own", "sixstar.exe");
+    let running = Running::at(&own).unwrap();
+    assert_eq!(
+        crate::engine::update::install::owner_is_self(running.path(), running.file()),
+        Some(true)
+    );
+    assert_eq!(
+        Running::at(&own).unwrap().installation(),
+        Installation::Replaceable { path: own.clone() }
+    );
+
+    // A file of the system's own account is not this account's, or its owner cannot be read:
+    // either way it does not count as ours.
+    let system = Path::new(r"C:\Windows\System32\kernel32.dll");
+    let system_running = Running::at(system).expect("read the system's own file");
+    assert_ne!(
+        crate::engine::update::install::owner_is_self(system_running.path(), system_running.file()),
+        Some(true)
+    );
+
+    // When the owner cannot be told, the query says so and the table counts the file as not ours,
+    // so nothing is replaced.
+    let unknown = scratch.path().join("there-is-no-file");
+    assert_eq!(crate::windows::file_owner_is_self(&unknown), None);
+}

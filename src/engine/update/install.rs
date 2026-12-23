@@ -13,9 +13,9 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 #[cfg(windows)]
-use std::os::windows::fs::OpenOptionsExt as _;
+use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
 
 #[cfg(windows)]
 pub(super) const SHARE_READ: u32 = 1;
@@ -115,19 +115,23 @@ pub enum Unclear {
 
 impl Running {
     /// Asks the system for this program's own file. On Linux that is `/proc/self/exe`, which is the
-    /// AppImage itself: nothing is mounted or unpacked.
+    /// AppImage itself: nothing is mounted or unpacked. A tool that starts AppImages, such as
+    /// AppImageLauncher, answers `readlink` with the AppImage's path and runs a copy of its ELF
+    /// part in memory: there the file at that path is the running program, taken as running only
+    /// when the copy in memory is that file's ELF part with its magic bytes cleared.
     pub fn current() -> io::Result<Self> {
         let path = std::env::current_exe()?;
         #[cfg(target_os = "linux")]
-        let file = File::open("/proc/self/exe")?;
+        {
+            let file = File::open("/proc/self/exe")?;
+            let redirected = std::env::var_os(crate::engine::host_environment::REDIRECT_APPIMAGE);
+            from_exe(path, file, redirected.as_deref())
+        }
         #[cfg(not(target_os = "linux"))]
-        let file = open_following(&path)?;
-        let identity = identity_of(&file)?;
-        Ok(Self {
-            path,
-            file,
-            identity,
-        })
+        {
+            let file = open_following(&path)?;
+            from_exe(path, file)
+        }
     }
 
     /// The file at `path`, taken as the running file: what a test hands in, and a caller that
@@ -146,6 +150,15 @@ impl Running {
     /// The path the program was started from.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A second handle on the same running file, at `path`.
+    pub(super) fn at_same(&self, path: PathBuf) -> io::Result<Self> {
+        Ok(Self {
+            path,
+            file: self.file.try_clone()?,
+            identity: self.identity,
+        })
     }
 
     /// Which installation this is, by the table.
@@ -177,7 +190,7 @@ impl Running {
             1
         };
         let owner_self = if names_running {
-            owner_is_self(&self.file).unwrap_or(false)
+            owner_is_self(&self.path, &self.file).unwrap_or(false)
         } else {
             true
         };
@@ -188,6 +201,136 @@ impl Running {
             owner_self,
             folder_writable,
             bundle: inside_bundle(&self.path),
+        }
+    }
+}
+
+/// What tells the running file at its path. Normally the file at the path is the running file
+/// itself; an AppImage starter that runs a copy in memory is believed only when the copy is the
+/// ELF part of the AppImage at that path with its magic bytes cleared.
+#[cfg(target_os = "linux")]
+pub(super) fn from_exe(
+    path: PathBuf,
+    exe: File,
+    redirected: Option<&std::ffi::OsStr>,
+) -> io::Result<Running> {
+    let exe_identity = identity_of(&exe)?;
+    if let Some(named) = shimmed_appimage(&path, &exe, redirected)? {
+        let identity = identity_of(&named)?;
+        return Ok(Running {
+            path,
+            file: named,
+            identity,
+        });
+    }
+    Ok(Running {
+        path,
+        file: exe,
+        identity: exe_identity,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn from_exe(path: PathBuf, exe: File) -> io::Result<Running> {
+    let identity = identity_of(&exe)?;
+    Ok(Running {
+        path,
+        file: exe,
+        identity,
+    })
+}
+
+/// The file at `path`, when `exe` is AppImageLauncher's in-memory copy of it: the environment
+/// names that path as the redirected AppImage, and the copy holds the file's ELF part with the
+/// three AppImage magic bytes at offset 8 cleared.
+#[cfg(target_os = "linux")]
+fn shimmed_appimage(
+    path: &Path,
+    exe: &File,
+    redirected: Option<&std::ffi::OsStr>,
+) -> io::Result<Option<File>> {
+    if redirected != Some(path.as_os_str()) {
+        return Ok(None);
+    }
+    let Some(named) = open_plain(path)? else {
+        return Ok(None);
+    };
+    Ok(is_shim_copy(exe, &named)?.then_some(named))
+}
+
+/// Whether `exe` is a copy of the AppImage `named`: its ELF part with the marker cleared.
+#[cfg(target_os = "linux")]
+fn is_shim_copy(exe: &File, named: &File) -> io::Result<bool> {
+    let exe_len = exe.metadata()?.len();
+    let named_len = named.metadata()?.len();
+    if exe_len < 12 || named_len < exe_len {
+        return Ok(false);
+    }
+    let mut exe_head = [0_u8; 12];
+    let mut named_head = [0_u8; 12];
+    read_exact_at(exe, &mut exe_head, 0)?;
+    read_exact_at(named, &mut named_head, 0)?;
+    // AppImages carry `AI` and the type at bytes 8 to 10; the copy has those three bytes cleared.
+    if exe_head[8..11] != [0, 0, 0]
+        || named_head[8] != b'A'
+        || named_head[9] != b'I'
+        || named_head[10] == 0
+    {
+        return Ok(false);
+    }
+    if exe_head[..8] != named_head[..8] || exe_head[11] != named_head[11] {
+        return Ok(false);
+    }
+    let mut exe_chunk = vec![0_u8; 64 << 10];
+    let mut named_chunk = vec![0_u8; 64 << 10];
+    let mut offset = 12_u64;
+    while offset < exe_len {
+        let want = usize::try_from((exe_len - offset).min(64 << 10)).unwrap_or(0);
+        read_exact_at(exe, &mut exe_chunk[..want], offset)?;
+        read_exact_at(named, &mut named_chunk[..want], offset)?;
+        if exe_chunk[..want] != named_chunk[..want] {
+            return Ok(false);
+        }
+        offset += want as u64;
+    }
+    Ok(true)
+}
+
+/// Reads `buffer.len()` bytes of `file` at `offset`.
+#[cfg(target_os = "linux")]
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    let mut done = 0_usize;
+    while done < buffer.len() {
+        let read = read_at(file, &mut buffer[done..], offset + done as u64)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the file ended before its size said",
+            ));
+        }
+        done += read;
+    }
+    Ok(())
+}
+
+/// Reads a block at `offset` from the start of the file.
+#[cfg(unix)]
+pub(super) fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    loop {
+        match file.read_at(buffer, offset) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
+/// Reads a block at `offset` from the start of the file.
+#[cfg(windows)]
+pub(super) fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    loop {
+        match file.seek_read(buffer, offset) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
         }
     }
 }
@@ -387,27 +530,46 @@ pub(super) fn path_identity(path: &Path) -> io::Result<Option<Identity>> {
     }
 }
 
-/// Opens `path` for reading only when it is a plain file, without following a link at it.
-pub(super) fn open_plain(path: &Path) -> io::Result<Option<File>> {
+/// What lies at a path, without following a link there.
+pub(super) enum Entry {
+    /// Nothing lies at the path.
+    Missing,
+    /// A plain file lies there, opened for reading.
+    Plain(File),
+    /// A link, a folder, a device or anything else that is not a plain file lies there.
+    Other,
+}
+
+/// Says what lies at `path` without following a link: a plain file is opened for reading, and
+/// anything that is not a plain file is never opened.
+pub(super) fn entry_at(path: &Path) -> io::Result<Entry> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() => return Ok(None),
+        Ok(metadata) if !metadata.is_file() => return Ok(Entry::Other),
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Entry::Missing),
         Err(error) => return Err(error),
     }
     let file = match open_nofollow(path) {
         Ok(file) => file,
         #[cfg(unix)]
         Err(error) if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
-            return Ok(None);
+            return Ok(Entry::Other);
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Entry::Missing),
         Err(error) => return Err(error),
     };
     if !file.metadata()?.is_file() {
-        return Ok(None);
+        return Ok(Entry::Other);
     }
-    Ok(Some(file))
+    Ok(Entry::Plain(file))
+}
+
+/// Opens `path` for reading only when it is a plain file, without following a link at it.
+pub(super) fn open_plain(path: &Path) -> io::Result<Option<File>> {
+    match entry_at(path)? {
+        Entry::Plain(file) => Ok(Some(file)),
+        Entry::Missing | Entry::Other => Ok(None),
+    }
 }
 
 #[cfg(unix)]
@@ -457,19 +619,14 @@ fn links_of(file: &File) -> Option<u64> {
 }
 
 #[cfg(unix)]
-fn owner_is_self(file: &File) -> Option<bool> {
+pub(super) fn owner_is_self(_path: &Path, file: &File) -> Option<bool> {
     let metadata = file.metadata().ok()?;
     Some(metadata.uid() == rustix::process::geteuid().as_raw())
 }
 
 #[cfg(windows)]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the Unix body reads the file's owner and may fail; the caller keeps one shape"
-)]
-fn owner_is_self(_file: &File) -> Option<bool> {
-    // Windows decides who may write by the folder's ACLs, which the folder row below asks.
-    Some(true)
+pub(super) fn owner_is_self(path: &Path, _file: &File) -> Option<bool> {
+    crate::windows::file_owner_is_self(path)
 }
 
 #[cfg(unix)]

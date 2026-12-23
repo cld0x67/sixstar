@@ -23,7 +23,6 @@ use super::*;
 use crate::engine::fetch::{Cancel, Conduct, Sha256};
 use crate::engine::list::{CardMaker, Lists};
 use crate::engine::state::{DataFolder, Folders, Settings, State};
-#[cfg(unix)]
 use crate::engine::update::CleanError;
 use crate::engine::update::replace::record;
 use crate::engine::update::replace::{Step, hook, take_lock};
@@ -36,6 +35,7 @@ use crate::engine::update::{
 const ROOT: &str = "SIXSTAR_UPDATE_ROOT";
 const DOOR: &str = "SIXSTAR_UPDATE_DOOR";
 const STEP: &str = "SIXSTAR_UPDATE_STEP";
+const COPY: &str = "SIXSTAR_UPDATE_COPY";
 #[cfg(unix)]
 const LAUNCH_ROOT: &str = "SIXSTAR_LAUNCH_ROOT";
 #[cfg(unix)]
@@ -210,6 +210,14 @@ fn launcher_file(name: &str, bytes: &[u8]) -> Value {
     })
 }
 
+/// The list entry that names the file `name` with `bytes` for this system.
+fn launcher_entry(name: &str, bytes: &[u8]) -> Value {
+    json!({
+        "system": SYSTEM_NAME,
+        "file": launcher_file(name, bytes),
+    })
+}
+
 /// A task of the replacement test: a launcher that offers `new_bytes` as `version` in list `serial`.
 struct Stage {
     place: Place,
@@ -236,7 +244,7 @@ impl Stage {
         let built_in = list(10).to_string();
         let mut value = list(11);
         value["launcher"]["version"] = json!("0.2.0");
-        value["launcher"]["files"] = json!([launcher_file(&file_name, new_bytes)]);
+        value["launcher"]["files"] = json!([launcher_entry(&file_name, new_bytes)]);
         let list_bytes = value.to_string().into_bytes();
         let signature = key.sign(&list_bytes);
         let mut lists = Lists::open_from(&place.config, &key.public, &built_in).unwrap();
@@ -283,7 +291,7 @@ impl Stage {
         self.host.put(&file_name, new_bytes);
         let mut value = list(serial);
         value["launcher"]["version"] = json!(version);
-        value["launcher"]["files"] = json!([launcher_file(&file_name, new_bytes)]);
+        value["launcher"]["files"] = json!([launcher_entry(&file_name, new_bytes)]);
         let bytes = value.to_string().into_bytes();
         let signature = self.key.sign(&bytes);
         let mut lists =
@@ -347,6 +355,7 @@ fn stopped_record(place: &Place) -> record::Record {
         temporary: record::Name(
             crate::engine::update::replace::temporary_name(&place.launcher).unwrap(),
         ),
+        staging: None,
         new_version: "0.2.0".to_owned(),
         new_sha256: sha256(&script("new")),
         aside: None,
@@ -415,6 +424,8 @@ fn step_name(step: Step) -> &'static str {
         Step::Backup => "backup",
         #[cfg(not(windows))]
         Step::Linked => "linked",
+        #[cfg(not(windows))]
+        Step::BackupCopy => "backup_copy",
         Step::BeforeSwap => "before_swap",
         #[cfg(windows)]
         Step::Aside => "aside",
@@ -435,6 +446,8 @@ fn step_from_name(name: &str) -> Step {
         "backup" => Step::Backup,
         #[cfg(not(windows))]
         "linked" => Step::Linked,
+        #[cfg(not(windows))]
+        "backup_copy" => Step::BackupCopy,
         "before_swap" => Step::BeforeSwap,
         #[cfg(windows)]
         "aside" => Step::Aside,
@@ -447,12 +460,25 @@ fn step_from_name(name: &str) -> Step {
 
 /// Stops the replacement dead at `step` in a child process, as a power cut would.
 fn kill_at(stage: &Stage, step: Step) -> process::Output {
+    kill_at_with(stage, step, false)
+}
+
+/// Like [`kill_at`], on a drive that makes no hard links.
+#[cfg(not(windows))]
+fn kill_at_copy(stage: &Stage, step: Step) -> process::Output {
+    kill_at_with(stage, step, true)
+}
+
+fn kill_at_with(stage: &Stage, step: Step, copy: bool) -> process::Output {
     stage.write_feed();
     let mut command = child_test("engine::update::tests::replace::stops_at_a_step");
     command
         .env(ROOT, stage.place.scratch.path())
         .env(DOOR, stage.door.to_string())
         .env(STEP, step_name(step));
+    if copy {
+        command.env(COPY, "1");
+    }
     let output = output_within(&mut command, Duration::from_secs(90));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -630,7 +656,7 @@ fn a_newer_list_that_names_the_same_file_still_replaces() {
     let mut value = list(12);
     value["launcher"]["version"] = json!("0.2.0");
     value["launcher"]["news"] = json!("The same launcher, a newer list.");
-    value["launcher"]["files"] = json!([launcher_file(&file_name, &stage.new_bytes)]);
+    value["launcher"]["files"] = json!([launcher_entry(&file_name, &stage.new_bytes)]);
     let bytes = value.to_string().into_bytes();
     let signature = stage.key.sign(&bytes);
     let mut lists =
@@ -1240,8 +1266,14 @@ fn stops_at_a_step() {
     let data_folder = state.judge().expect("judge the data folder");
     let launcher = root.join("app").join(app_name());
     let running = Running::at(&launcher).unwrap();
+    #[cfg(not(windows))]
+    let copy = env::var_os(COPY).is_some();
     let done = hook::during(
         move |step, _| {
+            #[cfg(not(windows))]
+            if copy && step == Step::Linked {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
             if step == kill {
                 process::abort();
             }
@@ -1323,7 +1355,14 @@ fn a_kill_between_the_two_renames_puts_the_old_file_back_from_the_backup() {
     let backup = place.backup_path();
     assert_eq!(fs::read(&backup).unwrap(), script("old"));
     let running = Running::at(&backup).unwrap();
-    window_started(&place.config, &running).unwrap();
+    let running = window_started(&place.config, &running).unwrap();
+    assert_eq!(running.path(), &place.launcher);
+    assert_eq!(
+        running.installation(),
+        Installation::Replaceable {
+            path: place.launcher.clone()
+        }
+    );
     assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
     assert!(!backup.exists());
     assert!(!place.temp_path().exists());
@@ -1877,4 +1916,115 @@ fn a_link_at_a_stopped_runs_temporary_name_is_left_and_its_record_kept() {
     );
     assert_eq!(fs::read(place.backup_path()).unwrap(), script("old"));
     assert!(place.record_file().exists());
+}
+
+#[test]
+fn a_link_or_folder_at_the_recorded_path_is_left_with_the_backup_and_record() {
+    let kinds: &[&str] = if cfg!(unix) {
+        &["symlink", "folder", "socket"]
+    } else {
+        &["folder"]
+    };
+    for kind in kinds {
+        let stage = Stage::new(&format!("path-not-plain-{kind}"));
+        let place = &stage.place;
+        let record = stopped_record(place);
+        let backup = place.backup_path();
+        fs::copy(&place.launcher, &backup).unwrap();
+        fs::remove_file(&place.launcher).unwrap();
+        let victim = place.scratch.path().join("victim");
+        fs::write(&victim, b"keep me").unwrap();
+        #[cfg(unix)]
+        let _listener = match *kind {
+            "symlink" => {
+                symlink(&victim, &place.launcher).unwrap();
+                None
+            }
+            "folder" => {
+                fs::create_dir_all(&place.launcher).unwrap();
+                None
+            }
+            "socket" => Some(
+                std::os::unix::net::UnixListener::bind(&place.launcher).expect("bind a socket"),
+            ),
+            other => panic!("unknown kind {other}"),
+        };
+        #[cfg(not(unix))]
+        match *kind {
+            "folder" => fs::create_dir_all(&place.launcher).unwrap(),
+            other => panic!("unknown kind {other}"),
+        }
+        record::write(&place.config, &record).unwrap();
+        let running = Running::at(&backup).expect("the old launcher started from its backup");
+        let result = window_started(&place.config, &running);
+        assert!(
+            matches!(&result, Err(CleanError::Left { path }) if path == &place.launcher),
+            "{kind}: {result:?}"
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"keep me", "{kind}");
+        assert_eq!(fs::read(&backup).unwrap(), script("old"), "{kind}");
+        assert!(place.record_file().exists(), "{kind}");
+        let kept = fs::symlink_metadata(&place.launcher).unwrap();
+        match *kind {
+            "symlink" => {
+                #[cfg(unix)]
+                assert!(kept.file_type().is_symlink(), "{kind}");
+            }
+            "folder" => assert!(kept.is_dir(), "{kind}"),
+            "socket" => {
+                #[cfg(unix)]
+                assert!(
+                    std::os::unix::fs::FileTypeExt::is_socket(&kept.file_type()),
+                    "{kind}"
+                );
+            }
+            other => panic!("unknown kind {other}"),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kill_during_the_backup_copy_never_leaves_a_half_file_under_the_backup_name() {
+    let stage = Stage::new("kill-backup-copy");
+    let place = &stage.place;
+    let mut staging_name = place.backup_name();
+    staging_name.push(".part");
+    let staging = place.app.join(staging_name);
+    kill_at_copy(&stage, Step::BackupCopy);
+    assert!(
+        !place.backup_path().exists(),
+        "a file lies under the backup's name"
+    );
+    assert!(staging.exists());
+    let running = Running::at(&place.launcher).expect("the old launcher is at its path");
+    window_started(&place.config, &running).expect("clean up");
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    assert!(!place.record_file().exists());
+}
+
+#[test]
+fn a_window_start_gives_back_the_running_file_at_the_restored_path() {
+    let stage = Stage::new("clean-restore-running");
+    let place = &stage.place;
+    let record = stopped_record(place);
+    let backup = place.backup_path();
+    fs::copy(&place.launcher, &backup).unwrap();
+    fs::remove_file(&place.launcher).unwrap();
+    record::write(&place.config, &record).unwrap();
+    let running = Running::at(&backup).expect("the old launcher started from its backup");
+    let running = window_started(&place.config, &running).expect("clean up");
+    assert_eq!(running.path(), &place.launcher);
+    assert_eq!(
+        running.installation(),
+        Installation::Replaceable {
+            path: place.launcher.clone()
+        }
+    );
+    let replaced = stage
+        .replace_running(&running)
+        .expect("the next click replaces");
+    assert_eq!(replaced.path, place.launcher);
+    assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
 }

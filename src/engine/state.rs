@@ -160,7 +160,8 @@ impl State {
     /// (on Windows and macOS the config claim is a lock file in the config folder, so it makes
     /// that folder and may leave its lock file there). A config folder that is there is opened to
     /// its user alone before the settings are read, because its mode can also keep this user out
-    /// of them.
+    /// of them. A config folder another launcher is closing is waited for a short, bounded time
+    /// before the start is refused as in use, so a relaunched launcher opens at once.
     pub fn open(folders: Folders) -> Result<Self, StartError> {
         Self::open_holding(folders, None)
     }

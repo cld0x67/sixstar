@@ -13,22 +13,24 @@ pub(super) mod record;
 
 pub use cleanup::{CleanError, RetireError, first_usable_state, window_started};
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(not(windows))]
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 #[cfg(unix)]
-use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _, PermissionsExt as _};
-#[cfg(windows)]
-use std::os::windows::fs::FileExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
 use aws_lc_rs::digest;
 
 use super::Updates;
-use super::install::{Identity, Installation, Running, identity_of, open_plain, path_identity};
+use super::install::{
+    Identity, Installation, Running, identity_of, open_plain, path_identity, read_at,
+};
 use super::launcher::{self, LauncherError};
 use super::versions::{OWN_VERSION, SYSTEM, is_newer};
 use crate::engine::fetch::{Cancel, Progress, Sha256};
@@ -165,6 +167,9 @@ pub(super) enum Step {
     /// The backup link is about to be made: an error here counts as its failure.
     #[cfg(not(windows))]
     Linked,
+    /// The backup is being copied under its staging name, before it takes the backup's name.
+    #[cfg(not(windows))]
+    BackupCopy,
     /// Just before the swap, after the old file was checked at its path once more.
     BeforeSwap,
     /// Windows: the old file was renamed to its backup or aside name, before the new one takes
@@ -316,26 +321,6 @@ pub(super) fn sha_of(file: &File) -> io::Result<(u64, Sha256)> {
     Ok((offset, Sha256::from(digest)))
 }
 
-#[cfg(unix)]
-fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
-    loop {
-        match file.read_at(buffer, offset) {
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            other => return other,
-        }
-    }
-}
-
-#[cfg(windows)]
-fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
-    loop {
-        match file.seek_read(buffer, offset) {
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            other => return other,
-        }
-    }
-}
-
 /// Returns once the folder's own list of names is on the disk, a rename in it included. On macOS
 /// and Windows a folder cannot be flushed; the files' bytes are on the disk by then.
 #[cfg_attr(
@@ -405,8 +390,8 @@ fn make_renamable(path: &Path) -> io::Result<()> {
 }
 
 /// The backup name that is free beside `path`: `<name>.old`, then `<name>.old.1` and so on, as
-/// `state.rs` takes another name beside a person's own file. A foreign file of a name is left
-/// alone.
+/// `state.rs` takes another name beside a person's own file. A foreign file of a name, or of the
+/// name a copy of the backup is made under, is left alone.
 pub(super) fn choose_backup_name(folder: &Path, path: &Path) -> io::Result<OsString> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(ErrorKind::InvalidInput, "the launcher's path has no name")
@@ -418,10 +403,13 @@ pub(super) fn choose_backup_name(folder: &Path, path: &Path) -> io::Result<OsStr
         if counter > 0 {
             candidate.push(format!(".{counter}"));
         }
-        match fs::symlink_metadata(folder.join(&candidate)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(candidate),
-            Err(error) => return Err(error),
-            Ok(_) => {}
+        let free = |name: PathBuf| match fs::symlink_metadata(name) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+            Ok(_) => Ok(false),
+        };
+        if free(folder.join(&candidate))? && free(folder.join(backup_staging_name(&candidate)))? {
+            return Ok(candidate);
         }
         counter = counter
             .checked_add(1)
@@ -433,6 +421,14 @@ pub(super) fn choose_backup_name(folder: &Path, path: &Path) -> io::Result<OsStr
                 )
             })?;
     }
+}
+
+/// The name a copy of the backup named `backup` is made under before it takes that name: the
+/// backup's name with `.part` after it.
+pub(super) fn backup_staging_name(backup: &OsStr) -> OsString {
+    let mut name = backup.to_os_string();
+    name.push(".part");
+    name
 }
 
 /// The fixed temporary name of ours beside `path`: `<name>.new`.
@@ -527,6 +523,7 @@ fn pending_elsewhere(record: &record::Record) -> io::Result<bool> {
     for name in [
         Some(record.temporary_path(folder)),
         Some(record.backup_path(folder)),
+        record.staging_path(folder),
         record.aside_path(folder),
     ]
     .into_iter()
@@ -616,6 +613,17 @@ impl Updates {
                     })?,
                     Found::Other => return Err(ReplaceError::TemporaryTaken { path: old_temp }),
                 }
+                if let Some(old_staging) = old.staging_path(&folder) {
+                    match look(&old_staging).map_err(|source| {
+                        step_error(ReplaceStep::Backup, old_staging.clone(), source)
+                    })? {
+                        // A partial backup copy a stopped run left under its staging name is ours.
+                        Found::Plain => remove_plain(&old_staging).map_err(|source| {
+                            step_error(ReplaceStep::Backup, old_staging.clone(), source)
+                        })?,
+                        Found::Missing | Found::Other => {}
+                    }
+                }
                 // An aside left by an earlier update that never retired its backup is removed
                 // before a newer update takes its place, so no displaced file stays unnamed.
                 if let Some(old_aside) = old.aside_path(&folder) {
@@ -698,6 +706,10 @@ impl Updates {
                 return Err(ReplaceError::TemporaryTaken { path: temp_path });
             }
         }
+        #[cfg(not(windows))]
+        let staging = Some(record::Name(backup_staging_name(&backup)));
+        #[cfg(windows)]
+        let staging = None;
         #[cfg_attr(
             windows,
             expect(
@@ -712,6 +724,7 @@ impl Updates {
             old_sha256,
             backup: record::Name(backup),
             temporary: record::Name(temporary),
+            staging,
             new_version: version.clone(),
             new_sha256: clicked.sha256,
             aside,
@@ -801,17 +814,18 @@ impl Updates {
                 verify_running(&path, running)?;
                 let mut backup_path = record.backup_path(&folder);
                 loop {
-                    match make_backup(&path, &backup_path, old_sha256) {
+                    let staging_path = folder.join(backup_staging_name(&record.backup.0));
+                    match make_backup(&path, &backup_path, &staging_path, old_sha256) {
                         Ok(()) => {
                             made.backup_made = Some(backup_path.clone());
                             break;
                         }
                         Err(BackupFailure::Taken) => {
-                            record.backup = record::Name(
-                                choose_backup_name(&folder, &path).map_err(|source| {
-                                    step_error(ReplaceStep::Backup, folder.clone(), source)
-                                })?,
-                            );
+                            let name = choose_backup_name(&folder, &path).map_err(|source| {
+                                step_error(ReplaceStep::Backup, folder.clone(), source)
+                            })?;
+                            record.staging = Some(record::Name(backup_staging_name(&name)));
+                            record.backup = record::Name(name);
                             record::write(&config, &record).map_err(|source| {
                                 step_error(ReplaceStep::Record, record::path_in(&config), source)
                             })?;
@@ -888,6 +902,10 @@ impl Updates {
 
 /// Starts the file at the recorded path as a program of its own that outlives this one, with the
 /// cleaned environment of [`host_environment`]. Says whether it started.
+///
+/// Call it as the window starts the new file and then closes: the new program's `State::open`
+/// waits a short, bounded time for this process to let go of the config folder's claim while the
+/// window closes and its `State` is dropped. Waiting for a game or a download is the caller's part.
 ///
 /// # Errors
 ///
@@ -1046,9 +1064,15 @@ enum BackupFailure {
 }
 
 /// Takes a second name for the file at `from` at `to`: a hard link where the drive makes one, a
-/// checked copy where it does not, as a stick formatted without links.
+/// checked copy made under `staging` where it does not, as a stick formatted without links. The
+/// backup's name holds a file only once the copy is whole.
 #[cfg(not(windows))]
-fn make_backup(from: &Path, to: &Path, old_sha256: Sha256) -> Result<(), BackupFailure> {
+fn make_backup(
+    from: &Path,
+    to: &Path,
+    staging: &Path,
+    old_sha256: Sha256,
+) -> Result<(), BackupFailure> {
     let linked = hook::at(Step::Linked, to).and_then(|()| fs::hard_link(from, to));
     match linked {
         Ok(()) => return Ok(()),
@@ -1065,20 +1089,19 @@ fn make_backup(from: &Path, to: &Path, old_sha256: Sha256) -> Result<(), BackupF
         }
         Err(error) => return Err(BackupFailure::Failed(error)),
     }
-    copy_backup(from, to, old_sha256).map_err(|failure| match failure {
-        BackupFailure::Taken => BackupFailure::Taken,
-        BackupFailure::Failed(error) => BackupFailure::Failed(error),
-    })
+    copy_backup(from, staging, to, old_sha256)
 }
 
-/// Copies the file at `from` to a new file at `to`, keeping its bytes and, on Unix, its mode.
+/// Copies the file at `from` into a new file at `staging`, checks its bytes against `want`, and
+/// then puts it at `to` without replacing anything that lies there. A kill leaves the partial copy
+/// under `staging`, never under the backup's name.
 #[cfg(not(windows))]
-fn copy_backup(from: &Path, to: &Path, want: Sha256) -> Result<(), BackupFailure> {
+fn copy_backup(from: &Path, staging: &Path, to: &Path, want: Sha256) -> Result<(), BackupFailure> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut output = match options.open(to) {
+    let mut output = match options.open(staging) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             return Err(BackupFailure::Taken);
@@ -1089,6 +1112,7 @@ fn copy_backup(from: &Path, to: &Path, want: Sha256) -> Result<(), BackupFailure
         let mut input = open_plain(from)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "the running file vanished"))?;
         io::copy(&mut input, &mut output)?;
+        hook::at(Step::BackupCopy, staging)?;
         #[cfg(unix)]
         if let Ok(metadata) = fs::symlink_metadata(from)
             && output.set_permissions(metadata.permissions()).is_err()
@@ -1105,13 +1129,40 @@ fn copy_backup(from: &Path, to: &Path, want: Sha256) -> Result<(), BackupFailure
         }
         Ok(())
     })();
+    drop(output);
     if let Err(error) = copied {
-        drop(output);
         // The file is this run's own: it was made with `create_new`.
-        drop(remove_plain(to));
+        drop(remove_plain(staging));
         return Err(BackupFailure::Failed(error));
     }
+    if let Err(failure) = publish_backup(staging, to) {
+        return match remove_plain(staging) {
+            Ok(()) => Err(failure),
+            Err(error) => Err(BackupFailure::Failed(error)),
+        };
+    }
     Ok(())
+}
+
+/// Puts the staged copy at `to`, and fails with `Taken` when a file lies there now, so that a
+/// foreign file that appeared under the backup's name is never replaced.
+#[cfg(not(windows))]
+fn publish_backup(staging: &Path, to: &Path) -> Result<(), BackupFailure> {
+    match renameat_with(CWD, staging, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        // Not every file system takes the flag: look once, then rename.
+        Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS | rustix::io::Errno::NOTSUP) => {
+            match fs::symlink_metadata(to) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    fs::rename(staging, to).map_err(BackupFailure::Failed)
+                }
+                Err(error) => Err(BackupFailure::Failed(error)),
+                Ok(_) => Err(BackupFailure::Taken),
+            }
+        }
+        Err(rustix::io::Errno::EXIST) => Err(BackupFailure::Taken),
+        Err(error) => Err(BackupFailure::Failed(error.into())),
+    }
 }
 
 /// What this run made, for removing when a later step fails.
@@ -1158,6 +1209,20 @@ impl Made {
         drop(remove_plain(&record::temp_path_in(&self.config)));
         if !self.record_written {
             return;
+        }
+        if let Some(folder) = record.path.parent()
+            && let Some(staging) = record.staging_path(folder)
+        {
+            match look(&staging) {
+                Ok(Found::Missing) => {}
+                Ok(Found::Plain) => {
+                    if remove_plain(&staging).is_err() {
+                        left = true;
+                    }
+                }
+                // Anything else under the staging name is left for the record's cleanup to report.
+                Ok(Found::Other) | Err(_) => left = true,
+            }
         }
         if self.moved_old.is_some() || (!old_at_path && self.backup_made.is_some()) || left {
             // Keep the record for the next window start to clean what could not be removed now.

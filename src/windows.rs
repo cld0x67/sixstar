@@ -36,6 +36,11 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
     DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
 };
+use windows::Win32::Security::{
+    EqualSid, GetFileSecurityW, GetLengthSid, GetSecurityDescriptorOwner, GetTokenInformation,
+    IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY, TokenOwner, TokenUser,
+};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
@@ -57,7 +62,7 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
@@ -67,7 +72,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
-use windows::core::{HRESULT, Interface, PCWSTR, PWSTR};
+use windows::core::{BOOL, HRESULT, Interface, PCWSTR, PWSTR};
 
 /// The messages a job posts to its completion port (`winnt.h`), of which the engine reads these.
 const NEW_PROCESS: u32 = 6;
@@ -700,6 +705,123 @@ fn root(hive: Hive) -> HKEY {
         Hive::CurrentUser => HKEY_CURRENT_USER,
         Hive::LocalMachine => HKEY_LOCAL_MACHINE,
     }
+}
+
+/// Whether the file at `path` is owned by this account: the owner SID is this process's user SID,
+/// or the default owner of its token (the Administrators group of an elevated administrator).
+/// `None` when the system does not tell.
+pub(crate) fn file_owner_is_self(path: &Path) -> Option<bool> {
+    let name = wide(path.as_os_str()).ok()?;
+    let owner = file_owner_sid(&name)?;
+    let (user, default_owner) = token_sids()?;
+    Some(sid_matches(&owner, &user) || sid_matches(&owner, &default_owner))
+}
+
+/// The owner SID of the file with the wide name `name`, copied out as it came.
+fn file_owner_sid(name: &[u16]) -> Option<Vec<u64>> {
+    let mut needed = 0_u32;
+    // SAFETY: the name is NUL-terminated and lives for the call; without a buffer Windows writes
+    // only the size the security descriptor needs.
+    let _ = unsafe {
+        GetFileSecurityW(
+            PCWSTR(name.as_ptr()),
+            OWNER_SECURITY_INFORMATION.0,
+            None,
+            0,
+            &raw mut needed,
+        )
+    };
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0_u64; usize::try_from(needed).ok()?.div_ceil(8)];
+    let mut filled = needed;
+    // SAFETY: `buffer` holds `needed` bytes; the name is NUL-terminated and lives for the call.
+    let got = unsafe {
+        GetFileSecurityW(
+            PCWSTR(name.as_ptr()),
+            OWNER_SECURITY_INFORMATION.0,
+            Some(PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast())),
+            needed,
+            &raw mut filled,
+        )
+    };
+    if !got.as_bool() {
+        return None;
+    }
+    let descriptor = PSECURITY_DESCRIPTOR(buffer.as_ptr().cast_mut().cast());
+    let mut owner = PSID(ptr::null_mut());
+    let mut defaulted = BOOL(0);
+    // SAFETY: `descriptor` holds the security descriptor just obtained; `owner` receives its
+    // owner SID.
+    unsafe { GetSecurityDescriptorOwner(descriptor, &raw mut owner, &raw mut defaulted) }.ok()?;
+    sid_copy(owner)
+}
+
+/// The user and default-owner SIDs of this process's token, copied out as they came.
+fn token_sids() -> Option<(Vec<u64>, Vec<u64>)> {
+    let mut token = HANDLE::default();
+    // SAFETY: no argument; a pseudo handle of this process, which needs no closing.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: `token` receives a new handle to this process's token, opened for query.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.ok()?;
+    // SAFETY: the token handle was just opened and nothing else closes it.
+    let token = unsafe { own(token) };
+    let token = handle(&token);
+    Some((token_sid(token, TokenUser)?, token_sid(token, TokenOwner)?))
+}
+
+/// The SID of the token's `class` information, copied out as it came.
+fn token_sid(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
+    let mut needed = 0_u32;
+    // SAFETY: the token is open for query; without a buffer Windows writes only the size needed.
+    drop(unsafe { GetTokenInformation(token, class, None, 0, &raw mut needed) });
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0_u64; usize::try_from(needed).ok()?.div_ceil(8)];
+    // SAFETY: `buffer` holds `needed` bytes; the token is open for query.
+    unsafe {
+        GetTokenInformation(
+            token,
+            class,
+            Some(buffer.as_mut_ptr().cast::<c_void>()),
+            needed,
+            &raw mut needed,
+        )
+    }
+    .ok()?;
+    // SAFETY: Windows filled a TOKEN_USER or TOKEN_OWNER at the start of `buffer`, aligned to a
+    // pointer by `u64`; both begin with the SID pointer.
+    let sid = unsafe { *buffer.as_ptr().cast::<PSID>() };
+    sid_copy(sid)
+}
+
+/// A copy of the valid SID `sid`, in `u64` words so that it stays aligned for the system's calls.
+fn sid_copy(sid: PSID) -> Option<Vec<u64>> {
+    // SAFETY: the caller hands in a SID pointer to a structure or descriptor that lives here.
+    if !unsafe { IsValidSid(sid) }.as_bool() {
+        return None;
+    }
+    // SAFETY: `sid` is valid, so its length can be asked.
+    let length = usize::try_from(unsafe { GetLengthSid(sid) }).ok()?;
+    let mut copy = vec![0_u64; length.div_ceil(8)];
+    // SAFETY: `copy` holds at least `length` bytes and `sid` points to `length` bytes of a valid
+    // SID; the two do not overlap.
+    unsafe { ptr::copy_nonoverlapping(sid.0.cast::<u8>(), copy.as_mut_ptr().cast::<u8>(), length) };
+    Some(copy)
+}
+
+/// Whether two SIDs copied by `sid_copy` are the same account or group.
+fn sid_matches(left: &[u64], right: &[u64]) -> bool {
+    // SAFETY: both are copies of valid SIDs, aligned by `u64` and alive for the call.
+    unsafe {
+        EqualSid(
+            PSID(left.as_ptr().cast_mut().cast()),
+            PSID(right.as_ptr().cast_mut().cast()),
+        )
+    }
+    .is_ok()
 }
 
 /// How a program run with administrator rights ended.

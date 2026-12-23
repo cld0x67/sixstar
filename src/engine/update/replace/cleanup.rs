@@ -14,7 +14,7 @@ use super::{
     Found, Lock, flush_folder, lock_path, look, path_identity, plain_sha, remove_plain, sha_of,
     take_lock,
 };
-use crate::engine::update::install::Running;
+use crate::engine::update::install::{Entry, Running, entry_at, identity_of};
 
 /// Why a fresh window start could not clean what a stopped replacement left.
 #[derive(Debug, thiserror::Error)]
@@ -59,60 +59,82 @@ fn clean_io(path: impl Into<PathBuf>, source: io::Error) -> CleanError {
 
 /// Cleans up what a stopped replacement left: a temporary file of ours and a record without a
 /// swap, by the record alone and never by a pattern. Called when a window starts, not by a helper
-/// command. A swap that happened keeps its backup and record until [`first_usable_state`].
+/// command. A swap that happened keeps its backup and record until [`first_usable_state`]. Gives
+/// back the running file as it now stands: at the recorded path when the backup was put back
+/// there, and unchanged otherwise.
 ///
 /// # Errors
 ///
-/// A [`CleanError`] when a name the record gives holds something that is not a plain file, or a
-/// file cannot be removed or put back.
-pub fn window_started(config: &Path, running: &Running) -> Result<(), CleanError> {
+/// A [`CleanError`] when a name the record gives holds something that is not a plain file, when
+/// the recorded path holds a link, a folder or a device, or a file cannot be removed or put back.
+pub fn window_started(config: &Path, running: &Running) -> Result<Running, CleanError> {
     // Without a record there is nothing to clean; a fresh start writes nothing into the config
     // folder, not even the lock file.
     match record::read(config) {
-        RecordRead::None | RecordRead::Unreadable(_) => return Ok(()),
+        RecordRead::None | RecordRead::Unreadable(_) => return same_running(running),
         RecordRead::Some(_) => {}
     }
     let _lock = match take_lock(config).map_err(|source| clean_io(lock_path(config), source))? {
         Lock::Held(lock) => lock,
         // Another launcher is replacing its file: its record and temporary are its own.
-        Lock::Busy => return Ok(()),
+        Lock::Busy => return same_running(running),
     };
     let record = match record::read(config) {
         // A record this launcher cannot read is never acted on.
-        RecordRead::None | RecordRead::Unreadable(_) => return Ok(()),
+        RecordRead::None | RecordRead::Unreadable(_) => return same_running(running),
         RecordRead::Some(record) => *record,
     };
     clean(config, &record, running)
 }
 
-fn clean(config: &Path, record: &Record, running: &Running) -> Result<(), CleanError> {
+/// Another handle on the same running file, at the same path.
+fn same_running(running: &Running) -> Result<Running, CleanError> {
+    running
+        .at_same(running.path().to_owned())
+        .map_err(|source| clean_io(running.path(), source))
+}
+
+fn clean(config: &Path, record: &Record, running: &Running) -> Result<Running, CleanError> {
     let Some(folder) = record.path.parent() else {
-        return Ok(());
+        return same_running(running);
     };
     let temp = record.temporary_path(folder);
     let backup = record.backup_path(folder);
-    let at_path = path_identity(&record.path).map_err(|source| clean_io(&record.path, source))?;
-    let running_at_path = at_path == Some(running.identity());
-    let path_sha = if at_path.is_some() {
-        if running_at_path {
-            Some(
-                sha_of(running.file())
-                    .map_err(|source| clean_io(&record.path, source))?
-                    .1,
-            )
-        } else {
-            plain_sha(&record.path)
-                .map_err(|source| clean_io(&record.path, source))?
-                .map(|(_, sha256)| sha256)
+    let at_path = match entry_at(&record.path).map_err(|source| clean_io(&record.path, source))? {
+        Entry::Missing => None,
+        // A link, a folder, a device or anything else that is not a plain file at the recorded
+        // path is not a missing path: it is left in place with the backup and the record.
+        Entry::Other => {
+            return Err(CleanError::Left {
+                path: record.path.clone(),
+            });
         }
-    } else {
-        None
+        Entry::Plain(file) => Some(file),
+    };
+    let at_path_identity = match &at_path {
+        Some(file) => Some(identity_of(file).map_err(|source| clean_io(&record.path, source))?),
+        None => None,
+    };
+    let running_at_path = at_path_identity == Some(running.identity());
+    let path_sha = match &at_path {
+        Some(_) if running_at_path => Some(
+            sha_of(running.file())
+                .map_err(|source| clean_io(&record.path, source))?
+                .1,
+        ),
+        Some(file) => Some(
+            sha_of(file)
+                .map_err(|source| clean_io(&record.path, source))?
+                .1,
+        ),
+        None => None,
     };
 
     if at_path.is_some() && path_sha == Some(record.new_sha256) {
         // The swap is done and the new file lies at the path: the backup stays until that
         // program's window calls `first_usable_state`.
-        return clean_when_new(config, record, folder, &temp, running, running_at_path);
+        clean_when_new(config, record, folder, &temp, running, running_at_path)?;
+        return same_running(running);
     }
 
     if at_path.is_none() {
@@ -122,6 +144,7 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<(), CleanE
             Found::Other => return Err(CleanError::Left { path: temp }),
             Found::Missing | Found::Plain => {}
         }
+        let mut restored_running = false;
         match look(&backup).map_err(|source| clean_io(&backup, source))? {
             Found::Missing => {}
             Found::Other => return Err(CleanError::Left { path: backup }),
@@ -132,6 +155,9 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<(), CleanE
                 if kept != Some(record.old_sha256) {
                     return Err(CleanError::Left { path: backup });
                 }
+                restored_running = path_identity(&backup)
+                    .map_err(|source| clean_io(&backup, source))?
+                    == Some(running.identity());
                 fs::rename(&backup, &record.path).map_err(|source| CleanError::Restore {
                     backup: backup.clone(),
                     path: record.path.clone(),
@@ -146,11 +172,19 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<(), CleanE
             remove_plain(&temp).map_err(|source| clean_io(&temp, source))?;
         }
         let aside_gone = clear_aside(record, folder, running).map_err(clean_aside)?;
+        let staging_gone = clear_staging(record, folder).map_err(clean_aside)?;
         flush_folder(folder).map_err(|source| clean_io(folder, source))?;
-        if aside_gone {
+        if aside_gone && staging_gone {
             record::remove(config).map_err(|source| clean_io(record::path_in(config), source))?;
         }
-        return Ok(());
+        let at = if restored_running {
+            record.path.clone()
+        } else {
+            running.path().to_owned()
+        };
+        return running
+            .at_same(at)
+            .map_err(|source| clean_io(running.path(), source));
     }
 
     // The path holds a plain file that is not the recorded new file.
@@ -163,11 +197,14 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<(), CleanE
                 look(&backup).map_err(|source| clean_io(&backup, source))?,
                 Found::Missing
             ) {
-                clear_aside(record, folder, running).map_err(clean_aside)?;
-                record::remove(config)
-                    .map_err(|source| clean_io(record::path_in(config), source))?;
+                let aside_gone = clear_aside(record, folder, running).map_err(clean_aside)?;
+                let staging_gone = clear_staging(record, folder).map_err(clean_aside)?;
+                if aside_gone && staging_gone {
+                    record::remove(config)
+                        .map_err(|source| clean_io(record::path_in(config), source))?;
+                }
             }
-            Ok(())
+            same_running(running)
         }
         Found::Other => Err(CleanError::Left { path: temp }),
         Found::Plain => {
@@ -195,14 +232,34 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<(), CleanE
                 Found::Other => keep_backup = !old_at_path,
             }
             remove_plain(&temp).map_err(|source| clean_io(&temp, source))?;
-            clear_aside(record, folder, running).map_err(clean_aside)?;
+            let aside_gone = clear_aside(record, folder, running).map_err(clean_aside)?;
+            let staging_gone = clear_staging(record, folder).map_err(clean_aside)?;
             flush_folder(folder).map_err(|source| clean_io(folder, source))?;
-            if !keep_backup {
+            if !keep_backup && aside_gone && staging_gone {
                 record::remove(config)
                     .map_err(|source| clean_io(record::path_in(config), source))?;
             }
-            Ok(())
+            same_running(running)
         }
+    }
+}
+
+/// Removes the staging file a record names (a copy of the backup being made), when a plain file
+/// lies there. Anything else under that name is left in place. Says whether it is gone.
+fn clear_staging(record: &Record, folder: &Path) -> Result<bool, AsideFailure> {
+    let Some(path) = record.staging_path(folder) else {
+        return Ok(true);
+    };
+    match look(&path).map_err(|source| AsideFailure::Io(path.clone(), source))? {
+        Found::Missing => return Ok(true),
+        Found::Other => return Err(AsideFailure::Left(path)),
+        Found::Plain => {}
+    }
+    match remove_plain(&path) {
+        Ok(()) => Ok(true),
+        #[cfg(windows)]
+        Err(error) if error.raw_os_error() == Some(super::SHARING_VIOLATION) => Ok(false),
+        Err(source) => Err(AsideFailure::Io(path, source)),
     }
 }
 
@@ -238,11 +295,12 @@ fn clean_when_new(
         }
     }
     let aside_gone = clear_aside(record, folder, running).map_err(clean_aside)?;
+    let staging_gone = clear_staging(record, folder).map_err(clean_aside)?;
     let backup_missing = matches!(
         look(&record.backup_path(folder)).map_err(|source| clean_io(folder, source))?,
         Found::Missing
     );
-    if backup_missing && aside_gone && running_at_path {
+    if backup_missing && aside_gone && staging_gone && running_at_path {
         // Nothing is left for this program's first usable state to retire.
         record::remove(config).map_err(|source| clean_io(record::path_in(config), source))?;
     }
@@ -298,6 +356,13 @@ fn clean_aside(failure: AsideFailure) -> CleanError {
 fn retire_aside(failure: AsideFailure) -> RetireError {
     match failure {
         AsideFailure::Left(path) => RetireError::Foreign { path },
+        AsideFailure::Io(path, source) => RetireError::Io { path, source },
+    }
+}
+
+fn retire_staging(failure: AsideFailure) -> RetireError {
+    match failure {
+        AsideFailure::Left(path) => RetireError::NotRegular { path },
         AsideFailure::Io(path, source) => RetireError::Io { path, source },
     }
 }
@@ -381,7 +446,8 @@ pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), Retire
         }
     }
     let aside_gone = clear_aside(&record, folder, running).map_err(retire_aside)?;
-    if !aside_gone {
+    let staging_gone = clear_staging(&record, folder).map_err(retire_staging)?;
+    if !aside_gone || !staging_gone {
         // The old process still holds its file: the record stays for the next window start.
         return Ok(());
     }

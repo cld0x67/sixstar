@@ -1843,6 +1843,7 @@ fn a_competing_launcher_writes_nothing_with_source_settings_present() {
     let first = open_judged(&folders).expect("the first launcher opens");
     let before = fs::read(folders.config.join("settings.json")).expect("the settings");
 
+    // A refused open waits out the bounded wait for a closing launcher (2 s).
     let error = State::open(folders.clone()).expect_err("the second launcher is refused");
     assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
     assert_eq!(
@@ -1863,6 +1864,7 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
     let data_before = entries(&folders.data);
     let settings_before = fs::read(folders.config.join("settings.json")).expect("the settings");
 
+    // Each refused open here waits out the bounded wait for a closing launcher (2 s).
     let error = State::open(folders.clone()).expect_err("the second launcher is refused");
     let StartError::ConfigInUse { path } = &error else {
         panic!("not refused as the config folder in use: {error:?}");
@@ -1978,6 +1980,24 @@ fn a_second_launcher_is_told_and_a_killed_one_lets_go() {
     drop(open_judged(&folders).expect("the killed launcher let go"));
 }
 
+/// A launcher started while another is closing waits a short, bounded time for the config claim:
+/// the new window after Relaunch opens at once instead of on "in use". The refused opens of the
+/// other tests here each wait that same bound out (2 s), which is why they take that long.
+#[test]
+fn a_new_launcher_waits_a_moment_for_the_closing_one_to_let_go() {
+    let root = scratch("relaunch-claim");
+    let folders = folders(&root);
+    let first = State::open(folders.clone()).expect("the first launcher opens");
+    let closing = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(first);
+    });
+    let second = State::open(folders).expect("the new launcher waits for the old one");
+    closing.join().expect("the closing launcher");
+    assert!(second.settings().game_folder.is_none());
+    drop(second);
+}
+
 #[test]
 fn the_config_claim_survives_the_folder_appearing_mid_run() {
     let root = scratch("claim-stability");
@@ -1985,6 +2005,7 @@ fn the_config_claim_survives_the_folder_appearing_mid_run() {
     let first = State::open(folders.clone()).expect("the first launcher opens");
     fs::create_dir_all(&folders.config).expect("create the config folder");
 
+    // A refused open waits out the bounded wait for a closing launcher (2 s).
     let error = State::open(folders).expect_err("the second launcher is refused");
     assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
     drop(first);
@@ -2000,6 +2021,7 @@ fn a_second_launcher_leaves_an_unreadable_settings_file_alone() {
     let broken = "{\"sandbox_off\": true, ";
     fs::write(&path, broken).expect("break the settings while the launcher runs");
 
+    // A refused open waits out the bounded wait for a closing launcher (2 s).
     let error = State::open(folders.clone()).expect_err("the second launcher is refused");
     assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
     assert_eq!(
@@ -2070,6 +2092,7 @@ fn a_second_process_sharing_the_config_folder_is_refused() {
         config: child_folders.config,
         data: root.join("parent-data"),
     };
+    // A refused open waits out the bounded wait for a closing launcher (2 s); the child is running.
     let error = State::open(folders.clone()).expect_err("the config folder is in use");
     assert!(matches!(error, StartError::ConfigInUse { .. }), "{error:?}");
     assert!(

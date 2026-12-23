@@ -61,6 +61,11 @@ pub(crate) struct Record {
     pub(crate) old_sha256: Sha256,
     pub(crate) backup: Name,
     pub(crate) temporary: Name,
+    /// The name a copy of the backup is made under before it takes `backup`'s name, where the
+    /// drive makes no hard links. A kill leaves the partial copy under this name, never under the
+    /// backup's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) staging: Option<Name>,
     pub(crate) new_version: String,
     pub(crate) new_sha256: Sha256,
     /// Windows: the name the swap moves the running file to while an older backup is kept.
@@ -78,6 +83,7 @@ impl Record {
             && self.path.file_name().is_some()
             && plain(&self.backup.0)
             && plain(&self.temporary.0)
+            && self.staging.as_ref().is_none_or(|name| plain(&name.0))
             && match (&self.aside, self.aside_sha256) {
                 (None, None) => true,
                 (Some(name), Some(_)) => plain(&name.0),
@@ -93,6 +99,11 @@ impl Record {
     /// The temporary file the record names beside its path.
     pub(crate) fn temporary_path(&self, folder: &Path) -> PathBuf {
         folder.join(&self.temporary.0)
+    }
+
+    /// The name a copy of the backup is made under beside its path, when the record names one.
+    pub(crate) fn staging_path(&self, folder: &Path) -> Option<PathBuf> {
+        self.staging.as_ref().map(|name| folder.join(&name.0))
     }
 
     /// The aside file the record names beside its path, when it names one.
