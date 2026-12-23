@@ -9,6 +9,7 @@ use super::saves::{SaveAction, SavesPage};
 use super::words;
 use crate::engine::list::{Control as SettingControl, DefaultValue, F10, Heading};
 use crate::engine::preset::{PresetOrigin, PresetSource};
+use crate::engine::state::SourcePart;
 
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,8 +415,8 @@ pub struct BuildCard {
     pub version: Option<String>,
     /// That version is on the computer.
     pub installed: bool,
-    /// What INSTALL or UPDATE downloads: the newest release its maker's repository offers, where it
-    /// differs from the installed one.
+    /// What INSTALL, UPDATE or GET IT downloads: the newest release its maker's repository or the
+    /// person's link offers, where it differs from the installed one or has not been installed yet.
     pub offer: Option<BuildOffer>,
     /// Installing or updating it asks first whether to take a build SixStar does not check.
     pub ask_first: bool,
@@ -444,11 +445,12 @@ impl BuildCard {
     }
 
     /// Whether Play can start it once it is chosen: larp's official release, which Play brings
-    /// itself, or an installed build the signed list names.
+    /// itself, a larp from the person's own repository in its place, or an installed build the
+    /// signed list names.
     #[must_use]
     pub fn can_start(&self) -> bool {
         match self.source {
-            BuildSource::Official => true,
+            BuildSource::Official | BuildSource::Link => true,
             BuildSource::Maker => self.installed,
             BuildSource::Unlisted => false,
         }
@@ -461,10 +463,14 @@ pub enum BuildSource {
     /// larp's official release, which Play itself downloads and checks against the signed list: it
     /// can always be chosen, and asks nothing.
     Official,
+    /// The larp of the repository link the person set in Settings > Sources, in larp's official
+    /// place while that link is set.
+    Link,
     /// Its maker's newest release in the repository the signed list in use names.
     Maker,
     /// The chosen build, which this computer is not offered: it cannot be installed or started, and
-    /// shows only while it is the chosen one.
+    /// shows only while it is the chosen one. An installation of a larp a removed link left behind
+    /// shows here too, removable.
     Unlisted,
 }
 
@@ -555,11 +561,7 @@ impl Section {
 
 /// The places whose part of the program is still to come, each with what it waits for. The window
 /// leaves out every way to them; a place comes back once it leaves this list.
-pub const TO_COME: [(Page, &str); 3] = [
-    (
-        Page::Settings(Section::Sources),
-        "adding download addresses, list hosts and a larp repository",
-    ),
+pub const TO_COME: [(Page, &str); 2] = [
     (
         Page::Settings(Section::KeyBindings),
         "driving the window with keys and pads of the person's choice",
@@ -586,6 +588,7 @@ pub struct More {
     pub proton: ProtonSettings,
     pub folders: FolderSettings,
     pub updates: UpdateSettings,
+    pub sources: SourceSettings,
     pub advanced: AdvancedSettings,
     pub window: WindowSettings,
     /// The control whose last change could not be saved, which says so beside it.
@@ -610,6 +613,12 @@ pub enum Spot {
     Graphics(usize),
     InterfaceSize,
     StartMaximized,
+    /// The Sources page's link field.
+    LarpSource,
+    /// The Sources page's address row of this part.
+    SourcePart(SourcePart),
+    /// The Sources page's list-host row.
+    SourceHosts,
     /// The section's "Back to recommended".
     Recommended(Section),
 }
@@ -732,13 +741,92 @@ pub struct ExtraFolder {
     pub problem: Option<String>,
 }
 
+/// One kind of source on the Sources page: a part of the signed list's downloads, or its list
+/// hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SourceKind {
+    Larp,
+    Proton,
+    Umu,
+    Runtime,
+    Sdl3,
+    D3dCompiler,
+    Hosts,
+}
+
+impl SourceKind {
+    /// The part of the signed list this row adds addresses to, or `None` for the list hosts.
+    #[must_use]
+    pub fn part(self) -> Option<SourcePart> {
+        match self {
+            Self::Larp => Some(SourcePart::Larp),
+            Self::Proton => Some(SourcePart::Proton),
+            Self::Umu => Some(SourcePart::Umu),
+            Self::Runtime => Some(SourcePart::Runtime),
+            Self::Sdl3 => Some(SourcePart::Sdl3),
+            Self::D3dCompiler => Some(SourcePart::D3dCompiler),
+            Self::Hosts => None,
+        }
+    }
+
+    /// The part of the signed list of this engine part.
+    #[must_use]
+    pub fn of(part: SourcePart) -> Self {
+        match part {
+            SourcePart::Larp => Self::Larp,
+            SourcePart::Proton => Self::Proton,
+            SourcePart::Umu => Self::Umu,
+            SourcePart::Runtime => Self::Runtime,
+            SourcePart::Sdl3 => Self::Sdl3,
+            SourcePart::D3dCompiler => Self::D3dCompiler,
+        }
+    }
+}
+
+/// One row of the Sources page: the official addresses of a part or of the list hosts, in the
+/// order they are asked, and the person's own, in the order they are tried before them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceRow {
+    pub kind: SourceKind,
+    /// Its name as the row says it.
+    pub name: String,
+    /// The person's addresses or hosts, in the order they are tried.
+    pub added: Vec<String>,
+    /// The official addresses or hosts the signed list names, in the order they are asked.
+    pub official: Vec<String>,
+}
+
+/// The Sources page: where larp comes from, and the addresses and list hosts the person added.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceSettings {
+    /// The repository link in use, normalized as `https://host/owner/name`; `None` while larp comes
+    /// from its official releases.
+    pub repository: Option<String>,
+    /// How the link's larp stands: its installed version, not downloaded yet, or a look under way.
+    pub line: String,
+    /// Why the last look at the link's repository or the last download failed; `None` while none.
+    pub problem: Option<String>,
+    /// The download addresses and list hosts, one row per part this system uses and the hosts last.
+    pub rows: Vec<SourceRow>,
+    /// The page holds other values than the recommended ones: the link, an address or a host.
+    pub changed: bool,
+    /// The next start uses the link's larp: the permanent line shows over every page.
+    pub unchecked: bool,
+    /// Why every control of the page is locked now; `None` while the page can be changed.
+    pub locked: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateSettings {
     /// This launcher's version.
     pub launcher: String,
     /// The official larp the next start uses on this computer's card, and the chosen Proton build;
-    /// `None` where there is none.
+    /// `None` where there is none. While a repository link is set, the installed version of its
+    /// larp, or that it is not installed.
     pub larp: Option<String>,
+    /// The repository the larp comes from while a link is set, named with its host, owner and
+    /// repository; `None` for the official larp.
+    pub larp_source: Option<String>,
     pub proton: Option<String>,
     /// What the last or the running check found.
     pub news: Option<String>,
@@ -770,6 +858,10 @@ pub struct Offer {
     pub size: u64,
     /// The person took it while a game runs: it waits for the game's end.
     pub waits: bool,
+    /// The download of this offer is under way: its button stops it instead of taking it.
+    pub cancels: bool,
+    /// This is the larp of the person's own repository: its button says GET IT with its size.
+    pub source_larp: bool,
     /// Why the last press did not take it.
     pub problem: Option<String>,
 }
@@ -801,6 +893,7 @@ impl Default for UpdateSettings {
         Self {
             launcher: env!("CARGO_PKG_VERSION").to_owned(),
             larp: None,
+            larp_source: None,
             proton: None,
             news: None,
             daily: true,
@@ -1697,6 +1790,19 @@ pub enum Event {
     ShowSection(Section),
     /// "Back to recommended" of a section.
     Recommended(Section),
+    /// The person confirmed the repository link to use as larp's source, after the warning: the
+    /// link, normalized as `https://host/owner/name`.
+    UseLarpSource(String),
+    /// The person switched larp back to its official releases.
+    ClearLarpSource,
+    /// Adds an address to the download addresses of this part.
+    AddSourceAddress(SourcePart, String),
+    /// Removes the address at `index` of the download addresses of this part.
+    RemoveSourceAddress(SourcePart, usize),
+    /// Adds a list host the update check asks before the list's own.
+    AddSourceHost(String),
+    /// Removes the list host at `index`.
+    RemoveSourceHost(usize),
     /// Index into [`ProtonSettings::builds`].
     PickProton(usize),
     ProtonSwitch(ProtonSwitch, bool),

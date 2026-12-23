@@ -20,10 +20,18 @@ export global Unbuilt {
 
 export component Hairline inherits Rectangle {
     in property <percent> strength: 30%;
+    in property <brush> line-color: Theme.fade(Theme.white, root.strength, 96%);
 
-    // A whole number of screen pixels, or the line gets thicker and thinner from row to row.
-    height: max(1, round(Size.px / 1phx)) * 1phx;
-    background: Theme.fade(Theme.white, root.strength, 96%);
+    // Laid out like every other measure, so a page keeps its layout at every display scale; the
+    // line takes a whole number of screen pixels in that room, or it gets thicker and thinner
+    // from row to row.
+    height: max(1px, Size.px);
+    Rectangle {
+        y: round((parent.height - self.height) / 2 / 1phx) * 1phx;
+        width: parent.width;
+        height: max(1, round(Size.px / 1phx)) * 1phx;
+        background: root.line-color;
+    }
 }
 
 /// A page's name in capitals over the pink line. It is as high as both together.
@@ -87,7 +95,7 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset }
+export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset, larp-source }
 
 export global Question {
     in-out property <Asking> asking;
@@ -99,6 +107,9 @@ export global Question {
     in-out property <int> mod-request;
     /// The own preset that a delete question names.
     in-out property <string> preset-name;
+    /// The larp source question: the link to save, and what its body says.
+    in-out property <string> larp-link;
+    in-out property <string> larp-warning;
     callback discard-mod(int);
 
     public function discard-selection() {
@@ -363,6 +374,7 @@ export component Chevron inherits Path {
 /// One line to type in. A text longer than the box moves with the caret, which stays in view.
 export component TextBox inherits Rectangle {
     in property <string> name;
+    in property <bool> enabled: true;
     in-out property <string> text <=> input.text;
     out property <bool> has-focus: input.has-focus;
     /// Where the caret stands in the text, and how far the text stands left of the box.
@@ -395,6 +407,7 @@ export component TextBox inherits Rectangle {
     forward-focus: input;
 
     input := TextInput {
+        enabled: root.enabled;
         // Never further than the end of the text, which may have got shorter.
         x: min(0px, max(root.room - self.width, root.shift));
         width: max(root.room, self.preferred-width);
@@ -706,7 +719,7 @@ export component TextButton inherits Control {
         y: parent.height - self.height;
         width: label.width;
         opacity: root.usable && root.marked ? 1 : 0;
-        background: @linear-gradient(90deg,
+        line-color: @linear-gradient(90deg,
             label.color.with-alpha(root.line) 0%, label.color.with-alpha(root.line / 5) 100%);
 
         animate opacity { duration: Motion.duration; easing: Motion.easing; }

@@ -466,6 +466,7 @@ mod windows {
     use std::time::{Duration, Instant};
 
     use serde_json::json;
+    use sixstar::engine::builds;
     use sixstar::engine::fetch::{self, Cancel};
     use sixstar::engine::hardware::{
         self, Computer, Facts, HeapError, Maker, Needs, PageFile, Problem, Raised,
@@ -477,8 +478,8 @@ mod windows {
     use sixstar::engine::state::{DataFolder, Profile, Settings, Sources, State};
     use sixstar::engine::update::Updates;
     use sixstar::ui::{
-        Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings, RaiseShaderHeap,
-        Reason, Running, Section, Stage, Step,
+        BuildSource, Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings,
+        RaiseShaderHeap, Reason, Running, Section, Stage, Step,
     };
 
     use super::keep_paths;
@@ -510,6 +511,75 @@ mod windows {
         let mut run = Run::start_with(&home, check, setup);
         run.until("ready to play", |screen| screen.stage == Stage::Ready);
         (home, run)
+    }
+
+    /// A saved repository link changes nothing outside its own row on Windows: no permanent
+    /// line, the official larp's version and offers on Updates and Play, and the row says a
+    /// repository's larp cannot start here and that the official larp starts.
+    #[test]
+    fn a_saved_repository_link_changes_only_its_own_row_on_windows() {
+        let home = Home::new("windows-link-unsupported");
+        let game = home.game_folder("my-game");
+        let exe = home.exe("my-game/game.exe");
+        let mut settings = Settings::default();
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe);
+        let link = "https://forge.example/maker/larp";
+        settings
+            .sources
+            .set_larp_repository(link)
+            .expect("a repository link");
+        let build = builds::larp_build(link).expect("the link's build");
+        settings.confirm_larp(&build);
+        settings
+            .save(&home.folders().config)
+            .expect("save the settings");
+        let mut run = Run::start(&home, &nvidia_check(Vec::new()));
+        let screen = run.until("the check answered", |screen| {
+            screen.stage != Stage::Checking
+        });
+        assert!(
+            !screen.more.sources.unchecked,
+            "no permanent line on Windows"
+        );
+        assert_eq!(screen.more.sources.repository.as_deref(), Some(link));
+        assert_eq!(
+            screen.more.sources.line,
+            "A larp from a repository can't start on this system yet. The official larp starts \
+             instead."
+        );
+        assert!(!screen.more.sources.line.contains("Not downloaded yet"));
+        assert_eq!(screen.more.sources.problem, None);
+        assert_eq!(screen.more.updates.larp_source, None);
+        assert!(
+            screen
+                .more
+                .updates
+                .larp
+                .as_deref()
+                .is_some_and(|version| version != "Not installed"),
+            "the official larp's version stands: {:?}",
+            screen.more.updates.larp
+        );
+        assert!(
+            screen
+                .more
+                .updates
+                .offers
+                .iter()
+                .all(|offer| !offer.source_larp)
+        );
+        assert!(
+            !screen
+                .more
+                .updates
+                .news
+                .as_deref()
+                .unwrap_or("")
+                .contains("can't start")
+        );
+        assert_eq!(screen.builds.cards[0].source, BuildSource::Official);
+        assert_eq!(screen.saves.build, "larp (official)");
     }
 
     /// The sandbox's parts are left out on Windows: the sandbox counts as on whatever the
@@ -554,7 +624,10 @@ mod windows {
                 ..Setup::default()
             },
         );
-        let screen = run.until("the check answered", |screen| screen.stage == Stage::Ready);
+        let screen = run.until("the check answered", |screen| {
+            screen.stage
+                == Stage::Failed("This build is no longer offered. Pick another one.".to_owned())
+        });
         assert_eq!(screen.builds.chosen, 1);
         assert_eq!(
             screen.builds.cards[1].source,

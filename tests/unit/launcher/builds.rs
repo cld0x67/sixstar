@@ -1566,7 +1566,9 @@ fn a_control_letter_in_a_chosen_builds_id_is_printed_plain() {
         finding(&v1.release, &Arc::default()),
         installing(&[&v1]),
     ));
-    run.ready();
+    run.until("the check answered", |screen| {
+        screen.stage != Stage::Checking
+    });
     run.handle(Event::Play);
     let refused = run.until("Play refused", |screen| {
         matches!(screen.stage, Stage::Failed(_))
