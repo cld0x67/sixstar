@@ -144,6 +144,27 @@ fn with_progress(home: &Home) -> std::path::PathBuf {
     folder
 }
 
+/// A person whose save is there is not told to save in the game first.
+#[test]
+fn the_page_knows_a_save_without_a_backup_from_no_save_at_all() {
+    for saved in [false, true] {
+        let home = Home::new("saves-first-backup");
+        if saved {
+            with_progress(&home);
+        } else {
+            keep(&home, &picked(&home));
+        }
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::OpenSaves);
+        let page = run.until("the page", |screen| {
+            screen.page == Page::Saves && screen.saves.state == SaveState::Ready
+        });
+        assert_eq!(page.saves.rows, []);
+        assert_eq!(page.saves.progress, saved);
+    }
+}
+
 /// Presses Play until the saves refuse it, and waits until the window has found the same.
 fn refused(run: &mut Run, sentence: &str) {
     run.handle(Event::Play);

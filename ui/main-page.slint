@@ -588,7 +588,11 @@ component ProfilePicker inherits Rectangle {
     changed count => {
         root.ringed-dot = -1;
     }
+    /// How far under the picker's row the whole-name box starts: clear of the arrow's ring.
+    private property <length> box-gap: 6 * Size.px;
     /// The whole preset name while the pointer is on the name or the keyboard is in the picker.
+    /// The box stands under the row, over the dots, so the arrows, their ring and the shortened
+    /// name stay in view.
     out property <Unfolding> unfolding: {
         path: root.name-split
             && (name-hover.has-hover || previous.has-ring || next.has-ring
@@ -598,7 +602,7 @@ component ProfilePicker inherits Rectangle {
         by-pointer: name-hover.has-hover,
         ring: !name-hover.has-hover,
         x: root.absolute-position.x + 12 * Size.px,
-        y: root.absolute-position.y + 8 * Size.px,
+        y: root.absolute-position.y + root.arrow-size + root.box-gap + 8 * Size.px,
         width: max(0px, root.width - 24 * Size.px),
         pad-x: 12 * Size.px,
         pad-y: 8 * Size.px,
@@ -659,8 +663,8 @@ component ProfilePicker inherits Rectangle {
 
     // A name too long for one line at its full size gets smaller; one too long even then is cut
     // in its middle inside the room between the arrows and the mark of an own preset: its
-    // beginning elides and its end stays whole. The whole name shows over the picker while the
-    // pointer is on it or the keyboard is in the picker.
+    // beginning elides and its end stays whole. The whole name shows under the picker's row while
+    // the pointer is on it or the keyboard is in the picker.
     name := Rectangle {
         x: root.name-x;
         y: 0;
@@ -1321,12 +1325,15 @@ component OfferNotice inherits Rectangle {
 }
 
 /// A path and its note, unfolded over the short form: the first letter stays where it was, unless
-/// the window ends below before the box does. Then the box moves up as far as it needs.
+/// the window ends below before the box does. Then the box moves up as far as it needs. A trailing
+/// ` *` keeps to the word before it, so it never stands on a line of its own.
 export component WholePath inherits Rectangle {
     in property <Unfolding> unfolding;
     /// The part of the window, from top to bottom, that the box stays in.
     in property <length> room-top;
     in property <length> room-bottom;
+    /// The text as wrapped: a trailing ` *` stays with the word before it.
+    private property <string> text: self.unfolding.path.replace-all(" *", "\u{a0}*");
     /// The path breaks only between its names where that still fits below its first letter, and
     /// anywhere else, so that a longer one keeps its place or at least shows whole.
     private property <bool> names-fit:
@@ -1360,7 +1367,7 @@ export component WholePath inherits Rectangle {
         y: root.unfolding.pad-y;
         width: root.unfolding.width;
         height: note.y - self.y;
-        text: root.unfolding.path;
+        text: root.text;
         color: Theme.white;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
@@ -1374,7 +1381,7 @@ export component WholePath inherits Rectangle {
     names := Text {
         visible: false;
         width: root.unfolding.width;
-        text: root.unfolding.path;
+        text: root.text;
         font-size: 14 * Size.px;
         line-height-factor: 19 / 16.8;
         letter-spacing: path.letter-spacing;

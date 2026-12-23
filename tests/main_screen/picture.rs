@@ -1,6 +1,10 @@
+use std::fs;
+use std::path::Path;
+
 use sixstar::ui::{Event, Picture, Reason, Screen, Section};
 
 use crate::common::screens::{self, SIZES};
+use crate::common::tree::{Edges, painted, scroll_boxes};
 use crate::opened::Opened;
 
 const CONTROLS: [&str; 2] = ["Previous preset", "Next preset"];
@@ -170,5 +174,115 @@ fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
         );
         opened.clear_focus();
         opened.settle();
+    }
+}
+
+/// K2: the whole name box of Play's picker stands under its row, over the dots, so the arrows,
+/// their ring and the shortened name stay visible, the box stays inside the column's scroller and
+/// the window, and a trailing ` *` never breaks onto a line of its own.
+#[test]
+fn the_whole_preset_name_box_stands_under_the_picker_row() {
+    const LONG: &str = "Evening Pier Nights: Six Settings Tuned By Hand, Saved For Dawn!";
+    let whole_name = format!("{LONG}\u{a0}*");
+    let screen = Screen {
+        picture: Picture {
+            profiles: vec![LONG.into(), "Balanced".into()],
+            own: vec![true, false],
+            chosen: 0,
+            reason: Reason::ChosenByPerson,
+            computer: Some(
+                "Your PC: AMD Radeon RX 7900 XTX, 24 GB VRAM, 64 GB RAM, 24 threads, 1000x680."
+                    .into(),
+            ),
+            ..Picture::default()
+        },
+        ..screens::found()
+    };
+    let shown_line = format!("{LONG} *");
+    let (head, tail) = shown_line.split_at(shown_line.len() - 12);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("w13");
+    fs::create_dir_all(&dir).expect("create the picture directory");
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let first = opened.text(head);
+        let last = opened.text(tail);
+        assert!(first.is_cut, "{what}: the name's beginning is not elided");
+        assert!(
+            !last.is_cut && !last.is_clipped,
+            "{what}: the name's end is not whole: {last:?}"
+        );
+        let previous = opened.control("Previous preset").edges;
+        let next = opened.control("Next preset").edges;
+        let scroller = scroll_boxes(&opened.window)
+            .into_iter()
+            .find(|area| area.contains(previous))
+            .expect("the preset picker's scroller");
+        let check_box = || {
+            let whole = opened.text(&whole_name);
+            assert!(!whole.is_cut && !whole.is_clipped, "{what}: {whole:?}");
+            let box_edges = painted(&opened.window)
+                .into_iter()
+                .filter(|shape| shape.contains(whole.edges))
+                .min_by(|one, other| {
+                    let area =
+                        |edges: Edges| (edges.right - edges.left) * (edges.bottom - edges.top);
+                    area(*one).total_cmp(&area(*other))
+                })
+                .expect("the box around the whole name");
+            // The arrows' ring reaches 5 px past their row (3 px gap and a 2 px border).
+            assert!(
+                box_edges.top >= previous.bottom + 5.0 && box_edges.top >= next.bottom + 5.0,
+                "{what}: the box {box_edges:?} covers the arrows' ring under {previous:?} {next:?}"
+            );
+            assert!(
+                !box_edges.overlaps(previous)
+                    && !box_edges.overlaps(next)
+                    && !box_edges.overlaps(first.edges)
+                    && !box_edges.overlaps(last.edges),
+                "{what}: the box {box_edges:?} covers the picker's row"
+            );
+            assert!(
+                box_edges.left >= 0.0
+                    && box_edges.top >= 0.0
+                    && box_edges.right <= f32::from(width)
+                    && box_edges.bottom <= f32::from(height),
+                "{what}: the box {box_edges:?} leaves the window"
+            );
+            assert!(
+                scroller.contains(box_edges),
+                "{what}: the box {box_edges:?} leaves the scroller {scroller:?}"
+            );
+        };
+        // The keyboard on either arrow shows the box under the row.
+        for arrow in ["Previous preset", "Next preset"] {
+            opened.clear_focus();
+            opened.tab_to(arrow);
+            opened.settle();
+            assert_eq!(opened.focused().as_deref(), Some(arrow), "{what}");
+            check_box();
+            if arrow == "Previous preset" {
+                opened
+                    .headless
+                    .picture(width, height)
+                    .write(&dir.join(format!("play-picker-long-name-{width}x{height}.ppm")));
+            }
+        }
+        // The pointer on the shortened name shows it under the row too.
+        opened.clear_focus();
+        opened.headless.point_at(first.edges.centre());
+        opened.settle();
+        check_box();
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        assert!(
+            !opened.words().iter().any(|word| word == &whole_name),
+            "{what}: the whole name stayed after the pointer left"
+        );
     }
 }

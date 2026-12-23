@@ -650,6 +650,7 @@ impl Worker {
             self.more.clone_from(state.settings());
         }
         self.saves.blocked = inventory.missing.then(|| MISSING.to_owned());
+        self.screen.saves.progress = inventory.progress;
         self.saves.backups = inventory.backups;
         self.screen.saves.rows = self.saves.backups.iter().map(row).collect();
         self.screen.saves.stored = inventory

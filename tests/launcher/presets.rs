@@ -491,6 +491,85 @@ fn an_import_that_skips_a_proton_page_switch_says_why_once() {
     }
 }
 
+/// K1: a valid settings file whose only known names the Proton page's switches own is still a
+/// settings file: it says nothing was imported, counts the names left out and gives the reason.
+/// A file naming no name the table knows stays refused as not a settings file.
+#[test]
+fn an_import_of_only_proton_page_names_is_still_a_settings_file() {
+    let home = Home::new("presets-import-proton-only");
+    keep(&home, &picked(&home));
+    let mut run = Run::start_with(&home, &check(), parts());
+    graphics_ready(&mut run);
+    let import = |run: &mut Run, name: &str, text: &str| {
+        let file = home.root.join(name);
+        fs::write(&file, text).expect("write the import file");
+        run.handle(Event::Import);
+        run.until("the typed import path", |screen| {
+            matches!(form_of(screen), Some(GraphicsForm::ImportPath { .. }))
+        });
+        run.handle(Event::ImportPath(file.to_string_lossy().into_owned()));
+    };
+
+    // The reason sentence a normal import that leaves a Proton-page name out carries.
+    import(
+        &mut run,
+        "mixed.ini",
+        "[larp-settings]\nformat = larp-settings\nversion = 1\n[settings]\ngamma = 12\nhdr = on\n",
+    );
+    let mixed = run.until("the mixed import", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| !notice.failed && notice.text.contains("left out"))
+    });
+    let mixed_text = mixed.more.graphics.notice.expect("the notice").text;
+    let reason = mixed_text
+        .find("The Proton page")
+        .map(|at| mixed_text[at..].to_owned())
+        .expect("the Proton page reason");
+    let before = home.settings();
+
+    import(
+        &mut run,
+        "hdr-only.ini",
+        "[larp-settings]\nformat = larp-settings\nversion = 1\n[settings]\nhdr = on\n",
+    );
+    let shown = run.until("the proton-only import notice", |screen| {
+        screen.more.graphics.notice.as_ref().is_some_and(|notice| {
+            !notice.failed && notice.text != mixed_text && notice.text.ends_with(&reason)
+        })
+    });
+    let notice = shown.more.graphics.notice.expect("the notice");
+    assert!(
+        !notice.text.starts_with("Imported"),
+        "a zero import is not a count of imported settings: {:?}",
+        notice.text
+    );
+    assert_eq!(
+        home.settings(),
+        before,
+        "the proton-only import changed settings"
+    );
+
+    import(
+        &mut run,
+        "unknown-only.ini",
+        "[larp-settings]\nformat = larp-settings\nversion = 1\n[settings]\nunknown_key = 1\n",
+    );
+    let shown = run.until("the unknown-only refusal", |screen| {
+        screen.more.graphics.notice.as_ref().is_some_and(|notice| {
+            notice.failed && notice.text == "That file isn't a settings file. Nothing changed."
+        })
+    });
+    assert_eq!(
+        shown.more.graphics.notice.expect("the notice").text,
+        "That file isn't a settings file. Nothing changed."
+    );
+    assert_eq!(home.settings(), before);
+}
+
 /// W9-a, W9-b: the desktop's save dialog and file chooser through the portal.
 #[test]
 fn export_and_import_go_through_the_portal() {

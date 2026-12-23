@@ -19,7 +19,7 @@ use sixstar::ui::{
 use slint::platform::Key;
 
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{self, Edges};
+use crate::common::tree::{self, Edges, painted};
 use crate::opened::Opened;
 
 fn pictures() -> PathBuf {
@@ -844,7 +844,8 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         // The whole name, mark included, shows while the pointer is on the name.
         opened.headless.point_at(first.edges.centre());
         opened.settle();
-        let whole = opened.text(&shown);
+        let whole_name = format!("{long}\u{a0}*");
+        let whole = opened.text(&whole_name);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: hover: {whole:?}"
@@ -900,33 +901,55 @@ fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
             text.text == head || text.text == tail
         });
 
-        // The pointer on the name shows the whole name under the card.
+        // The pointer on the name shows the whole name under the card, the trailing ` *` kept with
+        // the last word.
         opened.headless.point_at(first.edges.centre());
         opened.settle();
-        let whole = opened.text(&shown);
+        let whole_name = format!("{long}\u{a0}*");
+        let whole = opened.text(&whole_name);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: hover: {whole:?}"
         );
+        let box_edges = painted(&opened.window)
+            .into_iter()
+            .filter(|shape| shape.contains(whole.edges))
+            .min_by(|one, other| {
+                let area = |edges: Edges| (edges.right - edges.left) * (edges.bottom - edges.top);
+                area(*one).total_cmp(&area(*other))
+            })
+            .expect("the box around the whole name");
         assert!(
-            whole.edges.top >= card.bottom && whole.edges.bottom <= f32::from(height),
-            "{what}: hover: {whole:?} under the card {card:?}"
+            box_edges.top >= card.bottom && box_edges.bottom <= f32::from(height),
+            "{what}: hover: {box_edges:?} under the card {card:?}"
         );
         opened.headless.point_at((1.0, 1.0));
         opened.settle();
         assert!(
-            !opened.words().iter().any(|word| word == &shown),
+            !opened.words().iter().any(|word| word == &whole_name),
             "{what}: the whole name stayed after the pointer left"
         );
 
-        // The keyboard on one of the card's actions shows the whole name too.
+        // The keyboard on one of the card's actions shows the whole name under the card too.
         opened.clear_focus();
         opened.tab_to("Rename preset");
         opened.settle();
-        let whole = opened.text(&shown);
+        let whole = opened.text(&whole_name);
         assert!(
             !whole.is_cut && !whole.is_clipped,
             "{what}: focus: {whole:?}"
+        );
+        let box_edges = painted(&opened.window)
+            .into_iter()
+            .filter(|shape| shape.contains(whole.edges))
+            .min_by(|one, other| {
+                let area = |edges: Edges| (edges.right - edges.left) * (edges.bottom - edges.top);
+                area(*one).total_cmp(&area(*other))
+            })
+            .expect("the box around the whole name");
+        assert!(
+            box_edges.top >= card.bottom && box_edges.bottom <= f32::from(height),
+            "{what}: focus: {box_edges:?} under the card {card:?}"
         );
         opened.clear_focus();
         opened.settle();

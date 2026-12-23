@@ -581,7 +581,9 @@ pub(super) fn read_import(
         }
     };
     match export::parse(&bytes) {
-        Ok(import) if import.settings.is_empty() => Err(words::ImportProblem::NotSettings),
+        Ok(import) if import.settings.is_empty() && import.switch_decided.is_empty() => {
+            Err(words::ImportProblem::NotSettings)
+        }
         Ok(import) => Ok(import),
         Err(export::ImportError::TooLarge) => Err(words::ImportProblem::TooLarge),
         Err(export::ImportError::NotText) => Err(words::ImportProblem::NotSettings),

@@ -2335,6 +2335,10 @@ pub(crate) fn import_failed(problem: ImportProblem) -> String {
 // switches own.
 const IMPORT_PROTON_SWITCHES: &str = "The Proton page sets HDR, ntsync and its other switches.";
 
+// PLACEHOLDER(copy): the line when a settings file held no setting the launcher takes, only names
+// it knew and left out.
+const NOTHING_IMPORTED: &str = "Nothing was imported.";
+
 /// The line under the preset card after an import. `proton_switches` says a skipped name is one
 /// the Proton page's switches own.
 // PLACEHOLDER(copy): the line under the preset card after an import.
@@ -2346,6 +2350,18 @@ pub(crate) fn import_done(imported: usize, skipped: usize, proton_switches: bool
             format!("{count} settings")
         }
     };
+    let reason = if proton_switches {
+        format!(" {IMPORT_PROTON_SWITCHES}")
+    } else {
+        String::new()
+    };
+    if imported == 0 {
+        return if skipped == 0 {
+            format!("{NOTHING_IMPORTED}{reason}")
+        } else {
+            format!("{NOTHING_IMPORTED} {} left out.{reason}", setting(skipped))
+        };
+    }
     if skipped == 0 {
         format!("Imported {}!", setting(imported))
     } else if proton_switches {
@@ -4412,5 +4428,25 @@ mod tests {
                 && unreadable.0[0].text.contains("link")
         );
         assert!(!unreadable.2 && unreadable.1.is_empty());
+    }
+
+    /// K1: a settings file whose only known names were left out says nothing was imported, with
+    /// the skipped count and the reason, not that nothing happened at all.
+    #[test]
+    fn an_import_of_only_left_out_names_does_not_say_nothing_happened() {
+        let skipped_one = import_done(0, 1, true);
+        let imported_one = import_done(5, 1, true);
+        let suffix = imported_one
+            .strip_prefix("Imported 5 settings.")
+            .expect("the count first");
+        assert!(
+            !skipped_one.starts_with("Imported"),
+            "a zero import is not a positive count: {skipped_one:?}"
+        );
+        assert!(
+            skipped_one.ends_with(suffix),
+            "the skipped count and reason follow the prefix: {skipped_one:?}"
+        );
+        assert_ne!(skipped_one, import_done(0, 1, false));
     }
 }
