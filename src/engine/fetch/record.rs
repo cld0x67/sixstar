@@ -117,7 +117,7 @@ pub(in crate::engine) fn read_pieces<E>(
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Record {
+pub(crate) struct Record {
     /// The SHA-256 of the file that was downloaded, and what was made of it.
     pub(super) sha256: Sha256,
     kind: Kind,
@@ -193,7 +193,7 @@ pub(super) fn made_from(version: &Path, job: &Job<'_>) -> Option<Record> {
 }
 
 /// The record of a complete version.
-pub(super) fn read(version: &Path) -> Option<Record> {
+pub(crate) fn read(version: &Path) -> Option<Record> {
     let file = File::open(version.join(RECORD_FILE)).ok()?;
     serde_json::from_reader(BufReader::new(file)).ok()
 }
@@ -235,7 +235,7 @@ pub(super) fn added(version: &Path, mut folders: Vec<PathBuf>) -> io::Result<Opt
 
 /// Whether the folder is an unpacking that was cut off. A version that [`remove_version`] takes away
 /// loses its files folder before its record, so without both it is what is left of such a one.
-pub(super) fn is_cut_off(folder: &Path) -> io::Result<bool> {
+pub(crate) fn is_cut_off(folder: &Path) -> io::Result<bool> {
     Ok(read(folder).is_none() && is_folder(&folder.join(FILES_FOLDER))?)
 }
 

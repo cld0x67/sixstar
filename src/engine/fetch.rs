@@ -15,7 +15,7 @@ pub(super) use record::fault;
 pub(super) use record::remove_version;
 #[cfg(target_os = "linux")]
 pub(super) use record::{Hasher, read_pieces};
-mod record;
+pub(crate) mod record;
 #[cfg(unix)]
 mod system;
 #[cfg(windows)]
