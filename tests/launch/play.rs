@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sixstar::engine::builds;
 use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
+use sixstar::engine::saves::Saves;
 use sixstar::engine::setup::{self, Files};
 use sixstar::engine::state::{Proton, Settings, Sources, State};
 use sixstar::engine::update::Updates;
@@ -357,7 +358,9 @@ fn print_start_names_the_linked_larps_program_and_play_starts_it_without_downloa
     assert_eq!(game.get("SIXSTAR_LARP"), Some(&win(&program)), "{log}");
     assert_eq!(
         game.get("LARP_CACHE_DIR"),
-        Some(&win(&fixture.path("data/game/cache/build-6c617270"))),
+        Some(&win(&fixture.path(
+            "data/game/cache/build-6c6172702d3634626539376533313363626163393030356139623730353461366462346231"
+        ))),
         "{log}"
     );
     assert_eq!(
@@ -469,6 +472,46 @@ fn a_linked_larp_that_is_not_installed_refuses_and_a_bad_link_starts_the_officia
     let (code, printed, said) = run_with(&fixture, &["print-start"], &[]);
     assert_eq!(code, Some(0), "{said}");
     assert_eq!(start_variable(&printed, "SIXSTAR_LARP"), official_program);
+}
+
+/// The start's files and the save set name the linked larp's build the same way, so `--play` can
+/// protect the saves and record what was played; no graphics card is needed for it.
+#[test]
+fn the_linked_larp_and_its_saves_name_the_same_build() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let settings = install_linked_larp(&fixture, LINKED, LINKED_VERSION);
+    fixture.write_settings(&settings);
+    let config = fixture.path("home/.config/sixstar");
+    let updates = Updates::start(Lists::open(&config), &config, None, false, |_| {})
+        .expect("the update thread");
+    let files = builds::start_files(&updates, None, &settings, &fixture.data())
+        .expect("the link's larp in larp's place");
+    let mut state = State::open(fixture.folders()).expect("open the state");
+    let data = state.judge().expect("the data folder");
+    let saves = Saves::open(data, state.settings()).expect("the saves");
+    let build = sixstar::engine::saves::Build::chosen(&files, &updates);
+    assert_eq!(
+        build,
+        sixstar::engine::saves::Build {
+            id: Some("larp-64be97e313cbac9005a9b7054a6db4b1".to_owned()),
+            name: "larp".to_owned(),
+            version: LINKED_VERSION.to_owned(),
+        }
+    );
+    assert!(!saves.is_private());
+    assert_eq!(saves.root(), fixture.path("data/game/data"));
+    saves.check().expect("the saves are open");
+    let session = saves
+        .before(&build, false)
+        .expect("the start's build and its saves agree");
+    session.started().expect("the version played is recorded");
+    drop(session);
+    let played = fixture.path("data/save-store/00000000/played/shared");
+    let record = played
+        .join("build-6c6172702d3634626539376533313363626163393030356139623730353461366462346231");
+    assert!(record.is_file());
+    assert!(!played.join("larp").exists());
 }
 
 /// The files of the built-in list as `--play` reads them.

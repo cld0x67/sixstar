@@ -180,28 +180,47 @@ struct PrivateSaves {
 impl Settings {
     /// A missing choice, including an older settings file, means shared progress.
     pub fn uses_private_saves(&self, folder: &Path, title: u32) -> bool {
+        let build = crate::engine::builds::saves_build_id(self, folder);
+        self.uses_private_saves_for(folder, title, build.as_deref())
+    }
+
+    /// Whether private saves are chosen for `title` at `folder` by the build `build`.
+    pub(crate) fn uses_private_saves_for(
+        &self,
+        folder: &Path,
+        title: u32,
+        build: Option<&str>,
+    ) -> bool {
         let folder = super::resolve(folder);
         self.private_saves.iter().any(|choice| {
             super::resolve(&choice.folder) == folder
                 && choice.title == title
-                && choice.build == self.build
+                && choice.build.as_deref() == build
         })
     }
 
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn has_private_saves(&self, folder: &Path) -> bool {
+        let build = crate::engine::builds::saves_build_id(self, folder);
         let folder = super::resolve(folder);
         self.private_saves
             .iter()
-            .any(|choice| super::resolve(&choice.folder) == folder && choice.build == self.build)
+            .any(|choice| super::resolve(&choice.folder) == folder && choice.build == build)
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn choose_saves(&mut self, folder: &Path, title: u32, private: bool) {
+    pub(crate) fn choose_saves(
+        &mut self,
+        folder: &Path,
+        title: u32,
+        build: Option<&str>,
+        private: bool,
+    ) {
         let folder = super::resolve(folder);
-        let build = self.build.clone();
         let matches = |old: &PrivateSaves| {
-            super::resolve(&old.folder) == folder && old.title == title && old.build == build
+            super::resolve(&old.folder) == folder
+                && old.title == title
+                && old.build.as_deref() == build
         };
         let unknown = self
             .private_saves
@@ -211,6 +230,7 @@ impl Settings {
             .map_or_default(|old| old.unknown.clone());
         self.private_saves.retain(|old| !matches(old));
         self.retired_private_saves.retain(|old| !matches(old));
+        let build = build.map(str::to_owned);
         if private {
             self.private_saves.push(PrivateSaves {
                 folder,
