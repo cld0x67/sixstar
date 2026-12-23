@@ -237,6 +237,16 @@ fn a_repository_link_makes_one_larp_build_and_other_links_are_refused() {
         "https://forge.example:8443/maker/larp",
         "https://forge.example/maker/larp?tab=releases",
         "https://forge.example/maker/larp#releases",
+        "https://localhost/maker/larp",
+        "https://127.0.0.1/maker/larp",
+        "https://127.1/maker/larp",
+        "https://2130706433/maker/larp",
+        "https://0x7f000001/maker/larp",
+        "https://10.0.0.5/maker/larp",
+        "https://172.16.0.1/maker/larp",
+        "https://192.168.1.1/maker/larp",
+        "https://169.254.169.254/maker/larp",
+        "https://0.0.0.0/maker/larp",
         "not a repository",
         "",
     ] {
@@ -582,6 +592,14 @@ fn the_lookup_takes_the_newest_stable_file_and_each_bad_release_has_its_reason()
         "https://user@files.example/larp.zip",
         "https://files.example:8443/larp.zip",
         "ftp://files.example/larp.zip",
+        "https://localhost/larp.zip",
+        "https://127.0.0.1/larp.zip",
+        "https://127.1/larp.zip",
+        "https://2130706433/larp.zip",
+        "https://10.0.0.5/larp.zip",
+        "https://192.168.1.1/larp.zip",
+        "https://169.254.169.254/larp.zip",
+        "https://0.0.0.0/larp.zip",
         "not an address",
     ] {
         let forge = Forge::start();
@@ -1299,8 +1317,16 @@ mod start_choice {
             official_larp_size
         );
         assert_eq!(
-            crate::engine::saves::key(files.build.as_ref().map(|found| found.id.as_str())),
-            "build-6c617270"
+            installed_saves_id(files.build.as_ref().expect("the fork")),
+            "larp-64be97e313cbac9005a9b7054a6db4b1"
+        );
+        assert_eq!(
+            saves_build_id(&settings, &data),
+            Some("larp-64be97e313cbac9005a9b7054a6db4b1".to_owned())
+        );
+        assert_eq!(
+            crate::engine::saves::key(Some("larp-64be97e313cbac9005a9b7054a6db4b1")),
+            "build-6c6172702d3634626539376533313363626163393030356139623730353461366462346231"
         );
         assert_eq!(
             crate::engine::saves::key(official.build.as_ref().map(|found| found.id.as_str())),
@@ -1311,7 +1337,8 @@ mod start_choice {
             Some(fork.clone())
         );
 
-        // Installed but not confirmed: unchecked bytes are never started by themselves.
+        // Installed but not confirmed: unchecked bytes are never started by themselves, and its
+        // saves stay its own while its files lie here.
         settings.confirmed_larp = None;
         let refused = start_files(&updates, card, &settings, &data).expect_err("not confirmed");
         assert_eq!(
@@ -1321,6 +1348,10 @@ mod start_choice {
             }
         );
         assert_eq!(larp_in_use(&settings, &data), None);
+        assert_eq!(
+            saves_build_id(&settings, &data),
+            Some("larp-64be97e313cbac9005a9b7054a6db4b1".to_owned())
+        );
 
         // Another link is another source: it has nothing installed and asks for its own larp.
         let other = "https://forge.example/maker/other";
@@ -1329,6 +1360,15 @@ mod start_choice {
             .set_larp_repository(other)
             .expect("another link");
         let other_build = build_larp(other);
+        assert_eq!(saves_build_id(&settings, &data), None);
+        assert_eq!(
+            repository_larp_id(Source::of(&other_build).key()),
+            "larp-5599dc1d513f1a33794555857fe96111"
+        );
+        assert_ne!(
+            repository_larp_id(Source::of(&build).key()),
+            repository_larp_id(Source::of(&other_build).key())
+        );
         settings.confirmed_larp = Some(Source::of(&other_build));
         let refused = start_files(&updates, card, &settings, &data).expect_err("other link empty");
         assert_eq!(
@@ -1436,5 +1476,122 @@ mod start_choice {
         );
         assert_ne!(files.build, Some(installed_larp));
         assert_eq!(larp_in_use(&settings, &data), None);
+    }
+}
+
+/// On Windows no repository larp starts yet: every function says so, nothing is downloaded, and a
+/// link that is only set in the settings leaves the official larp starting.
+#[cfg(windows)]
+mod windows_link {
+    use super::*;
+
+    #[test]
+    fn a_repository_larp_is_not_on_this_system_yet() {
+        let dir = tempfile::tempdir().expect("a test folder");
+        let data_folder = claimed(dir.path());
+        let data = data_folder.path().to_owned();
+        let updates = built_in(&dir.path().join("updates"));
+        let card = nvidia_card();
+        let link = FORGE;
+        let build = build_larp(link);
+        let mut settings = Settings::default();
+        settings
+            .sources
+            .set_larp_repository(link)
+            .expect("a repository link");
+        settings.confirm_larp(&build);
+
+        // A link only set, its larp not installed here: the official larp keeps starting and the
+        // lookup refuses before any request, writing nothing.
+        assert!(matches!(larp_choice(&settings, &data), Choice::Official));
+        assert_eq!(larp_in_use(&settings, &data), None);
+        let before = tree(&data);
+        let files = start_files(&updates, Some(&card), &settings, &data)
+            .expect("the official larp keeps starting");
+        assert_eq!(files.larp.version, "v1.3.1");
+        let refused = larp_update(
+            &data,
+            &build,
+            System::Windows,
+            Some(CardMaker::Nvidia),
+            &Cancel::default(),
+        )
+        .expect_err("not on this system");
+        assert!(
+            refused.to_string().contains(
+                "the larp from https://forge.example/maker/larp cannot start on this system yet"
+            ),
+            "{refused}"
+        );
+        assert_eq!(tree(&data), before);
+
+        // Installed and confirmed: every function says it cannot start here, and nothing is
+        // downloaded again.
+        let archive = larp_zip(b"windows larp");
+        let forge = Forge::start();
+        let asset = served(
+            &forge,
+            "larp-v1.3.1-windows-FULL.zip",
+            &archive,
+            7,
+            Some(&digest_of(&archive)),
+            DATE,
+        );
+        forge.put(
+            &larp_releases_path(link),
+            Answer::Body(json!([release_of("v1.3.1", false, DATE, &[asset])]).to_string()),
+        );
+        let update = larp_update_with(
+            &forge.pace(),
+            &data,
+            &build,
+            System::Windows,
+            Some(CardMaker::Nvidia),
+            &Cancel::default(),
+        )
+        .expect("the lookup")
+        .expect("an offer");
+        let installed_larp = install_update_with(
+            &forge.conduct(),
+            &data,
+            &build,
+            &update,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("the install");
+        assert!(installed_larp.root.join("bin/larp.exe").is_file());
+        assert!(matches!(
+            larp_choice(&settings, &data),
+            Choice::Unsupported(_)
+        ));
+        assert_eq!(larp_in_use(&settings, &data), None);
+        let refused =
+            start_files(&updates, Some(&card), &settings, &data).expect_err("cannot start here");
+        assert_eq!(
+            refused,
+            StartError::LarpUnsupported {
+                repository: link.to_owned(),
+            }
+        );
+        let asked = forge.asked().len();
+        let before_install = tree(&data);
+        let refused = install_update(
+            &data_folder,
+            &build,
+            &update,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect_err("not on this system");
+        assert!(
+            matches!(&refused, InstallError::Source { .. })
+                && refused
+                    .to_string()
+                    .contains("cannot start on this system yet"),
+            "{refused:?}"
+        );
+        assert_eq!(forge.asked().len(), asked);
+        assert_eq!(tree(&data), before_install);
     }
 }

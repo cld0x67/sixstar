@@ -1203,6 +1203,55 @@ fn the_way_back_stays_while_other_choices_are_made() {
     assert!(!proton_back.path.exists());
 }
 
+/// A link whose larp is not installed yet does not hide the builds Storage shows or stop the
+/// clearing of unused downloads.
+#[test]
+fn a_link_not_installed_yet_keeps_storage_showing_and_clearing_the_rest() {
+    let scratch = Scratch::new("link-not-installed");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let build = fast_build();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 20)]);
+
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .set_larp_repository("https://forge.example/maker/larp")
+        .expect("a repository link");
+    let context = context(Some(&updates), &settings);
+
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|size| size.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(
+        game.builds,
+        vec![storage::BuildSize {
+            id: "fast".to_owned(),
+            name: "Fast".to_owned(),
+            version: "v1".to_owned(),
+            bytes: built.slot_bytes,
+        }]
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::DownloadedUpdates),
+        old_larp.bytes()
+    );
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old_larp.bytes());
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(built.slot.join("files/bin/run.exe").is_file());
+    assert!(!old_larp.path.exists());
+}
+
 #[test]
 fn clear_downloaded_updates_refuses_when_it_cannot_tell() {
     let scratch = Scratch::new("unknown-usage");

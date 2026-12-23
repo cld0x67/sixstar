@@ -44,7 +44,7 @@ const CLAIM: &str = ".builds.lock";
 #[cfg(target_os = "linux")]
 const PREPARED: &str = ".setup/makers";
 /// The name the larp of a person's repository has: in errors, in Storage and in saves.
-const LARP: &str = "larp";
+pub(crate) const LARP: &str = "larp";
 /// The program larp's own release starts.
 const LARP_EXECUTABLE: &str = "bin/larp.exe";
 
@@ -139,8 +139,14 @@ fn normalize_repository(link: &str) -> Option<String> {
 ///
 /// [`LookupError::Repository`] when `link` is not a repository link.
 pub fn larp_build(link: &str) -> Result<Build, LookupError> {
-    let repository = normalize_repository(link).ok_or_else(|| LookupError::Repository {
-        repository: list::excerpt(link),
+    let repository = normalize_repository(link).ok_or_else(|| {
+        let repository = list::excerpt(link);
+        LookupError::Repository {
+            detail: format!(
+                "{repository} is not a public repository address like https://host/owner/name"
+            ),
+            repository,
+        }
     })?;
     Ok(Build {
         id: LARP.to_owned(),
@@ -155,6 +161,54 @@ pub fn larp_build(link: &str) -> Result<Build, LookupError> {
         makers: Vec::new(),
         not_makers: Vec::new(),
     })
+}
+
+/// The id the saves layer, the shader cache and the played record know the larp of a person's
+/// repository by: from its source key, so two links never share one and none is the official
+/// larp's `None`. Half the key's hex digits keep every folder name short.
+#[cfg(target_os = "linux")]
+fn repository_larp_id(source: Sha256) -> String {
+    let key = source.to_string();
+    format!("larp-{}", &key[..32])
+}
+
+/// Whether `installed` is the larp of a person's repository: larp's own program with no maker
+/// rule.
+#[cfg(target_os = "linux")]
+pub(crate) fn is_repository_larp(installed: &Installed) -> bool {
+    installed.id == LARP && installed.executable == Path::new(LARP_EXECUTABLE)
+}
+
+/// The id the saves layer and the shader cache know `installed` by: a build of the signed list
+/// keeps its id, and a repository larp has its own from its source.
+#[cfg(target_os = "linux")]
+pub(crate) fn installed_saves_id(installed: &Installed) -> String {
+    if is_repository_larp(installed) {
+        repository_larp_id(installed.source)
+    } else {
+        installed.id.clone()
+    }
+}
+
+/// The id the saves layer and the shader cache know the build a start with these settings uses
+/// by: the signed list's chosen build, or a repository link's larp installed in `data_folder`,
+/// from its source; `None` for the official larp. Outside Linux no repository larp starts, so
+/// only a chosen build is named.
+pub(crate) fn saves_build_id(settings: &Settings, data_folder: &Path) -> Option<String> {
+    if let Some(id) = &settings.build {
+        return Some(id.clone());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let link = settings.sources.valid_larp_repository()?;
+        let build = larp_build(link).ok()?;
+        installed(data_folder, &build).map(|installed| installed_saves_id(&installed))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = data_folder;
+        None
+    }
 }
 
 /// Whether the person confirmed the unchecked larp `build` gives, after the warning.
@@ -190,6 +244,13 @@ impl Mark {
 #[derive(Debug, Clone)]
 struct Found {
     release: Release,
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(
+            dead_code,
+            reason = "the public lookup refuses on Windows; the tests still drive it"
+        )
+    )]
     mark: Mark,
 }
 
@@ -250,8 +311,13 @@ impl Newest {
     /// An unavailable repository leaves the last offer alone. A refused release withdraws it.
     ///
     /// Blocks until the repository answered, so it belongs on a thread of its own, outside any
-    /// async runtime.
+    /// async runtime. On Windows a repository link has no start yet, so it answers that and
+    /// asks nothing.
     pub fn look_up(&mut self, build: &Build, cancel: &Cancel) -> Result<&Release, LookupError> {
+        #[cfg(windows)]
+        if is_repository_larp_build(build) {
+            return Err(not_on_this_system(build));
+        }
         self.look_up_with(&Pace::RELEASED, build, cancel)
     }
 
@@ -327,7 +393,8 @@ pub struct Update {
 /// `build` in `data_folder`. `None` when that larp is this release with the same bytes.
 ///
 /// Blocks until the repository answered, so it belongs on a thread of its own, outside any async
-/// runtime.
+/// runtime. On Windows a repository link has no start yet, so this answers that and downloads
+/// nothing.
 ///
 /// # Errors
 ///
@@ -340,9 +407,41 @@ pub fn larp_update(
     maker: Option<CardMaker>,
     cancel: &Cancel,
 ) -> Result<Option<Update>, LookupError> {
+    #[cfg(windows)]
+    {
+        let _ = (data_folder, system, maker, cancel);
+        Err(not_on_this_system(build))
+    }
+    #[cfg(not(windows))]
     larp_update_with(&Pace::RELEASED, data_folder, build, system, maker, cancel)
 }
 
+/// Why the larp of a repository link cannot be used on Windows yet, as every function there says
+/// it.
+#[cfg(windows)]
+fn not_on_this_system(build: &Build) -> LookupError {
+    LookupError::Repository {
+        repository: build.repository.clone(),
+        detail: format!(
+            "the larp from {} cannot start on this system yet",
+            build.repository
+        ),
+    }
+}
+
+/// Whether `build` is the larp of a person's repository: larp's own program and no maker rule.
+#[cfg(windows)]
+fn is_repository_larp_build(build: &Build) -> bool {
+    build.id == LARP && build.executable == LARP_EXECUTABLE
+}
+
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(
+        dead_code,
+        reason = "the public lookup refuses on Windows; the tests still drive it"
+    )
+)]
 pub(crate) fn larp_update_with(
     pace: &Pace,
     data_folder: &Path,
@@ -393,15 +492,29 @@ pub fn install_update(
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Installed, InstallError> {
-    refuse_taken(data_folder)?;
-    install_update_with(
-        &Conduct::RELEASED,
-        data_folder.path(),
-        build,
-        update,
-        cancel,
-        progress,
-    )
+    #[cfg(windows)]
+    {
+        let _ = (data_folder, update, cancel, progress);
+        Err(InstallError::Source {
+            id: build.id.clone(),
+            detail: format!(
+                "the larp from {} cannot start on this system yet",
+                build.repository
+            ),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        refuse_taken(data_folder)?;
+        install_update_with(
+            &Conduct::RELEASED,
+            data_folder.path(),
+            build,
+            update,
+            cancel,
+            progress,
+        )
+    }
 }
 
 /// The build's installed version, when one is complete in the data folder and holds the executable
@@ -461,11 +574,17 @@ enum Choice {
     /// official larp starts.
     Official,
     /// The repository's larp is installed and confirmed: it starts in larp's place.
+    #[cfg(target_os = "linux")]
     Ready(Box<Build>, Installed),
     /// The repository's larp is not installed here yet.
+    #[cfg(target_os = "linux")]
     NotInstalled(Build),
     /// The repository's larp is installed here, and the person has not confirmed it.
+    #[cfg(target_os = "linux")]
     NotConfirmed(Build),
+    /// The repository's larp is installed here, and cannot start on this system yet.
+    #[cfg(not(target_os = "linux"))]
+    Unsupported(Box<Build>),
 }
 
 /// The one rule for which larp a start uses: `--play`, `print-start`, the window's Play, the
@@ -480,22 +599,35 @@ fn larp_choice(settings: &Settings, data_folder: &Path) -> Choice {
     let Ok(build) = larp_build(link) else {
         return Choice::Official;
     };
-    match installed(data_folder, &build) {
+    let installed = installed(data_folder, &build);
+    // No repository larp starts outside Linux yet. One whose files lie here is refused, never
+    // replaced by the official larp; with none here (a settings file from another system) the
+    // official larp keeps starting.
+    #[cfg(not(target_os = "linux"))]
+    let choice = match installed {
+        Some(_) => Choice::Unsupported(Box::new(build)),
+        None => Choice::Official,
+    };
+    #[cfg(target_os = "linux")]
+    let choice = match installed {
         None => Choice::NotInstalled(build),
         Some(installed) if larp_confirmed(settings, &build) => {
             Choice::Ready(Box::new(build), installed)
         }
         Some(_) => Choice::NotConfirmed(build),
-    }
+    };
+    choice
 }
 
 /// The larp from the person's repository that a start uses: the build its link gives and the
 /// version installed and confirmed for it. `None` when the official larp starts, a build of the
-/// signed list is the one chosen, or the link names no repository.
+/// signed list is the one chosen, or the link names no repository; on Windows no repository larp
+/// starts yet, so it is `None` there too.
 pub fn larp_in_use(settings: &Settings, data_folder: &Path) -> Option<(Build, Installed)> {
     match larp_choice(settings, data_folder) {
+        #[cfg(target_os = "linux")]
         Choice::Ready(build, installed) => Some((*build, installed)),
-        Choice::Official | Choice::NotInstalled(_) | Choice::NotConfirmed(_) => None,
+        _ => None,
     }
 }
 
@@ -622,8 +754,9 @@ fn apply_larp(
     }
 }
 
-/// As [`start_files`] on Windows, where only the official larp starts: a valid larp source is
-/// refused rather than replaced by the signed list's larp.
+/// As [`start_files`] on Windows, where no repository larp starts yet: a link whose larp is
+/// installed here is refused rather than replaced by the signed list's, and one not installed
+/// here leaves the official larp's files as they are.
 #[cfg(windows)]
 pub fn start_files(
     updates: &Updates,
@@ -652,18 +785,9 @@ pub fn start_files_before(
 
 #[cfg(windows)]
 fn refuse_larp(files: Files, settings: &Settings, data_folder: &Path) -> Result<Files, StartError> {
-    if settings.build.is_some() {
-        return Ok(files);
-    }
     match larp_choice(settings, data_folder) {
         Choice::Official => Ok(files),
-        Choice::Ready(build, _) => Err(StartError::LarpUnsupported {
-            repository: build.repository,
-        }),
-        Choice::NotInstalled(build) => Err(StartError::LarpNotInstalled {
-            repository: build.repository,
-        }),
-        Choice::NotConfirmed(build) => Err(StartError::LarpNotConfirmed {
+        Choice::Unsupported(build) => Err(StartError::LarpUnsupported {
             repository: build.repository,
         }),
     }
@@ -704,6 +828,13 @@ pub(crate) fn install_with(
     install_inner(conduct, data_folder, build, release, None, cancel, progress)
 }
 
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(
+        dead_code,
+        reason = "the public install refuses on Windows; the tests still drive it"
+    )
+)]
 pub(crate) fn install_update_with(
     conduct: &Conduct,
     data_folder: &Path,
@@ -739,6 +870,10 @@ fn install_inner(
     let _claim = Claim::acquire(place.path())?;
     if release.source != key {
         return Err(InstallError::Source {
+            detail: format!(
+                "the release was selected for a different source of {:?}",
+                build.id
+            ),
             id: build.id.clone(),
         });
     }
@@ -881,6 +1016,10 @@ pub(crate) fn remove_confirmed(
     let _claim = Claim::acquire(place.path())?;
     if installed(data_folder, build).as_ref() != Some(expected) {
         return Err(InstallError::Source {
+            detail: format!(
+                "the release was selected for a different source of {:?}",
+                build.id
+            ),
             id: build.id.clone(),
         });
     }
@@ -1073,6 +1212,10 @@ impl Record {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
                 return Err(InstallError::Source {
+                    detail: format!(
+                        "the release was selected for a different source of {:?}",
+                        source.id
+                    ),
                     id: source.id.clone(),
                 });
             }
@@ -1304,8 +1447,10 @@ fn on_disk(path: &Path, source: io::Error) -> InstallError {
 pub enum LookupError {
     #[error("cancelled")]
     Cancelled,
-    #[error("{repository} is not a repository address like https://host/owner/name")]
-    Repository { repository: String },
+    /// The repository link cannot be used here: it is not a repository address, or a larp from
+    /// it has no start on this system yet.
+    #[error("{detail}")]
+    Repository { repository: String, detail: String },
     #[error("no connection to {address}: {detail}")]
     NoConnection { address: String, detail: String },
     #[error("{address} answered with HTTP status {status}")]
@@ -1348,8 +1493,10 @@ pub enum InstallError {
     Busy,
     #[error("the build id {id:?} cannot be part of a folder name")]
     BadId { id: String },
-    #[error("the release was selected for a different source of {id:?}")]
-    Source { id: String },
+    /// The release was selected for a different source, or its larp has no start on this system
+    /// yet.
+    #[error("{detail}")]
+    Source { id: String, detail: String },
     #[error("cannot get {id} {version:?}: {source}")]
     Fetch {
         id: String,

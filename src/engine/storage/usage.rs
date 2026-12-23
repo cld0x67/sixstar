@@ -276,12 +276,32 @@ fn add_prepared(prepared: &mut BTreeSet<String>, data_folder: &Path, files: &set
 }
 
 /// The choices a person goes back to in one click: larp's official release in place of a chosen
-/// build, and the Proton the signed list names in place of one of their own.
+/// build or a repository link's larp, and the Proton the signed list names in place of one of
+/// their own.
 fn recommended_choices(settings: &Settings) -> Settings {
     let mut recommended = settings.clone();
     recommended.build = None;
     recommended.proton = state::Proton::tested();
+    recommended.sources.clear_larp_repository();
     recommended
+}
+
+/// Whether `error` is a repository link whose larp cannot start here: what does not depend on
+/// that larp is still shown and cleared.
+fn link_refused(error: &builds::StartError) -> bool {
+    matches!(
+        error,
+        builds::StartError::LarpNotInstalled { .. }
+            | builds::StartError::LarpNotConfirmed { .. }
+            | builds::StartError::LarpUnsupported { .. }
+    )
+}
+
+/// `settings` without the repository link, for what does not depend on the link's larp.
+fn without_link(settings: &Settings) -> Settings {
+    let mut without = settings.clone();
+    without.sources.clear_larp_repository();
+    without
 }
 
 fn current_files(
@@ -290,7 +310,12 @@ fn current_files(
     settings: &Settings,
     data_folder: &Path,
 ) -> Result<setup::Files, builds::StartError> {
-    builds::start_files(updates, card, settings, data_folder)
+    match builds::start_files(updates, card, settings, data_folder) {
+        Err(error) if link_refused(&error) => {
+            builds::start_files(updates, card, &without_link(settings), data_folder)
+        }
+        other => other,
+    }
 }
 
 fn before_files(
@@ -300,6 +325,13 @@ fn before_files(
     data_folder: &Path,
 ) -> Result<Option<setup::Files>, builds::StartError> {
     match builds::start_files_before(updates, card, settings, data_folder) {
+        Some(Err(error)) if link_refused(&error) => {
+            match builds::start_files_before(updates, card, &without_link(settings), data_folder) {
+                None => Ok(None),
+                Some(Ok(files)) => Ok(Some(files)),
+                Some(Err(error)) => Err(error),
+            }
+        }
         None => Ok(None),
         Some(Ok(files)) => Ok(Some(files)),
         Some(Err(error)) => Err(error),

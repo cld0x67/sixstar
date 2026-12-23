@@ -1713,6 +1713,42 @@ fn a_loopback_http_source_is_refused_and_filtered_in_the_shipped_build() {
 }
 
 #[test]
+fn a_local_or_private_repository_link_is_refused_and_skipped() {
+    let mut sources = Sources::default();
+    for bad in [
+        "https://localhost/maker/repo",
+        "https://127.0.0.1/maker/repo",
+        "https://127.1/maker/repo",
+        "https://2130706433/maker/repo",
+        "https://0x7f000001/maker/repo",
+        "https://10.0.0.5/maker/repo",
+        "https://172.16.0.1/maker/repo",
+        "https://192.168.1.1/maker/repo",
+        "https://169.254.169.254/maker/repo",
+        "https://0.0.0.0/maker/repo",
+        "https://[::1]/maker/repo",
+    ] {
+        assert_eq!(
+            sources.set_larp_repository(bad),
+            Err(SourceError::Repository(bad.to_owned())),
+            "{bad}"
+        );
+        assert_eq!(sources, Sources::default(), "{bad}");
+    }
+    let root = scratch("sources-local-link");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    let stored = serde_json::json!({
+        "version": 2,
+        "sources": {"larp_repository": "https://192.168.1.1/maker/repo"}
+    });
+    fs::write(config.join("settings.json"), stored.to_string()).expect("write the stored link");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert_eq!(loaded.settings.sources.valid_larp_repository(), None);
+}
+
+#[test]
 fn a_refused_source_is_bounded_sanitized_and_keeps_ordinary_text() {
     let mut settings = Settings::default();
     settings

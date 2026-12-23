@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use super::builds;
 use super::fetch::{Sha256, is_plain_name};
 use super::find::{self, ConfigProblem};
 use super::launch::lock::GameLock;
@@ -123,16 +124,20 @@ impl Build {
     pub fn chosen(files: &Files, updates: &Updates) -> Self {
         #[cfg(target_os = "linux")]
         if let Some(installed) = &files.build {
-            let name = updates.with_lists(|lists| {
-                lists
-                    .current()
-                    .builds
-                    .iter()
-                    .find(|build| build.id == installed.id)
-                    .map_or_else(|| installed.id.clone(), |build| build.name.clone())
-            });
+            let name = if builds::is_repository_larp(installed) {
+                builds::LARP.to_owned()
+            } else {
+                updates.with_lists(|lists| {
+                    lists
+                        .current()
+                        .builds
+                        .iter()
+                        .find(|build| build.id == installed.id)
+                        .map_or_else(|| installed.id.clone(), |build| build.name.clone())
+                })
+            };
             return Self {
-                id: Some(installed.id.clone()),
+                id: Some(builds::installed_saves_id(installed)),
                 name,
                 version: installed.version.clone(),
             };
@@ -293,7 +298,8 @@ impl Saves {
         let game = settings.game_folder.as_ref().ok_or(Error::NotChosen)?;
         let exe = settings.game_exe.as_ref().ok_or(Error::NotChosen)?;
         let title = find::title_id(game)?;
-        let private = settings.uses_private_saves(data.path(), title);
+        let build = builds::saves_build_id(settings, data.path());
+        let private = settings.uses_private_saves_for(data.path(), title, build.as_deref());
         if settings
             .data_folder
             .as_deref()
@@ -301,7 +307,7 @@ impl Saves {
         {
             return Err(Error::Changed);
         }
-        if settings.build.as_deref().is_some_and(|id| !valid_id(id)) {
+        if build.as_deref().is_some_and(|id| !valid_id(id)) {
             return Err(Error::Unsafe);
         }
         Ok(Self {
@@ -313,7 +319,7 @@ impl Saves {
             set: Set {
                 title,
                 private,
-                build: settings.build.clone(),
+                build,
             },
         })
     }
@@ -455,7 +461,7 @@ impl Saves {
             (Some(now), Some(opened)) => self.data.is_at(now) && self.data.is_at(opened),
             _ => false,
         };
-        if settings.build != self.set.build
+        if builds::saves_build_id(settings, self.data.path()) != self.set.build
             || settings.game_folder.as_ref() != Some(&self.game)
             || settings.game_exe.as_ref() != Some(&self.exe)
             || !same_folder
@@ -463,7 +469,12 @@ impl Saves {
             return Err(Error::Changed);
         }
         self.check()?;
-        settings.choose_saves(self.data.path(), self.id(), self.is_private());
+        settings.choose_saves(
+            self.data.path(),
+            self.id(),
+            self.set.build.as_deref(),
+            self.is_private(),
+        );
         Ok(())
     }
 
