@@ -41,7 +41,7 @@ pub(super) fn download(
         conduct,
         job,
         reporter,
-        network: Network::new(conduct, job.sha256.is_none()).map_err(|detail| {
+        network: Network::new(conduct, job.own_source).map_err(|detail| {
             FetchError::NoConnection {
                 address: job.addresses.join(", "),
                 detail,
@@ -229,7 +229,10 @@ impl Loading<'_, '_> {
             address: address.to_owned(),
         })?;
         for _ in 0..=MOST_REDIRECTS {
-            if !self.conduct.allows(&url, self.job.sha256.is_none()) {
+            if !self
+                .conduct
+                .allows(&url, self.job.own_source, self.network.behind_proxy)
+            {
                 return Err(FetchError::NotHttps {
                     address: url.to_string(),
                 });
@@ -336,7 +339,12 @@ impl Loading<'_, '_> {
 }
 
 impl Conduct {
-    fn allows(&self, url: &Url, unpinned: bool) -> bool {
+    /// Whether a request may go to `url`. The test door's stand-in server is always allowed.
+    /// For the larp of a person's repository (`own_source`), `https` only, a local host is
+    /// refused before the request and, behind a proxy (`behind_proxy`), a host that this computer
+    /// looks up only to local addresses too. Any other download goes as on the base: `https` and
+    /// no address check of ours.
+    fn allows(&self, url: &Url, own_source: bool, behind_proxy: bool) -> bool {
         #[cfg(test)]
         if let Some(door) = self.door
             && url.scheme() == "http"
@@ -344,11 +352,20 @@ impl Conduct {
         {
             return true;
         }
-        url.scheme() == "https"
-            && (!unpinned
-                || url
-                    .host_str()
-                    .is_some_and(|host| !crate::engine::list::is_local_host(host)))
+        if url.scheme() != "https" {
+            return false;
+        }
+        if !own_source {
+            return true;
+        }
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        !if behind_proxy {
+            crate::engine::fetch::refuses_host(host)
+        } else {
+            crate::engine::list::is_local_host(host)
+        }
     }
 }
 
@@ -386,10 +403,12 @@ struct Network {
     client: Client,
     /// Empty only while the value is dropped.
     runtime: Option<Runtime>,
+    /// Whether requests go through a proxy: the link's host is then judged before each request.
+    behind_proxy: bool,
 }
 
 impl Network {
-    fn new(conduct: &Conduct, unpinned: bool) -> Result<Self, String> {
+    fn new(conduct: &Conduct, own_source: bool) -> Result<Self, String> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -403,13 +422,41 @@ impl Network {
             .redirect(redirect::Policy::none())
             .connect_timeout(conduct.connect)
             .default_headers(headers);
-        if unpinned {
-            builder = builder.dns_resolver(crate::engine::fetch::PublicResolver);
+        let mut behind_proxy = false;
+        if own_source {
+            let proxy = {
+                #[cfg(test)]
+                {
+                    conduct.proxy.clone()
+                }
+                #[cfg(not(test))]
+                {
+                    crate::engine::fetch::Proxy::from_environment()
+                }
+            };
+            builder = builder.no_proxy();
+            match &proxy {
+                Some(proxy) => {
+                    builder =
+                        builder.dns_resolver(crate::engine::fetch::PublicResolver::behind(proxy));
+                    builder = proxy.configure(builder);
+                    behind_proxy = true;
+                }
+                None => {
+                    builder = builder.dns_resolver(crate::engine::fetch::PublicResolver::DIRECT);
+                }
+            }
+        } else {
+            #[cfg(test)]
+            if let Some(proxy) = &conduct.proxy {
+                builder = proxy.configure(builder);
+            }
         }
         let client = builder.build().map_err(detail_of)?;
         Ok(Self {
             client,
             runtime: Some(runtime),
+            behind_proxy,
         })
     }
 

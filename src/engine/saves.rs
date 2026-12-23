@@ -98,19 +98,37 @@ pub struct Build {
     pub id: Option<String>,
     pub name: String,
     pub version: String,
+    /// The repository the larp comes from, when it is the larp of a person's own repository: so
+    /// a backup names its host, owner and repository and is never taken for the official larp's.
+    /// A backup made before the field existed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 impl Build {
     /// The version of a build that is no longer installed when its saves are backed up.
     pub(crate) const UNKNOWN: &'static str = "unknown";
 
-    /// The build as a person reads it: with its version where that is known.
+    /// The build as a person reads it: with its version where that is known, and the host, owner
+    /// and repository of a larp from a person's own repository.
     pub(crate) fn label(&self) -> String {
+        let name = match &self.repository {
+            // PLACEHOLDER(copy): the build a backup was made for, when it is the larp of a
+            // person's repository, named with its host, owner and repository.
+            Some(repository) => format!("{} ({})", self.name, builds::repository_name(repository)),
+            None => self.name.clone(),
+        };
         if self.version == Self::UNKNOWN {
-            self.name.clone()
+            name
         } else {
-            format!("{} {}", self.name, self.version)
+            format!("{name} {}", self.version)
         }
+    }
+
+    /// Whether `other` names the same build and version, whatever repository was recorded: a
+    /// backup made before a build carried its repository still protects the saves.
+    fn same_as(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.version == other.version
     }
 
     pub fn official(version: &str) -> Self {
@@ -118,6 +136,7 @@ impl Build {
             id: None,
             name: "larp".into(),
             version: version.to_owned(),
+            repository: None,
         }
     }
 
@@ -140,6 +159,7 @@ impl Build {
                 id: Some(builds::installed_saves_id(installed)),
                 name,
                 version: installed.version.clone(),
+                repository: None,
             };
         }
         #[cfg(windows)]
@@ -153,6 +173,10 @@ impl Build {
             || self.name.is_empty()
             || self.name.chars().count() > 64
             || self.name.chars().any(char::is_control)
+            || self
+                .repository
+                .as_deref()
+                .is_some_and(|repository| !super::list::is_repository_link(repository))
         {
             return Err(Error::Unsafe);
         }
@@ -262,6 +286,21 @@ fn base(data: &Path, title: u32) -> PathBuf {
     data.join("save-store").join(format!("{title:08X}"))
 }
 
+/// The saves id of the larp of the link `settings` names and its repository, when that larp is
+/// the build `build` names.
+#[cfg(target_os = "linux")]
+fn linked_repository(settings: &Settings, build: Option<&str>) -> Option<(String, String)> {
+    let link = settings.sources.valid_larp_repository()?;
+    let larp = builds::larp_build(link).ok()?;
+    let id = builds::repository_larp_id(builds::Source::of(&larp).key());
+    (build == Some(id.as_str())).then_some((id, larp.repository))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linked_repository(_settings: &Settings, _build: Option<&str>) -> Option<(String, String)> {
+    None
+}
+
 /// The same immutable selection feeds the worker, the game start and its completion.
 #[derive(Clone, Debug)]
 pub struct Saves {
@@ -271,6 +310,9 @@ pub struct Saves {
     exe: PathBuf,
     chosen: Option<PathBuf>,
     set: Set,
+    /// The saves id of the larp from the person's link and its repository, when it is the build
+    /// these saves belong to: backups made through this Saves record the repository.
+    linked: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +341,7 @@ impl Saves {
         let exe = settings.game_exe.as_ref().ok_or(Error::NotChosen)?;
         let title = find::title_id(game)?;
         let build = builds::saves_build_id(settings, data.path());
+        let linked = linked_repository(settings, build.as_deref());
         let private = settings.uses_private_saves_for(data.path(), title, build.as_deref());
         if settings
             .data_folder
@@ -321,7 +364,22 @@ impl Saves {
                 private,
                 build,
             },
+            linked,
         })
+    }
+
+    /// `build` with the repository of the link the person named, when it is that link's larp:
+    /// every backup and the version played record it, so it is never taken for the official
+    /// larp's.
+    fn with_repository(&self, build: &Build) -> Build {
+        let mut named = build.clone();
+        if named.repository.is_none()
+            && let Some((id, repository)) = &self.linked
+            && named.id.as_deref() == Some(id.as_str())
+        {
+            named.repository = Some(repository.clone());
+        }
+        named
     }
 
     pub fn id(&self) -> u32 {
@@ -493,7 +551,7 @@ impl Saves {
     pub fn backup(&self, build: &Build, kind: Kind) -> Result<Option<Backup>> {
         let _held = self.enter()?;
         self.recover()?;
-        self.save(build, kind)
+        self.save(&self.with_repository(build), kind)
     }
 
     /// # Errors
@@ -504,6 +562,7 @@ impl Saves {
         let (turn, lock) = self.enter()?;
         self.recover()?;
         self.require_progress()?;
+        let build = &self.with_repository(build);
         self.validate(build)?;
         let path = self.played();
         let previous =

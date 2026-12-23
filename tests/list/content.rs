@@ -296,6 +296,10 @@ fn a_local_or_private_host_is_refused_in_every_spelling() {
         "0X7F000001",
         "0177.0.0.1",
         "017700000001",
+        "100.64.0.0",
+        "100.64.0.1",
+        "100.100.100.100",
+        "100.127.255.255",
         "10.0.0.1",
         "172.16.0.1",
         "172.31.255.255",
@@ -338,9 +342,13 @@ fn a_local_or_private_host_is_refused_in_every_spelling() {
         "0.example",
         "8.8.8.8",
         "1.1.1.1",
+        "100.63.255.255",
+        "100.128.0.0",
         "172.15.255.255",
         "172.32.0.1",
         "192.169.0.1",
+        "198.18.0.1",
+        "198.19.255.255",
         "2001:4860:4860::8888",
         "::ffff:8.8.8.8",
     ] {
@@ -353,6 +361,8 @@ fn a_local_or_private_host_is_refused_in_every_spelling() {
         "https://2130706433/maker/larp",
         "https://0x7f000001/maker/larp",
         "https://10.0.0.5/maker/larp",
+        "https://100.64.0.1/maker/larp",
+        "https://100.127.255.255/maker/larp",
         "https://172.16.0.1/maker/larp",
         "https://192.168.1.1/maker/larp",
         "https://169.254.169.254/maker/larp",
@@ -368,6 +378,7 @@ fn a_local_or_private_host_is_refused_in_every_spelling() {
         "https://github.com/maker/larp",
         "https://forge.example/maker/larp.git",
         "https://forge.example/maker/larp/",
+        "https://198.18.0.1/maker/larp",
     ] {
         assert!(is_repository_link(public), "{public}");
     }

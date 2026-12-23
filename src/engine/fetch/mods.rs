@@ -59,6 +59,7 @@ pub(crate) fn mod_files(
             sums: None,
             size: part.file.size,
             sha256: Some(hash),
+            own_source: false,
             kind: Kind::File {
                 name: "download".to_owned(),
             },

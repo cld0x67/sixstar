@@ -979,9 +979,9 @@ fn test_host_base(text: &str) -> bool {
 }
 
 /// Whether `host` names this computer or a private network: `localhost` or a name under it, or a
-/// loopback, private, link-local or unspecified address, in every spelling IPv4 and IPv6 allow.
-/// Brackets around an IPv6 address, a zone index after `%` and a trailing dot are read as part
-/// of the host.
+/// loopback, private, shared, link-local or unspecified address, in every spelling IPv4 and IPv6
+/// allow. Brackets around an IPv6 address, a zone index after `%` and a trailing dot are read as
+/// part of the host.
 pub fn is_local_host(host: &str) -> bool {
     const LOCAL_NAMES: [&str; 9] = [
         "localhost",
@@ -1015,9 +1015,11 @@ pub fn is_local_host(host: &str) -> bool {
 
 fn local_v4(address: Ipv4Addr) -> bool {
     let octets = address.octets();
+    // 198.18.0.0/15 stays allowed: some proxy tools answer every name from it.
     octets[0] == 0
         || octets[0] == 10
         || octets[0] == 127
+        || (octets[0] == 100 && octets[1] & 0xc0 == 64)
         || (octets[0] == 169 && octets[1] == 254)
         || (octets[0] == 172 && octets[1] & 0xf0 == 16)
         || (octets[0] == 192 && octets[1] == 168)

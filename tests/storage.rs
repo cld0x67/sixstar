@@ -581,6 +581,7 @@ fn each_installed_build_is_named_with_its_own_size() {
             id: "fast".to_owned(),
             name: "Fast".to_owned(),
             version: "v1".to_owned(),
+            repository: None,
             bytes: built.slot_bytes,
         }]
     );
@@ -1236,6 +1237,7 @@ fn a_link_not_installed_yet_keeps_storage_showing_and_clearing_the_rest() {
             id: "fast".to_owned(),
             name: "Fast".to_owned(),
             version: "v1".to_owned(),
+            repository: None,
             bytes: built.slot_bytes,
         }]
     );
@@ -1250,6 +1252,134 @@ fn a_link_not_installed_yet_keeps_storage_showing_and_clearing_the_rest() {
     assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
     assert!(built.slot.join("files/bin/run.exe").is_file());
     assert!(!old_larp.path.exists());
+}
+
+/// Two links with the same larp version give two rows a person can tell apart: each names its
+/// own host, owner and repository, whether the link is set or was removed.
+#[test]
+fn two_links_with_one_version_are_told_apart_by_their_repositories() {
+    let scratch = Scratch::new("two-links");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let forge = builds::larp_build("https://forge.example/maker/larp").expect("a repository link");
+    let github = builds::larp_build("https://github.com/maker/larp").expect("another link");
+    let _kept = install_build(&data, &forge, "v1.3.1", &[("bin/larp.exe", 4)]);
+    let _other = install_build(&data, &github, "v1.3.1", &[("bin/larp.exe", 4)]);
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .set_larp_repository("https://forge.example/maker/larp")
+        .expect("the link");
+    settings.confirm_larp(&forge);
+    let context = context(Some(&updates), &settings);
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|size| size.part == Part::GameData)
+        .expect("game data");
+    let repositories: Vec<Option<&str>> = game
+        .builds
+        .iter()
+        .map(|build| build.repository.as_deref())
+        .collect();
+    assert_eq!(game.builds.len(), 2, "{:?}", game.builds);
+    assert!(
+        repositories.contains(&Some("https://forge.example/maker/larp")),
+        "{repositories:?}"
+    );
+    assert!(
+        repositories.contains(&Some("https://github.com/maker/larp")),
+        "{repositories:?}"
+    );
+    for build in &game.builds {
+        assert_eq!(build.id, "larp");
+        assert_eq!(build.name, "larp");
+        assert_eq!(build.version, "v1.3.1");
+    }
+}
+
+/// An unfinished download of a link's larp, set or removed, counts as a downloaded update and
+/// clearing frees it; a folder whose record cannot be read stays whole.
+#[test]
+fn an_unfinished_link_download_counts_and_clears_for_the_link_set_or_removed() {
+    for linked in [false, true] {
+        let scratch = Scratch::new(if linked { "link-set" } else { "link-removed" });
+        let data_folder = claim(&scratch);
+        let data = data_folder.path().to_owned();
+        let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+        let updates = updates_for(&scratch.path().join("updates"), &value);
+        let mut settings = Settings::default();
+        let build =
+            builds::larp_build("https://forge.example/maker/larp").expect("a repository link");
+        if linked {
+            settings
+                .sources
+                .set_larp_repository("https://forge.example/maker/larp")
+                .expect("the link");
+        }
+        let context = context(Some(&updates), &settings);
+        let maker = data
+            .join("tools")
+            .join(format!("maker-{}", builds::Source::of(&build).key()));
+        sized(&maker.join(".v1.3.1.work/download"), 17);
+        sized(&maker.join("v1.3.0/files/bin/larp.exe"), 13);
+        let before = measure_quiet(&data, &context);
+        assert_eq!(
+            part_bytes(&before, Part::DownloadedUpdates),
+            17 + 13,
+            "linked {linked}"
+        );
+        assert_eq!(part_bytes(&before, Part::GameData), 0, "linked {linked}");
+        let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context)
+            .expect("the clear");
+        assert_eq!(cleared.freed, 17 + 13, "linked {linked}");
+        assert!(
+            cleared.stayed.is_empty(),
+            "linked {linked}: {:?}",
+            cleared.stayed
+        );
+        assert!(!maker.join(".v1.3.1.work").exists(), "linked {linked}");
+        assert!(!maker.join("v1.3.0").exists(), "linked {linked}");
+    }
+
+    let scratch = Scratch::new("link-unreadable");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    let build = builds::larp_build("https://forge.example/maker/larp").expect("a repository link");
+    let maker = data
+        .join("tools")
+        .join(format!("maker-{}", builds::Source::of(&build).key()));
+    let damaged = b"{ not a record";
+    write_file(&maker.join(".installed.json"), damaged);
+    sized(&maker.join(".v1.3.1.work/download"), 17);
+    let before = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&before, Part::DownloadedUpdates), 0);
+    assert_eq!(
+        part_bytes(&before, Part::GameData),
+        17 + damaged.len() as u64
+    );
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: 0,
+            stayed: Vec::new(),
+        }
+    );
+    assert!(maker.join(".v1.3.1.work/download").is_file());
+    assert_eq!(
+        fs::read(maker.join(".installed.json")).expect("the record stays"),
+        damaged
+    );
 }
 
 #[test]

@@ -188,8 +188,9 @@ fn named<'a>(slot: Result<Slot<'a>, mods::Error>, folder: &Path) -> Result<Slot<
 
 /// The links are absolute, so a data folder or a `tools` folder moved by hand leaves each of them
 /// on its old place. A build installed again under its version `name` lies in the other of the two
-/// folders of that version, and its maker can have packed it anew. Any other target is none this
-/// launcher made.
+/// folders of that version, and its maker can have packed it anew; the same folder can also hold
+/// another file of that version, whose entries differ from the ones the links name. Any other
+/// target is none this launcher made.
 fn is_superseded(
     ready: &Path,
     name: &str,
@@ -201,7 +202,7 @@ fn is_superseded(
     let original = root.join(executable);
     let target = fs::read_link(ready.join(executable)).map_err(|_| changed())?;
     if target == original {
-        return Ok(false);
+        return Ok(!links_fit(ready, root, executable)?);
     }
     let Ok(inside) = original.strip_prefix(tools.path()) else {
         return Err(changed().into());
@@ -224,6 +225,109 @@ fn is_superseded(
     } else {
         Err(changed().into())
     }
+}
+
+/// Whether the links in `ready` lead to the entries `root` holds now: the links [`lay`] makes
+/// for this release, without `mods`, `SDL3.dll` and the left-out `D3D12`. A release packed anew
+/// under the same version can add or drop entries while the paths into the version stay the same.
+fn links_fit(ready: &Path, root: &Path, executable: &Path) -> Result<bool, SetupError> {
+    let expected = release_links(root, executable)?;
+    let parent = executable.parent().unwrap_or_else(|| Path::new(""));
+    let mut found = BTreeSet::new();
+    let (mut folder, mut relative) = (ready.to_owned(), PathBuf::new());
+    for (index, part) in parent.components().enumerate() {
+        let Component::Normal(part) = part else {
+            return Ok(false);
+        };
+        let mut except: Vec<&OsStr> = vec![part];
+        if index == 0 {
+            except.push(OsStr::new("mods"));
+        }
+        let Some(names) = listed_links(&folder, &relative, &except)? else {
+            return Ok(false);
+        };
+        found.extend(names);
+        folder.push(part);
+        relative.push(part);
+    }
+    let except = [LEFT_OUT, SDL3, "mods"].map(OsStr::new);
+    let Some(names) = listed_links(&folder, &relative, &except)? else {
+        return Ok(false);
+    };
+    found.extend(names);
+    Ok(found == expected)
+}
+
+/// The entries of `release` that [`lay`] links into a start folder for `executable`, as paths
+/// below the folder.
+fn release_links(release: &Path, executable: &Path) -> Result<BTreeSet<PathBuf>, SetupError> {
+    let parent = executable.parent().unwrap_or_else(|| Path::new(""));
+    let mut names = BTreeSet::new();
+    let (mut from, mut into) = (release.to_owned(), PathBuf::new());
+    for (index, part) in parent.components().enumerate() {
+        let Component::Normal(part) = part else {
+            return Err(mods::Error::Path.into());
+        };
+        let mut except: Vec<&OsStr> = vec![part];
+        if index == 0 {
+            except.push(OsStr::new("mods"));
+        }
+        entry_names(&from, &into, &except, &mut names)?;
+        from.push(part);
+        into.push(part);
+    }
+    let except = [LEFT_OUT, SDL3, "mods"].map(OsStr::new);
+    entry_names(&from, &into, &except, &mut names)?;
+    Ok(names)
+}
+
+/// Adds the names in `folder` but the ones `except` holds, below `relative`, to `names`.
+fn entry_names(
+    folder: &Path,
+    relative: &Path,
+    except: &[&OsStr],
+    names: &mut BTreeSet<PathBuf>,
+) -> Result<(), SetupError> {
+    let entries = fs::read_dir(folder).map_err(|source| on_disk(folder, source))?;
+    for entry in entries {
+        let entry = entry.map_err(|source| on_disk(folder, source))?;
+        let name = entry.file_name();
+        if !except.contains(&name.as_os_str()) {
+            names.insert(relative.join(name));
+        }
+    }
+    Ok(())
+}
+
+/// The links in the real folder `folder` that are none of `except`, as paths below it. `None`
+/// when the folder is missing or is not a real folder.
+fn listed_links(
+    folder: &Path,
+    relative: &Path,
+    except: &[&OsStr],
+) -> Result<Option<BTreeSet<PathBuf>>, SetupError> {
+    match fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(on_disk(folder, source)),
+        Ok(meta) if !meta.is_dir() => return Ok(None),
+        Ok(_) => {}
+    }
+    let entries = fs::read_dir(folder).map_err(|source| on_disk(folder, source))?;
+    let mut names = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| on_disk(folder, source))?;
+        let name = entry.file_name();
+        if except.contains(&name.as_os_str()) {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|source| on_disk(&entry.path(), source))?;
+        if kind.is_symlink() {
+            names.insert(relative.join(name));
+        }
+    }
+    Ok(Some(names))
 }
 
 /// Whose a `mods` in the prepared folder is.

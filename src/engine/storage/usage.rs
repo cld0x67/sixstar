@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::fs;
 use std::path::{Component, Path};
 
 use crate::engine::builds;
@@ -11,7 +12,7 @@ use crate::engine::setup;
 use crate::engine::state::{self, Settings};
 use crate::engine::update::Updates;
 
-use super::{Context, Error, Part};
+use super::{Context, Error, Part, TOOLS};
 
 #[cfg(target_os = "linux")]
 const PACKAGES: [&str; 7] = [
@@ -72,6 +73,8 @@ pub(super) struct BuildRow {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) version: String,
+    /// The repository of the link the larp comes from, for the larp of a person's repository.
+    pub(super) repository: Option<String>,
 }
 
 /// What the next start and its way back use, by the layout of `tools/`.
@@ -165,6 +168,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                             id: build.id.clone(),
                             name: build.name.clone(),
                             version: found.version,
+                            repository: None,
                         });
                         Some(slot)
                     }
@@ -215,6 +219,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             id: found.id.clone(),
             name: found.id.clone(),
             version: found.version.clone(),
+            repository: builds::repository_of(data_folder, &found),
         });
         builds.insert(
             folder,
@@ -233,12 +238,15 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         if builds.contains_key(&folder) {
             continue;
         }
+        let repository = builds::is_repository_larp(&leftover.installed)
+            .then_some(leftover.build.repository.clone());
         installed.push(BuildRow {
             folder: folder.clone(),
             slot: slot.clone(),
             id: leftover.build.id,
             name: leftover.build.name,
             version: leftover.installed.version,
+            repository,
         });
         builds.insert(
             folder,
@@ -247,6 +255,36 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                 installed: true,
             },
         );
+    }
+    // A maker folder with no installed record yet is an unfinished download of a build: the
+    // first download of the link that is set, or of one removed before it finished. Its work and
+    // cut-off versions count as downloaded updates and clearing frees them, as for a listed build
+    // not installed yet. A folder whose record is there and cannot be read stays whole.
+    if let Ok(entries) = fs::read_dir(data_folder.join(TOOLS)) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(key) = name
+                .strip_prefix("maker-")
+                .and_then(|key| key.parse::<Sha256>().ok())
+            else {
+                continue;
+            };
+            if known.contains(&key)
+                || builds.contains_key(&name)
+                || builds::has_record(&entry.path())
+            {
+                continue;
+            }
+            builds.insert(
+                name,
+                BuildFolder {
+                    slot: None,
+                    installed: false,
+                },
+            );
+        }
     }
 
     Ok(Layout {

@@ -364,6 +364,7 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
         id: Some(LINK_ID.to_owned()),
         name: "larp".to_owned(),
         version: "v2.0.0".to_owned(),
+        repository: None,
     };
     let session = private.before(&linked_build, false).unwrap();
     session.started().unwrap();
@@ -390,6 +391,103 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
     let played: Value = serde_json::from_slice(&fs::read(&official_record).unwrap()).unwrap();
     assert!(played["id"].is_null());
     assert!(link_record.is_file());
+}
+
+/// A backup of the link's larp carries the repository the link names, and a backup made before
+/// the field existed still reads and still protects the saves.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backup_of_the_links_larp_names_its_repository_and_old_ones_still_read() {
+    use serde_json::Value;
+    use sixstar::engine::builds;
+
+    const LINK: &str = "https://forge.example/maker/larp";
+    const LINK_ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
+
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let link_build = builds::larp_build(LINK).expect("a repository link");
+    let source = builds::Source::of(&link_build);
+    let maker = drive
+        .folders
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
+    write(
+        &maker.join("v2.0.0/record.json"),
+        br#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+    );
+    let installed = serde_json::json!({
+        "source": source,
+        "version": "v2.0.0",
+        "published": 1,
+        "fraction": "",
+        "alternate": false,
+        "sha256": "0".repeat(64),
+    });
+    write(
+        &maker.join(".installed.json"),
+        installed.to_string().as_bytes(),
+    );
+    let mut state = drive.open();
+    state
+        .settings_mut()
+        .choose_larp_source(Some(LINK))
+        .expect("a repository link");
+    state.settings_mut().confirm_larp(&link_build);
+    state.save().unwrap();
+    let store = saves(&mut state);
+    let build = Build {
+        id: Some(LINK_ID.to_owned()),
+        name: "larp".to_owned(),
+        version: "v2.0.0".to_owned(),
+        repository: None,
+    };
+    let session = store.before(&build, false).unwrap();
+    drop(session);
+    let backup = store.list().unwrap().remove(0);
+    assert_eq!(backup.kind, Kind::BeforeVersion);
+    assert_eq!(backup.build.repository.as_deref(), Some(LINK));
+
+    // An old record without the repository field still reads.
+    let folder = backup
+        .contents()
+        .parent()
+        .expect("the backup's folder")
+        .to_owned();
+    let record = folder.join("record.json");
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(&record).expect("the record")).expect("the record JSON");
+    assert_eq!(saved["build"]["repository"], LINK);
+    saved["build"]
+        .as_object_mut()
+        .expect("the build's keys")
+        .remove("repository");
+    let bytes = serde_json::to_vec(&saved).expect("the record bytes");
+    fs::write(&record, &bytes).expect("write the old record");
+    let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
+    let hex: String = sum
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let name = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a folder name");
+    let moved = folder.with_file_name(format!(
+        "{}-{hex}",
+        name.rsplit_once('-').expect("the digest").0
+    ));
+    fs::rename(&folder, &moved).expect("rename to the new digest");
+    let old = store.list().unwrap().remove(0);
+    assert_eq!(old.build.repository, None);
+    assert_eq!(old.build.version, "v2.0.0");
+
+    // The old backup already protects the saves: no second one is made.
+    drop(store.before(&build, false).unwrap());
+    assert_eq!(store.list().unwrap().len(), 1);
 }
 
 #[test]
@@ -484,6 +582,7 @@ fn longest_names_rotate_and_round_trip_without_truncating_identity() {
         id: state.settings().build.clone(),
         name: "Downhill".into(),
         version: "x".repeat(100),
+        repository: None,
     };
     let mut written = Vec::new();
     for number in 1..=6 {
@@ -631,6 +730,7 @@ fn a_game_that_changed_nothing_adds_no_backup() {
         id: Some("ridge".into()),
         name: "Ridge".into(),
         version: "r1".into(),
+        repository: None,
     };
     let settings = drive.shared().join("settings.ini");
     let play = |store: &Saves, build: &Build, change: Option<&[u8]>| {
@@ -710,6 +810,7 @@ fn a_new_backup_pushes_out_only_older_ones_of_its_own_set() {
             id: Some(id.to_owned()),
             name: id.to_owned(),
             version: "r1".into(),
+            repository: None,
         };
         let made = fill(&store, &build, 7);
         assert_eq!(rows(&store, true, Some(id)), made[..5], "{id}");

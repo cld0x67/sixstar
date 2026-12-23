@@ -227,6 +227,9 @@ fn a_repository_link_makes_one_larp_build_and_other_links_are_refused() {
     // Another repository is another source, with its own key.
     let other = larp_build("https://forge.example/maker/other").expect("another repository");
     assert_ne!(Source::of(&other).key(), Source::of(&build).key());
+    let shared_benchmark = larp_build("https://198.18.0.1/maker/larp")
+        .expect("198.18.0.0/15 stays public for proxies");
+    assert_eq!(shared_benchmark.repository, "https://198.18.0.1/maker/larp");
 
     for refused in [
         "http://forge.example/maker/larp",
@@ -243,6 +246,8 @@ fn a_repository_link_makes_one_larp_build_and_other_links_are_refused() {
         "https://2130706433/maker/larp",
         "https://0x7f000001/maker/larp",
         "https://10.0.0.5/maker/larp",
+        "https://100.64.0.1/maker/larp",
+        "https://100.127.255.255/maker/larp",
         "https://172.16.0.1/maker/larp",
         "https://192.168.1.1/maker/larp",
         "https://169.254.169.254/maker/larp",
@@ -597,6 +602,7 @@ fn the_lookup_takes_the_newest_stable_file_and_each_bad_release_has_its_reason()
         "https://127.1/larp.zip",
         "https://2130706433/larp.zip",
         "https://10.0.0.5/larp.zip",
+        "https://100.64.0.1/larp.zip",
         "https://192.168.1.1/larp.zip",
         "https://169.254.169.254/larp.zip",
         "https://0.0.0.0/larp.zip",
@@ -683,6 +689,116 @@ fn the_lookup_takes_the_newest_stable_file_and_each_bad_release_has_its_reason()
     assert!(
         matches!(&error, LookupError::NoConnection { .. }),
         "{error:?}"
+    );
+}
+
+/// The lookup of the link's larp goes through a proxy named by its local name, as the signed
+/// list's does.
+#[test]
+fn the_links_lookup_goes_through_a_proxy_named_locally() {
+    use crate::engine::fetch::Proxy;
+
+    let zip = larp_zip(b"the fork");
+    let forge = Forge::start();
+    let assets = larp_assets(&forge, &zip);
+    let body = json!([release_of("v1.3.1", false, DATE, &assets)]).to_string();
+    let proxy = Server::start(move |_, _, stream| {
+        head(
+            stream,
+            "200 OK",
+            &format!("Content-Length: {}\r\n", body.len()),
+        )?;
+        stream.write_all(body.as_bytes())
+    });
+    let data = tempfile::tempdir().expect("a test folder");
+    let build = build_larp(FORGE);
+    let pace = Pace {
+        proxy: Some(Proxy::by_hand(
+            &format!("http://localhost:{}", proxy.door.port()),
+            None,
+        )),
+        ..forge.pace()
+    };
+    let update = larp_update_with(
+        &pace,
+        data.path(),
+        &build,
+        System::Linux,
+        None,
+        &Cancel::default(),
+    )
+    .expect("the lookup through the proxy")
+    .expect("an offer");
+    assert_eq!(update.to, "v1.3.1");
+    assert_eq!(update.asset, "larp-v1.3.1-linux-linux-FULL.zip");
+    let asked = proxy.requests();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].all.starts_with("GET http://"),
+        "{:?}",
+        asked[0].all
+    );
+    assert!(
+        forge.asked().is_empty(),
+        "the stand-in repository was not asked"
+    );
+}
+
+/// Behind a proxy the link's host is judged before the request: a local name is refused, the
+/// proxy is not asked, and a name this computer cannot resolve goes on to the proxy.
+#[test]
+fn the_links_lookup_behind_a_proxy_judges_its_host_before_the_request() {
+    use crate::engine::fetch::Proxy;
+
+    let forge = Forge::start();
+    let proxy =
+        Server::start(|_, _, stream| head(stream, "502 Bad Gateway", "Content-Length: 0\r\n"));
+    let data = tempfile::tempdir().expect("a test folder");
+    let unreachable = Pace {
+        door: None,
+        proxy: Some(Proxy::by_hand(
+            &format!("http://127.0.0.1:{}", proxy.door.port()),
+            None,
+        )),
+        ..forge.pace()
+    };
+    let mut local = build_larp(FORGE);
+    local.repository = "https://localhost/maker/larp".to_owned();
+    let refused = larp_update_with(
+        &unreachable,
+        data.path(),
+        &local,
+        System::Linux,
+        None,
+        &Cancel::default(),
+    )
+    .expect_err("a local host");
+    assert!(
+        matches!(refused, LookupError::Repository { .. }),
+        "{refused:?}"
+    );
+    assert!(proxy.requests().is_empty(), "no request went to the proxy");
+
+    let unknown = build_larp("https://forge.invalid/maker/larp");
+    let error = larp_update_with(
+        &unreachable,
+        data.path(),
+        &unknown,
+        System::Linux,
+        None,
+        &Cancel::default(),
+    )
+    .expect_err("the proxy answers nothing");
+    assert!(
+        !matches!(error, LookupError::Repository { .. }),
+        "{error:?}"
+    );
+    let asked = proxy.requests();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].all.starts_with("CONNECT forge.invalid:443 "),
+        "{:?}",
+        asked[0].all
     );
 }
 
@@ -1476,6 +1592,259 @@ mod start_choice {
         );
         assert_ne!(files.build, Some(installed_larp));
         assert_eq!(larp_in_use(&settings, &data), None);
+    }
+
+    /// A graphics card of the test's own, of the maker AMD.
+    fn amd_card() -> Card {
+        let mut card = nvidia_card();
+        card.maker = crate::engine::hardware::Maker::Amd;
+        card
+    }
+
+    /// The values SixStar gives larp for the Graphics page and question come from the larp the
+    /// next start uses: the link's installed larp, not the official larp's folder.
+    #[test]
+    fn the_graphics_own_values_come_from_the_larp_the_start_uses() {
+        use crate::engine::launch::graphics::own_defaults_of;
+
+        let dir = tempfile::tempdir().expect("a test folder");
+        let data_folder = claimed(dir.path());
+        let data = data_folder.path().to_owned();
+        let updates = built_in(&dir.path().join("updates"));
+        let card = amd_card();
+        let link = FORGE;
+        let build = build_larp(link);
+        let zip = larp_zip(b"the fork");
+        let forge = Forge::start();
+        let asset = served(
+            &forge,
+            "larp-v1.3.1-linux-linux-FULL.zip",
+            &zip,
+            7,
+            Some(&digest_of(&zip)),
+            DATE,
+        );
+        forge.put(
+            &larp_releases_path(link),
+            Answer::Body(json!([release_of("v1.3.1", false, DATE, &[asset])]).to_string()),
+        );
+        let (_, installed) = install(&data, &forge, &build, None);
+        let mut settings = Settings::default();
+        settings
+            .sources
+            .set_larp_repository(link)
+            .expect("a repository link");
+        settings.confirm_larp(&build);
+
+        // The link's larp has the FSR loader; the official larp's prepared folder is absent.
+        let link_fsr = prepared_folder(&data.join("tools"), installed.source)
+            .join(&installed.version)
+            .join("bin/fsr/amd_fidelityfx_loader_dx12.dll");
+        fs::create_dir_all(link_fsr.parent().expect("the fsr folder")).expect("make the folder");
+        fs::write(&link_fsr, b"loader").expect("write the loader");
+        assert_eq!(
+            own_defaults_of(&data, Some(&card), &settings, &updates),
+            [
+                ("LARP_FRAME_RATE", "60"),
+                ("LARP_UPSCALER", "fsr"),
+                ("LARP_UPSCALER_SCALE", "balanced"),
+            ]
+        );
+
+        // With the FSR loader only in the official larp's folder, the link's larp has none.
+        fs::remove_file(&link_fsr).expect("remove the link's loader");
+        let official = start_files(&updates, Some(&card), &Settings::default(), &data)
+            .expect("the official files");
+        let official_fsr = data
+            .join("tools/.setup/larp")
+            .join(format!(
+                "{}+{}",
+                official.larp.version, official.sdl3.version
+            ))
+            .join("bin/fsr/amd_fidelityfx_loader_dx12.dll");
+        fs::create_dir_all(official_fsr.parent().expect("the fsr folder"))
+            .expect("make the folder");
+        fs::write(&official_fsr, b"loader").expect("write the loader");
+        assert_eq!(
+            own_defaults_of(&data, Some(&card), &settings, &updates),
+            [("LARP_FRAME_RATE", "60")]
+        );
+    }
+
+    fn fork_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().unix_permissions(0o644);
+        for (name, bytes) in entries {
+            archive.start_file(*name, options).expect("pack a file");
+            archive.write_all(bytes).expect("write the file");
+        }
+        archive.finish().expect("end the archive").into_inner()
+    }
+
+    fn install_fork(data: &Path, build: &Build, entries: &[(&str, &[u8])], id: u64) -> Installed {
+        let archive = fork_archive(entries);
+        let forge = Forge::start();
+        let asset = served(
+            &forge,
+            "larp-v1.3.1-linux-linux-FULL.zip",
+            &archive,
+            id,
+            Some(&digest_of(&archive)),
+            DATE,
+        );
+        forge.put(
+            &larp_releases_path(FORGE),
+            Answer::Body(json!([release_of("v1.3.1", false, DATE, &[asset])]).to_string()),
+        );
+        install(data, &forge, build, None).1
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .expect("a folder")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .into_string()
+                    .expect("a name")
+            })
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// A start folder holds the links the release in use makes: a release replaced under the
+    /// same version, twice without a start between or once after an unreadable record, makes it
+    /// anew; a file of the person's in it stays and the start is not refused because of it.
+    #[test]
+    fn a_replacement_under_the_same_tag_makes_the_start_folders_links_anew() {
+        let build = build_larp(FORGE);
+        let key = Source::of(&build).key();
+        for what in [
+            "two replacements",
+            "an unreadable record",
+            "a file of the person's",
+        ] {
+            let dir = tempfile::tempdir().expect("a test folder");
+            let data_folder = claimed(dir.path());
+            let data = data_folder.path().to_owned();
+            let sdl3 = data.join("tools/sdl3");
+            fs::create_dir_all(&sdl3).expect("the sdl3 folder");
+            fs::write(sdl3.join("SDL3.dll"), b"controller").expect("write SDL3.dll");
+            let first = install_fork(
+                &data,
+                &build,
+                &[
+                    ("bin/larp.exe", b"first"),
+                    ("bin/old.dll", b"old"),
+                    ("top.txt", b"one"),
+                ],
+                7,
+            );
+            let exe = setup::prepare_build(&data_folder, &first, &sdl3)
+                .unwrap_or_else(|error| panic!("{what}: {error}"));
+            let ready = exe.parent().unwrap().parent().unwrap().to_owned();
+            assert_eq!(
+                fs::read(&exe).expect("the first program"),
+                b"first",
+                "{what}"
+            );
+            assert_eq!(
+                names(&ready.join("bin")),
+                ["SDL3.dll", "larp.exe", "old.dll"],
+                "{what}"
+            );
+            if what == "two replacements" {
+                let middle = install_fork(
+                    &data,
+                    &build,
+                    &[
+                        ("bin/larp.exe", b"second"),
+                        ("bin/new.dll", b"new"),
+                        ("top.txt", b"two"),
+                    ],
+                    8,
+                );
+                assert_eq!(middle.version, "v1.3.1", "{what}");
+                let last = install_fork(
+                    &data,
+                    &build,
+                    &[
+                        ("bin/larp.exe", b"third"),
+                        ("bin/newer.dll", b"newer"),
+                        ("top.txt", b"three"),
+                    ],
+                    9,
+                );
+                let exe = setup::prepare_build(&data_folder, &last, &sdl3)
+                    .unwrap_or_else(|error| panic!("{what}: {error}"));
+                assert_eq!(
+                    fs::read(&exe).expect("the last program"),
+                    b"third",
+                    "{what}"
+                );
+                assert_eq!(
+                    names(&ready.join("bin")),
+                    ["SDL3.dll", "larp.exe", "newer.dll"],
+                    "{what}"
+                );
+                assert_eq!(
+                    fs::read(ready.join("top.txt")).expect("the release's top file"),
+                    b"three",
+                    "{what}"
+                );
+                assert!(
+                    fs::symlink_metadata(ready.join("bin/old.dll")).is_err(),
+                    "{what}: no stale link"
+                );
+                continue;
+            }
+            let person = ready.join("bin/mine.txt");
+            if what == "a file of the person's" {
+                fs::write(&person, b"mine").expect("a file of the person's");
+            }
+            fs::write(
+                data.join(format!("tools/maker-{key}/.installed.json")),
+                b"not a record",
+            )
+            .expect("break the record");
+            let second = install_fork(
+                &data,
+                &build,
+                &[
+                    ("bin/larp.exe", b"second"),
+                    ("bin/new.dll", b"new"),
+                    ("top.txt", b"two"),
+                ],
+                8,
+            );
+            let exe = setup::prepare_build(&data_folder, &second, &sdl3)
+                .unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(
+                fs::read(&exe).expect("the second program"),
+                b"second",
+                "{what}"
+            );
+            let expected: &[&str] = if what == "a file of the person's" {
+                &["SDL3.dll", "larp.exe", "mine.txt", "new.dll"]
+            } else {
+                &["SDL3.dll", "larp.exe", "new.dll"]
+            };
+            assert_eq!(names(&ready.join("bin")), expected, "{what}");
+            assert_eq!(
+                fs::read(ready.join("top.txt")).expect("the release's top file"),
+                b"two",
+                "{what}"
+            );
+            if what == "a file of the person's" {
+                assert_eq!(
+                    fs::read(&person).expect("the person's file stays"),
+                    b"mine",
+                    "{what}"
+                );
+            }
+        }
     }
 }
 

@@ -48,6 +48,12 @@ pub(crate) const LARP: &str = "larp";
 /// The program larp's own release starts.
 const LARP_EXECUTABLE: &str = "bin/larp.exe";
 
+/// The host, owner and repository of a repository address, without its `https://`: what a row
+/// or a backup line names the larp of a person's repository by.
+pub(crate) fn repository_name(repository: &str) -> &str {
+    repository.strip_prefix("https://").unwrap_or(repository)
+}
+
 /// The system this launcher runs on.
 #[cfg(target_os = "linux")]
 pub const THIS_SYSTEM: System = System::Linux;
@@ -167,16 +173,20 @@ pub fn larp_build(link: &str) -> Result<Build, LookupError> {
 /// repository by: from its source key, so two links never share one and none is the official
 /// larp's `None`. Half the key's hex digits keep every folder name short.
 #[cfg(target_os = "linux")]
-fn repository_larp_id(source: Sha256) -> String {
+pub(crate) fn repository_larp_id(source: Sha256) -> String {
     let key = source.to_string();
     format!("larp-{}", &key[..32])
 }
 
 /// Whether `installed` is the larp of a person's repository: larp's own program with no maker
 /// rule.
-#[cfg(target_os = "linux")]
 pub(crate) fn is_repository_larp(installed: &Installed) -> bool {
     installed.id == LARP && installed.executable == Path::new(LARP_EXECUTABLE)
+}
+
+/// Whether `build` is the larp of a person's repository: larp's own program and no maker rule.
+pub(crate) fn is_repository_larp_build(build: &Build) -> bool {
+    build.id == LARP && build.executable == LARP_EXECUTABLE
 }
 
 /// The id the saves layer and the shader cache know `installed` by: a build of the signed list
@@ -429,12 +439,6 @@ fn not_on_this_system(build: &Build) -> LookupError {
     }
 }
 
-/// Whether `build` is the larp of a person's repository: larp's own program and no maker rule.
-#[cfg(windows)]
-fn is_repository_larp_build(build: &Build) -> bool {
-    build.id == LARP && build.executable == LARP_EXECUTABLE
-}
-
 #[cfg_attr(
     all(windows, not(test)),
     expect(
@@ -666,6 +670,25 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
         .collect()
 }
 
+/// The repository the record of `installed` names, when it is the larp of a person's repository:
+/// Storage's row names it so that it is never taken for the official larp's.
+#[cfg(target_os = "linux")]
+pub(crate) fn repository_of(data_folder: &Path, installed: &Installed) -> Option<String> {
+    if !is_repository_larp(installed) {
+        return None;
+    }
+    let folder = data_folder
+        .join(TOOLS)
+        .join(format!("maker-{}", installed.source));
+    Record::read_any(&folder).map(|record| record.source.repository)
+}
+
+/// Whether `folder` has a record of an installed version, readable or not: a folder whose record
+/// cannot be read stays whole in Storage.
+pub(crate) fn has_record(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(INSTALLED)).is_ok()
+}
+
 /// Why the files of a start cannot be chosen.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -887,6 +910,7 @@ fn install_inner(
         name,
         version: release.version.clone(),
         alternate,
+        own_source: is_repository_larp_build(build),
         download: release.download.clone(),
         sums: release.sums.clone(),
         size: release.size,

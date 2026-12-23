@@ -1366,6 +1366,7 @@ mod tests {
                 id: Some("fast".to_owned()),
                 name: "Fast".to_owned(),
                 version: "v1".to_owned(),
+                repository: None,
             }
         );
         let prepared = fixture.path(&format!("data/tools/.setup/makers/{FAST}/v1/bin/run.exe"));

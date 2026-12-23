@@ -11,7 +11,7 @@ use tokio::runtime::{self, Runtime};
 
 use super::{Found, LookupError, Mark, Release, Source};
 use crate::engine::fetch::{
-    Archive, Asset, Cancel, Download, MAX_TEXT, Split, Sums, is_plain_name,
+    Archive, Asset, Cancel, Download, MAX_TEXT, Proxy, PublicResolver, Split, Sums, is_plain_name,
 };
 use crate::engine::list::{self, Build, CardMaker, Date, System};
 
@@ -47,6 +47,9 @@ pub(crate) struct Pace {
     pub(crate) answer: Duration,
     #[cfg(test)]
     pub(crate) door: Option<std::net::SocketAddr>,
+    /// A proxy a test gives the client by hand; the released program reads the environment.
+    #[cfg(test)]
+    pub(crate) proxy: Option<Proxy>,
 }
 
 impl Pace {
@@ -55,6 +58,8 @@ impl Pace {
         answer: Duration::from_secs(30),
         #[cfg(test)]
         door: None,
+        #[cfg(test)]
+        proxy: None,
     };
 
     /// The address a request goes to: in a test build with a door, the test's server, with the
@@ -67,6 +72,32 @@ impl Pace {
             return format!("http://{door}/{rest}");
         }
         address
+    }
+
+    /// Whether `address` is the test's own server. Only a test build has a door.
+    #[cfg(test)]
+    fn is_door(&self, address: &str) -> bool {
+        self.door
+            .is_some_and(|door| address.starts_with(&format!("http://{door}/")))
+    }
+
+    #[cfg(not(test))]
+    fn is_door(&self, _address: &str) -> bool {
+        false
+    }
+}
+
+/// The proxy a lookup of the larp from a person's repository goes through: by hand in a test,
+/// else as the environment names one.
+fn proxy_of(pace: &Pace) -> Option<Proxy> {
+    #[cfg(test)]
+    {
+        pace.proxy.clone()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = pace;
+        Proxy::from_environment()
     }
 }
 
@@ -110,7 +141,22 @@ pub(crate) fn newest_for(
         repository: repository.clone(),
     })?;
     let address = pace.address(releases);
-    let body = Network::new(pace)
+    let linked = matches!(select, Select::Larp { .. });
+    let proxy = if linked { proxy_of(pace) } else { None };
+    if linked
+        && proxy.is_some()
+        && !pace.is_door(&address)
+        && let Some(host) = reqwest::Url::parse(&address)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+        && crate::engine::fetch::refuses_host(&host)
+    {
+        return Err(LookupError::Repository {
+            repository: repository.clone(),
+            detail: format!("{repository} names this computer or a private network"),
+        });
+    }
+    let body = Network::new(pace, linked, proxy.as_ref())
         .map_err(|detail| LookupError::NoConnection {
             address: address.clone(),
             detail,
@@ -235,7 +281,9 @@ fn releases_of(repository: &str, select: Select) -> Option<String> {
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return None;
     }
-    if list::is_local_host(host) || host.contains([':', '@']) {
+    if matches!(select, Select::Larp { .. })
+        && (list::is_local_host(host) || host.contains([':', '@']))
+    {
         return None;
     }
     let github = host.eq_ignore_ascii_case(GITHUB);
@@ -367,14 +415,8 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
         let name = selected.ok_or(Unfit::NoArchive)?;
         let (_, archive) = archive_of(&name).ok_or(Unfit::NoArchive)?;
         let (size, split) = numbered(&release.assets, &name, count).ok_or(Unfit::NoArchive)?;
-        if split.parts.iter().any(|part| !takes_address(&part.address)) {
-            return Err(Unfit::Address(name));
-        }
         // Parts are an archive only as one whole set, a list of their sums included.
-        let sums = sums_for(&release.assets, &name).map_err(|unfit| match unfit {
-            Unfit::Address(asset) => Unfit::Address(asset),
-            _ => Unfit::NoArchive,
-        })?;
+        let sums = sums_for(&release.assets, &name).map_err(|_| Unfit::NoArchive)?;
         return Ok(Package {
             asset: name,
             size,
@@ -403,19 +445,14 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
         (!elsewhere).then_some((asset, archive))
     });
     match (found.next(), found.next()) {
-        (Some((one, archive)), None) => {
-            if !takes_address(&one.browser_download_url) {
-                return Err(Unfit::Address(one.name.clone()));
-            }
-            Ok(Package {
-                asset: one.name.clone(),
-                size: one.size,
-                archive,
-                download: Download::Single(one.browser_download_url.clone()),
-                sums: sums_for(&release.assets, &one.name)?,
-                mark: one.mark(),
-            })
-        }
+        (Some((one, archive)), None) => Ok(Package {
+            asset: one.name.clone(),
+            size: one.size,
+            archive,
+            download: Download::Single(one.browser_download_url.clone()),
+            sums: sums_for(&release.assets, &one.name)?,
+            mark: one.mark(),
+        }),
         (None, _) => Err(Unfit::NoArchive),
         (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
             [first, second]
@@ -432,15 +469,10 @@ fn sums_for(assets: &[RawAsset], archive: &str) -> Result<Option<Sums>, Unfit> {
     let mut lists = assets.iter().filter(|asset| asset.name == SUMS);
     match (lists.next(), lists.next()) {
         (None, _) => Ok(None),
-        (Some(list), None) if (1..=MAX_TEXT).contains(&list.size) => {
-            if !takes_address(&list.browser_download_url) {
-                return Err(Unfit::Address(list.name.clone()));
-            }
-            Ok(Some(Sums {
-                list: list.file(),
-                archive: archive.to_owned(),
-            }))
-        }
+        (Some(list), None) if (1..=MAX_TEXT).contains(&list.size) => Ok(Some(Sums {
+            list: list.file(),
+            archive: archive.to_owned(),
+        })),
         (Some(_), _) => Err(Unfit::Sums),
     }
 }
@@ -622,7 +654,7 @@ struct Network {
 }
 
 impl Network {
-    fn new(pace: &Pace) -> Result<Self, String> {
+    fn new(pace: &Pace, linked: bool, proxy: Option<&Proxy>) -> Result<Self, String> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -631,14 +663,31 @@ impl Network {
         // REST API's docs); every launcher sends the same one.
         let headers = HeaderMap::from_iter([(USER_AGENT, HeaderValue::from_static("sixstar"))]);
         // A moved repository is moved in the list, not followed here.
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(redirect::Policy::none())
             .connect_timeout(pace.connect)
             .default_headers(headers)
-            .https_only(!cfg!(test))
-            .dns_resolver(crate::engine::fetch::PublicResolver)
-            .build()
-            .map_err(|error| detail_of(&error))?;
+            .https_only(!cfg!(test));
+        if linked {
+            builder = builder.no_proxy();
+            match proxy {
+                Some(proxy) => {
+                    builder = builder.dns_resolver(PublicResolver::behind(proxy));
+                    builder = proxy.configure(builder);
+                }
+                None => {
+                    builder = builder.dns_resolver(PublicResolver::DIRECT);
+                }
+            }
+        } else {
+            // A build of the signed list is looked up as on the base: no address check of ours,
+            // and the environment's proxy as reqwest reads it (a test gives one by hand).
+            #[cfg(test)]
+            if let Some(proxy) = &pace.proxy {
+                builder = proxy.configure(builder);
+            }
+        }
+        let client = builder.build().map_err(|error| detail_of(&error))?;
         Ok(Self {
             client,
             runtime: Some(runtime),

@@ -251,6 +251,7 @@ pub(super) fn measure(
             id: row.id.clone(),
             name: row.name.clone(),
             version: row.version.clone(),
+            repository: row.repository.clone(),
             bytes,
         });
     }

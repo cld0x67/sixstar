@@ -497,6 +497,7 @@ fn the_linked_larp_and_its_saves_name_the_same_build() {
             id: Some("larp-64be97e313cbac9005a9b7054a6db4b1".to_owned()),
             name: "larp".to_owned(),
             version: LINKED_VERSION.to_owned(),
+            repository: None,
         }
     );
     assert!(!saves.is_private());
