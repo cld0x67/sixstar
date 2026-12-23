@@ -3,10 +3,13 @@
 //! uses the network while a game runs.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::engine::fetch::{self, Cancel};
 use crate::engine::list::{Fault, Refused};
-use crate::engine::update::{Checked, Event, Got, LauncherError, Offer, Part, Updates};
+use crate::engine::update::{
+    Checked, Event, Got, LauncherError, LauncherOffer, Offer, Part, ReplaceError, Replaced, Updates,
+};
 use crate::ui::screen::{self, LauncherAction, NewLauncher, Offered};
 use crate::ui::words;
 
@@ -24,11 +27,11 @@ pub(super) struct News {
     waiting: Vec<(Offered, String)>,
     /// The offer whose yes could not be saved.
     unsaved: Option<Offered>,
-    launcher: Option<Download>,
+    pub(super) launcher: Option<Download>,
     /// How the last download of a newer launcher ended, by its version.
     launcher_ended: Option<(String, Ended)>,
     /// Counts those downloads; only the one under way is listened to.
-    downloads: u64,
+    pub(super) downloads: u64,
 }
 
 impl News {
@@ -39,11 +42,11 @@ impl News {
 }
 
 /// The newer launcher being downloaded.
-struct Download {
-    number: u64,
-    version: String,
-    cancel: Cancel,
-    percent: u8,
+pub(super) struct Download {
+    pub(super) number: u64,
+    pub(super) version: String,
+    pub(super) cancel: Cancel,
+    pub(super) percent: u8,
 }
 
 enum Ended {
@@ -56,7 +59,15 @@ enum Ended {
 pub(super) enum LauncherTold {
     /// How far it is, in percent.
     Progress(u8),
-    Ended(Result<Got, LauncherError>),
+    Ended(Box<LauncherEnd>),
+}
+
+/// How a click on the newer launcher ended.
+pub(super) enum LauncherEnd {
+    /// The copy into the download folder.
+    Copied(Result<Got, LauncherError>),
+    /// The replacement of the running file.
+    Replaced(Result<Replaced, ReplaceError>),
 }
 
 fn part(what: Offered) -> Part {
@@ -75,6 +86,7 @@ impl Worker {
                 self.news.checking = false;
                 if matches!(checked, Checked::New(_)) {
                     self.news.list_taken = true;
+                    self.launcher_offer_changed();
                     self.versions_changed();
                 }
                 self.news.checked = Some(checked);
@@ -101,6 +113,7 @@ impl Worker {
         if let Some(lists) = &mut self.lists {
             lists.catch_up();
         }
+        self.launcher_offer_changed();
     }
 
     pub(super) fn check_updates(&mut self) {
@@ -115,27 +128,27 @@ impl Worker {
 
     /// Whether a game runs or gets ready, from this window or from outside it.
     #[cfg(any(target_os = "linux", windows))]
-    fn game_underway(&self) -> bool {
+    pub(super) fn game_underway(&self) -> bool {
         self.external_game.is_some() || self.job.as_ref().is_some_and(|job| job.kind.is_game())
     }
 
     /// macOS starts no game yet.
     #[cfg(not(any(target_os = "linux", windows)))]
     #[expect(clippy::unused_self, reason = "the other systems look at their game")]
-    fn game_underway(&self) -> bool {
+    pub(super) fn game_underway(&self) -> bool {
         false
     }
 
     /// Whether the Storage page clears a part of the data folder now.
     #[cfg(any(target_os = "linux", windows))]
-    fn clear_underway(&self) -> bool {
+    pub(super) fn clear_underway(&self) -> bool {
         self.storage_stage().is_some()
     }
 
     /// macOS has no Storage page yet.
     #[cfg(not(any(target_os = "linux", windows)))]
     #[expect(clippy::unused_self, reason = "the other systems look at their clear")]
-    fn clear_underway(&self) -> bool {
+    pub(super) fn clear_underway(&self) -> bool {
         false
     }
 
@@ -222,26 +235,26 @@ impl Worker {
             .collect()
     }
 
-    /// The newer launcher the list names, and how its download stands.
-    pub(super) fn new_launcher_shown(&self) -> Option<NewLauncher> {
-        let updates = self.updates.as_ref()?;
-        let offer = updates.offers().into_iter().find_map(|offer| match offer {
-            Offer::Launcher { to, news, size, .. } => Some((to, news, size)),
-            Offer::Larp { .. } | Offer::Proton { .. } => None,
-        });
-        let Some((version, news, size)) = offer else {
+    /// The newer launcher among the updates of a running file that is not replaced: the version and
+    /// its news, and the download into the download folder.
+    pub(super) fn copy_notice(&mut self) -> Option<NewLauncher> {
+        let updates = self.updates.clone()?;
+        let Some(offer) = self.launcher_offer(&updates) else {
             return updates.launcher_without_file().map(|version| NewLauncher {
                 sentence: words::no_launcher_file(&version),
                 line: None,
                 failed: false,
                 action: LauncherAction::None,
+                enabled: true,
             });
         };
+        let sentence = words::new_launcher(&offer.version, &news_of(&updates, &offer.version));
+        let version = offer.version.clone();
         let clearing = self.clear_underway();
         let get = if self.game_underway() || clearing {
             LauncherAction::None
         } else {
-            LauncherAction::Get(size)
+            LauncherAction::Get(offer)
         };
         let ended = self.news.launcher_ended.as_ref();
         let (line, failed, action) = match (
@@ -269,10 +282,11 @@ impl Worker {
             (None, None) => (None, false, get),
         };
         Some(NewLauncher {
-            sentence: words::new_launcher(&version, &news),
+            sentence,
             line,
             failed,
             action,
+            enabled: true,
         })
     }
 
@@ -339,7 +353,8 @@ impl Worker {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// The sentence beside Play about updates, once nothing else has one there.
+    /// The sentence beside Play about updates, once nothing else has one there. A newer launcher
+    /// says there what its notice on the page says.
     #[cfg(any(target_os = "linux", windows))]
     pub(super) fn update_advice(&self) -> Option<String> {
         let needs_newer = matches!(
@@ -355,14 +370,8 @@ impl Worker {
             .or_else(|| self.stale())
             .or_else(|| self.taken())
             .or_else(|| {
-                self.updates
-                    .as_ref()?
-                    .offers()
-                    .into_iter()
-                    .find_map(|offer| match offer {
-                        Offer::Launcher { to, news, .. } => Some(words::new_launcher(&to, &news)),
-                        Offer::Larp { .. } | Offer::Proton { .. } => None,
-                    })
+                let notice = self.own.notice.as_ref();
+                notice.map(|notice| notice.sentence.clone())
             })
     }
 
@@ -390,22 +399,20 @@ impl Worker {
         })
     }
 
-    /// Downloads the newer launcher beside the window, once the data folder it goes through is
-    /// judged. Never beside a clear, which deletes what a cut-off download left.
-    pub(super) fn get_launcher(&mut self) {
-        if self.game_underway() || self.clear_underway() || self.news.launcher.is_some() {
+    /// Downloads the newer launcher the person clicked into the download folder beside the window,
+    /// once the data folder it goes through is judged. A newer list may have offered another file
+    /// since: then nothing is downloaded, and the page shows that one.
+    pub(super) fn copy_launcher(&mut self, updates: Arc<Updates>, clicked: &LauncherOffer) {
+        let same = updates.launcher_offer().is_some_and(|now| {
+            now.version == clicked.version
+                && now.size == clicked.size
+                && now.sha256 == clicked.sha256
+        });
+        if !same {
+            self.launcher_offer_changed();
             return;
         }
-        let Some(updates) = self.updates.clone() else {
-            return;
-        };
-        let offered = updates.offers().into_iter().find_map(|offer| match offer {
-            Offer::Launcher { to, .. } => Some(to),
-            Offer::Larp { .. } | Offer::Proton { .. } => None,
-        });
-        let Some(version) = offered else {
-            return;
-        };
+        let version = clicked.version.clone();
         let judged = self.state.as_mut().map(crate::engine::state::State::judge);
         let data = match judged {
             Some(Ok(data)) => data,
@@ -437,12 +444,7 @@ impl Worker {
         self.spawn("new launcher", move || {
             let mut said = 0;
             let got = updates.get_launcher(&data, &folder, &cancel, &mut |progress| {
-                let percent = match progress.step {
-                    fetch::Step::Downloading | fetch::Step::Waiting => {
-                        words::share_percent(progress.done, progress.total)
-                    }
-                    fetch::Step::Checking | fetch::Step::Unpacking => 100,
-                };
+                let percent = percent_of(&progress);
                 if percent != said {
                     said = percent;
                     deliver(
@@ -455,7 +457,10 @@ impl Worker {
             drop(data);
             deliver(
                 &sender,
-                Message::NewLauncher(number, LauncherTold::Ended(got)),
+                Message::NewLauncher(
+                    number,
+                    LauncherTold::Ended(Box::new(LauncherEnd::Copied(got))),
+                ),
             );
         });
     }
@@ -470,15 +475,22 @@ impl Worker {
         else {
             return;
         };
-        let got = match told {
+        let ended = match told {
             LauncherTold::Progress(percent) => {
                 download.percent = percent;
                 return;
             }
-            LauncherTold::Ended(got) => got,
+            LauncherTold::Ended(ended) => *ended,
         };
         let version = download.version.clone();
         self.news.launcher = None;
+        let got = match ended {
+            LauncherEnd::Copied(got) => got,
+            LauncherEnd::Replaced(result) => {
+                self.launcher_replaced(result);
+                return;
+            }
+        };
         let ended = match got {
             Ok(got) => Some(Ended::Saved(
                 got.path.parent().map_or_else(PathBuf::new, Into::into),
@@ -498,6 +510,28 @@ impl Worker {
             download.cancel.cancel();
         }
     }
+}
+
+/// The percent of a download's progress, as its line shows it.
+pub(super) fn percent_of(progress: &fetch::Progress) -> u8 {
+    match progress.step {
+        fetch::Step::Downloading | fetch::Step::Waiting => {
+            words::share_percent(progress.done, progress.total)
+        }
+        fetch::Step::Checking | fetch::Step::Unpacking => 100,
+    }
+}
+
+/// The news of the launcher of `version` in the list in use; empty once the list names another.
+pub(super) fn news_of(updates: &Updates, version: &str) -> String {
+    updates
+        .with_lists(|lists| {
+            let launcher = lists.current().launcher.as_ref();
+            launcher
+                .filter(|launcher| launcher.version == version)
+                .map(|launcher| launcher.news.clone())
+        })
+        .unwrap_or_default()
 }
 
 /// The version of `what` the person can take now.

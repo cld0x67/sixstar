@@ -139,10 +139,20 @@ fn plain(name: &OsString) -> bool {
     single && fine
 }
 
+/// The one field a record of every format has.
+#[derive(Deserialize)]
+struct Stamp {
+    format: u32,
+}
+
 /// What the config folder holds.
 pub(crate) enum Read {
     None,
-    Unreadable(io::Error),
+    Unreadable {
+        /// A newer launcher wrote it, in a format this one does not know: it is not damaged.
+        newer: bool,
+        source: io::Error,
+    },
     Some(Box<Record>),
 }
 
@@ -151,16 +161,24 @@ pub(crate) fn read(folder: &Path) -> Read {
     let bytes = match list::read_whole(&path_in(folder), MAX_RECORD) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Read::None,
-        Err(source) => return Read::Unreadable(source),
+        Err(source) => {
+            return Read::Unreadable {
+                newer: false,
+                source,
+            };
+        }
     };
-    match serde_json::from_slice::<Record>(&bytes) {
-        Ok(record) if record.valid() => Read::Some(Box::new(record)),
-        Ok(_) => Read::Unreadable(io::Error::new(
+    let why = match serde_json::from_slice::<Record>(&bytes) {
+        Ok(record) if record.valid() => return Read::Some(Box::new(record)),
+        Ok(_) => io::Error::new(
             ErrorKind::InvalidData,
             "the update record is of another format",
-        )),
-        Err(error) => Read::Unreadable(io::Error::new(ErrorKind::InvalidData, error)),
-    }
+        ),
+        Err(error) => io::Error::new(ErrorKind::InvalidData, error),
+    };
+    let newer =
+        serde_json::from_slice::<Stamp>(&bytes).is_ok_and(|stamp: Stamp| stamp.format > FORMAT);
+    Read::Unreadable { newer, source: why }
 }
 
 /// Writes `record` whole, beside the old record and in its place with one rename, flushed first.

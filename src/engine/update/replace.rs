@@ -29,7 +29,8 @@ use aws_lc_rs::digest;
 
 use super::Updates;
 use super::install::{
-    Identity, Installation, Running, identity_of, open_plain, path_identity, read_at,
+    Entry, Identity, Installation, Running, entry_at, identity_of, open_plain, path_identity,
+    read_at,
 };
 use super::launcher::{self, LauncherError};
 use super::versions::{OWN_VERSION, SYSTEM, is_newer};
@@ -89,8 +90,8 @@ impl fmt::Display for ReplaceStep {
     }
 }
 
-/// Why the launcher did not replace its own file. On every failure the old file stays at its path
-/// and what the run made is removed.
+/// Why the launcher did not replace its own file. On every failure but [`Self::Displaced`] the old
+/// file stays at its path, and what the run made is removed.
 #[derive(Debug, thiserror::Error)]
 pub enum ReplaceError {
     #[error("the launcher offer changed since it was shown: check for updates again")]
@@ -107,7 +108,12 @@ pub enum ReplaceError {
     )]
     PendingElsewhere { path: PathBuf },
     #[error("the update record {} cannot be read: {source}", path.display())]
-    RecordUnreadable { path: PathBuf, source: io::Error },
+    RecordUnreadable {
+        path: PathBuf,
+        /// A newer launcher wrote it: it is not damaged.
+        newer: bool,
+        source: io::Error,
+    },
     #[error("cannot read the running file {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error("the launcher file {} changed while updating: it was moved or replaced by another program", path.display())]
@@ -124,6 +130,17 @@ pub enum ReplaceError {
     WrongBytes { path: PathBuf },
     #[error("cannot download the new launcher: {0}")]
     Download(#[source] Box<LauncherError>),
+    /// Windows: the old file was moved off its path for the swap and could not be moved back.
+    #[error(
+        "the old launcher lies at {} and could not be moved back to {}: {source}",
+        kept.display(),
+        path.display()
+    )]
+    Displaced {
+        path: PathBuf,
+        kept: PathBuf,
+        source: Box<Self>,
+    },
     #[error("{step} failed at {}: {source}", path.display())]
     Io {
         step: ReplaceStep,
@@ -141,6 +158,8 @@ pub enum RelaunchError {
     RecordUnreadable { path: PathBuf, source: io::Error },
     #[error("the file at {} is not the update this launcher put there", path.display())]
     Changed { path: PathBuf },
+    #[error("nothing lies at {}, where this launcher put the update", path.display())]
+    Missing { path: PathBuf },
     #[error("cannot read the new launcher at {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error("cannot start {}: {source}", path.display())]
@@ -619,9 +638,10 @@ impl Updates {
         // still there, and never overwrite a record that belongs to another path's pending update.
         let previous = match record::read(&config) {
             record::Read::None => None,
-            record::Read::Unreadable(source) => {
+            record::Read::Unreadable { newer, source } => {
                 return Err(ReplaceError::RecordUnreadable {
                     path: record::path_in(&config),
+                    newer,
                     source,
                 });
             }
@@ -935,27 +955,34 @@ impl Updates {
 
         if let Err(error) = outcome {
             made.undo(&record, running);
-            return Err(error);
+            return Err(match made.moved_old.take() {
+                Some(kept) => ReplaceError::Displaced {
+                    path,
+                    kept,
+                    source: Box::new(error),
+                },
+                None => error,
+            });
         }
         Ok(Replaced { version, path })
     }
 }
 
-/// Starts the file at the recorded path as a program of its own that outlives this one, with the
-/// cleaned environment of [`host_environment`]. Says whether it started.
-///
-/// Call it as the window starts the new file and then closes: the new program's `State::open`
-/// waits a short, bounded time for this process to let go of the config folder's claim while the
-/// window closes and its `State` is dropped. Waiting for a game or a download is the caller's part.
+/// What [`relaunch`] would refuse, asked before anything closes for it: the file lies at the
+/// recorded path, its bytes are the recorded ones and it may be executed. Reads the whole file.
 ///
 /// # Errors
 ///
-/// A [`RelaunchError`] when no update waits, the file at the path is not the update that was put
-/// there, or the program could not be started.
-pub fn relaunch(config: &Path) -> Result<(), RelaunchError> {
+/// The [`RelaunchError`] that [`relaunch`] would give now.
+pub fn can_relaunch(config: &Path) -> Result<(), RelaunchError> {
+    waiting_update(config).map(drop)
+}
+
+/// The path of the update that waits for its first start.
+fn waiting_update(config: &Path) -> Result<PathBuf, RelaunchError> {
     let record = match record::read(config) {
         record::Read::None => return Err(RelaunchError::NoRecord),
-        record::Read::Unreadable(source) => {
+        record::Read::Unreadable { source, .. } => {
             return Err(RelaunchError::RecordUnreadable {
                 path: record::path_in(config),
                 source,
@@ -964,13 +991,41 @@ pub fn relaunch(config: &Path) -> Result<(), RelaunchError> {
         record::Read::Some(record) => record,
     };
     let path = record.path;
-    let kept = plain_sha(&path).map_err(|source| RelaunchError::Read {
+    let unread = |source| RelaunchError::Read {
         path: path.clone(),
         source,
-    })?;
-    if kept.map(|(_, sha256)| sha256) != Some(record.new_sha256) {
+    };
+    let file = match entry_at(&path).map_err(unread)? {
+        Entry::Plain(file) => file,
+        Entry::Missing => return Err(RelaunchError::Missing { path }),
+        Entry::Other => return Err(RelaunchError::Changed { path }),
+    };
+    let (_, sha256) = sha_of(&file).map_err(unread)?;
+    if sha256 != record.new_sha256 {
         return Err(RelaunchError::Changed { path });
     }
+    #[cfg(unix)]
+    if let Err(refused) = rustix::fs::access(&path, rustix::fs::Access::EXEC_OK) {
+        return Err(RelaunchError::Spawn {
+            path,
+            source: refused.into(),
+        });
+    }
+    Ok(path)
+}
+
+/// Starts the file at the recorded path as a program of its own that outlives this one, with the
+/// cleaned environment of [`host_environment`]. Says whether it started.
+///
+/// Call it once the window's `State` and every copy of its `DataFolder` are dropped: the new
+/// program claims the same folders. Waiting for a game or a download is the caller's part.
+///
+/// # Errors
+///
+/// A [`RelaunchError`] when no update waits, the file at the path is gone or is not the update that
+/// was put there, or the program could not be started.
+pub fn relaunch(config: &Path) -> Result<(), RelaunchError> {
+    let path = waiting_update(config)?;
     let mut command = Command::new(&path);
     command.env_clear().envs(host_environment::current());
     let child = command.spawn().map_err(|source| RelaunchError::Spawn {
