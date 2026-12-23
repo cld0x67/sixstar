@@ -212,6 +212,8 @@ impl Worker {
                         .waiting
                         .iter()
                         .any(|(waits, taken)| *waits == what && *taken == version),
+                    cancels: false,
+                    source_larp: false,
                     problem: (self.news.unsaved == Some(what))
                         .then(|| words::ANSWER_NOT_SAVED.to_owned()),
                     version,
@@ -311,10 +313,10 @@ impl Worker {
         let outcome = if self.news.checking {
             Some(words::CHECKING_UPDATES.to_owned())
         } else {
-            let waiting = self
-                .updates
-                .as_ref()
-                .is_some_and(|updates| !updates.offers().is_empty());
+            // Whatever the page offers counts, the link's larp too: no "all up to date" stands
+            // above an offer or while its download runs.
+            let waiting = !self.source_offers(self.offers_shown()).is_empty()
+                || self.new_launcher_shown().is_some();
             self.news.checked.as_ref().and_then(|checked| {
                 words::checked(
                     checked,
@@ -377,7 +379,7 @@ impl Worker {
             .before
             .larp
             .and(next.larp)
-            .filter(|_| self.more.build.is_none())
+            .filter(|_| self.more.build.is_none() && self.link_for_start().is_none())
             .map(|larp| words::offer_taken(Offered::Larp, &larp.version));
         larp.or_else(|| {
             next.before
