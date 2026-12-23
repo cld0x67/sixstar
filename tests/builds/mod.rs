@@ -118,6 +118,7 @@ impl Forge {
             connect: Duration::from_secs(60),
             answer: Duration::from_secs(60),
             door: Some(self.server.door),
+            proxy: None,
         }
     }
 

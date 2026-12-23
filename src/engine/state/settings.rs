@@ -25,7 +25,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use super::sources::Sources;
+use super::sources::{SourceError, Sources};
 
 const FILE: &str = "settings.json";
 const TEMP_FILE: &str = "settings.json.tmp";
@@ -100,6 +100,12 @@ pub struct Settings {
     /// The source the person confirmed for each build id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub warned_sources: BTreeMap<String, crate::engine::builds::Source>,
+    /// The unchecked larp source the person confirmed after the warning: the source fields of the
+    /// build their repository link gives. Change it through [`Settings::choose_larp_source`] and
+    /// [`Settings::confirm_larp`], which keep it in step with the link. Cleared with the sources
+    /// section.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_larp: Option<crate::engine::builds::Source>,
     /// The addresses, list hosts and larp repository the person added.
     pub sources: Sources,
     /// A choice follows the resolved data folder, not the spelling in the picker.
@@ -149,6 +155,7 @@ impl Default for Settings {
             build: None,
             warned_builds: BTreeSet::new(),
             warned_sources: BTreeMap::new(),
+            confirmed_larp: None,
             sources: Sources::default(),
             private_saves: Vec::new(),
             retired_private_saves: Vec::new(),
@@ -173,28 +180,47 @@ struct PrivateSaves {
 impl Settings {
     /// A missing choice, including an older settings file, means shared progress.
     pub fn uses_private_saves(&self, folder: &Path, title: u32) -> bool {
+        let build = crate::engine::builds::saves_build_id(self, folder);
+        self.uses_private_saves_for(folder, title, build.as_deref())
+    }
+
+    /// Whether private saves are chosen for `title` at `folder` by the build `build`.
+    pub(crate) fn uses_private_saves_for(
+        &self,
+        folder: &Path,
+        title: u32,
+        build: Option<&str>,
+    ) -> bool {
         let folder = super::resolve(folder);
         self.private_saves.iter().any(|choice| {
             super::resolve(&choice.folder) == folder
                 && choice.title == title
-                && choice.build == self.build
+                && choice.build.as_deref() == build
         })
     }
 
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn has_private_saves(&self, folder: &Path) -> bool {
+        let build = crate::engine::builds::saves_build_id(self, folder);
         let folder = super::resolve(folder);
         self.private_saves
             .iter()
-            .any(|choice| super::resolve(&choice.folder) == folder && choice.build == self.build)
+            .any(|choice| super::resolve(&choice.folder) == folder && choice.build == build)
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn choose_saves(&mut self, folder: &Path, title: u32, private: bool) {
+    pub(crate) fn choose_saves(
+        &mut self,
+        folder: &Path,
+        title: u32,
+        build: Option<&str>,
+        private: bool,
+    ) {
         let folder = super::resolve(folder);
-        let build = self.build.clone();
         let matches = |old: &PrivateSaves| {
-            super::resolve(&old.folder) == folder && old.title == title && old.build == build
+            super::resolve(&old.folder) == folder
+                && old.title == title
+                && old.build.as_deref() == build
         };
         let unknown = self
             .private_saves
@@ -204,6 +230,7 @@ impl Settings {
             .map_or_default(|old| old.unknown.clone());
         self.private_saves.retain(|old| !matches(old));
         self.retired_private_saves.retain(|old| !matches(old));
+        let build = build.map(str::to_owned);
         if private {
             self.private_saves.push(PrivateSaves {
                 folder,
@@ -335,9 +362,34 @@ impl Settings {
             Section::Advanced => self.sandbox_off = false,
             Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
             Section::StartMaximized => self.start_maximized = false,
-            Section::Sources => self.sources.clear(),
+            Section::Sources => {
+                self.sources.clear();
+                self.confirmed_larp = None;
+            }
         }
         *self != before
+    }
+
+    /// Sets the repository link of the larp the person chose and forgets the confirmation of the
+    /// source before it, so the new link's larp is asked about once more; `None` clears the link.
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::Repository`] when `link` is not a repository link: the settings stay as
+    /// they were.
+    pub fn choose_larp_source(&mut self, link: Option<&str>) -> Result<(), SourceError> {
+        match link {
+            Some(link) => self.sources.set_larp_repository(link)?,
+            None => self.sources.clear_larp_repository(),
+        }
+        self.confirmed_larp = None;
+        Ok(())
+    }
+
+    /// Remembers the person's confirmation of the unchecked larp `build` gives from the chosen
+    /// link, after the warning.
+    pub fn confirm_larp(&mut self, build: &crate::engine::list::Build) {
+        self.confirmed_larp = Some(crate::engine::builds::Source::of(build));
     }
 
     /// `file`, what the settings file holds by now, with what differs in these settings from `read`,
@@ -408,6 +460,11 @@ impl Settings {
                 self.warned_sources,
                 &read.warned_sources,
                 file.warned_sources,
+            ),
+            confirmed_larp: changed(
+                self.confirmed_larp,
+                &read.confirmed_larp,
+                file.confirmed_larp,
             ),
             sources: changed(self.sources, &read.sources, file.sources),
             private_saves: file.private_saves,

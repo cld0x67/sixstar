@@ -555,3 +555,50 @@ fn a_list_that_moves_a_builds_repository_moves_its_next_lookup() {
         ]
     );
 }
+
+/// A proxy named by its local name serves the release list of a build from the signed list: no
+/// address check of ours stands between that build and the proxy.
+#[test]
+fn a_listed_build_is_looked_up_through_a_proxy_named_locally() {
+    let forge = Forge::start();
+    let fast = build("fast", "https://forge.example/maker/fast", "fast.exe");
+    let zip = forge.address("/files/fast-win64.zip");
+    let list = json!([release(
+        "v1.4.0",
+        false,
+        "2026-12-13T03:38:44Z",
+        &[("fast-win64.zip", 9, zip)]
+    )]);
+    let body = list.to_string();
+    let proxy = Server::start(move |_, _, stream| {
+        head(
+            stream,
+            "200 OK",
+            &format!("Content-Length: {}\r\n", body.len()),
+        )?;
+        stream.write_all(body.as_bytes())
+    });
+    let pace = Pace {
+        proxy: Some(crate::engine::fetch::Proxy::by_hand(
+            &format!("http://localhost:{}", proxy.door.port()),
+            None,
+        )),
+        ..forge.pace()
+    };
+    let found = Newest::default()
+        .look_up_with(&pace, &fast, &Cancel::default())
+        .expect("the lookup through the proxy")
+        .clone();
+    assert_eq!(found.version, "v1.4.0");
+    let asked = proxy.requests();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].all.starts_with("GET http://"),
+        "{:?}",
+        asked[0].all
+    );
+    assert!(
+        forge.asked().is_empty(),
+        "the stand-in repository was not asked"
+    );
+}

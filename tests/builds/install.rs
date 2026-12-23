@@ -647,6 +647,7 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
         name: format!("maker-{}", key("fast")),
         version: "v2".to_owned(),
         alternate: false,
+        own_source: false,
         download: release.download.clone(),
         sums: None,
         size: release.size,

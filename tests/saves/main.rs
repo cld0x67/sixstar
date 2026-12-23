@@ -272,6 +272,224 @@ fn private_choices_of_two_builds_stay_saved() {
     assert!(saves(&mut state).is_private());
 }
 
+/// The larp of a repository link plays the shared set unless the person chooses otherwise; its
+/// private choice, set and record belong to that link alone, never the official larp's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_larps_saves_belong_to_its_link_alone() {
+    use serde_json::Value;
+
+    const LINK: &str = "https://forge.example/maker/larp";
+    const LINK_ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
+    const LINK_SET: &str =
+        "build-6c6172702d3634626539376533313363626163393030356139623730353461366462346231";
+
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let title = title_id(&drive.game).expect("the title");
+    let base = drive.folders.data.join("save-store").join(TITLE);
+    let official_set = base.join("sets/larp");
+
+    // The link's larp is installed here, as the window's install leaves it.
+    let link_build = sixstar::engine::builds::larp_build(LINK).expect("a repository link");
+    let source = sixstar::engine::builds::Source::of(&link_build);
+    let maker = drive
+        .folders
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
+    write(
+        &maker.join("v2.0.0/record.json"),
+        br#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+    );
+    let installed = serde_json::json!({
+        "source": source,
+        "version": "v2.0.0",
+        "published": 1,
+        "fraction": "",
+        "alternate": false,
+        "sha256": "0".repeat(64),
+    });
+    write(
+        &maker.join(".installed.json"),
+        installed.to_string().as_bytes(),
+    );
+
+    // The official larp has private saves of its own before any link is set.
+    let mut state = drive.open();
+    let official = saves(&mut state).separate().unwrap();
+    official.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    assert_eq!(official.root(), official_set);
+    let official_bytes = tree(&official_set);
+
+    // With a link set and its larp installed and confirmed, its larp starts on the shared set:
+    // the official larp's private choice and set are not read.
+    state
+        .settings_mut()
+        .choose_larp_source(Some(LINK))
+        .expect("a repository link");
+    state.settings_mut().confirm_larp(&link_build);
+    state.save().unwrap();
+    let linked = saves(&mut state);
+    assert!(
+        !linked.is_private(),
+        "the link's larp starts on the shared set"
+    );
+    assert_eq!(linked.root(), drive.folders.data.join("game/data"));
+    assert!(
+        !state
+            .settings()
+            .uses_private_saves(&drive.folders.data, title)
+    );
+    assert_eq!(tree(&official_set), official_bytes);
+
+    // Its own private choice makes a set of its own, under its own id.
+    let private = linked.separate().unwrap();
+    private.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    assert!(
+        state
+            .settings()
+            .uses_private_saves(&drive.folders.data, title)
+    );
+    assert_eq!(private.root(), base.join("sets").join(LINK_SET));
+    assert_eq!(tree(&private.title()), tree(&drive.shared()));
+    assert_eq!(private.inspect().unwrap().stored, ["", LINK_ID]);
+    assert_eq!(tree(&official_set), official_bytes);
+
+    // What was played is recorded for the link's larp alone.
+    let linked_build = Build {
+        id: Some(LINK_ID.to_owned()),
+        name: "larp".to_owned(),
+        version: "v2.0.0".to_owned(),
+        repository: None,
+    };
+    let session = private.before(&linked_build, false).unwrap();
+    session.started().unwrap();
+    drop(session);
+    let link_record = base.join("played/private").join(LINK_SET);
+    assert!(link_record.is_file());
+    assert!(!base.join("played/private/larp").exists());
+    let played: Value = serde_json::from_slice(&fs::read(&link_record).unwrap()).unwrap();
+    assert_eq!(played["id"], LINK_ID);
+
+    // Back to the official larp: its own private choice, set and record are still its own.
+    state.settings_mut().choose_larp_source(None).unwrap();
+    state.save().unwrap();
+    let back = saves(&mut state);
+    assert!(back.is_private());
+    assert_eq!(back.root(), official_set);
+    assert_eq!(back.title(), official_set.join(TITLE));
+    assert_eq!(tree(&official_set), official_bytes);
+    let session = back.before(&build(), false).unwrap();
+    session.started().unwrap();
+    drop(session);
+    let official_record = base.join("played/private/larp");
+    assert!(official_record.is_file());
+    let played: Value = serde_json::from_slice(&fs::read(&official_record).unwrap()).unwrap();
+    assert!(played["id"].is_null());
+    assert!(link_record.is_file());
+}
+
+/// A backup of the link's larp carries the repository the link names, and a backup made before
+/// the field existed still reads and still protects the saves.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backup_of_the_links_larp_names_its_repository_and_old_ones_still_read() {
+    use serde_json::Value;
+    use sixstar::engine::builds;
+
+    const LINK: &str = "https://forge.example/maker/larp";
+    const LINK_ID: &str = "larp-64be97e313cbac9005a9b7054a6db4b1";
+
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let link_build = builds::larp_build(LINK).expect("a repository link");
+    let source = builds::Source::of(&link_build);
+    let maker = drive
+        .folders
+        .data
+        .join("tools")
+        .join(format!("maker-{}", source.key()));
+    write(&maker.join("v2.0.0/files/bin/larp.exe"), b"MZ");
+    write(
+        &maker.join("v2.0.0/record.json"),
+        br#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+    );
+    let installed = serde_json::json!({
+        "source": source,
+        "version": "v2.0.0",
+        "published": 1,
+        "fraction": "",
+        "alternate": false,
+        "sha256": "0".repeat(64),
+    });
+    write(
+        &maker.join(".installed.json"),
+        installed.to_string().as_bytes(),
+    );
+    let mut state = drive.open();
+    state
+        .settings_mut()
+        .choose_larp_source(Some(LINK))
+        .expect("a repository link");
+    state.settings_mut().confirm_larp(&link_build);
+    state.save().unwrap();
+    let store = saves(&mut state);
+    let build = Build {
+        id: Some(LINK_ID.to_owned()),
+        name: "larp".to_owned(),
+        version: "v2.0.0".to_owned(),
+        repository: None,
+    };
+    let session = store.before(&build, false).unwrap();
+    drop(session);
+    let backup = store.list().unwrap().remove(0);
+    assert_eq!(backup.kind, Kind::BeforeVersion);
+    assert_eq!(backup.build.repository.as_deref(), Some(LINK));
+
+    // An old record without the repository field still reads.
+    let folder = backup
+        .contents()
+        .parent()
+        .expect("the backup's folder")
+        .to_owned();
+    let record = folder.join("record.json");
+    let mut saved: Value =
+        serde_json::from_slice(&fs::read(&record).expect("the record")).expect("the record JSON");
+    assert_eq!(saved["build"]["repository"], LINK);
+    saved["build"]
+        .as_object_mut()
+        .expect("the build's keys")
+        .remove("repository");
+    let bytes = serde_json::to_vec(&saved).expect("the record bytes");
+    fs::write(&record, &bytes).expect("write the old record");
+    let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
+    let hex: String = sum
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let name = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a folder name");
+    let moved = folder.with_file_name(format!(
+        "{}-{hex}",
+        name.rsplit_once('-').expect("the digest").0
+    ));
+    fs::rename(&folder, &moved).expect("rename to the new digest");
+    let old = store.list().unwrap().remove(0);
+    assert_eq!(old.build.repository, None);
+    assert_eq!(old.build.version, "v2.0.0");
+
+    // The old backup already protects the saves: no second one is made.
+    drop(store.before(&build, false).unwrap());
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
 #[test]
 fn restore_recreates_a_missing_shared_game_folder() {
     let drive = Drive::new();
@@ -364,6 +582,7 @@ fn longest_names_rotate_and_round_trip_without_truncating_identity() {
         id: state.settings().build.clone(),
         name: "Downhill".into(),
         version: "x".repeat(100),
+        repository: None,
     };
     let mut written = Vec::new();
     for number in 1..=6 {
@@ -511,6 +730,7 @@ fn a_game_that_changed_nothing_adds_no_backup() {
         id: Some("ridge".into()),
         name: "Ridge".into(),
         version: "r1".into(),
+        repository: None,
     };
     let settings = drive.shared().join("settings.ini");
     let play = |store: &Saves, build: &Build, change: Option<&[u8]>| {
@@ -590,6 +810,7 @@ fn a_new_backup_pushes_out_only_older_ones_of_its_own_set() {
             id: Some(id.to_owned()),
             name: id.to_owned(),
             version: "r1".into(),
+            repository: None,
         };
         let made = fill(&store, &build, 7);
         assert_eq!(rows(&store, true, Some(id)), made[..5], "{id}");

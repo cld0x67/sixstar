@@ -135,6 +135,15 @@ impl Sources {
         self.larp_repository.as_deref()
     }
 
+    /// The stored larp repository link, when it names a repository: a value this launcher would
+    /// not add, or one a newer launcher wrote another way, is skipped as the other stored sources
+    /// are.
+    pub fn valid_larp_repository(&self) -> Option<&str> {
+        self.larp_repository
+            .as_deref()
+            .filter(|link| list::is_repository_link(link))
+    }
+
     /// Every address, list host and repository link the person added, usable or not.
     pub fn every_address(&self) -> impl Iterator<Item = &str> + '_ {
         [

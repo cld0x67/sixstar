@@ -952,6 +952,7 @@ fn manual_receipts_use_the_install_even_before_the_card_and_survive_removal() {
         id: Some("fast".into()),
         name: "Fast".into(),
         version: version.into(),
+        repository: None,
     };
     let first = manual(&mut worker);
     assert_eq!(first[0].kind, Kind::Manual);

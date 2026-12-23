@@ -2,20 +2,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-#[cfg(target_os = "linux")]
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::path::{Component, Path};
 
 use crate::engine::builds;
-use crate::engine::fetch::Package;
+use crate::engine::fetch::{Package, Sha256};
 use crate::engine::hardware::Card;
 use crate::engine::setup;
 use crate::engine::state::{self, Settings};
 use crate::engine::update::Updates;
 
-use super::{Context, Error, Part};
+use super::{Context, Error, Part, TOOLS};
 
 #[cfg(target_os = "linux")]
 const PACKAGES: [&str; 7] = [
@@ -33,7 +32,7 @@ const PACKAGES: [&str; 3] = ["larp", "sdl3", "sixstar"];
 /// Why the files of a start cannot be told.
 pub(super) enum Failure {
     NoList,
-    Usage(setup::FilesError),
+    Usage(builds::StartError),
 }
 
 impl Failure {
@@ -76,6 +75,8 @@ pub(super) struct BuildRow {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) version: String,
+    /// The repository of the link the larp comes from, for the larp of a person's repository.
+    pub(super) repository: Option<String>,
 }
 
 /// What the next start and its way back use, by the layout of `tools/`.
@@ -150,12 +151,14 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
 
     let mut builds = BTreeMap::new();
     let mut installed = Vec::new();
+    let mut known: Vec<Sha256> = Vec::new();
     let listed = updates.with_lists(|lists| lists.current().builds.clone());
     for build in &listed {
         let key = builds::Source::of(build).key();
         let Ok(folder) = builds::folder_name(build, key) else {
             continue;
         };
+        known.push(key);
         match builds::installed_state(data_folder, build) {
             Ok(Some(found)) => {
                 let parsed = build_slot(data_folder, &found.root);
@@ -167,6 +170,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                             id: build.id.clone(),
                             name: build.name.clone(),
                             version: found.version,
+                            repository: None,
                         });
                         Some(slot)
                     }
@@ -203,6 +207,10 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         }
     }
     #[cfg(target_os = "linux")]
+    if let Some(found) = &chosen {
+        known.push(found.source);
+    }
+    #[cfg(target_os = "linux")]
     if let Some(found) = chosen
         && let Some((folder, slot)) = build_slot(data_folder, &found.root)
         && !builds.contains_key(&folder)
@@ -213,6 +221,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             id: found.id.clone(),
             name: found.id.clone(),
             version: found.version.clone(),
+            repository: builds::repository_of(data_folder, &found),
         });
         builds.insert(
             folder,
@@ -221,6 +230,63 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                 installed: true,
             },
         );
+    }
+    // Installations no list or setting names any more, such as a larp from a repository link the
+    // person removed: still theirs, named with their size and removed as any build is.
+    for leftover in builds::unlisted(data_folder, &known) {
+        let Some((folder, slot)) = build_slot(data_folder, &leftover.installed.root) else {
+            continue;
+        };
+        if builds.contains_key(&folder) {
+            continue;
+        }
+        let repository = builds::is_repository_larp(&leftover.installed)
+            .then_some(leftover.build.repository.clone());
+        installed.push(BuildRow {
+            folder: folder.clone(),
+            slot: slot.clone(),
+            id: leftover.build.id,
+            name: leftover.build.name,
+            version: leftover.installed.version,
+            repository,
+        });
+        builds.insert(
+            folder,
+            BuildFolder {
+                slot: Some(slot),
+                installed: true,
+            },
+        );
+    }
+    // A maker folder with no installed record yet is an unfinished download of a build: the
+    // first download of the link that is set, or of one removed before it finished. Its work and
+    // cut-off versions count as downloaded updates and clearing frees them, as for a listed build
+    // not installed yet. A folder whose record is there and cannot be read stays whole.
+    if let Ok(entries) = fs::read_dir(data_folder.join(TOOLS)) {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(key) = name
+                .strip_prefix("maker-")
+                .and_then(|key| key.parse::<Sha256>().ok())
+            else {
+                continue;
+            };
+            if known.contains(&key)
+                || builds.contains_key(&name)
+                || builds::has_record(&entry.path())
+            {
+                continue;
+            }
+            builds.insert(
+                name,
+                BuildFolder {
+                    slot: None,
+                    installed: false,
+                },
+            );
+        }
     }
 
     Ok(Layout {
@@ -250,58 +316,62 @@ fn add_prepared(prepared: &mut BTreeSet<String>, data_folder: &Path, files: &set
 }
 
 /// The choices a person goes back to in one click: larp's official release in place of a chosen
-/// build, and the Proton the signed list names in place of one of their own.
+/// build or a repository link's larp, and the Proton the signed list names in place of one of
+/// their own.
 fn recommended_choices(settings: &Settings) -> Settings {
     let mut recommended = settings.clone();
     recommended.build = None;
     recommended.proton = state::Proton::tested();
+    recommended.sources.clear_larp_repository();
     recommended
 }
 
-#[cfg(target_os = "linux")]
+/// Whether `error` is a repository link whose larp cannot start here: what does not depend on
+/// that larp is still shown and cleared.
+fn link_refused(error: &builds::StartError) -> bool {
+    matches!(
+        error,
+        builds::StartError::LarpNotInstalled { .. }
+            | builds::StartError::LarpNotConfirmed { .. }
+            | builds::StartError::LarpUnsupported { .. }
+    )
+}
+
+/// `settings` without the repository link, for what does not depend on the link's larp.
+fn without_link(settings: &Settings) -> Settings {
+    let mut without = settings.clone();
+    without.sources.clear_larp_repository();
+    without
+}
+
 fn current_files(
     updates: &Updates,
     card: Option<&Card>,
     settings: &Settings,
     data_folder: &Path,
-) -> Result<setup::Files, setup::FilesError> {
-    setup::Files::for_start_chosen(updates, card, settings, data_folder)
-}
-
-#[cfg(windows)]
-fn current_files(
-    updates: &Updates,
-    card: Option<&Card>,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Result<setup::Files, setup::FilesError> {
-    let _ = data_folder;
-    setup::Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)
-}
-
-#[cfg(target_os = "linux")]
-fn before_files(
-    updates: &Updates,
-    card: Option<&Card>,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Result<Option<setup::Files>, setup::FilesError> {
-    match setup::Files::for_start_before(updates, card, settings, data_folder) {
-        None => Ok(None),
-        Some(Ok(files)) => Ok(Some(files)),
-        Some(Err(error)) => Err(error),
+) -> Result<setup::Files, builds::StartError> {
+    match builds::start_files(updates, card, settings, data_folder) {
+        Err(error) if link_refused(&error) => {
+            builds::start_files(updates, card, &without_link(settings), data_folder)
+        }
+        other => other,
     }
 }
 
-#[cfg(windows)]
 fn before_files(
     updates: &Updates,
     card: Option<&Card>,
     settings: &Settings,
     data_folder: &Path,
-) -> Result<Option<setup::Files>, setup::FilesError> {
-    let _ = data_folder;
-    match setup::Files::for_start_before(updates, card, &settings.sources) {
+) -> Result<Option<setup::Files>, builds::StartError> {
+    match builds::start_files_before(updates, card, settings, data_folder) {
+        Some(Err(error)) if link_refused(&error) => {
+            match builds::start_files_before(updates, card, &without_link(settings), data_folder) {
+                None => Ok(None),
+                Some(Ok(files)) => Ok(Some(files)),
+                Some(Err(error)) => Err(error),
+            }
+        }
         None => Ok(None),
         Some(Ok(files)) => Ok(Some(files)),
         Some(Err(error)) => Err(error),
