@@ -44,7 +44,10 @@ use crate::engine::state::{FolderError, Recovered, SourceError, StartError, Unre
 use crate::engine::steam;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::storage;
-use crate::engine::update::{Checked, LauncherError};
+use crate::engine::update::{
+    Checked, Installation, LauncherError, PackageManager, RelaunchError, ReplaceError, ReplaceStep,
+    Unclear,
+};
 use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
@@ -2453,7 +2456,11 @@ pub(crate) fn install_name(what: Offered, version: &str) -> String {
 
 /// U15.
 pub(crate) fn new_launcher(version: &str, news: &str) -> String {
-    format!("A new version of SixStar is available ({version})! {news}")
+    if news.is_empty() {
+        format!("A new version of SixStar is available ({version})!")
+    } else {
+        format!("A new version of SixStar is available ({version})! {news}")
+    }
 }
 
 /// U15-download with its size.
@@ -2465,6 +2472,405 @@ pub(crate) fn download(bytes: u64) -> String {
 // PLACEHOLDER(copy): what a screen reader calls the two buttons of the newer launcher.
 pub(crate) const DOWNLOAD_NAME: &str = "Download the new SixStar";
 pub(crate) const CANCEL_DOWNLOAD_NAME: &str = "Cancel the download";
+
+/// U21: cloudy's words, 2026-12-15, for a file that replaced the running launcher.
+pub(crate) fn updated(version: &str) -> String {
+    format!("SixStar updated to {version} successfully! Relaunch to use the new version.")
+}
+
+/// U21: the button of the updated notice, as cloudy named it; buttons stand in capitals.
+pub(crate) const RELAUNCH: &str = "RELAUNCH";
+
+// PLACEHOLDER(copy): what a screen reader calls the Relaunch button.
+pub(crate) const RELAUNCH_NAME: &str = "Relaunch SixStar";
+
+// PLACEHOLDER(copy): the line of a package install's newer version notice, naming the package
+// manager or, where none is known, "your package manager".
+pub(crate) fn package_update(manager: Option<PackageManager>) -> String {
+    match manager {
+        Some(manager) => format!("Update it with {}.", manager.name()),
+        None => "Update it with your package manager.".to_owned(),
+    }
+}
+
+/// Why Relaunch waits, beside its dimmed button.
+pub(crate) fn relaunch_waits(what: RelaunchWait) -> String {
+    // PLACEHOLDER(copy): the line beside the dimmed Relaunch button, naming what it waits for.
+    match what {
+        RelaunchWait::GameRuns => "Relaunch waits while the game runs.".to_owned(),
+        RelaunchWait::GameGettingReady => "Relaunch waits while the game gets ready.".to_owned(),
+        RelaunchWait::SixstarBusy => "Relaunch waits while SixStar gets things ready.".to_owned(),
+        #[cfg(target_os = "linux")]
+        RelaunchWait::WinecfgOpen => "Relaunch waits while winecfg is open.".to_owned(),
+        RelaunchWait::BuildWork => {
+            "Relaunch waits while a build is installed or removed.".to_owned()
+        }
+        #[cfg(target_os = "linux")]
+        RelaunchWait::ModWork => "Relaunch waits while a mod changes.".to_owned(),
+        RelaunchWait::Clearing => "Relaunch waits while files are cleared.".to_owned(),
+        RelaunchWait::Finishing => {
+            "Relaunch waits while SixStar finishes what you asked for.".to_owned()
+        }
+    }
+}
+
+/// What Relaunch waits for before it closes the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelaunchWait {
+    GameRuns,
+    GameGettingReady,
+    SixstarBusy,
+    #[cfg(target_os = "linux")]
+    WinecfgOpen,
+    BuildWork,
+    #[cfg(target_os = "linux")]
+    ModWork,
+    Clearing,
+    /// Something the person asked for whose outcome a closed window would lose: a search from a
+    /// path they typed, a change of the saves, an export or import, an answer about the game's
+    /// settings or the shortcut in Steam.
+    Finishing,
+}
+
+/// What a failed replacement or relaunch tells the window: its sentence, and whether trying
+/// again can help.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) sentence: String,
+    pub(crate) retry: bool,
+}
+
+// PLACEHOLDER(copy): a replacement failed and the list in use names no newer SixStar for this
+// system any more, so there is nothing to try again.
+pub(crate) const OFFER_GONE: &str =
+    "This update isn't offered any more; your old SixStar is still here.";
+
+// PLACEHOLDER(copy): Relaunch would close the window over a change that could not be saved.
+pub(crate) const RELAUNCH_UNSAVED: &str = "Your last change isn't saved, and Relaunch would lose it. Check the settings folder and try Relaunch again.";
+
+/// U21: every way a replacement fails, in a sentence that says the old SixStar is still here and
+/// what the person can do. `None` for a download the person cancelled, which shows no error, and
+/// for the listed update another launcher already put at the path, which the window starts with
+/// Relaunch.
+pub(crate) fn replace_error(error: &ReplaceError, home: Option<&Path>) -> Option<Failure> {
+    let says = |sentence: String, retry: bool| Some(Failure { sentence, retry });
+    match error {
+        ReplaceError::OfferChanged => says(
+            // PLACEHOLDER(copy): the offer on screen changed before the click was taken; the new
+            // one stands over this line.
+            "The update changed before your click; nothing was downloaded. The new version is above."
+                .to_owned(),
+            true,
+        ),
+        ReplaceError::NotReplaceable { installation } => match installation {
+            Installation::Unclear {
+                reason: Unclear::NotWritable,
+                ..
+            } => says(
+                // PLACEHOLDER(copy): the SixStar folder cannot be written to.
+                "The SixStar folder can't be written; your old SixStar is still here. Check its permissions and try again.".to_owned(),
+                true,
+            ),
+            Installation::Unclear {
+                reason: Unclear::Linked,
+                ..
+            } => says(
+                // PLACEHOLDER(copy): this SixStar file has more than one hard link.
+                "Another file is linked to this SixStar; it can't replace itself here. Remove the link and try again.".to_owned(),
+                true,
+            ),
+            Installation::Package { manager, .. } => says(
+                // PLACEHOLDER(copy): SixStar is managed by a package manager, or its file belongs to
+                // another account.
+                match manager {
+                    Some(manager) => format!(
+                        "Your old SixStar is still here, and {manager} updates it. Update it with {manager} instead.",
+                        manager = manager.name()
+                    ),
+                    None => "Your old SixStar is still here, and it can't replace its own file. Update it the way it was installed.".to_owned(),
+                },
+                false,
+            ),
+            Installation::Development { .. } => says(
+                // PLACEHOLDER(copy): a development build does not update itself.
+                "This SixStar is a development build; it doesn't replace itself. Run a release build instead.".to_owned(),
+                false,
+            ),
+            Installation::Unclear {
+                reason: Unclear::Bundle,
+                ..
+            } => says(
+                // PLACEHOLDER(copy): SixStar lies inside an app bundle.
+                "This SixStar is inside an app bundle; it can't replace itself. Download the new version from the SixStar page.".to_owned(),
+                false,
+            ),
+            Installation::Unclear {
+                reason: Unclear::PathChanged,
+                ..
+            } => says(
+                // PLACEHOLDER(copy): the file at SixStar's path is no longer this program.
+                "The SixStar file was moved or replaced; your old SixStar is still here in this window. Close this window and start SixStar again.".to_owned(),
+                false,
+            ),
+            Installation::Replaceable { .. } => says(
+                // PLACEHOLDER(copy): its installation could not be told just now.
+                "The update isn't possible just now; your old SixStar is still here. Try again.".to_owned(),
+                true,
+            ),
+        },
+        ReplaceError::UnderWay => says(
+            // PLACEHOLDER(copy): another replacement holds the lock, or this window still removes the
+            // backup of the last one.
+            "Another SixStar update is still finishing; your old SixStar is still here. Try again in a moment.".to_owned(),
+            true,
+        ),
+        ReplaceError::Lock { path, .. } => says(
+            // PLACEHOLDER(copy): the update lock file could not be opened.
+            format!(
+                "The update lock at {} can't be opened; your old SixStar is still here. Check the settings folder and try again.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::PendingElsewhere { path } => says(
+            // PLACEHOLDER(copy): another copy of SixStar has a pending update.
+            format!(
+                "Another SixStar at {} has an update waiting. Start it once, then try again; this one is unchanged.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::RecordUnreadable { newer: true, .. } => says(
+            // PLACEHOLDER(copy): a newer SixStar wrote the update record.
+            "The saved update record is from a newer SixStar this one can't read. Start the newer SixStar and try again; your old SixStar is still here.".to_owned(),
+            true,
+        ),
+        ReplaceError::RecordUnreadable {
+            newer: false, path, ..
+        } => says(
+            // PLACEHOLDER(copy): the update record is damaged or cannot be opened.
+            format!(
+                "The update record at {} can't be read; your old SixStar is still here. Delete that file and try again.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::Read { .. } => says(
+            // PLACEHOLDER(copy): SixStar's own file could not be read.
+            "This SixStar file can't be read; your old SixStar is still here. Try again; if it keeps failing, download the new version from the SixStar page.".to_owned(),
+            true,
+        ),
+        ReplaceError::PathChanged { .. } => says(
+            // PLACEHOLDER(copy): the file at SixStar's path changed while updating.
+            "The SixStar file was moved or replaced while updating; the update stopped. This window still works; close this window and start SixStar again.".to_owned(),
+            false,
+        ),
+        // The listed update already lies at the path, put there by another launcher: the window
+        // starts it with Relaunch instead of showing a failure.
+        ReplaceError::AlreadyReplaced { .. } => None,
+        ReplaceError::Displaced { path, kept, .. } => says(
+            // PLACEHOLDER(copy): Windows: the old file was moved aside and could not be moved back.
+            format!(
+                "The new version can't be put in place, and your old SixStar is now at {}. This window still works; rename that file to {} before you close it.",
+                shown_path(kept, home),
+                shown_path(Path::new(path.file_name().unwrap_or(path.as_os_str())), None)
+            ),
+            false,
+        ),
+        ReplaceError::TemporaryTaken { path } => says(
+            // PLACEHOLDER(copy): a foreign file sits at the new version's temporary name.
+            format!(
+                "Another file is in the way at {}; your old SixStar is still here. Move it and try again.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::TemporaryChanged { .. } => says(
+            // PLACEHOLDER(copy): the new file changed before it could replace SixStar.
+            "The new version changed before it could replace SixStar; your old SixStar is still here. Try again.".to_owned(),
+            true,
+        ),
+        ReplaceError::DiskFull { path } => says(
+            // PLACEHOLDER(copy): the drive of SixStar's own folder or of the settings folder is full
+            // while replacing SixStar.
+            format!(
+                "There's no space left for {}; your old SixStar is still here. Free some space and try again.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::NotWritable { path } => says(
+            // PLACEHOLDER(copy): a file of the replacement, beside SixStar or in the settings folder,
+            // could not be written.
+            format!(
+                "{} can't be written; your old SixStar is still here. Check the folder's permissions and try again.",
+                shown_path(path, home)
+            ),
+            true,
+        ),
+        ReplaceError::WrongBytes { .. } => says(
+            // PLACEHOLDER(copy): the new file does not match the signed list.
+            "The new version didn't match the signed list; your old SixStar is still here. Try again.".to_owned(),
+            true,
+        ),
+        ReplaceError::Download(launcher) => replace_download(launcher, home),
+        ReplaceError::Io { step, .. } => says(
+            // PLACEHOLDER(copy): the step of the replacement that could not finish.
+            match step {
+                ReplaceStep::Offer => {
+                    "The update check failed; your old SixStar is still here. Try again."
+                }
+                ReplaceStep::Lock => {
+                    "Getting ready to update failed; your old SixStar is still here. Try again."
+                }
+                ReplaceStep::Download => {
+                    "The download didn't finish; your old SixStar is still here. Try again."
+                }
+                ReplaceStep::Record => {
+                    "The update's progress can't be saved; your old SixStar is still here. Try again."
+                }
+                ReplaceStep::Temporary => {
+                    "The new version can't be written; your old SixStar is still here. Try again."
+                }
+                ReplaceStep::Backup => {
+                    "A copy of the old SixStar can't be kept; nothing changed. Free some space and try again."
+                }
+                ReplaceStep::Swap => {
+                    "The new version can't be put in place; your old SixStar is still here. Try again; if it keeps failing, download the new version from the SixStar page."
+                }
+            }
+            .to_owned(),
+            true,
+        ),
+    }
+}
+
+/// Why the download inside a replacement did not come; `None` for one the person cancelled.
+fn replace_download(error: &LauncherError, home: Option<&Path>) -> Option<Failure> {
+    let says = |sentence: String, retry: bool| Some(Failure { sentence, retry });
+    match error {
+        LauncherError::NoFile => says(
+            // PLACEHOLDER(copy): the list names no launcher file for this system.
+            "The list names no download for this system; your old SixStar is still here. Check for updates again.".to_owned(),
+            true,
+        ),
+        LauncherError::Damaged { .. } => says(
+            // PLACEHOLDER(copy): the downloaded launcher's bytes did not match the signed list.
+            "The downloaded SixStar was damaged and deleted; your old SixStar is still here. Try again.".to_owned(),
+            true,
+        ),
+        LauncherError::Place { path, .. } => {
+            let folder = path.parent().unwrap_or(path);
+            says(
+                // PLACEHOLDER(copy): the new version could not be placed in the data folder.
+                format!(
+                    "The new version can't be saved to {}; your old SixStar is still here. Check the folder and try again.",
+                    shown_path(folder, home)
+                ),
+                true,
+            )
+        }
+        LauncherError::Fetch { source, .. } => match source {
+            FetchError::Cancelled => None,
+            FetchError::NoConnection { address, .. } | FetchError::Status { address, .. } => {
+                says(
+                    // PLACEHOLDER(copy): the update host could not be reached during a replacement.
+                    host_of(address).map_or_else(
+                        || "The update server didn't answer; your old SixStar is still here. Check your network and try again.".to_owned(),
+                        |host| format!(
+                            "{host} is unreachable; your old SixStar is still here. Check your network and try again."
+                        ),
+                    ),
+                    true,
+                )
+            }
+            FetchError::Cut { .. } => says(
+                // PLACEHOLDER(copy): the download of the new version broke off.
+                "The download broke off; your old SixStar is still here. Try again.".to_owned(),
+                true,
+            ),
+            FetchError::Busy { .. } => says(
+                // PLACEHOLDER(copy): another SixStar is getting the same download file.
+                "Another SixStar is downloading the new version; your old SixStar is still here. Try again when it finishes.".to_owned(),
+                true,
+            ),
+            FetchError::NoSpace { path, .. } | FetchError::DiskFull { path } => says(
+                // PLACEHOLDER(copy): the data folder's drive is full while downloading the new
+                // version.
+                format!(
+                    "There's no space left for {}; your old SixStar is still here. Free some space and try again.",
+                    shown_path(path, home)
+                ),
+                true,
+            ),
+            FetchError::File { .. } => says(
+                // PLACEHOLDER(copy): the new version could not be written into the data folder.
+                "The new version can't be written; your old SixStar is still here. Check the data folder and try again.".to_owned(),
+                true,
+            ),
+            FetchError::WrongSize { .. }
+            | FetchError::WrongSha256 { .. }
+            | FetchError::Archive { .. }
+            | FetchError::NotHttps { .. }
+            | FetchError::BadName { .. }
+            | FetchError::NoAddress { .. } => says(
+                // PLACEHOLDER(copy): the download of the new version ended wrongly.
+                "The download didn't finish; your old SixStar is still here. Try again.".to_owned(),
+                true,
+            ),
+        },
+    }
+}
+
+/// U21: every way Relaunch fails to start the new file, saying what stays and what the person can
+/// do. `retry` says whether pressing Relaunch again can help.
+pub(crate) fn relaunch_error(error: &RelaunchError, home: Option<&Path>) -> Failure {
+    match error {
+        RelaunchError::NoRecord => Failure {
+            // PLACEHOLDER(copy): no update record waits to be started.
+            sentence: "The update is no longer waiting to start; this window stays open. Close it and open SixStar yourself.".to_owned(),
+            retry: false,
+        },
+        RelaunchError::RecordUnreadable { .. } => Failure {
+            // PLACEHOLDER(copy): the update record cannot be read at Relaunch.
+            sentence: "The update record can't be read; the new version wasn't started. This window still works; close it and open SixStar yourself.".to_owned(),
+            retry: false,
+        },
+        RelaunchError::Changed { path } => Failure {
+            // PLACEHOLDER(copy): the file at the recorded path is not the update that was put there.
+            sentence: format!(
+                "The file at {} isn't the update SixStar put there; it wasn't started. This window still works; download the new version from the SixStar page.",
+                shown_path(path, home)
+            ),
+            retry: false,
+        },
+        RelaunchError::Missing { path } => Failure {
+            // PLACEHOLDER(copy): nothing lies at the recorded path any more, as when the drive was
+            // unplugged.
+            sentence: format!(
+                "The new SixStar isn't at {} any more; it wasn't started. This window still works; bring the file or its drive back and try Relaunch again.",
+                shown_path(path, home)
+            ),
+            retry: true,
+        },
+        RelaunchError::Read { path, .. } => Failure {
+            // PLACEHOLDER(copy): the new version could not be read at Relaunch.
+            sentence: format!(
+                "The new version at {} can't be read; it wasn't started. This window still works; check the file can be read and try Relaunch again.",
+                shown_path(path, home)
+            ),
+            retry: true,
+        },
+        RelaunchError::Spawn { path, .. } => Failure {
+            // PLACEHOLDER(copy): the new version could not be started at Relaunch.
+            sentence: format!(
+                "The new SixStar at {} can't start. This window still works; check the file can run, then try Relaunch again or start it yourself.",
+                shown_path(path, home)
+            ),
+            retry: true,
+        },
+    }
+}
 
 /// The name of a part of Settings in its list.
 pub(crate) fn section(section: Section) -> &'static str {
