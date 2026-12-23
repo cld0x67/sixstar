@@ -45,6 +45,7 @@ mod presets;
 mod rest;
 #[cfg(target_os = "linux")]
 mod search;
+mod selfupdate;
 #[cfg(target_os = "linux")]
 mod settings;
 #[cfg(target_os = "linux")]

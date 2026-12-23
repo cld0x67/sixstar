@@ -348,6 +348,7 @@ fn downloading() -> NewLauncher {
         line: Some("Getting SixStar 0.2.0: 41%.".into()),
         failed: false,
         action: LauncherAction::Cancel,
+        enabled: true,
     }
 }
 
@@ -389,7 +390,8 @@ fn a_newer_larp_is_offered_on_play_and_among_the_updates() {
     assert!(opened.controls().iter().all(|node| node.name != INSTALL));
 }
 
-/// The newer launcher has one button, which starts its download or stops it.
+/// The newer launcher has one button, which starts the download of the very offer it was drawn for
+/// or stops it.
 #[test]
 fn a_newer_launcher_has_one_button_among_the_updates() {
     let mut screen = screens::settings(Section::Updates);
@@ -404,7 +406,7 @@ fn a_newer_launcher_has_one_button_among_the_updates() {
         &Event::CancelLauncher,
     );
     launcher.line = None;
-    launcher.action = LauncherAction::Get(12 << 20);
+    launcher.action = LauncherAction::Get(screens::launcher_offer());
     screen.more.updates.new_launcher = Some(launcher);
     opened.display(&screen);
     opened.text("DOWNLOAD 12\u{a0}MB");
@@ -412,7 +414,7 @@ fn a_newer_launcher_has_one_button_among_the_updates() {
         &opened,
         &screen,
         "Download the new SixStar",
-        &Event::GetLauncher,
+        &Event::GetLauncher(screens::launcher_offer()),
     );
 }
 
