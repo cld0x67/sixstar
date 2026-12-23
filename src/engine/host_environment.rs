@@ -27,6 +27,10 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+/// The variable AppImageLauncher's bypass sets to the AppImage it copied into memory. Its shim
+/// answers `readlink` on `/proc/self/exe` with this path.
+pub(crate) const REDIRECT_APPIMAGE: &str = "REDIRECT_APPIMAGE";
+
 /// What a runtime or a tool that starts AppImages tells the program about the AppImage.
 const ABOUT_THE_APPIMAGE: [&str; 10] = [
     "APPDIR",
@@ -35,7 +39,7 @@ const ABOUT_THE_APPIMAGE: [&str; 10] = [
     "ARGV0",
     "DESKTOPINTEGRATION",
     "OWD",
-    "REDIRECT_APPIMAGE",
+    REDIRECT_APPIMAGE,
     "TARGET_APPIMAGE",
     "URUNTIME",
     "URUNTIME_DIR",

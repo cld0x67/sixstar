@@ -741,22 +741,22 @@ fn move_aside(config_folder: &Path) -> io::Result<PathBuf> {
 /// The bytes a path's field holds: on Unix the path's own bytes, on Windows its UTF-16 code
 /// units, little endian, so no path is lost and a file of one system stays unreadable on the
 /// other.
-mod path_bytes {
+pub(crate) mod path_bytes {
     use super::{Deserialize, Deserializer, Path, PathBuf, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_bytes(&encode(path))
     }
 
     #[cfg(unix)]
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<PathBuf, D::Error> {
         Vec::<u8>::deserialize(deserializer).map(|bytes| decode(&bytes))
     }
 
     #[cfg(windows)]
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<PathBuf, D::Error> {
         use serde::de::Error as _;
@@ -765,25 +765,25 @@ mod path_bytes {
     }
 
     #[cfg(unix)]
-    pub(super) fn encode(path: &Path) -> Vec<u8> {
+    pub(crate) fn encode(path: &Path) -> Vec<u8> {
         use super::OsStrExt as _;
         path.as_os_str().as_bytes().to_vec()
     }
 
     #[cfg(unix)]
-    pub(super) fn decode(bytes: &[u8]) -> PathBuf {
+    pub(crate) fn decode(bytes: &[u8]) -> PathBuf {
         use super::OsStringExt as _;
         PathBuf::from(super::OsString::from_vec(bytes.to_vec()))
     }
 
     #[cfg(windows)]
-    pub(super) fn encode(path: &Path) -> Vec<u8> {
+    pub(crate) fn encode(path: &Path) -> Vec<u8> {
         use super::OsStrExt as _;
         utf16_le_bytes(path.as_os_str().encode_wide())
     }
 
     #[cfg(windows)]
-    pub(super) fn decode(bytes: &[u8]) -> Result<PathBuf, &'static str> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<PathBuf, &'static str> {
         use super::OsStringExt as _;
         if !bytes.len().is_multiple_of(2) {
             return Err("a path field has half a UTF-16 code unit");
@@ -800,7 +800,7 @@ mod path_bytes {
     /// The bytes of `wide`, little endian, and back: the pair compiles on every system, so the
     /// tests pin it here too.
     #[cfg(any(windows, test))]
-    pub(super) fn utf16_le_bytes(wide: impl Iterator<Item = u16>) -> Vec<u8> {
+    pub(crate) fn utf16_le_bytes(wide: impl Iterator<Item = u16>) -> Vec<u8> {
         wide.flat_map(u16::to_le_bytes).collect()
     }
 }

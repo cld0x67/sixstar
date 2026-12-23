@@ -23,6 +23,8 @@ use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{DataFolderError, StartError};
 #[cfg(windows)]
@@ -31,6 +33,11 @@ use crate::engine::saves::while_in_use;
 const LOCK_FILE: &str = "instance.lock";
 #[cfg(target_os = "linux")]
 const CLAIM_PREFIX: &str = "sixstar/";
+/// How long a new launcher waits for one that is closing to let go of the config folder, so that
+/// a relaunched launcher starts without meeting the old one's claim.
+const CLOSING_WAIT: Duration = Duration::from_secs(2);
+/// The wait between two tries at the config folder's claim.
+const CLOSING_STEP: Duration = Duration::from_millis(25);
 
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
@@ -45,7 +52,22 @@ pub(super) struct ConfigClaim {
 }
 
 impl ConfigClaim {
+    /// Takes the claim on the config folder, waiting a short, bounded time for a launcher that is
+    /// closing to let go of it. A launcher that is still running keeps it past that wait, and the
+    /// second start is then told the config folder is in use.
     pub(super) fn acquire(config_folder: &Path) -> Result<Self, StartError> {
+        let deadline = Instant::now() + CLOSING_WAIT;
+        loop {
+            match Self::try_acquire(config_folder) {
+                Err(StartError::ConfigInUse { .. }) if Instant::now() < deadline => {
+                    thread::sleep(CLOSING_STEP);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn try_acquire(config_folder: &Path) -> Result<Self, StartError> {
         #[cfg(target_os = "linux")]
         {
             let name = format!(

@@ -9,7 +9,9 @@
 //! name, nothing that tells one launcher from another.
 
 mod ask;
+mod install;
 mod launcher;
+mod replace;
 mod versions;
 
 use std::io;
@@ -22,7 +24,12 @@ use std::time::{Duration, SystemTime};
 use crate::engine::fetch::{Cancel, Conduct};
 use crate::engine::list::{Accepted, CardMaker, List, Lists, Refused, is_host_base};
 
+pub use install::{Installation, PackageManager, Running, Unclear};
 pub use launcher::{Got, LauncherError, download_folder};
+pub use replace::{
+    CleanError, LauncherOffer, RelaunchError, ReplaceError, ReplaceStep, Replaced, RetireError,
+    first_usable_state, relaunch, window_started,
+};
 pub use versions::{Before, NotSaved, Offer, Part, Use};
 
 use ask::{Cancelled, Network, Pair};
@@ -123,6 +130,9 @@ struct Shared {
     folder: PathBuf,
     pace: Pace,
     conduct: Conduct,
+    /// The local stand-in server that takes the place of the launcher's https host in tests.
+    #[cfg(test)]
+    door: std::sync::OnceLock<std::net::SocketAddr>,
 }
 
 #[derive(Debug)]
@@ -275,6 +285,8 @@ impl Updates {
             folder: folder.to_owned(),
             pace,
             conduct,
+            #[cfg(test)]
+            door: std::sync::OnceLock::new(),
         });
         let (orders, received) = mpsc::channel();
         let worker = Arc::clone(&shared);
@@ -292,6 +304,12 @@ impl Updates {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn accept(&self, list: &[u8], signature: &[u8]) -> Result<Accepted, Refused> {
         self.shared.lock().lists.accept(list, signature)
+    }
+
+    /// Sends the launcher's download to the local stand-in server of the tests.
+    #[cfg(test)]
+    pub(crate) fn set_door(&self, door: std::net::SocketAddr) {
+        let _ = self.shared.door.set(door);
     }
 
     /// Reads the list and the versions again, which another window may have changed since: nothing

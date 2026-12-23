@@ -74,7 +74,7 @@ impl Updates {
         get(
             conduct,
             version,
-            file,
+            &file,
             data_folder.path(),
             download_folder,
             cancel,
@@ -86,19 +86,52 @@ impl Updates {
 pub(super) fn get(
     conduct: &Conduct,
     version: String,
-    file: list::File,
+    file: &list::File,
     data_folder: &Path,
     download_folder: &Path,
     cancel: &Cancel,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Got, LauncherError> {
+    let downloaded = download(conduct, data_folder, &version, file, cancel, progress)?;
+    let path = place(
+        &downloaded.path,
+        download_folder,
+        &downloaded.name,
+        &downloaded.package,
+    )
+    .map_err(|(path, source)| LauncherError::Place {
+        version: version.clone(),
+        path,
+        source,
+    })?;
+    Ok(Got { version, path })
+}
+
+/// The downloaded launcher file in the data folder.
+pub(super) struct Downloaded {
+    /// The file itself, in the version's folder of the data folder.
+    pub(super) path: PathBuf,
+    name: String,
+    package: Package,
+}
+
+/// Downloads the launcher file through [`fetch`] into the data folder as today, and gives where it
+/// lies: nothing is copied beside a download folder here.
+pub(super) fn download(
+    conduct: &Conduct,
+    data_folder: &Path,
+    version: &str,
+    file: &list::File,
+    cancel: &Cancel,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Downloaded, LauncherError> {
     let fetch_error = |source| match source {
         FetchError::WrongSize { .. } | FetchError::WrongSha256 { .. } => LauncherError::Damaged {
-            version: version.clone(),
+            version: version.to_owned(),
             source,
         },
         source => LauncherError::Fetch {
-            version: version.clone(),
+            version: version.to_owned(),
             source,
         },
     };
@@ -112,8 +145,8 @@ pub(super) fn get(
         .unwrap_or_else(|| format!("{NAME}-{version}"));
     let package = Package {
         name: NAME.to_owned(),
-        version: version.clone(),
-        addresses: file.addresses,
+        version: version.to_owned(),
+        addresses: file.addresses.clone(),
         size: file.size,
         sha256: Sha256::from(file.sha256),
         kind: Kind::File { name: name.clone() },
@@ -128,14 +161,11 @@ pub(super) fn get(
         progress,
     )
     .map_err(fetch_error)?;
-    let path = place(&folder.join(&name), download_folder, &name, &package).map_err(
-        |(path, source)| LauncherError::Place {
-            version: version.clone(),
-            path,
-            source,
-        },
-    )?;
-    Ok(Got { version, path })
+    Ok(Downloaded {
+        path: folder.join(&name),
+        name,
+        package,
+    })
 }
 
 /// Copies the file into the folder under `name`, or under `name (2)` and so on when another file

@@ -19,7 +19,7 @@ const TEMP_FILE: &str = "updates.json.tmp";
 /// Four lists with every character escaped, and room for the rest.
 const MAX_FILE: usize = 8 * MAX_LIST + 4096;
 /// The launcher's own version, which a newer one in the list is offered against.
-const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(super) const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(target_os = "linux")]
 pub(super) const SYSTEM: System = System::Linux;
@@ -394,7 +394,7 @@ fn larp_in(list: &List, maker: Option<CardMaker>) -> Option<&Larp> {
 
 /// Whether `version` is a higher number than `own`, both of the form `1.2.3`; a version of another
 /// form is never newer.
-fn is_newer(version: &str, own: &str) -> bool {
+pub(super) fn is_newer(version: &str, own: &str) -> bool {
     let numbers = |version: &str| {
         version
             .split('.')
