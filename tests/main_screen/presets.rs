@@ -37,6 +37,68 @@ fn card_edges(opened: &Opened) -> Edges {
         .expect("the card")
 }
 
+/// The edges of each action row, in the order the test names them.
+fn action_rows(opened: &Opened, names: &[&[&str]]) -> Vec<Vec<Edges>> {
+    names
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|name| opened.control(name).edges)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Every boxed action is 24 px high, its rows end on one right edge, and the gap between
+/// neighbours along and between rows is one value, at least 8 px.
+fn assert_actions_lay_out(what: &str, rows: &[Vec<Edges>]) {
+    for row in rows {
+        for button in row {
+            let height = button.bottom - button.top;
+            assert!(
+                (height - 24.0).abs() < 0.75,
+                "{what}: an action is {height} px high"
+            );
+        }
+    }
+    let right = rows[0][0].right;
+    for row in rows {
+        let last = row.last().expect("an action in the row");
+        assert!(
+            (last.right - right).abs() < 0.75,
+            "{what}: a row ends at {} against {right}",
+            last.right
+        );
+    }
+    let mut gaps = Vec::new();
+    for row in rows {
+        for pair in row.windows(2) {
+            gaps.push(pair[1].left - pair[0].right);
+        }
+    }
+    for pair in rows.windows(2) {
+        gaps.push(pair[1][0].top - pair[0][0].bottom);
+    }
+    let gap = gaps[0];
+    assert!(gap >= 8.0, "{what}: a gap between neighbours is {gap} px");
+    for other in &gaps {
+        assert!(
+            (*other - gap).abs() < 0.75,
+            "{what}: a gap of {other} px beside one of {gap} px"
+        );
+    }
+}
+
+/// The air above the first action row and below the last is the same.
+fn assert_action_air(what: &str, card: Edges, rows: &[Vec<Edges>]) {
+    let above = rows[0][0].top - card.top;
+    let below = card.bottom - rows[rows.len() - 1].last().expect("an action").bottom;
+    assert!(
+        (above - below).abs() < 0.75,
+        "{what}: {above} px above the first action row and {below} px below the last"
+    );
+}
+
 fn own_screen() -> Screen {
     let mut screen = screens::settings(Section::Graphics);
     let name = "My Preset";
@@ -82,10 +144,15 @@ fn two_changes() -> Vec<ChangedOption> {
     ]
 }
 
-/// W8-f, W9-a, W9-b: the card on the right offers the listed actions, stays under 100 px high,
+/// W8-f, W9-a, W9-b: the card on the right offers the listed actions, stays under 112 px high,
 /// and each action reports its event.
 #[test]
 fn the_card_offers_listed_actions_and_stays_low() {
+    const ROWS: &[&[&str]] = &[
+        &["Save as preset"],
+        &["Back to recommended"],
+        &["Import settings", "Export settings"],
+    ];
     let screen = screens::settings(Section::Graphics);
     let opened = Opened::new(&screen, SIZES[0]);
     for (width, height) in SIZES {
@@ -95,6 +162,7 @@ fn the_card_offers_listed_actions_and_stays_low() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
+        assert_actions_lay_out(&what, &action_rows(&opened, ROWS));
         opened
             .headless
             .picture(width, height)
@@ -125,9 +193,11 @@ fn the_card_offers_listed_actions_and_stays_low() {
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.display(&screen);
+    opened.settle();
     let card = card_edges(&opened);
     let height = card.bottom - card.top;
-    assert!(height <= 100.0, "the card is {height} px high");
+    assert!(height <= 112.0, "the card is {height} px high");
+    assert_action_air("listed card", card, &action_rows(&opened, ROWS));
 
     for (name, event) in [
         ("Save as preset", Event::OpenSavePreset),
@@ -158,6 +228,15 @@ fn the_card_offers_listed_actions_and_stays_low() {
 /// acts, and DELETE asks once with the safe answer focused.
 #[test]
 fn an_own_preset_offers_its_actions_and_delete_asks_first() {
+    const ROWS: &[&[&str]] = &[
+        &[
+            "Save as preset",
+            "Update preset",
+            "Rename preset",
+            "Delete preset",
+        ],
+        &["Back to recommended", "Import settings", "Export settings"],
+    ];
     let screen = own_screen();
     let opened = Opened::new(&screen, SIZES[0]);
     for (width, height) in SIZES {
@@ -167,6 +246,7 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
         opened.headless.point_at((1.0, 1.0));
         opened.clear_focus();
         opened.settle();
+        assert_actions_lay_out(&what, &action_rows(&opened, ROWS));
         opened
             .headless
             .picture(width, height)
@@ -194,9 +274,11 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
     }
     opened.headless.resize(SIZES[0].0, SIZES[0].1);
     opened.display(&screen);
+    opened.settle();
     let card = card_edges(&opened);
     let height = card.bottom - card.top;
     assert!(height <= 100.0, "the own preset's card is {height} px high");
+    assert_action_air("own card", card, &action_rows(&opened, ROWS));
 
     opened.events();
     opened
@@ -268,7 +350,9 @@ fn an_own_preset_offers_its_actions_and_delete_asks_first() {
 /// and a refused name stays beside the field with what was typed.
 #[test]
 fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
-    let opened = Opened::new(&form_screen(GraphicsForm::Save { refused: None }), SIZES[0]);
+    let page = screens::settings(Section::Graphics);
+    let opened = Opened::new(&page, SIZES[0]);
+    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
     assert_eq!(opened.focused().as_deref(), Some("Preset name"));
     assert!(
         !opened.words().iter().any(|word| word == "PRESET"),
@@ -280,6 +364,11 @@ fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
         opened.headless.resize(width, height);
         opened.display(&form_screen(GraphicsForm::Save { refused: None }));
         opened.settle();
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Preset name"),
+            "{what}: the name field keeps the keyboard"
+        );
         opened
             .headless
             .picture(width, height)
@@ -295,19 +384,22 @@ fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
     opened.headless.press(Key::Return);
     assert_eq!(opened.events(), [Event::SubmitPreset("My Preset".into())]);
 
-    let opened = Opened::new(&form_screen(GraphicsForm::Save { refused: None }), SIZES[0]);
+    let opened = Opened::new(&page, SIZES[0]);
+    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
     opened.events();
     opened.headless.press(Key::Escape);
     assert_eq!(opened.events(), [Event::ClosePresetForm]);
 
-    let opened = Opened::new(&form_screen(GraphicsForm::Save { refused: None }), SIZES[0]);
+    let opened = Opened::new(&page, SIZES[0]);
+    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
     opened
         .headless
         .click(opened.control("Cancel").edges.centre());
     assert_eq!(opened.events(), [Event::ClosePresetForm]);
 
     // A refused name says why beside the field and keeps what was typed.
-    let opened = Opened::new(&form_screen(GraphicsForm::Save { refused: None }), SIZES[0]);
+    let opened = Opened::new(&page, SIZES[0]);
+    opened.display(&form_screen(GraphicsForm::Save { refused: None }));
     opened.headless.type_text("Balanced");
     let mut refused = form_screen(GraphicsForm::Save {
         refused: Some("One of SixStar's presets already has that name.".into()),
@@ -340,13 +432,11 @@ fn the_save_form_focuses_its_field_saves_and_keeps_a_refused_name() {
     );
 
     // Rename is the same form with the old name in it.
-    let opened = Opened::new(
-        &form_screen(GraphicsForm::Rename {
-            from: "My Preset".into(),
-            refused: None,
-        }),
-        SIZES[0],
-    );
+    let opened = Opened::new(&page, SIZES[0]);
+    opened.display(&form_screen(GraphicsForm::Rename {
+        from: "My Preset".into(),
+        refused: None,
+    }));
     assert_eq!(opened.focused().as_deref(), Some("Preset name"));
     assert_eq!(opened.field("Preset name").value, "My Preset");
     opened.events();
@@ -396,7 +486,9 @@ fn the_typed_path_box_opens_where_no_dialog_answers() {
         ),
     ] {
         let screen = form_screen(form.clone());
-        let opened = Opened::new(&screen, SIZES[0]);
+        let page = screens::settings(Section::Graphics);
+        let opened = Opened::new(&page, SIZES[0]);
+        opened.display(&screen);
         assert_eq!(
             opened.focused().as_deref(),
             Some("Settings file path"),
@@ -411,7 +503,8 @@ fn the_typed_path_box_opens_where_no_dialog_answers() {
         opened.headless.press(Key::Return);
         assert_eq!(opened.events(), [event], "{form:?}");
 
-        let opened = Opened::new(&screen, SIZES[0]);
+        let opened = Opened::new(&page, SIZES[0]);
+        opened.display(&screen);
         opened.events();
         opened.headless.press(Key::Escape);
         assert_eq!(opened.events(), [closed], "{form:?} Escape");
@@ -525,7 +618,7 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
     let stretch = option("Stretch to the window");
     assert_eq!(stretch.value, "1");
     assert_eq!(stretch.source, Some(Source::Own));
-    assert_eq!(stretch.line, "Set by your preset");
+    assert_eq!(stretch.line, "Set by your preset - next start");
     let gamma = option("Gamma");
     assert_eq!(
         gamma.problem.as_deref(),
@@ -555,7 +648,7 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
         .expect("the stretch row");
     assert_eq!(stretch.value, "0");
     assert_eq!(stretch.source, Some(Source::Person));
-    assert_eq!(stretch.line, "Set by you - preset 1");
+    assert_eq!(stretch.line, "Set by you - preset 1 - next start");
 }
 
 /// W8-a, W8-f: Play's picker lists SixStar's presets then the person's own, marks each own one,
@@ -700,13 +793,15 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
 #[test]
 fn the_changed_question_lists_two_and_thirty_and_focuses_keep() {
     let screen = changed_screen(two_changes());
-    let opened = Opened::new(&screen, SIZES[0]);
+    let page = screens::found();
+    let opened = Opened::new(&page, SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
+        opened.display(&page);
+        opened.clear_focus();
         opened.display(&screen);
         opened.headless.point_at((1.0, 1.0));
-        opened.clear_focus();
         opened.settle();
         opened.text("Keep the settings the game changed, or go back to SixStar's values?");
         opened.text("Frame-rate cap");

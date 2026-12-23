@@ -83,6 +83,8 @@ component Toggle inherits Control {
 component BackupCard inherits Rectangle {
     in property <BackupView> receipt;
     in property <bool> latest;
+    /// Its page is in front: another question over the page keeps the keyboard out of it.
+    in property <bool> page-shown: true;
     height: Size.at(50, 60);
     background: restore.has-hover || restore.has-focus ? Theme.arrow : Theme.card.with-alpha(90%);
     border-width: Size.edge;
@@ -146,7 +148,8 @@ component BackupCard inherits Rectangle {
             SavesView.asking = true;
         }
         changed asking => {
-            if (!SavesView.asking && self.enabled && SavesView.listed && SavesView.chosen.id == root.receipt.id) {
+            if (!SavesView.asking && root.page-shown && self.enabled
+                && SavesView.listed && SavesView.chosen.id == root.receipt.id) {
                 self.take-focus();
             }
         }
@@ -223,6 +226,7 @@ export component SavesPage inherits Rectangle {
             for row[index] in SavesView.rows: BackupCard {
                 receipt: row;
                 latest: index == 0;
+                page-shown: root.visible;
             }
             if SavesView.rows.length == 0 && SavesView.ready: Rectangle {
                 height: Size.at(50, 60);

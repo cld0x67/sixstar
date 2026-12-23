@@ -461,6 +461,9 @@ impl Direct {
                 Message::BuildsChecked(check) => self.worker.builds_checked(check),
                 Message::BuildWorked(number, worked) => self.worker.build_worked(number, worked),
                 Message::Job(number, told) => self.worker.told(number, told),
+                Message::ChangesChecked(number, key, opened) => {
+                    self.worker.changes_checked(number, &key, opened);
+                }
                 Message::Event(event) => self.worker.event(event),
                 _ => panic!("{what}: a message this test does not feed"),
             }

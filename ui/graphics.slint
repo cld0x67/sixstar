@@ -859,33 +859,44 @@ export component GraphicsSection inherits Rectangle {
     private property <PresetFormKind> last-form: PresetFormKind.none;
     private property <bool> form-open: root.form != PresetFormKind.none;
     private property <bool> narrow-own: root.own-preset && root.width < 470 * Size.px;
+    /// The boxed actions: 24 px high, at least 8 px from each neighbour, and one gap along and
+    /// between their rows.
+    private property <length> action-gap: 10 * Size.px;
+    private property <length> action-height: 24 * Size.px;
+    private property <length> action-inset: 14 * Size.px;
     private property <length> own-row1-y:
-        root.narrow-own ? root.text-bottom + 6 * Size.px : 10 * Size.px;
-    private property <length> own-row2-y: root.narrow-own
-        ? root.own-row1-y + 24 * Size.px + 6 * Size.px : 37 * Size.px;
-    private property <length> listed-export-y: 64 * Size.px;
+        root.narrow-own ? root.text-bottom + root.action-gap : root.action-gap;
+    private property <length> own-row2-y:
+        root.own-row1-y + root.action-height + root.action-gap;
+    private property <length> listed-row1-y: root.action-gap;
+    private property <length> listed-row2-y:
+        root.listed-row1-y + root.action-height + root.action-gap;
+    private property <length> listed-export-y:
+        root.listed-row2-y + root.action-height + root.action-gap;
     private property <length> actions-bottom: root.own-preset
-        ? root.own-row2-y + 24 * Size.px
-        : root.listed-export-y + 24 * Size.px;
+        ? root.own-row2-y + root.action-height
+        : root.listed-export-y + root.action-height;
     private property <length> own-row1-width:
-        save-button.width + (root.has-changes ? 12 * Size.px + update-button.width : 0px)
-            + 12 * Size.px + rename-button.width + 12 * Size.px + delete-button.width;
+        save-button.width
+            + (root.has-changes ? root.action-gap + update-button.width : 0px)
+            + root.action-gap + rename-button.width + root.action-gap + delete-button.width;
     private property <length> own-row2-width:
-        back.width + 16 * Size.px + import-button.width + 16 * Size.px + export-button.width;
+        back.width + root.action-gap + import-button.width
+            + root.action-gap + export-button.width;
     private property <length> action-column: root.own-preset
         ? max(root.own-row1-width, root.own-row2-width)
         : max(save-button.width, back.width,
-            import-button.width + 16 * Size.px + export-button.width);
+            import-button.width + root.action-gap + export-button.width);
     private property <length> card-text-width:
         max(0px, self.width - 28 * Size.px
-            - (root.narrow-own ? 0px : root.action-column + 16 * Size.px));
+            - (root.narrow-own ? 0px : root.action-column + root.action-gap));
     /// Where the card's text ends: its reason and what it sets, as Play says them.
     private property <length> text-bottom: max(name.y + name.height,
         max(reason-text.y + reason-text.height, sets-text.y + sets-text.height));
     private property <length> card-height: max(root.text-bottom, root.actions-bottom)
         + (root.recommended-problem != ""
             ? 6 * Size.px + problem-line.preferred-height : 0px)
-        + 10 * Size.px;
+        + root.action-gap;
     private property <length> form-height: root.form == PresetFormKind.save
             || root.form == PresetFormKind.rename
         ? 46 * Size.px
@@ -1011,9 +1022,9 @@ export component GraphicsSection inherits Rectangle {
             save-button := TextButton {
                 x: root.own-preset
                     ? (root.has-changes ? update-button.x : rename-button.x)
-                        - 12 * Size.px - self.width
-                    : parent.width - self.width - 14 * Size.px;
-                y: root.own-preset ? root.own-row1-y : 10 * Size.px;
+                        - root.action-gap - self.width
+                    : parent.width - self.width - root.action-inset;
+                y: root.own-preset ? root.own-row1-y : root.listed-row1-y;
                 enabled: !root.locked;
                 // PLACEHOLDER(copy): the button that saves the current settings as a preset.
                 text: "SAVE AS PRESET";
@@ -1026,7 +1037,7 @@ export component GraphicsSection inherits Rectangle {
             update-button := TextButton {
                 visible: root.own-preset && root.has-changes;
                 enabled: !root.locked;
-                x: rename-button.x - 12 * Size.px - self.width;
+                x: rename-button.x - root.action-gap - self.width;
                 y: root.own-row1-y;
                 // PLACEHOLDER(copy): the button that saves the current settings into the chosen
                 // preset.
@@ -1045,7 +1056,7 @@ export component GraphicsSection inherits Rectangle {
             rename-button := TextButton {
                 visible: root.own-preset;
                 enabled: !root.locked;
-                x: delete-button.x - 12 * Size.px - self.width;
+                x: delete-button.x - root.action-gap - self.width;
                 y: root.own-row1-y;
                 // PLACEHOLDER(copy): the button that renames the chosen preset.
                 text: "RENAME";
@@ -1058,7 +1069,7 @@ export component GraphicsSection inherits Rectangle {
             delete-button := TextButton {
                 visible: root.own-preset;
                 enabled: root.own-preset && !root.locked;
-                x: parent.width - self.width - 14 * Size.px;
+                x: parent.width - self.width - root.action-inset;
                 y: root.own-row1-y;
                 // PLACEHOLDER(copy): the button that asks to delete the chosen preset.
                 text: "DELETE";
@@ -1082,9 +1093,9 @@ export component GraphicsSection inherits Rectangle {
 
             back := TextButton {
                 x: root.own-preset
-                    ? import-button.x - 16 * Size.px - self.width
-                    : parent.width - self.width - 14 * Size.px;
-                y: root.own-preset ? root.own-row2-y : 37 * Size.px;
+                    ? import-button.x - root.action-gap - self.width
+                    : parent.width - self.width - root.action-inset;
+                y: root.own-preset ? root.own-row2-y : root.listed-row2-y;
                 text: "BACK TO RECOMMENDED";
                 name: "Back to recommended";
                 enabled: root.recommended-enabled && !root.locked;
@@ -1100,7 +1111,7 @@ export component GraphicsSection inherits Rectangle {
 
             import-button := TextButton {
                 enabled: !root.locked;
-                x: export-button.x - 16 * Size.px - self.width;
+                x: export-button.x - root.action-gap - self.width;
                 y: root.own-preset ? root.own-row2-y : root.listed-export-y;
                 // PLACEHOLDER(copy): the button that imports larp's settings file.
                 text: "IMPORT";
@@ -1112,7 +1123,7 @@ export component GraphicsSection inherits Rectangle {
 
             export-button := TextButton {
                 enabled: !root.locked;
-                x: parent.width - self.width - 14 * Size.px;
+                x: parent.width - self.width - root.action-inset;
                 y: root.own-preset ? root.own-row2-y : root.listed-export-y;
                 // PLACEHOLDER(copy): the button that exports larp's settings file.
                 text: "EXPORT";

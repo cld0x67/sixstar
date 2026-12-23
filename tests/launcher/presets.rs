@@ -23,6 +23,10 @@ fn title_folder(home: &Home) -> PathBuf {
     home.folders().data.join("game/data/00000000")
 }
 
+fn record_folder(home: &Home) -> PathBuf {
+    home.folders().data.join("save-store/00000000")
+}
+
 fn write_larp(home: &Home, name: &str, text: &str) -> PathBuf {
     let folder = title_folder(home);
     fs::create_dir_all(&folder).expect("create the title's folder");
@@ -100,7 +104,7 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
         .find(|row| row.name == "LARP_RESOLUTION")
         .expect("the resolution row");
     assert_eq!(resolution.source, Some(Source::Own));
-    assert_eq!(resolution.line, "Set by your preset");
+    assert_eq!(resolution.line, "Set by your preset - next start");
     assert_eq!(
         shown.picture.profiles.last().map(String::as_str),
         Some("Mine")
@@ -147,7 +151,7 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
             .iter()
             .find(|row| row.name == "stretch")
             .map(|row| row.line.as_str()),
-        Some("Set by you")
+        Some("Set by you - next start")
     );
     run.handle(Event::UpdatePreset);
     let shown = run.until("updated", |screen| {
@@ -189,7 +193,7 @@ fn own_presets_save_refuse_update_rename_delete_and_start() {
             .iter()
             .find(|row| row.name == "stretch")
             .map(|row| row.line.as_str()),
-        Some("Set by you - preset 1")
+        Some("Set by you - preset 1 - next start")
     );
     run.handle(Event::SetGraphics("stretch".into(), "1".into()));
     run.until("the own value again", |screen| {
@@ -735,12 +739,14 @@ fn a_keep_whose_settings_cannot_be_saved_asks_again_and_loses_nothing() {
     let home = Home::new("presets-keep-unsaved");
     keep(&home, &picked(&home));
     write_larp(&home, "settings.ini", "gamma = 12\nframe_rate = 30\n");
-    let blocker = home.folders().config.join("settings.json.tmp");
-    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
     let mut run = Run::start_with(&home, &check(), parts());
     run.until("the question", |screen| {
         screen.changes.showing && screen.changes.rows.len() == 2
     });
+    // The window has recorded the data folder it uses; the save of the kept change is the one
+    // that cannot be written.
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
     run.handle(Event::KeepChanges);
     run.until("the unsaved keep", |screen| {
         screen.more.unsaved == Some(Spot::Preset) && !screen.changes.showing
@@ -761,6 +767,22 @@ fn a_keep_whose_settings_cannot_be_saved_asks_again_and_loses_nothing() {
     run.until("the same question at the next opening", |screen| {
         screen.changes.showing && screen.changes.rows.len() == 2
     });
+    run.handle(Event::KeepChanges);
+    run.until("the kept values saved", |screen| {
+        !screen.changes.showing && screen.changes.rows.is_empty()
+    });
+    let saved = home.settings();
+    assert_eq!(
+        saved.profile_switches.get("gamma").map(String::as_str),
+        Some("12")
+    );
+    assert_eq!(
+        saved
+            .profile_switches
+            .get("LARP_FRAME_RATE")
+            .map(String::as_str),
+        Some("30")
+    );
 }
 
 /// graphics.md: a game that changes larp's settings asks after it ends, and the next unchanged
@@ -826,6 +848,9 @@ fn a_start_refused_by_the_settings_files_says_so() {
     const UNREADABLE: &str = "The game's settings files can't be read. Check them in the data folder, then press Play again.";
     const FAULT: &str = "Internal error. Send the report from Logs.";
 
+    // The save check stands before the settings files and sees a link in the save folder first.
+    const SAVE_LINKS: &str = "Remove links and special files from the save folder first.";
+
     // A link in place of settings.ini.
     let home = Home::new("presets-refused-link");
     keep(&home, &picked(&home));
@@ -838,7 +863,10 @@ fn a_start_refused_by_the_settings_files_says_so() {
     ready(&mut run);
     run.handle(Event::Play);
     let shown = run.until("the link refusal", |screen| {
-        screen.stage == Stage::Failed(IN_THE_WAY.to_owned())
+        matches!(
+            &screen.stage,
+            Stage::Blocked(sentence) | Stage::Failed(sentence) if sentence == SAVE_LINKS
+        )
     });
     assert_ne!(shown.stage, Stage::Failed(FAULT.to_owned()));
     assert_eq!(
@@ -847,7 +875,30 @@ fn a_start_refused_by_the_settings_files_says_so() {
     );
     drop(run);
 
-    // A folder in place of settings.ini.
+    // A link in place of the record the start keeps outside the save folder: the save check
+    // leaves it alone, and the settings files refuse it themselves.
+    let home = Home::new("presets-refused-record-link");
+    keep(&home, &picked(&home));
+    let record = record_folder(&home);
+    fs::create_dir_all(&record).expect("the record's folder");
+    let target = home.root.join("outside-graphics.json");
+    fs::write(&target, "{}").expect("write the link's target");
+    std::os::unix::fs::symlink(&target, record.join("graphics.json"))
+        .expect("link in place of the record");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the record link refusal", |screen| {
+        screen.stage == Stage::Failed(IN_THE_WAY.to_owned())
+    });
+    assert_eq!(
+        fs::read_to_string(&target).expect("the link's target"),
+        "{}"
+    );
+    drop(run);
+
+    // A folder in place of settings.ini: the save check reads an empty folder in the save tree
+    // and the settings files refuse it themselves.
     let home = Home::new("presets-refused-folder");
     keep(&home, &picked(&home));
     fs::create_dir_all(title_folder(&home).join("settings.ini")).expect("a folder in the way");
@@ -855,6 +906,19 @@ fn a_start_refused_by_the_settings_files_says_so() {
     ready(&mut run);
     run.handle(Event::Play);
     run.until("the folder refusal", |screen| {
+        screen.stage == Stage::Failed(IN_THE_WAY.to_owned())
+    });
+    drop(run);
+
+    // A folder in place of the new file the start writes beside settings.ini.
+    let home = Home::new("presets-refused-temporary");
+    keep(&home, &picked(&home));
+    fs::create_dir_all(title_folder(&home).join("settings.ini.new"))
+        .expect("a folder at the temporary name");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the temporary name refusal", |screen| {
         screen.stage == Stage::Failed(IN_THE_WAY.to_owned())
     });
     drop(run);
@@ -876,12 +940,14 @@ fn a_start_refused_by_the_settings_files_says_so() {
     });
     drop(run);
 
-    // A file nobody may read.
+    // A file nobody may read: the record outside the save folder, which the save check leaves
+    // alone and the settings files refuse themselves.
     let home = Home::new("presets-refused-unreadable");
     keep(&home, &picked(&home));
-    fs::create_dir_all(title_folder(&home)).expect("the title's folder");
-    let path = title_folder(&home).join("settings.ini");
-    fs::write(&path, "gamma = 12\n").expect("write the unreadable file");
+    let record = record_folder(&home);
+    fs::create_dir_all(&record).expect("the record's folder");
+    let path = record.join("graphics.json");
+    fs::write(&path, "{}").expect("write the unreadable record");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("make it unreadable");
     let mut run = Run::start_with(&home, &check(), parts());
     ready(&mut run);
@@ -889,6 +955,11 @@ fn a_start_refused_by_the_settings_files_says_so() {
     run.until("the unreadable refusal", |screen| {
         screen.stage == Stage::Failed(UNREADABLE.to_owned())
     });
+    assert_eq!(
+        fs::metadata(&path).expect("the record stays").len(),
+        2,
+        "the refused record was changed"
+    );
     drop(run);
 }
 

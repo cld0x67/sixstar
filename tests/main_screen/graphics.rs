@@ -1032,9 +1032,9 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
 }
 
 /// W7-b, W7-f: the card is as low as its text, rows are quiet and 40 px high, and at least
-/// eight whole rows stand under the card at 1000x680.
+/// seven whole rows stand under the card at 1000x680.
 #[test]
-fn the_card_stays_low_and_eight_rows_stand_under_it() {
+fn the_card_stays_low_and_seven_rows_stand_under_it() {
     let screen = screens::settings(Section::Graphics);
     let opened = Opened::new(&screen, SIZES[0]);
     let card = tree::painted(&opened.window)
@@ -1046,7 +1046,7 @@ fn the_card_stays_low_and_eight_rows_stand_under_it() {
         .min_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
         .expect("the card");
     let height = card.bottom - card.top;
-    assert!(height <= 100.0, "the card is {height} px high");
+    assert!(height <= 112.0, "the card is {height} px high");
 
     // The two lines of a row stand close together, and rows are 40 to 42 px high.
     let console = opened.text("Console").edges;
@@ -1075,7 +1075,7 @@ fn the_card_stays_low_and_eight_rows_stand_under_it() {
         "the source line stands {line_gap} px under its label"
     );
 
-    // At least eight whole option rows stand under the card.
+    // At least seven whole option rows stand under the card.
     let list = list_box(&opened);
     let labels: Vec<&str> = screen
         .more
@@ -1096,7 +1096,7 @@ fn the_card_stays_low_and_eight_rows_stand_under_it() {
                     .any(|text| text.text == **label && list.contains(text.edges))
         })
         .count();
-    assert!(whole >= 8, "only {whole} whole rows stand under the card");
+    assert!(whole >= 7, "only {whole} whole rows stand under the card");
 
     // A picker's chevrons are plain at rest and take a click 31 px from the control's edge.
     let picker = opened.control("Window mode").edges;

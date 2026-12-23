@@ -176,7 +176,10 @@ component StorageRow inherits Rectangle {
     private property <length> size-col: Size.at(68, 80);
     private property <length> pad: Size.at(5, 7);
     private property <length> words-x: 10 * Size.px + 11 * Size.px;
-    private property <length> size-end: root.width - self.clear-col - 8 * Size.px;
+    private property <length> clear-gap: 8 * Size.px;
+    /// Every row's size ends on this one edge, left of the CLEAR column, whether the row shows
+    /// CLEAR or not.
+    private property <length> size-end: root.width - self.clear-col - root.clear-gap;
     private property <length> words-width: root.size-end - self.words-x;
 
     height: words.preferred-height + 2 * self.pad;
@@ -221,6 +224,7 @@ component StorageRow inherits Rectangle {
         spacing: 0;
 
         title-row := HorizontalLayout {
+            width: root.words-width;
             spacing: 12 * Size.px;
             alignment: start;
             cross-axis-alignment: center;
@@ -260,6 +264,7 @@ component StorageRow inherits Rectangle {
         }
 
         for build in root.entry.builds: HorizontalLayout {
+            width: root.words-width;
             spacing: 12 * Size.px;
             alignment: start;
             cross-axis-alignment: center;

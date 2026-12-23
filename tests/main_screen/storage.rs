@@ -265,6 +265,20 @@ fn the_bar_total_and_rows_are_one_count_and_an_empty_part_has_no_clear() {
             3,
             "{what}: the three rows not counted yet"
         );
+        // Every known size and every "…" ends on the same right edge as the rows of a full count.
+        let mut ends: Vec<f32> = drawn(&opened, "…")
+            .into_iter()
+            .map(|text| text.edges.right)
+            .collect();
+        for size in ["2.4\u{a0}GB", "1.8\u{a0}GB", "620\u{a0}MB"] {
+            let found = drawn(&opened, size);
+            assert_eq!(found.len(), 1, "{what}: no size {size:?}");
+            ends.push(found[0].edges.right);
+        }
+        assert!(
+            ends.len() == 6 && ends.iter().all(|end| (end - ends[0]).abs() < 0.01),
+            "{what}: the sizes and dots end at {ends:?}"
+        );
         assert!(
             !opened
                 .controls()
@@ -645,7 +659,7 @@ fn a_row_opens_its_folder_when_the_folder_is_there() {
 #[test]
 fn a_long_data_folder_is_cut_in_the_middle_and_keeps_its_last_part() {
     let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
-    let long = "/home/someone/a/very/long/place/for/the/data/folder/of/sixstar";
+    let long = "/home/someone/a/very/long/place/for/the/data/folder/of/a/quite/long/chain/of/some/more/folders/sixstar";
     let mut screen = with_storage(screens::storage_filled());
     screen.more.folders.data_folder = Some(long.into());
     opened.display(&screen);

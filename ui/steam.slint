@@ -83,9 +83,10 @@ export component AddToSteamSection inherits VerticalLayout {
             color: Theme.white;
             font-family: Theme.log-font;
             font-size: Size.at(12, 13);
-            // Two hyphens in a row stay two hyphens, never one joined glyph.
+            // Two hyphens in a row stay two hyphens, never one joined glyph. The command breaks at
+            // a space; only a word longer than the line is cut.
             letter-spacing: Theme.dashes(self.text);
-            wrap: char-wrap;
+            wrap: word-wrap;
         }
     }
 

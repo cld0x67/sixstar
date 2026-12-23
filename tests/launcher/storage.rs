@@ -267,6 +267,10 @@ fn storage_answers_while_counting_and_holds_clears_and_play_against_the_lock() {
     // A click is handled while the large folder is being counted: Play's page comes back at once
     // with the count still under way.
     run.handle(Event::ShowSection(Section::Storage));
+    let opened_page = run.until("the storage page at once", |screen| {
+        screen.page == Page::Settings(Section::Storage)
+    });
+    assert!(opened_page.storage.counting);
     run.handle(Event::Back);
     let back = run.until("Play while counting", |screen| screen.page == Page::Main);
     assert!(
