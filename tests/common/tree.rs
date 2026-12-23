@@ -118,7 +118,11 @@ impl Node {
     pub(crate) fn is_control(&self) -> bool {
         matches!(
             self.role,
-            AccessibleRole::Button | AccessibleRole::Switch | AccessibleRole::RadioButton
+            AccessibleRole::Button
+                | AccessibleRole::Switch
+                | AccessibleRole::RadioButton
+                | AccessibleRole::Combobox
+                | AccessibleRole::Slider
         )
     }
 

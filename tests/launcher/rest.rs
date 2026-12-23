@@ -1,6 +1,7 @@
 //! What the launcher makes of a crash, of the preset a person picks, of updates while a game runs
 //! and of a finished game, with the stand-ins of `play` in the place of the setup and larp.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -75,14 +76,14 @@ fn the_fix_after_a_crash_changes_one_setting_and_starts_again() {
     assert_eq!(again.crash.meaning.as_deref(), Some(BREAKPOINT));
     let row = again
         .more
-        .advanced
-        .profile
+        .graphics
+        .rows
         .iter()
         .find(|row| row.name == SCALE)
         .expect("the changed setting among the settings");
     assert_eq!(
-        (row.choices[row.chosen].as_str(), row.source),
-        ("quality", Source::Person)
+        (row.value.as_str(), row.source),
+        ("quality", Some(Source::Person))
     );
     let mut wanted = before;
     wanted
@@ -528,9 +529,15 @@ fn the_window_follows_the_presets_of_the_list() {
         shown.picture.frames.as_deref(),
         Some("Estimate: 61 FPS average, measured on Another card.")
     );
-    let left_out = shown.more.advanced.profile.last().expect("the change");
+    let left_out = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "LARP_GONE")
+        .expect("the change");
     assert_eq!(
-        (left_out.name.as_str(), left_out.problem.as_deref()),
+        (left_out.label.as_str(), left_out.problem.as_deref()),
         (
             "LARP_GONE",
             Some("Your change to LARP_GONE isn't supported in this version.")
@@ -543,19 +550,26 @@ fn the_window_follows_the_presets_of_the_list() {
     );
 }
 
-/// C5-c, C4-b: a setting changed under Advanced is the person's; the preset's own value takes the
-/// change away again.
+/// W7-c, W7-e: a setting changed on the Graphics page is the person's; the preset's own value
+/// takes the change away again; Back to recommended clears the change and returns to the
+/// automatic pick without touching another section.
 #[test]
 fn a_single_change_is_the_persons_until_the_presets_value_is_back() {
     let home = Home::new("rest-single");
     let mut settings = picked(&home);
     settings.sandbox_off = false;
+    settings.hdr = false;
     keep(&home, &settings);
     let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 8 << 10), parts());
     let shown = run.until("the settings", |screen| {
-        !screen.more.advanced.profile.is_empty()
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == SCALE && row.kind == sixstar::ui::GraphicsKind::Option)
     });
-    let rows = &shown.more.advanced.profile;
+    let rows = &shown.more.graphics.rows;
     let index = rows
         .iter()
         .position(|row| row.name == SCALE)
@@ -567,21 +581,24 @@ fn a_single_change_is_the_persons_until_the_presets_value_is_back() {
             .position(|choice| choice == value)
             .expect("the value")
     };
-    assert_eq!(rows[index].chosen, place("balanced"));
-    assert_eq!(rows[index].source, Source::Larp);
+    assert_eq!(rows[index].value, "balanced");
+    assert_eq!(rows[index].source, Some(Source::Larp));
     let changed = |source| {
         move |screen: &Screen| {
             screen
                 .more
-                .advanced
-                .profile
-                .get(index)
-                .is_some_and(|row| row.source == source)
+                .graphics
+                .rows
+                .iter()
+                .find(|row| row.name == SCALE)
+                .is_some_and(|row| row.source == Some(source))
         }
     };
-    run.handle(Event::PickProfileSetting(index, place("quality")));
+    let quality = rows[index].choices[place("quality")].clone();
+    let balanced = rows[index].choices[place("balanced")].clone();
+    run.handle(Event::SetGraphics(SCALE.to_owned(), quality));
     let shown = run.until("the change", changed(Source::Person));
-    assert!(shown.more.advanced.changed);
+    assert!(shown.more.graphics.changed);
     assert_eq!(
         home.settings()
             .profile_switches
@@ -589,10 +606,44 @@ fn a_single_change_is_the_persons_until_the_presets_value_is_back() {
             .map(String::as_str),
         Some("quality")
     );
-    run.handle(Event::PickProfileSetting(index, place("balanced")));
+    run.handle(Event::SetGraphics(SCALE.to_owned(), balanced));
     let shown = run.until("the preset's own", changed(Source::Larp));
-    assert!(!shown.more.advanced.changed);
+    assert!(!shown.more.graphics.changed);
     assert!(home.settings().profile_switches.is_empty());
+
+    // Back to recommended clears a change and a chosen preset, leaving the Proton page's
+    // switches alone.
+    run.handle(Event::SetGraphics(SCALE.to_owned(), "quality".to_owned()));
+    run.until("a change", changed(Source::Person));
+    run.handle(Event::ProtonSwitch(sixstar::ui::ProtonSwitch::Hdr, true));
+    run.until("hdr on", |screen| {
+        screen
+            .more
+            .proton
+            .on
+            .contains(&sixstar::ui::ProtonSwitch::Hdr)
+    });
+    run.handle(Event::Recommended(Section::Graphics));
+    let shown = run.until("graphics recommended", |screen| {
+        !screen.more.graphics.changed
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .all(|row| row.source != Some(Source::Person))
+    });
+    assert!(
+        shown
+            .more
+            .proton
+            .on
+            .contains(&sixstar::ui::ProtonSwitch::Hdr)
+    );
+    assert!(!shown.more.advanced.sandbox_off);
+    assert_eq!(home.settings().profile, Profile::automatic());
+    assert!(home.settings().profile_switches.is_empty());
+    assert!(home.settings().hdr);
 }
 
 /// C6-a: Check now while a game runs waits for its end, and then asks the host.
@@ -786,4 +837,223 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     run.handle(Event::Stop);
     let shown = run.until("stopped", |screen| screen.stage == Stage::Stopped);
     assert_eq!(shown.last_game, None);
+}
+
+/// W7-b, W7-c, W7-h: the Graphics page's rows come from the list, the card and the person's
+/// changes; a change is kept as the person's single change; the Proton page's names take none.
+#[test]
+fn graphics_rows_come_from_the_list_the_card_and_the_persons_changes() {
+    let home = Home::new("graphics-rows");
+    let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Nvidia, 24 << 10), parts());
+    let shown = run.until("the graphics rows", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "LARP_RESOLUTION" && row.value == "3840x2160")
+    });
+    let rows = &shown.more.graphics.rows;
+    let option = |label: &str| {
+        rows.iter()
+            .find(|row| row.label == label && row.kind == sixstar::ui::GraphicsKind::Option)
+    };
+    let options = rows
+        .iter()
+        .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option)
+        .count();
+    assert_eq!(options, 145);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option && row.next_start)
+            .count(),
+        17
+    );
+    let resolution = option("Resolution").expect("resolution");
+    assert_eq!(resolution.value, "3840x2160");
+    assert_eq!(resolution.source, Some(Source::Measured));
+    let upscaler = option("Upscaler").expect("upscaler");
+    assert_eq!(upscaler.value, "dlss");
+    assert_eq!(upscaler.source, Some(Source::Larp));
+    let hdr = option("HDR10 output").expect("hdr");
+    assert!(hdr.proton);
+    assert_eq!(hdr.control, sixstar::ui::GraphicsControl::None);
+    assert_eq!(hdr.value, "off");
+
+    // A value outside larp's list is shown as it is, and kept as the person's change.
+    run.handle(Event::SetGraphics("LARP_FRAME_RATE".into(), "75".into()));
+    let shown = run.until("the frame-rate change", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "LARP_FRAME_RATE" && row.changed)
+    });
+    let rate = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "LARP_FRAME_RATE")
+        .expect("the frame-rate row");
+    assert_eq!(rate.value, "75");
+    assert_eq!(rate.source, Some(Source::Person));
+    assert_eq!(rate.line, "Set by you - preset 60");
+    assert!(rate.choices.iter().any(|choice| choice == "75"));
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get("LARP_FRAME_RATE")
+            .map(String::as_str),
+        Some("75")
+    );
+
+    // A switch is a change too.
+    run.handle(Event::SetGraphics("stretch".into(), "1".into()));
+    let shown = run.until("the stretch switch", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "stretch" && row.changed)
+    });
+    let stretch = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "stretch")
+        .expect("the stretch row");
+    assert!(stretch.on);
+    assert_eq!(stretch.value, "1");
+    assert_eq!(stretch.source, Some(Source::Person));
+
+    // The Proton page's switches own LARP_HDR, and the table refuses an unusable value: neither
+    // is kept.
+    let before = home.settings().profile_switches;
+    run.handle(Event::SetGraphics("LARP_HDR".into(), "on".into()));
+    run.handle(Event::SetGraphics("LARP_RESOLUTION".into(), "1x1".into()));
+    run.handle(Event::SetGraphics("LARP_GONE".into(), "1".into()));
+    run.handle(Event::SetGraphics("vignette".into(), "off".into()));
+    let shown = run.until("the vignette change", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "vignette" && row.changed)
+    });
+    let after = home.settings().profile_switches;
+    assert_eq!(after.get("LARP_FRAME_RATE").map(String::as_str), Some("75"));
+    assert_eq!(after.get("stretch").map(String::as_str), Some("1"));
+    assert_eq!(after.get("vignette").map(String::as_str), Some("off"));
+    assert!(!after.contains_key("LARP_HDR"));
+    assert!(!after.contains_key("LARP_RESOLUTION"));
+    assert!(!after.contains_key("LARP_GONE"));
+    assert_eq!(after.len(), before.len() + 1);
+    let hdr = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "LARP_HDR")
+        .expect("the HDR row");
+    assert_eq!(hdr.value, "off");
+}
+
+/// W7-d: after a check finds another card the rows show the preset's value for it.
+#[test]
+fn graphics_rows_follow_a_new_card_after_a_check() {
+    let home = Home::new("graphics-card");
+    let check = FakeCheck::four_k(Maker::Amd, 8 << 10);
+    let mut run = Run::start_with(&home, &check, parts());
+    let shown = run.until("the AMD rows", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "LARP_UPSCALER" && row.value == "fsr")
+    });
+    let upscaler = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "LARP_UPSCALER")
+        .expect("the upscaler row");
+    assert_eq!(upscaler.value, "fsr");
+    assert_eq!(upscaler.source, Some(Source::Larp));
+    let mut nvidia = crate::harness::card_named(Maker::Nvidia, "GeForce RTX 4090");
+    nvidia.video_memory = 24 << 30;
+    *check.card.lock().expect("the card") = Some(nvidia);
+    run.launcher.came_to_front();
+    let shown = run.until("the NVIDIA rows", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "LARP_UPSCALER" && row.value == "dlss")
+    });
+    let resolution = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "LARP_RESOLUTION")
+        .expect("the resolution row");
+    assert_eq!(resolution.value, "3840x2160");
+    assert_eq!(resolution.source, Some(Source::Measured));
+}
+
+/// W7-d: a change the table cannot use shows P4 beside its row and keeps the preset's value; a
+/// change without a row shows at the end by its stored name.
+#[test]
+fn unusable_changes_show_p4_and_keep_the_preset_value() {
+    let home = Home::new("graphics-unusable");
+    let mut settings = picked(&home);
+    settings.profile_switches = BTreeMap::from([
+        ("LARP_RESOLUTION".to_owned(), "1x1".to_owned()),
+        ("LARP_GONE".to_owned(), "1".to_owned()),
+    ]);
+    keep(&home, &settings);
+    let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 24 << 10), parts());
+    let shown = run.until("the unusable rows", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "LARP_RESOLUTION" && row.problem.is_some())
+    });
+    let rows = &shown.more.graphics.rows;
+    let resolution = rows
+        .iter()
+        .find(|row| row.name == "LARP_RESOLUTION")
+        .expect("the resolution row");
+    assert_eq!(resolution.value, "3840x2160");
+    assert_eq!(
+        resolution.problem.as_deref(),
+        Some("Your change to Resolution isn't supported in this version.")
+    );
+    let gone = rows
+        .iter()
+        .find(|row| row.name == "LARP_GONE")
+        .expect("the stored-name row");
+    assert_eq!(gone.label, "LARP_GONE");
+    assert_eq!(
+        gone.problem.as_deref(),
+        Some("Your change to LARP_GONE isn't supported in this version.")
+    );
+    assert_eq!(gone.value, "1");
+    assert_eq!(gone.source, Some(Source::Person));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option)
+            .count(),
+        146
+    );
 }

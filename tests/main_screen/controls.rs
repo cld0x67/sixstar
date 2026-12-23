@@ -14,7 +14,7 @@ pub(crate) const RAIL: [(&str, Event); 5] = [
     ("Saves", Event::OpenSaves),
     ("Settings", Event::OpenSettings),
 ];
-const RIGHT_COLUMN: [(&str, Event); 10] = [
+const RIGHT_COLUMN: [(&str, Event); 11] = [
     ("Change build", Event::OpenBuildSheet),
     ("larp (official)", Event::ChooseBuild(BuildRef::Official)),
     ("Sound", Event::Allow(Access::Sound, false)),
@@ -25,6 +25,10 @@ const RIGHT_COLUMN: [(&str, Event); 10] = [
     ("Sharp", Event::PickProfile(0)),
     ("Balanced", Event::PickProfile(1)),
     ("Light", Event::PickProfile(2)),
+    (
+        "Open graphics",
+        Event::ShowSection(sixstar::ui::Section::Graphics),
+    ),
 ];
 
 /// Where a stop of the keyboard stands: in the rail or on the page beside it.
@@ -156,7 +160,11 @@ fn tab_walks_the_controls_and_space_or_enter_presses_them() {
         opened.headless.press(Key::Tab);
         assert!(opened.focus_is_in_rail(), "{state}: not back in the rail");
         opened.headless.press(Key::Backtab);
-        assert_eq!(opened.focused().as_deref(), Some("Light"), "{state}");
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Open graphics"),
+            "{state}"
+        );
     }
 }
 
@@ -329,6 +337,7 @@ fn screen_reader_finds_role_name_and_state_of_every_control() {
         (RadioButton, "Sharp", Some(false), true),
         (RadioButton, "Balanced", Some(true), true),
         (RadioButton, "Light", Some(false), true),
+        (Button, "Open graphics", None, true),
     ];
     assert_eq!(
         opened.controls().into_iter().map(told).collect::<Vec<_>>(),

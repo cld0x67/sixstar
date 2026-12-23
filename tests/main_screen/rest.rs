@@ -62,7 +62,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
     assert_eq!(
         to_come,
         [
-            Page::Settings(Section::Graphics),
             Page::Settings(Section::Sources),
             Page::Settings(Section::Storage),
             Page::Settings(Section::KeyBindings),
@@ -74,14 +73,11 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
         assert!(!page.is_here() && !waits_for.is_empty(), "{page:?}");
     }
     let hidden = [
-        "Graphics",
         "Sources",
         "Storage",
         "Key bindings",
         "Release notes",
         "Add to Steam",
-        "Open graphics",
-        "OPEN GRAPHICS",
         "NOT BUILT",
         "Apply fix and start",
     ];
@@ -522,10 +518,18 @@ fn a_failed_backup_stands_with_how_the_game_ended() {
 #[test]
 fn a_change_that_cannot_be_used_says_so_beside_its_row() {
     const P4: &str = "Your change to LARP_GONE isn't supported in this version.";
-    let mut screen = screens::settings(Section::Advanced);
-    let row = &mut screen.more.advanced.profile[2];
+    let mut screen = screens::settings(Section::Graphics);
+    let row = screen
+        .more
+        .graphics
+        .rows
+        .iter_mut()
+        .find(|row| row.name == "LARP_FRAME_RATE")
+        .expect("the frame-rate row");
     row.name = "LARP_GONE".into();
-    row.choices = vec!["1".into()];
+    row.label = "LARP_GONE".into();
+    row.control = sixstar::ui::GraphicsControl::None;
+    row.choices.clear();
     row.problem = Some(P4.into());
     let opened = Opened::new(&screen, SIZES[0]);
     let (name, problem) = (opened.text("LARP_GONE").edges, opened.text(P4).edges);

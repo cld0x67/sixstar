@@ -179,6 +179,8 @@ export global MainView {
     callback cancel();
     callback switch-access(index: int, on: bool);
     callback pick-profile(index: int);
+    /// To Settings > Graphics, one click from the preset.
+    callback open-graphics();
     /// The person takes the offer of this version, as [`OfferView`] names it.
     callback take-offer(larp: bool, version: string);
     callback apply-fix();
@@ -570,12 +572,18 @@ component ProfilePicker inherits Rectangle {
         root.cut-of(reason.y, reason.height),
         MainView.profile-short == "" ? 0px
             : root.cut-of(short.y + short-text.y, short-text.height),
+        root.cut-block(open-graphics.y, open-graphics.height),
         facts.preferred-width) + root.cut-of-dots();
     private property <length> text-size: Size.at(12, 12.5);
     private property <length> dots-y: short.y + short.height + (self.count > 1 ? 4 * Size.px : 0px);
     private property <length> dots-height: 24 * Size.px;
 
-    height: facts.y + facts.height;
+    height: open-graphics.y + open-graphics.height;
+
+    /// How much of a block, such as a button, the page's end cuts; 0 when it is whole or below it.
+    pure function cut-block(top: length, height: length) -> length {
+        root.page-end <= top || root.page-end >= top + height ? 0px : root.page-end - top
+    }
 
     /// How much of a line the page's end shows of a text that stands from `top` down `height`; 0
     /// where it ends between two lines or outside the text.
@@ -737,6 +745,17 @@ component ProfilePicker inherits Rectangle {
                 letter-spacing: Theme.dashes(self.text);
                 wrap: word-wrap;
             }
+        }
+    }
+
+    open-graphics := TextButton {
+        x: 0;
+        y: facts.y + facts.height + Size.at(6, 8);
+        // PLACEHOLDER(copy): the quiet button under Play's preset that opens Settings > Graphics.
+        text: "OPEN GRAPHICS";
+        name: "Open graphics";
+        activated => {
+            MainView.open-graphics();
         }
     }
 }

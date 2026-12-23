@@ -1,12 +1,10 @@
-//! The preset on Play and its settings under Advanced. One preset, picked in one place for one
+//! The preset on Play and the rows of the Graphics page. One preset, picked in one place for one
 //! computer, is what the window names, what it warns and advises about, and what Play starts with.
 
-use std::collections::BTreeMap;
-
-use crate::engine::list::{self, List, Values};
-use crate::engine::preset::{self, By, Computer, Launch, Picked};
+use crate::engine::list::List;
+use crate::engine::preset::{self, Computer, Launch, Picked};
 use crate::engine::state::Profile;
-use crate::ui::screen::{Picture, ProfileSetting, Reason, Source, Spot};
+use crate::ui::screen::{Picture, Reason, Spot};
 use crate::ui::words;
 
 use super::{Worker, play};
@@ -129,84 +127,6 @@ impl Worker {
         }
     }
 
-    /// The settings larp starts with, in the preset's order, then the person's own additions and
-    /// their changes that this launcher's table does not take. The names the Proton page's switches
-    /// decide are that page's alone.
-    pub(super) fn profile_settings(&self) -> Vec<ProfileSetting> {
-        self.with_pick(|_, computer, picked, launch| {
-            if picked.is_some_and(|picked| !self.is_settled(picked)) {
-                return Vec::new();
-            }
-            let recommended = without_changes(computer, picked);
-            let used = launch
-                .settings
-                .iter()
-                .filter(|applied| !applied.setting.switch_decided())
-                .map(|applied| {
-                    let (name, value) = (applied.setting.name(), applied.setting.value());
-                    let choices = choices(
-                        applied.setting.allowed().values,
-                        value,
-                        recommended.value(name),
-                    );
-                    ProfileSetting {
-                        name: name.to_owned(),
-                        chosen: choices
-                            .iter()
-                            .position(|choice| choice == value)
-                            .unwrap_or(0),
-                        choices,
-                        source: match applied.by {
-                            By::Preset(list::Source::Larp) => Source::Larp,
-                            By::Preset(list::Source::Measured) => Source::Measured,
-                            By::Person => Source::Person,
-                        },
-                        problem: None,
-                    }
-                });
-            let left_out = launch.unusable.iter().map(|change| ProfileSetting {
-                name: change.name.clone(),
-                choices: self
-                    .more
-                    .profile_switches
-                    .get(&change.name)
-                    .cloned()
-                    .into_iter()
-                    .collect(),
-                chosen: 0,
-                source: Source::Person,
-                problem: Some(words::unusable_change(&change.name)),
-            });
-            used.chain(left_out).collect()
-        })
-        .unwrap_or_default()
-    }
-
-    /// Takes the choice at `choice` for the setting at `index` of [`Self::profile_settings`]. The
-    /// preset's own value takes the person's change away.
-    pub(super) fn pick_profile_setting(&mut self, index: usize, choice: usize) {
-        let rows = self.profile_settings();
-        let Some(row) = rows.get(index).filter(|row| row.problem.is_none()) else {
-            return;
-        };
-        let Some(value) = row.choices.get(choice) else {
-            return;
-        };
-        let is_recommended = self
-            .with_pick(|_, computer, picked, _| {
-                without_changes(computer, picked).value(&row.name) == Some(value.as_str())
-            })
-            .unwrap_or(false);
-        if is_recommended {
-            self.more.profile_switches.remove(&row.name);
-        } else {
-            self.more
-                .profile_switches
-                .insert(row.name.clone(), value.clone());
-        }
-        self.changed(Spot::ProfileSetting(index));
-    }
-
     /// The value the next start gives larp for the setting `name`, whoever wants it.
     pub(super) fn next_value(&self, name: &str) -> Option<String> {
         self.with_pick(|_, _, _, launch| {
@@ -214,27 +134,5 @@ impl Worker {
                 .value(name)
                 .map(str::to_owned)
         })?
-    }
-}
-
-/// What the preset alone gives larp on this computer.
-fn without_changes(computer: &Computer, picked: Option<&Picked<'_>>) -> Launch {
-    Launch::new(
-        picked.map(|picked| picked.preset),
-        computer,
-        &BTreeMap::new(),
-    )
-}
-
-/// The values to pick from: every one the table lists, or, where it takes any number or word, the
-/// preset's own and the one in use.
-fn choices(values: Values, used: &str, recommended: Option<&str>) -> Vec<String> {
-    match values {
-        Values::OneOf(values) => values.iter().map(|&value| value.to_owned()).collect(),
-        Values::Whole { .. } | Values::Pathless => recommended
-            .into_iter()
-            .chain((recommended != Some(used)).then_some(used))
-            .map(str::to_owned)
-            .collect(),
     }
 }

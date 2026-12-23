@@ -376,10 +376,17 @@ impl AppWindow {
                 }
             }
         });
-        view.on_pick_profile(move |index| {
-            if let Ok(index) = usize::try_from(index) {
-                report(Event::PickProfile(index));
+        view.on_pick_profile({
+            let report = Rc::clone(&report);
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    report(Event::PickProfile(index));
+                }
             }
+        });
+        view.on_open_graphics({
+            let report = Rc::clone(&report);
+            move || report(Event::ShowSection(crate::ui::screen::Section::Graphics))
         });
     }
 
