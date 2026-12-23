@@ -19,6 +19,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(windows))]
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -29,11 +30,12 @@ use aws_lc_rs::digest;
 
 use super::Updates;
 use super::install::{
-    Identity, Installation, Running, identity_of, open_plain, path_identity, read_at,
+    Entry, Identity, Installation, Running, Unclear, entry_at, identity_of, open_plain,
+    path_identity, read_at,
 };
 use super::launcher::{self, LauncherError};
 use super::versions::{OWN_VERSION, SYSTEM, is_newer};
-use crate::engine::fetch::{Cancel, Progress, Sha256};
+use crate::engine::fetch::{Cancel, FetchError, Progress, Sha256};
 use crate::engine::host_environment;
 use crate::engine::list;
 use crate::engine::state::DataFolder;
@@ -89,8 +91,8 @@ impl fmt::Display for ReplaceStep {
     }
 }
 
-/// Why the launcher did not replace its own file. On every failure the old file stays at its path
-/// and what the run made is removed.
+/// Why the launcher did not replace its own file. On every failure but [`Self::Displaced`] and
+/// [`Self::AlreadyReplaced`] the old file stays at its path, and what the run made is removed.
 #[derive(Debug, thiserror::Error)]
 pub enum ReplaceError {
     #[error("the launcher offer changed since it was shown: check for updates again")]
@@ -107,11 +109,23 @@ pub enum ReplaceError {
     )]
     PendingElsewhere { path: PathBuf },
     #[error("the update record {} cannot be read: {source}", path.display())]
-    RecordUnreadable { path: PathBuf, source: io::Error },
+    RecordUnreadable {
+        path: PathBuf,
+        /// A newer launcher wrote it: it is not damaged.
+        newer: bool,
+        source: io::Error,
+    },
     #[error("cannot read the running file {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error("the launcher file {} changed while updating: it was moved or replaced by another program", path.display())]
     PathChanged { path: PathBuf },
+    /// Another launcher already put the listed update at the running file's path: nothing was
+    /// downloaded or swapped by this run, and the record written for it lets Relaunch start it.
+    #[error(
+        "the listed update {version} already lies at {}: another launcher put it there",
+        path.display()
+    )]
+    AlreadyReplaced { path: PathBuf, version: String },
     #[error("the temporary name {} is taken: it is left in place", path.display())]
     TemporaryTaken { path: PathBuf },
     #[error("the new file at {} changed before the swap: nothing was replaced", path.display())]
@@ -124,6 +138,17 @@ pub enum ReplaceError {
     WrongBytes { path: PathBuf },
     #[error("cannot download the new launcher: {0}")]
     Download(#[source] Box<LauncherError>),
+    /// Windows: the old file was moved off its path for the swap and could not be moved back.
+    #[error(
+        "the old launcher lies at {} and could not be moved back to {}: {source}",
+        kept.display(),
+        path.display()
+    )]
+    Displaced {
+        path: PathBuf,
+        kept: PathBuf,
+        source: Box<Self>,
+    },
     #[error("{step} failed at {}: {source}", path.display())]
     Io {
         step: ReplaceStep,
@@ -141,10 +166,90 @@ pub enum RelaunchError {
     RecordUnreadable { path: PathBuf, source: io::Error },
     #[error("the file at {} is not the update this launcher put there", path.display())]
     Changed { path: PathBuf },
+    #[error("nothing lies at {}, where this launcher put the update", path.display())]
+    Missing { path: PathBuf },
     #[error("cannot read the new launcher at {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error("cannot start {}: {source}", path.display())]
     Spawn { path: PathBuf, source: io::Error },
+}
+
+/// What the replacement under way tells the window while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplaceProgress {
+    /// How far its download is.
+    Download(Progress),
+    /// The swap is about to begin: a cancel no longer stops the replacement.
+    Swapping,
+}
+
+/// Shared between a replacement and the window that started it. A window whose replacement has not
+/// reached its swap stops it with the cancel and closes at once; once the swap began, the window
+/// waits for it to end before the program can end, so that on Windows nothing lies at the launcher's
+/// path between the swap's two renames.
+#[derive(Clone, Debug, Default)]
+pub struct SwapGate {
+    phase: Arc<SwapPhase>,
+}
+
+#[derive(Debug, Default)]
+struct SwapPhase {
+    state: Mutex<SwapState>,
+    ended: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum SwapState {
+    #[default]
+    Before,
+    Begun,
+    Done,
+}
+
+impl SwapGate {
+    /// Waits until a swap that began has ended and says whether one began; returns at once when the
+    /// replacement never reached its swap. Nothing in the program bounds a swap whose disk call
+    /// hangs: a timeout there could end the program between the two renames.
+    pub fn wait(&self) -> bool {
+        let mut state = self.lock();
+        while *state == SwapState::Begun {
+            state = self
+                .phase
+                .ended
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *state != SwapState::Before
+    }
+
+    /// Begins the swap of a replacement that was not cancelled, and keeps it begun until the guard
+    /// drops; `None` when a cancel came first.
+    pub(crate) fn begin(&self, cancel: &Cancel) -> Option<Swapping<'_>> {
+        let mut state = self.lock();
+        if cancel.is_cancelled() {
+            return None;
+        }
+        *state = SwapState::Begun;
+        Some(Swapping(self))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SwapState> {
+        self.phase
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The swap under way, ended when it drops.
+pub(crate) struct Swapping<'a>(&'a SwapGate);
+
+impl Drop for Swapping<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        *state = SwapState::Done;
+        self.0.phase.ended.notify_all();
+    }
 }
 
 /// A place a test stops the replacement dead, as a power cut does, or makes one step fail.
@@ -377,6 +482,19 @@ fn make_renamable(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Moves the old launcher back to its path. Windows refuses while a scanner looks at the file it was
+/// just moved to, and until this works nothing lies at the path: it is tried again for a while.
+fn put_back(moved: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(moved, || fs::rename(moved, path))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(moved, path)
+    }
+}
+
 /// The backup name that is free beside `path`: `<name>.old`, then `<name>.old.1` and so on, as
 /// `state.rs` takes another name beside a person's own file. A foreign file of a name, or of the
 /// name a copy of the backup is made under, is left alone.
@@ -456,15 +574,68 @@ fn at_step(step: ReplaceStep, point: Step, path: &Path) -> Result<(), ReplaceErr
     hook::at(point, path).map_err(|source| step_error(step, path.to_owned(), source))
 }
 
-fn verify_running(path: &Path, running: &Running) -> Result<(), ReplaceError> {
+fn verify_running(
+    path: &Path,
+    running: &Running,
+    clicked: &LauncherOffer,
+) -> Result<(), ReplaceError> {
     let at_path = path_identity(path).unwrap_or(None);
     if at_path == Some(running.identity()) {
         Ok(())
+    } else if let Some(listed) = listed_at(path, clicked) {
+        Err(listed)
     } else {
         Err(ReplaceError::PathChanged {
             path: path.to_owned(),
         })
     }
+}
+
+/// When the plain file at `path` is the update `clicked` names, another launcher already put it
+/// there while this run was updating.
+fn listed_at(path: &Path, clicked: &LauncherOffer) -> Option<ReplaceError> {
+    let (size, sha256) = plain_sha(path).ok().flatten()?;
+    (size == clicked.size && sha256 == clicked.sha256).then(|| ReplaceError::AlreadyReplaced {
+        path: path.to_owned(),
+        version: clicked.version.clone(),
+    })
+}
+
+/// The record that lets Relaunch start the listed update another launcher already put at the
+/// running file's path. This run made nothing beside the path: the backup name is the first free
+/// one, and the first usable state passes by a backup that is not there.
+fn record_listed(
+    running: &Running,
+    clicked: &LauncherOffer,
+    folder: &Path,
+    path: &Path,
+) -> Result<record::Record, ReplaceError> {
+    let (_, old_sha256) = sha_of(running.file()).map_err(|source| ReplaceError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let backup = choose_backup_name(folder, path)
+        .map_err(|source| step_error(ReplaceStep::Backup, folder.to_owned(), source))?;
+    let temporary = temporary_name(path).ok_or_else(|| ReplaceError::PathChanged {
+        path: path.to_owned(),
+    })?;
+    #[cfg(not(windows))]
+    let staging = Some(record::Name(backup_staging_name(&backup)));
+    #[cfg(windows)]
+    let staging = None;
+    Ok(record::Record {
+        format: record::FORMAT,
+        path: path.to_owned(),
+        old_version: OWN_VERSION.to_owned(),
+        old_sha256,
+        backup: record::Name(backup),
+        temporary: record::Name(temporary),
+        staging,
+        new_version: clicked.version.clone(),
+        new_sha256: clicked.sha256,
+        aside: None,
+        aside_sha256: None,
+    })
 }
 
 /// The newer launcher the list names for this system, when it is newer than this one.
@@ -532,7 +703,9 @@ impl Updates {
     }
 
     /// Replaces the running file with the launcher the person clicked, once the list in use still
-    /// names it. Blocks until the swap is done, like [`crate::engine::fetch::fetch`].
+    /// names it. Blocks until the swap is done, like [`crate::engine::fetch::fetch`]. A cancel stops
+    /// the run until the swap begins; from then on the swap finishes, and the window that may close
+    /// waits on `swap` only for a swap that began.
     ///
     /// # Errors
     ///
@@ -544,7 +717,8 @@ impl Updates {
         data_folder: &DataFolder,
         clicked: &LauncherOffer,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(Progress),
+        swap: &SwapGate,
+        progress: &mut dyn FnMut(ReplaceProgress),
     ) -> Result<Replaced, ReplaceError> {
         self.catch_up();
         let config = self.shared.folder.clone();
@@ -572,6 +746,32 @@ impl Updates {
             .to_owned();
         let installation = running.installation();
         if installation != (Installation::Replaceable { path: path.clone() }) {
+            if matches!(
+                &installation,
+                Installation::Unclear {
+                    reason: Unclear::PathChanged,
+                    ..
+                }
+            ) && let Some(error) = listed_at(&path, clicked)
+            {
+                // A record that is here names a backup nothing else names: it is never overwritten.
+                let relaunches = match record::read(&config) {
+                    record::Read::None => {
+                        let record = record_listed(running, clicked, &folder, &path)?;
+                        record::write(&config, &record).map_err(|source| {
+                            step_error(ReplaceStep::Record, record::path_in(&config), source)
+                        })?;
+                        true
+                    }
+                    record::Read::Some(kept) => {
+                        kept.path == path && kept.new_sha256 == clicked.sha256
+                    }
+                    record::Read::Unreadable { .. } => false,
+                };
+                if relaunches {
+                    return Err(error);
+                }
+            }
             return Err(ReplaceError::NotReplaceable { installation });
         }
 
@@ -579,9 +779,10 @@ impl Updates {
         // still there, and never overwrite a record that belongs to another path's pending update.
         let previous = match record::read(&config) {
             record::Read::None => None,
-            record::Read::Unreadable(source) => {
+            record::Read::Unreadable { newer, source } => {
                 return Err(ReplaceError::RecordUnreadable {
                     path: record::path_in(&config),
+                    newer,
                     source,
                 });
             }
@@ -744,11 +945,18 @@ impl Updates {
                 &version,
                 file,
                 cancel,
-                progress,
+                &mut |step| progress(ReplaceProgress::Download(step)),
             )
             .map_err(|source| ReplaceError::Download(Box::new(source)))?;
             at_step(ReplaceStep::Download, Step::Downloaded, &downloaded.path)?;
-            verify_running(&path, running)?;
+            if let Err(error) = verify_running(&path, running, clicked) {
+                if matches!(error, ReplaceError::AlreadyReplaced { .. }) {
+                    record::write(&config, &record).map_err(|source| {
+                        step_error(ReplaceStep::Record, record::path_in(&config), source)
+                    })?;
+                }
+                return Err(error);
+            }
 
             // The record goes on the disk before the temporary file and the backup, so that a
             // kill from here on leaves what the next window start cleans by it alone.
@@ -809,7 +1017,7 @@ impl Updates {
             // it by renaming the old file, so only its name is decided here.
             #[cfg(not(windows))]
             if !kept_old_backup {
-                verify_running(&path, running)?;
+                verify_running(&path, running, clicked)?;
                 let mut backup_path = record.backup_path(&folder);
                 loop {
                     let staging_path = folder.join(backup_staging_name(&record.backup.0));
@@ -841,8 +1049,16 @@ impl Updates {
             // file is renamed to its backup (or aside) name first, and that rename is undone when
             // the second one fails.
             at_step(ReplaceStep::Swap, Step::BeforeSwap, &path)?;
-            verify_running(&path, running)?;
+            verify_running(&path, running, clicked)?;
             verify_temporary(&temp_path, made.temp_identity, clicked.size, clicked.sha256)?;
+            // The last moment a cancel can stop the replacement: the swap begins here.
+            let Some(_swapping) = swap.begin(cancel) else {
+                return Err(ReplaceError::Download(Box::new(LauncherError::Fetch {
+                    version: version.clone(),
+                    source: FetchError::Cancelled,
+                })));
+            };
+            progress(ReplaceProgress::Swapping);
             #[cfg(not(windows))]
             {
                 fs::rename(&temp_path, &path)
@@ -883,7 +1099,7 @@ impl Updates {
                 if let Err(source) = second {
                     // Put the old file back at its path; if that cannot be done it stays under
                     // `moved`, where the next window start puts it back from there.
-                    if fs::rename(&moved, &path).is_ok() {
+                    if put_back(&moved, &path).is_ok() {
                         made.moved_old = None;
                     }
                     return Err(step_error(ReplaceStep::Swap, path.clone(), source));
@@ -894,28 +1110,40 @@ impl Updates {
         })();
 
         if let Err(error) = outcome {
+            if matches!(error, ReplaceError::AlreadyReplaced { .. }) {
+                // The record names the listed update at the path for Relaunch: undo removes the
+                // temporary file this run made and leaves the record in place.
+                made.record_written = false;
+            }
             made.undo(&record, running);
-            return Err(error);
+            return Err(match made.moved_old.take() {
+                Some(kept) => ReplaceError::Displaced {
+                    path,
+                    kept,
+                    source: Box::new(error),
+                },
+                None => error,
+            });
         }
         Ok(Replaced { version, path })
     }
 }
 
-/// Starts the file at the recorded path as a program of its own that outlives this one, with the
-/// cleaned environment of [`host_environment`]. Says whether it started.
-///
-/// Call it as the window starts the new file and then closes: the new program's `State::open`
-/// waits a short, bounded time for this process to let go of the config folder's claim while the
-/// window closes and its `State` is dropped. Waiting for a game or a download is the caller's part.
+/// What [`relaunch`] would refuse, asked before anything closes for it: the file lies at the
+/// recorded path, its bytes are the recorded ones and it may be executed. Reads the whole file.
 ///
 /// # Errors
 ///
-/// A [`RelaunchError`] when no update waits, the file at the path is not the update that was put
-/// there, or the program could not be started.
-pub fn relaunch(config: &Path) -> Result<(), RelaunchError> {
+/// The [`RelaunchError`] that [`relaunch`] would give now.
+pub fn can_relaunch(config: &Path) -> Result<(), RelaunchError> {
+    waiting_update(config).map(drop)
+}
+
+/// The path of the update that waits for its first start.
+fn waiting_update(config: &Path) -> Result<PathBuf, RelaunchError> {
     let record = match record::read(config) {
         record::Read::None => return Err(RelaunchError::NoRecord),
-        record::Read::Unreadable(source) => {
+        record::Read::Unreadable { source, .. } => {
             return Err(RelaunchError::RecordUnreadable {
                 path: record::path_in(config),
                 source,
@@ -924,13 +1152,41 @@ pub fn relaunch(config: &Path) -> Result<(), RelaunchError> {
         record::Read::Some(record) => record,
     };
     let path = record.path;
-    let kept = plain_sha(&path).map_err(|source| RelaunchError::Read {
+    let unread = |source| RelaunchError::Read {
         path: path.clone(),
         source,
-    })?;
-    if kept.map(|(_, sha256)| sha256) != Some(record.new_sha256) {
+    };
+    let file = match entry_at(&path).map_err(unread)? {
+        Entry::Plain(file) => file,
+        Entry::Missing => return Err(RelaunchError::Missing { path }),
+        Entry::Other => return Err(RelaunchError::Changed { path }),
+    };
+    let (_, sha256) = sha_of(&file).map_err(unread)?;
+    if sha256 != record.new_sha256 {
         return Err(RelaunchError::Changed { path });
     }
+    #[cfg(unix)]
+    if let Err(refused) = rustix::fs::access(&path, rustix::fs::Access::EXEC_OK) {
+        return Err(RelaunchError::Spawn {
+            path,
+            source: refused.into(),
+        });
+    }
+    Ok(path)
+}
+
+/// Starts the file at the recorded path as a program of its own that outlives this one, with the
+/// cleaned environment of [`host_environment`]. Says whether it started.
+///
+/// Call it once the window's `State` and every copy of its `DataFolder` are dropped: the new
+/// program claims the same folders. Waiting for a game or a download is the caller's part.
+///
+/// # Errors
+///
+/// A [`RelaunchError`] when no update waits, the file at the path is gone or is not the update that
+/// was put there, or the program could not be started.
+pub fn relaunch(config: &Path) -> Result<(), RelaunchError> {
+    let path = waiting_update(config)?;
     let mut command = Command::new(&path);
     command.env_clear().envs(host_environment::current());
     let child = command.spawn().map_err(|source| RelaunchError::Spawn {
@@ -1200,7 +1456,7 @@ impl Made {
     /// something of the old file only under a backup name keeps the record that names it.
     fn undo(&mut self, record: &record::Record, running: &Running) {
         if let Some(moved) = self.moved_old.take()
-            && fs::rename(&moved, &record.path).is_err()
+            && put_back(&moved, &record.path).is_err()
         {
             self.moved_old = Some(moved);
         }
