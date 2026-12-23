@@ -1,9 +1,8 @@
 //! The preset on Play and the rows of the Graphics page. One preset, picked in one place for one
 //! computer, is what the window names, what it warns and advises about, and what Play starts with.
 
-use crate::engine::list::List;
-use crate::engine::preset::{self, Computer, Launch, Picked};
-use crate::engine::state::Profile;
+use crate::engine::list::{List, Setting};
+use crate::engine::preset::{self, Chosen, Computer, Launch, Picked};
 use crate::ui::screen::{Picture, Reason, Spot};
 use crate::ui::words;
 
@@ -26,27 +25,61 @@ impl Worker {
     /// larp with the person's changes, all as the next start takes them. `None` without a list.
     pub(super) fn with_pick<T>(
         &self,
-        read: impl FnOnce(&List, &Computer, Option<&Picked<'_>>, &Launch) -> T,
+        read: impl FnOnce(&List, &Computer, Option<&Chosen<'_>>, &Launch) -> T,
     ) -> Option<T> {
         let computer = self.computer();
         self.updates.as_ref().map(|updates| {
             updates.with_lists(|lists| {
                 let list = lists.current();
-                let (picked, launch) = play::pick_and_launch(
+                let (chosen, launch) = play::pick_and_launch(
                     list,
                     &computer,
                     &self.more.profile,
                     &self.more.profile_switches,
+                    &self.more.own_presets,
                 );
-                read(list, &computer, picked.as_ref(), &launch)
+                read(list, &computer, chosen.as_ref(), &launch)
             })
         })
     }
 
-    /// Whether `picked` can be told yet: before the first check answers, nobody knows the card, and
-    /// only the person's own choice stands.
-    fn is_settled(&self, picked: &Picked<'_>) -> bool {
-        self.report.is_some() || picked.reason == preset::Reason::Chosen
+    /// Whether `chosen` can be told yet: before the first check answers, nobody knows the card,
+    /// and only the person's own choice stands.
+    pub(super) fn is_settled(&self, chosen: &Chosen<'_>) -> bool {
+        match chosen {
+            Chosen::Own(_) => true,
+            Chosen::Listed(picked) => {
+                self.report.is_some() || picked.reason == preset::Reason::Chosen
+            }
+        }
+    }
+
+    /// What the next start gives larp for the preset that counts on `computer`, with the person's
+    /// changes: the same launch Play starts and the page shows.
+    pub(super) fn effective_launch(&self, computer: &Computer) -> Launch {
+        if let Some(updates) = &self.updates {
+            updates.with_lists(|lists| {
+                play::pick_and_launch(
+                    lists.current(),
+                    computer,
+                    &self.more.profile,
+                    &self.more.profile_switches,
+                    &self.more.own_presets,
+                )
+                .1
+            })
+        } else {
+            Launch::new(None, computer, &self.more.profile_switches)
+        }
+    }
+
+    /// The settings of [`Self::effective_launch`] in table order.
+    pub(super) fn effective_preset(&self, computer: &Computer) -> Vec<Setting> {
+        self.effective_launch(computer)
+            .settings
+            .into_iter()
+            .map(|applied| applied.setting)
+            .collect()
     }
 
     /// What the card lacks for `picked` with what the Proton page's own settings make of `launch`.
@@ -62,50 +95,94 @@ impl Worker {
 
     /// The presets on Play, and what to know about the one that counts.
     pub(super) fn picture_shown(&self) -> Picture {
-        self.with_pick(|list, computer, picked, launch| {
-            let picked = picked.filter(|picked| self.is_settled(picked))?;
-            let reason = match &picked.reason {
-                preset::Reason::Chosen => Reason::ChosenByPerson,
-                preset::Reason::Card { name, video_memory } => Reason::PickedFor {
-                    card: preset::model_name(name).to_owned(),
-                    memory_gb: words::whole_gb(*video_memory),
-                },
-                preset::Reason::Unknown { card } => Reason::Unknown {
-                    card: card
-                        .as_deref()
-                        .map(|card| preset::model_name(card).to_owned()),
-                },
-            };
-            let gone = picked
-                .gone
-                .as_deref()
-                .map(|gone| words::preset_gone(gone, &picked.preset.name));
-            Some(Picture {
-                profiles: list
-                    .presets
+        self.with_pick(|list, computer, chosen, launch| {
+            let chosen = chosen.filter(|chosen| self.is_settled(chosen))?;
+            let mut profiles: Vec<String> = list
+                .presets
+                .iter()
+                .map(|preset| preset.name.clone())
+                .collect();
+            let mut own = vec![false; profiles.len()];
+            profiles.extend(
+                self.more
+                    .own_presets
                     .iter()
-                    .map(|preset| preset.name.clone())
-                    .collect(),
-                chosen: list
-                    .presets
-                    .iter()
-                    .position(|preset| preset.id == picked.preset.id)?,
-                reason,
-                line: Some(picked.preset.line.clone()),
-                short: self
-                    .shortage(computer, picked, launch)
-                    .map(|short| words::low_memory(&short)),
-                frames: preset::frames(picked.preset, computer.card.as_ref())
-                    .map(|frames| words::frames(&frames)),
-                advice: gone
-                    .into_iter()
-                    .chain(
+                    .map(|preset| preset.name.clone()),
+            );
+            own.extend(std::iter::repeat_n(true, self.more.own_presets.len()));
+            let (chosen_index, reason, line, short, frames, advice) = match chosen {
+                Chosen::Listed(picked) => {
+                    let reason = match &picked.reason {
+                        preset::Reason::Chosen => Reason::ChosenByPerson,
+                        preset::Reason::Card { name, video_memory } => Reason::PickedFor {
+                            card: preset::model_name(name).to_owned(),
+                            memory_gb: words::whole_gb(*video_memory),
+                        },
+                        preset::Reason::Unknown { card } => Reason::Unknown {
+                            card: card
+                                .as_deref()
+                                .map(|card| preset::model_name(card).to_owned()),
+                        },
+                    };
+                    let gone = picked.gone.as_deref().map(|gone| {
+                        if self.more.profile.own_name() == Some(gone) {
+                            words::own_preset_gone(gone, &picked.preset.name)
+                        } else {
+                            words::preset_gone(gone, &picked.preset.name)
+                        }
+                    });
+                    let index = list
+                        .presets
+                        .iter()
+                        .position(|preset| preset.id == picked.preset.id)?;
+                    (
+                        index,
+                        reason,
+                        Some(picked.preset.line.clone()),
+                        self.shortage(computer, picked, launch)
+                            .map(|short| words::low_memory(&short)),
+                        preset::frames(picked.preset, computer.card.as_ref())
+                            .map(|frames| words::frames(&frames)),
+                        gone.into_iter()
+                            .chain(
+                                picked
+                                    .advice
+                                    .iter()
+                                    .map(|advice| words::preset_advice(*advice)),
+                            )
+                            .collect(),
+                    )
+                }
+                Chosen::Own(picked) => {
+                    let index = list.presets.len()
+                        + self
+                            .more
+                            .own_presets
+                            .iter()
+                            .position(|preset| preset.name == picked.preset.name)?;
+                    (
+                        index,
+                        Reason::ChosenByPerson,
+                        None,
+                        None,
+                        None,
                         picked
                             .advice
                             .iter()
-                            .map(|advice| words::preset_advice(*advice)),
+                            .map(|advice| words::preset_advice(*advice))
+                            .collect(),
                     )
-                    .collect(),
+                }
+            };
+            Some(Picture {
+                profiles,
+                own,
+                chosen: chosen_index,
+                reason,
+                line,
+                short,
+                frames,
+                advice,
                 computer: words::computer(computer),
             })
         })
@@ -113,16 +190,29 @@ impl Worker {
         .unwrap_or_default()
     }
 
-    /// Keeps the preset at `index` of the list as the person's own choice.
+    /// Keeps the preset at `index` of the list, or the person's own preset after the list's, as
+    /// the person's choice.
     pub(super) fn pick_profile(&mut self, index: usize) {
-        let chosen = self.updates.as_ref().and_then(|updates| {
+        let choice = self.updates.as_ref().and_then(|updates| {
             updates.with_lists(|lists| {
-                let presets = &lists.current().presets;
-                presets.get(index).map(|preset| preset.id.clone())
+                let list = lists.current();
+                if let Some(preset) = list.presets.get(index) {
+                    Some(preset::PresetChoice::Listed(preset.id.clone()))
+                } else {
+                    let own = self.more.own_presets.get(index - list.presets.len())?;
+                    Some(preset::PresetChoice::Own(own.name.clone()))
+                }
             })
         });
-        if let Some(id) = chosen {
-            self.more.profile = Profile::named(id);
+        let Some(choice) = choice else {
+            return;
+        };
+        let Some(updates) = self.updates.clone() else {
+            return;
+        };
+        let chosen = updates
+            .with_lists(|lists| preset::choose(&mut self.more, lists.current(), choice).is_ok());
+        if chosen {
             self.changed(Spot::Preset);
         }
     }

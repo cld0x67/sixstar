@@ -12,14 +12,14 @@ use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedSt
 
 use crate::engine::list::{Fault, Setting};
 use crate::markup::{
-    AppWindow, BuildCardView, BuildsView, FolderBoxView, FolderView, GraphicsControlKind,
-    GraphicsRowKind, GraphicsRowView, PageView, PartView, RunView, SectionView, SettingsView,
-    SpotView,
+    AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
+    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView, PresetFormKind,
+    RunView, SectionView, SettingsView, SpotView,
 };
 use crate::ui::screen::{
-    BuildCard, BuildRef, BuildSource, BuildWork, Builds, Event, FolderBox, GraphicsControl,
-    GraphicsKind, LauncherAction, LogLines, LogText, Logs, More, NewLauncher, Page, Platform,
-    Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
+    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, LogLines, LogText, Logs, More,
+    NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
 use crate::ui::view::{log_line, printable, replace};
 use crate::ui::words;
@@ -49,7 +49,28 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     show_more(&view, &screen.more, screen.platform == Platform::Linux);
     mods::display(window, screen, view.get_data_folder() != previous_folder);
     show_unsaved(&view, screen);
+    show_changes(&view, &screen.changes);
     show_logs(&view, &screen.logs, SystemTime::now());
+}
+
+/// The question about settings changed in the game.
+fn show_changes(view: &SettingsView<'_>, changes: &ChangesQuestion) {
+    view.set_changes_showing(changes.showing);
+    view.set_changes_busy(changes.busy);
+    view.set_changes_problem(text(changes.problem.as_deref()));
+    replace(
+        &view.get_changes_rows(),
+        changes
+            .rows
+            .iter()
+            .map(|row| ChangedRowView {
+                label: printable(&row.label).into(),
+                sixstar: printable(&row.sixstar).into(),
+                game: printable(&row.game).into(),
+            })
+            .collect(),
+        |model| view.set_changes_rows(model),
+    );
 }
 
 /// The rows of the rail and of the list of Settings: those of the places that are here, on this
@@ -219,15 +240,15 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Writable(index)) => (SpotView::Writable, i32::try_from(index).unwrap_or(-1)),
         Some(Spot::DailyCheck) => (SpotView::Daily, 0),
         Some(Spot::Sandbox) => (SpotView::Sandbox, 0),
+        Some(Spot::Preset) => (SpotView::Preset, 0),
         Some(Spot::InterfaceSize) => (SpotView::InterfaceSize, 0),
         Some(Spot::StartMaximized) => (SpotView::StartMaximized, 0),
         // Every section has one: the one of the section in front.
         Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
             (SpotView::Recommended, 0)
         }
-        // A Graphics row's sentence is put beside it with its row; the line beside Play says it
-        // for the preset, which stands on the same page.
-        None | Some(Spot::Graphics(_) | Spot::Recommended(_) | Spot::Preset) => (SpotView::None, 0),
+        // A Graphics row's sentence is put beside it with its row.
+        None | Some(Spot::Graphics(_) | Spot::Recommended(_)) => (SpotView::None, 0),
     };
     view.set_unsaved(words::NOT_SAVED.into());
     view.set_unsaved_at(spot);
@@ -413,16 +434,51 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     replace(&view.get_graphics_rows(), rows, |model| {
         view.set_graphics_rows(model);
     });
+    // One text for each column, a value to a line: its widest line is the column's width.
+    let column = |values: &[String]| -> SharedString {
+        let lines: Vec<String> = values.iter().map(|value| printable(value)).collect();
+        lines.join("\n").into()
+    };
     replace(
         &view.get_graphics_values(),
-        more.graphics
-            .values
-            .iter()
-            .map(|value| printable(value).into())
-            .collect(),
+        vec![
+            column(&more.graphics.picker_values),
+            column(&more.graphics.slider_values),
+        ],
         |model| view.set_graphics_values(model),
     );
     view.set_graphics_changed(more.graphics.changed);
+    let graphics = &more.graphics;
+    view.set_graphics_own(graphics.own.is_some());
+    view.set_graphics_has_changes(graphics.has_changes);
+    view.set_graphics_locked(graphics.locked);
+    view.set_own_preset_name(text(graphics.own.as_deref()));
+    let (form, form_name, form_problem) = match &graphics.form {
+        None => (PresetFormKind::None, String::new(), String::new()),
+        Some(GraphicsForm::Save { refused }) => (
+            PresetFormKind::Save,
+            String::new(),
+            refused.clone().unwrap_or_default(),
+        ),
+        Some(GraphicsForm::Rename { from, refused }) => (
+            PresetFormKind::Rename,
+            from.clone(),
+            refused.clone().unwrap_or_default(),
+        ),
+        Some(GraphicsForm::ExportPath { why }) => {
+            (PresetFormKind::ExportPath, String::new(), why.clone())
+        }
+        Some(GraphicsForm::ImportPath { why }) => {
+            (PresetFormKind::ImportPath, String::new(), why.clone())
+        }
+    };
+    view.set_graphics_form(form);
+    view.set_graphics_form_name(printable(&form_name).into());
+    view.set_graphics_form_problem(printable(&form_problem).into());
+    view.set_graphics_notice(text(
+        graphics.notice.as_ref().map(|notice| notice.text.as_str()),
+    ));
+    view.set_graphics_notice_failed(graphics.notice.as_ref().is_some_and(|notice| notice.failed));
 
     let advanced = &more.advanced;
     view.set_sandbox_off(advanced.sandbox_off);
@@ -694,6 +750,32 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
         let report = Rc::clone(report);
         move |name, value| report(Event::SetGraphics(name.to_string(), value.to_string()))
     });
+    view.on_save_as_preset(with(|| Event::OpenSavePreset));
+    view.on_open_rename_preset(with(|| Event::OpenRenamePreset));
+    view.on_update_preset(with(|| Event::UpdatePreset));
+    view.on_preset_edited(with(|| Event::PresetNameEdited));
+    view.on_submit_preset({
+        let report = Rc::clone(report);
+        move |name| report(Event::SubmitPreset(name.to_string()))
+    });
+    view.on_close_preset_form(with(|| Event::ClosePresetForm));
+    view.on_delete_preset({
+        let report = Rc::clone(report);
+        move |name| report(Event::DeletePreset(name.to_string()))
+    });
+    view.on_export_settings(with(|| Event::Export));
+    view.on_import_settings(with(|| Event::Import));
+    view.on_export_path({
+        let report = Rc::clone(report);
+        move |text| report(Event::ExportPath(text.to_string()))
+    });
+    view.on_import_path({
+        let report = Rc::clone(report);
+        move |text| report(Event::ImportPath(text.to_string()))
+    });
+    view.on_keep_changes(with(|| Event::KeepChanges));
+    view.on_restore_changes(with(|| Event::RestoreChanges));
+    view.on_dismiss_changes(with(|| Event::DismissChanges));
     view.on_add_variable({
         let report = Rc::clone(report);
         let window = window.as_weak();

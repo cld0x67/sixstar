@@ -36,7 +36,7 @@ use crate::engine::setup::{self, Files};
 use crate::engine::setup::{Host, Kept, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
-use crate::engine::state::{DataFolder, Profile, RunLog, Settings};
+use crate::engine::state::{DataFolder, OwnPreset, Profile, RunLog, Settings};
 use crate::engine::update::Updates;
 use crate::engine::watch::{self, Status};
 use crate::ui::words::{self, Known};
@@ -596,18 +596,14 @@ pub(super) fn pick_and_launch<'a>(
     computer: &preset::Computer,
     profile: &Profile,
     switches: &BTreeMap<String, String>,
-) -> (Option<preset::Picked<'a>>, Launch) {
-    let chosen = match profile {
-        Profile::Named { name, .. } => Some(name.as_str()),
-        Profile::Automatic { .. } | Profile::Unknown { .. } => None,
-    };
-    let picked = preset::pick(list, computer, chosen);
-    let launch = Launch::new(
-        picked.as_ref().map(|picked| picked.preset),
-        computer,
-        switches,
+    own: &'a [OwnPreset],
+) -> (Option<preset::Chosen<'a>>, Launch) {
+    let chosen = preset::resolve(list, computer, profile, own);
+    let launch = chosen.as_ref().map_or_else(
+        || Launch::new(None, computer, switches),
+        |chosen| chosen.preset().launch(computer, switches),
     );
-    (picked, launch)
+    (chosen, launch)
 }
 
 /// Advice uses the last valid override in the platform's launch order. The start itself refuses

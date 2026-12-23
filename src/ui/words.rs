@@ -10,6 +10,7 @@
     )
 )]
 
+use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -1602,7 +1603,10 @@ pub(crate) fn plan_error(error: &launch::PlanError) -> String {
 pub(crate) fn game_error(error: &launch::StartError) -> String {
     match error {
         launch::StartError::AlreadyRunning => ALREADY_RUNNING.to_owned(),
-        launch::StartError::File { .. } | launch::StartError::Start(_) => FAULT.to_owned(),
+        launch::StartError::File { path, source } => {
+            graphics_file_refusal(path, source).unwrap_or_else(|| FAULT.to_owned())
+        }
+        launch::StartError::Start(_) => FAULT.to_owned(),
     }
 }
 
@@ -1632,7 +1636,10 @@ pub(crate) fn game_error(error: &launch::StartError, known: &Known<'_>) -> Strin
         launch::StartError::Sandbox(error) => sandbox_error(error, known),
         launch::StartError::Sound(error) => sound_error(error),
         launch::StartError::Tools(error) => mod_error(error),
-        launch::StartError::File { .. } | launch::StartError::Start(_) => FAULT.to_owned(),
+        launch::StartError::File { path, source } => {
+            graphics_file_refusal(path, source).unwrap_or_else(|| FAULT.to_owned())
+        }
+        launch::StartError::Start(_) => FAULT.to_owned(),
     }
 }
 
@@ -1897,6 +1904,12 @@ pub(crate) fn preset_gone(gone: &str, new: &str) -> String {
         "{} is no longer available. {new} was picked for your card.",
         old.join(" ")
     )
+}
+
+/// U19: the own preset named `gone` is no longer there, and `new` counts.
+// PLACEHOLDER(copy): why another preset was picked when the person's own preset is gone.
+pub(crate) fn own_preset_gone(gone: &str, new: &str) -> String {
+    format!("{gone} is no longer available. {new} was picked for your card.")
 }
 
 /// Under the preset's name where no card decided it.
@@ -2226,11 +2239,212 @@ pub(crate) fn source(source: Source) -> &'static str {
         Source::Larp => "larp's recommendation",
         Source::Measured => "Measured by us",
         Source::Person => "Set by you",
+        // PLACEHOLDER(copy): the line under a setting whose value comes from the person's own preset.
+        Source::Own => "Set by your preset",
         // PLACEHOLDER(copy): the line under a setting neither the preset nor the person sets.
         Source::Default => "larp's default",
         // PLACEHOLDER(copy): the line under a setting the Proton page's switches decide.
         Source::Proton => "Set on the Proton page",
     }
+}
+
+/// Why an own preset's name or operation was refused, beside the name field.
+// PLACEHOLDER(copy): each refusal of the Save as preset and Rename forms.
+pub(crate) fn preset_error(error: preset::PresetError) -> String {
+    match error {
+        preset::PresetError::EmptyName => "Enter a name for the preset.".to_owned(),
+        preset::PresetError::LongName => "The name can have at most 64 characters.".to_owned(),
+        preset::PresetError::ControlCharacter => {
+            "The name has a hidden character. Take it out.".to_owned()
+        }
+        preset::PresetError::ListName => {
+            "One of SixStar's presets already has that name.".to_owned()
+        }
+        preset::PresetError::OwnName => "Another of your presets already has that name.".to_owned(),
+        preset::PresetError::UnknownOwn | preset::PresetError::UnknownListed => {
+            "That preset is no longer there.".to_owned()
+        }
+    }
+}
+
+/// Where an exported settings file was saved, its folder with the home part shown as `~`.
+// PLACEHOLDER(copy): the line under the preset card after an export.
+pub(crate) fn export_saved(path: &Path, home: Option<&Path>) -> String {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("/"));
+    format!("Saved to {}.", shown_path(folder, home))
+}
+
+/// Why the exported settings file was not written.
+// PLACEHOLDER(copy): the line under the preset card when an export cannot be written.
+pub(crate) fn export_failed(error: &io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            "The drive is full, so the settings file wasn't saved. Free some space and try again."
+                .to_owned()
+        }
+        std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidInput => {
+            "That place isn't a file. Choose another one.".to_owned()
+        }
+        _ => "Couldn't save the settings file there. Check the folder and try again.".to_owned(),
+    }
+}
+
+/// Why an import file was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImportProblem {
+    Unreadable,
+    TooLarge,
+    NotSettings,
+}
+
+// PLACEHOLDER(copy): the line under the preset card when an import file is refused.
+pub(crate) fn import_failed(problem: ImportProblem) -> String {
+    match problem {
+        ImportProblem::Unreadable => "Couldn't read that file. Nothing changed.".to_owned(),
+        ImportProblem::TooLarge => {
+            "That file is too large to be a settings file. Nothing changed.".to_owned()
+        }
+        ImportProblem::NotSettings => {
+            "That file isn't a settings file. Nothing changed.".to_owned()
+        }
+    }
+}
+
+/// The line under the preset card after an import.
+// PLACEHOLDER(copy): the line under the preset card after an import.
+pub(crate) fn import_done(imported: usize, skipped: usize) -> String {
+    let setting = |count: usize| {
+        if count == 1 {
+            "1 setting".to_owned()
+        } else {
+            format!("{count} settings")
+        }
+    };
+    if skipped == 0 {
+        format!("Imported {}!", setting(imported))
+    } else {
+        format!(
+            "Imported {}. {} left out.",
+            setting(imported),
+            setting(skipped)
+        )
+    }
+}
+
+/// Why keeping or going back did not work, in the changed-in-game question.
+// PLACEHOLDER(copy): the changed-in-game question when its answer could not be carried out.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn changes_error(error: &crate::engine::launch::graphics::Error) -> String {
+    match error {
+        crate::engine::launch::graphics::Error::Busy => {
+            "The game is still running. Close it first.".to_owned()
+        }
+        crate::engine::launch::graphics::Error::File { .. } => {
+            "Couldn't use the game's settings files. Check your data folder and try again."
+                .to_owned()
+        }
+    }
+}
+
+/// The line beside Play when a start was refused because of the game's settings files.
+// PLACEHOLDER(copy): a start refused by a link or folder in the way of the game's settings files.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const GRAPHICS_IN_THE_WAY: &str = "A link or folder is in the way of the game's settings files. Move it out, then press Play again.";
+// PLACEHOLDER(copy): a start refused because a game's settings file is too large to read.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const GRAPHICS_TOO_LARGE: &str =
+    "The game's settings file is too large to read. Shrink or remove it, then press Play again.";
+// PLACEHOLDER(copy): a start refused because a game's settings files can't be read.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const GRAPHICS_UNREADABLE: &str = "The game's settings files can't be read. Check them in the data folder, then press Play again.";
+// PLACEHOLDER(copy): a start refused because the drive is full.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const GRAPHICS_FULL: &str = "The drive is full, so the game's settings files weren't written. Free some space, then press Play again.";
+// PLACEHOLDER(copy): a start refused because the game's settings files changed while starting.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const GRAPHICS_CHANGED: &str =
+    "The game's settings files changed while the game was starting. Press Play again.";
+// PLACEHOLDER(copy): a start refused because the game's settings files couldn't be written.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const GRAPHICS_UNWRITABLE: &str =
+    "Couldn't write the game's settings files. Check the data folder, then press Play again.";
+
+/// The sentence for a start refused by larp's settings files, or `None` for another file.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn graphics_file_refusal(path: &Path, source: &io::Error) -> Option<String> {
+    const FILES: [&str; 8] = [
+        "settings.ini",
+        "menu_style.ini",
+        "controls.ini",
+        "settings.ini.new",
+        "menu_style.ini.new",
+        "controls.ini.new",
+        "graphics.json",
+        "graphics.json.new",
+    ];
+    let reason = source.to_string();
+    let lower = reason.to_ascii_lowercase();
+    let named = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| FILES.contains(&name));
+    let sounds_like = |needle: &str| lower.contains(needle);
+    if !named
+        && !sounds_like("in the way")
+        && !sounds_like("in its place")
+        && !sounds_like("is a link")
+        && !sounds_like("is a folder")
+        && !sounds_like("it is larger than")
+        && !sounds_like("it cannot be read")
+        && !sounds_like("it cannot be written")
+        && !sounds_like("it cannot be made")
+        && !sounds_like("it cannot be removed")
+        && !sounds_like("it cannot be replaced")
+        && !sounds_like("it cannot be synced")
+        && !sounds_like("it is not a plain file")
+        && !sounds_like("it is not there")
+        && !sounds_like("it has no folder")
+        && !sounds_like("it changed after the start was planned")
+    {
+        return None;
+    }
+    if sounds_like("changed after the start was planned") {
+        return Some(GRAPHICS_CHANGED.to_owned());
+    }
+    if matches!(
+        source.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) || sounds_like("no space left")
+        || sounds_like("not enough space")
+        || sounds_like("disk is full")
+        || sounds_like("quota exceeded")
+    {
+        return Some(GRAPHICS_FULL.to_owned());
+    }
+    if sounds_like("a link")
+        || sounds_like("a folder")
+        || sounds_like("a file is in the way")
+        || sounds_like("in the way")
+    {
+        return Some(GRAPHICS_IN_THE_WAY.to_owned());
+    }
+    if sounds_like("larger than") || sounds_like("too large") {
+        return Some(GRAPHICS_TOO_LARGE.to_owned());
+    }
+    if sounds_like("cannot be written")
+        || sounds_like("cannot be made")
+        || sounds_like("cannot be removed")
+        || sounds_like("cannot be replaced")
+        || sounds_like("cannot be synced")
+        || sounds_like("is not there")
+        || sounds_like("has no folder")
+    {
+        return Some(GRAPHICS_UNWRITABLE.to_owned());
+    }
+    Some(GRAPHICS_UNREADABLE.to_owned())
 }
 
 /// The quiet line under an option's label on the Graphics page: where its value comes from, the
@@ -3375,6 +3589,80 @@ mod tests {
             super::recovered(&recovered, Some(home)),
             "Your settings are from a newer SixStar. Using the recommended ones. Newer file kept \
              as ~/.config/sixstar/settings.json.unreadable."
+        );
+    }
+
+    /// graphics.md: a start refused by larp's settings files gets a sentence of its own, never
+    /// the internal-fault sentence, and another file's refusal stays the fault's.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_start_refused_by_the_settings_files_has_its_own_sentence() {
+        let path = Path::new("/data/game/data/00000000/settings.ini");
+        let refused = |path: &Path, reason: &str| {
+            super::graphics_file_refusal(path, &std::io::Error::other(reason))
+        };
+        assert_eq!(
+            refused(path, "it changed after the start was planned").as_deref(),
+            Some(super::GRAPHICS_CHANGED)
+        );
+        assert_eq!(
+            refused(
+                path,
+                "it cannot be written: No space left on device (os error 28)"
+            )
+            .as_deref(),
+            Some(super::GRAPHICS_FULL)
+        );
+        assert_eq!(
+            refused(
+                path,
+                "it cannot be replaced: There is not enough space on the disk."
+            )
+            .as_deref(),
+            Some(super::GRAPHICS_FULL)
+        );
+        assert_eq!(
+            refused(path, "a link is in the way").as_deref(),
+            Some(super::GRAPHICS_IN_THE_WAY)
+        );
+        assert_eq!(
+            refused(path, "the temporary file is a link").as_deref(),
+            Some(super::GRAPHICS_IN_THE_WAY)
+        );
+        assert_eq!(
+            refused(path, "a folder is in its place").as_deref(),
+            Some(super::GRAPHICS_IN_THE_WAY)
+        );
+        assert_eq!(
+            refused(path, "it is larger than 1 MiB").as_deref(),
+            Some(super::GRAPHICS_TOO_LARGE)
+        );
+        assert_eq!(
+            refused(path, "it cannot be read: Permission denied (os error 13)").as_deref(),
+            Some(super::GRAPHICS_UNREADABLE)
+        );
+        assert_eq!(
+            refused(
+                Path::new("/data/game/data/00000000/menu_style.ini.new"),
+                "it is not there"
+            )
+            .as_deref(),
+            Some(super::GRAPHICS_UNWRITABLE)
+        );
+        assert_eq!(
+            refused(
+                Path::new("/data/game/data/batch.cmd"),
+                "No such file or directory (os error 2)"
+            ),
+            None
+        );
+        assert_eq!(
+            refused(
+                Path::new("/data/save-store/00000000/graphics.json.new"),
+                "the temporary file is a folder"
+            )
+            .as_deref(),
+            Some(super::GRAPHICS_IN_THE_WAY)
         );
     }
 }

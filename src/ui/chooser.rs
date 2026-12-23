@@ -57,21 +57,29 @@ impl Portal {
 /// taken as a window that did not open.
 fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, PortalError> {
     // The names of the rows the choice is for, as Linux's portal shows them.
-    let (title, folder) = match choice {
-        Choice::Slot(Which::Folder) => ("Game folder", true),
-        Choice::Slot(Which::Exe) => ("Game exe", false),
-        Choice::DataFolder => ("Data folder", true),
-        Choice::ExtraFolder => ("Extra folders", true),
+    let (title, folder, save) = match choice {
+        Choice::Slot(Which::Folder) => ("Game folder", true, false),
+        Choice::Slot(Which::Exe) => ("Game exe", false, false),
+        Choice::DataFolder => ("Data folder", true, false),
+        Choice::ExtraFolder => ("Extra folders", true, false),
         // PLACEHOLDER(copy): local mod chooser titles. Only Linux shows the page that asks.
-        Choice::ModFile => ("Choose a mod file", false),
-        Choice::ModFolder => ("Choose a mod folder", true),
+        Choice::ModFile => ("Choose a mod file", false, false),
+        Choice::ModFolder => ("Choose a mod folder", true, false),
+        // PLACEHOLDER(copy): the export and import file chooser titles.
+        Choice::ExportSave => ("Export settings", false, true),
+        Choice::SettingsFile => ("Import settings", false, false),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
+    if save {
+        dialog = dialog.set_file_name(crate::engine::list::export::FILE_NAME);
+    }
     if let Some(start_in) = start_in {
         dialog = dialog.set_directory(start_in);
     }
     let shown = panic::catch_unwind(AssertUnwindSafe(move || {
-        if folder {
+        if save {
+            dialog.save_file()
+        } else if folder {
             dialog.pick_folder()
         } else {
             dialog.pick_file()

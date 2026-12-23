@@ -1,7 +1,7 @@
 import { Size, Theme } from "theme.slint";
 import { Asking, BoxLeaving, PageTitle, Question, RailRow } from "controls.slint";
-import { MainPage, MainView, Unfolding, WholePath } from "main-page.slint";
-import { FolderBoxView, PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
+import { MainPage, MainView, Panel, Unfolding, WholePath } from "main-page.slint";
+import { ChangedQuestion, FolderBoxView, PageView, Questions, SettingsPage, SettingsView } from "settings.slint";
 import { SavesPage, SavesView } from "saves.slint";
 import { ModsPage, ModQuestions } from "mods.slint";
 import { BuildsPage } from "builds.slint";
@@ -18,10 +18,11 @@ export { BuildCardView, BuildsView } from "builds.slint";
 export { BackupView, SavesView } from "saves.slint";
 export { ModCardView, ModsView } from "mods.slint";
 export {
-    FolderBoxView, FolderView, PageView, PartView, RunView, SectionView, SettingsView, SpotView
+    ChangedRowView, FolderBoxView, FolderView, PageView, PartView, RunView, SectionView,
+    SettingsView, SpotView
 } from "settings.slint";
 export {
-    GraphicsControlKind, GraphicsRowKind, GraphicsRowView
+    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PresetFormKind
 } from "graphics.slint";
 export { Size } from "theme.slint";
 
@@ -39,7 +40,12 @@ export component AppWindow inherits Window {
     private property <PageView> page: SettingsView.page;
     private property <bool> in-settings:
         self.page == PageView.settings || self.page == PageView.logs;
-    private property <bool> asking: Question.asking != Asking.nothing || SavesView.asking;
+    /// The changed-in-game question waits for its turn: no other question and no crash panel.
+    private property <bool> shows-changed: SettingsView.changes-showing
+        && Question.asking == Asking.nothing && !SavesView.asking
+        && !(root.page == PageView.main && MainView.panel == Panel.crash);
+    private property <bool> asking: Question.asking != Asking.nothing || SavesView.asking
+        || root.shows-changed;
     /// The display the window is on, in the window's own pixels, and nothing while nobody knows
     /// it. A larger interface size grows the window no further, and the sizes on offer are those
     /// whose smallest window it has room for.
@@ -456,7 +462,8 @@ export component AppWindow inherits Window {
             }
 
             SavesPage {
-                visible: root.page == PageView.saves && Question.asking == Asking.nothing;
+                visible: root.page == PageView.saves && Question.asking == Asking.nothing
+                    && !root.shows-changed;
                 x: root.left-x;
                 y: root.top;
                 width: root.right-end - root.left-x;
@@ -482,6 +489,13 @@ export component AppWindow inherits Window {
             }
 
             ModQuestions {
+                x: questions.x;
+                y: questions.y;
+                width: questions.width;
+                height: questions.height;
+            }
+
+            if root.shows-changed: ChangedQuestion {
                 x: questions.x;
                 y: questions.y;
                 width: questions.width;

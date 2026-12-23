@@ -374,6 +374,7 @@ fn the_window_says_one_preset_for_one_computer() {
             profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
                 .map(String::from)
                 .to_vec(),
+            own: vec![false; 5],
             chosen: 1,
             reason: Reason::PickedFor {
                 card: "A graphics card".into(),

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sixstar::engine::list::{CardMaker, Lists, Size};
-use sixstar::engine::preset::{Card, Computer, graphics as preset_graphics};
+use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
     AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
     LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Progress,
@@ -157,6 +157,7 @@ pub(crate) fn full_picture(screen: Screen) -> Screen {
             profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
                 .map(String::from)
                 .to_vec(),
+            own: vec![false; 5],
             chosen: 4,
             reason: Reason::PickedFor {
                 card: "AMD Radeon RX 7900 XTX".into(),
@@ -248,7 +249,7 @@ pub(crate) fn graphics() -> GraphicsSettings {
     };
     let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
     let mut settings = GraphicsSettings::from_engine(
-        &preset_graphics(Some(preset), &computer, &changes),
+        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, &changes),
         false,
         &changes,
     );
@@ -322,6 +323,7 @@ pub(crate) fn settings(section: Section) -> Screen {
             profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
                 .map(String::from)
                 .to_vec(),
+            own: vec![false; 5],
             chosen: 4,
             reason: Reason::PickedFor {
                 card: "Radeon RX 7900 XTX".into(),

@@ -87,7 +87,7 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod }
+export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset }
 
 export global Question {
     in-out property <Asking> asking;
@@ -97,6 +97,8 @@ export global Question {
     in-out property <string> build-name;
     in-out property <string> build-consent;
     in-out property <int> mod-request;
+    /// The own preset that a delete question names.
+    in-out property <string> preset-name;
     callback discard-mod(int);
 
     public function discard-selection() {
@@ -220,6 +222,8 @@ export component Control {
     private property <length> ring-reach: self.ring-gap + self.ring-border;
 
     callback activated();
+    /// The keyboard came to it, whatever brought it there.
+    callback came();
 
     /// Takes the keyboard from the press that led here: with a ring after a key, without one
     /// after a click.
@@ -229,11 +233,14 @@ export component Control {
     }
 
     /// A list that keeps only the rows in view asks this control to take the keyboard; the row
-    /// is made before that, so the call comes from its `init`.
+    /// may be made only then, so the call comes from its `init`.
     in property <bool> wanted;
     init => {
         if (self.wanted) {
             self.take-focus();
+            // `changed has-focus` starts to watch after `init`, and never sees this one.
+            BoxLeaving.arrive();
+            root.came();
         }
     }
     changed wanted => {
@@ -250,6 +257,7 @@ export component Control {
                 self.absolute-position.x,
                 self.absolute-position.y + self.ring-y - self.ring-reach,
                 self.ring-height + 2 * self.ring-reach);
+            root.came();
         }
     }
 
@@ -289,6 +297,8 @@ export component Control {
         y: -root.focus-box-margin;
         width: root.focus-box-width + 2 * root.focus-box-margin;
         height: root.focus-box-height + 2 * root.focus-box-margin;
+        // It lies over the control: a click it took for itself would never reach `touch`.
+        focus-on-click: false;
         enabled: root.usable;
         focus-lost(reason) => {
             if (reason != FocusReason.window-activation) {
@@ -413,6 +423,61 @@ export component TextBox inherits Rectangle {
         edited => {
             root.edited();
         }
+    }
+}
+
+/// A box to type one line into.
+export component Field inherits Rectangle {
+    in property <string> name;
+    /// What stands in the box when it is made.
+    in property <string> initial: "";
+    out property <string> text: input.text;
+
+    callback accepted();
+    /// The person changed its text.
+    callback edited();
+
+    height: 26 * Size.px;
+    border-width: Size.edge;
+    border-radius: 2 * Size.px;
+    border-color: input.has-focus ? Theme.white
+        : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
+    background: Theme.field;
+
+    animate border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    // Around the box to type in, so that it sees the pointer over it too.
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+
+        input := TextBox {
+            x: 8 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            name: root.name;
+            text: root.initial;
+            accepted => {
+                root.accepted();
+            }
+            edited => {
+                root.edited();
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    FocusSpot.reveal(
+                        self.absolute-position.x, self.absolute-position.y, self.height);
+                }
+            }
+        }
+    }
+
+    public function focus-it() {
+        input.focus();
+    }
+
+    /// Puts the keyboard in the box, with its text selected.
+    public function take-typing() {
+        input.take-typing();
     }
 }
 

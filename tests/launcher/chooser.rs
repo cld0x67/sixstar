@@ -20,6 +20,7 @@ use sixstar::ui::{
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
+use zbus::names::MemberName;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 use crate::{FakeCheck, Home, Run, Setup};
@@ -97,9 +98,11 @@ pub(crate) enum Answer {
 /// What the test's portal was asked.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Asked {
+    pub(crate) method: String,
     pub(crate) title: String,
     pub(crate) directory: bool,
     pub(crate) current_folder: Option<Vec<u8>>,
+    pub(crate) current_name: Option<String>,
 }
 
 /// Owns the portal's name on `bus` and answers every choice with `answer`.
@@ -129,11 +132,8 @@ fn serve(
     for message in messages {
         let Ok(message) = message else { return };
         let header = message.header();
-        if header.message_type() != Type::MethodCall
-            || header
-                .member()
-                .is_none_or(|member| member.as_str() != "OpenFile")
-        {
+        let method = header.member().map_or_default(MemberName::as_str);
+        if header.message_type() != Type::MethodCall || !matches!(method, "OpenFile" | "SaveFile") {
             continue;
         }
         let (_parent, title, options): (String, String, HashMap<String, OwnedValue>) =
@@ -160,10 +160,13 @@ fn serve(
         let current_folder = options
             .get("current_folder")
             .and_then(|value| Vec::<u8>::try_from(value.try_clone().ok()?).ok());
+        let current_name = text("current_name");
         drop(asked.send(Asked {
+            method: method.to_owned(),
             title,
             directory,
             current_folder,
+            current_name,
         }));
         let chosen = |uri: &String| (0, HashMap::from([("uris", Value::from(vec![uri.clone()]))]));
         let (code, results): (u32, HashMap<&str, Value<'_>>) = match answer {
@@ -212,9 +215,11 @@ fn a_folder_is_chosen_in_the_portals_window() {
     assert_eq!(
         asked.recv().expect("the portal was asked"),
         Asked {
+            method: "OpenFile".to_owned(),
             title: "Game folder".to_owned(),
             directory: true,
             current_folder: Some(b"/mnt\0".to_vec()),
+            current_name: None,
         }
     );
 }
@@ -231,9 +236,11 @@ fn an_exe_is_chosen_as_a_file_and_a_closed_window_chooses_nothing() {
     assert_eq!(
         asked.recv().expect("the portal was asked"),
         Asked {
+            method: "OpenFile".to_owned(),
             title: "Game exe".to_owned(),
             directory: false,
             current_folder: None,
+            current_name: None,
         }
     );
 }
@@ -539,6 +546,50 @@ fn without_a_portal_the_path_is_typed_and_searched_from() {
         Slot::Filled {
             path: game,
             origin: Origin::FoundInside
+        }
+    );
+}
+
+/// W9-a, W9-b: the save dialog asks the portal's SaveFile with larp's file name suggested, and
+/// the import chooser its OpenFile.
+#[test]
+fn export_asks_the_portal_to_save_with_the_larp_file_name() {
+    let home = Home::new("portal-settings-file");
+    let bus = Bus::start(&home.root);
+    let asked = portal(
+        &bus,
+        Answer::InTurn(vec![
+            "file:///mnt/out.ini".to_owned(),
+            "file:///mnt/in.ini".to_owned(),
+        ]),
+    );
+    let portal = Portal::at(bus.address.clone());
+    assert_eq!(
+        portal.choose(Choice::ExportSave, None).expect("a choice"),
+        Some(PathBuf::from("/mnt/out.ini"))
+    );
+    assert_eq!(
+        asked.recv().expect("the portal was asked"),
+        Asked {
+            method: "SaveFile".to_owned(),
+            title: "Export settings".to_owned(),
+            directory: false,
+            current_folder: None,
+            current_name: Some("larp-settings-export.ini".to_owned()),
+        }
+    );
+    assert_eq!(
+        portal.choose(Choice::SettingsFile, None).expect("a choice"),
+        Some(PathBuf::from("/mnt/in.ini"))
+    );
+    assert_eq!(
+        asked.recv().expect("the portal was asked"),
+        Asked {
+            method: "OpenFile".to_owned(),
+            title: "Import settings".to_owned(),
+            directory: false,
+            current_folder: None,
+            current_name: None,
         }
     );
 }

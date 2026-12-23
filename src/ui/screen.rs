@@ -7,9 +7,8 @@ use std::time::SystemTime;
 
 use super::saves::{SaveAction, SavesPage};
 use super::words;
-use crate::engine::list::{
-    Control as SettingControl, DefaultValue, F10, Heading, Source as ListSource,
-};
+use crate::engine::list::{Control as SettingControl, DefaultValue, F10, Heading};
+use crate::engine::preset::{PresetOrigin, PresetSource};
 
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +47,8 @@ pub struct Screen {
     pub last_game: Option<String>,
     /// Why the backup after the last game failed, beside how that game ended.
     pub no_backup: Option<String>,
+    /// The question about larp settings changed in the game or another program.
+    pub changes: Box<ChangesQuestion>,
 }
 
 impl Default for Screen {
@@ -74,8 +75,31 @@ impl Default for Screen {
             crash: CrashNews::default(),
             last_game: None,
             no_backup: None,
+            changes: Box::default(),
         }
     }
+}
+
+/// The question about settings changed in the game: each changed option and whether it can be
+/// answered now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangesQuestion {
+    pub showing: bool,
+    /// Keep or go back is being carried out.
+    pub busy: bool,
+    /// Why the last answer could not be carried out.
+    pub problem: Option<String>,
+    pub rows: Vec<ChangedOption>,
+}
+
+/// One option whose value in larp's file differs from SixStar's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangedOption {
+    pub label: String,
+    /// SixStar's value, as the person reads it.
+    pub sixstar: String,
+    /// The value in larp's file, as the person reads it.
+    pub game: String,
 }
 
 /// What is known of a crash.
@@ -670,9 +694,44 @@ pub struct AdvancedSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GraphicsSettings {
     pub rows: Vec<GraphicsRow>,
-    /// Every value a row can show, with its changed mark, for the width of the value column.
-    pub values: Vec<String>,
+    /// Every value a picker can show, with its changed mark, for the width of their value column.
+    pub picker_values: Vec<String>,
+    /// The same for the sliders, whose values are shorter and stand right behind the track.
+    pub slider_values: Vec<String>,
     pub changed: bool,
+    /// The chosen preset is the person's own, by name.
+    pub own: Option<String>,
+    /// Single changes over the preset are open.
+    pub has_changes: bool,
+    /// The settings cannot be opened now: the card's actions are off.
+    pub locked: bool,
+    /// The form that stands in the preset card's place.
+    pub form: Option<GraphicsForm>,
+    /// A sentence under the preset card about the last export or import.
+    pub notice: Option<GraphicsNotice>,
+}
+
+/// The form in the preset card's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphicsForm {
+    /// The name of a new set of settings.
+    Save { refused: Option<String> },
+    /// A new name for the own preset `from`.
+    Rename {
+        from: String,
+        refused: Option<String>,
+    },
+    /// No desktop dialog opened for an export, so the path is typed for `why`.
+    ExportPath { why: String },
+    /// No desktop dialog opened for an import, so the path is typed for `why`.
+    ImportPath { why: String },
+}
+
+/// A sentence under the preset card, in the error colour when it reports a refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphicsNotice {
+    pub text: String,
+    pub failed: bool,
 }
 
 /// One line of the Graphics page: a group heading, a sentence over an untested group, or an option.
@@ -774,17 +833,24 @@ impl GraphicsSettings {
             names.insert(row.name);
             rows.push(option_row(row, hdr, &graphics.launch.unusable));
         }
+        let own_origin = graphics.launch.origin == PresetOrigin::Own;
         for change in &graphics.launch.unusable {
             if names.contains(change.name.as_str()) || change.name == "profile" {
                 continue;
             }
             let mut extra = text_row(GraphicsKind::Option, change.name.clone());
-            words::source(Source::Person).clone_into(&mut extra.line);
+            let from_person = changes.contains_key(&change.name);
+            let source = if from_person || !own_origin {
+                Source::Person
+            } else {
+                Source::Own
+            };
+            words::source(source).clone_into(&mut extra.line);
             extra.problem = Some(words::unusable_change(&change.name));
             extra.name.clone_from(&change.name);
             extra.value = changes.get(&change.name).cloned().unwrap_or_default();
             extra.changed = true;
-            extra.source = Some(Source::Person);
+            extra.source = Some(source);
             rows.push(extra);
         }
         let focusable: Vec<usize> = rows
@@ -805,31 +871,35 @@ impl GraphicsSettings {
                 .get(at + 1)
                 .map_or(-1, |&row| i32::try_from(row).unwrap_or(-1));
         }
-        let mut values: BTreeSet<String> = BTreeSet::new();
-        for row in &rows {
-            if row.kind != GraphicsKind::Option
-                || (row.control == GraphicsControl::None && !row.proton)
-            {
-                continue;
-            }
-            for choice in &row.choices {
-                let display = display_value(choice);
-                values.insert(display.clone());
-                // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
-                values.insert(format!("{display} *"));
-            }
-            if !row.value.is_empty() {
-                values.insert(row.value.clone());
-                // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
-                values.insert(format!("{} *", row.value));
-            }
-        }
         Self {
+            picker_values: column_values(&rows, GraphicsControl::Picker),
+            slider_values: column_values(&rows, GraphicsControl::Slider),
             rows,
-            values: values.into_iter().collect(),
             changed: false,
+            own: None,
+            has_changes: !changes.is_empty(),
+            locked: false,
+            form: None,
+            notice: None,
         }
     }
+}
+
+/// Every value the rows with this control can show, each once and with its changed mark.
+fn column_values(rows: &[GraphicsRow], control: GraphicsControl) -> Vec<String> {
+    let values: BTreeSet<String> = rows
+        .iter()
+        .filter(|row| row.control == control)
+        .flat_map(|row| {
+            row.choices
+                .iter()
+                .map(|choice| display_value(choice))
+                .chain([row.value.clone()])
+        })
+        // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
+        .map(|value| format!("{value} *"))
+        .collect();
+    values.into_iter().collect()
 }
 
 fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
@@ -981,10 +1051,11 @@ fn is_untested(heading: Heading) -> bool {
     )
 }
 
-fn source_of(source: ListSource) -> Source {
+fn source_of(source: PresetSource) -> Source {
     match source {
-        ListSource::Larp => Source::Larp,
-        ListSource::Measured => Source::Measured,
+        PresetSource::Larp => Source::Larp,
+        PresetSource::Measured => Source::Measured,
+        PresetSource::Own => Source::Own,
     }
 }
 
@@ -1082,6 +1153,8 @@ pub enum Source {
     Measured,
     /// Changed by the person.
     Person,
+    /// Saved in a preset of the person's own.
+    Own,
     /// Neither the preset nor the person sets it: larp's own default.
     Default,
     /// The Proton page's switches decide this option.
@@ -1399,6 +1472,8 @@ impl Access {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {
     pub profiles: Vec<String>,
+    /// Which of `profiles` the person saved themselves, in the same order.
+    pub own: Vec<bool>,
     /// Index into `profiles`; one past the end stands for the last.
     pub chosen: usize,
     pub reason: Reason,
@@ -1493,6 +1568,34 @@ pub enum Event {
     CancelLauncher,
     /// Sets the option `name` of the table of settings to `value`, as the person's single change.
     SetGraphics(String, String),
+    /// Opens the form that saves the current settings as an own preset.
+    OpenSavePreset,
+    /// Opens the form that renames the chosen own preset.
+    OpenRenamePreset,
+    /// The person typed in the preset name field.
+    PresetNameEdited,
+    /// The form's SAVE or Enter: a new preset's name, or its new name when renaming.
+    SubmitPreset(String),
+    /// The form's CANCEL or Escape.
+    ClosePresetForm,
+    /// Saves the current settings into the chosen own preset.
+    UpdatePreset,
+    /// Deletes the own preset named, after the person confirmed it.
+    DeletePreset(String),
+    /// Opens the desktop's save dialog for an export.
+    Export,
+    /// Opens the desktop's file chooser for an import.
+    Import,
+    /// A path typed for an export where no desktop dialog opened.
+    ExportPath(String),
+    /// A path typed for an import where no desktop dialog opened.
+    ImportPath(String),
+    /// Stops asking about settings changed in the game until the next game or opening.
+    DismissChanges,
+    /// Keeps the values larp's settings files hold as the person's changes.
+    KeepChanges,
+    /// Writes SixStar's values back over the values larp's settings files hold.
+    RestoreChanges,
     /// `true` only after the person confirmed it.
     SandboxOff(bool),
     /// Index into [`INTERFACE_SIZES`].
@@ -1527,4 +1630,8 @@ pub enum Choice {
     ExtraFolder,
     ModFile,
     ModFolder,
+    /// The desktop's save dialog for larp's settings export.
+    ExportSave,
+    /// The desktop's file chooser for a larp settings file to import.
+    SettingsFile,
 }

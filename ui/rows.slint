@@ -38,7 +38,13 @@ export component Row inherits Rectangle {
     /// How loud the words are: the label's weight and the quiet line's size.
     in property <int> label-weight: 400;
     in property <length> line-size: Size.at(12, 13);
+    /// The two lines stand close together, for a long list of low rows, and their letters stand
+    /// in the middle between the hairlines.
+    in property <bool> snug;
     private property <length> words-width: self.width - self.controls-width;
+    // Under 1: a text's height is rounded up to a whole pixel, and a line of exactly 18 comes out
+    // as 18 at one display scale and as 19 at another.
+    private property <float> snug-factor: 0.99;
 
     /// What its words need, and at least `least-height`.
     out property <length> needed-height:
@@ -48,7 +54,10 @@ export component Row inherits Rectangle {
 
     words := VerticalLayout {
         x: 0;
-        y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+        // Letters hang low in the box of their line: a snug pair takes the pixel above the middle.
+        y: root.snug
+            ? floor((parent.height - hairline.height - self.height) / 2px) * 1px
+            : round((parent.height - self.height) / (2 * Size.px)) * Size.px;
         width: root.words-width;
         height: self.preferred-height;
         spacing: root.words-gap;
@@ -57,23 +66,26 @@ export component Row inherits Rectangle {
             text: root.label;
             wrap: root.label-wrap;
             font-weight: root.label-weight;
+            line-height-factor: root.snug ? root.snug-factor : 19 / 18;
         }
 
         if root.line != "": Line {
             text: root.line;
             font-size: root.line-size;
+            line-height-factor: root.snug ? root.snug-factor : 17 / 15.6;
         }
 
         if root.problem != "": Line {
             text: root.problem;
             font-size: root.line-size;
+            line-height-factor: root.snug ? root.snug-factor : 17 / 15.6;
             color: Theme.error;
         }
     }
 
     @children
 
-    Hairline {
+    hairline := Hairline {
         visible: !root.last;
         y: parent.height - self.height;
         strength: 18%;
