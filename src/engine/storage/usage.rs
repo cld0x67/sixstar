@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path};
 
 use crate::engine::builds;
-use crate::engine::fetch::Package;
+use crate::engine::fetch::{Package, Sha256};
 use crate::engine::hardware::Card;
 use crate::engine::setup;
 use crate::engine::state::{self, Settings};
@@ -29,7 +29,7 @@ const PACKAGES: [&str; 3] = ["larp", "sdl3", "sixstar"];
 /// Why the files of a start cannot be told.
 pub(super) enum Failure {
     NoList,
-    Usage(setup::FilesError),
+    Usage(builds::StartError),
 }
 
 impl Failure {
@@ -146,12 +146,14 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
 
     let mut builds = BTreeMap::new();
     let mut installed = Vec::new();
+    let mut known: Vec<Sha256> = Vec::new();
     let listed = updates.with_lists(|lists| lists.current().builds.clone());
     for build in &listed {
         let key = builds::Source::of(build).key();
         let Ok(folder) = builds::folder_name(build, key) else {
             continue;
         };
+        known.push(key);
         match builds::installed_state(data_folder, build) {
             Ok(Some(found)) => {
                 let parsed = build_slot(data_folder, &found.root);
@@ -199,6 +201,10 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         }
     }
     #[cfg(target_os = "linux")]
+    if let Some(found) = &chosen {
+        known.push(found.source);
+    }
+    #[cfg(target_os = "linux")]
     if let Some(found) = chosen
         && let Some((folder, slot)) = build_slot(data_folder, &found.root)
         && !builds.contains_key(&folder)
@@ -209,6 +215,30 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             id: found.id.clone(),
             name: found.id.clone(),
             version: found.version.clone(),
+        });
+        builds.insert(
+            folder,
+            BuildFolder {
+                slot: Some(slot),
+                installed: true,
+            },
+        );
+    }
+    // Installations no list or setting names any more, such as a larp from a repository link the
+    // person removed: still theirs, named with their size and removed as any build is.
+    for leftover in builds::unlisted(data_folder, &known) {
+        let Some((folder, slot)) = build_slot(data_folder, &leftover.installed.root) else {
+            continue;
+        };
+        if builds.contains_key(&folder) {
+            continue;
+        }
+        installed.push(BuildRow {
+            folder: folder.clone(),
+            slot: slot.clone(),
+            id: leftover.build.id,
+            name: leftover.build.name,
+            version: leftover.installed.version,
         });
         builds.insert(
             folder,
@@ -254,50 +284,22 @@ fn recommended_choices(settings: &Settings) -> Settings {
     recommended
 }
 
-#[cfg(target_os = "linux")]
 fn current_files(
     updates: &Updates,
     card: Option<&Card>,
     settings: &Settings,
     data_folder: &Path,
-) -> Result<setup::Files, setup::FilesError> {
-    setup::Files::for_start_chosen(updates, card, settings, data_folder)
+) -> Result<setup::Files, builds::StartError> {
+    builds::start_files(updates, card, settings, data_folder)
 }
 
-#[cfg(windows)]
-fn current_files(
-    updates: &Updates,
-    card: Option<&Card>,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Result<setup::Files, setup::FilesError> {
-    let _ = data_folder;
-    setup::Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)
-}
-
-#[cfg(target_os = "linux")]
 fn before_files(
     updates: &Updates,
     card: Option<&Card>,
     settings: &Settings,
     data_folder: &Path,
-) -> Result<Option<setup::Files>, setup::FilesError> {
-    match setup::Files::for_start_before(updates, card, settings, data_folder) {
-        None => Ok(None),
-        Some(Ok(files)) => Ok(Some(files)),
-        Some(Err(error)) => Err(error),
-    }
-}
-
-#[cfg(windows)]
-fn before_files(
-    updates: &Updates,
-    card: Option<&Card>,
-    settings: &Settings,
-    data_folder: &Path,
-) -> Result<Option<setup::Files>, setup::FilesError> {
-    let _ = data_folder;
-    match setup::Files::for_start_before(updates, card, &settings.sources) {
+) -> Result<Option<setup::Files>, builds::StartError> {
+    match builds::start_files_before(updates, card, settings, data_folder) {
         None => Ok(None),
         Some(Ok(files)) => Ok(Some(files)),
         Some(Err(error)) => Err(error),
