@@ -27,8 +27,8 @@ use crate::engine::list::{Accepted, CardMaker, List, Lists, Refused, is_host_bas
 pub use install::{Installation, PackageManager, Running, Unclear};
 pub use launcher::{Got, LauncherError, download_folder};
 pub use replace::{
-    CleanError, LauncherOffer, RelaunchError, ReplaceError, ReplaceStep, Replaced, RetireError,
-    first_usable_state, relaunch, window_started,
+    CleanError, LauncherOffer, RelaunchError, ReplaceError, ReplaceProgress, ReplaceStep, Replaced,
+    RetireError, SwapGate, can_relaunch, first_usable_state, relaunch, window_started,
 };
 pub use versions::{Before, NotSaved, Offer, Part, Use};
 
@@ -310,6 +310,31 @@ impl Updates {
     #[cfg(test)]
     pub(crate) fn set_door(&self, door: std::net::SocketAddr) {
         let _ = self.shared.door.set(door);
+    }
+
+    /// Starts like [`Updates::start_with_hosts`], also letting the launcher's replacement download
+    /// from the local stand-in server at `door`: for the window's own tests of a replacement.
+    #[cfg(test)]
+    pub(crate) fn start_through_door(
+        lists: Lists,
+        folder: &Path,
+        maker: Option<CardMaker>,
+        daily: bool,
+        personal_hosts: Vec<String>,
+        door: std::net::SocketAddr,
+        told: impl FnMut(Event) + Send + 'static,
+    ) -> io::Result<Self> {
+        let updates = Self::start_with(
+            lists,
+            folder,
+            maker,
+            daily,
+            false,
+            (personal_hosts, Pace::RELEASED, Conduct::through(door)),
+            told,
+        )?;
+        updates.set_door(door);
+        Ok(updates)
     }
 
     /// Reads the list and the versions again, which another window may have changed since: nothing

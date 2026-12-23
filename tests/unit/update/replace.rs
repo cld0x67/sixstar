@@ -19,12 +19,16 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
+use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::digest;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::engine::fetch::{Cancel, Conduct, Sha256};
+use crate::engine::fetch::{Cancel, Conduct, FetchError, Sha256};
 use crate::engine::list::{CardMaker, Lists};
 use crate::engine::state::{DataFolder, Folders, Settings, State};
 use crate::engine::update::CleanError;
@@ -35,7 +39,7 @@ use crate::engine::update::replace::{flush_file, flush_folder};
 use crate::engine::update::versions::OWN_VERSION;
 use crate::engine::update::{
     Event, Installation, LauncherError, LauncherOffer, RelaunchError, ReplaceError, Replaced,
-    RetireError, Running, Unclear, Updates, first_usable_state, relaunch, window_started,
+    RetireError, Running, SwapGate, Unclear, Updates, first_usable_state, relaunch, window_started,
 };
 
 const ROOT: &str = "SIXSTAR_UPDATE_ROOT";
@@ -342,9 +346,14 @@ impl Stage {
 
     fn replace_running(&self, running: &Running) -> Result<Replaced, ReplaceError> {
         let (state, data) = self.judged();
-        let result =
-            self.updates
-                .replace_self(running, &data, &self.offer, &Cancel::default(), &mut |_| {});
+        let result = self.updates.replace_self(
+            running,
+            &data,
+            &self.offer,
+            &Cancel::default(),
+            &SwapGate::default(),
+            &mut |_| {},
+        );
         drop((data, state));
         result
     }
@@ -610,14 +619,31 @@ fn a_click_replaces_the_file_with_the_signed_bytes_and_keeps_the_old_one_as_a_ba
     assert_eq!(stage.host.paths(), vec![format!("/{}", server_name())]);
 }
 
+/// A second click after the swap finds the listed update in place. The record and the backup of the
+/// first one stay as they are: only that record names the backup. A record of another update is not
+/// overwritten either, and then nothing is offered to start.
 #[test]
-fn a_second_click_after_the_swap_is_refused_and_leaves_the_new_file_alone() {
+fn a_second_click_after_the_swap_keeps_the_first_ones_record_and_backup() {
     let stage = Stage::new("replace-twice");
     let place = &stage.place;
     let old_running = stage.running();
     stage.replace_running(&old_running).unwrap();
     let new_bytes = fs::read(&place.launcher).unwrap();
     let backup_before = fs::read(place.backup_path()).unwrap();
+    let first = the_record(&place.config);
+    let again = stage.replace_running(&old_running);
+    assert!(
+        matches!(&again, Err(ReplaceError::AlreadyReplaced { path, .. }) if path == &place.launcher),
+        "{again:?}"
+    );
+    assert_eq!(the_record(&place.config), first);
+
+    let other = record::Record {
+        new_version: "0.1.5".to_owned(),
+        new_sha256: sha256(b"another update"),
+        ..first
+    };
+    record::write(&place.config, &other).unwrap();
     let again = stage.replace_running(&old_running);
     assert!(
         matches!(
@@ -631,9 +657,9 @@ fn a_second_click_after_the_swap_is_refused_and_leaves_the_new_file_alone() {
         ),
         "{again:?}"
     );
+    assert_eq!(the_record(&place.config), other);
     assert_eq!(fs::read(&place.launcher).unwrap(), new_bytes);
     assert_eq!(fs::read(place.backup_path()).unwrap(), backup_before);
-    assert!(place.record_file().exists());
     assert_eq!(place.entries().len(), 2);
     assert_eq!(stage.host.paths().len(), 1);
 }
@@ -680,10 +706,14 @@ fn a_newer_list_that_names_the_same_file_still_replaces() {
     assert!(now.serial > saved.serial);
     let running = stage.running();
     let (state, data) = stage.judged();
-    let result =
-        stage
-            .updates
-            .replace_self(&running, &data, &saved, &Cancel::default(), &mut |_| {});
+    let result = stage.updates.replace_self(
+        &running,
+        &data,
+        &saved,
+        &Cancel::default(),
+        &SwapGate::default(),
+        &mut |_| {},
+    );
     drop((data, state));
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(fs::read(&stage.place.launcher).unwrap(), stage.new_bytes);
@@ -861,6 +891,7 @@ fn wrong_bytes_from_the_host_or_the_disk_leave_the_old_file_and_remove_what_the_
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -896,6 +927,7 @@ fn a_file_replaced_at_the_path_while_downloading_is_left_and_the_run_leaves_no_l
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -932,6 +964,7 @@ fn a_file_replaced_at_the_path_before_the_swap_keeps_the_old_backup_and_the_fore
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -955,6 +988,90 @@ fn a_file_replaced_at_the_path_before_the_swap_keeps_the_old_backup_and_the_fore
         assert!(!place.backup_path().exists());
         assert!(!place.record_file().exists());
     }
+}
+
+/// A file at the path that is the listed update when another launcher put it there is told apart
+/// from a foreign file: nothing is downloaded or swapped, the record names it for Relaunch, and
+/// Relaunch starts it.
+#[test]
+fn a_file_that_is_the_listed_update_already_is_told_apart_and_relaunch_starts_it() {
+    let marker_root = Scratch::new("already-listed-marker");
+    let marker = marker_root.path().join("started.txt");
+    let new_bytes = started_script(&marker);
+
+    // Before the click: the other window had already put the listed update at the path.
+    let stage = Stage::with_new("already-listed-before", &new_bytes);
+    let place = &stage.place;
+    let running = stage.running();
+    fs::remove_file(&place.launcher).unwrap();
+    fs::write(&place.launcher, &new_bytes).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&place.launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = stage.replace_running(&running);
+    assert!(
+        matches!(
+            &result,
+            Err(ReplaceError::AlreadyReplaced { path, version })
+                if path == &place.launcher && version == "0.2.0"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(
+        stage.host.paths(),
+        Vec::<String>::new(),
+        "nothing was downloaded"
+    );
+    assert!(place.record_file().exists(), "the record for Relaunch");
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    relaunch(&place.config).expect("start the listed update");
+    assert!(wait_for(&marker).contains("new"));
+    drop(stage);
+
+    // During the download: the other window's swap landed before this one looked again.
+    let marker = marker_root.path().join("started-during.txt");
+    let new_bytes = started_script(&marker);
+    let stage = Stage::with_new("already-listed-during", &new_bytes);
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let launcher = place.launcher.clone();
+    let result = hook::during(
+        move |step, _| {
+            if step == Step::Downloaded {
+                fs::remove_file(&launcher)?;
+                fs::write(&launcher, &new_bytes)?;
+                #[cfg(unix)]
+                fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))?;
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &Cancel::default(),
+                &SwapGate::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    assert!(
+        matches!(
+            &result,
+            Err(ReplaceError::AlreadyReplaced { path, version })
+                if path == &place.launcher && version == "0.2.0"
+        ),
+        "{result:?}"
+    );
+    assert_eq!(stage.host.paths().len(), 1);
+    assert!(place.record_file().exists(), "the record for Relaunch");
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    relaunch(&place.config).expect("start the listed update");
+    assert!(wait_for(&marker).contains("new"));
+    drop(stage);
+    drop(marker_root);
 }
 
 #[cfg(unix)]
@@ -1005,6 +1122,7 @@ fn a_folder_that_loses_its_write_permission_leaves_the_old_file_and_its_reasons(
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1042,6 +1160,7 @@ fn a_folder_that_loses_its_write_permission_leaves_the_old_file_and_its_reasons(
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1112,6 +1231,7 @@ fn a_temporary_file_replaced_before_the_swap_is_not_installed_and_is_left_alone(
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1151,6 +1271,7 @@ fn a_failed_swap_removes_the_temporary_and_backup_and_keeps_the_old_file() {
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1186,6 +1307,7 @@ fn without_hard_links_a_checked_copy_holds_the_backup() {
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1221,6 +1343,7 @@ fn a_failed_second_rename_puts_the_old_file_back() {
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1235,6 +1358,140 @@ fn a_failed_second_rename_puts_the_old_file_back() {
     assert_eq!(place.entries(), vec![app_name().to_owned()]);
     assert!(!place.record_file().exists());
     assert!(!place.backup_path().exists());
+}
+
+/// Windows: a scanner that still holds the just moved old file refuses the put-back for a moment;
+/// the put-back waits and the old launcher returns to its path.
+#[cfg(windows)]
+#[test]
+fn a_held_old_file_is_waited_for_when_it_is_put_back() {
+    let stage = Stage::new("swap-held");
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let held: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
+    let (opened, open_rx) = mpsc::channel::<()>();
+    let waiting = Arc::clone(&held);
+    let releaser = thread::spawn(move || {
+        if open_rx.recv().is_err() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(200));
+        let file = waiting.lock().unwrap().take();
+        drop(file);
+    });
+    let opening = Arc::clone(&held);
+    let result = hook::during(
+        move |step, path| {
+            if step == Step::Aside {
+                let file = fs::OpenOptions::new().read(true).share_mode(0).open(path)?;
+                *opening.lock().unwrap() = Some(file);
+                let _ = opened.send(());
+            }
+            if step == Step::SecondSwap {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &Cancel::default(),
+                &SwapGate::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    releaser.join().expect("the releaser");
+    assert!(
+        matches!(&result, Err(ReplaceError::NotWritable { .. })),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert_eq!(run_launcher(&place.launcher), "old");
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    assert!(!place.record_file().exists());
+    assert!(!place.backup_path().exists());
+}
+
+#[test]
+fn a_cancel_stops_the_replacement_until_the_swap_begins() {
+    let stage = Stage::new("cancel-before-swap");
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let cancel = Cancel::default();
+    let stopped = cancel.clone();
+    let result = hook::during(
+        move |step, _| {
+            if step == Step::BeforeSwap {
+                stopped.cancel();
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &cancel,
+                &SwapGate::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    assert!(
+        matches!(
+            &result,
+            Err(ReplaceError::Download(source))
+                if matches!(
+                    source.as_ref(),
+                    LauncherError::Fetch {
+                        source: FetchError::Cancelled,
+                        ..
+                    }
+                )
+        ),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert_eq!(place.entries(), vec![app_name().to_owned()]);
+    assert!(!place.record_file().exists());
+
+    // A cancel once the swap has happened changes nothing.
+    let stage = Stage::new("cancel-after-swap");
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let cancel = Cancel::default();
+    let late = cancel.clone();
+    let result = hook::during(
+        move |step, _| {
+            if step == Step::Swapped {
+                late.cancel();
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &cancel,
+                &SwapGate::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
+    assert_eq!(fs::read(place.backup_path()).unwrap(), script("old"));
+    assert!(place.record_file().exists());
 }
 
 #[test]
@@ -1297,6 +1554,7 @@ fn stops_at_a_step() {
                 &data_folder,
                 &offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
         },
@@ -1468,6 +1726,7 @@ fn fills_a_launcher_folder() {
         &data_folder,
         &offer,
         &Cancel::default(),
+        &SwapGate::default(),
         &mut |_| {},
     );
     assert!(
@@ -1585,6 +1844,101 @@ fn a_backup_that_is_a_second_name_of_the_file_at_the_path_is_removed_with_its_re
     assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
 }
 
+/// Another window swaps the listed update in between this run's check of the path and its hard
+/// link: the backup is a second name of the new file, and the first usable state still removes it.
+#[cfg(not(windows))]
+#[test]
+fn a_backup_linked_to_the_swapped_in_file_is_removed_at_the_first_usable_state() {
+    let stage = Stage::new("linked-new-backup");
+    let place = &stage.place;
+    let running = stage.running();
+    let (state, data) = stage.judged();
+    let elsewhere = place.scratch.path().join("elsewhere");
+    let path = place.launcher.clone();
+    let result = hook::during(
+        move |step, _| {
+            if step == Step::Linked {
+                write_launcher(&elsewhere, "new");
+                fs::rename(&elsewhere, &path)?;
+            }
+            Ok(())
+        },
+        || {
+            stage.updates.replace_self(
+                &running,
+                &data,
+                &stage.offer,
+                &Cancel::default(),
+                &SwapGate::default(),
+                &mut |_| {},
+            )
+        },
+    );
+    drop((data, state));
+    assert!(
+        matches!(&result, Err(ReplaceError::AlreadyReplaced { .. })),
+        "{result:?}"
+    );
+    assert!(place.record_file().exists());
+    assert_eq!(fs::read(place.backup_path()).unwrap(), stage.new_bytes);
+    let new_running = Running::at(&place.launcher).expect("the swapped in file");
+    assert!(matches!(
+        new_running.installation(),
+        Installation::Unclear {
+            reason: Unclear::Linked,
+            ..
+        }
+    ));
+    first_usable_state(&place.config, &new_running).expect("the second name is no foreign file");
+    assert!(!place.backup_path().exists());
+    assert!(!place.record_file().exists());
+    assert_eq!(fs::read(&place.launcher).unwrap(), stage.new_bytes);
+    assert_eq!(
+        Running::at(&place.launcher).unwrap().installation(),
+        Installation::Replaceable {
+            path: place.launcher.clone()
+        }
+    );
+}
+
+/// A record whose folder is away for one start stays; when the folder comes back the next start
+/// cleans what the stopped run left.
+#[test]
+fn a_record_whose_folder_is_away_stays_until_the_folder_is_back() {
+    let stage = Stage::new("folder-away");
+    let place = &stage.place;
+    let record = stopped_record(place);
+    fs::copy(&place.launcher, place.backup_path()).unwrap();
+    fs::write(place.temp_path(), b"partial new bytes").unwrap();
+    record::write(&place.config, &record).unwrap();
+    let elsewhere = place.scratch.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let other = elsewhere.join(app_name());
+    write_launcher(&other, "other");
+    let running = Running::at(&other).expect("another SixStar's running file");
+    let away = place.scratch.path().join("away");
+    fs::rename(&place.app, &away).unwrap();
+    let after = window_started(&place.config, &running).expect("the start leaves the record alone");
+    assert_eq!(after.path(), running.path());
+    assert!(place.record_file().exists());
+    assert_eq!(
+        fs::read(away.join(place.backup_name())).unwrap(),
+        script("old")
+    );
+    fs::rename(&away, &place.app).unwrap();
+    window_started(&place.config, &running).expect("the next start cleans the stopped run");
+    assert_eq!(fs::read(&place.launcher).unwrap(), script("old"));
+    assert!(!place.backup_path().exists());
+    assert!(!place.temp_path().exists());
+    assert!(!place.record_file().exists());
+    assert_eq!(
+        Running::at(&place.launcher).unwrap().installation(),
+        Installation::Replaceable {
+            path: place.launcher.clone()
+        }
+    );
+}
+
 #[cfg(not(windows))]
 #[test]
 fn a_stopped_run_whose_temporary_was_deleted_by_hand_still_cleans_its_linked_backup() {
@@ -1631,10 +1985,14 @@ fn a_new_replacement_while_a_backup_stays_keeps_the_oldest_one_that_worked() {
     let offer = stage.next_offer("0.3.0", 12, &newest);
     let running = Running::at(&place.launcher).unwrap();
     let (state, data) = stage.judged();
-    let result =
-        stage
-            .updates
-            .replace_self(&running, &data, &offer, &Cancel::default(), &mut |_| {});
+    let result = stage.updates.replace_self(
+        &running,
+        &data,
+        &offer,
+        &Cancel::default(),
+        &SwapGate::default(),
+        &mut |_| {},
+    );
     drop((data, state));
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(fs::read(&place.launcher).unwrap(), newest);
@@ -1792,6 +2150,7 @@ fn a_record_this_launcher_cannot_read_is_never_acted_on() {
         &data,
         &stage.offer,
         &Cancel::default(),
+        &SwapGate::default(),
         &mut |_| {},
     );
     drop((data, state));
@@ -1896,6 +2255,7 @@ fn an_old_copy_elsewhere_still_offers_the_update_and_replaces_itself() {
         &data,
         &stage.offer,
         &Cancel::default(),
+        &SwapGate::default(),
         &mut |_| {},
     );
     drop((data, state));
@@ -2126,6 +2486,7 @@ fn an_update_flushes_every_change_before_the_step_that_relies_on_it() {
                 &data,
                 &stage.offer,
                 &Cancel::default(),
+                &SwapGate::default(),
                 &mut |_| {},
             )
             .expect("replace");
@@ -2220,6 +2581,7 @@ fn what_a_stopped_or_failed_update_left_is_gone_from_the_disk_before_its_record(
             &data,
             &stage.offer,
             &Cancel::default(),
+            &SwapGate::default(),
             &mut |_| {},
         );
         assert!(result.is_err(), "{result:?}");
