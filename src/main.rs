@@ -65,9 +65,11 @@ fn main() -> ExitCode {
 
 /// The window, connected to the engine; engine text goes to the terminal.
 fn run_window() -> Result<(), ui::Error> {
-    ui::run(ui::Parts::this_computer(Arc::new(|line: &str| {
-        eprintln!("{line}");
-    })))
+    ui::run(|| {
+        ui::Parts::this_computer(Arc::new(|line: &str| {
+            eprintln!("{line}");
+        }))
+    })
 }
 
 /// What `sixstar check` prints: on Linux and Windows the cards and what stops the game; on macOS
