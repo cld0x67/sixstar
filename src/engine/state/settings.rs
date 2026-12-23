@@ -72,6 +72,9 @@ pub struct Settings {
     pub profile: Profile,
     /// The profile's single switches the person changed by hand.
     pub profile_switches: BTreeMap<String, String>,
+    /// Presets the person saved of their own, in the order they were saved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_presets: Vec<OwnPreset>,
     /// The Proton build the game runs with.
     pub proton: Proton,
     /// Wayland driver options passed to Proton, by name and value.
@@ -134,6 +137,7 @@ impl Default for Settings {
             sandbox_off: false,
             profile: Profile::automatic(),
             profile_switches: BTreeMap::new(),
+            own_presets: Vec::new(),
             proton: Proton::tested(),
             wayland_driver_options: BTreeMap::new(),
             hdr: false,
@@ -297,8 +301,10 @@ impl Settings {
         true
     }
 
-    /// Sets one part of the window back to the values the launcher recommends.
-    pub fn reset(&mut self, section: Section) {
+    /// Sets one part of the window back to the values the launcher recommends. Whether anything
+    /// changed.
+    pub fn reset(&mut self, section: Section) -> bool {
+        let before = self.clone();
         match section {
             Section::Front => {
                 self.sound = true;
@@ -306,6 +312,12 @@ impl Settings {
                 self.network = false;
                 self.microphone = false;
                 self.profile = Profile::automatic();
+                self.profile_switches.clear();
+            }
+            Section::Graphics => {
+                if !matches!(self.profile, Profile::Automatic { .. }) {
+                    self.profile = Profile::automatic();
+                }
                 self.profile_switches.clear();
             }
             Section::Folders => {
@@ -325,6 +337,7 @@ impl Settings {
             Section::StartMaximized => self.start_maximized = false,
             Section::Sources => self.sources.clear(),
         }
+        *self != before
     }
 
     /// `file`, what the settings file holds by now, with what differs in these settings from `read`,
@@ -360,6 +373,7 @@ impl Settings {
                 &read.profile_switches,
                 file.profile_switches,
             ),
+            own_presets: changed(self.own_presets, &read.own_presets, file.own_presets),
             proton: changed(self.proton, &read.proton, file.proton),
             wayland_driver_options: changed_entries(
                 self.wayland_driver_options,
@@ -515,34 +529,60 @@ impl Default for ExtraFolder {
     }
 }
 
-/// The picture profile the game runs with.
-// `expecting` ends the sentence of `Unreadable::Format`.
+/// A preset the person saved of their own: a name and the settings it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    expecting = "the profile is incomplete"
-)]
+pub struct OwnPreset {
+    /// The name the person gave it.
+    pub name: String,
+    /// Its settings, by setting name and value, as they were in effect when it was saved.
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+    /// Fields a newer launcher wrote inside the preset; this one keeps them as they are.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+impl OwnPreset {
+    /// A preset named `name` with `settings`.
+    pub fn new(name: String, settings: BTreeMap<String, String>) -> Self {
+        Self {
+            name,
+            settings,
+            unknown: Map::new(),
+        }
+    }
+}
+
+/// Whether a named profile holds a signed-list preset's id or an own preset's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedKind {
+    /// The id of one of the signed list's presets.
+    Listed,
+    /// The name of a preset the person saved.
+    Own,
+}
+
+/// The picture profile the game runs with.
+// Written by hand so that an own preset is its own kind in the file, which a launcher of today
+// keeps as a choice it does not know, while the variants stay the ones the window matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Profile {
     /// Chosen from the detected hardware.
     Automatic {
         /// Fields a newer launcher wrote inside the choice; this one keeps them as they are.
-        #[serde(flatten)]
         unknown: Map<String, Value>,
     },
-    /// A named profile.
+    /// A named profile: a signed-list preset id or an own preset's name, as `kind` says.
     Named {
         name: String,
+        kind: NamedKind,
         /// Fields a newer launcher wrote inside the profile; this one keeps them as they are.
-        #[serde(flatten)]
         unknown: Map<String, Value>,
     },
     /// A kind of choice only a newer launcher knows; a save keeps it as it is.
-    #[serde(untagged)]
     Unknown {
-        #[serde(deserialize_with = "unknown_profile_kind")]
         kind: String,
-        #[serde(flatten)]
+        /// Fields a newer launcher wrote inside the choice; this one keeps them as they are.
         unknown: Map<String, Value>,
     },
 }
@@ -557,7 +597,103 @@ impl Profile {
     pub fn named(name: String) -> Self {
         Self::Named {
             name,
+            kind: NamedKind::Listed,
             unknown: Map::new(),
+        }
+    }
+
+    pub fn own(name: String) -> Self {
+        Self::Named {
+            name,
+            kind: NamedKind::Own,
+            unknown: Map::new(),
+        }
+    }
+
+    /// The signed-list preset id this choice names, when it chooses one of the list's presets.
+    pub fn listed(&self) -> Option<&str> {
+        match self {
+            Self::Named {
+                name,
+                kind: NamedKind::Listed,
+                ..
+            } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The own preset name this choice names, when it chooses one of the person's own presets.
+    pub fn own_name(&self) -> Option<&str> {
+        match self {
+            Self::Named {
+                name,
+                kind: NamedKind::Own,
+                ..
+            } => Some(name),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for Profile {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut fields = Map::new();
+        let (kind, name) = match self {
+            Self::Automatic { unknown } => {
+                fields.extend(unknown.clone());
+                ("automatic", None)
+            }
+            Self::Named {
+                name,
+                kind,
+                unknown,
+            } => {
+                fields.extend(unknown.clone());
+                let kind = match kind {
+                    NamedKind::Listed => "named",
+                    NamedKind::Own => "own",
+                };
+                (kind, Some(name.as_str()))
+            }
+            Self::Unknown { kind, unknown } => {
+                fields.extend(unknown.clone());
+                (kind.as_str(), None)
+            }
+        };
+        fields.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        if let Some(name) = name {
+            fields.insert("name".to_owned(), Value::String(name.to_owned()));
+        }
+        fields.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Profile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = Map::<String, Value>::deserialize(deserializer)?;
+        let Some(Value::String(kind)) = fields.remove("kind") else {
+            return Err(D::Error::custom("the profile has no kind"));
+        };
+        match kind.as_str() {
+            "automatic" => Ok(Self::Automatic { unknown: fields }),
+            "named" | "own" => {
+                let Some(Value::String(name)) = fields.remove("name") else {
+                    return Err(D::Error::custom("the profile has no name"));
+                };
+                Ok(Self::Named {
+                    name,
+                    kind: if kind == "own" {
+                        NamedKind::Own
+                    } else {
+                        NamedKind::Listed
+                    },
+                    unknown: fields,
+                })
+            }
+            _ => Ok(Self::Unknown {
+                kind,
+                unknown: fields,
+            }),
         }
     }
 }
@@ -610,10 +746,6 @@ impl Proton {
     }
 }
 
-fn unknown_profile_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
-    unknown_kind(deserializer, &["automatic", "named"])
-}
-
 fn unknown_proton_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     unknown_kind(deserializer, &["tested", "installed"])
 }
@@ -636,6 +768,8 @@ fn unknown_kind<'de, D: Deserializer<'de>>(
 pub enum Section {
     /// The front screen: the four switches, the profile and the switches changed by hand.
     Front,
+    /// The Graphics page: the picture preset and the switches changed by hand.
+    Graphics,
     /// The data folder and the extra folders.
     Folders,
     /// The Proton build, the driver options, HDR, ntsync and the extra variables.

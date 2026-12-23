@@ -638,32 +638,38 @@ fn joined(settings: &Settings, ready: &Ready) -> Result<join::Joined, String> {
     .map_err(|error| error.to_string())
 }
 
-/// The id and the settings of the preset the person chose, or else the one picked for the computer
-/// the check described, with the person's own changes over them.
+/// The id or name and the settings of the preset the person chose, or else the one picked for the
+/// computer the check described, with the person's own changes over them.
 #[cfg(any(target_os = "linux", windows))]
 fn preset(
     list: &List,
     settings: &Settings,
     computer: &preset::Computer,
 ) -> (Option<String>, Vec<Setting>) {
-    let chosen = match &settings.profile {
-        Profile::Named { name, .. } => Some(name.as_str()),
-        Profile::Automatic { .. } | Profile::Unknown { .. } => None,
+    let profile: &Profile = &settings.profile;
+    let (id, launch) = match preset::resolve(list, computer, profile, &settings.own_presets) {
+        Some(preset::Chosen::Listed(picked)) => {
+            if let Some(gone) = &picked.gone {
+                say(&format!(
+                    "the preset {gone:?} is no longer offered; {} counts instead",
+                    picked.preset.name
+                ));
+            }
+            let launch = Launch::new(Some(picked.preset), computer, &settings.profile_switches);
+            (Some(picked.preset.id.clone()), launch)
+        }
+        Some(preset::Chosen::Own(picked)) => {
+            let launch = Launch::own(picked.preset, &settings.profile_switches);
+            (Some(picked.preset.name.clone()), launch)
+        }
+        None => (
+            None,
+            Launch::new(None, computer, &settings.profile_switches),
+        ),
     };
-    let picked = preset::pick(list, computer, chosen);
-    if let Some(picked) = &picked
-        && let Some(gone) = &picked.gone
-    {
-        say(&format!(
-            "the preset {gone:?} is no longer offered; {} counts instead",
-            picked.preset.name
-        ));
-    }
-    let preset = picked.map(|picked| picked.preset);
-    let launch = Launch::new(preset, computer, &settings.profile_switches);
     for left_out in &launch.unusable {
         say(&format!(
-            "the change of {} is left out: {}",
+            "the setting {} is left out: {}",
             left_out.name, left_out.why
         ));
     }
@@ -672,7 +678,7 @@ fn preset(
         .into_iter()
         .map(|applied| applied.setting)
         .collect();
-    (preset.map(|preset| preset.id.clone()), chosen)
+    (id, chosen)
 }
 
 /// What changed in how the game's sound reaches the desktop.
@@ -1697,6 +1703,46 @@ mod tests {
         assert_eq!(
             chosen(&settings, None),
             ["LARP_UPSCALER=off", "LARP_FRAME_RATE=40"]
+        );
+    }
+
+    /// An own preset chosen gives the start its settings alone, over the automatic pick and under
+    /// the person's single changes; the list supplies none of it.
+    #[test]
+    fn an_own_preset_chosen_gives_its_settings_over_the_automatic_pick() {
+        let mut settings = Settings::default();
+        settings.profile = Profile::own("High".to_owned());
+        settings
+            .own_presets
+            .push(sixstar::engine::state::OwnPreset::new(
+                "High".to_owned(),
+                std::collections::BTreeMap::from([
+                    ("LARP_UPSCALER".to_owned(), "off".to_owned()),
+                    ("gamma".to_owned(), "15".to_owned()),
+                ]),
+            ));
+        settings
+            .profile_switches
+            .insert("gamma".to_owned(), "20".to_owned());
+        let gpu = card("NVIDIA GeForce RTX 3070", Maker::Nvidia, 8_192);
+        let (id, chosen) = preset(&with_presets(), &settings, &computer(Some(&gpu)));
+        assert_eq!(id.as_deref(), Some("High"));
+        assert_eq!(
+            chosen
+                .iter()
+                .map(|setting| format!("{}={}", setting.name(), setting.value()))
+                .collect::<Vec<_>>(),
+            ["LARP_UPSCALER=off", "gamma=20"]
+        );
+        settings.profile_switches.clear();
+        let (id, chosen) = preset(&with_presets(), &settings, &computer(Some(&gpu)));
+        assert_eq!(id.as_deref(), Some("High"));
+        assert_eq!(
+            chosen
+                .iter()
+                .map(|setting| format!("{}={}", setting.name(), setting.value()))
+                .collect::<Vec<_>>(),
+            ["LARP_UPSCALER=off", "gamma=15"]
         );
     }
 

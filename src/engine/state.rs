@@ -24,7 +24,8 @@ use std::sync::Arc;
 pub use folders::{FolderError, Folders};
 pub use log::{LogError, PastRun, RunLog, past_runs};
 pub use settings::{
-    ExtraFolder, Loaded, Profile, Proton, Recovered, SaveError, Section, Settings, Unreadable,
+    ExtraFolder, Loaded, NamedKind, OwnPreset, Profile, Proton, Recovered, SaveError, Section,
+    Settings, Unreadable,
 };
 pub use sources::{SourceError, SourcePart, Sources};
 

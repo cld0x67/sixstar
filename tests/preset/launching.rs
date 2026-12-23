@@ -3,8 +3,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, Fault, List, Place, Source};
-use sixstar::engine::preset::{By, Card, Computer, Frames, Launch, Reason, Unusable, frames, pick};
+use sixstar::engine::list::{CardMaker, Fault, List, Place, Setting, Source};
+use sixstar::engine::preset::{
+    By, Card, Chosen, Computer, Frames, Launch, PresetOrigin, Reason, Unusable, frames, pick,
+    resolve,
+};
+use sixstar::engine::state::{OwnPreset, Profile};
 
 use crate::{card, computer, list, preset};
 
@@ -598,5 +602,121 @@ fn frames_follow_neither_choice_nor_changes_and_take_a_new_lists_runs() {
             machine: "RX 7900 XTX, Ryzen 9 7900X, night-2".to_owned(),
             measured: true,
         })
+    );
+}
+
+#[test]
+fn an_own_preset_wins_over_the_automatic_pick_and_reaches_every_route() {
+    let list = one(json!([
+        { "name": "LARP_UPSCALER", "value": "dlss", "source": "larp" },
+        { "name": "gamma", "value": "15", "source": "larp" },
+        { "name": "LARP_RESOLUTION", "value": "3840x2160", "source": "measured" },
+    ]));
+    let computer = computer(
+        Some(card("Card", Some(CardMaker::Nvidia), Some(8192))),
+        None,
+    );
+    let own = [OwnPreset::new(
+        "Mine".to_owned(),
+        BTreeMap::from([
+            ("LARP_UPSCALER".to_owned(), "off".to_owned()),
+            ("gamma".to_owned(), "20".to_owned()),
+            ("LARP_FRAME_RATE".to_owned(), "60".to_owned()),
+            ("--stream-budget".to_owned(), "4000".to_owned()),
+        ]),
+    )];
+    let chosen = resolve(&list, &computer, &Profile::own("Mine".to_owned()), &own).unwrap();
+    let Chosen::Own(picked) = &chosen else {
+        panic!("the own preset does not count: {chosen:?}");
+    };
+    assert_eq!(picked.preset.name, "Mine");
+    assert_eq!(picked.advice, []);
+    let changes = BTreeMap::from([("gamma".to_owned(), "30".to_owned())]);
+    let launch = chosen.preset().launch(&computer, &changes);
+    assert_eq!(launch.origin, PresetOrigin::Own);
+    assert_eq!(launch.value("LARP_UPSCALER"), Some("off"));
+    assert_eq!(launch.value("gamma"), Some("30"));
+    assert_eq!(launch.value("LARP_FRAME_RATE"), Some("60"));
+    assert_eq!(launch.value("--stream-budget"), Some("4000"));
+    assert_eq!(launch.value("LARP_RESOLUTION"), None);
+    assert_eq!(
+        Setting::new("gamma", "30").unwrap().allowed().place,
+        Place::File
+    );
+    assert_eq!(
+        launch.variables().collect::<Vec<_>>(),
+        [("LARP_FRAME_RATE", "60"), ("LARP_UPSCALER", "off")]
+    );
+    assert_eq!(
+        launch.arguments().collect::<Vec<_>>(),
+        ["--stream-budget", "4000"]
+    );
+    assert_eq!(launch.unusable, []);
+    let applied = |name: &str| {
+        launch
+            .settings
+            .iter()
+            .find(|set| set.setting.name() == name)
+            .unwrap()
+    };
+    assert_eq!(applied("gamma").by, By::Person);
+    assert!(matches!(applied("LARP_UPSCALER").by, By::Preset(_)));
+}
+
+#[test]
+fn an_own_preset_leaves_out_each_setting_the_table_does_not_take() {
+    let own = OwnPreset::new(
+        "Mine".to_owned(),
+        BTreeMap::from([
+            ("--execute".to_owned(), "cmd".to_owned()),
+            ("gamma".to_owned(), "15".to_owned()),
+            ("future_option".to_owned(), "kept".to_owned()),
+            ("LARP_FRAME_RATE".to_owned(), "abc".to_owned()),
+            ("LARP_DLSS_PATH".to_owned(), "C:\\x.dll".to_owned()),
+            ("WINEDLLOVERRIDES".to_owned(), "d3d11=n".to_owned()),
+            ("sandbox_off".to_owned(), "true".to_owned()),
+        ]),
+    );
+    let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "1x1".to_owned())]);
+    let launch = Launch::own(&own, &changes);
+    assert_eq!(set(&launch), ["gamma=15"]);
+    assert_eq!(
+        launch.unusable,
+        [
+            Unusable {
+                name: "--execute".to_owned(),
+                why: Fault::UnknownSetting("--execute".to_owned()),
+            },
+            Unusable {
+                name: "LARP_DLSS_PATH".to_owned(),
+                why: Fault::UnknownSetting("LARP_DLSS_PATH".to_owned()),
+            },
+            Unusable {
+                name: "LARP_FRAME_RATE".to_owned(),
+                why: Fault::Value {
+                    name: "LARP_FRAME_RATE",
+                    value: "abc".to_owned(),
+                },
+            },
+            Unusable {
+                name: "WINEDLLOVERRIDES".to_owned(),
+                why: Fault::UnknownSetting("WINEDLLOVERRIDES".to_owned()),
+            },
+            Unusable {
+                name: "future_option".to_owned(),
+                why: Fault::UnknownSetting("future_option".to_owned()),
+            },
+            Unusable {
+                name: "sandbox_off".to_owned(),
+                why: Fault::UnknownSetting("sandbox_off".to_owned()),
+            },
+            Unusable {
+                name: "LARP_RESOLUTION".to_owned(),
+                why: Fault::Value {
+                    name: "LARP_RESOLUTION",
+                    value: "1x1".to_owned(),
+                },
+            },
+        ]
     );
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Computer, Launch, Preset, fits};
+use super::{Computer, Launch, PresetRef, fits};
 use crate::engine::list::{ALLOWED, Allowed, Control, F10, Setting, Source};
 
 /// The Graphics page: one row for each of larp's F10 options in larp's group order, and what larp
@@ -33,7 +33,18 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetValue {
     pub value: String,
-    pub source: Source,
+    pub source: PresetSource,
+}
+
+/// Where a preset's value came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetSource {
+    /// The signed list says larp recommends it.
+    Larp,
+    /// The signed list says we measured it.
+    Measured,
+    /// The person saved it in a preset of their own.
+    Own,
 }
 
 /// The value in effect of one row.
@@ -51,14 +62,18 @@ pub enum RowValue {
 }
 
 /// The Graphics page's rows for the preset that counts, a computer and the person's changes: all
-/// 145 options in larp's F10 group order. A change the table cannot use comes back in the
-/// launch's `unusable` list and leaves a preset's value in its row.
+/// 145 options in larp's F10 group order. A change the table cannot use comes back in the launch's
+/// `unusable` list and leaves a preset's value in its row; an own preset's setting the table
+/// cannot use comes back there too and leaves the row as if the preset set none.
 pub fn graphics(
-    preset: Option<&Preset>,
+    preset: Option<PresetRef<'_>>,
     computer: &Computer,
     changes: &BTreeMap<String, String>,
 ) -> Graphics {
-    let launch = Launch::new(preset, computer, changes);
+    let launch = match preset {
+        Some(preset) => preset.launch(computer, changes),
+        None => Launch::new(None, computer, changes),
+    };
     let mut rows = Vec::new();
     for allowed in ALLOWED {
         if let Some(option) = &allowed.f10 {
@@ -71,21 +86,12 @@ pub fn graphics(
 fn row(
     allowed: &'static Allowed,
     option: &'static F10,
-    preset: Option<&Preset>,
+    preset: Option<PresetRef<'_>>,
     computer: &Computer,
     changes: &BTreeMap<String, String>,
 ) -> Row {
     let name = allowed.name;
-    let from_preset = preset.and_then(|preset| {
-        preset
-            .settings
-            .iter()
-            .find(|choice| choice.setting.name() == name && fits(&choice.when, computer))
-            .map(|choice| PresetValue {
-                value: choice.setting.value().to_owned(),
-                source: choice.source,
-            })
-    });
+    let from_preset = preset.and_then(|preset| value_of(preset, name, computer));
     let change = changes
         .get(name)
         .filter(|value| Setting::new(name, value.as_str()).is_ok())
@@ -125,6 +131,31 @@ fn row(
         choices,
         value,
         switch_decided: allowed.switch_decided(),
+    }
+}
+
+/// The preset's value for one option, when the table takes it.
+fn value_of(preset: PresetRef<'_>, name: &str, computer: &Computer) -> Option<PresetValue> {
+    match preset {
+        PresetRef::Listed(preset) => preset
+            .settings
+            .iter()
+            .find(|choice| choice.setting.name() == name && fits(&choice.when, computer))
+            .map(|choice| PresetValue {
+                value: choice.setting.value().to_owned(),
+                source: match choice.source {
+                    Source::Larp => PresetSource::Larp,
+                    Source::Measured => PresetSource::Measured,
+                },
+            }),
+        PresetRef::Own(preset) => preset
+            .settings
+            .get(name)
+            .filter(|value| Setting::new(name, value).is_ok())
+            .map(|value| PresetValue {
+                value: value.clone(),
+                source: PresetSource::Own,
+            }),
     }
 }
 
