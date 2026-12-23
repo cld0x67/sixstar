@@ -1,6 +1,7 @@
 //! What a press leaves alone and still names: no Steam, damaged files, read-only files or folders
 //! and links out of a Steam folder.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 
@@ -102,6 +103,55 @@ fn one_damaged_user_does_not_stop_another() {
         fs::read(places.config.join("steam-icon.png")).expect("icon"),
         ICON
     );
+}
+
+/// Another program saves the file at the last moment a press still looks: right before the new one
+/// takes its place. The next press adds SixStar beside what that program saved.
+#[test]
+fn a_shortcut_another_program_saves_during_a_press_is_kept() {
+    let before = shortcuts(&[real_entry("0", "Other", "/games/other.exe", "")]);
+    let added = real_entry("1", "Second", "/games/second.exe", "");
+    let theirs = shortcuts(&[
+        real_entry("0", "Other", "/games/other.exe", ""),
+        added.clone(),
+    ]);
+    // Steam is asked at the start, before the icon, before the backup of a file that is there, and
+    // before the new file takes its place.
+    for (there, last) in [(Some(&before), 4), (None, 3)] {
+        let home = Home::new();
+        let root = home.native_root();
+        let config = home.user_config(&root, "12345");
+        let file = config.join("shortcuts.vdf");
+        if let Some(bytes) = there {
+            write(&file, bytes);
+        }
+        let asked = Cell::new(0);
+
+        let report = steam::add(&[native(&root)], &home.places(), || {
+            asked.set(asked.get() + 1);
+            if asked.get() == last {
+                write(&file, &theirs);
+            }
+            Ok(false)
+        });
+
+        assert_eq!(asked.get(), last, "the last check is the one that saved");
+        assert_eq!(report.users.len(), 1);
+        assert_eq!(
+            report.users[0].outcome,
+            Outcome::Failed(Failure::Changed(file.clone()))
+        );
+        assert_eq!(fs::read(&file).expect("shortcuts"), theirs);
+        assert!(!config.join("shortcuts.vdf.sixstar-tmp").exists());
+
+        let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+        assert_eq!(report.users[0].outcome, Outcome::Added);
+        let entries = parse_shortcuts(&fs::read(&file).expect("shortcuts"));
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1].raw, added);
+        assert_eq!(entries[2].text("AppName"), Some("SixStar"));
+    }
 }
 
 #[test]

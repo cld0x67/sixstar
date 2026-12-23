@@ -7,6 +7,8 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+#[cfg(any(target_os = "linux", windows))]
+use std::time::SystemTime;
 
 use aws_lc_rs::digest;
 use serde::{Deserialize, Serialize};
@@ -244,7 +246,70 @@ pub(crate) fn is_cut_off(folder: &Path) -> io::Result<bool> {
 /// every file without a readable record. The record goes once nothing else is left, so that what a
 /// cut-off call leaves is told apart by the next one.
 pub(in crate::engine) fn remove_version(version: &Path) -> io::Result<()> {
-    let packed = packed(version).unwrap_or_default();
+    remove(version, &packed(version).unwrap_or_default())
+}
+
+/// As [`remove_version`], but a file or link of the package that is no longer as it was packed
+/// stays too: a person can have put their own in its place.
+#[cfg(any(target_os = "linux", windows))]
+pub(in crate::engine) fn remove_unchanged(version: &Path) -> io::Result<()> {
+    let mut packed = HashSet::new();
+    if let Some(record) = read(version) {
+        let written = fs::symlink_metadata(version.join(RECORD_FILE))?.modified()?;
+        let files = version.join(FILES_FOLDER);
+        for (name, entry) in record.entries {
+            if is_as_packed(&files.join(&name), &entry, written)? {
+                packed.insert(PathBuf::from(name));
+            }
+        }
+    }
+    remove(version, &packed)
+}
+
+/// Whether the file or link is still the one the record names. The record is `written` after every
+/// file of its version, so only a file with a later time is read.
+#[cfg(any(target_os = "linux", windows))]
+fn is_as_packed(path: &Path, entry: &Entry, written: SystemTime) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        found => found?,
+    };
+    match entry {
+        Entry::Folder => Ok(false),
+        Entry::Link { target } => {
+            Ok(fs::read_link(path).is_ok_and(|found| found.as_os_str() == target))
+        }
+        Entry::File { size, sha256, .. } => {
+            if !metadata.is_file() || metadata.len() != *size {
+                return Ok(false);
+            }
+            if metadata.modified()? <= written {
+                return Ok(true);
+            }
+            let mut hasher = Hasher::new();
+            read_pieces(
+                &mut File::open(path)?,
+                |error| error,
+                |piece| {
+                    hasher.update(piece);
+                    Ok(())
+                },
+            )?;
+            Ok(hasher.finish() == *sha256)
+        }
+    }
+}
+
+/// Deletes what `packed` names below the files folder, then the record and the folder once nothing
+/// else is left.
+fn remove(version: &Path, packed: &HashSet<PathBuf>) -> io::Result<()> {
     let none_packed = HashSet::new();
     let mut is_clear = true;
     for entry in fs::read_dir(version)? {
@@ -252,7 +317,7 @@ pub(in crate::engine) fn remove_version(version: &Path) -> io::Result<()> {
         let name = entry.file_name();
         if entry.file_type()?.is_dir() {
             let packed = if name == FILES_FOLDER {
-                &packed
+                packed
             } else {
                 &none_packed
             };

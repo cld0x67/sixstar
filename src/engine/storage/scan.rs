@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -12,6 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use crate::engine::fetch::{self, Cancel};
 
 use super::below::{Below, is_link, reach, vanished};
+use super::prepared::{Own, is_switching};
 use super::usage::{self, BuildFolder, Layout};
 use super::{BuildSize, Context, Error, Measured, Part, PartSize, Progress};
 use super::{CACHE, GAME, LOGS, PREFIX, TOOLS, UMU};
@@ -23,36 +25,37 @@ const REPORT_ENTRIES: u64 = 256;
 pub(super) type Identity = (u64, u64);
 
 /// The record a complete version carries beside its files folder, as the fetch part writes it.
-const RECORD_FILE: &str = "record.json";
+pub(super) const RECORD_FILE: &str = "record.json";
 /// The folder a version keeps its files in, beside its record.
-const FILES_FOLDER: &str = "files";
+pub(super) const FILES_FOLDER: &str = "files";
 
 /// What a folder below a package's or a maker's folder is, by its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum VersionKind {
-    /// Its record reads: a complete version.
-    Complete,
-    /// It has no record file and a files folder: an unpacking that was cut off.
-    CutOff,
+    /// Its record reads: SixStar unpacked it, whole.
+    Recorded,
+    /// It has a files folder and no record file. A download gives a version its record before its
+    /// name, so nothing says that SixStar made this one: a Proton unpacked by hand looks the same.
+    /// Only where a download unpacks is it one that was cut off.
+    Unrecorded,
     /// A record file is there but cannot be read: damaged, or written by a newer SixStar.
     Unknown,
     /// It has neither a record file nor a files folder: not a version.
     NotAVersion,
 }
 
-/// What `folder` is by its record. Only a folder without any record file is an unpacking that was
-/// cut off; a record file that is there and cannot be read leaves the folder unknown.
+/// What `folder` is by its record.
 pub(super) fn version_kind(folder: &Path) -> VersionKind {
     match fs::symlink_metadata(folder.join(RECORD_FILE)) {
         Ok(_) => {
             if fetch::record::read(folder).is_some() {
-                VersionKind::Complete
+                VersionKind::Recorded
             } else {
                 VersionKind::Unknown
             }
         }
         Err(error) if vanished(&error) => match fs::symlink_metadata(folder.join(FILES_FOLDER)) {
-            Ok(meta) if meta.is_dir() => VersionKind::CutOff,
+            Ok(meta) if meta.is_dir() => VersionKind::Unrecorded,
             Err(error) if !vanished(&error) => VersionKind::Unknown,
             Ok(_) | Err(_) => VersionKind::NotAVersion,
         },
@@ -217,6 +220,7 @@ pub(super) fn measure(
     };
     let sizes = {
         let mut scan = Scan {
+            folder,
             layout: &layout,
             cancel,
             report,
@@ -226,7 +230,7 @@ pub(super) fn measure(
             reported_at: Instant::now(),
             last_part: None,
         };
-        scan.run(folder)?
+        scan.run()?
     };
     let total = sizes
         .iter()
@@ -270,12 +274,18 @@ enum Scope {
     Tools,
     Setup,
     PreparedLarp,
+    /// A prepared larp folder no start uses, and what in it is SixStar's.
+    UnusedLarp(Rc<Own>),
     Package(&'static str),
     Maker(BuildFolder),
+    /// The work on a version.
+    Work,
     Subtree(Part),
 }
 
 struct Scan<'a> {
+    /// The data folder.
+    folder: &'a Path,
     layout: &'a Layout,
     cancel: &'a Cancel,
     report: &'a mut dyn FnMut(Progress),
@@ -287,8 +297,8 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-    fn run(&mut self, folder: &Path) -> Result<[u64; 6], Error> {
-        let mut stack: Vec<(PathBuf, Scope)> = vec![(folder.to_owned(), Scope::Root)];
+    fn run(&mut self) -> Result<[u64; 6], Error> {
+        let mut stack: Vec<(PathBuf, Scope)> = vec![(self.folder.to_owned(), Scope::Root)];
         while let Some((dir, scope)) = stack.pop() {
             self.check_cancel()?;
             let entries = match fs::read_dir(&dir) {
@@ -383,13 +393,40 @@ impl Scan<'_> {
                 (Part::GameData, Some(Scope::Subtree(Part::GameData)))
             }
             Scope::PreparedLarp => {
-                if self.layout.known && dir_real && !self.layout.uses_prepared(name) {
-                    return (
-                        Part::DownloadedUpdates,
-                        Some(Scope::Subtree(Part::DownloadedUpdates)),
-                    );
+                if self.layout.known
+                    && dir_real
+                    && !self.layout.uses_prepared(name)
+                    && !path
+                        .parent()
+                        .is_some_and(|folders| is_switching(folders, name))
+                {
+                    let own = Rc::new(Own::of(self.folder, name));
+                    return (Part::GameData, Some(Scope::UnusedLarp(own)));
                 }
                 (Part::GameData, Some(Scope::Subtree(Part::GameData)))
+            }
+            Scope::UnusedLarp(own) => {
+                let part = if !dir_real && own.made(path, meta) {
+                    Part::DownloadedUpdates
+                } else {
+                    Part::GameData
+                };
+                (part, Some(Scope::UnusedLarp(Rc::clone(own))))
+            }
+            Scope::Work => {
+                let ours = text.is_some_and(|name| {
+                    if dir_real {
+                        [fetch::NEW, fetch::OLD].contains(&name)
+                    } else {
+                        fetch::WORK_FILES.contains(&name)
+                    }
+                });
+                let part = if ours {
+                    Part::DownloadedUpdates
+                } else {
+                    Part::GameData
+                };
+                (part, Some(Scope::Subtree(part)))
             }
             Scope::Package(package) => {
                 let package = *package;
@@ -402,14 +439,11 @@ impl Scan<'_> {
                     return (part, Some(Scope::Subtree(part)));
                 }
                 if dir_real && fetch::is_work(name) {
-                    return (
-                        Part::DownloadedUpdates,
-                        Some(Scope::Subtree(Part::DownloadedUpdates)),
-                    );
+                    return (Part::GameData, Some(Scope::Work));
                 }
                 if dir_real {
                     match version_kind(path) {
-                        VersionKind::Complete | VersionKind::CutOff => {
+                        VersionKind::Recorded => {
                             return (
                                 Part::DownloadedUpdates,
                                 Some(Scope::Subtree(Part::DownloadedUpdates)),
@@ -419,7 +453,7 @@ impl Scan<'_> {
                             let part = usage::package_part(package);
                             return (part, Some(Scope::Subtree(part)));
                         }
-                        VersionKind::NotAVersion => {}
+                        VersionKind::Unrecorded | VersionKind::NotAVersion => {}
                     }
                 }
                 (Part::GameData, Some(Scope::Subtree(Part::GameData)))
@@ -435,17 +469,9 @@ impl Scan<'_> {
                     return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
                 }
                 if dir_real && fetch::is_work(name) {
-                    return (
-                        Part::DownloadedUpdates,
-                        Some(Scope::Subtree(Part::DownloadedUpdates)),
-                    );
+                    return (Part::GameData, Some(Scope::Work));
                 }
-                if dir_real
-                    && matches!(
-                        version_kind(path),
-                        VersionKind::Complete | VersionKind::CutOff
-                    )
-                {
+                if dir_real && version_kind(path) == VersionKind::Recorded {
                     return (
                         Part::DownloadedUpdates,
                         Some(Scope::Subtree(Part::DownloadedUpdates)),

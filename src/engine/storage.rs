@@ -23,9 +23,17 @@
 //! the caller's [`DataFolder`] claim keeps other launchers away. What counts as unused is asked of
 //! the code that picks the files of a start; when that cannot be told, nothing is cleared. Links
 //! are never followed, and what cannot be removed stays where it is and is named with its reason.
+//!
+//! Of the downloads only what SixStar made itself goes: a version by the record beside its files,
+//! an unpacking without one only inside the work folder of a download, whose other files go by
+//! their names, and in a prepared larp folder the links into the tools and the second names of
+//! their files. Everything else there is [`Part::GameData`] and stays. A version and a prepared
+//! folder get a name no start looks for before they lose their first file, so a clear that stops
+//! anywhere leaves nothing half that a start takes for whole, and the next clear goes on with it.
 
 mod below;
 mod clear;
+mod prepared;
 mod scan;
 mod usage;
 

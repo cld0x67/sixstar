@@ -2,6 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::path::{Component, Path};
 
 use crate::engine::builds;
@@ -132,10 +136,10 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
         .map(|name| ((*name).to_owned(), BTreeSet::new()))
         .collect();
     let mut chosen = None;
-    add_packages(&mut used, &current, &mut chosen);
-    add_packages(&mut used, &official, &mut chosen);
+    add_packages(&mut used, data_folder, &current, &mut chosen);
+    add_packages(&mut used, data_folder, &official, &mut chosen);
     if let Some(files) = &way_back {
-        add_packages(&mut used, files, &mut chosen);
+        add_packages(&mut used, data_folder, files, &mut chosen);
     }
     let mut prepared = BTreeSet::new();
     add_prepared(&mut prepared, data_folder, &current);
@@ -304,9 +308,16 @@ fn before_files(
     }
 }
 
+/// `path` without links, or as it is where it cannot be followed.
+#[cfg(target_os = "linux")]
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_missing| path.to_owned())
+}
+
 #[cfg(target_os = "linux")]
 fn add_packages(
     used: &mut BTreeMap<String, BTreeSet<String>>,
+    data_folder: &Path,
     files: &setup::Files,
     chosen: &mut Option<builds::Installed>,
 ) {
@@ -323,8 +334,14 @@ fn add_packages(
         *chosen = Some(installed.clone());
     }
     add(used, larp);
-    if let setup::Proton::Download(package) = proton {
-        add(used, package);
+    match proton {
+        setup::Proton::Download(package) => add(used, package),
+        setup::Proton::Installed(path) => {
+            // One Steam lists through a link can lie in the data folder, and its path has no links.
+            if let Some((package, version)) = build_slot(&real(data_folder), &real(path)) {
+                used.entry(package).or_default().insert(version);
+            }
+        }
     }
     add(used, umu);
     add(used, sdl3);
@@ -335,6 +352,7 @@ fn add_packages(
 #[cfg(windows)]
 fn add_packages(
     used: &mut BTreeMap<String, BTreeSet<String>>,
+    _data_folder: &Path,
     files: &setup::Files,
     chosen: &mut Option<builds::Installed>,
 ) {

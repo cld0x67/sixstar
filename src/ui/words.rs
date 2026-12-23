@@ -2187,6 +2187,10 @@ pub(crate) fn getting_launcher(version: &str, percent: u8) -> String {
     format!("Getting SixStar {version}: {percent}%.")
 }
 
+/// In place of the download's button while a clear holds the data folder.
+// PLACEHOLDER(copy): why the newer launcher cannot be downloaded during a clear.
+pub(crate) const LAUNCHER_WAITS: &str = "Clearing files. The download waits until it finishes.";
+
 /// U17, as it stands while the new launcher is a file beside this one.
 pub(crate) fn launcher_saved(version: &str, folder: &Path, home: Option<&Path>) -> String {
     // PLACEHOLDER(copy): the approved sentence for a launcher that replaces its own file does not
@@ -2854,6 +2858,9 @@ fn steam_failure(failure: &steam::Failure) -> String {
         Failure::SteamUnknown { .. } => {
             "SixStar couldn't tell whether Steam is running. Nothing was changed.".to_owned()
         }
+        Failure::Changed(_) => {
+            format!("Can't add SixStar: {}. Try again.", steam_problem(failure))
+        }
         other => format!("Can't add SixStar: {}.", steam_problem(other)),
     }
 }
@@ -2869,6 +2876,7 @@ fn steam_failure_clause(failure: &steam::Failure) -> String {
         Failure::SteamUnknown { .. } => {
             "not changed: couldn't tell whether Steam is running.".to_owned()
         }
+        Failure::Changed(_) => format!("not changed: {}. Try again.", steam_problem(failure)),
         other => format!("not changed: {}.", steam_problem(other)),
     }
 }
@@ -2894,6 +2902,8 @@ fn steam_problem(failure: &steam::Failure) -> String {
         }
         Failure::Read { path, .. } => format!("couldn't read {}", shown(path)),
         Failure::Write { path, .. } => format!("couldn't write {}", shown(path)),
+        // PLACEHOLDER(copy): another program saved the shortcuts file during the press.
+        Failure::Changed(path) => format!("another program just changed {}", shown(path)),
         Failure::Unsafe(path) => {
             format!(
                 "{} is a link or an unsafe entry, so it was left alone",
@@ -4309,6 +4319,10 @@ mod tests {
                     reason: "full".into(),
                 },
                 "/c/shortcuts.vdf",
+            ),
+            (
+                Failure::Changed(PathBuf::from("/h/shortcuts.vdf")),
+                "/h/shortcuts.vdf",
             ),
             (
                 Failure::Unsafe(PathBuf::from("/d/shortcuts.vdf")),

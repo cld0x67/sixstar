@@ -16,7 +16,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use folder::Folder;
+use folder::{Folder, Over, Staged};
 use vdf::Desired;
 
 /// The most bytes a `shortcuts.vdf` may hold for this part to read it.
@@ -192,6 +192,8 @@ pub enum Failure {
     Read { path: PathBuf, reason: String },
     #[error("cannot write {}: {reason}", .path.display())]
     Write { path: PathBuf, reason: String },
+    #[error("another program changed {} during the press, so it was left as it is", .0.display())]
+    Changed(PathBuf),
     #[error("{} is a link or an unsafe entry, so it was left as it is", .0.display())]
     Unsafe(PathBuf),
     #[error("{} has no UTF-8 spelling for a shortcut", .0.display())]
@@ -354,8 +356,9 @@ fn steam_running_failure(steam_running: &dyn Fn() -> io::Result<bool>) -> Option
 
 /// One press on every Steam folder `roots` names: adds SixStar's shortcut for every numeric Steam
 /// user above 0, or corrects the one already there. `steam_running` is asked before any write and
-/// again right before each file is written; when it says Steam runs or cannot tell, nothing is
-/// written.
+/// again before each file is written, for a `shortcuts.vdf` right before the new one takes its
+/// place; when it says Steam runs or cannot tell, nothing is written. A `shortcuts.vdf` that
+/// another program changed since it was read stays as that program left it.
 pub fn add(
     roots: &[Root],
     places: &Places,
@@ -912,7 +915,6 @@ fn write_artifact(artifact: &Artifact) -> Result<(), Failure> {
         OsStr::new(artifact.name),
         &artifact.bytes,
         artifact.mode,
-        true,
     )
     .map_err(failure)
 }
@@ -954,29 +956,43 @@ fn write_shortcuts(
     outcome: Outcome,
     steam_running: &dyn Fn() -> io::Result<bool>,
 ) -> Result<Outcome, Failure> {
-    let replace = old.is_some();
+    let name = OsStr::new(SHORTCUT_FILE);
     if let Some(old) = old {
         if let Some(failure) = steam_running_failure(steam_running) {
             return Err(failure);
         }
-        if let Err(error) = folder::write_whole(folder, OsStr::new(BACKUP_FILE), old, 0o600, true) {
+        if let Err(error) = folder::write_whole(folder, OsStr::new(BACKUP_FILE), old, 0o600) {
             return Ok(Outcome::Failed(Failure::Write {
                 path: file.to_owned(),
                 reason: format!("its backup could not be written: {error}"),
             }));
         }
     }
+    let staged = match Staged::write(folder, name, new, 0o600) {
+        Ok(staged) => staged,
+        Err(error) => {
+            return Ok(Outcome::Failed(Failure::Write {
+                path: file.to_owned(),
+                reason: error.to_string(),
+            }));
+        }
+    };
+    // The slow part, a sync of the drive, is over: Steam or another program that comes from here on
+    // has only this check and the rename to fall into.
     if let Some(failure) = steam_running_failure(steam_running) {
         return Err(failure);
     }
-    if let Err(error) = folder::write_whole(folder, OsStr::new(SHORTCUT_FILE), new, 0o600, replace)
-    {
-        return Ok(Outcome::Failed(Failure::Write {
-            path: file.to_owned(),
-            reason: error.to_string(),
+    if let Err(error) = staged.take(old.map_or(Over::Nothing, Over::These)) {
+        return Ok(Outcome::Failed(match error.kind() {
+            io::ErrorKind::AlreadyExists => Failure::Changed(file.to_owned()),
+            io::ErrorKind::InvalidData => Failure::Unsafe(file.to_owned()),
+            _ => Failure::Write {
+                path: file.to_owned(),
+                reason: error.to_string(),
+            },
         }));
     }
-    match folder.read_file(OsStr::new(SHORTCUT_FILE), new.len() as u64) {
+    match folder.read_file(name, new.len() as u64) {
         Ok(Some(read)) if read.as_slice() == new => Ok(outcome),
         _ => Ok(Outcome::Failed(Failure::ReadBack(file.to_owned()))),
     }

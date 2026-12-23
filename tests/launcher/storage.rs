@@ -89,7 +89,7 @@ fn storage_counts_as_the_engine_does_and_refreshes_on_open_and_after_a_clear() {
         write(&data.join("game/umu/u.bin"), &[5; 50]);
         write(&data.join("logs/sixstar-run-000001.log"), &[6; 25]);
         write(&data.join("logs/sixstar-setup.log"), &[7; 15]);
-        write(&data.join("tools/larp/.v1.4.0.work/part"), &[8; 17]);
+        write(&data.join("tools/larp/.v1.4.0.work/download"), &[8; 17]);
     });
     let expected = measured(&data, &home);
     let mut run = Run::start_with(&home, &FakeCheck::default(), parts());

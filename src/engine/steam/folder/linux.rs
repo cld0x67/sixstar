@@ -10,7 +10,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::MAX_ENTRIES;
+use super::{MAX_ENTRIES, Over};
 
 const BELOW: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
@@ -128,9 +128,10 @@ impl Folder {
         file.sync_all()
     }
 
-    /// Renames `from` to `to` inside this folder; `replace` lets it replace an entry already there.
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr, replace: bool) -> io::Result<()> {
-        if replace {
+    /// Renames `from` to `to` inside this folder, over nothing but what `over` allows there.
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr, over: Over<'_>) -> io::Result<()> {
+        over.check(self, to)?;
+        if !matches!(over, Over::Nothing) {
             return Ok(renameat(&self.0, from, &self.0, to)?);
         }
         match renameat_with(&self.0, from, &self.0, to, RenameFlags::NOREPLACE) {

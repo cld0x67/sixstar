@@ -12,6 +12,8 @@ mod multipart;
 pub(crate) use mods::mod_files;
 #[cfg(test)]
 pub(super) use record::fault;
+#[cfg(any(target_os = "linux", windows))]
+pub(super) use record::remove_unchanged;
 pub(super) use record::remove_version;
 #[cfg(target_os = "linux")]
 pub(super) use record::{Hasher, read_pieces};
@@ -39,6 +41,25 @@ pub use record::{ParseSha256Error, Sha256};
 const TOOLS_FOLDER: &str = "tools";
 const LONGEST_NAME: usize = 100;
 const ALTERNATE: &str = ".next@";
+const KEPT: &str = ".kept-";
+const DOWNLOAD: &str = "download";
+const SOURCE: &str = "source.json";
+/// The folder in the work on a version where it is unpacked, and where the one it replaces lies
+/// after an exchange.
+pub(super) const NEW: &str = "new";
+/// The folder in the work on a version where the one it replaces lies on a system without an
+/// exchange.
+pub(super) const OLD: &str = "old";
+/// Every file a call puts beside those two, the ones that a rename finishes included.
+#[cfg(any(target_os = "linux", windows))]
+pub(super) const WORK_FILES: [&str; 6] = [
+    DOWNLOAD,
+    SOURCE,
+    "source.new",
+    multipart::PIECE,
+    multipart::PIECE_SOURCE,
+    "piece.new",
+];
 
 /// One version of one program, as its maker published it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -562,9 +583,43 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
 /// Whether a folder of this name holds the work on a version. That of a build holds nothing but what
 /// this launcher downloaded and unpacked: a version that a build's replaces never comes into it.
 pub(super) fn is_work(name: &OsStr) -> bool {
+    worked_on(name).is_some()
+}
+
+/// The version whose work a folder of this name holds. No other part makes one with such a name
+/// beside a version.
+pub(super) fn worked_on(name: &OsStr) -> Option<&str> {
     name.to_str()
         .and_then(|name| name.strip_prefix('.')?.strip_suffix(".work"))
-        .is_some_and(is_plain_name)
+        .filter(|version| is_plain_name(version))
+}
+
+/// Moves `folder`, a version whole or in part, to a name of its own beside `version`, which no
+/// start and no download takes for one, and gives it.
+pub(super) fn set_aside(folder: &Path, version: &Path) -> io::Result<PathBuf> {
+    let name = version.file_name().unwrap_or_default();
+    let mut number = 1_u32;
+    let aside = loop {
+        let mut aside = OsString::from(format!("{KEPT}{number}@"));
+        aside.push(name);
+        let aside = version.with_file_name(aside);
+        match fs::symlink_metadata(&aside) {
+            Err(error) if error.kind() == ErrorKind::NotFound => break aside,
+            Err(error) => return Err(error),
+            Ok(_) => number = number.saturating_add(1),
+        }
+    };
+    #[cfg(test)]
+    fault::point()?;
+    fs::rename(folder, &aside)?;
+    Ok(aside)
+}
+
+/// The name a folder had before [`set_aside`] gave it this one.
+#[cfg(any(target_os = "linux", windows))]
+pub(super) fn name_before(aside: &OsStr) -> Option<&str> {
+    let (number, name) = aside.to_str()?.strip_prefix(KEPT)?.split_once('@')?;
+    number.parse::<u32>().is_ok().then_some(name)
 }
 
 /// Where one version and the work on it lie.
@@ -598,10 +653,10 @@ impl Places {
         Self {
             version: folder.join(version),
             lock: folder.join(format!(".{version}.lock")),
-            download: work.join("download"),
-            source: work.join("source.json"),
-            new: work.join("new"),
-            old: work.join("old"),
+            download: work.join(DOWNLOAD),
+            source: work.join(SOURCE),
+            new: work.join(NEW),
+            old: work.join(OLD),
             work,
             folder,
         }
@@ -626,20 +681,9 @@ impl Places {
         if !exists(folder)? {
             return Ok(());
         }
-        let name = self.version.file_name().unwrap_or_default();
-        let mut number = 1_u32;
-        let aside = loop {
-            let mut aside = OsString::from(format!(".kept-{number}@"));
-            aside.push(name);
-            let aside = self.folder.join(aside);
-            if !exists(&aside)? {
-                break aside;
-            }
-            number = number.saturating_add(1);
-        };
-        #[cfg(test)]
-        fault::point().map_err(|source| on_disk(folder, source))?;
-        fs::rename(folder, &aside).map_err(|source| on_disk(folder, source))
+        set_aside(folder, &self.version)
+            .map(drop)
+            .map_err(|source| on_disk(folder, source))
     }
 
     fn switch(&self) -> Result<(), FetchError> {

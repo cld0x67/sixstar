@@ -5,7 +5,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use super::MAX_ENTRIES;
+use super::{MAX_ENTRIES, Over};
 use crate::engine::saves::while_in_use;
 
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -163,18 +163,22 @@ impl Folder {
         file.sync_all()
     }
 
-    /// Renames `from` to `to` inside this folder; `replace` lets it replace an entry already there.
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr, replace: bool) -> io::Result<()> {
-        let from = self.path.join(from);
-        let to = self.path.join(to);
-        if !replace {
-            match fs::symlink_metadata(&to) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+    /// Renames `from` to `to` inside this folder, over nothing but what `over` allows there. A
+    /// program that holds `to` open can be saving it, so each new try looks again.
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr, over: Over<'_>) -> io::Result<()> {
+        let source = self.path.join(from);
+        let target = self.path.join(to);
+        while_in_use(&target, || {
+            over.check(self, to)?;
+            if matches!(over, Over::Nothing) {
+                match fs::symlink_metadata(&target) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                    Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                }
             }
-        }
-        while_in_use(&to, || fs::rename(&from, &to))
+            fs::rename(&source, &target)
+        })
     }
 
     pub(crate) fn unlink(&self, name: &OsStr) -> io::Result<()> {
