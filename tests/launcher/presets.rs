@@ -736,25 +736,40 @@ fn go_back_restores_sixstars_values_and_records_them() {
     );
 }
 
-/// W2 brief, join-engine.md: KEEP leaves a taken value recorded only once the settings file can
-/// be saved; if it cannot, the next opening asks again rather than losing the game's value.
+/// W2 brief, join-engine.md, F4: KEEP leaves a taken value recorded only once the settings file
+/// can be saved; if it cannot, the question stays with its changes and says so, and the next
+/// opening asks again rather than losing the game's value.
 #[test]
 fn a_keep_whose_settings_cannot_be_saved_asks_again_and_loses_nothing() {
     let home = Home::new("presets-keep-unsaved");
     keep(&home, &picked(&home));
     write_larp(&home, "settings.ini", "gamma = 12\nframe_rate = 30\n");
     let mut run = Run::start_with(&home, &check(), parts());
-    run.until("the question", |screen| {
+    let shown = run.until("the question", |screen| {
         screen.changes.showing && screen.changes.rows.len() == 2
     });
+    let rows = shown.changes.rows.clone();
     // The window has recorded the data folder it uses; the save of the kept change is the one
     // that cannot be written.
+    let settings_file = home.folders().config.join("settings.json");
+    let before = fs::read(&settings_file).expect("the settings file");
     let blocker = home.folders().config.join("settings.json.tmp");
     fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
     run.handle(Event::KeepChanges);
-    run.until("the unsaved keep", |screen| {
-        screen.more.unsaved == Some(Spot::Preset) && !screen.changes.showing
+    let shown = run.until("the unsaved keep", |screen| {
+        screen.more.unsaved == Some(Spot::Preset)
+            && screen.changes.problem.as_deref() == Some("Couldn't save changes.")
     });
+    assert!(
+        shown.changes.showing,
+        "the question closed though the settings were not saved"
+    );
+    assert_eq!(shown.changes.rows, rows, "the question lost its changes");
+    assert_eq!(
+        fs::read(&settings_file).expect("the settings file"),
+        before,
+        "the settings file changed without being saved"
+    );
     assert!(home.settings().profile_switches.is_empty());
     let record = home
         .folders()

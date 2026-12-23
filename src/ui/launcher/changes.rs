@@ -266,27 +266,36 @@ impl Worker {
                 for (name, value) in changes {
                     self.more.profile_switches.insert(name, value);
                 }
-                self.changes.open.clear();
-                self.changes.known.clear();
-                self.changes.error = None;
-                self.changes.last_checked = None;
-                self.changes.dismissed = None;
                 self.changed(Spot::Preset);
                 if self.unsaved {
-                    // The settings file lacks the kept values: an option stays open, so the next
-                    // start asks again rather than recording a value the settings do not hold.
+                    // The settings file lacks the kept values: they are put back and the question
+                    // stays open with its changes and says why, so the next start asks again
+                    // rather than recording a value the settings do not hold.
                     for (name, value) in before {
                         match value {
                             Some(value) => {
-                                self.more.profile_switches.insert(name, value);
+                                self.more
+                                    .profile_switches
+                                    .insert(name.clone(), value.clone());
+                                if let Some(state) = self.state.as_mut() {
+                                    state.settings_mut().profile_switches.insert(name, value);
+                                }
                             }
                             None => {
                                 self.more.profile_switches.remove(&name);
+                                if let Some(state) = self.state.as_mut() {
+                                    state.settings_mut().profile_switches.remove(&name);
+                                }
                             }
                         }
                     }
-                    self.changed(Spot::Preset);
+                    self.changes.error = Some(words::NOT_SAVED.to_owned());
                 } else {
+                    self.changes.open.clear();
+                    self.changes.known.clear();
+                    self.changes.error = None;
+                    self.changes.last_checked = None;
+                    self.changes.dismissed = None;
                     self.record_files();
                 }
             }

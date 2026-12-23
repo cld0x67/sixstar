@@ -364,6 +364,69 @@ fn the_bar_total_and_rows_are_one_count_and_an_empty_part_has_no_clear() {
     }
 }
 
+/// F1, PA6-a: the total under the rows is the sum of the sizes the rows show, not a rounding of
+/// the exact bytes on its own.
+#[test]
+fn the_total_adds_up_the_sizes_its_rows_show() {
+    let mut page = screens::storage_filled();
+    let bytes = [3474_u64, 4174, 3852, 2248, 7239, 8683];
+    for (part, same) in page.parts.iter_mut().zip(bytes) {
+        part.bytes = Some(same);
+        part.builds.clear();
+    }
+    page.total = bytes.iter().sum();
+    let opened = Opened::new(&with_storage(page.clone()), SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        one(&opened, "27\u{a0}KB used");
+        for (size, count) in [
+            ("3\u{a0}KB", 2),
+            ("4\u{a0}KB", 1),
+            ("2\u{a0}KB", 1),
+            ("7\u{a0}KB", 1),
+            ("8\u{a0}KB", 1),
+        ] {
+            assert_eq!(
+                drawn(&opened, size)
+                    .iter()
+                    .filter(|text| !text.is_clipped)
+                    .count(),
+                count,
+                "{what}: {size}"
+            );
+        }
+        opened.assert_tidy_in_view(&what);
+    }
+    // Six small parts show 1 KB, 362 B, 195 B, 1 KB, 0 B and 1001 B, which add up to 3606 B and
+    // show as 3 KB.
+    let small = [1500_u64, 362, 195, 1700, 0, 1001];
+    for (part, same) in page.parts.iter_mut().zip(small) {
+        part.bytes = Some(same);
+        part.builds.clear();
+    }
+    page.total = small.iter().sum();
+    opened.display(&with_storage(page));
+    one(&opened, "3\u{a0}KB used");
+    for (size, count) in [
+        ("1\u{a0}KB", 2),
+        ("362\u{a0}B", 1),
+        ("195\u{a0}B", 1),
+        ("0\u{a0}B", 1),
+        ("1001\u{a0}B", 1),
+    ] {
+        assert_eq!(
+            drawn(&opened, size)
+                .iter()
+                .filter(|text| !text.is_clipped)
+                .count(),
+            count,
+            "small: {size}"
+        );
+    }
+}
+
 /// While a part clears, its row says so and CLEAR is dimmed; while a game runs or SixStar gets
 /// ready, CLEAR is dimmed and one line says why.
 #[test]

@@ -1,4 +1,5 @@
 import { Size, Theme } from "theme.slint";
+import { Opening } from "stars.slint";
 import {
     Asking, BoxLeaving, Control, Field, FocusSpot, Hairline, Motion, Press, Question, PathEntry,
     SelectedBar, TextBox, TextButton
@@ -996,6 +997,8 @@ export component QuestionBox inherits Rectangle {
     in property <string> risky-text;
     in property <string> risky-name;
     in property <bool> risky-enabled: true;
+    /// The opening has ended: the keyboard is the question's from then on.
+    private property <bool> opening-over: Opening.finished;
 
     callback answered(risky: bool);
 
@@ -1075,8 +1078,17 @@ export component QuestionBox inherits Rectangle {
         }
     }
 
+    // The opening holds the keyboard until it ends: the safe answer takes it then, and a
+    // question that comes after the opening takes it at once.
     init => {
-        safe.focus();
+        if (self.opening-over) {
+            safe.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            safe.focus();
+        }
     }
 }
 
@@ -1430,6 +1442,8 @@ export component SettingsPage inherits Rectangle {
         values: SettingsView.graphics-values;
         preset: MainView.profiles.length > 0
             ? MainView.profiles[MainView.profile] + (MainView.profile-chosen ? " *" : "") : "";
+        preset-start: MainView.profile-start;
+        preset-end: MainView.profile-end;
         own-name: SettingsView.own-preset-name;
         own-preset: SettingsView.graphics-own;
         has-changes: SettingsView.graphics-has-changes;
@@ -1634,6 +1648,8 @@ export component Questions inherits Rectangle {
 /// scrolling list, KEEP focused and GO BACK beside it.
 export component ChangedQuestion inherits Rectangle {
     private property <length> box-width: min(472 * Size.px, self.width - 56 * Size.px);
+    /// The opening has ended: the keyboard is the question's from then on.
+    private property <bool> opening-over: Opening.finished;
     private property <length> row-height: Size.at(38, 44);
     private property <length> most-height: max(140 * Size.px, self.height - 32 * Size.px);
     private property <length> problem-height: SettingsView.changes-problem == ""
@@ -1712,7 +1728,9 @@ export component ChangedQuestion inherits Rectangle {
                 y: words.y + words.height + 12 * Size.px;
                 width: root.box-width - 44 * Size.px - 10 * Size.px;
                 height: root.list-height;
-                active: true;
+                // Its rows hold no control: the keyboard's going to KEEP or GO BACK leaves it where
+                // it stands.
+                active: false;
                 content-height: SettingsView.changes-rows.length * root.row-height;
 
                 for row[index] in SettingsView.changes-rows: Rectangle {
@@ -1793,7 +1811,16 @@ export component ChangedQuestion inherits Rectangle {
         }
     }
 
+    // The opening holds the keyboard until it ends: KEEP takes it then, and a question that comes
+    // after the opening takes it at once.
     init => {
-        keep.focus();
+        if (self.opening-over) {
+            keep.focus();
+        }
+    }
+    changed opening-over => {
+        if (self.opening-over) {
+            keep.focus();
+        }
     }
 }

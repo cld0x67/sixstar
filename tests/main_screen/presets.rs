@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::Duration;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::engine::list::{CardMaker, Size};
@@ -435,6 +436,22 @@ fn a_refused_preset_name_stays_in_its_field_with_the_reason_beside_it() {
             problem.edges.top >= field.bottom && problem.edges.top - field.bottom < 24.0,
             "{what}: {problem:?} not beside {field:?}"
         );
+        // The field and its refusal stand inside the card's padding, as its other contents do.
+        let card = tree::painted(&opened.window)
+            .into_iter()
+            .filter(|shape| shape.contains(problem.edges))
+            .min_by(|one, other| (one.right - one.left).total_cmp(&(other.right - other.left)))
+            .expect("the card behind the form");
+        assert!(
+            (problem.edges.left - card.left - 14.0).abs() < 0.75,
+            "{what}: the refusal at {:?} is not 14 px inside the card at {:?}",
+            problem.edges,
+            card
+        );
+        assert!(
+            (field.left - card.left - 22.0).abs() < 0.75,
+            "{what}: the field at {field:?} is not 14 px inside the card at {card:?} and its inset"
+        );
         opened
             .headless
             .picture(width, height)
@@ -786,27 +803,133 @@ fn the_play_picker_marks_own_presets_and_holds_twelve() {
         assert_eq!(opened.events(), [Event::PickProfile(index)], "dot {index}");
     }
 
-    // A 64-character name is cut with an ellipsis inside the room between the arrows and the mark.
+    // A 64-character own name is shortened in its middle inside the room between the arrows and
+    // the mark, keeping its end whole.
     screen.picture.profiles = vec!["Very Low".into(), long.into()];
     screen.picture.own = vec![false, true];
     screen.picture.chosen = 1;
     opened.display(&screen);
+    let shown = format!("{long} *");
+    let split = shown.len() - 12;
+    let (head, tail) = shown.split_at(split);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
         opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
         opened.settle();
-        let drawn = opened.text(&format!("{long} *"));
-        assert!(drawn.is_cut, "{what}: the 64-character name is not cut");
+        let first = opened.text(head);
+        let last = opened.text(tail);
+        assert!(
+            first.is_cut,
+            "{what}: the 64-character name's beginning is not elided"
+        );
+        assert!(
+            !last.is_cut && !last.is_clipped,
+            "{what}: the 64-character name's end is not whole: {last:?}"
+        );
         let mark = opened.text("YOURS").edges;
+        let previous = opened.control("Previous preset").edges;
         let next = opened.control("Next preset").edges;
         assert!(
-            drawn.edges.right <= mark.left + 0.5 && mark.right <= next.left + 0.5,
-            "{what}: {drawn:?}, mark {mark:?}, arrow {next:?}"
+            first.edges.left >= previous.right
+                && last.edges.right <= mark.left + 0.5
+                && mark.right <= next.left + 0.5,
+            "{what}: {first:?} and {last:?}, mark {mark:?}, arrows {previous:?} {next:?}"
         );
         opened.assert_tidy_in_view_cutting(&format!("long own name at {what}"), |text| {
-            text.text.starts_with(long)
+            text.text == head || text.text == tail
         });
+        // The whole name, mark included, shows while the pointer is on the name.
+        opened.headless.point_at(first.edges.centre());
+        opened.settle();
+        let whole = opened.text(&shown);
+        assert!(
+            !whole.is_cut && !whole.is_clipped,
+            "{what}: hover: {whole:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+    }
+}
+
+/// F5: a long own preset's name on the Graphics card is shortened in its middle and reads whole
+/// under the card while the pointer is on the name and while the keyboard is on the card's actions.
+#[test]
+fn a_long_own_preset_name_on_the_card_shortens_in_the_middle_and_reads_whole() {
+    let long = "A preset name that is exactly sixty-four characters long right!!";
+    let shown = format!("{long} *");
+    let split = shown.len() - 12;
+    let (head, tail) = shown.split_at(split);
+    let mut screen = screens::settings(Section::Graphics);
+    screen.more.graphics.own = Some(long.into());
+    screen.picture.profiles.push(long.into());
+    screen.picture.own.push(true);
+    screen.picture.chosen = screen.picture.profiles.len() - 1;
+    screen.picture.reason = Reason::ChosenByPerson;
+    screen.picture.line = None;
+    let opened = Opened::new(&screen, SIZES[0]);
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
+        let card = card_edges(&opened);
+        let first = opened.text(head);
+        let last = opened.text(tail);
+        assert!(
+            first.is_cut,
+            "{what}: the card's name beginning is not elided: {first:?}"
+        );
+        assert!(
+            !last.is_cut && !last.is_clipped,
+            "{what}: the card's name end is not whole: {last:?}"
+        );
+        assert!(
+            first.edges.left >= card.left && last.edges.right <= card.right,
+            "{what}: {first:?} and {last:?} inside the card {card:?}"
+        );
+        assert!(
+            !opened.words().iter().any(|word| word == &shown),
+            "{what}: the whole name shows at rest"
+        );
+        opened.assert_tidy_in_view_cutting(&format!("card long name at {what}"), |text| {
+            text.text == head || text.text == tail
+        });
+
+        // The pointer on the name shows the whole name under the card.
+        opened.headless.point_at(first.edges.centre());
+        opened.settle();
+        let whole = opened.text(&shown);
+        assert!(
+            !whole.is_cut && !whole.is_clipped,
+            "{what}: hover: {whole:?}"
+        );
+        assert!(
+            whole.edges.top >= card.bottom && whole.edges.bottom <= f32::from(height),
+            "{what}: hover: {whole:?} under the card {card:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        assert!(
+            !opened.words().iter().any(|word| word == &shown),
+            "{what}: the whole name stayed after the pointer left"
+        );
+
+        // The keyboard on one of the card's actions shows the whole name too.
+        opened.clear_focus();
+        opened.tab_to("Rename preset");
+        opened.settle();
+        let whole = opened.text(&shown);
+        assert!(
+            !whole.is_cut && !whole.is_clipped,
+            "{what}: focus: {whole:?}"
+        );
+        opened.clear_focus();
+        opened.settle();
     }
 }
 
@@ -892,7 +1015,9 @@ fn the_changed_question_lists_its_options_and_focuses_keep() {
     );
 }
 
-/// W9-c: thirty changed options scroll inside the question; the last one comes into view.
+/// W9-c, F3: thirty changed options scroll inside the question; its first row stands whole when it
+/// opens and after a resize, neither focus going to KEEP nor to GO BACK moves the list, and the
+/// last row comes into view.
 #[test]
 fn thirty_changed_options_scroll_inside_the_question() {
     let rows: Vec<ChangedOption> = (1..=30)
@@ -905,6 +1030,70 @@ fn thirty_changed_options_scroll_inside_the_question() {
     let many = changed_screen(rows);
     let page = screens::found();
     let opened = Opened::new(&page, SIZES[0]);
+    let check_top = |what: &str| {
+        let first = opened.text("Change 1");
+        let value = opened.text("SixStar: 61   In the game: 31");
+        assert!(
+            !first.is_cut && !first.is_clipped,
+            "{what}: the first row's label is cut: {first:?}"
+        );
+        assert!(
+            !value.is_cut && !value.is_clipped,
+            "{what}: the first row's values are cut: {value:?}"
+        );
+        let boxes = tree::scroll_boxes(&opened.window);
+        let list = boxes
+            .iter()
+            .copied()
+            .filter(|scroll_box| scroll_box.contains(first.edges))
+            .max_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
+            .expect("the list's box");
+        assert!(
+            first.edges.top >= list.top - 0.5 && value.edges.bottom <= list.bottom + 0.5,
+            "{what}: the first row is not whole inside {list:?}: {first:?}, {value:?}"
+        );
+        assert!(
+            list.bottom < opened.control("Keep the game's changes").edges.top + 0.5,
+            "{what}: the list runs into the buttons"
+        );
+    };
+
+    // The question opens with KEEP focused and its first row whole.
+    opened.display(&page);
+    assert!(!asks_about_changes(&opened), "nothing changed");
+    opened.display(&many);
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Keep the game's changes"),
+        "KEEP does not hold the keyboard when the question opens"
+    );
+    check_top("1000x680");
+    // Shrinking the window while the question stands keeps the first row whole.
+    opened.headless.resize(SIZES[1].0, SIZES[1].1);
+    opened.settle();
+    check_top("760x560 after a resize");
+    let first = opened.text("Change 1").edges;
+    opened.headless.press(Key::Tab);
+    opened.settle();
+    assert_eq!(
+        opened.focused().as_deref(),
+        Some("Go back to SixStar's values")
+    );
+    assert!(
+        opened.text("Change 1").edges.is_near(first),
+        "the list moved when the focus went to GO BACK: {first:?} to {:?}",
+        opened.text("Change 1").edges
+    );
+    opened.headless.press(Key::Backtab);
+    opened.settle();
+    assert_eq!(opened.focused().as_deref(), Some("Keep the game's changes"));
+    assert!(
+        opened.text("Change 1").edges.is_near(first),
+        "the list moved when the focus went to KEEP: {first:?} to {:?}",
+        opened.text("Change 1").edges
+    );
+
+    // At each size the list scrolls to its last row.
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
@@ -912,10 +1101,12 @@ fn thirty_changed_options_scroll_inside_the_question() {
         opened.display(&page);
         assert!(!asks_about_changes(&opened), "{what}: nothing changed");
         opened.display(&many);
-        opened.headless.point_at((1.0, 1.0));
-        opened.clear_focus();
-        opened.settle();
-        opened.text("Change 1");
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some("Keep the game's changes"),
+            "{what}"
+        );
+        check_top(&what);
         assert!(
             !opened.words().iter().any(|word| word == "Change 30"),
             "{what}: all thirty rows stand in view"
@@ -927,10 +1118,6 @@ fn thirty_changed_options_scroll_inside_the_question() {
             .filter(|scroll_box| scroll_box.contains(opened.text("Change 1").edges))
             .max_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
             .expect("the list's box");
-        assert!(
-            list.bottom < opened.control("Keep the game's changes").edges.top + 0.5,
-            "{what}: the list runs into the buttons"
-        );
         opened
             .headless
             .picture(width, height)
@@ -952,6 +1139,43 @@ fn thirty_changed_options_scroll_inside_the_question() {
                 .any(|text| text.text == "Change 30" && list.contains(text.edges)),
             "{what}: the last row never came into view"
         );
+    }
+}
+
+/// F2: a changed-in-game question that stands when the window opens takes the keyboard the moment
+/// the opening ends, by a click, a key or the clock: KEEP holds the focus and Escape closes it
+/// from the first key.
+#[test]
+fn a_changed_question_at_the_opening_takes_keep_when_it_ends() {
+    for how in ["click", "key", "clock"] {
+        thread::spawn(move || {
+            let screen = changed_screen(two_changes());
+            let opened = Opened::opening(&screen, SIZES[0]);
+            opened.headless.picture(1000, 680);
+            opened.headless.advance(Duration::from_millis(300));
+            opened.headless.picture(1000, 680);
+            assert!(
+                opened.focused_node().is_none_or(|node| !node.is_control()),
+                "{how}: a control held the keyboard during the opening: {:?}",
+                opened.focused()
+            );
+            match how {
+                "click" => opened.headless.click((1.0, 1.0)),
+                "key" => opened.headless.press(Key::Tab),
+                _ => opened.headless.advance(Duration::from_millis(3000)),
+            }
+            opened.settle();
+            assert_eq!(
+                opened.focused().as_deref(),
+                Some("Keep the game's changes"),
+                "{how}: KEEP does not hold the keyboard when the opening ends"
+            );
+            opened.events();
+            opened.headless.press(Key::Escape);
+            assert_eq!(opened.events(), [Event::DismissChanges], "{how}");
+        })
+        .join()
+        .expect("the question at the opening");
     }
 }
 

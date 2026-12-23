@@ -94,9 +94,13 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
     );
 }
 
+/// F5, W8-a, W1-e: a long preset name is shortened in its middle so its end stays readable, and
+/// the whole name shows while the pointer is on it and while the keyboard is in the picker.
 #[test]
-fn long_names_shrink_into_their_room_and_are_cut_with_an_ellipsis() {
+fn long_names_shorten_in_the_middle_and_read_whole_on_hover_and_focus() {
     let name = "Low memory, lower picture quality";
+    let split = name.len() - 12;
+    let (head, tail) = name.split_at(split);
     let mut screen = with_profiles(&[name, "Balanced"], 0);
     screen.picture.reason = Reason::PickedFor {
         card: "GeForce RTX 4090 Laptop GPU".into(),
@@ -104,14 +108,67 @@ fn long_names_shrink_into_their_room_and_are_cut_with_an_ellipsis() {
     };
     let opened = Opened::new(&screen, SIZES[0]);
     for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
         opened.headless.resize(width, height);
-        let drawn = opened.text(name);
+        opened.display(&screen);
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
         let previous = opened.control("Previous preset").edges;
         let next = opened.control("Next preset").edges;
+        let first = opened.text(head);
+        let last = opened.text(tail);
         assert!(
-            drawn.edges.left >= previous.right && drawn.edges.right <= next.left,
-            "{width}x{height}: {drawn:?} between {previous:?} and {next:?}"
+            first.is_cut,
+            "{what}: the name's beginning is not elided: {first:?}"
         );
-        opened.assert_tidy_in_view_cutting(&format!("{width}x{height}"), |text| text.text == name);
+        assert!(
+            !last.is_cut && !last.is_clipped,
+            "{what}: the name's end is not whole: {last:?}"
+        );
+        assert!(
+            first.edges.left >= previous.right && last.edges.right <= next.left,
+            "{what}: {first:?} and {last:?} between {previous:?} and {next:?}"
+        );
+        assert!(
+            !opened.words().iter().any(|word| word == name),
+            "{what}: the whole name shows at rest"
+        );
+        opened.assert_tidy_in_view_cutting(&format!("{what} long name"), |text| {
+            text.text == head || text.text == tail
+        });
+
+        // The pointer on the name shows the whole name over the picker.
+        opened.headless.point_at(first.edges.centre());
+        opened.settle();
+        let whole = opened.text(name);
+        assert!(
+            !whole.is_cut && !whole.is_clipped,
+            "{what}: hover: {whole:?}"
+        );
+        assert!(
+            whole.edges.left >= 0.0
+                && whole.edges.right <= f32::from(width)
+                && whole.edges.bottom <= f32::from(height),
+            "{what}: hover leaves the window: {whole:?}"
+        );
+        opened.headless.point_at((1.0, 1.0));
+        opened.settle();
+        assert!(
+            !opened.words().iter().any(|word| word == name),
+            "{what}: the whole name stayed after the pointer left"
+        );
+
+        // The keyboard on the picker's arrow shows the whole name too.
+        opened.clear_focus();
+        opened.tab_to("Next preset");
+        opened.settle();
+        let whole = opened.text(name);
+        assert!(
+            !whole.is_cut && !whole.is_clipped,
+            "{what}: focus: {whole:?}"
+        );
+        opened.clear_focus();
+        opened.settle();
     }
 }

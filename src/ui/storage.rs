@@ -27,7 +27,7 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
     let known = page.parts.iter().any(|part| part.bytes.is_some());
     view.set_total(
         if known {
-            words::storage_total(page.total)
+            words::storage_total(page.parts.iter().filter_map(|part| part.bytes))
         } else {
             "…".to_owned()
         }

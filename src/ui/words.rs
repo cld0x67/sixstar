@@ -2510,29 +2510,55 @@ pub(crate) fn ago(then: SystemTime, now: SystemTime) -> String {
 
 /// A size on the Storage page: "0 B", "512 B", "34 MB", "2.4 GB", never more than there is.
 pub(crate) fn storage_size(bytes: u64) -> String {
+    storage_size_of(storage_shown(bytes))
+}
+
+/// The bytes a row's shown size stands for, in tenths of a byte: whole bytes below a KiB, whole
+/// KiB and MiB, and tenths of a GiB above, so that a total of those sizes is counted exactly.
+fn storage_shown(bytes: u64) -> u128 {
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
     if bytes == 0 {
-        return format!("0{NO_BREAK_SPACE}B");
+        return 0;
     }
     if bytes < KIB {
-        return format!("{bytes}{NO_BREAK_SPACE}B");
+        u128::from(bytes) * 10
+    } else if bytes < MIB {
+        u128::from(bytes / KIB) * u128::from(KIB) * 10
+    } else if bytes < GIB {
+        u128::from(bytes / MIB) * u128::from(MIB) * 10
+    } else {
+        let tenths = u128::from(bytes) * 10 / u128::from(GIB);
+        tenths * u128::from(GIB)
     }
-    if bytes < MIB {
-        return format!("{}{NO_BREAK_SPACE}KB", bytes / KIB);
-    }
-    if bytes < GIB {
-        return format!("{}{NO_BREAK_SPACE}MB", bytes / MIB);
-    }
-    let tenths = u128::from(bytes) * 10 / u128::from(GIB);
-    format!("{}.{}{NO_BREAK_SPACE}GB", tenths / 10, tenths % 10)
 }
 
-/// The large total under the Storage page's line: "8.4 GB used".
+/// Writes tenths of a byte as a size on the Storage page.
+fn storage_size_of(tenths_of_byte: u128) -> String {
+    const KIB: u128 = 1 << 10;
+    const MIB: u128 = 1 << 20;
+    const GIB: u128 = 1 << 30;
+    if tenths_of_byte == 0 {
+        format!("0{NO_BREAK_SPACE}B")
+    } else if tenths_of_byte < 10 * KIB {
+        format!("{}{NO_BREAK_SPACE}B", tenths_of_byte / 10)
+    } else if tenths_of_byte < 10 * MIB {
+        format!("{}{NO_BREAK_SPACE}KB", tenths_of_byte / (10 * KIB))
+    } else if tenths_of_byte < 10 * GIB {
+        format!("{}{NO_BREAK_SPACE}MB", tenths_of_byte / (10 * MIB))
+    } else {
+        let tenths = tenths_of_byte / GIB;
+        format!("{}.{}{NO_BREAK_SPACE}GB", tenths / 10, tenths % 10)
+    }
+}
+
+/// The large total under the Storage page's line: "8.4 GB used". It is the sum of the sizes its
+/// rows show, so that the rows always add up to it.
 // PLACEHOLDER(copy): the Storage page's total line.
-pub(crate) fn storage_total(bytes: u64) -> String {
-    format!("{} used", storage_size(bytes))
+pub(crate) fn storage_total(sizes: impl IntoIterator<Item = u64>) -> String {
+    let tenths: u128 = sizes.into_iter().map(storage_shown).sum();
+    format!("{} used", storage_size_of(tenths))
 }
 
 /// The name and quiet line of one part of the data folder, as the Storage page lists them.
@@ -4050,9 +4076,37 @@ mod tests {
         assert_eq!(storage_size(1024), "1\u{a0}KB");
         assert_eq!(storage_size(620 * (1 << 20)), "620\u{a0}MB");
         assert_eq!(storage_size(9_027_400_501), "8.4\u{a0}GB");
-        assert_eq!(storage_total(9_027_400_501), "8.4\u{a0}GB used");
+        assert_eq!(storage_total([9_027_400_501]), "8.4\u{a0}GB used");
         assert_eq!(storage_freed(0), "Nothing was freed.");
         assert_eq!(storage_freed(5), "Freed 5\u{a0}B.");
+    }
+
+    /// F1: the total adds up the sizes the rows show, so the displayed rows and the displayed
+    /// total agree however each one is rounded down.
+    #[test]
+    fn storage_totals_are_the_sum_of_the_sizes_their_rows_show() {
+        // Rows show 3, 4, 3, 2, 7 and 8 KB: 27 KB, though the exact sum is 29670 bytes.
+        assert_eq!(
+            storage_total([3474, 4174, 3852, 2248, 7239, 8683]),
+            "27\u{a0}KB used"
+        );
+        // Rows show 1 KB, 362 B, 195 B, 1 KB, 0 B and 1001 B: 3606 B, shown as 3 KB.
+        assert_eq!(
+            storage_total([1500, 362, 195, 1700, 0, 1001]),
+            "3\u{a0}KB used"
+        );
+        // Rows show 2.4, 1.8 and 3.1 GB, then 620, 480 and 34 MB: 8.4 GB together.
+        assert_eq!(
+            storage_total([
+                24 * (1 << 30) / 10 + 1,
+                18 * (1 << 30) / 10 + 1,
+                31 * (1 << 30) / 10 + 1,
+                620 * (1 << 20),
+                480 * (1 << 20),
+                34 * (1 << 20),
+            ]),
+            "8.4\u{a0}GB used"
+        );
     }
 
     #[test]
