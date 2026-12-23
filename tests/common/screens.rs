@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use sixstar::engine::list::{CardMaker, Lists, Overrides, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
+use sixstar::engine::update::LauncherOffer;
 use sixstar::ui::{
     AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
     LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
@@ -28,6 +29,18 @@ pub(crate) fn built_in() -> sixstar::engine::list::List {
 }
 
 pub(crate) const SIZES: [(u16, u16); 2] = [(1000, 680), (760, 560)];
+
+/// A newer launcher as the signed list names it.
+pub(crate) fn launcher_offer() -> LauncherOffer {
+    LauncherOffer {
+        serial: 12,
+        version: "0.2.0".to_owned(),
+        size: 12 << 20,
+        sha256: "00112233445566778899aabbccddeeff0123456789abcdeffedcba9876543210"
+            .parse()
+            .expect("a SHA-256"),
+    }
+}
 
 pub(crate) fn all() -> [(&'static str, Screen); 6] {
     [

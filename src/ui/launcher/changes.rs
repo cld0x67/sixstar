@@ -85,6 +85,8 @@ pub(super) struct Work {
     recheck: bool,
     moved: Moved,
     epoch: u64,
+    /// The threads of the checks and answers under way, to join when the window closes.
+    threads: Vec<thread::JoinHandle<()>>,
 }
 
 /// What the person answered.
@@ -198,10 +200,31 @@ impl Worker {
                 };
                 deliver(&sender, Message::ChangesAnswered(number, answered));
             });
-        if let Err(error) = spawned {
-            log(&format!("the graphics answer thread: {error}"));
-            self.changes.answered = None;
-            self.changes.error = Some(words::FAULT.to_owned());
+        match spawned {
+            Ok(thread) => {
+                self.changes.threads.retain(|thread| !thread.is_finished());
+                self.changes.threads.push(thread);
+            }
+            Err(error) => {
+                log(&format!("the graphics answer thread: {error}"));
+                self.changes.answered = None;
+                self.changes.error = Some(words::FAULT.to_owned());
+            }
+        }
+    }
+
+    /// Whether the person's answer to the question is being carried out beside the window.
+    pub(super) fn answering_changes(&self) -> bool {
+        self.changes.answered.is_some()
+    }
+
+    /// Waits for the checks and answers under way before the window closes: an answer that puts
+    /// files back is not cut off, and each holds the claim on the data folder until it ends.
+    pub(super) fn finish_changes(&mut self) {
+        for thread in self.changes.threads.drain(..) {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 
@@ -406,11 +429,17 @@ impl Worker {
                 };
                 deliver(&sender, Message::ChangesChecked(number, key, opened));
             });
-        if let Err(error) = spawned {
-            self.log("the graphics changes thread", &error);
-            self.changes.in_flight = None;
-            self.changes.pending_key = None;
-            self.changes.last_checked = None;
+        match spawned {
+            Ok(thread) => {
+                self.changes.threads.retain(|thread| !thread.is_finished());
+                self.changes.threads.push(thread);
+            }
+            Err(error) => {
+                self.log("the graphics changes thread", &error);
+                self.changes.in_flight = None;
+                self.changes.pending_key = None;
+                self.changes.last_checked = None;
+            }
         }
     }
 

@@ -81,7 +81,7 @@ pub(super) struct Work {
     reset: u64,
     title: Option<u32>,
     pub(super) reading: bool,
-    writing: bool,
+    pub(super) writing: bool,
     refresh: bool,
     blocked: Option<String>,
     pub(super) notice: Option<String>,

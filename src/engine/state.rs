@@ -357,6 +357,13 @@ impl State {
         self.data_claim.is_some()
     }
 
+    /// Whether another launcher holds the data folder now. A folder this window claimed is its
+    /// own, not another's; only reads, as [`Self::open`] does.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn data_held_by_another(&self) -> bool {
+        !self.is_claimed() && instance::held_by_another(&self.data)
+    }
+
     /// Puts the used record back as it was before a claim that failed.
     fn restore_used(&mut self, before: (Option<PathBuf>, Vec<PathBuf>)) {
         self.settings.used_data_folder = before.0;

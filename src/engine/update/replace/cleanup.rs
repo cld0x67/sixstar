@@ -75,7 +75,7 @@ pub fn window_started(config: &Path, running: &Running) -> Result<Running, Clean
     // Without a record there is nothing to clean; a fresh start writes nothing into the config
     // folder, not even the lock file.
     match record::read(config) {
-        RecordRead::None | RecordRead::Unreadable(_) => return same_running(running),
+        RecordRead::None | RecordRead::Unreadable { .. } => return same_running(running),
         RecordRead::Some(_) => {}
     }
     let _lock = match take_lock(config).map_err(|source| clean_io(lock_path(config), source))? {
@@ -85,7 +85,7 @@ pub fn window_started(config: &Path, running: &Running) -> Result<Running, Clean
     };
     let record = match record::read(config) {
         // A record this launcher cannot read is never acted on.
-        RecordRead::None | RecordRead::Unreadable(_) => return same_running(running),
+        RecordRead::None | RecordRead::Unreadable { .. } => return same_running(running),
         RecordRead::Some(record) => *record,
     };
     clean(config, &record, running)
@@ -138,6 +138,11 @@ fn clean(config: &Path, record: &Record, running: &Running) -> Result<Running, C
         // The swap is done and the new file lies at the path: the backup stays until that
         // program's window calls `first_usable_state`.
         clean_when_new(config, record, folder, &temp, running, running_at_path)?;
+        return same_running(running);
+    }
+
+    if at_path.is_none() && matches!(look(folder), Ok(Found::Missing)) {
+        // The drive is away: the record alone names what waits on it.
         return same_running(running);
     }
 
@@ -425,7 +430,8 @@ fn retire_staging(failure: AsideFailure) -> RetireError {
 /// The window's first usable state: its first screen after the system check, painted. Removes the
 /// backup an update kept, and then the record, only when this program is the file at the recorded
 /// path with the recorded SHA-256. No helper command and no window that closes before this state
-/// calls it.
+/// calls it, nor one that could not open its settings, as beside another open window: that one is
+/// not usable yet, and this function cannot tell.
 ///
 /// # Errors
 ///
@@ -434,7 +440,7 @@ fn retire_staging(failure: AsideFailure) -> RetireError {
 pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), RetireError> {
     match record::read(config) {
         RecordRead::None => return Ok(()),
-        RecordRead::Unreadable(source) => {
+        RecordRead::Unreadable { source, .. } => {
             return Err(RetireError::RecordUnreadable {
                 path: record::path_in(config),
                 source,
@@ -451,7 +457,7 @@ pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), Retire
     };
     let record = match record::read(config) {
         RecordRead::None => return Ok(()),
-        RecordRead::Unreadable(source) => {
+        RecordRead::Unreadable { source, .. } => {
             return Err(RetireError::RecordUnreadable {
                 path: record::path_in(config),
                 source,
@@ -498,7 +504,13 @@ pub fn first_usable_state(config: &Path, running: &Running) -> Result<(), Retire
                     source,
                 })?
                 .map(|(_, sha256)| sha256);
-            if kept != Some(record.old_sha256) {
+            // A second name of this very file, linked while another launcher swapped it in: no
+            // bytes are lost with it, and it would keep this file from ever replacing itself.
+            let same = path_identity(&backup).map_err(|source| RetireError::Io {
+                path: backup.clone(),
+                source,
+            })? == at_path;
+            if kept != Some(record.old_sha256) && !same {
                 return Err(RetireError::Foreign { path: backup });
             }
             remove_plain(&backup).map_err(|source| RetireError::Remove {
