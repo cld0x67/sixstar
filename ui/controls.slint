@@ -87,7 +87,7 @@ export component Heading inherits Text {
 }
 
 /// The question that stands in place of the page, when one does.
-export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset }
+export enum Asking { nothing, sandbox-off, reset, close, install-build, remove-build, import-mod, remove-mod, delete-preset, larp-source }
 
 export global Question {
     in-out property <Asking> asking;
@@ -99,6 +99,9 @@ export global Question {
     in-out property <int> mod-request;
     /// The own preset that a delete question names.
     in-out property <string> preset-name;
+    /// The larp source question: the link to save, and what its body says.
+    in-out property <string> larp-link;
+    in-out property <string> larp-warning;
     callback discard-mod(int);
 
     public function discard-selection() {
