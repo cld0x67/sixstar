@@ -8,7 +8,8 @@
 //! - [`Part::Proton`]: the Proton builds SixStar downloaded, umu's runtime and `game/umu/`.
 //! - [`Part::WindowsFolder`][]: `game/prefix/`.
 //! - [`Part::ShaderCache`]: `game/cache/`, one per build, NVIDIA's own included.
-//! - [`Part::DownloadedUpdates`]: versions no start and no way back uses, and parts of downloads
+//! - [`Part::DownloadedUpdates`]: versions no start and no way back uses, the prepared larp
+//!   folders of those versions, the launcher versions SixStar downloaded, and parts of downloads
 //!   that were cut.
 //! - [`Part::Logs`][]: `logs/`.
 //!
@@ -23,6 +24,7 @@
 //! the code that picks the files of a start; when that cannot be told, nothing is cleared. Links
 //! are never followed, and what cannot be removed stays where it is and is named with its reason.
 
+mod below;
 mod clear;
 mod scan;
 mod usage;

@@ -23,6 +23,9 @@ pub struct Screen {
     pub builds: Builds,
     pub saves: SavesPage,
     pub mods: Mods,
+    /// Boxed so that a [`Screen`] stays small on the stack, like [`More::graphics`].
+    pub storage: Box<StoragePage>,
+    pub steam: Box<SteamPage>,
     /// How far the computer is from the first game, which the six stars show.
     pub ready: Readiness,
     /// The place in front; the others keep what they show.
@@ -63,6 +66,8 @@ impl Default for Screen {
             builds: Builds::default(),
             saves: SavesPage::default(),
             mods: Mods::default(),
+            storage: Box::default(),
+            steam: Box::default(),
             ready: Readiness::default(),
             page: Page::default(),
             more: More::default(),
@@ -203,6 +208,136 @@ pub enum ModAction {
     Enable(String, bool),
     Remove(String),
     Cancel(String),
+}
+
+/// A part of the data folder the Storage page lists, in the order it lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageKind {
+    GameData,
+    Proton,
+    WindowsFolder,
+    ShaderCache,
+    DownloadedUpdates,
+    Logs,
+}
+
+impl StorageKind {
+    /// Every part, in the order the page lists them.
+    pub const ALL: [Self; 6] = [
+        Self::GameData,
+        Self::Proton,
+        Self::WindowsFolder,
+        Self::ShaderCache,
+        Self::DownloadedUpdates,
+        Self::Logs,
+    ];
+}
+
+/// The parts the Storage page offers a CLEAR control for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageClear {
+    ShaderCache,
+    DownloadedUpdates,
+    Logs,
+}
+
+impl StorageClear {
+    /// The part this clears.
+    #[must_use]
+    pub fn part(self) -> StorageKind {
+        match self {
+            Self::ShaderCache => StorageKind::ShaderCache,
+            Self::DownloadedUpdates => StorageKind::DownloadedUpdates,
+            Self::Logs => StorageKind::Logs,
+        }
+    }
+}
+
+/// One installed build under Game data, with its own size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageBuild {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// One part of the data folder as the Storage page shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoragePart {
+    pub part: StorageKind,
+    /// The bytes the current count has for it; `None` until that count reaches it.
+    pub bytes: Option<u64>,
+    /// The installed managed builds under Game data, each with its own size; empty elsewhere.
+    pub builds: Vec<StorageBuild>,
+    /// Its folder is there, so a click on its row opens it.
+    pub openable: bool,
+}
+
+/// A line under the Storage page's rows: what a clear freed or left, or what failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageLine {
+    pub text: String,
+    /// Shown in the error colour: what could not be done.
+    pub error: bool,
+}
+
+/// The Storage page: the six parts of the data folder as one count has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoragePage {
+    /// One row per part, in the order the page lists them.
+    pub parts: Vec<StoragePart>,
+    /// The bytes of the same count as the rows whose size is known.
+    pub total: u64,
+    /// A count is under way: a row without a size has not been counted yet.
+    pub counting: bool,
+    /// The part a CLEAR is clearing now.
+    pub clearing: Option<StorageClear>,
+    /// What the page says under the rows: the last clear's answer, or why an action failed.
+    pub lines: Vec<StorageLine>,
+    /// Why CLEAR cannot be pressed now, one line; `None` while it can.
+    pub blocked: Option<String>,
+}
+
+impl Default for StoragePage {
+    fn default() -> Self {
+        Self {
+            parts: StorageKind::ALL
+                .into_iter()
+                .map(|part| StoragePart {
+                    part,
+                    bytes: None,
+                    builds: Vec::new(),
+                    openable: false,
+                })
+                .collect(),
+            total: 0,
+            counting: false,
+            clearing: None,
+            lines: Vec::new(),
+            blocked: None,
+        }
+    }
+}
+
+/// A line the Add to Steam page says under its button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamLine {
+    pub text: String,
+    /// Shown in the error colour: what could not be done.
+    pub error: bool,
+}
+
+/// The Add to Steam page: the press under way and what the last one found and did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SteamPage {
+    /// A press is under way.
+    pub working: bool,
+    /// Every Steam account already holds SixStar's entry, so its button is spent.
+    pub added: bool,
+    /// What the last press found and did, one line per account when there are several.
+    pub lines: Vec<SteamLine>,
+    /// The command to copy when Flatpak Steam lacks the permission its shortcut needs; empty
+    /// otherwise.
+    pub command: String,
 }
 
 /// What the six stars show beside the two slots: the system check, and how much of what the
@@ -420,14 +555,10 @@ impl Section {
 
 /// The places whose part of the program is still to come, each with what it waits for. The window
 /// leaves out every way to them; a place comes back once it leaves this list.
-pub const TO_COME: [(Page, &str); 5] = [
+pub const TO_COME: [(Page, &str); 3] = [
     (
         Page::Settings(Section::Sources),
         "adding download addresses, list hosts and a larp repository",
-    ),
-    (
-        Page::Settings(Section::Storage),
-        "counting and clearing what the data folder holds",
     ),
     (
         Page::Settings(Section::KeyBindings),
@@ -436,10 +567,6 @@ pub const TO_COME: [(Page, &str); 5] = [
     (
         Page::Settings(Section::ReleaseNotes),
         "the notes of each version of the launcher",
-    ),
-    (
-        Page::Settings(Section::AddToSteam),
-        "adding the launcher to Steam's library",
     ),
 ];
 
@@ -811,6 +938,17 @@ impl GraphicsSettings {
         hdr: bool,
         changes: &BTreeMap<String, String>,
     ) -> Self {
+        Self::from_engine_on(graphics, hdr, changes, Platform::THIS == Platform::Linux)
+    }
+
+    /// [`GraphicsSettings::from_engine`] for a window with or without the Proton page, which owns
+    /// the setting rows it decides.
+    fn from_engine_on(
+        graphics: &crate::engine::preset::Graphics,
+        hdr: bool,
+        changes: &BTreeMap<String, String>,
+        proton_page: bool,
+    ) -> Self {
         let mut rows: Vec<GraphicsRow> = Vec::new();
         let mut previous: Option<Heading> = None;
         let mut names: BTreeSet<&str> = BTreeSet::new();
@@ -831,7 +969,7 @@ impl GraphicsSettings {
                 previous = Some(heading);
             }
             names.insert(row.name);
-            rows.push(option_row(row, hdr, &graphics.launch.unusable));
+            rows.push(option_row(row, hdr, &graphics.launch.unusable, proton_page));
         }
         let own_origin = graphics.launch.origin == PresetOrigin::Own;
         for change in &graphics.launch.unusable {
@@ -933,11 +1071,18 @@ fn option_row(
     row: &crate::engine::preset::Row,
     hdr: bool,
     unusable: &[crate::engine::preset::Unusable],
+    proton_page: bool,
 ) -> GraphicsRow {
     let next_start = row.option.next_start;
     let (raw, display, source, changed, beside) = if row.switch_decided {
-        let raw = if hdr { "on" } else { "off" };
-        (raw.to_owned(), raw.to_owned(), Source::Proton, false, None)
+        if proton_page {
+            let raw = if hdr { "on" } else { "off" };
+            (raw.to_owned(), raw.to_owned(), Source::Proton, false, None)
+        } else {
+            // No Proton page here: the option is larp's own menu's to set, and its value is not
+            // the Proton page's switch (which no window sets here).
+            (String::new(), String::new(), Source::LarpMenu, false, None)
+        }
     } else {
         match &row.value {
             crate::engine::preset::RowValue::Preset(preset) => (
@@ -953,6 +1098,13 @@ fn option_row(
                 Source::Person,
                 true,
                 preset.as_ref().map(|preset| display_value(&preset.value)),
+            ),
+            crate::engine::preset::RowValue::Own { value } => (
+                value.clone(),
+                display_value(value),
+                Source::Sixstar,
+                false,
+                None,
             ),
             crate::engine::preset::RowValue::Default => {
                 let raw = default_raw(row.option);
@@ -1025,7 +1177,7 @@ fn option_row(
         on_value,
         off_value,
         changed,
-        proton: row.switch_decided,
+        proton: row.switch_decided && proton_page,
         source: Some(source),
         next_start,
         next_focus: -1,
@@ -1062,7 +1214,7 @@ fn source_of(source: PresetSource) -> Source {
 fn default_raw(option: &F10) -> &'static str {
     match option.default {
         DefaultValue::Choice(value) => value,
-        DefaultValue::Own(_) | DefaultValue::Dynamic => "default",
+        DefaultValue::Own(_) | DefaultValue::Dynamic | DefaultValue::FollowsProfile => "default",
     }
 }
 
@@ -1155,10 +1307,15 @@ pub enum Source {
     Person,
     /// Saved in a preset of the person's own.
     Own,
+    /// SixStar's own default: what the start gives larp unless a preset or the person changes it.
+    Sixstar,
     /// Neither the preset nor the person sets it: larp's own default.
     Default,
     /// The Proton page's switches decide this option.
     Proton,
+    /// Left to larp's own menu: the option the Proton page's switches would own, where there is
+    /// no Proton page.
+    LarpMenu,
 }
 
 /// The logs of the game's last starts.
@@ -1603,6 +1760,12 @@ pub enum Event {
     StartMaximized(bool),
     /// Index into [`Logs::runs`].
     PickLog(usize),
+    /// The person pressed CLEAR on the Storage page and confirmed the question.
+    ClearStorage(StorageClear),
+    /// Opens the folder of this part of the data folder.
+    OpenStorage(StorageKind),
+    /// The person pressed Add to Steam.
+    AddToSteam,
     /// The build Play starts from now on.
     ChooseBuild(BuildRef),
     /// The build to install or update, with the consent its card showed: `true` only after the
@@ -1634,4 +1797,67 @@ pub enum Choice {
     ExportSave,
     /// The desktop's file chooser for a larp settings file to import.
     SettingsFile,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::preset::{Graphics, Launch, Row, RowValue};
+
+    fn hdr_graphics() -> Graphics {
+        let allowed = crate::engine::list::ALLOWED
+            .iter()
+            .find(|allowed| allowed.name == "LARP_HDR")
+            .expect("the HDR row");
+        let option = allowed.f10.as_ref().expect("an F10 option");
+        Graphics {
+            rows: vec![Row {
+                name: allowed.name,
+                option,
+                control: option.control(),
+                choices: option
+                    .choices
+                    .iter()
+                    .map(|choice| (*choice).to_owned())
+                    .collect(),
+                value: RowValue::Default,
+                switch_decided: true,
+            }],
+            launch: Launch::new(
+                None,
+                &crate::engine::preset::Computer::default(),
+                &BTreeMap::new(),
+            ),
+        }
+    }
+
+    /// R2 G3: the HDR row links the Proton page only where there is one; without it the row
+    /// stands with no link and no sentence about that page.
+    #[test]
+    fn the_hdr_row_links_the_proton_page_only_where_there_is_one() {
+        let graphics = hdr_graphics();
+        let with = GraphicsSettings::from_engine_on(&graphics, true, &BTreeMap::new(), true);
+        let row = with
+            .rows
+            .iter()
+            .find(|row| row.kind == GraphicsKind::Option)
+            .expect("the row");
+        assert!(row.proton);
+        assert_eq!(row.source, Some(Source::Proton));
+        assert_eq!(row.value, "on");
+        assert_eq!(row.line, "Set on the Proton page - next start");
+
+        let without = GraphicsSettings::from_engine_on(&graphics, false, &BTreeMap::new(), false);
+        let row = without
+            .rows
+            .iter()
+            .find(|row| row.kind == GraphicsKind::Option)
+            .expect("the row");
+        assert!(!row.proton, "no link to a page that is not there");
+        assert_eq!(row.control, GraphicsControl::None);
+        assert_eq!(row.source, Some(Source::LarpMenu));
+        assert_eq!(row.value, "");
+        assert_eq!(row.line, "Set in larp's own menu - next start");
+        assert!(!row.line.contains("Proton"));
+    }
 }

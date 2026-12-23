@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
-use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,6 +11,7 @@ use std::os::unix::fs::MetadataExt;
 
 use crate::engine::fetch::{self, Cancel};
 
+use super::below::{Below, is_link, reach, vanished};
 use super::usage::{self, BuildFolder, Layout};
 use super::{BuildSize, Context, Error, Measured, Part, PartSize, Progress};
 use super::{CACHE, GAME, LOGS, PREFIX, TOOLS, UMU};
@@ -21,26 +21,6 @@ const REPORT_ENTRIES: u64 = 256;
 
 /// A file's identity on its drive, for counting a file with two names once.
 pub(super) type Identity = (u64, u64);
-
-/// Whether the entry is a link of any kind and is never followed.
-#[cfg(not(windows))]
-pub(super) fn is_link(meta: &Metadata) -> bool {
-    meta.file_type().is_symlink()
-}
-
-/// Whether the entry is a link of any kind and is never followed.
-#[cfg(windows)]
-pub(super) fn is_link(meta: &Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-/// Whether an error means an entry vanished between two looks.
-pub(super) fn vanished(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
-}
 
 /// The record a complete version carries beside its files folder, as the fetch part writes it.
 const RECORD_FILE: &str = "record.json";
@@ -224,11 +204,6 @@ fn check_cancel(cancel: Option<&Cancel>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether `path` is a folder itself, not a link to one.
-fn real_folder(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| !is_link(&meta) && meta.is_dir())
-}
-
 /// Counts the six parts of `folder`.
 pub(super) fn measure(
     folder: &Path,
@@ -265,15 +240,12 @@ pub(super) fn measure(
         })
         .collect();
     let mut builds = Vec::new();
-    let tools = folder.join(TOOLS);
-    let tools_ok = real_folder(&tools);
     for row in &layout.installed {
-        let maker = tools.join(&row.folder);
-        let path = maker.join(&row.slot);
-        let bytes = if tools_ok && real_folder(&maker) {
-            bytes_below(&path, Some(cancel))?
-        } else {
-            0
+        let relative = Path::new(TOOLS).join(&row.folder).join(&row.slot);
+        let bytes = match reach(folder, &relative) {
+            Below::Folder(path) => bytes_below(&path, Some(cancel))?,
+            Below::Unreadable { path, source } => return Err(Error::File { path, source }),
+            Below::Missing | Below::Refused { .. } => 0,
         };
         builds.push(BuildSize {
             id: row.id.clone(),
@@ -296,6 +268,8 @@ enum Scope {
     Root,
     Game,
     Tools,
+    Setup,
+    PreparedLarp,
     Package(&'static str),
     Maker(BuildFolder),
     Subtree(Part),
@@ -389,6 +363,9 @@ impl Scan<'_> {
                 _ => (Part::GameData, Some(Scope::Subtree(Part::GameData))),
             },
             Scope::Tools => {
+                if text == Some(".setup") {
+                    return (Part::GameData, Some(Scope::Setup));
+                }
                 if let Some(text) = text {
                     if let Some(build) = self.layout.build(text) {
                         return (Part::GameData, Some(Scope::Maker(build.clone())));
@@ -396,6 +373,21 @@ impl Scan<'_> {
                     if let Some(package) = usage::package(text) {
                         return (usage::package_part(package), Some(Scope::Package(package)));
                     }
+                }
+                (Part::GameData, Some(Scope::Subtree(Part::GameData)))
+            }
+            Scope::Setup => {
+                if text == Some("larp") {
+                    return (Part::GameData, Some(Scope::PreparedLarp));
+                }
+                (Part::GameData, Some(Scope::Subtree(Part::GameData)))
+            }
+            Scope::PreparedLarp => {
+                if self.layout.known && dir_real && !self.layout.uses_prepared(name) {
+                    return (
+                        Part::DownloadedUpdates,
+                        Some(Scope::Subtree(Part::DownloadedUpdates)),
+                    );
                 }
                 (Part::GameData, Some(Scope::Subtree(Part::GameData)))
             }

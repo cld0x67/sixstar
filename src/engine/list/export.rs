@@ -6,13 +6,14 @@
 //! budgets and the name the Proton page's switches own are left out of it.
 //!
 //! The module is pure: [`render`] turns effective settings into text, [`parse`] turns bytes into
-//! the settings the table takes and the count of keys skipped, and [`Import::apply`] puts them
-//! into the person's single changes. Nothing here opens a file or touches the settings file.
+//! the settings the table takes, the count of keys skipped and which skipped names the Proton
+//! page's switches own, and [`Import::apply`] puts them into the person's single changes. Nothing
+//! here opens a file or touches the settings file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::setting::{ALLOWED, Allowed, Destination, F10, Setting};
+use super::setting::{ALLOWED, Allowed, DefaultValue, Destination, F10, Setting, switch_owned};
 
 /// larp's name of the file its Export settings row writes beside `settings.ini`.
 pub const FILE_NAME: &str = "larp-settings-export.ini";
@@ -31,7 +32,8 @@ const CONTROLS_SECTION: &str = "controls";
 /// The options larp's export leaves out: memory budgets depend on the person's card and memory.
 const EXCLUDED: [&str; 2] = ["stream_budget", "card_budget"];
 
-/// The settings the table takes from an import, and how many keys were skipped.
+/// The settings the table takes from an import, how many keys were skipped, and which skipped
+/// names the Proton page's switches own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     /// The imported settings, in the order the table holds them.
@@ -40,6 +42,8 @@ pub struct Import {
     /// section, with a value the table does not take, or a header key with a wrong format or
     /// version. A repeated key is judged by its last line and counted once.
     pub skipped: usize,
+    /// The skipped names the Proton page's switches own, in the table's spelling.
+    pub switch_decided: BTreeSet<&'static str>,
 }
 
 impl Import {
@@ -66,10 +70,12 @@ pub enum ImportError {
 
 /// Writes larp's export format for the effective settings: every offered option whose value
 /// larp's own file can hold, by larp's key and in the spelling larp writes for that file
-/// ([`F10::write`]). `default` is written in `settings.ini`; `default` in the other two files and
-/// a value outside larp's choices are left out, as larp's file has no text for them. Memory
-/// budgets and the name the Proton page's switches own are left out. A name repeated in
-/// `effective` counts by its last setting.
+/// ([`F10::write`]). An option `effective` does not name stands at larp's own default: `default`
+/// in `settings.ini`, and in the other two files the option's default choice where larp has one
+/// (`style = classic`, `enabled = 1`, `sensitivity = 1.00`, `see = 20`). A value outside larp's
+/// choices and a `default` of an option whose default larp takes from the machine are left out, as
+/// larp's file has no text for them. Memory budgets and the name the Proton page's switches own
+/// are left out. A name repeated in `effective` counts by its last setting.
 pub fn render(effective: &[Setting]) -> String {
     let mut out = format!("[{HEADER}]\nformat = {FORMAT}\nversion = {VERSION}\n");
     for section in [SETTINGS_SECTION, MENU_SECTION, CONTROLS_SECTION] {
@@ -81,11 +87,28 @@ pub fn render(effective: &[Setting]) -> String {
             if section_of(option.saved) != section {
                 continue;
             }
-            let value = effective
+            let raw = effective
                 .iter()
                 .rev()
                 .find(|setting| setting.name() == allowed.name)
                 .map_or("default", Setting::value);
+            let value = match (raw, option.default, option.saved) {
+                (
+                    "default",
+                    DefaultValue::Choice(choice),
+                    Destination::MenuStyle | Destination::Controls,
+                ) => choice,
+                ("default", DefaultValue::FollowsProfile, Destination::Controls) => {
+                    // larp's `keyboard_driving` is on with the profile `classic` and off otherwise.
+                    let profile = effective
+                        .iter()
+                        .rev()
+                        .find(|setting| setting.name() == "profile")
+                        .map_or("classic", Setting::value);
+                    if profile == "classic" { "on" } else { "off" }
+                }
+                _ => raw,
+            };
             let Some(written) = option.write(value) else {
                 continue;
             };
@@ -101,8 +124,8 @@ pub fn render(effective: &[Setting]) -> String {
 }
 
 /// Reads bytes as larp's export format: every key naming an offered option of the table in its
-/// section with a value larp's reader for that option's file takes ([`F10::read`]) becomes a
-/// setting; every other key is skipped and counted, never an error. A comment behind a value and
+/// section with a value larp's import takes ([`F10::read_export`]) becomes a setting; every other
+/// key is skipped and counted, never an error. A comment behind a value and
 /// a quoted value are read as larp's settings file reader reads them.
 ///
 /// # Errors
@@ -142,15 +165,24 @@ pub fn parse(bytes: &[u8]) -> Result<Import, ImportError> {
         lines.insert((section.clone(), key), taken);
     }
     let mut settings = Vec::new();
+    let mut switch_decided = BTreeSet::new();
     for taken in lines.into_values() {
         match taken {
             Taken::Header => {}
             Taken::Setting(setting) => settings.push(setting),
+            Taken::SwitchOwned(name) => {
+                switch_decided.insert(name);
+                skipped += 1;
+            }
             Taken::Skipped => skipped += 1,
         }
     }
     settings.sort_by_key(table_place);
-    Ok(Import { settings, skipped })
+    Ok(Import {
+        settings,
+        skipped,
+        switch_decided,
+    })
 }
 
 /// The value of a `key = value` line, without its inline comment: a `;` or `#` anywhere starts a
@@ -186,10 +218,15 @@ enum Taken {
     /// A right `format` or `version` line of `[larp-settings]`.
     Header,
     Setting(Setting),
+    /// A name the Proton page's switches own, skipped for that reason.
+    SwitchOwned(&'static str),
     Skipped,
 }
 
 fn take(section: &str, key: &str, value: &str) -> Taken {
+    if let Some(name) = switch_owned(key) {
+        return Taken::SwitchOwned(name);
+    }
     if section == HEADER {
         let right = match key {
             "format" => value.eq_ignore_ascii_case(FORMAT),
@@ -201,7 +238,10 @@ fn take(section: &str, key: &str, value: &str) -> Taken {
     let Some((allowed, option)) = row(section, key) else {
         return Taken::Skipped;
     };
-    let Some(value) = option.read(value) else {
+    if allowed.switch_decided() {
+        return Taken::SwitchOwned(allowed.name);
+    }
+    let Some(value) = option.read_export(value) else {
         return Taken::Skipped;
     };
     match Setting::new(allowed.name, value) {
@@ -210,12 +250,22 @@ fn take(section: &str, key: &str, value: &str) -> Taken {
     }
 }
 
-/// The table row and its F10 option for a line of an export: an offered option saved in that
-/// section's file, not a memory budget and not a name the Proton page's switches own.
+/// The table row and its F10 option for a line of an export: an option saved in that section's
+/// file, not a memory budget; a name the Proton page's switches own comes back too so [`take`]
+/// can say why it was skipped. A `[settings]` line under one of larp's renamed old keys names its
+/// current key, as larp's import reads it.
 fn row(section: &str, key: &str) -> Option<(&'static Allowed, F10)> {
+    let key = if section == SETTINGS_SECTION {
+        F10::renamed_key(key).unwrap_or(key)
+    } else {
+        key
+    };
     ALLOWED.iter().find_map(|allowed| {
-        let option = offered(allowed)?;
-        (option.key == key && section_of(option.saved) == section).then_some((allowed, option))
+        let option = allowed.f10?;
+        (!EXCLUDED.contains(&option.key)
+            && option.key == key
+            && section_of(option.saved) == section)
+            .then_some((allowed, option))
     })
 }
 

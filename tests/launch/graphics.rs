@@ -356,3 +356,221 @@ fn keyboard_driving_profile_and_a_missing_line_follow_larps_files() {
         .collect();
     assert_eq!(listed, [("keyboard_driving", "on")]);
 }
+
+/// R2 G2: a profile change or key rebind in larp's F10 menu leaves `keyboard_driving` as larp
+/// wrote it; SixStar records it and never removes or flips the line.
+#[test]
+fn a_profile_switch_in_larp_keeps_its_keyboard_driving_line() {
+    for (first, second, line) in [
+        (
+            "profile = classic\nkeyboard_driving = 1\n",
+            "profile = modern\nkeyboard_driving = 1\njump = E\n",
+            "keyboard_driving = 1",
+        ),
+        (
+            "profile = modern\nkeyboard_driving = 0\n",
+            "profile = classic\nkeyboard_driving = 0\njump = E\n",
+            "keyboard_driving = 0",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.umu("exit 0");
+        let title = fixture.path("data/game/data/00000000");
+        fs::create_dir_all(&title).expect("make the title's folder");
+        fs::write(title.join("controls.ini"), first).expect("write controls.ini");
+        let data = fixture.data();
+        let saves = fixture.path("data/game/data");
+        let settings = quiet_settings();
+        let ready = fixture.ready();
+        let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+        Target::new(&data, &saves, 0, &settings, &[])
+            .with_own(&own)
+            .record_files()
+            .expect("record the files");
+        fs::write(title.join("controls.ini"), second).expect("write the profile change");
+        let target = Target::new(&data, &saves, 0, &settings, &[]).with_own(&own);
+        assert_eq!(
+            target.open_changes().expect("the open changes"),
+            Vec::new(),
+            "{second:?}"
+        );
+        let start = plan_from(&fixture, &saves, &[]);
+        let outcome =
+            run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+        let text = fs::read_to_string(title.join("controls.ini")).expect("controls.ini");
+        assert!(text.contains(line), "{second:?} -> {text:?}");
+    }
+}
+
+/// R1 F2, R3 F4: larp's numbers name choices whose text is no number; the file holds the option's
+/// value and asks nothing.
+#[test]
+fn larp_numbers_name_choices_whose_text_is_no_number() {
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("settings.ini"),
+        "vignette = 1\nlanguage = 3\nupscaler_mode = 0.58\nresolution = 251660400\n",
+    )
+    .expect("write settings.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("vignette", "on").expect("on the table"),
+        Setting::new("language", "pl").expect("on the table"),
+        Setting::new("LARP_UPSCALER_SCALE", "balanced").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "3840x2160").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+    assert_eq!(target.keep().expect("keep"), BTreeMap::new());
+    let target = Target::new(&data, &saves, 0, &settings, &[]);
+    fs::write(title.join("settings.ini"), "vignette = 1\n").expect("write the switch");
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
+/// R1 F6: each key of `controls.ini` reads its truth words as larp's source reads them, so a kept
+/// value does not flip larp's effective value.
+#[test]
+fn larp_controls_truth_words_are_read_as_larp_reads_them() {
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("controls.ini"),
+        "profile = classic\ninvert_y = yes\nwheel_invert = yes\nenabled = no\nkeyboard_driving = \
+         yes\nvehicle_auto_center = 2\nsensitivity = nan\n",
+    )
+    .expect("write controls.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("invert_y", "0").expect("on the table"),
+        Setting::new("wheel_invert", "0").expect("on the table"),
+        Setting::new("enabled", "on").expect("on the table"),
+        Setting::new("keyboard_driving", "off").expect("on the table"),
+        Setting::new("vehicle_auto_center", "on").expect("on the table"),
+        Setting::new("sensitivity", "1").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}
+
+/// R1 F5: larp's renamed old keys are the option larp reads: asked about, kept, and edited in
+/// place rather than overwritten by a second line.
+#[test]
+fn a_renamed_old_key_is_the_option_larp_reads() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    let original = "[untested]\ntex_lod_scale_buildings = 0.75\n";
+    fs::write(title.join("settings.ini"), original).expect("write settings.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [Setting::new("texture_distance_buildings", "1").expect("on the table")];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    let open = target.open_changes().expect("the open changes");
+    let listed: Vec<(&str, &str)> = open
+        .iter()
+        .map(|change| (change.name, change.file.as_str()))
+        .collect();
+    assert_eq!(listed, [("texture_distance_buildings", "0.75")]);
+    let start = plan_from(&fixture, &saves, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    // The start writes the rest: SixStar's own frame-rate cap, in a section of its own.
+    assert_eq!(
+        fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
+        format!("{original}[picture]\nframe_rate = 60\n"),
+        "a start leaves the person's old-key line alone while the change is open"
+    );
+    let changes = target.keep().expect("keep");
+    assert_eq!(
+        changes,
+        BTreeMap::from([("texture_distance_buildings".to_owned(), "0.75".to_owned())])
+    );
+    target.record_files().expect("record the kept files");
+    let later = [Setting::new("texture_distance_buildings", "2").expect("on the table")];
+    let start = plan_from(&fixture, &saves, &later);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
+        "[untested]\ntex_lod_scale_buildings = 2\n[picture]\nframe_rate = 60\n"
+    );
+}
+
+/// R1 F3: larp matches keys in `settings.ini` and `menu_style.ini` exactly: a key in another case
+/// is no option of larp's, stays untouched, and the option's own line is added.
+#[test]
+fn a_key_in_the_wrong_case_is_no_option_of_larps() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(title.join("settings.ini"), "GAMMA = 7\n").expect("write settings.ini");
+    fs::write(title.join("menu_style.ini"), "STYLE = new\n").expect("write menu_style.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("gamma", "15").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+    let start = plan_from(&fixture, &saves, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let text = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line.trim() == "GAMMA = 7"),
+        "{text:?}"
+    );
+    assert!(
+        text.lines().any(|line| line.trim() == "gamma = 15"),
+        "{text:?}"
+    );
+    let menu = fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini");
+    assert!(
+        menu.lines().any(|line| line.trim() == "STYLE = new"),
+        "{menu:?}"
+    );
+    assert!(
+        menu.lines().any(|line| line.trim() == "style = new"),
+        "{menu:?}"
+    );
+}
+
+/// R1 F4: a repeated key reads the last line larp's reader takes; a line larp skips (no value, or
+/// no value of the option) does not hide the earlier one.
+#[test]
+fn a_repeated_key_reads_the_last_line_larp_takes() {
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("settings.ini"),
+        "gamma = 10\ngamma = banana\nframe_rate = 60\nframe_rate = \n",
+    )
+    .expect("write settings.ini");
+    fs::write(title.join("menu_style.ini"), "style = new\nstyle =\n")
+        .expect("write menu_style.ini");
+    fs::write(title.join("controls.ini"), "enabled = 0\nenabled =\n").expect("write controls.ini");
+    let settings = quiet_settings();
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let preset = [
+        Setting::new("gamma", "10").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+        Setting::new("enabled", "off").expect("on the table"),
+    ];
+    let target = Target::new(&data, &saves, 0, &settings, &preset);
+    assert_eq!(target.open_changes().expect("the open changes"), Vec::new());
+}

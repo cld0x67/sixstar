@@ -454,6 +454,51 @@ fn a_setup_is_shown_as_one_until_its_play_is_over() {
     }
 }
 
+/// A setup takes the game lock for its whole work, and a judgement that already holds its setup
+/// mark runs again without waiting for itself.
+#[test]
+fn a_setup_holds_the_game_lock_and_reuses_its_own_mark() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let folder = TempDir::with_prefix("locked-").expect("a folder for the test");
+    let root = folder.path();
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("make the game's folder");
+    let mut state = State::open(Folders {
+        config: root.join("config"),
+        data: root.join("claimed"),
+    })
+    .expect("open the state");
+    state.settings_mut().game_exe = Some(game.join("game.exe"));
+    state.settings_mut().game_folder = Some(game);
+    let data = state.judge().expect("judge the data folder");
+    let claimed = data.path().to_owned();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(claimed.join("game.lock"))
+        .expect("open the game lock");
+    lock.try_lock().expect("hold the game lock");
+
+    let mut seen = 0;
+    let result = prepare(&data, &files, &Cancel::default(), &mut |_| seen += 1);
+    assert!(matches!(result, Err(SetupError::Busy)), "{result:?}");
+    assert_eq!(seen, 0);
+    assert!(!claimed.join("tools").exists());
+    assert!(!claimed.join("game").exists());
+
+    drop(lock);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let result = prepare(&data, &files, &cancel, &mut |_| {});
+    assert!(
+        result.is_err() && !matches!(&result, Err(SetupError::Busy)),
+        "a setup waited for its own mark: {result:?}"
+    );
+}
+
 /// A virus scanner takes a part of larp away; the next setup brings it back around the mod, the
 /// library and the log that came into the folder since.
 #[test]

@@ -1,20 +1,19 @@
 //! Clears the clearable files of one part, holding the lock and leaving what cannot go.
 
-use std::collections::HashSet;
-use std::ffi::OsString;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::engine::builds;
 use crate::engine::fetch;
 use crate::engine::launch::lock::{self, GameLock};
 use crate::engine::launch::{self, Holder};
-use crate::engine::state::{self, DataFolder};
+use crate::engine::state::DataFolder;
 
-use super::scan::{
-    Identity, VersionKind, bytes_below, identity_of, is_link, vanished, version_kind,
-};
+use super::below::{Below, is_link, link_count, reach, reason_of, vanished};
+use super::scan::{Identity, VersionKind, identity_of, version_kind};
 use super::usage::{self, BuildFolder, Layout};
 use super::{CACHE, GAME, LOGS, TOOLS};
 use super::{Clearable, Cleared, Context, Error, Reason, Stayed};
@@ -23,6 +22,9 @@ use super::{Clearable, Cleared, Context, Error, Reason, Stayed};
 const SETUP_LOG: &str = crate::engine::setup::LOG;
 #[cfg(windows)]
 const SETUP_LOG: &str = "sixstar-setup.log";
+const RUN_PREFIX: &str = "sixstar-run-";
+const RUN_SUFFIX: &str = ".log";
+const FILES_FOLDER: &str = "files";
 
 pub(super) fn clear(
     data: &DataFolder,
@@ -86,7 +88,6 @@ pub(super) fn clear(
 struct Clearing {
     root: PathBuf,
     freed: u64,
-    seen: HashSet<Identity>,
     stayed: Vec<Stayed>,
 }
 
@@ -95,7 +96,6 @@ impl Clearing {
         Self {
             root: root.to_owned(),
             freed: 0,
-            seen: HashSet::new(),
             stayed: Vec::new(),
         }
     }
@@ -118,51 +118,46 @@ impl Clearing {
         self.stayed.push(Stayed { path, why });
     }
 
-    fn shader_cache(&mut self) {
-        let cache = self.root.join(GAME).join(CACHE);
-        if !self.folder_at(&cache) {
-            return;
+    /// Opens `relative` below the data folder the one way that refuses a link or a file on the
+    /// way; a refused folder stays in place and is named.
+    fn folder_below(&mut self, relative: &Path) -> Option<PathBuf> {
+        match reach(&self.root, relative) {
+            Below::Folder(path) => Some(path),
+            Below::Missing => None,
+            Below::Refused { path, why } => {
+                self.stay(&path, why);
+                None
+            }
+            Below::Unreadable { path, source } => {
+                self.stay(&path, reason_of(&source));
+                None
+            }
         }
-        self.clear_contents(&cache);
     }
 
-    /// Whether `folder` is a real folder to clear: a link or a file stays and is recorded.
-    fn folder_at(&mut self, folder: &Path) -> bool {
-        match fs::symlink_metadata(folder) {
-            Err(error) if vanished(&error) => false,
-            Err(error) => {
-                self.stay(folder, reason_of(&error));
-                false
-            }
-            Ok(meta) if is_link(&meta) => {
-                self.stay(folder, Reason::Link);
-                false
-            }
-            Ok(meta) if !meta.is_dir() => {
-                self.stay(folder, Reason::NotAFolder);
-                false
-            }
-            Ok(_) => true,
+    fn shader_cache(&mut self) {
+        let relative = Path::new(GAME).join(CACHE);
+        if let Some(cache) = self.folder_below(&relative) {
+            self.clear_contents(&cache);
         }
     }
 
     fn logs(&mut self) {
-        let logs = self.root.join(LOGS);
-        if !self.folder_at(&logs) {
+        let Some(logs) = self.folder_below(Path::new(LOGS)) else {
             return;
-        }
-        match state::past_runs(&self.root) {
-            Ok(runs) => {
-                for run in runs {
-                    self.remove_log(&run.path);
-                }
+        };
+        let names = match self.sorted_entries(&logs) {
+            Ok(names) => names,
+            Err(why) => {
+                self.stay(&logs, why);
+                return;
             }
-            Err(error) => {
-                let (path, source) = log_error_parts(error);
-                self.stay(&path, reason_of(&source));
+        };
+        for name in names {
+            if name == OsStr::new(SETUP_LOG) || is_run_log(&name) {
+                self.remove_log(&logs.join(&name));
             }
         }
-        self.remove_log(&logs.join(SETUP_LOG));
     }
 
     fn remove_log(&mut self, path: &Path) {
@@ -182,9 +177,8 @@ impl Clearing {
             self.stay(path, Reason::NotAFile);
             return;
         }
-        let id = identity_of(path, &meta);
-        match delete_file(path) {
-            Ok(()) => self.count_removed(id, &meta),
+        match self.remove_name(path, &meta) {
+            Ok(()) => {}
             Err(error) if vanished(&error) => {}
             Err(error) => self.stay(path, reason_of(&error)),
         }
@@ -194,25 +188,17 @@ impl Clearing {
         &mut self,
         context: &Context<'_>,
     ) -> Result<Option<builds::Claim>, Error> {
-        let tools = self.root.join(TOOLS);
-        match fs::symlink_metadata(&tools) {
-            Err(error) if vanished(&error) => return Ok(None),
-            Err(source) => {
-                return Err(Error::File {
-                    path: tools,
-                    source,
-                });
-            }
-            Ok(meta) if is_link(&meta) => {
-                self.stay(&tools, Reason::Link);
+        let tools = match reach(&self.root, Path::new(TOOLS)) {
+            Below::Folder(path) => path,
+            Below::Missing => return Ok(None),
+            Below::Refused { path, why } => {
+                self.stay(&path, why);
                 return Ok(None);
             }
-            Ok(meta) if !meta.is_dir() => {
-                self.stay(&tools, Reason::NotAFolder);
-                return Ok(None);
+            Below::Unreadable { path, source } => {
+                return Err(Error::File { path, source });
             }
-            Ok(_) => {}
-        }
+        };
         let claim = match builds::Claim::acquire(&tools) {
             Ok(claim) => claim,
             Err(builds::InstallError::Busy) => return Err(Error::Busy),
@@ -227,12 +213,18 @@ impl Clearing {
             }
         };
         let layout = usage::layout(context, &self.root).map_err(usage::Failure::into_error)?;
+        // The prepared folders go before their versions: they hold the release's files under
+        // other names, and the version's names free a byte only once those names are gone.
+        self.clear_prepared_larp(&layout);
         self.clear_tools(&layout);
         Ok(Some(claim))
     }
 
     fn clear_tools(&mut self, layout: &Layout) {
-        let tools = self.root.join(TOOLS);
+        let relative = Path::new(TOOLS);
+        let Some(tools) = self.folder_below(relative) else {
+            return;
+        };
         let names = match self.sorted_entries(&tools) {
             Ok(names) => names,
             Err(why) => {
@@ -244,23 +236,143 @@ impl Clearing {
             let Some(text) = name.to_str() else {
                 continue;
             };
-            let folder = tools.join(&name);
             if let Some(build) = layout.build(text) {
-                self.clear_build_folder(&folder, build);
+                self.clear_build_folder(&name, build);
             } else if let Some(package) = usage::package(text) {
-                self.clear_package_folder(&folder, package, layout);
+                self.clear_package_folder(&name, package, layout);
             }
         }
     }
 
-    fn clear_package_folder(&mut self, folder: &Path, package: &str, layout: &Layout) {
-        if !self.folder_at(folder) {
+    /// Takes the launcher's own links and copies out of the prepared larp folders no start and no
+    /// way back uses, leaving anything else a person or larp put there in place.
+    fn clear_prepared_larp(&mut self, layout: &Layout) {
+        if !layout.known {
             return;
         }
+        let relative = Path::new(TOOLS).join(".setup").join("larp");
+        let Some(folders) = self.folder_below(&relative) else {
+            return;
+        };
+        let names = match self.sorted_entries(&folders) {
+            Ok(names) => names,
+            Err(why) => {
+                self.stay(&folders, why);
+                return;
+            }
+        };
+        for name in names {
+            if layout.uses_prepared(&name) {
+                continue;
+            }
+            let path = folders.join(&name);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) if vanished(&error) => continue,
+                Err(error) => {
+                    self.stay(&path, reason_of(&error));
+                    continue;
+                }
+            };
+            if is_link(&meta) || !meta.is_dir() {
+                continue;
+            }
+            let (sources, roots) = prepared_sources(&self.root, &name);
+            if self.strip_prepared(&path, &sources, &roots) {
+                match delete_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if vanished(&error) => {}
+                    Err(error) => self.stay(&path, reason_of(&error)),
+                }
+            }
+        }
+    }
+
+    /// Removes the launcher's own links and copies below `folder`, and gives whether nothing is
+    /// left there.
+    fn strip_prepared(
+        &mut self,
+        folder: &Path,
+        sources: &HashSet<Identity>,
+        roots: &[PathBuf],
+    ) -> bool {
         let names = match self.sorted_entries(folder) {
             Ok(names) => names,
             Err(why) => {
                 self.stay(folder, why);
+                return false;
+            }
+        };
+        let mut empty = true;
+        for name in names {
+            let path = folder.join(&name);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) if vanished(&error) => continue,
+                Err(error) => {
+                    self.stay(&path, reason_of(&error));
+                    empty = false;
+                    continue;
+                }
+            };
+            if is_link(&meta) {
+                let own = fs::read_link(&path)
+                    .is_ok_and(|target| roots.iter().any(|root| target.starts_with(root)));
+                if own {
+                    match self.remove_name(&path, &meta) {
+                        Ok(()) => {}
+                        Err(error) if vanished(&error) => {}
+                        Err(error) => {
+                            self.stay(&path, reason_of(&error));
+                            empty = false;
+                        }
+                    }
+                } else {
+                    empty = false;
+                }
+            } else if meta.is_dir() {
+                if self.strip_prepared(&path, sources, roots) {
+                    match delete_dir(&path) {
+                        Ok(()) => {}
+                        Err(error) if vanished(&error) => {}
+                        Err(error) => {
+                            self.stay(&path, reason_of(&error));
+                            empty = false;
+                        }
+                    }
+                } else {
+                    empty = false;
+                }
+            } else if meta.is_file() {
+                let own = identity_of(&path, &meta).is_some_and(|id| sources.contains(&id));
+                if own {
+                    match self.remove_name(&path, &meta) {
+                        Ok(()) => {}
+                        Err(error) if vanished(&error) => {}
+                        Err(error) => {
+                            self.stay(&path, reason_of(&error));
+                            empty = false;
+                        }
+                    }
+                } else {
+                    empty = false;
+                }
+            } else {
+                empty = false;
+            }
+        }
+        empty
+    }
+
+    fn clear_package_folder(&mut self, name: &OsStr, package: &str, layout: &Layout) {
+        let relative = Path::new(TOOLS).join(name);
+        let Some(folder) = self.folder_below(&relative) else {
+            return;
+        };
+        let names = match self.sorted_entries(&folder) {
+            Ok(names) => names,
+            Err(why) => {
+                self.stay(&folder, why);
                 return;
             }
         };
@@ -296,17 +408,18 @@ impl Clearing {
         }
     }
 
-    fn clear_build_folder(&mut self, folder: &Path, build: &BuildFolder) {
-        if !self.folder_at(folder) {
+    fn clear_build_folder(&mut self, name: &OsStr, build: &BuildFolder) {
+        let relative = Path::new(TOOLS).join(name);
+        let Some(folder) = self.folder_below(&relative) else {
             return;
-        }
+        };
         if build.installed && build.slot.is_none() {
             return;
         }
-        let names = match self.sorted_entries(folder) {
+        let names = match self.sorted_entries(&folder) {
             Ok(names) => names,
             Err(why) => {
-                self.stay(folder, why);
+                self.stay(&folder, why);
                 return;
             }
         };
@@ -359,18 +472,37 @@ impl Clearing {
     }
 
     fn clear_whole(&mut self, path: &Path) {
-        let before = bytes_below(path, None).unwrap_or(0);
+        let before = snapshot(path);
         match delete_tree(path) {
             Ok(()) => {}
             Err(error) if vanished(&error) => {}
             Err(error) => self.stay(path, reason_of(&error)),
         }
-        let after = bytes_below(path, None).unwrap_or(0);
-        self.freed = self.freed.saturating_add(before.saturating_sub(after));
+        let after = snapshot(path);
+        self.freed = self.freed.saturating_add(released(&before, &after));
     }
 
     fn clear_version(&mut self, path: &Path, cut_off: bool) {
-        let before = bytes_below(path, None).unwrap_or(0);
+        if !cut_off {
+            let files = path.join(FILES_FOLDER);
+            match fs::symlink_metadata(&files) {
+                Ok(meta) if is_link(&meta) => {
+                    self.stay(&files, Reason::Link);
+                    return;
+                }
+                Ok(meta) if !meta.is_dir() => {
+                    self.stay(&files, Reason::NotAFolder);
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) if vanished(&error) => {}
+                Err(error) => {
+                    self.stay(&files, reason_of(&error));
+                    return;
+                }
+            }
+        }
+        let before = snapshot(path);
         let removed = if cut_off {
             delete_tree(path)
         } else {
@@ -381,8 +513,8 @@ impl Clearing {
             Err(error) if vanished(&error) => {}
             Err(error) => self.stay(path, reason_of(&error)),
         }
-        let after = bytes_below(path, None).unwrap_or(0);
-        self.freed = self.freed.saturating_add(before.saturating_sub(after));
+        let after = snapshot(path);
+        self.freed = self.freed.saturating_add(released(&before, &after));
     }
 
     fn remove_entry(&mut self, path: &Path) -> Result<(), Reason> {
@@ -413,16 +545,8 @@ impl Clearing {
                 Err(error) => Err(reason_of(&error)),
             };
         }
-        let id = if meta.is_file() {
-            identity_of(path, &meta)
-        } else {
-            None
-        };
-        match delete_file(path) {
-            Ok(()) => {
-                self.count_removed(id, &meta);
-                Ok(())
-            }
+        match self.remove_name(path, &meta) {
+            Ok(()) => Ok(()),
             Err(error) if vanished(&error) => Ok(()),
             Err(error) => Err(reason_of(&error)),
         }
@@ -446,36 +570,183 @@ impl Clearing {
         Ok(names)
     }
 
-    fn count_removed(&mut self, id: Option<Identity>, meta: &Metadata) {
-        let bytes = match id {
-            Some(id) if !self.seen.insert(id) => 0,
-            _ => meta.len(),
+    /// Deletes the file or link at `path` and adds the bytes that frees: a link's own bytes, or a
+    /// file's when no other name still holds them. Windows counts a file's names through its path,
+    /// so they are counted while the file is still there.
+    fn remove_name(&mut self, path: &Path, meta: &Metadata) -> io::Result<()> {
+        let frees = is_link(meta) || !meta.is_file() || link_count(path, meta) == Some(1);
+        delete_file(path)?;
+        if frees {
+            self.freed = self.freed.saturating_add(meta.len());
+        }
+        Ok(())
+    }
+}
+
+/// Whether `name` is one of the launcher's run logs: `sixstar-run-<digits>.log`.
+fn is_run_log(name: &OsStr) -> bool {
+    let Some(text) = name.to_str() else {
+        return false;
+    };
+    let Some(digits) = text
+        .strip_prefix(RUN_PREFIX)
+        .and_then(|rest| rest.strip_suffix(RUN_SUFFIX))
+    else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The file identities of the versions a prepared larp folder of `name` was made from, and the
+/// folders its links may name.
+fn prepared_sources(root: &Path, name: &OsStr) -> (HashSet<Identity>, Vec<PathBuf>) {
+    let tools = root.join(TOOLS);
+    let mut roots = vec![
+        tools.join("larp"),
+        tools.join("sdl3"),
+        tools.join(".mods").join("current").join("active"),
+    ];
+    let mut sources = HashSet::new();
+    let Some(text) = name.to_str() else {
+        return (sources, roots);
+    };
+    let text = text
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".work"))
+        .unwrap_or(text);
+    let mut parts = text.split('+');
+    for (package, version) in [("larp", parts.next()), ("sdl3", parts.next())] {
+        let Some(version) = version.filter(|version| !version.is_empty()) else {
+            continue;
         };
-        self.freed = self.freed.saturating_add(bytes);
+        let files = tools.join(package).join(version).join(FILES_FOLDER);
+        roots.push(files.clone());
+        collect_identities(&files, &mut sources);
+    }
+    (sources, roots)
+}
+
+/// Adds the identities of every regular file below `folder`; links are not followed.
+fn collect_identities(folder: &Path, sources: &mut HashSet<Identity>) {
+    let mut stack = vec![folder.to_owned()];
+    while let Some(folder) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file()
+                && let Some(id) = identity_of(&path, &meta)
+            {
+                sources.insert(id);
+            }
+        }
     }
 }
 
-fn log_error_parts(error: state::LogError) -> (PathBuf, io::Error) {
-    match error {
-        state::LogError::Folder { path, source }
-        | state::LogError::File { path, source }
-        | state::LogError::Remove { path, source } => (path, source),
-    }
+/// One non-folder entry below a version folder, as it stood before the clear.
+#[derive(Debug, Clone, Copy)]
+struct EntryInfo {
+    len: u64,
+    links: Option<u64>,
+    id: Option<Identity>,
+    regular: bool,
+    symlink: bool,
 }
 
-fn reason_of(error: &io::Error) -> Reason {
-    if error.kind() == ErrorKind::PermissionDenied {
-        return Reason::PermissionDenied;
+/// The non-folder entries below `root`, without following a link.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, EntryInfo> {
+    let mut found = BTreeMap::new();
+    let mut stack = vec![root.to_owned()];
+    while let Some(folder) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !is_link(&meta) && meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(root)
+                .map_or_else(|_| path.clone(), Path::to_owned);
+            let symlink = is_link(&meta);
+            let regular = meta.is_file() && !symlink;
+            let id = if regular {
+                identity_of(&path, &meta)
+            } else {
+                None
+            };
+            let links = if regular {
+                link_count(&path, &meta)
+            } else {
+                None
+            };
+            found.insert(
+                relative,
+                EntryInfo {
+                    len: meta.len(),
+                    links,
+                    id,
+                    regular,
+                    symlink,
+                },
+            );
+        }
     }
-    #[cfg(windows)]
-    if error.raw_os_error() == Some(32) {
-        return Reason::InUse;
+    found
+}
+
+/// The bytes the entries that went between `before` and `after` freed: only a file no other name
+/// still holds counts its bytes, once.
+fn released(before: &BTreeMap<PathBuf, EntryInfo>, after: &BTreeMap<PathBuf, EntryInfo>) -> u64 {
+    let mut groups: BTreeMap<Identity, (u64, u64, u64)> = BTreeMap::new();
+    let mut freed = 0_u64;
+    for (path, info) in before {
+        if after.contains_key(path) {
+            continue;
+        }
+        if !info.regular {
+            if info.symlink {
+                freed = freed.saturating_add(info.len);
+            }
+            continue;
+        }
+        match (info.id, info.links) {
+            (Some(id), Some(links)) => {
+                let group = groups.entry(id).or_insert((info.len, links, 0));
+                group.2 = group.2.saturating_add(1);
+            }
+            (_, Some(1)) => {
+                freed = freed.saturating_add(info.len);
+            }
+            _ => {}
+        }
     }
-    #[cfg(unix)]
-    if matches!(error.raw_os_error(), Some(16 | 26)) {
-        return Reason::InUse;
+    for (len, links, removed) in groups.values() {
+        if removed >= links {
+            freed = freed.saturating_add(*len);
+        }
     }
-    Reason::Other(error.kind())
+    freed
 }
 
 fn delete_file(path: &Path) -> io::Result<()> {
