@@ -1,0 +1,1308 @@
+//! The data folder's six parts: what each takes, and the clearing of the clearable ones.
+
+#![cfg(any(target_os = "linux", windows))]
+
+#[path = "support/minisign.rs"]
+mod minisign_support;
+
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use serde_json::{Value, json};
+
+use sixstar::engine::builds;
+use sixstar::engine::fetch::Cancel;
+use sixstar::engine::launch;
+use sixstar::engine::list::{Accepted, Build, Lists, System};
+use sixstar::engine::state::{DataFolder, Folders, Settings, State};
+use sixstar::engine::storage::{
+    self, Clearable, Cleared, Context, Error, Measured, Part, Reason, Stayed,
+};
+use sixstar::engine::update::{Part as UpdatePart, Updates};
+
+const BUILT_IN: &str = include_str!("../src/engine/list/built-in.json");
+/// A well-formed public key for lists the tests read as the built-in one.
+const KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
+
+#[cfg(target_os = "linux")]
+const SYSTEM_NAME: &str = "linux";
+#[cfg(target_os = "linux")]
+const SYSTEM: System = System::Linux;
+#[cfg(windows)]
+const SYSTEM_NAME: &str = "windows";
+#[cfg(windows)]
+const SYSTEM: System = System::Windows;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("storage-{name}-{}-{number}", process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("clear the old test folder");
+        }
+        fs::create_dir_all(&root).expect("make the test folder");
+        Self(root)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("cannot remove {}: {error}", self.0.display());
+        }
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("make the folders");
+    }
+    fs::write(path, bytes).expect("write the file");
+}
+
+fn sized(path: &Path, len: usize) {
+    write_file(path, &vec![b'x'; len]);
+}
+
+fn entry_file(name: &str, kind: &str, size: u64) -> Value {
+    json!({
+        "addresses": [format!("https://files.example/{name}")],
+        "size": size,
+        "sha256": "00112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100",
+        "kind": kind,
+    })
+}
+
+fn signed_list(larp_version: &str, proton_version: &str, serial: u64) -> Value {
+    let mut value: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    value["serial"] = serial.into();
+    value["larp"] = json!([{
+        "system": SYSTEM_NAME,
+        "maker": "amd",
+        "version": larp_version,
+        "file": entry_file("larp.zip", "zip", 120),
+        "shaders_compile_again": "full",
+        "test_build": false,
+    }]);
+    value["proton"] = json!({
+        "version": proton_version,
+        "files": [entry_file("proton.tar.gz", "tar.gz", 200)],
+    });
+    value
+}
+
+fn updates_for(folder: &Path, value: &Value) -> Updates {
+    fs::create_dir_all(folder).expect("make the update folder");
+    let lists = Lists::open_from(folder, KEY, &value.to_string()).expect("a list");
+    Updates::start(lists, folder, None, false, |_| {}).expect("the update thread")
+}
+
+fn claim(scratch: &Scratch) -> DataFolder {
+    let root = scratch.path();
+    let game = root.join("game-folder");
+    fs::create_dir_all(&game).expect("make the game folder");
+    fs::write(game.join("game.exe"), b"MZ").expect("write the game exe");
+    let mut state = State::open(Folders {
+        config: root.join("config"),
+        data: root.join("data"),
+    })
+    .expect("open the state");
+    state.settings_mut().game_folder = Some(game.clone());
+    state.settings_mut().game_exe = Some(game.join("game.exe"));
+    state.judge().expect("judge the data folder")
+}
+
+fn context<'a>(updates: Option<&'a Updates>, settings: &'a Settings) -> Context<'a> {
+    Context {
+        updates,
+        card: None,
+        settings,
+    }
+}
+
+fn measure_quiet(data: &Path, context: &Context<'_>) -> Measured {
+    let cancel = Cancel::default();
+    storage::measure(data, context, &cancel, &mut |_| {}).expect("the measurement")
+}
+
+fn part_bytes(measured: &Measured, part: Part) -> u64 {
+    measured.bytes(part)
+}
+
+struct Version {
+    path: PathBuf,
+    record: u64,
+    files: u64,
+}
+
+impl Version {
+    fn bytes(&self) -> u64 {
+        self.record + self.files
+    }
+}
+
+fn version(data: &Path, package: &str, version_name: &str, files: &[(&str, usize)]) -> Version {
+    let folder = data.join("tools").join(package).join(version_name);
+    fs::create_dir_all(&folder).expect("make the version folder");
+    let mut entries = Vec::new();
+    let mut file_bytes = 0_u64;
+    for (name, len) in files {
+        let path = folder.join("files").join(name);
+        write_file(&path, &vec![b'x'; *len]);
+        file_bytes += *len as u64;
+        entries.push(json!([
+            name,
+            {
+                "File": {
+                    "size": *len as u64,
+                    "sha256": "22".repeat(32),
+                    "executable": false,
+                }
+            }
+        ]));
+    }
+    let record = json!({
+        "sha256": "33".repeat(32),
+        "kind": "Zip",
+        "entries": entries,
+    });
+    let record_bytes = serde_json::to_vec(&record).expect("the record as JSON");
+    fs::write(folder.join("record.json"), &record_bytes).expect("write the record");
+    Version {
+        path: folder,
+        record: record_bytes.len() as u64,
+        files: file_bytes,
+    }
+}
+
+struct Built {
+    maker: PathBuf,
+    slot: PathBuf,
+    /// The bytes of the version's own folder, as `du` counts them.
+    slot_bytes: u64,
+    marker: PathBuf,
+    marker_bytes: u64,
+}
+
+/// A complete installed version of `build` under its maker's folder, with its files under the
+/// version's `files/`.
+fn install_build(data: &Path, build: &Build, version: &str, files: &[(&str, usize)]) -> Built {
+    let source = builds::Source::of(build);
+    let maker = data.join("tools").join(format!("maker-{}", source.key()));
+    let slot = maker.join(version);
+    let mut file_bytes = 0_u64;
+    for (name, len) in files {
+        write_file(&slot.join("files").join(name), &vec![b'x'; *len]);
+        file_bytes += *len as u64;
+    }
+    let sha = "a".repeat(64);
+    let record = serde_json::to_vec(&json!({
+        "sha256": &sha,
+        "kind": "Zip",
+        "entries": [],
+    }))
+    .expect("the record as JSON");
+    fs::write(slot.join("record.json"), &record).expect("write the record");
+    let marker = maker.join(".installed.json");
+    let installed = serde_json::to_vec(&json!({
+        "source": &source,
+        "version": version,
+        "published": 100,
+        "fraction": "",
+        "alternate": false,
+        "sha256": &sha,
+    }))
+    .expect("the installed record as JSON");
+    fs::write(&marker, &installed).expect("write the installed record");
+    Built {
+        maker,
+        slot,
+        slot_bytes: record.len() as u64 + file_bytes,
+        marker,
+        marker_bytes: installed.len() as u64,
+    }
+}
+
+fn fast_build() -> Build {
+    Build {
+        id: "fast".to_owned(),
+        name: "Fast".to_owned(),
+        line: "A build of the test's own.".to_owned(),
+        repository: "https://forge.example/maker/fast".to_owned(),
+        executable: "bin/run.exe".to_owned(),
+        tag_prefix: None,
+        archive_name: None,
+        archive_parts: None,
+        systems: vec![SYSTEM],
+        makers: Vec::new(),
+        not_makers: Vec::new(),
+    }
+}
+
+fn with_build(value: &mut Value) {
+    value["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast",
+        "line": "A build of the test's own.",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "systems": [SYSTEM_NAME],
+    }]);
+}
+
+#[test]
+fn sizes_count_each_part_as_du_does_and_sum_the_whole_folder() {
+    let scratch = Scratch::new("du");
+    let data = scratch.path().join("data");
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+
+    // Game data: saves, the save store, joined files, mods, helpers, used versions, and everything
+    // no other part names. Two names of one file count once.
+    write_file(&data.join("notes.txt"), &[b'x'; 7]);
+    sized(&data.join("save-store/00000000/backups/x"), 11);
+    sized(&data.join("game/data/00000000/saves/slot"), 13);
+    write_file(&data.join("game/data/one"), &[b'x'; 5]);
+    fs::hard_link(data.join("game/data/one"), data.join("game/data/two"))
+        .expect("a file with a second name");
+    sized(&data.join("game/joined/game.exe"), 3);
+    sized(&data.join("tools/.mods/installed.json"), 5);
+    sized(&data.join("tools/.setup/larp/prepared"), 4);
+    sized(&data.join("tools/larp/v1.3.1/files/bin/larp.exe"), 101);
+    sized(&data.join("tools/umu/1.4.4/files/umu-run"), 103);
+    sized(&data.join("tools/sdl3/3.4.22/files/SDL3.dll"), 102);
+    sized(
+        &data.join("tools/d3dcompiler/47/files/d3dcompiler_47.dll"),
+        104,
+    );
+    sized(&data.join("tools/person/keep.bin"), 9);
+
+    // Proton: the downloaded Proton in use, umu's runtime in use, and game/umu.
+    sized(&data.join("game/umu/umu/default"), 31);
+    #[cfg(target_os = "linux")]
+    sized(&data.join("tools/proton/GE-Proton11-19/files/proton"), 23);
+    #[cfg(target_os = "linux")]
+    sized(&data.join("tools/runtime/1.4.4/files/runtime"), 29);
+
+    sized(&data.join("game/prefix/drive_c/win.log"), 37);
+    sized(&data.join("game/cache/larp/cache.bin"), 41);
+    sized(&data.join("game/cache/gl-shader-cache/nv.bin"), 43);
+    sized(&data.join("logs/sixstar-run-000001.log"), 47);
+    sized(&data.join("logs/sixstar-setup.log"), 53);
+
+    // Downloaded updates: an unused version, a sound one with its record, and cut work.
+    let old = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 102)]);
+    sized(&data.join("tools/larp/.v1.4.0.work/download"), 17);
+    #[cfg(target_os = "linux")]
+    let old_proton = version(&data, "proton", "GE-Proton11-17", &[("files/proton", 19)]);
+
+    let game_expected = 467_u64;
+    #[cfg(target_os = "linux")]
+    let proton_expected = 31 + 23 + 29;
+    #[cfg(windows)]
+    let proton_expected = 31;
+    #[cfg(target_os = "linux")]
+    let updates_expected = old.bytes() + 17 + old_proton.bytes();
+    #[cfg(windows)]
+    let updates_expected = old.bytes() + 17;
+
+    let context = context(Some(&updates), &settings);
+    let measured = measure_quiet(&data, &context);
+    assert_eq!(measured.folder, data);
+    assert_eq!(
+        measured
+            .parts
+            .iter()
+            .map(|size| size.part)
+            .collect::<Vec<_>>(),
+        Part::ALL
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::GameData),
+        game_expected,
+        "game data adds up to the hand sum"
+    );
+    assert_eq!(part_bytes(&measured, Part::Proton), proton_expected);
+    assert_eq!(part_bytes(&measured, Part::WindowsFolder), 37);
+    assert_eq!(part_bytes(&measured, Part::ShaderCache), 41 + 43);
+    assert_eq!(
+        part_bytes(&measured, Part::DownloadedUpdates),
+        updates_expected
+    );
+    assert_eq!(part_bytes(&measured, Part::Logs), 47 + 53);
+    let total = game_expected + proton_expected + 37 + 84 + updates_expected + 100;
+    assert_eq!(measured.total, total);
+    assert_eq!(
+        measured.parts.iter().map(|size| size.bytes).sum::<u64>(),
+        measured.total
+    );
+}
+
+#[test]
+fn a_missing_folder_reads_zero() {
+    let scratch = Scratch::new("missing");
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let missing = scratch.path().join("no-such-data");
+    let measured = measure_quiet(&missing, &context);
+    assert_eq!(measured.total, 0);
+    for part in Part::ALL {
+        assert_eq!(part_bytes(&measured, part), 0, "{part:?}");
+    }
+
+    let data = scratch.path().join("data");
+    sized(&data.join("logs/sixstar-run-000001.log"), 9);
+    let measured = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&measured, Part::Logs), 9);
+    for part in Part::ALL {
+        if part != Part::Logs {
+            assert_eq!(part_bytes(&measured, part), 0, "{part:?}");
+        }
+    }
+    assert_eq!(measured.total, 9);
+}
+
+#[test]
+fn measurement_reports_progress_and_stops_when_cancelled() {
+    let scratch = Scratch::new("progress");
+    let data = scratch.path().join("data");
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    for number in 0..300 {
+        sized(&data.join(format!("game/data/f{number:03}")), 2);
+    }
+
+    let cancel = Cancel::default();
+    let mut reports = Vec::new();
+    let measured = storage::measure(&data, &context, &cancel, &mut |progress| {
+        reports.push(progress);
+    })
+    .expect("the measurement");
+    assert_eq!(measured.total, 600);
+    assert!(reports.len() >= 2, "reports as it goes: {reports:?}");
+    assert!(
+        reports
+            .iter()
+            .all(|progress| progress.part == Part::GameData),
+        "{reports:?}"
+    );
+    assert!(
+        reports
+            .windows(2)
+            .all(|pair| pair[0].total <= pair[1].total),
+        "{reports:?}"
+    );
+    assert!(reports[0].total > 0 && reports[0].total < measured.total);
+    assert_eq!(reports.last().expect("a last report").total, measured.total);
+    assert_eq!(reports.last().expect("a last report").bytes, 600);
+
+    // Cancelling from the reporter ends the measurement part way.
+    let cancel = Cancel::default();
+    let stopping = cancel.clone();
+    let error = storage::measure(&data, &context, &cancel, &mut |_| stopping.cancel())
+        .expect_err("cancelled");
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
+
+    // A cancel set before the call ends it at once.
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let error = storage::measure(&data, &context, &cancel, &mut |_| {})
+        .expect_err("cancelled before it started");
+    assert!(matches!(error, Error::Cancelled), "{error:?}");
+}
+
+#[test]
+fn a_file_that_vanishes_while_measured_is_no_error() {
+    let scratch = Scratch::new("vanish");
+    let data = scratch.path().join("data");
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    for number in 0..300 {
+        sized(&data.join(format!("game/data/f{number:03}")), 1);
+    }
+    // The reporter runs part way through the folder it listed, so the last name it still has to
+    // look at is gone before its turn: the vanished entry is passed over, not an error.
+    let victim = data.join("game/data/f299");
+
+    let cancel = Cancel::default();
+    let removed = AtomicBool::new(false);
+    let measured = storage::measure(&data, &context, &cancel, &mut |_| {
+        if !removed.swap(true, Ordering::Relaxed) {
+            fs::remove_file(&victim).expect("remove the pending file");
+        }
+    })
+    .expect("a vanished file is no error");
+    assert!(removed.load(Ordering::Relaxed), "the reporter ran");
+    drop(fs::symlink_metadata(&victim).expect_err("the vanished file is gone"));
+    assert_eq!(measured.total, 299);
+}
+
+#[test]
+fn each_installed_build_is_named_with_its_own_size() {
+    let scratch = Scratch::new("built-build");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let build = fast_build();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+    let old = version(
+        &data,
+        &format!("maker-{}", builds::Source::of(&build).key()),
+        "v0",
+        &[("bin/run.exe", 3)],
+    );
+    sized(&built.maker.join(".v2.work/part"), 7);
+
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|size| size.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(
+        game.builds,
+        vec![storage::BuildSize {
+            id: "fast".to_owned(),
+            name: "Fast".to_owned(),
+            version: "v1".to_owned(),
+            bytes: built.slot_bytes,
+        }]
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::GameData),
+        built.slot_bytes + built.marker_bytes
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::DownloadedUpdates),
+        old.bytes() + 7
+    );
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old.bytes() + 7);
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(built.slot.join("files/bin/run.exe").is_file());
+    assert!(built.marker.is_file());
+    assert!(!old.path.exists());
+    assert!(!built.maker.join(".v2.work").exists());
+
+    let after = measure_quiet(&data, &context);
+    let game = after
+        .parts
+        .iter()
+        .find(|size| size.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(game.builds.len(), 1);
+    assert_eq!(game.builds[0].bytes, built.slot_bytes);
+    assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
+}
+
+#[test]
+fn clear_shader_cache_empties_only_the_cache_and_refreshes_the_size() {
+    let scratch = Scratch::new("clear-cache");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let save = data.join("game/data/00000000/saves/slot");
+    write_file(&save, b"save-data");
+    sized(&data.join("game/joined/game.exe"), 2);
+    sized(&data.join("game/cache/larp/a.bin"), 11);
+    sized(&data.join("game/cache/gl-shader-cache/nv.bin"), 13);
+    sized(&data.join("game/cache/build-666f6f/b"), 7);
+    let log = data.join("logs/sixstar-run-000001.log");
+    write_file(&log, b"log-5");
+    let used = data.join("tools/larp/v1.3.1/files/x");
+    write_file(&used, b"use");
+
+    let before = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&before, Part::ShaderCache), 11 + 13 + 7);
+    let cleared =
+        storage::clear(&data_folder, Clearable::ShaderCache, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: 31,
+            stayed: Vec::new(),
+        }
+    );
+    assert_eq!(
+        fs::read_dir(data.join("game/cache"))
+            .expect("the cache folder stays")
+            .count(),
+        0
+    );
+    assert_eq!(fs::read(&save).expect("the save stays"), b"save-data");
+    assert_eq!(fs::read(&log).expect("the log stays"), b"log-5");
+    assert_eq!(fs::read(&used).expect("the used version stays"), b"use");
+
+    let after = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&after, Part::ShaderCache), 0);
+    assert_eq!(after.total, before.total - 31);
+    assert_eq!(
+        part_bytes(&after, Part::GameData),
+        part_bytes(&before, Part::GameData)
+    );
+    assert_eq!(part_bytes(&after, Part::Logs), 5);
+}
+
+#[test]
+fn clear_logs_keeps_the_play_time_and_frame_stats_records() {
+    let scratch = Scratch::new("clear-logs");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let logs = data.join("logs");
+    sized(&logs.join("sixstar-run-000001.log"), 11);
+    sized(&logs.join("sixstar-run-000002.log"), 13);
+    sized(&logs.join("sixstar-setup.log"), 17);
+    let untouched = [
+        ("sixstar-run-abc.log", 19),
+        ("sixstar-play-time.json", 23),
+        ("sixstar-frame-stats.json", 29),
+        ("sixstar-winecfg.log", 5),
+        ("notes.txt", 7),
+    ];
+    for (name, len) in untouched {
+        sized(&logs.join(name), len);
+    }
+    let save = data.join("game/data/00000000/saves/slot");
+    write_file(&save, b"save");
+
+    let before = measure_quiet(&data, &context);
+    let cleared = storage::clear(&data_folder, Clearable::Logs, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: 11 + 13 + 17,
+            stayed: Vec::new(),
+        }
+    );
+    for gone in [
+        "sixstar-run-000001.log",
+        "sixstar-run-000002.log",
+        "sixstar-setup.log",
+    ] {
+        assert!(!logs.join(gone).exists(), "{gone}");
+    }
+    for (kept, len) in untouched {
+        assert_eq!(
+            fs::read(logs.join(kept)).expect("the file stays"),
+            vec![b'x'; len],
+            "{kept}"
+        );
+    }
+    assert_eq!(fs::read(&save).expect("the save stays"), b"save");
+
+    let after = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&after, Part::Logs), 19 + 23 + 29 + 5 + 7);
+    assert_eq!(after.total, before.total - (11 + 13 + 17));
+}
+
+#[test]
+fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
+    let scratch = Scratch::new("clear-updates");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let used = [
+        ("tools/larp/v1.3.1/files/bin/larp.exe", 10),
+        ("tools/sdl3/3.4.22/files/SDL3.dll", 11),
+        ("tools/umu/1.4.4/files/umu/umu-run", 12),
+        ("tools/d3dcompiler/47/files/d3dcompiler_47.dll", 13),
+    ];
+    for (path, len) in used {
+        sized(&data.join(path), len);
+    }
+    #[cfg(target_os = "linux")]
+    for (path, len) in [
+        ("tools/proton/GE-Proton11-19/files/proton", 14),
+        ("tools/runtime/1.4.4/files/runtime", 15),
+    ] {
+        sized(&data.join(path), len);
+    }
+    let kept_files = [
+        ("game/data/00000000/saves/slot", 3_u8),
+        ("save-store/00000000/backups/x", 4),
+        ("game/prefix/drive_c/win", 5),
+        ("game/cache/larp/cache", 6),
+        ("logs/sixstar-run-000001.log", 7),
+        ("tools/.mods/installed.json", 8),
+        ("tools/.setup/larp/prepared", 9),
+        ("tools/person/keep.bin", 10),
+    ];
+    let mut kept_bytes = Vec::new();
+    for (path, len) in kept_files {
+        let full = data.join(path);
+        let content = vec![b'k'; len as usize];
+        write_file(&full, &content);
+        kept_bytes.push((full, content));
+    }
+
+    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 20)]);
+    let old_sdl3 = version(&data, "sdl3", "3.4.21", &[("SDL3.dll", 21)]);
+    let partial = version(&data, "larp", "v1.2.0", &[("bin/larp.exe", 6)]);
+    let own = partial.path.join("files/own.txt");
+    write_file(&own, b"mine");
+    let cut = data.join("tools/larp/.v1.4.0.work/part");
+    sized(&cut, 17);
+    let cut_off = data.join("tools/sdl3/3.4.20/files/SDL3.dll");
+    sized(&cut_off, 23);
+    #[cfg(target_os = "linux")]
+    let old_proton = version(&data, "proton", "GE-Proton11-17", &[("files/proton", 22)]);
+
+    #[cfg(target_os = "linux")]
+    let freed = old_larp.bytes() + old_sdl3.bytes() + 6 + 17 + 23 + old_proton.bytes();
+    #[cfg(windows)]
+    let freed = old_larp.bytes() + old_sdl3.bytes() + 6 + 17 + 23;
+    let before = measure_quiet(&data, &context);
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, freed);
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+
+    for (path, len) in used {
+        assert!(data.join(path).is_file(), "{path}");
+        assert_eq!(fs::read(data.join(path)).expect("used").len(), len);
+    }
+    #[cfg(target_os = "linux")]
+    for (path, len) in [
+        ("tools/proton/GE-Proton11-19/files/proton", 14),
+        ("tools/runtime/1.4.4/files/runtime", 15),
+    ] {
+        assert!(data.join(path).is_file(), "{path}");
+        assert_eq!(fs::read(data.join(path)).expect("used").len(), len);
+    }
+    for (full, content) in kept_bytes {
+        assert_eq!(
+            fs::read(&full).expect("kept"),
+            content,
+            "{}",
+            full.display()
+        );
+    }
+    assert!(!old_larp.path.exists());
+    assert!(!old_sdl3.path.exists());
+    assert!(!cut.exists());
+    assert!(!cut_off.exists());
+    #[cfg(target_os = "linux")]
+    assert!(!old_proton.path.exists());
+    assert!(partial.path.exists());
+    assert!(!partial.path.join("files/bin/larp.exe").exists());
+    assert_eq!(fs::read(&own).expect("the person's file"), b"mine");
+    assert!(partial.path.join("record.json").is_file());
+
+    let after = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&after, Part::DownloadedUpdates),
+        partial.record + 4
+    );
+    assert_eq!(
+        part_bytes(&after, Part::GameData),
+        part_bytes(&before, Part::GameData)
+    );
+    assert_eq!(after.total, before.total - freed);
+}
+
+fn pending_yes(scratch: &Scratch, old: &Value, new: &Value, parts: &[UpdatePart]) -> Updates {
+    let update_folder = scratch.path().join("updates");
+    fs::create_dir_all(&update_folder).expect("make the update folder");
+    let key_folder = scratch.path().join("key");
+    fs::create_dir_all(&key_folder).expect("make the key folder");
+    minisign_support::minisign(
+        &key_folder,
+        &["-G", "-E", "-W", "-p", "key.pub", "-s", "key.sec"],
+    );
+    let public = fs::read_to_string(key_folder.join("key.pub"))
+        .expect("the public key")
+        .lines()
+        .nth(1)
+        .expect("the key line")
+        .to_owned();
+
+    let old_text = old.to_string();
+    let new_text = new.to_string();
+    let lists = Lists::open_from(&update_folder, &public, &old_text).expect("the old list");
+    let first =
+        Updates::start(lists, &update_folder, None, false, |_| {}).expect("the update thread");
+    first.started().expect("the old list in use");
+    drop(first);
+
+    fs::write(key_folder.join("sixstar.json"), &new_text).expect("the list to sign");
+    minisign_support::minisign(
+        &key_folder,
+        &["-S", "-W", "-s", "key.sec", "-m", "sixstar.json"],
+    );
+    let signature = fs::read(key_folder.join("sixstar.json.minisig")).expect("the signature");
+    let mut lists = Lists::open_from(&update_folder, &public, &old_text).expect("the old list");
+    assert_eq!(
+        lists
+            .accept(new_text.as_bytes(), &signature)
+            .expect("the newer list"),
+        Accepted::New
+    );
+    let updates =
+        Updates::start(lists, &update_folder, None, false, |_| {}).expect("the update thread");
+    for &part in parts {
+        updates.say_yes(part).expect("the yes");
+    }
+    updates
+}
+
+#[test]
+fn an_older_larp_stays_while_it_is_the_way_back() {
+    let scratch = Scratch::new("way-back");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let old = signed_list("v1.3.0", "GE-Proton11-17", 10);
+    let new = signed_list("v1.3.1", "GE-Proton11-17", 11);
+    let updates = pending_yes(&scratch, &old, &new, &[UpdatePart::Larp]);
+    let using = updates.for_start();
+    assert_eq!(
+        using.larp.expect("a larp").version,
+        "v1.3.1",
+        "the next start takes the newer larp"
+    );
+    assert_eq!(
+        using.before.larp.expect("the way back").version,
+        "v1.3.0",
+        "the older larp is the way back"
+    );
+
+    let newer = version(&data, "larp", "v1.3.1", &[("bin/larp.exe", 30)]);
+    let way_back = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 31)]);
+    let older = version(&data, "larp", "v1.2.9", &[("bin/larp.exe", 32)]);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    let measured = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&measured, Part::GameData),
+        newer.bytes() + way_back.bytes()
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::DownloadedUpdates),
+        older.bytes()
+    );
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, older.bytes());
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    assert!(newer.path.exists());
+    assert!(way_back.path.exists(), "the way back stays");
+    assert!(!older.path.exists());
+
+    // Once the newer larp started, the older one is no start's way back any more.
+    updates.started().expect("the newer larp started");
+    assert!(updates.for_start().before.larp.is_none());
+    let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context)
+        .expect("the second clear");
+    assert_eq!(cleared.freed, way_back.bytes());
+    assert!(newer.path.exists());
+    assert!(!way_back.path.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn clearing_downloaded_updates_keeps_what_switching_back_uses() {
+    let scratch = Scratch::new("switch-back");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let build = fast_build();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+    let larp = version(&data, "larp", "v1.3.1", &[("bin/larp.exe", 10)]);
+    let sdl3 = version(&data, "sdl3", "3.4.22", &[("SDL3.dll", 11)]);
+    let umu = version(&data, "umu", "1.4.4", &[("umu-run", 12)]);
+    let compiler = version(&data, "d3dcompiler", "47", &[("d3dcompiler_47.dll", 13)]);
+    let runtime = version(&data, "runtime", "1.4.4", &[("runtime", 15)]);
+    let proton = version(&data, "proton", "GE-Proton11-19", &[("proton", 14)]);
+    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 20)]);
+    let old_proton = version(&data, "proton", "GE-Proton11-17", &[("proton", 21)]);
+
+    let mut settings = Settings::default();
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".to_owned(), builds::Source::of(&build));
+    settings.proton = sixstar::engine::state::Proton::installed(scratch.path().join("own-proton"));
+
+    let context = context(Some(&updates), &settings);
+    let before = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&before, Part::GameData),
+        larp.bytes()
+            + sdl3.bytes()
+            + umu.bytes()
+            + compiler.bytes()
+            + built.slot_bytes
+            + built.marker_bytes
+    );
+    assert_eq!(
+        part_bytes(&before, Part::Proton),
+        proton.bytes() + runtime.bytes()
+    );
+    assert_eq!(
+        part_bytes(&before, Part::DownloadedUpdates),
+        old_larp.bytes() + old_proton.bytes()
+    );
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old_larp.bytes() + old_proton.bytes());
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+
+    let kept = [
+        ("the official larp", &larp),
+        ("SDL3", &sdl3),
+        ("umu", &umu),
+        ("the shader compiler", &compiler),
+        ("umu's runtime", &runtime),
+        ("the recommended Proton", &proton),
+    ];
+    for (what, version) in kept {
+        assert!(version.path.exists(), "{what} stays");
+    }
+    assert!(built.slot.join("files/bin/run.exe").is_file());
+    assert!(!old_larp.path.exists());
+    assert!(!old_proton.path.exists());
+
+    let after = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&after, Part::GameData),
+        part_bytes(&before, Part::GameData)
+    );
+    assert_eq!(
+        part_bytes(&after, Part::Proton),
+        part_bytes(&before, Part::Proton)
+    );
+    assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_way_back_stays_while_other_choices_are_made() {
+    let scratch = Scratch::new("way-back-choices");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let old = signed_list("v1.3.0", "GE-Proton11-17", 10);
+    let new = signed_list("v1.3.1", "GE-Proton11-19", 11);
+    let updates = pending_yes(
+        &scratch,
+        &old,
+        &new,
+        &[UpdatePart::Larp, UpdatePart::Proton],
+    );
+    let using = updates.for_start();
+    assert_eq!(using.larp.expect("a larp").version, "v1.3.1");
+    assert_eq!(
+        using.before.larp.expect("the larp before").version,
+        "v1.3.0"
+    );
+    assert_eq!(using.proton.version, "GE-Proton11-19");
+    assert_eq!(
+        using.before.proton.expect("the Proton before").version,
+        "GE-Proton11-17"
+    );
+
+    let build = fast_build();
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+    let larp = version(&data, "larp", "v1.3.1", &[("bin/larp.exe", 10)]);
+    let larp_back = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 11)]);
+    let proton = version(&data, "proton", "GE-Proton11-19", &[("proton", 12)]);
+    let proton_back = version(&data, "proton", "GE-Proton11-17", &[("proton", 13)]);
+    let sdl3 = version(&data, "sdl3", "3.4.22", &[("SDL3.dll", 14)]);
+    let runtime = version(&data, "runtime", "1.4.4", &[("runtime", 15)]);
+    let old_larp = version(&data, "larp", "v1.2.9", &[("bin/larp.exe", 16)]);
+    let old_proton = version(&data, "proton", "GE-Proton11-15", &[("proton", 17)]);
+
+    let mut settings = Settings::default();
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".to_owned(), builds::Source::of(&build));
+    settings.proton = sixstar::engine::state::Proton::installed(scratch.path().join("own-proton"));
+
+    let context = context(Some(&updates), &settings);
+    let measured = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&measured, Part::GameData),
+        larp.bytes() + larp_back.bytes() + sdl3.bytes() + built.slot_bytes + built.marker_bytes
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::Proton),
+        proton.bytes() + proton_back.bytes() + runtime.bytes()
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::DownloadedUpdates),
+        old_larp.bytes() + old_proton.bytes()
+    );
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old_larp.bytes() + old_proton.bytes());
+    assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
+    for version in [&larp, &larp_back, &proton, &proton_back, &sdl3, &runtime] {
+        assert!(version.path.exists(), "{} stays", version.path.display());
+    }
+    assert!(built.slot.join("files/bin/run.exe").is_file());
+    assert!(!old_larp.path.exists());
+    assert!(!old_proton.path.exists());
+
+    // Once the newer versions started, neither way back is a version a start or its fallback uses.
+    updates.started().expect("the newer versions started");
+    let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context)
+        .expect("the second clear");
+    assert_eq!(cleared.freed, larp_back.bytes() + proton_back.bytes());
+    assert!(larp.path.exists());
+    assert!(proton.path.exists());
+    assert!(!larp_back.path.exists());
+    assert!(!proton_back.path.exists());
+}
+
+#[test]
+fn clear_downloaded_updates_refuses_when_it_cannot_tell() {
+    let scratch = Scratch::new("unknown-usage");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let old = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 40)]);
+
+    let mut settings = Settings::default();
+    settings.build = Some("gone".to_owned());
+    let ctx = context(Some(&updates), &settings);
+    let error = storage::clear(&data_folder, Clearable::DownloadedUpdates, &ctx)
+        .expect_err("cannot tell what the start uses");
+    assert!(matches!(error, Error::Usage(_)), "{error:?}");
+    assert!(old.path.join("files/bin/larp.exe").is_file());
+
+    let measured = measure_quiet(&data, &ctx);
+    assert_eq!(part_bytes(&measured, Part::DownloadedUpdates), 0);
+    assert_eq!(part_bytes(&measured, Part::GameData), old.bytes());
+
+    let no_list = context(None, &settings);
+    let error = storage::clear(&data_folder, Clearable::DownloadedUpdates, &no_list)
+        .expect_err("no signed list");
+    assert!(matches!(error, Error::NoList), "{error:?}");
+    assert!(old.path.join("files/bin/larp.exe").is_file());
+}
+
+#[test]
+fn clear_refuses_while_a_game_or_setup_holds_the_lock_and_works_after() {
+    let scratch = Scratch::new("busy");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let cache = data.join("game/cache/larp/a.bin");
+    sized(&cache, 11);
+    let run_log = data.join("logs/sixstar-run-000001.log");
+    sized(&run_log, 13);
+    let setup_log = data.join("logs/sixstar-setup.log");
+    sized(&setup_log, 17);
+    let old = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 19)]);
+    let used = data.join("tools/larp/v1.3.1/files/x");
+    write_file(&used, b"used");
+
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("game.lock"))
+        .expect("open the game lock");
+    lock.try_lock().expect("hold the game lock");
+    assert!(launch::is_running(&data).expect("the game lock is read"));
+
+    for part in Clearable::ALL {
+        let error = storage::clear(&data_folder, part, &context).expect_err("busy");
+        assert!(matches!(error, Error::Busy), "{part:?}: {error:?}");
+    }
+    assert!(cache.is_file());
+    assert!(run_log.is_file());
+    assert!(setup_log.is_file());
+    assert!(old.path.join("files/bin/larp.exe").is_file());
+    assert!(used.is_file());
+
+    drop(lock);
+    assert!(!launch::is_running(&data).expect("the game lock is read"));
+    let setup = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("setup.lock"))
+        .expect("open the setup lock");
+    setup.try_lock().expect("hold the setup lock");
+    let error =
+        storage::clear(&data_folder, Clearable::ShaderCache, &context).expect_err("a setup runs");
+    assert!(matches!(error, Error::Busy), "{error:?}");
+    assert!(cache.is_file());
+    drop(setup);
+    let cleared = storage::clear(&data_folder, Clearable::ShaderCache, &context)
+        .expect("the clear after the game");
+    assert_eq!(cleared.freed, 11);
+    let cleared = storage::clear(&data_folder, Clearable::Logs, &context).expect("the logs");
+    assert_eq!(cleared.freed, 13 + 17);
+    let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context)
+        .expect("the downloads");
+    assert_eq!(cleared.freed, old.bytes());
+    assert!(used.is_file());
+}
+
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("make the link");
+    #[cfg(windows)]
+    junction::create(target, link).expect("make the junction");
+}
+
+#[test]
+fn a_link_at_a_cache_folder_is_left_and_its_target_untouched() {
+    let scratch = Scratch::new("cache-link");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let outside = scratch.path().join("outside");
+    let target = outside.join("target.bin");
+    write_file(&target, &[b't'; 4096]);
+    fs::create_dir_all(data.join("game/cache")).expect("make the cache folder");
+    let link = data.join("game/cache/larp");
+    link_dir(&outside, &link);
+    sized(&data.join("game/cache/z-cache/nv.bin"), 5);
+    let save = data.join("game/data/00000000/saves/slot");
+    write_file(&save, b"save");
+
+    let link_len = fs::symlink_metadata(&link)
+        .expect("the link's own record")
+        .len();
+    let measured = measure_quiet(&data, &context);
+    assert_eq!(part_bytes(&measured, Part::ShaderCache), link_len + 5);
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::ShaderCache, &context).expect("the clear");
+    assert_eq!(cleared.freed, 5);
+    assert_eq!(
+        cleared.stayed,
+        vec![Stayed {
+            path: PathBuf::from("game/cache/larp"),
+            why: Reason::Link,
+        }]
+    );
+    assert_eq!(
+        fs::read(&target).expect("the target stays"),
+        vec![b't'; 4096]
+    );
+    assert!(fs::symlink_metadata(&link).is_ok(), "the link stays");
+    assert!(!data.join("game/cache/z-cache").exists());
+    assert_eq!(fs::read(&save).expect("the save stays"), b"save");
+}
+
+#[test]
+fn a_file_where_a_folder_belongs_is_left_with_its_reason() {
+    let scratch = Scratch::new("not-a-folder");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let cache = data.join("game/cache");
+    write_file(&cache, b"cache is a file");
+    let cleared =
+        storage::clear(&data_folder, Clearable::ShaderCache, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: 0,
+            stayed: vec![Stayed {
+                path: PathBuf::from("game/cache"),
+                why: Reason::NotAFolder,
+            }],
+        }
+    );
+    assert_eq!(
+        fs::read(&cache).expect("the file stays"),
+        b"cache is a file"
+    );
+
+    let logs = data.join("logs");
+    write_file(&logs, b"logs is a file");
+    let cleared = storage::clear(&data_folder, Clearable::Logs, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: 0,
+            stayed: vec![Stayed {
+                path: PathBuf::from("logs"),
+                why: Reason::NotAFolder,
+            }],
+        }
+    );
+    assert_eq!(fs::read(&logs).expect("the file stays"), b"logs is a file");
+
+    let larp = data.join("tools/larp");
+    write_file(&larp, b"larp is a file");
+    let old = version(&data, "sdl3", "3.4.21", &[("SDL3.dll", 21)]);
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(cleared.freed, old.bytes());
+    assert_eq!(
+        cleared.stayed,
+        vec![Stayed {
+            path: PathBuf::from("tools/larp"),
+            why: Reason::NotAFolder,
+        }]
+    );
+    assert_eq!(fs::read(&larp).expect("the file stays"), b"larp is a file");
+    assert!(!old.path.exists());
+}
+
+#[cfg(unix)]
+fn make_unremovable(data: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(
+        data.join("game/cache/larp"),
+        fs::Permissions::from_mode(0o500),
+    )
+    .expect("make the cache folder read-only");
+}
+
+#[cfg(unix)]
+fn restore_removable(data: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(
+        data.join("game/cache/larp"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("let the cache folder be removed");
+}
+
+#[cfg(windows)]
+fn make_unremovable(data: &Path) {
+    let file = data.join("game/cache/larp/cache.bin");
+    let mut permissions = fs::metadata(&file).expect("the cache file").permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).expect("make the cache file read-only");
+}
+
+#[cfg(windows)]
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "the Windows read-only attribute is cleared to let the test clean up"
+)]
+fn restore_removable(data: &Path) {
+    let file = data.join("game/cache/larp/cache.bin");
+    let mut permissions = fs::metadata(&file).expect("the cache file").permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(&file, permissions).expect("let the cache file be removed");
+}
+
+#[test]
+fn a_read_only_cache_folder_leaves_what_it_cannot_remove_and_clears_the_rest() {
+    let scratch = Scratch::new("read-only-cache");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    let stuck = data.join("game/cache/larp/cache.bin");
+    write_file(&stuck, &[b'c'; 7]);
+    sized(&data.join("game/cache/z-cache/nv.bin"), 5);
+    let save = data.join("game/data/00000000/saves/slot");
+    write_file(&save, b"save");
+    make_unremovable(&data);
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::ShaderCache, &context).expect("the clear");
+    restore_removable(&data);
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: 5,
+            stayed: vec![Stayed {
+                path: PathBuf::from("game/cache/larp"),
+                why: Reason::PermissionDenied,
+            }],
+        }
+    );
+    assert_eq!(fs::read(&stuck).expect("the file stays"), vec![b'c'; 7]);
+    assert!(!data.join("game/cache/z-cache").exists());
+    assert_eq!(fs::read(&save).expect("the save stays"), b"save");
+}
+
+#[test]
+fn clearing_a_missing_folder_reports_zero() {
+    let scratch = Scratch::new("missing-clear");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+
+    for part in Clearable::ALL {
+        let cleared = storage::clear(&data_folder, part, &context).expect("the clear");
+        assert_eq!(
+            cleared,
+            Cleared {
+                freed: 0,
+                stayed: Vec::new(),
+            },
+            "{part:?}"
+        );
+    }
+    assert!(!data.join("game/cache").exists());
+    assert!(!data.join("logs").exists());
+    assert!(!data.join("tools").exists());
+}
