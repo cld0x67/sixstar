@@ -53,6 +53,8 @@ mod settings;
 #[cfg(target_os = "linux")]
 mod sizes;
 #[cfg(target_os = "linux")]
+mod sources;
+#[cfg(target_os = "linux")]
 mod stars;
 #[cfg(target_os = "linux")]
 mod steam;

@@ -201,10 +201,10 @@ pub(crate) fn installed_saves_id(installed: &Installed) -> String {
 }
 
 /// The id the saves layer and the shader cache know the build a start with these settings uses
-/// by: the signed list's chosen build, or a repository link's larp installed in `data_folder`,
-/// from its source; `None` for the official larp. Outside Linux no repository larp starts, so
-/// only a chosen build is named.
-pub(crate) fn saves_build_id(settings: &Settings, data_folder: &Path) -> Option<String> {
+/// by: the signed list's chosen build, or a repository link's larp from its source, installed or
+/// not; `None` for the official larp. Outside Linux no repository larp starts, so only a chosen
+/// build is named.
+pub(crate) fn saves_build_id(settings: &Settings, _data_folder: &Path) -> Option<String> {
     if let Some(id) = &settings.build {
         return Some(id.clone());
     }
@@ -212,11 +212,10 @@ pub(crate) fn saves_build_id(settings: &Settings, data_folder: &Path) -> Option<
     {
         let link = settings.sources.valid_larp_repository()?;
         let build = larp_build(link).ok()?;
-        installed(data_folder, &build).map(|installed| installed_saves_id(&installed))
+        Some(repository_larp_id(Source::of(&build).key()))
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = data_folder;
         None
     }
 }
@@ -1475,6 +1474,9 @@ pub enum LookupError {
     /// it has no start on this system yet.
     #[error("{detail}")]
     Repository { repository: String, detail: String },
+    /// The address's host names this computer or a private network, so the lookup refuses it.
+    #[error("{address} names this computer or a private network")]
+    PrivateNetwork { address: String },
     #[error("no connection to {address}: {detail}")]
     NoConnection { address: String, detail: String },
     #[error("{address} answered with HTTP status {status}")]

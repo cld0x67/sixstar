@@ -368,6 +368,9 @@ impl Worker {
             number,
             thread: None,
         });
+        // A look at the link's repository ends without a trace while files are cleared; the
+        // clear's end asks anew.
+        self.end_source_look(true);
         self.screen.storage.clearing = Some(part);
         self.screen.storage.lines.clear();
         self.storage.open_failed = false;
