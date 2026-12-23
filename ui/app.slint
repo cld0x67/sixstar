@@ -28,6 +28,7 @@ export {
     StorageBuildView, StorageKindView, StorageNote, StorageRowView, StorageSegment, StorageView
 } from "storage.slint";
 export { SteamLineView, SteamView } from "steam.slint";
+export { SourcePartView, SourceRowView, SourcesView } from "sources.slint";
 export { Size } from "theme.slint";
 
 export component AppWindow inherits Window {
@@ -426,9 +427,40 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // While a larp repository link is set, on every place, under the sandbox's own lines:
+            // the game's larp comes from a source SixStar does not check, and nothing closes it.
+            unchecked-larp := Rectangle {
+                visible: SettingsView.larp-unchecked;
+                x: root.left-x;
+                y: off.visible ? off.y + off.height + 4 * Size.px
+                    : bare.visible ? bare.y + bare.height + 4 * Size.px : Size.at(8, 10);
+                width: root.right-end - root.left-x;
+                height: larp-line.height + 8 * Size.px;
+                background: Theme.danger;
+                border-radius: 2 * Size.px;
+
+                larp-line := Text {
+                    x: 10 * Size.px;
+                    y: 4 * Size.px;
+                    width: parent.width - 2 * self.x;
+                    height: self.preferred-height;
+                    // PLACEHOLDER(copy): the permanent line over every page while a larp source is
+                    // set.
+                    text: "The game's larp comes from a source SixStar doesn't check.";
+                    color: Theme.white;
+                    font-size: Size.at(13, 14);
+                    font-weight: 600;
+                    line-height-factor: 16 / 16.8;
+                    letter-spacing: Theme.dashes(self.text);
+                    wrap: word-wrap;
+                }
+            }
+
             title := PageTitle {
                 x: root.left-x;
-                y: bare.visible ? bare.y + bare.height + Size.at(10, 18)
+                y: unchecked-larp.visible
+                    ? unchecked-larp.y + unchecked-larp.height + Size.at(10, 18)
+                    : bare.visible ? bare.y + bare.height + Size.at(10, 18)
                     : off.visible ? off.y + off.height + Size.at(10, 18) : Size.at(20, 24);
                 text: root.page == PageView.builds ? "BUILDS"
                     : root.page == PageView.mods ? "MODS"
