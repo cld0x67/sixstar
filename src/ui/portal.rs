@@ -95,20 +95,30 @@ impl Portal {
         let mut rules = vec![listen(&connection, &expected)?, owner_changes(&connection)?];
 
         // The names of the rows the choice is for.
-        let (title, directory) = match choice {
-            Choice::Slot(Which::Folder) => ("Game folder", true),
-            Choice::Slot(Which::Exe) => ("Game exe", false),
-            Choice::DataFolder => ("Data folder", true),
-            Choice::ExtraFolder => ("Extra folders", true),
+        let (title, directory, save) = match choice {
+            Choice::Slot(Which::Folder) => ("Game folder", true, false),
+            Choice::Slot(Which::Exe) => ("Game exe", false, false),
+            Choice::DataFolder => ("Data folder", true, false),
+            Choice::ExtraFolder => ("Extra folders", true, false),
             // PLACEHOLDER(copy): local mod chooser titles.
-            Choice::ModFile => ("Choose a mod file", false),
-            Choice::ModFolder => ("Choose a mod folder", true),
+            Choice::ModFile => ("Choose a mod file", false, false),
+            Choice::ModFolder => ("Choose a mod folder", true, false),
+            // PLACEHOLDER(copy): the export and import file chooser titles.
+            Choice::ExportSave => ("Export settings", false, true),
+            Choice::SettingsFile => ("Import settings", false, false),
         };
         let mut options: HashMap<&str, Value<'_>> = HashMap::from([
             ("handle_token", Value::from(token.as_str())),
             ("modal", Value::from(true)),
-            ("directory", Value::from(directory)),
         ]);
+        if save {
+            options.insert(
+                "current_name",
+                Value::from(crate::engine::list::export::FILE_NAME),
+            );
+        } else {
+            options.insert("directory", Value::from(directory));
+        }
         if let Some(folder) = start_in {
             let mut bytes = folder.as_os_str().as_bytes().to_vec();
             bytes.push(0);
@@ -118,7 +128,7 @@ impl Portal {
             Some(DESTINATION),
             OBJECT,
             Some("org.freedesktop.portal.FileChooser"),
-            "OpenFile",
+            if save { "SaveFile" } else { "OpenFile" },
             &("", title, options),
         )?;
         let handle: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;

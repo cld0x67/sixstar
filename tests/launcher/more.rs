@@ -83,9 +83,11 @@ fn change_judges_the_new_data_folder_and_the_next_start_uses_it() {
     assert_eq!(
         asked.recv().expect("the portal was asked"),
         Asked {
+            method: "OpenFile".to_owned(),
             title: "Data folder".to_owned(),
             directory: true,
             current_folder: Some([home.root.as_os_str().as_encoded_bytes(), b"\0"].concat()),
+            current_name: None,
         }
     );
     assert_eq!(shown.more.folders.data_folder_problem, None);
@@ -288,10 +290,12 @@ pub(crate) fn choose_data_folder_and_wait(run: &Run, asked: &std::sync::mpsc::Re
 /// The portal's question for a folder, starting in `start_in`.
 fn folder_asked(title: &str, start_in: Option<&Path>) -> Asked {
     Asked {
+        method: "OpenFile".to_owned(),
         title: title.to_owned(),
         directory: true,
         current_folder: start_in
             .map(|folder| [folder.as_os_str().as_encoded_bytes(), b"\0"].concat()),
+        current_name: None,
     }
 }
 

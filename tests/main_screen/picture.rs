@@ -95,8 +95,9 @@ fn own_choice_marks_the_preset_on_the_graphics_page() {
 }
 
 #[test]
-fn long_names_shrink_into_their_room() {
-    let mut screen = with_profiles(&["Low memory, lower picture quality", "Balanced"], 0);
+fn long_names_shrink_into_their_room_and_are_cut_with_an_ellipsis() {
+    let name = "Low memory, lower picture quality";
+    let mut screen = with_profiles(&[name, "Balanced"], 0);
     screen.picture.reason = Reason::PickedFor {
         card: "GeForce RTX 4090 Laptop GPU".into(),
         memory_gb: 16,
@@ -104,7 +105,13 @@ fn long_names_shrink_into_their_room() {
     let opened = Opened::new(&screen, SIZES[0]);
     for (width, height) in SIZES {
         opened.headless.resize(width, height);
-        opened.text("Low memory, lower picture quality");
-        opened.assert_tidy(&format!("{width}x{height}"));
+        let drawn = opened.text(name);
+        let previous = opened.control("Previous preset").edges;
+        let next = opened.control("Next preset").edges;
+        assert!(
+            drawn.edges.left >= previous.right && drawn.edges.right <= next.left,
+            "{width}x{height}: {drawn:?} between {previous:?} and {next:?}"
+        );
+        opened.assert_tidy_in_view_cutting(&format!("{width}x{height}"), |text| text.text == name);
     }
 }

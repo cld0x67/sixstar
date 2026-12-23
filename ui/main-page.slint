@@ -119,6 +119,8 @@ export global MainView {
     in property <[SwitchView]> switches;
 
     in property <[string]> profiles;
+    /// Which of the profiles the person saved themselves, in the same order.
+    in property <[bool]> profile-owns;
     in property <int> profile;
     in property <string> profile-reason;
     /// The person chose the preset shown: its name carries a `*`.
@@ -130,6 +132,11 @@ export global MainView {
     /// The frames measured for the preset, what the computer lacks for busy scenes, and the
     /// computer itself, one sentence each.
     in property <[string]> profile-facts;
+
+    /// Whether the profile at `index` is one the person saved.
+    public pure function profile-own-at(index: int) -> bool {
+        index >= 0 && index < self.profile-owns.length ? self.profile-owns[index] : false
+    }
 
     /// The newer versions to take, of which Play shows the first.
     in property <[OfferView]> offers;
@@ -563,6 +570,9 @@ component SlotRow inherits Rectangle {
 component ProfilePicker inherits Rectangle {
     private property <length> arrow-size: Size.at(30, 36);
     private property <int> count: MainView.profiles.length;
+    private property <bool> own: MainView.profile-own-at(MainView.profile);
+    private property <length> mark-room: self.own ? mark.preferred-width + 8 * Size.px : 0px;
+    private property <length> dot-width: min(20 * Size.px, self.width / max(1, self.count));
 
     /// The height of the box it scrolls in.
     in property <length> room;
@@ -614,18 +624,19 @@ component ProfilePicker inherits Rectangle {
         }
     }
 
-    // A name too long for one line at its full size gets smaller, and then a second line.
+    // A name too long for one line at its full size gets smaller, and one too long even then is
+    // cut with an ellipsis inside the room between the arrows and the mark of an own preset.
     name := Text {
         x: root.arrow-size + 12 * Size.px;
         y: 0;
-        width: parent.width - 2 * self.x;
-        height: max(root.arrow-size, self.preferred-height);
+        width: parent.width - 2 * self.x - root.mark-room;
+        height: root.arrow-size;
         text: MainView.profiles[MainView.profile] + (MainView.profile-chosen ? " *" : "");
         color: Theme.white;
         font-size: name-at-full.preferred-width > self.width ? Size.at(14, 15) : Size.at(19, 21);
         font-weight: 500;
         letter-spacing: Theme.dashes(self.text);
-        wrap: word-wrap;
+        overflow: elide;
         horizontal-alignment: center;
         vertical-alignment: center;
 
@@ -637,6 +648,23 @@ component ProfilePicker inherits Rectangle {
             letter-spacing: parent.letter-spacing;
             accessible-role: none;
         }
+    }
+
+    // A quiet mark beside a preset the person saved.
+    mark := Text {
+        visible: root.own;
+        x: parent.width - root.arrow-size - 12 * Size.px - self.width;
+        y: 0;
+        height: root.arrow-size;
+        // PLACEHOLDER(copy): the quiet mark beside a preset the person saved.
+        text: "YOURS";
+        color: Theme.body;
+        font-family: Theme.display-font;
+        font-size: Size.at(11, 12);
+        font-weight: 500;
+        letter-spacing: 0.08 * self.font-size;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 
     if root.count > 1: ArrowButton {
@@ -699,13 +727,18 @@ component ProfilePicker inherits Rectangle {
 
     if root.count > 1: HorizontalLayout {
         y: root.dots-y;
-        width: self.preferred-width;
+        width: parent.width;
         height: root.dots-height;
+        alignment: center;
         accessible-role: radio-group;
         accessible-label: "Presets";
 
         for profile[index] in MainView.profiles: StepDot {
+            horizontal-stretch: 0;
+            width: root.dot-width;
             name: profile;
+            // PLACEHOLDER(copy): what a screen reader says beside a preset the person saved.
+            accessible-description: MainView.profile-own-at(index) ? "Your preset" : "";
             chosen: index == MainView.profile;
             activated => {
                 MainView.pick-profile(index);

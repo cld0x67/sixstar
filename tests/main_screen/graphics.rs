@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::engine::list::{CardMaker, Size};
-use sixstar::engine::preset::{Card, Computer, graphics as preset_graphics};
+use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
     Event, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings, Section, Source, Spot,
 };
@@ -94,7 +94,7 @@ fn fixture(
         display: display.map(|(width, height)| Size { width, height }),
     };
     GraphicsSettings::from_engine(
-        &preset_graphics(Some(preset), &computer, changes),
+        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, changes),
         false,
         changes,
     )
@@ -220,7 +220,7 @@ fn preset_values_follow_the_card_and_display_and_an_unusable_change_keeps_them()
     };
     let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "1x1".to_owned())]);
     let settings = GraphicsSettings::from_engine(
-        &preset_graphics(Some(preset), &computer, &changes),
+        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, &changes),
         false,
         &changes,
     );
@@ -520,6 +520,10 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
     opened.settle();
     let without = opened.headless.picture(1000, 680);
     opened.tab_to("Back to recommended");
+    for next in ["Import settings", "Export settings"] {
+        opened.headless.press(Key::Tab);
+        assert_eq!(opened.focused().as_deref(), Some(next));
+    }
     opened.headless.press(Key::Tab);
     for (index, (label, control_name)) in focusable.iter().take(14).enumerate() {
         assert_eq!(
@@ -671,6 +675,10 @@ fn the_value_column_stays_wide_enough_for_the_longest_value() {
         if control.role == AccessibleRole::RadioButton
             || control.name == "Back to recommended"
             || control.name == "Open the Proton page"
+            || matches!(
+                control.name.as_str(),
+                "Save as preset" | "Import settings" | "Export settings"
+            )
         {
             continue;
         }

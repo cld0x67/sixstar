@@ -19,6 +19,8 @@
 #[cfg(any(target_os = "linux", windows))]
 mod builds;
 #[cfg(any(target_os = "linux", windows))]
+mod changes;
+#[cfg(any(target_os = "linux", windows))]
 mod crash;
 #[cfg(target_os = "linux")]
 mod mods;
@@ -26,6 +28,8 @@ mod mods;
 mod picture;
 #[cfg(any(target_os = "linux", windows))]
 mod play;
+#[cfg(any(target_os = "linux", windows))]
+mod presets;
 #[cfg(any(target_os = "linux", windows))]
 mod saves;
 mod updates;
@@ -495,6 +499,17 @@ enum Message {
     Saves(u64, Box<saves::Answer>),
     #[cfg(target_os = "linux")]
     Mod(mods::Reply),
+    #[cfg(any(target_os = "linux", windows))]
+    ChangesChecked(u64, changes::Key, Option<Vec<launch::graphics::Change>>),
+    #[cfg(any(target_os = "linux", windows))]
+    ChangesAnswered(u64, changes::Answered),
+    #[cfg(any(target_os = "linux", windows))]
+    Exported(u64, Result<PathBuf, io::Error>),
+    #[cfg(any(target_os = "linux", windows))]
+    Imported(
+        u64,
+        Result<crate::engine::list::export::Import, words::ImportProblem>,
+    ),
 }
 
 /// A part the first Play downloads: its size in bytes, and whether the data folder holds it whole.
@@ -816,6 +831,24 @@ struct Worker {
     saves: saves::Work,
     #[cfg(target_os = "linux")]
     library: mods::Library,
+    /// The form that stands in the preset card's place.
+    #[cfg(any(target_os = "linux", windows))]
+    graphics_form: Option<shown::GraphicsForm>,
+    /// The sentence under the preset card after an export or import.
+    #[cfg(any(target_os = "linux", windows))]
+    graphics_notice: Option<shown::GraphicsNotice>,
+    /// Counts the exports and imports; only the latest answer is taken.
+    #[cfg(any(target_os = "linux", windows))]
+    export_seq: u64,
+    #[cfg(any(target_os = "linux", windows))]
+    import_seq: u64,
+    #[cfg(any(target_os = "linux", windows))]
+    exporting: Option<u64>,
+    #[cfg(any(target_os = "linux", windows))]
+    importing: Option<u64>,
+    /// The changed-in-game question and its files.
+    #[cfg(any(target_os = "linux", windows))]
+    changes: changes::Work,
 }
 
 /// How the last game ended or why the last Play failed, as it stands beside Play.
@@ -954,6 +987,8 @@ struct Judgement {
     data_folder: PathBuf,
     game_folder: PathBuf,
     game_exe: PathBuf,
+    /// The game's title id, when its folder names one.
+    title: Option<u32>,
 }
 
 /// A job under way, as far as the window shows it.
@@ -1202,6 +1237,20 @@ impl Worker {
             saves: saves::Work::default(),
             #[cfg(target_os = "linux")]
             library: mods::Library::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            graphics_form: None,
+            #[cfg(any(target_os = "linux", windows))]
+            graphics_notice: None,
+            #[cfg(any(target_os = "linux", windows))]
+            export_seq: 0,
+            #[cfg(any(target_os = "linux", windows))]
+            import_seq: 0,
+            #[cfg(any(target_os = "linux", windows))]
+            exporting: None,
+            #[cfg(any(target_os = "linux", windows))]
+            importing: None,
+            #[cfg(any(target_os = "linux", windows))]
+            changes: changes::Work::default(),
         }
     }
 
@@ -1234,6 +1283,8 @@ impl Worker {
                     if self.state.is_none() {
                         self.open_state();
                     }
+                    #[cfg(any(target_os = "linux", windows))]
+                    self.recheck_changes();
                     self.look_again();
                     self.judged = None;
                     #[cfg(any(target_os = "linux", windows))]
@@ -1306,6 +1357,18 @@ impl Worker {
                         *answer = Some(verdicts);
                     }
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::ChangesChecked(number, key, opened) => {
+                    self.changes_checked(number, &key, opened);
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::ChangesAnswered(number, answered) => {
+                    self.changes_answered(number, answered);
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                Message::Exported(number, result) => self.exported(number, result),
+                #[cfg(any(target_os = "linux", windows))]
+                Message::Imported(number, result) => self.imported(number, result),
             }
             self.show();
         }
@@ -1440,6 +1503,9 @@ impl Worker {
             if ended_outside && let Some(updates) = &self.updates {
                 updates.game_ended();
                 self.take_waiting_offers();
+            }
+            if ended_outside {
+                self.changes_ended();
             }
             (ended_outside, holder == Some(Holder::Setup))
         };
@@ -1635,6 +1701,7 @@ impl Worker {
         settings.sandbox_off = more.sandbox_off;
         settings.profile.clone_from(&more.profile);
         settings.profile_switches.clone_from(&more.profile_switches);
+        settings.own_presets.clone_from(&more.own_presets);
         settings.proton.clone_from(&more.proton);
         settings
             .wayland_driver_options
@@ -1856,6 +1923,34 @@ impl Worker {
             Event::OpenSettings => self.open(self.settings_part),
             Event::ShowSection(section) => self.open(Page::Settings(section)),
             Event::SetGraphics(name, value) => self.pick_graphics(&name, &value),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::OpenSavePreset => self.open_save_preset(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::OpenRenamePreset => self.open_rename_preset(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::PresetNameEdited => self.preset_name_edited(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::SubmitPreset(name) => self.submit_preset(&name),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::ClosePresetForm => self.graphics_form = None,
+            #[cfg(any(target_os = "linux", windows))]
+            Event::UpdatePreset => self.update_preset(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::DeletePreset(name) => self.delete_preset(&name),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::Export => self.ask_export(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::Import => self.ask_import(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::ExportPath(text) => self.export_typed(&text),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::ImportPath(text) => self.import_typed(&text),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::DismissChanges => self.dismiss_changes(),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::KeepChanges => self.answer_changes(changes::Answer::Keep),
+            #[cfg(any(target_os = "linux", windows))]
+            Event::RestoreChanges => self.answer_changes(changes::Answer::Restore),
             Event::Back => self.open(Page::Main),
             Event::OpenBuilds => self.open(Page::Builds),
             Event::OpenMods => {
@@ -2069,7 +2164,21 @@ impl Worker {
             | Event::CheckBuilds
             | Event::CancelBuild
             | Event::OpenBuildSheet
-            | Event::CloseBuildSheet => {}
+            | Event::CloseBuildSheet
+            | Event::OpenSavePreset
+            | Event::OpenRenamePreset
+            | Event::PresetNameEdited
+            | Event::SubmitPreset(_)
+            | Event::ClosePresetForm
+            | Event::UpdatePreset
+            | Event::DeletePreset(_)
+            | Event::Export
+            | Event::Import
+            | Event::ExportPath(_)
+            | Event::ImportPath(_)
+            | Event::DismissChanges
+            | Event::KeepChanges
+            | Event::RestoreChanges => {}
         }
     }
 
@@ -2089,6 +2198,11 @@ impl Worker {
         #[cfg(target_os = "linux")]
         if page != self.screen.page {
             self.discard_mod();
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if page != self.screen.page && matches!(self.screen.page, Page::Settings(Section::Graphics))
+        {
+            self.graphics_form = None;
         }
         self.screen.page = page;
         if page == Page::Logs {
@@ -2401,6 +2515,7 @@ impl Worker {
                 &computer,
                 &self.more.profile,
                 &self.more.profile_switches,
+                &self.more.own_presets,
             );
             launch
         });
@@ -2502,12 +2617,16 @@ impl Worker {
     /// What is picked to play now; `None` while a slot holds no path.
     #[cfg(any(target_os = "linux", windows))]
     fn play_choice(&self) -> Option<PlayChoice> {
+        let game_folder = self.screen.folder.beneath().path()?.to_owned();
+        let game_exe = self.screen.exe.beneath().path()?.to_owned();
+        let data_folder = self.data_folder()?;
         Some(PlayChoice {
             build: self.more.build.clone(),
             paths: Judgement {
-                data_folder: self.data_folder()?,
-                game_folder: self.screen.folder.beneath().path()?.to_owned(),
-                game_exe: self.screen.exe.beneath().path()?.to_owned(),
+                data_folder,
+                title: crate::engine::find::title_id(&game_folder).ok(),
+                game_folder,
+                game_exe,
             },
         })
     }
@@ -2662,6 +2781,9 @@ impl Worker {
             && let Err(error) = updates.take_back()
         {
             self.log("going back to the versions before", &error);
+        }
+        if matches!(told, Told::Ended(..)) {
+            self.changes_ended();
         }
         let Some(job) = self.job.as_mut() else {
             return;
@@ -3377,10 +3499,9 @@ impl Worker {
     fn graphics_shown(&self) -> shown::GraphicsSettings {
         let changes = &self.more.profile_switches;
         #[cfg(any(target_os = "linux", windows))]
-        let built = self.with_pick(|_, computer, picked, _| {
-            let picked = picked
-                .filter(|picked| self.report.is_some() || picked.reason == preset::Reason::Chosen);
-            preset::graphics(picked.map(|picked| picked.preset), computer, changes)
+        let built = self.with_pick(|_, computer, chosen, _| {
+            let chosen = chosen.filter(|chosen| self.is_settled(chosen));
+            preset::graphics(chosen.map(preset::Chosen::preset), computer, changes)
         });
         #[cfg(not(any(target_os = "linux", windows)))]
         let built: Option<preset::Graphics> = None;
@@ -3389,6 +3510,23 @@ impl Worker {
         let mut graphics = shown::GraphicsSettings::from_engine(&built, self.more.hdr, changes);
         graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
             || !self.more.profile_switches.is_empty();
+        graphics.own = self
+            .more
+            .profile
+            .own_name()
+            .filter(|name| {
+                self.more
+                    .own_presets
+                    .iter()
+                    .any(|preset| preset.name == *name)
+            })
+            .map(str::to_owned);
+        graphics.locked = self.state.is_none();
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            graphics.form.clone_from(&self.graphics_form);
+            graphics.notice.clone_from(&self.graphics_notice);
+        }
         graphics
     }
 
@@ -3403,11 +3541,10 @@ impl Worker {
             return;
         }
         #[cfg(any(target_os = "linux", windows))]
-        let without_changes = self.with_pick(|_, computer, picked, _| {
-            let picked = picked
-                .filter(|picked| self.report.is_some() || picked.reason == preset::Reason::Chosen);
+        let without_changes = self.with_pick(|_, computer, chosen, _| {
+            let chosen = chosen.filter(|chosen| self.is_settled(chosen));
             preset::graphics(
-                picked.map(|picked| picked.preset),
+                chosen.map(preset::Chosen::preset),
                 computer,
                 &BTreeMap::new(),
             )
@@ -3659,7 +3796,7 @@ impl Worker {
         let now = match choice {
             Choice::Slot(which) => self.slot(which).beneath().path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
-            Choice::ModFile | Choice::ModFolder => None,
+            Choice::ModFile | Choice::ModFolder | Choice::ExportSave | Choice::SettingsFile => None,
             Choice::ExtraFolder => self
                 .more
                 .extra_folders
@@ -3688,6 +3825,10 @@ impl Worker {
             (Choice::Slot(which), Ok(Some(path))) => self.pick(which, path),
             (Choice::DataFolder, Ok(Some(path))) => self.take_folder(FolderBox::Data, path),
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::ExportSave, Ok(Some(path))) => self.start_export(path),
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
                 self.log("the desktop's window to choose in", &error);
                 let sentence = self.unopened_chooser();
@@ -3697,6 +3838,22 @@ impl Worker {
             }
             (Choice::DataFolder, Err(error)) => self.type_folder(FolderBox::Data, &error),
             (Choice::ExtraFolder, Err(error)) => self.type_folder(FolderBox::Extra, &error),
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::ExportSave, Err(error)) => {
+                self.log("the desktop's window to save in", &error);
+                self.graphics_form = Some(shown::GraphicsForm::ExportPath {
+                    why: self.unopened_chooser(),
+                });
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            (Choice::SettingsFile, Err(error)) => {
+                self.log("the desktop's window to choose in", &error);
+                self.graphics_form = Some(shown::GraphicsForm::ImportPath {
+                    why: self.unopened_chooser(),
+                });
+            }
+            #[cfg(not(any(target_os = "linux", windows)))]
+            (Choice::ExportSave | Choice::SettingsFile, Ok(Some(_)) | Err(_)) => {}
         }
     }
 
@@ -4243,6 +4400,7 @@ impl Worker {
         };
         let judgement = Judgement {
             data_folder: state.data_folder().to_owned(),
+            title: crate::engine::find::title_id(game_folder).ok(),
             game_folder: game_folder.to_owned(),
             game_exe: game_exe.to_owned(),
         };
@@ -4306,6 +4464,8 @@ impl Worker {
             self.screen.elevate = self.elevate_shown(beside.fix.as_ref());
         }
         self.screen.stage = beside.stage;
+        #[cfg(any(target_os = "linux", windows))]
+        self.look_at_changes();
         #[cfg(any(target_os = "linux", windows))]
         {
             // It goes with how that game ended, which something that stops Play stands in front of.
@@ -5079,16 +5239,18 @@ mod tests {
         assert_eq!(worker.picture_shown().short, None);
         let switches = std::collections::BTreeMap::new();
         let (id, resolution) = updates.with_lists(|lists| {
-            let (picked, launch) = play::pick_and_launch(
+            let (chosen, launch) = play::pick_and_launch(
                 lists.current(),
                 &computer,
                 &Profile::named("very-high".to_owned()),
                 &switches,
+                &[],
             );
-            (
-                picked.expect("a preset").preset.id.clone(),
-                launch.value("LARP_RESOLUTION").map(str::to_owned),
-            )
+            let id = match chosen.expect("a preset") {
+                preset::Chosen::Listed(picked) => picked.preset.id.clone(),
+                preset::Chosen::Own(picked) => picked.preset.name.clone(),
+            };
+            (id, launch.value("LARP_RESOLUTION").map(str::to_owned))
         });
         assert_eq!(id, "very-high");
         assert_eq!(resolution.as_deref(), Some("3840x2160"));

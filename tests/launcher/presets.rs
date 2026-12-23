@@ -1,0 +1,915 @@
+//! The window's own presets, larp's settings file export and import, the question about settings
+//! changed in the game, and the sentence of a start refused by larp's settings files.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use sixstar::engine::hardware::Maker;
+use sixstar::engine::list::export;
+use sixstar::engine::state::Profile;
+use sixstar::ui::{Event, GraphicsForm, Page, Portal, Reason, Section, Source, Spot, Stage};
+
+use crate::chooser::{Answer, Bus, portal};
+use crate::play::{keep, parts, picked, ready, say};
+use crate::{FakeCheck, Home, Run, Setup};
+
+fn check() -> FakeCheck {
+    FakeCheck::four_k(Maker::Amd, 24 << 10)
+}
+
+fn title_folder(home: &Home) -> PathBuf {
+    home.folders().data.join("game/data/00000000")
+}
+
+fn write_larp(home: &Home, name: &str, text: &str) -> PathBuf {
+    let folder = title_folder(home);
+    fs::create_dir_all(&folder).expect("create the title's folder");
+    let path = folder.join(name);
+    fs::write(&path, text).expect("write larp's settings file");
+    path
+}
+
+fn graphics_ready(run: &mut Run) -> sixstar::ui::Screen {
+    run.until("the graphics page is settled", |screen| {
+        screen.more.graphics.rows.iter().any(|row| {
+            row.name == "LARP_RESOLUTION"
+                && row.source.is_some_and(|source| source != Source::Default)
+        })
+    })
+}
+
+fn form_of(screen: &sixstar::ui::Screen) -> Option<GraphicsForm> {
+    screen.more.graphics.form.clone()
+}
+
+/// W8-b, W8-c, U19: saving, refusing names, updating, renaming, deleting and keeping an own
+/// preset across a restart, and Play starting the values of the chosen own preset.
+#[test]
+fn own_presets_save_refuse_update_rename_delete_and_start() {
+    let home = Home::new("presets-own");
+    keep(&home, &picked(&home));
+    say(&home, "stand-in.sh", "exit 0");
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = graphics_ready(&mut run);
+    assert_eq!(shown.more.graphics.own, None);
+    assert_eq!(shown.picture.own, vec![false; 5]);
+    assert!(shown.picture.profiles.iter().all(|name| name != "Mine"));
+
+    run.handle(Event::OpenSavePreset);
+    run.until("the save form", |screen| {
+        form_of(screen) == Some(GraphicsForm::Save { refused: None })
+    });
+    let long = "a".repeat(65);
+    for (name, sentence) in [
+        ("", "Enter a name for the preset."),
+        (long.as_str(), "The name can have at most 64 characters."),
+        ("a\u{7}b", "The name has a hidden character. Take it out."),
+        (
+            "Balanced",
+            "One of SixStar's presets already has that name.",
+        ),
+    ] {
+        run.handle(Event::SubmitPreset(name.to_owned()));
+        let shown = run.until(sentence, |screen| {
+            form_of(screen)
+                == Some(GraphicsForm::Save {
+                    refused: Some(sentence.to_owned()),
+                })
+        });
+        assert_eq!(shown.more.graphics.own, None, "{name:?}");
+        assert!(home.settings().own_presets.is_empty(), "{name:?}");
+    }
+    run.handle(Event::SubmitPreset("Mine".to_owned()));
+    let shown = run.until("the saved preset", |screen| {
+        screen.more.graphics.form.is_none() && screen.more.graphics.own.as_deref() == Some("Mine")
+    });
+    assert_eq!(home.settings().profile, Profile::own("Mine".to_owned()));
+    let saved = home.settings().own_presets;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].settings.get("LARP_RESOLUTION").map(String::as_str),
+        Some("3840x2160")
+    );
+    let resolution = shown
+        .more
+        .graphics
+        .rows
+        .iter()
+        .find(|row| row.name == "LARP_RESOLUTION")
+        .expect("the resolution row");
+    assert_eq!(resolution.source, Some(Source::Own));
+    assert_eq!(resolution.line, "Set by your preset");
+    assert_eq!(
+        shown.picture.profiles.last().map(String::as_str),
+        Some("Mine")
+    );
+    assert_eq!(shown.picture.own.last(), Some(&true));
+    assert_eq!(shown.picture.chosen, 5);
+    assert_eq!(shown.picture.reason, Reason::ChosenByPerson);
+    assert_eq!(shown.picture.line, None);
+    assert_eq!(shown.picture.frames, None);
+
+    // A second own preset of another name; its name is refused ignoring case in the save form.
+    run.handle(Event::OpenSavePreset);
+    run.until("another form", |screen| {
+        form_of(screen) == Some(GraphicsForm::Save { refused: None })
+    });
+    run.handle(Event::SubmitPreset("mine".to_owned()));
+    run.until("the duplicate refusal", |screen| {
+        form_of(screen)
+            == Some(GraphicsForm::Save {
+                refused: Some("Another of your presets already has that name.".into()),
+            })
+    });
+    run.handle(Event::ClosePresetForm);
+    run.until("the form closed", |screen| {
+        screen.more.graphics.form.is_none()
+    });
+
+    // A single change over the own preset, then UPDATE saves it and clears the change.
+    run.handle(Event::SetGraphics("stretch".into(), "1".into()));
+    let shown = run.until("the single change", |screen| {
+        screen.more.graphics.has_changes
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
+    });
+    assert_eq!(
+        shown
+            .more
+            .graphics
+            .rows
+            .iter()
+            .find(|row| row.name == "stretch")
+            .map(|row| row.line.as_str()),
+        Some("Set by you")
+    );
+    run.handle(Event::UpdatePreset);
+    let shown = run.until("updated", |screen| {
+        !screen.more.graphics.has_changes
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "stretch" && row.source == Some(Source::Own))
+    });
+    assert!(shown.more.graphics.own.is_some());
+    let settings = home.settings();
+    assert!(settings.profile_switches.is_empty());
+    assert_eq!(
+        settings.own_presets[0]
+            .settings
+            .get("stretch")
+            .map(String::as_str),
+        Some("1")
+    );
+
+    // A change over a value the own preset sets stands beside that value, and going back to the
+    // preset's own value clears the change.
+    run.handle(Event::SetGraphics("stretch".into(), "0".into()));
+    let shown = run.until("the change over the own preset", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
+    });
+    assert_eq!(
+        shown
+            .more
+            .graphics
+            .rows
+            .iter()
+            .find(|row| row.name == "stretch")
+            .map(|row| row.line.as_str()),
+        Some("Set by you - preset 1")
+    );
+    run.handle(Event::SetGraphics("stretch".into(), "1".into()));
+    run.until("the own value again", |screen| {
+        !screen.more.graphics.has_changes
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "stretch" && row.source == Some(Source::Own))
+    });
+
+    // Play starts the own preset's values.
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    let menu = fs::read_to_string(title_folder(&home).join("menu_style.ini"))
+        .expect("the menu style file of the own preset");
+    assert!(
+        menu.lines().any(|line| line.trim() == "stretch = 1"),
+        "{menu:?}"
+    );
+
+    // Rename the chosen preset; the choice follows it.
+    run.handle(Event::OpenRenamePreset);
+    run.until("the rename form", |screen| {
+        form_of(screen)
+            == Some(GraphicsForm::Rename {
+                from: "Mine".into(),
+                refused: None,
+            })
+    });
+    run.handle(Event::SubmitPreset("Renamed".to_owned()));
+    let shown = run.until("renamed", |screen| {
+        screen.more.graphics.own.as_deref() == Some("Renamed")
+    });
+    assert!(shown.more.graphics.form.is_none());
+    assert_eq!(home.settings().profile, Profile::own("Renamed".to_owned()));
+    assert_eq!(home.settings().own_presets[0].name, "Renamed");
+    assert!(shown.picture.profiles.iter().any(|name| name == "Renamed"));
+    drop(run);
+
+    // All of it survives a restart.
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the own preset after a restart", |screen| {
+        screen.more.graphics.own.as_deref() == Some("Renamed")
+            && screen.picture.profiles.iter().any(|name| name == "Renamed")
+    });
+    assert_eq!(home.settings().profile, Profile::own("Renamed".to_owned()));
+    assert_eq!(
+        home.settings().own_presets[0]
+            .settings
+            .get("stretch")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert!(
+        shown
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "stretch" && row.source == Some(Source::Own))
+    );
+
+    // Back to recommended returns to the automatic pick and leaves the own preset saved.
+    run.handle(Event::Recommended(Section::Graphics));
+    let shown = run.until("back to recommended", |screen| {
+        screen.more.graphics.own.is_none()
+            && screen.picture.profiles.len() == 5
+            && screen.picture.own.iter().all(|own| !own)
+    });
+    assert_eq!(home.settings().profile, Profile::automatic());
+    assert!(home.settings().profile_switches.is_empty());
+    assert_eq!(home.settings().own_presets.len(), 1);
+    assert_eq!(home.settings().own_presets[0].name, "Renamed");
+    assert_ne!(shown.picture.chosen, 5);
+    // Choosing the own preset again from Play picks it.
+    run.handle(Event::PickProfile(5));
+    run.until("the own preset chosen again", |screen| {
+        screen.more.graphics.own.as_deref() == Some("Renamed")
+    });
+
+    // Delete returns to the automatic pick and removes it from the file.
+    run.handle(Event::DeletePreset("Renamed".to_owned()));
+    let shown = run.until("deleted", |screen| {
+        screen.more.graphics.own.is_none() && screen.picture.own.iter().all(|own| !own)
+    });
+    assert_eq!(home.settings().profile, Profile::automatic());
+    assert_eq!(home.settings().own_presets, Vec::new());
+    assert_eq!(shown.picture.profiles.len(), 5);
+}
+
+/// W9-b, U20: importing applies only the single changes, keeps the chosen preset, counts the
+/// keys left out and refuses a file that is no settings file, too large or unreadable.
+#[test]
+fn import_changes_only_the_single_changes_and_counts_what_it_left_out() {
+    let home = Home::new("presets-import");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("balanced".to_owned());
+    keep(&home, &settings);
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = graphics_ready(&mut run);
+    assert_eq!(shown.picture.chosen, 2);
+
+    // One change of the person's before the import survives it.
+    run.handle(Event::SetGraphics("stretch".into(), "1".into()));
+    run.until("the change", |screen| {
+        screen
+            .more
+            .graphics
+            .rows
+            .iter()
+            .any(|row| row.name == "stretch" && row.source == Some(Source::Person))
+    });
+
+    let file = home.root.join("import.ini");
+    fs::write(
+        &file,
+        "[larp-settings]\nformat = larp-settings\nversion = 1\n\n[settings]\nframe_rate = 30\n\
+         gamma = 15\nhdr = 1\nstream_budget = 4096\nunknown_key = 1\n\n[menu]\nstyle = new\n\n\
+         [controls]\nenabled = 0\nsensitivity = 1.50\n",
+    )
+    .expect("write the import file");
+    // Without a portal, IMPORT opens the typed-path box.
+    run.handle(Event::Import);
+    run.until("the typed import path", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::ImportPath { .. }))
+    });
+    run.handle(Event::ImportPath(file.to_string_lossy().into_owned()));
+    let shown = run.until("the import line", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Imported 5 settings. 3 settings left out.")
+    });
+    assert!(
+        shown
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| !notice.failed)
+    );
+    let after = home.settings();
+    assert_eq!(after.profile, Profile::named("balanced".to_owned()));
+    let changes = after.profile_switches;
+    assert_eq!(
+        changes.get("LARP_FRAME_RATE").map(String::as_str),
+        Some("30")
+    );
+    assert_eq!(changes.get("gamma").map(String::as_str), Some("15"));
+    assert_eq!(changes.get("style").map(String::as_str), Some("new"));
+    assert_eq!(changes.get("enabled").map(String::as_str), Some("off"));
+    assert_eq!(changes.get("sensitivity").map(String::as_str), Some("1.5"));
+    assert_eq!(changes.get("stretch").map(String::as_str), Some("1"));
+    assert!(!changes.contains_key("LARP_HDR"));
+    assert!(!changes.contains_key("stream_budget"));
+    assert!(!changes.contains_key("unknown_key"));
+    assert_eq!(shown.picture.chosen, 2);
+    for row in &shown.more.graphics.rows {
+        if matches!(row.name.as_str(), "LARP_FRAME_RATE" | "gamma" | "style") {
+            assert_eq!(row.source, Some(Source::Person), "{}", row.name);
+            assert!(row.changed, "{}", row.name);
+        }
+    }
+
+    // Files that are not usable settings files change nothing and say so.
+    let before = home.settings();
+    let large = home.root.join("large.ini");
+    fs::write(&large, vec![b'a'; export::MAX_BYTES + 1]).expect("write the large file");
+    let binary = home.root.join("binary.ini");
+    fs::write(&binary, [0x80, 0x81, 0x82]).expect("write the binary file");
+    let other = home.root.join("other.txt");
+    fs::write(&other, "just some words\n").expect("write the other file");
+    let missing = home.root.join("missing.ini");
+    for (path, sentence) in [
+        (
+            large.as_path(),
+            "That file is too large to be a settings file. Nothing changed.",
+        ),
+        (
+            binary.as_path(),
+            "That file isn't a settings file. Nothing changed.",
+        ),
+        (
+            other.as_path(),
+            "That file isn't a settings file. Nothing changed.",
+        ),
+        (
+            missing.as_path(),
+            "Couldn't read that file. Nothing changed.",
+        ),
+    ] {
+        run.handle(Event::ImportPath(path.to_string_lossy().into_owned()));
+        let shown = run.until(sentence, |screen| {
+            screen
+                .more
+                .graphics
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.text == sentence && notice.failed)
+        });
+        assert!(shown.more.graphics.form.is_none());
+        assert_eq!(home.settings(), before, "{path:?}");
+    }
+
+    // Cancelling says nothing.
+    run.handle(Event::Import);
+    run.until("the typed import path", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::ImportPath { .. }))
+    });
+    run.handle(Event::ClosePresetForm);
+    run.until("the cancelled import", |screen| {
+        screen.more.graphics.form.is_none() && screen.more.graphics.notice.is_none()
+    });
+}
+
+/// W9-a, W9-b: the desktop's save dialog and file chooser through the portal.
+#[test]
+fn export_and_import_go_through_the_portal() {
+    let home = Home::new("presets-portal");
+    keep(&home, &picked(&home));
+    let bus = Bus::start(&home.root);
+    let target = home.root.join("portal-export.ini");
+    let import_path = home.root.join("portal-import.ini");
+    fs::write(
+        &import_path,
+        "[larp-settings]\nformat = larp-settings\nversion = 1\n\n[settings]\ngamma = 9\n",
+    )
+    .expect("write the import file");
+    let asked = portal(
+        &bus,
+        Answer::InTurn(vec![
+            format!("file://{}", target.display()),
+            format!("file://{}", import_path.display()),
+        ]),
+    );
+    let mut run = Run::start_with(
+        &home,
+        &check(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..parts()
+        },
+    );
+    graphics_ready(&mut run);
+    run.handle(Event::Export);
+    let told = asked
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the portal was asked");
+    assert_eq!(told.method, "SaveFile");
+    assert_eq!(told.title, "Export settings");
+    assert_eq!(
+        told.current_name.as_deref(),
+        Some("larp-settings-export.ini")
+    );
+    let shown = run.until("the exported file", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Saved to ~." && !notice.failed)
+    });
+    assert!(shown.more.graphics.form.is_none());
+    let bytes = fs::read(&target).expect("the exported file");
+    let parsed = export::parse(&bytes).expect("an export larp can read");
+    assert_eq!(parsed.skipped, 0);
+    assert!(
+        parsed
+            .settings
+            .iter()
+            .any(|setting| setting.name() == "LARP_RESOLUTION" && setting.value() == "3840x2160")
+    );
+
+    // IMPORT through the portal applies the file without a typed box.
+    run.handle(Event::Import);
+    let told = asked
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the portal was asked");
+    assert_eq!(told.method, "OpenFile");
+    assert_eq!(told.title, "Import settings");
+    let shown = run.until("the imported setting", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Imported 1 setting!" && !notice.failed)
+    });
+    assert!(shown.more.graphics.form.is_none());
+    assert_eq!(
+        home.settings()
+            .profile_switches
+            .get("gamma")
+            .map(String::as_str),
+        Some("9")
+    );
+}
+
+/// W9-a, W9-b: cancelling either desktop dialog writes nothing and says nothing.
+#[test]
+fn a_cancelled_portal_choice_writes_and_says_nothing() {
+    let home = Home::new("presets-portal-cancel");
+    keep(&home, &picked(&home));
+    let bus = Bus::start(&home.root);
+    let asked = portal(&bus, Answer::Cancelled);
+    let mut run = Run::start_with(
+        &home,
+        &check(),
+        Setup {
+            portal: Portal::at(bus.address.clone()),
+            ..parts()
+        },
+    );
+    graphics_ready(&mut run);
+    for (event, method) in [(Event::Export, "SaveFile"), (Event::Import, "OpenFile")] {
+        run.handle(event);
+        let told = asked
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the portal was asked");
+        assert_eq!(told.method, method);
+        run.handle(Event::OpenSettings);
+        let shown = run.until("the silent cancel", |screen| {
+            matches!(screen.page, Page::Settings(_))
+                && screen.more.graphics.form.is_none()
+                && screen.more.graphics.notice.is_none()
+        });
+        assert!(shown.more.graphics.notice.is_none(), "{method}");
+        run.handle(Event::Back);
+        run.until("back on Play", |screen| screen.page == Page::Main);
+    }
+    assert_eq!(
+        fs::read_dir(&home.root)
+            .expect("the home folder")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".ini"))
+            .count(),
+        0
+    );
+    assert_eq!(
+        home.settings().profile_switches,
+        std::collections::BTreeMap::new()
+    );
+}
+
+/// W9-a: exporting writes the table's bytes where the person asks, leaves no partial file on a
+/// failure, and says where the file lies.
+#[test]
+fn export_writes_the_file_whole_and_says_where_it_lies() {
+    let home = Home::new("presets-export");
+    keep(&home, &picked(&home));
+    let mut run = Run::start_with(&home, &check(), parts());
+    graphics_ready(&mut run);
+    let exports = home.root.join("exports");
+    fs::create_dir_all(&exports).expect("create the export folder");
+    let target = exports.join("larp-settings-export.ini");
+    run.handle(Event::Export);
+    run.until("the typed export path", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::ExportPath { .. }))
+    });
+    run.handle(Event::ExportPath(target.to_string_lossy().into_owned()));
+    let shown = run.until("the export line", |screen| {
+        screen
+            .more
+            .graphics
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Saved to ~/exports." && !notice.failed)
+    });
+    assert!(shown.more.graphics.form.is_none());
+    let bytes = fs::read(&target).expect("the exported file");
+    let text = String::from_utf8(bytes.clone()).expect("UTF-8 export");
+    assert!(text.starts_with("[larp-settings]\nformat = larp-settings\nversion = 1\n"));
+    assert!(text.contains("resolution = 3840x2160"), "{text}");
+    assert!(text.contains("upscaler = fsr"), "{text}");
+    assert!(!text.contains("stream_budget") && !text.contains("card_budget"));
+    assert!(!text.contains("hdr ="));
+    let parsed = export::parse(&bytes).expect("our own export parses");
+    assert_eq!(parsed.skipped, 0);
+    assert!(
+        parsed
+            .settings
+            .iter()
+            .any(|setting| setting.name() == "LARP_UPSCALER" && setting.value() == "fsr")
+    );
+
+    // A folder is not a file: an error sentence and no partial file beside it.
+    run.handle(Event::Export);
+    run.until("the typed export path", |screen| {
+        matches!(form_of(screen), Some(GraphicsForm::ExportPath { .. }))
+    });
+    run.handle(Event::ExportPath(exports.to_string_lossy().into_owned()));
+    run.until("the folder refusal", |screen| {
+        screen.more.graphics.notice.as_ref().is_some_and(|notice| {
+            notice.text == "That place isn't a file. Choose another one." && notice.failed
+        })
+    });
+    let left: Vec<_> = fs::read_dir(&exports)
+        .expect("the export folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(left, [target.file_name().expect("a name")]);
+
+    // A folder that is not there is not made: the error leaves no file at all.
+    let missing = home.root.join("not-there/out.ini");
+    run.handle(Event::ExportPath(missing.to_string_lossy().into_owned()));
+    run.until("the missing folder refusal", |screen| {
+        screen.more.graphics.notice.as_ref().is_some_and(|notice| {
+            notice.text == "Couldn't save the settings file there. Check the folder and try again."
+                && notice.failed
+        })
+    });
+    assert!(!home.root.join("not-there").exists());
+}
+
+/// graphics.md: after a game ends with changed settings the question asks once for the save set
+/// the next start uses; KEEP saves the changes and the question stays silent afterwards.
+#[test]
+fn a_game_changed_setting_is_asked_once_and_keep_is_silent() {
+    let home = Home::new("presets-changed-keep");
+    keep(&home, &picked(&home));
+    write_larp(&home, "settings.ini", "gamma = 12\nframe_rate = 30\n");
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the question", |screen| {
+        screen.changes.showing && screen.changes.rows.len() == 2
+    });
+    let row = |label: &str| {
+        shown
+            .changes
+            .rows
+            .iter()
+            .find(|row| row.label == label)
+            .unwrap_or_else(|| panic!("no changed row {label}"))
+    };
+    assert_eq!(
+        (
+            row("Frame-rate cap").sixstar.as_str(),
+            row("Frame-rate cap").game.as_str()
+        ),
+        ("60", "30")
+    );
+    assert_eq!(
+        (row("Gamma").sixstar.as_str(), row("Gamma").game.as_str()),
+        ("Default", "12")
+    );
+    assert_eq!(
+        (shown.changes.busy, shown.changes.problem.as_deref()),
+        (false, None)
+    );
+
+    // Escape closes it until the next opening.
+    run.handle(Event::DismissChanges);
+    run.until("dismissed", |screen| !screen.changes.showing);
+    run.handle(Event::OpenSettings);
+    let shown = run.until("still dismissed", |screen| {
+        matches!(screen.page, Page::Settings(_)) && !screen.changes.showing
+    });
+    assert_eq!(shown.changes.rows, Vec::new());
+    drop(run);
+
+    // It comes back at the next opening, and KEEP saves the values as the person's changes.
+    let mut run = Run::start_with(&home, &check(), parts());
+    run.until("the question again", |screen| {
+        screen.changes.showing && screen.changes.rows.len() == 2
+    });
+    run.handle(Event::KeepChanges);
+    let shown = run.until("kept", |screen| {
+        !screen.changes.showing && screen.more.unsaved.is_none() && screen.changes.rows.is_empty()
+    });
+    assert!(!shown.changes.showing);
+    let settings = home.settings();
+    assert_eq!(
+        settings.profile_switches.get("gamma").map(String::as_str),
+        Some("12")
+    );
+    assert_eq!(
+        settings
+            .profile_switches
+            .get("LARP_FRAME_RATE")
+            .map(String::as_str),
+        Some("30")
+    );
+    drop(run);
+
+    // A later opening finds nothing to ask.
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = graphics_ready(&mut run);
+    let screens = run.during(Duration::from_millis(400));
+    assert!(
+        !shown.changes.showing
+            && screens
+                .iter()
+                .all(|screen| !screen.changes.showing && screen.changes.rows.is_empty()),
+        "the question came back after KEEP: {screens:?}"
+    );
+}
+
+/// graphics.md: GO BACK writes SixStar's values over the changes and records them; the next
+/// opening asks nothing.
+#[test]
+fn go_back_restores_sixstars_values_and_records_them() {
+    let home = Home::new("presets-changed-back");
+    keep(&home, &picked(&home));
+    let settings_file = write_larp(&home, "settings.ini", "gamma = 12\nframe_rate = 30\n");
+    let mut run = Run::start_with(&home, &check(), parts());
+    run.until("the question", |screen| {
+        screen.changes.showing && screen.changes.rows.len() == 2
+    });
+    run.handle(Event::RestoreChanges);
+    run.until("restored", |screen| {
+        !screen.changes.showing && screen.changes.rows.is_empty()
+    });
+    assert!(home.settings().profile_switches.is_empty());
+    let text = fs::read_to_string(&settings_file).expect("larp's settings file");
+    assert!(
+        text.lines().any(|line| line.trim() == "gamma = default"),
+        "{text:?}"
+    );
+    assert!(
+        text.lines().any(|line| line.trim() == "frame_rate = 60"),
+        "{text:?}"
+    );
+    drop(run);
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = graphics_ready(&mut run);
+    let screens = run.during(Duration::from_millis(400));
+    assert!(
+        !shown.changes.showing && screens.iter().all(|screen| !screen.changes.showing),
+        "the question came back after GO BACK: {screens:?}"
+    );
+}
+
+/// W2 brief, join-engine.md: KEEP leaves a taken value recorded only once the settings file can
+/// be saved; if it cannot, the next opening asks again rather than losing the game's value.
+#[test]
+fn a_keep_whose_settings_cannot_be_saved_asks_again_and_loses_nothing() {
+    let home = Home::new("presets-keep-unsaved");
+    keep(&home, &picked(&home));
+    write_larp(&home, "settings.ini", "gamma = 12\nframe_rate = 30\n");
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
+    let mut run = Run::start_with(&home, &check(), parts());
+    run.until("the question", |screen| {
+        screen.changes.showing && screen.changes.rows.len() == 2
+    });
+    run.handle(Event::KeepChanges);
+    run.until("the unsaved keep", |screen| {
+        screen.more.unsaved == Some(Spot::Preset) && !screen.changes.showing
+    });
+    assert!(home.settings().profile_switches.is_empty());
+    let record = home
+        .folders()
+        .data
+        .join("save-store/00000000/graphics.json");
+    let text = fs::read_to_string(&record).expect("the record");
+    assert!(
+        !text.contains("\"gamma\"") && !text.contains("\"LARP_FRAME_RATE\""),
+        "a taken value was recorded before the settings were saved: {text}"
+    );
+    drop(run);
+    fs::remove_dir_all(&blocker).expect("free the way");
+    let mut run = Run::start_with(&home, &check(), parts());
+    run.until("the same question at the next opening", |screen| {
+        screen.changes.showing && screen.changes.rows.len() == 2
+    });
+}
+
+/// graphics.md: a game that changes larp's settings asks after it ends, and the next unchanged
+/// game asks nothing.
+#[test]
+fn a_game_that_changes_settings_asks_after_it_ends_and_an_unchanged_one_does_not() {
+    let home = Home::new("presets-after-game");
+    keep(&home, &picked(&home));
+    let settings_file = title_folder(&home).join("settings.ini");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("echo 'gamma = 14' >> '{}'\nexit 0", settings_file.display()),
+    );
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    let shown = run.until("the question after the game", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "14")
+    });
+    assert_eq!(shown.changes.rows.len(), 1);
+    run.handle(Event::KeepChanges);
+    run.until("kept", |screen| {
+        !screen.changes.showing
+            && home
+                .settings()
+                .profile_switches
+                .get("gamma")
+                .map(String::as_str)
+                == Some("14")
+    });
+
+    // The next game changes nothing: no question comes back.
+    say(&home, "stand-in.sh", "exit 0");
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the unchanged game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    run.handle(Event::Back);
+    let shown = run.until("after the unchanged game", |screen| {
+        screen.page == Page::Main && !screen.changes.showing && screen.changes.rows.is_empty()
+    });
+    assert!(!shown.changes.showing);
+    let screens = run.during(Duration::from_millis(300));
+    assert!(screens.iter().all(|screen| !screen.changes.showing));
+}
+
+/// W2 brief: a start refused by larp's settings files says so in a sentence of its own, never as
+/// the launcher's own fault, and leaves what is in the way as it was.
+#[test]
+fn a_start_refused_by_the_settings_files_says_so() {
+    const IN_THE_WAY: &str = "A link or folder is in the way of the game's settings files. Move it out, then press Play again.";
+    const TOO_LARGE: &str = "The game's settings file is too large to read. Shrink or remove it, then press Play again.";
+    const UNREADABLE: &str = "The game's settings files can't be read. Check them in the data folder, then press Play again.";
+    const FAULT: &str = "Internal error. Send the report from Logs.";
+
+    // A link in place of settings.ini.
+    let home = Home::new("presets-refused-link");
+    keep(&home, &picked(&home));
+    fs::create_dir_all(title_folder(&home)).expect("the title's folder");
+    let target = home.root.join("outside.ini");
+    fs::write(&target, "gamma = 12\n").expect("write the link's target");
+    std::os::unix::fs::symlink(&target, title_folder(&home).join("settings.ini"))
+        .expect("link in place of settings.ini");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = run.until("the link refusal", |screen| {
+        screen.stage == Stage::Failed(IN_THE_WAY.to_owned())
+    });
+    assert_ne!(shown.stage, Stage::Failed(FAULT.to_owned()));
+    assert_eq!(
+        fs::read_to_string(&target).expect("the link's target"),
+        "gamma = 12\n"
+    );
+    drop(run);
+
+    // A folder in place of settings.ini.
+    let home = Home::new("presets-refused-folder");
+    keep(&home, &picked(&home));
+    fs::create_dir_all(title_folder(&home).join("settings.ini")).expect("a folder in the way");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the folder refusal", |screen| {
+        screen.stage == Stage::Failed(IN_THE_WAY.to_owned())
+    });
+    drop(run);
+
+    // A file over 1 MiB.
+    let home = Home::new("presets-refused-large");
+    keep(&home, &picked(&home));
+    fs::create_dir_all(title_folder(&home)).expect("the title's folder");
+    fs::write(
+        title_folder(&home).join("settings.ini"),
+        vec![b'a'; (1 << 20) + 1],
+    )
+    .expect("write the large file");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the large refusal", |screen| {
+        screen.stage == Stage::Failed(TOO_LARGE.to_owned())
+    });
+    drop(run);
+
+    // A file nobody may read.
+    let home = Home::new("presets-refused-unreadable");
+    keep(&home, &picked(&home));
+    fs::create_dir_all(title_folder(&home)).expect("the title's folder");
+    let path = title_folder(&home).join("settings.ini");
+    fs::write(&path, "gamma = 12\n").expect("write the unreadable file");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("make it unreadable");
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the unreadable refusal", |screen| {
+        screen.stage == Stage::Failed(UNREADABLE.to_owned())
+    });
+    drop(run);
+}
+
+/// U19, W8-d: an own preset the settings name but no longer hold falls back to the automatic
+/// pick, says so, and offers none of the own preset's actions.
+#[test]
+fn a_gone_own_preset_falls_back_to_the_automatic_pick() {
+    let home = Home::new("presets-gone");
+    let mut settings = picked(&home);
+    settings.profile = Profile::own("ghost".to_owned());
+    keep(&home, &settings);
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the fallback preset", |screen| {
+        screen
+            .picture
+            .advice
+            .iter()
+            .any(|advice| advice.starts_with("ghost is no longer available."))
+    });
+    assert_eq!(shown.more.graphics.own, None);
+    assert_eq!(shown.picture.profiles.len(), 5);
+    assert_eq!(shown.picture.own, vec![false; 5]);
+    assert_ne!(shown.picture.reason, Reason::ChosenByPerson);
+}

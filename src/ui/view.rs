@@ -140,6 +140,7 @@ impl AppWindow {
 
         let Picture {
             profiles,
+            own,
             chosen,
             reason,
             line,
@@ -153,6 +154,9 @@ impl AppWindow {
             profiles.iter().map(|name| printable(name).into()).collect(),
             |model| view.set_profiles(model),
         );
+        replace(&view.get_profile_owns(), own.clone(), |model| {
+            view.set_profile_owns(model)
+        });
         let chosen = (*chosen).min(profiles.len().saturating_sub(1));
         view.set_profile(i32::try_from(chosen).unwrap_or(0));
         view.set_profile_reason(match reason {
