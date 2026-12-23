@@ -1210,8 +1210,12 @@ fn a_keep_that_cannot_be_saved_stays_open_through_play_and_a_restart() {
     fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
     run.handle(Event::KeepChanges);
     run.until("the unsaved keep", |screen| {
-        screen.more.unsaved == Some(Spot::Preset) && !screen.changes.showing
+        screen.more.unsaved == Some(Spot::Preset)
+            && screen.changes.showing
+            && screen.changes.problem.is_some()
     });
+    run.handle(Event::DismissChanges);
+    run.until("the question put off", |screen| !screen.changes.showing);
 
     // PLAY while the settings cannot be saved: the game's value stays open and is never recorded
     // as SixStar's own, so the question comes back after that game ends.
