@@ -26,6 +26,8 @@ pub mod setup;
 pub mod setup;
 pub mod state;
 #[cfg(any(target_os = "linux", windows))]
+pub mod steam;
+#[cfg(any(target_os = "linux", windows))]
 pub mod storage;
 
 #[cfg(test)]

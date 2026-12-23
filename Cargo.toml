@@ -90,8 +90,8 @@ fs4 = "0.13"
 junction = { version = "2.1", default-features = false }
 same-file = "1.0"
 # `src/windows.rs` alone calls it: the graphics cards' answers through DXGI and Direct3D 12, the
-# game in a job that ends with the launcher, the elevated shader-heap fix, a few registry values.
-# The version the window's own crates already bring.
+# game in a job that ends with the launcher, the elevated shader-heap fix, a few registry values
+# and whether Steam runs. The version the window's own crates already bring.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
@@ -99,6 +99,7 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Security",
   "Win32_System_Com",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
   "Win32_System_JobObjects",
   "Win32_System_Registry",
