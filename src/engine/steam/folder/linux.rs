@@ -5,8 +5,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, openat2, renameat, renameat_with,
-    unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, openat2, renameat,
+    renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -47,6 +47,12 @@ impl Folder {
     pub(crate) fn below(&self, name: &OsStr) -> io::Result<Self> {
         let fd = openat2(&self.0, name, DIRECTORY, Mode::empty(), BELOW).map_err(fail)?;
         Ok(Self(File::from(fd)))
+    }
+
+    /// Whether `name` is a plain file in this folder: not a folder and not a link.
+    pub(crate) fn is_plain_file(&self, name: &OsStr) -> bool {
+        statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
     }
 
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {

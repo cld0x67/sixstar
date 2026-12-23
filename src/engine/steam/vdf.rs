@@ -14,6 +14,9 @@ const KIND_COLOR: u8 = 0x06;
 const KIND_UINT64: u8 = 0x07;
 const KIND_END: u8 = 0x08;
 const KIND_INT64: u8 = 0x0A;
+/// The deepest map nesting a shortcuts file may hold; deeper bytes are no shortcuts file of
+/// Steam's and cannot exhaust the thread's stack.
+const MAX_DEPTH: usize = 64;
 
 /// The root map's opening, `\0shortcuts\0`.
 pub(super) const HEADER: &[u8] = b"\x00shortcuts\x00";
@@ -84,21 +87,21 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Shortcuts> {
             if shortcuts.is_some() {
                 return None;
             }
-            let (entries, end) = parse_entries(bytes, pos)?;
+            let (entries, end) = parse_entries(bytes, pos, 1)?;
             shortcuts = Some(Shortcuts {
                 root_end: end - 1,
                 entries,
             });
             pos = end;
         } else {
-            let (_, end) = value_span(bytes, kind, pos)?;
+            let (_, end) = value_span(bytes, kind, pos, 0)?;
             pos = end;
         }
     }
 }
 
 /// Parses the entries of the `shortcuts` map, to just after its closing `0x08`.
-fn parse_entries(bytes: &[u8], mut pos: usize) -> Option<(Vec<Entry>, usize)> {
+fn parse_entries(bytes: &[u8], mut pos: usize, depth: usize) -> Option<(Vec<Entry>, usize)> {
     let mut entries = Vec::new();
     loop {
         let start = pos;
@@ -113,7 +116,7 @@ fn parse_entries(bytes: &[u8], mut pos: usize) -> Option<(Vec<Entry>, usize)> {
         let key_end = find_nul(bytes, pos)?;
         let key = bytes[pos..key_end].to_vec();
         pos = key_end + 1;
-        let (fields, end) = parse_fields(bytes, pos)?;
+        let (fields, end) = parse_fields(bytes, pos, depth + 1)?;
         entries.push(Entry {
             key,
             start,
@@ -125,7 +128,7 @@ fn parse_entries(bytes: &[u8], mut pos: usize) -> Option<(Vec<Entry>, usize)> {
 }
 
 /// Parses one map's fields, from just after its key to just after its closing `0x08`.
-fn parse_fields(bytes: &[u8], mut pos: usize) -> Option<(Vec<Field>, usize)> {
+fn parse_fields(bytes: &[u8], mut pos: usize, depth: usize) -> Option<(Vec<Field>, usize)> {
     let mut fields = Vec::new();
     loop {
         let start = pos;
@@ -137,7 +140,7 @@ fn parse_fields(bytes: &[u8], mut pos: usize) -> Option<(Vec<Field>, usize)> {
         let key_end = find_nul(bytes, pos)?;
         let key = bytes[pos..key_end].to_vec();
         pos = key_end + 1;
-        let (value_end, end) = value_span(bytes, kind, pos)?;
+        let (value_end, end) = value_span(bytes, kind, pos, depth)?;
         fields.push(Field {
             key,
             kind,
@@ -150,11 +153,15 @@ fn parse_fields(bytes: &[u8], mut pos: usize) -> Option<(Vec<Field>, usize)> {
     }
 }
 
-/// The value's end and the offset just after a value of `kind` at `pos`.
-fn value_span(bytes: &[u8], kind: u8, pos: usize) -> Option<(usize, usize)> {
+/// The value's end and the offset just after a value of `kind` at `pos`; `depth` is the nesting
+/// level of the map that holds it.
+fn value_span(bytes: &[u8], kind: u8, pos: usize, depth: usize) -> Option<(usize, usize)> {
     match kind {
         KIND_MAP => {
-            let end = skip_fields(bytes, pos)?;
+            if depth >= MAX_DEPTH {
+                return None;
+            }
+            let end = skip_fields(bytes, pos, depth + 1)?;
             Some((end - 1, end))
         }
         KIND_STRING => {
@@ -175,7 +182,7 @@ fn value_span(bytes: &[u8], kind: u8, pos: usize) -> Option<(usize, usize)> {
 }
 
 /// Skips one map's fields from just after its key, to just after its closing `0x08`.
-fn skip_fields(bytes: &[u8], mut pos: usize) -> Option<usize> {
+fn skip_fields(bytes: &[u8], mut pos: usize, depth: usize) -> Option<usize> {
     loop {
         let kind = *bytes.get(pos)?;
         pos += 1;
@@ -184,7 +191,7 @@ fn skip_fields(bytes: &[u8], mut pos: usize) -> Option<usize> {
         }
         let key_end = find_nul(bytes, pos)?;
         pos = key_end + 1;
-        let (_, end) = value_span(bytes, kind, pos)?;
+        let (_, end) = value_span(bytes, kind, pos, depth)?;
         pos = end;
     }
 }

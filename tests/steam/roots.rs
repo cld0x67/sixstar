@@ -242,3 +242,41 @@ fn flatpak_grant_in_override_files_is_reported_and_never_changed() {
         b"[Context]\ntalk-name=org.freedesktop.Flatpak;\n"
     );
 }
+
+#[test]
+fn a_flatpak_permission_granted_for_all_programs_counts() {
+    let home = Home::new();
+    let root = home.flatpak_root();
+    home.user_config(&root, "11111");
+    let places = home.places();
+    let system_dir = home.root.join("var/lib/flatpak/overrides");
+    let user_dir = home.home.join(".local/share/flatpak/overrides");
+    write(
+        &system_dir.join("global"),
+        b"[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n",
+    );
+    let report = steam::add(&[flatpak(&root)], &places, || Ok(false));
+    assert_eq!(report.flatpak_grant, FlatpakGrant::Granted);
+
+    write(
+        &user_dir.join("com.valvesoftware.Steam"),
+        b"[Session Bus Policy]\norg.freedesktop.Flatpak=none\n",
+    );
+    let report = steam::add(&[flatpak(&root)], &places, || Ok(false));
+    assert_eq!(report.flatpak_grant, FlatpakGrant::Missing);
+
+    fs::remove_file(user_dir.join("com.valvesoftware.Steam")).expect("remove the per-app override");
+    write(
+        &user_dir.join("global"),
+        b"[Context]\ntalk-name=org.freedesktop.Flatpak;\n",
+    );
+    let report = steam::add(&[flatpak(&root)], &places, || Ok(false));
+    assert_eq!(report.flatpak_grant, FlatpakGrant::Granted);
+
+    write(
+        &user_dir.join("global"),
+        b"[Context]\nno-talk-name=org.freedesktop.Flatpak;\n",
+    );
+    let report = steam::add(&[flatpak(&root)], &places, || Ok(false));
+    assert_eq!(report.flatpak_grant, FlatpakGrant::Missing);
+}

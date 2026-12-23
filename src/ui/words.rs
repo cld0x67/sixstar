@@ -1220,6 +1220,10 @@ fn offline(missing: u64) -> String {
 pub(crate) fn setup_error(error: &SetupError) -> String {
     match error {
         SetupError::Cancelled => STOPPED.to_owned(),
+        // PLACEHOLDER(copy): a setup refused while another operation uses the data folder.
+        SetupError::Busy => "Couldn't get the game ready: another operation is using the data \
+                             folder. Try again when it finishes."
+            .to_owned(),
         SetupError::Offline { missing, .. } => offline(*missing),
         SetupError::Fetch {
             part,
@@ -2568,10 +2572,9 @@ pub(crate) fn storage_ask(part: StorageClear, bytes: u64) -> (String, String, St
         ),
         StorageClear::Logs => (
             "Clear logs?".to_owned(),
-            format!(
-                "Frees {size}. Run logs and the setup log are deleted.\nYour play time, the last \
-                 game's stats, your saves and settings stay."
-            ),
+            "Run logs and the setup log are deleted.\nYour play time, the last game's stats, \
+             your saves and settings stay."
+                .to_owned(),
             "Clear logs".to_owned(),
         ),
     }
@@ -2702,20 +2705,39 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
         });
         return (lines, String::new(), false);
     }
+    for folder in &report.folder_failures {
+        // PLACEHOLDER(copy): a Steam folder whose accounts could not be read.
+        let shown_root = super::view::printable(&folder.root.to_string_lossy());
+        let shown_root = if folder.flatpak {
+            format!("{shown_root} (Flatpak)")
+        } else {
+            shown_root
+        };
+        lines.push(SteamLine {
+            text: format!(
+                "Steam folder {shown_root}: {}.",
+                steam_problem(&folder.failure)
+            ),
+            error: true,
+        });
+    }
     let users = &report.users;
     if users.is_empty() {
-        lines.push(SteamLine {
-            text: "SixStar found Steam, but no Steam accounts in it.".to_owned(),
-            error: false,
-        });
+        if report.folder_failures.is_empty() {
+            lines.push(SteamLine {
+                text: "SixStar found Steam, but no Steam accounts in it.".to_owned(),
+                error: false,
+            });
+        }
         return (lines, String::new(), false);
     }
-    let settled = users.iter().all(|user| {
-        matches!(
-            user.outcome,
-            Outcome::Added | Outcome::Corrected | Outcome::AlreadyThere
-        )
-    });
+    let settled = report.folder_failures.is_empty()
+        && users.iter().all(|user| {
+            matches!(
+                user.outcome,
+                Outcome::Added | Outcome::Corrected | Outcome::AlreadyThere
+            )
+        });
     let added_any = users
         .iter()
         .any(|user| matches!(user.outcome, Outcome::Added | Outcome::Corrected));
@@ -2767,7 +2789,14 @@ pub(crate) fn steam_report(report: &steam::Report) -> (Vec<SteamLine>, String, b
             });
         }
     }
-    let command = if report.flatpak_grant == FlatpakGrant::Missing {
+    let flatpak_got = users.iter().any(|user| {
+        user.flatpak
+            && matches!(
+                user.outcome,
+                Outcome::Added | Outcome::Corrected | Outcome::AlreadyThere
+            )
+    });
+    let command = if report.flatpak_grant == FlatpakGrant::Missing && flatpak_got {
         lines.push(SteamLine {
             text: STEAM_FLATPAK.to_owned(),
             error: true,
@@ -2816,6 +2845,13 @@ fn steam_problem(failure: &steam::Failure) -> String {
         Failure::NotShortcuts(path) => {
             format!(
                 "{} isn't a Steam shortcuts file, so it was left as it was",
+                shown(path)
+            )
+        }
+        // PLACEHOLDER(copy): a shortcuts file larger than the size SixStar reads.
+        Failure::TooLarge(path) => {
+            format!(
+                "{} is too large for SixStar to change, so it was left as it was",
                 shown(path)
             )
         }
@@ -4025,21 +4061,21 @@ mod tests {
             (
                 StorageClear::ShaderCache,
                 620 * (1 << 20),
-                "Frees 620\u{a0}MB.",
+                Some("Frees 620\u{a0}MB."),
                 "shader cache",
                 "saves",
             ),
             (
                 StorageClear::DownloadedUpdates,
                 480 * (1 << 20),
-                "Frees 480\u{a0}MB.",
+                Some("Frees 480\u{a0}MB."),
                 "downloads",
                 "next Play uses",
             ),
             (
                 StorageClear::Logs,
                 34 * (1 << 20),
-                "Frees 34\u{a0}MB.",
+                None,
                 "Run logs",
                 "play time",
             ),
@@ -4047,7 +4083,10 @@ mod tests {
             let (title, text, name) = storage_ask(part, bytes);
             assert!(title.ends_with('?'), "{title}");
             assert!(name.starts_with("Clear "), "{name}");
-            assert!(text.contains(frees), "{text}");
+            match frees {
+                Some(frees) => assert!(text.contains(frees), "{text}"),
+                None => assert!(!text.contains("Frees"), "{text}"),
+            }
             assert!(text.contains(goes), "{text}");
             assert!(text.contains(stays), "{text}");
         }
@@ -4108,6 +4147,7 @@ mod tests {
             found,
             flatpak_grant,
             users,
+            folder_failures: Vec::new(),
         };
 
         let none = steam_report(&report(false, FlatpakGrant::NotInstalled, Vec::new()));
@@ -4217,6 +4257,10 @@ mod tests {
                 Failure::ReadBack(PathBuf::from("/f/shortcuts.vdf")),
                 "/f/shortcuts.vdf",
             ),
+            (
+                Failure::TooLarge(PathBuf::from("/g/shortcuts.vdf")),
+                "/g/shortcuts.vdf",
+            ),
         ] {
             let one = steam_report(&report(
                 true,
@@ -4247,5 +4291,47 @@ mod tests {
         ));
         assert_eq!(granted.0.len(), 1);
         assert_eq!(granted.1, "");
+
+        // The command shows only when a Flatpak account really got the entry.
+        let missed = steam_report(&report(
+            true,
+            FlatpakGrant::Missing,
+            vec![user(
+                "100",
+                true,
+                Outcome::Failed(Failure::NotShortcuts(PathBuf::from("/s/shortcuts.vdf"))),
+            )],
+        ));
+        assert_eq!(missed.1, "");
+        let native_only = steam_report(&report(
+            true,
+            FlatpakGrant::Missing,
+            vec![user("100", false, Outcome::Added)],
+        ));
+        assert_eq!(native_only.1, "");
+
+        // A Steam folder whose accounts could not be read is named, not called empty.
+        let unreadable = steam_report(&Report {
+            found: true,
+            flatpak_grant: FlatpakGrant::NotInstalled,
+            users: Vec::new(),
+            folder_failures: vec![crate::engine::steam::FolderFailure {
+                root: PathBuf::from("/home/someone/.local/share/Steam"),
+                flatpak: false,
+                failure: Failure::Unsafe(PathBuf::from(
+                    "/home/someone/.local/share/Steam/userdata",
+                )),
+            }],
+        });
+        assert_eq!(unreadable.0.len(), 1);
+        assert!(unreadable.0[0].error);
+        assert!(
+            unreadable.0[0].text.contains("Steam folder")
+                && unreadable.0[0]
+                    .text
+                    .contains("/home/someone/.local/share/Steam/userdata")
+                && unreadable.0[0].text.contains("link")
+        );
+        assert!(!unreadable.2 && unreadable.1.is_empty());
     }
 }

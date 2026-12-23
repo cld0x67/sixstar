@@ -154,14 +154,10 @@ fn storage_counts_as_the_engine_does_and_refreshes_on_open_and_after_a_clear() {
             Some(40)
         )
     );
-    // A row can be clicked only where its folder is there: no Proton build was downloaded.
+    // Every row with files has a folder that a click opens, the Proton row through `game/umu`
+    // when no Proton build was downloaded.
     for part in &counted.storage.parts {
-        assert_eq!(
-            part.openable,
-            part.part != StorageKind::Proton,
-            "opening {:?}",
-            part.part
-        );
+        assert!(part.openable, "opening {:?}", part.part);
     }
 
     // Leaving and opening Settings again counts anew: a new log file shows.
@@ -652,4 +648,98 @@ fn a_row_opens_its_folder_in_the_file_manager_and_says_when_none_answers() {
         refused.storage.lines[0].text
     );
     drop(bus);
+}
+
+/// A row whose main folder is missing opens the first folder its part really has: Game data's
+/// downloads in `tools` and Proton's `game/umu`.
+#[test]
+fn a_row_opens_a_folder_the_part_has_when_its_main_folder_is_missing() {
+    let (home, data) = picked_home("storage-open-other", |data| {
+        write(&data.join("tools/person/keep.bin"), &[1; 6]);
+        write(&data.join("game/umu/umu/default"), &[2; 8]);
+    });
+    let bus = Bus::start(&home.root);
+    let manager = file_manager(&bus.address, Duration::from_millis(10));
+    let setup = Parts {
+        portal: Portal::at(bus.address.clone()),
+        ..Parts::default()
+    };
+    let mut run = Run::start_with(&home, &FakeCheck::default(), setup);
+    ready(&mut run);
+    run.handle(Event::ShowSection(Section::Storage));
+    let shown = loop {
+        let shown = run.next();
+        if shown.page == Page::Settings(Section::Storage) && !shown.storage.counting {
+            break shown;
+        }
+    };
+    for (kind, path) in [
+        (StorageKind::GameData, data.join("tools")),
+        (StorageKind::Proton, data.join("game/umu")),
+    ] {
+        let row = shown
+            .storage
+            .parts
+            .iter()
+            .find(|part| part.part == kind)
+            .expect("the part's row");
+        assert!(row.openable, "the row of {kind:?} cannot open its folder");
+        run.handle(Event::OpenStorage(kind));
+        let uris = manager
+            .calls
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the folder asked for");
+        assert_eq!(uris, [format!("file://{}", path.display())], "{kind:?}");
+    }
+    drop(bus);
+    drop(run);
+}
+
+/// A count that fails after it reported part of a folder leaves no partial size behind, and
+/// opening the page again counts once the folder can be read.
+#[test]
+fn a_count_that_fails_after_progress_leaves_every_size_unknown_and_counts_again_on_open() {
+    let (home, data) = picked_home("storage-failed-partial", |data| {
+        let cache = data.join("game/cache");
+        fs::create_dir_all(&cache).expect("make the cache folder");
+        for index in 0..300 {
+            fs::write(cache.join(format!("many{index:03}")), [1]).expect("write a cache file");
+        }
+        let bad = cache.join("z-bad");
+        fs::create_dir_all(&bad).expect("make the bad folder");
+        fs::write(bad.join("secret"), [2]).expect("write a cache file");
+        fs::set_permissions(&bad, fs::Permissions::from_mode(0o000))
+            .expect("make the cache folder unreadable");
+    });
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::ShowSection(Section::Storage));
+    let failed = run.until("the count failed", |screen| {
+        screen.page == Page::Settings(Section::Storage)
+            && !screen.storage.counting
+            && !screen.storage.lines.is_empty()
+    });
+    assert!(failed.storage.lines.iter().any(|line| line.error));
+    assert!(
+        failed.storage.parts.iter().all(|part| part.bytes.is_none()),
+        "sizes were left on a count that failed: {:?}",
+        failed.storage.parts
+    );
+    assert_eq!(failed.storage.total, 0);
+    fs::set_permissions(
+        data.join("game/cache/z-bad"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("let the folder be read");
+    run.handle(Event::Back);
+    run.until("Play", |screen| screen.page == Page::Main);
+    run.handle(Event::OpenSettings);
+    let recount = loop {
+        let shown = run.next();
+        if shown.page == Page::Settings(Section::Storage) && !shown.storage.counting {
+            break shown;
+        }
+    };
+    assert_eq!(bytes_of(&recount, StorageKind::ShaderCache), Some(301));
+    assert_eq!(recount.storage.lines, []);
 }

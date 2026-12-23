@@ -86,6 +86,12 @@ impl Folder {
         Ok(folder)
     }
 
+    /// Whether `name` is a plain file in this folder: not a folder and not a link.
+    pub(crate) fn is_plain_file(&self, name: &OsStr) -> bool {
+        fs::symlink_metadata(self.path.join(name))
+            .is_ok_and(|meta| meta.file_attributes() & REPARSE_POINT == 0 && meta.is_file())
+    }
+
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         let mut names = Vec::new();
         for entry in self.path.read_dir()? {

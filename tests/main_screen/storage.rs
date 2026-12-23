@@ -434,8 +434,8 @@ fn the_clear_question_names_what_goes_and_stays_and_safe_has_the_focus() {
         (
             "Clear Logs",
             "Clear logs?",
-            "Frees 34\u{a0}MB.",
             "Run logs and the setup log are deleted",
+            "setup log are deleted",
             "Clear logs",
         ),
     ];
@@ -464,6 +464,12 @@ fn the_clear_question_names_what_goes_and_stays_and_safe_has_the_focus() {
                 body.contains(goes) && body.contains("stay."),
                 "{what}: {body:?}"
             );
+            if index == 2 {
+                assert!(
+                    !body.contains("Frees") && !body.contains("34"),
+                    "{what}: the logs question names bytes it does not free: {body:?}"
+                );
+            }
             if index == 2 {
                 opened.headless.point_at((1.0, 1.0));
                 opened.settle();
@@ -725,5 +731,56 @@ fn the_filled_page_fits_at_the_small_window() {
             "Clearing caches frees space. The game rebuilds or downloads what it needs on the \
              next Play.",
         );
+    }
+}
+
+/// A count that failed leaves every size unknown, never "0 B", and offers no CLEAR.
+#[test]
+fn a_failed_count_leaves_sizes_unknown_not_zero() {
+    let opened = Opened::new(&with_storage(screens::storage_filled()), SIZES[0]);
+    let mut failed = screens::storage_filled();
+    for part in &mut failed.parts {
+        part.bytes = None;
+        part.builds.clear();
+    }
+    failed.total = 0;
+    failed.counting = false;
+    failed.lines = vec![StorageLine {
+        text: "Couldn't count /mnt/games/sixstar: permission denied.".into(),
+        error: true,
+    }];
+    opened.display(&with_storage(failed));
+    for (width, height) in SIZES {
+        let what = format!("{width}x{height}");
+        opened.headless.resize(width, height);
+        opened.settle();
+        one(
+            &opened,
+            "Couldn't count /mnt/games/sixstar: permission denied.",
+        );
+        assert!(
+            drawn(&opened, "0\u{a0}B").is_empty(),
+            "{what}: a part that was not counted shows 0 B"
+        );
+        assert!(
+            drawn(&opened, "0\u{a0}B used").is_empty(),
+            "{what}: a total that was not counted shows 0 B used"
+        );
+        assert_eq!(
+            drawn(&opened, "…")
+                .iter()
+                .filter(|text| !text.is_clipped)
+                .count(),
+            7,
+            "{what}: six rows and the total stay unknown"
+        );
+        assert!(
+            !opened
+                .controls()
+                .iter()
+                .any(|node| node.name.starts_with("Clear ")),
+            "{what}: CLEAR on sizes never counted"
+        );
+        opened.assert_tidy_in_view(&what);
     }
 }

@@ -183,6 +183,11 @@ pub enum Failure {
         .0.display()
     )]
     NotShortcuts(PathBuf),
+    #[error(
+        "{} is too large for SixStar to change, so it was left as it was",
+        .0.display()
+    )]
+    TooLarge(PathBuf),
     #[error("cannot read {}: {reason}", .path.display())]
     Read { path: PathBuf, reason: String },
     #[error("cannot write {}: {reason}", .path.display())]
@@ -223,6 +228,17 @@ pub struct User {
     pub outcome: Outcome,
 }
 
+/// A Steam folder whose accounts could not be read, and why nothing was written for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderFailure {
+    /// The Steam folder that could not be read.
+    pub root: PathBuf,
+    /// Whether that Steam folder is Flathub's.
+    pub flatpak: bool,
+    /// What went wrong: the folder or its `userdata` could not be opened or listed.
+    pub failure: Failure,
+}
+
 /// What one press found and did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -232,6 +248,8 @@ pub struct Report {
     pub flatpak_grant: FlatpakGrant,
     /// One per Steam user, in Steam folder and account id order.
     pub users: Vec<User>,
+    /// Steam folders whose accounts could not be read, in Steam folder order.
+    pub folder_failures: Vec<FolderFailure>,
 }
 
 /// The Steam folders this computer has, each once: on Linux the native roots below the home folder
@@ -263,7 +281,7 @@ pub fn roots(places: &Places) -> Vec<Root> {
     #[cfg(windows)]
     let candidates: Vec<Root> = {
         let _ = places;
-        crate::windows::steam_folder()
+        first_existing(crate::windows::steam_folders())
             .map(|path| Root {
                 path,
                 flatpak: false,
@@ -272,6 +290,12 @@ pub fn roots(places: &Places) -> Vec<Root> {
             .collect()
     };
     existing(candidates)
+}
+
+/// The first of `candidates`, in the order the registry names them, that is an existing folder.
+#[cfg(any(windows, test))]
+fn first_existing(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|folder| folder.is_dir())
 }
 
 /// Whether Steam is running on this computer: on Linux a process named `steam`; on Windows a
@@ -339,75 +363,106 @@ pub fn add(
 ) -> Report {
     let found_roots = existing(roots.to_vec());
     let found = !found_roots.is_empty();
-    let flatpak_grant = if found_roots.iter().any(|root| root.flatpak) {
-        flatpak_grant_of(places)
-    } else {
-        FlatpakGrant::NotInstalled
-    };
+    let flatpak_grant = grant_for(&found_roots, places);
     let mut slots: Vec<UserSlot> = Vec::new();
     let mut groups: Vec<RootGroup> = Vec::new();
+    let mut folder_failures: Vec<FolderFailure> = Vec::new();
     for root in &found_roots {
         let mut group = RootGroup {
             root: root.clone(),
             users: Vec::new(),
         };
         let resolved = crate::engine::state::resolve(&root.path);
-        if let Ok(root_folder) = Folder::root(&resolved)
-            && let Ok(userdata) = root_folder.below(OsStr::new("userdata"))
-        {
-            let mut ids: Vec<(u64, String)> = userdata
-                .names()
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|name| {
-                    let text = name.to_str()?;
-                    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-                        return None;
-                    }
-                    let value = text.parse::<u64>().ok()?;
-                    (value > 0).then(|| (value, text.to_owned()))
-                })
-                .collect();
-            ids.sort_by_key(|(value, _)| *value);
-            for (_, id) in ids {
-                let file = root
-                    .path
-                    .join("userdata")
-                    .join(&id)
-                    .join("config")
-                    .join(SHORTCUT_FILE);
-                let opened = open_config(&userdata, &id, &file);
-                let index = slots.len();
-                match opened {
-                    Ok(None) => continue,
-                    Ok(Some(folder)) => slots.push(UserSlot {
-                        root: root.clone(),
-                        id,
-                        file,
-                        folder: Some(folder),
-                        plan: None,
-                        outcome: None,
-                    }),
-                    Err(failure) => slots.push(UserSlot {
-                        root: root.clone(),
-                        id,
-                        file,
-                        folder: None,
-                        plan: Some(Plan::Failed(failure)),
-                        outcome: None,
-                    }),
-                }
-                group.users.push(index);
+        let userdata_path = root.path.join("userdata");
+        let root_folder = match Folder::root(&resolved) {
+            Ok(folder) => folder,
+            Err(error) => {
+                folder_failures.push(FolderFailure {
+                    root: root.path.clone(),
+                    flatpak: root.flatpak,
+                    failure: read_failure(&root.path, &error),
+                });
+                groups.push(group);
+                continue;
             }
+        };
+        let userdata = match root_folder.below(OsStr::new("userdata")) {
+            Ok(folder) => folder,
+            Err(error) => {
+                folder_failures.push(FolderFailure {
+                    root: root.path.clone(),
+                    flatpak: root.flatpak,
+                    failure: read_failure(&userdata_path, &error),
+                });
+                groups.push(group);
+                continue;
+            }
+        };
+        let names = match userdata.names() {
+            Ok(names) => names,
+            Err(error) => {
+                folder_failures.push(FolderFailure {
+                    root: root.path.clone(),
+                    flatpak: root.flatpak,
+                    failure: read_failure(&userdata_path, &error),
+                });
+                groups.push(group);
+                continue;
+            }
+        };
+        let mut ids: Vec<(u64, String)> = names
+            .into_iter()
+            .filter_map(|name| {
+                let text = name.to_str()?;
+                if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let value = text.parse::<u64>().ok()?;
+                (value > 0).then(|| (value, text.to_owned()))
+            })
+            .collect();
+        ids.sort_by_key(|(value, _)| *value);
+        for (_, id) in ids {
+            if userdata.is_plain_file(OsStr::new(&id)) {
+                continue;
+            }
+            let file = root
+                .path
+                .join("userdata")
+                .join(&id)
+                .join("config")
+                .join(SHORTCUT_FILE);
+            let opened = open_config(&userdata, &id, &file);
+            let index = slots.len();
+            match opened {
+                Ok(None) => continue,
+                Ok(Some(folder)) => slots.push(UserSlot {
+                    root: root.clone(),
+                    id,
+                    file,
+                    folder: Some(folder),
+                    plan: None,
+                    outcome: None,
+                }),
+                Err(failure) => slots.push(UserSlot {
+                    root: root.clone(),
+                    id,
+                    file,
+                    folder: None,
+                    plan: Some(Plan::Failed(failure)),
+                    outcome: None,
+                }),
+            }
+            group.users.push(index);
         }
         groups.push(group);
     }
     if slots.is_empty() {
-        return finish(slots, found, flatpak_grant);
+        return finish(slots, found, flatpak_grant, folder_failures);
     }
     if let Some(failure) = steam_running_failure(&steam_running) {
         mark_failed(&mut slots, &failure);
-        return finish(slots, found, flatpak_grant);
+        return finish(slots, found, flatpak_grant, folder_failures);
     }
     for group in &groups {
         if group.users.is_empty() {
@@ -425,7 +480,7 @@ pub fn add(
             for artifact in work.artifacts.iter().filter(|artifact| artifact.changed) {
                 if let Some(failure) = steam_running_failure(&steam_running) {
                     mark_failed(&mut slots, &failure);
-                    return finish(slots, found, flatpak_grant);
+                    return finish(slots, found, flatpak_grant, folder_failures);
                 }
                 if let Err(failure) = write_artifact(artifact) {
                     artifact_failure = Some(failure);
@@ -456,12 +511,12 @@ pub fn add(
                 Ok(outcome) => slots[index].outcome = Some(outcome),
                 Err(failure) => {
                     mark_failed(&mut slots, &failure);
-                    return finish(slots, found, flatpak_grant);
+                    return finish(slots, found, flatpak_grant, folder_failures);
                 }
             }
         }
     }
-    finish(slots, found, flatpak_grant)
+    finish(slots, found, flatpak_grant, folder_failures)
 }
 
 #[derive(Debug)]
@@ -554,7 +609,13 @@ fn open_config(userdata: &Folder, id: &str, file: &Path) -> Result<Option<Folder
     };
     match user.below(OsStr::new("config")) {
         Ok(folder) => Ok(Some(folder)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let config = file.parent().unwrap_or(file).to_owned();
+            Err(Failure::Read {
+                path: config,
+                reason: "the config folder was not found".to_owned(),
+            })
+        }
         Err(error) => Err(read_failure(file, &error)),
     }
 }
@@ -603,7 +664,10 @@ fn wanted_for(root: &Root, places: &Places) -> Result<Wanted, Failure> {
             ],
         })
     } else {
-        let icon_path = places.config.join(ICON_FILE);
+        // The person's config folder may be a link to another place; write where it really leads,
+        // as the Steam folders are resolved.
+        let config = crate::engine::state::resolve(&places.config);
+        let icon_path = config.join(ICON_FILE);
         let icon_text = path_text(&icon_path)?;
         let start = places
             .launcher
@@ -618,7 +682,7 @@ fn wanted_for(root: &Root, places: &Places) -> Result<Wanted, Failure> {
             artifacts: vec![PendingArtifact {
                 name: ICON_FILE,
                 path: icon_path,
-                folder_path: places.config.clone(),
+                folder_path: config,
                 bytes: ICON.to_vec(),
                 mode: 0o600,
             }],
@@ -751,7 +815,7 @@ fn plan_user(
     };
     if let Some(bytes) = existing {
         if bytes.len() as u64 > MAX_FILE {
-            return Plan::Failed(Failure::NotShortcuts(file.to_owned()));
+            return Plan::Failed(Failure::TooLarge(file.to_owned()));
         }
         let Some(parsed) = vdf::parse(&bytes) else {
             return Plan::Failed(Failure::NotShortcuts(file.to_owned()));
@@ -911,7 +975,7 @@ fn write_shortcuts(
             reason: error.to_string(),
         }));
     }
-    match folder.read_file(OsStr::new(SHORTCUT_FILE), MAX_FILE) {
+    match folder.read_file(OsStr::new(SHORTCUT_FILE), new.len() as u64) {
         Ok(Some(read)) if read.as_slice() == new => Ok(outcome),
         _ => Ok(Outcome::Failed(Failure::ReadBack(file.to_owned()))),
     }
@@ -925,7 +989,12 @@ fn mark_failed(slots: &mut [UserSlot], failure: &Failure) {
     }
 }
 
-fn finish(slots: Vec<UserSlot>, found: bool, flatpak_grant: FlatpakGrant) -> Report {
+fn finish(
+    slots: Vec<UserSlot>,
+    found: bool,
+    flatpak_grant: FlatpakGrant,
+    folder_failures: Vec<FolderFailure>,
+) -> Report {
     let users = slots
         .into_iter()
         .map(|slot| User {
@@ -940,6 +1009,7 @@ fn finish(slots: Vec<UserSlot>, found: bool, flatpak_grant: FlatpakGrant) -> Rep
         found,
         flatpak_grant,
         users,
+        folder_failures,
     }
 }
 
@@ -975,22 +1045,35 @@ fn shell_quote(text: &str) -> String {
     quoted
 }
 
+/// Whether Flathub's Steam, among `roots`, has the talk-name its shortcut's wrapper needs.
+pub fn flatpak_grant(roots: &[Root], places: &Places) -> FlatpakGrant {
+    grant_for(&existing(roots.to_vec()), places)
+}
+
+fn grant_for(roots: &[Root], places: &Places) -> FlatpakGrant {
+    if roots.iter().any(|root| root.flatpak) {
+        flatpak_grant_of(places)
+    } else {
+        FlatpakGrant::NotInstalled
+    }
+}
+
 fn flatpak_grant_of(places: &Places) -> FlatpakGrant {
-    let system = places
-        .root
-        .join("var/lib/flatpak/overrides")
-        .join("com.valvesoftware.Steam");
-    let home = places
-        .home
-        .join(".local/share/flatpak/overrides")
-        .join("com.valvesoftware.Steam");
-    let mut files = vec![system, home.clone()];
+    let system = places.root.join("var/lib/flatpak/overrides");
+    let home = places.home.join(".local/share/flatpak/overrides");
+    let mut files = vec![system.join("global"), home.join("global")];
     if let Some(data) = &places.data_home {
-        let custom = data
-            .join("flatpak/overrides")
-            .join("com.valvesoftware.Steam");
+        let custom = data.join("flatpak/overrides");
         if custom != home {
-            files.push(custom);
+            files.push(custom.join("global"));
+        }
+    }
+    files.push(system.join("com.valvesoftware.Steam"));
+    files.push(home.join("com.valvesoftware.Steam"));
+    if let Some(data) = &places.data_home {
+        let custom = data.join("flatpak/overrides");
+        if custom != home {
+            files.push(custom.join("com.valvesoftware.Steam"));
         }
     }
     let mut grant = None;
@@ -1070,7 +1153,29 @@ mod tests {
     use std::io;
     use std::path::Path;
 
-    use super::running_in;
+    use super::{first_existing, running_in};
+
+    #[test]
+    fn the_first_registry_folder_that_exists_wins() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("gone");
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        assert_eq!(
+            first_existing(vec![missing.clone(), first.clone(), second.clone()]),
+            Some(first)
+        );
+        assert_eq!(
+            first_existing(vec![missing.clone(), second.clone()]),
+            Some(second)
+        );
+        assert_eq!(
+            first_existing(vec![missing, root.path().join("other")]),
+            None
+        );
+    }
 
     #[test]
     fn only_a_process_named_exactly_steam_counts() {

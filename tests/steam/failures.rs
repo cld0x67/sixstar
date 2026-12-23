@@ -2,12 +2,21 @@
 //! and links out of a Steam folder.
 
 use std::fs;
+use std::path::Path;
 
 use sixstar::engine::steam::{self, Failure, FlatpakGrant, Outcome};
 
 use crate::fixture::{
-    Home, ICON, entry, native, real_entry, set_read_only, shortcuts, text, tree, write,
+    Home, ICON, entry, native, one_entry, parse_shortcuts, real_entry, set_read_only, shortcuts,
+    text, tree, write,
 };
+
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("make the link");
+    #[cfg(windows)]
+    junction::create(target, link).expect("make the junction");
+}
 
 #[test]
 fn no_steam_folder_writes_nothing() {
@@ -260,4 +269,225 @@ fn a_shortcut_entry_without_its_exe_field_is_left_alone() {
     let entries = crate::fixture::parse_shortcuts(&after);
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].raw, odd);
+}
+
+#[test]
+fn a_deeply_nested_shortcuts_file_is_refused_whole() {
+    const DEPTH: usize = 400_000;
+    let home = Home::new();
+    let root = home.native_root();
+    let config = home.user_config(&root, "12345");
+    let file = config.join("shortcuts.vdf");
+    let mut deep = Vec::with_capacity(DEPTH * 4 + 32);
+    deep.extend_from_slice(b"\x00shortcuts\x00");
+    deep.extend_from_slice(&[0x00, b'0', 0x00]);
+    for _ in 0..DEPTH {
+        deep.extend_from_slice(&[0x00, b'k', 0x00]);
+    }
+    deep.extend(std::iter::repeat_n(0x08, DEPTH + 3));
+    write(&file, &deep);
+    let before = tree(&home.base);
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    assert_eq!(report.users.len(), 1);
+    assert_eq!(
+        report.users[0].outcome,
+        Outcome::Failed(Failure::NotShortcuts(file.clone()))
+    );
+    assert_eq!(fs::read(&file).expect("shortcuts"), deep);
+    assert_eq!(tree(&home.base), before);
+}
+
+#[test]
+fn a_config_folder_link_is_followed_for_the_icon() {
+    let home = Home::new();
+    let root = home.native_root();
+    home.user_config(&root, "12345");
+    let real = home.base.join("dotfiles/sixstar");
+    fs::create_dir_all(&real).expect("make the real config folder");
+    fs::create_dir_all(home.home.join(".config")).expect("make the config parent");
+    link_dir(&real, &home.config);
+    let places = home.places();
+
+    let report = steam::add(&[native(&root)], &places, || Ok(false));
+
+    assert_eq!(report.users.len(), 1);
+    assert_eq!(report.users[0].outcome, Outcome::Added);
+    assert_eq!(
+        fs::read(real.join("steam-icon.png")).expect("the icon in the real folder"),
+        ICON
+    );
+    let entry = one_entry(&home.shortcuts_path(&root, "12345"));
+    let icon = entry.text("icon").expect("the icon field");
+    assert!(
+        Path::new(icon)
+            .file_name()
+            .is_some_and(|name| name == "steam-icon.png"),
+        "{icon}"
+    );
+    assert!(
+        fs::symlink_metadata(&home.config).is_ok(),
+        "the config link stays"
+    );
+}
+
+#[test]
+fn a_userdata_link_is_named_for_its_steam_folder() {
+    let home = Home::new();
+    let root = home.native_root();
+    fs::create_dir_all(&root).expect("make the Steam folder");
+    let real = home.base.join("elsewhere-userdata");
+    fs::create_dir_all(real.join("12345/config")).expect("make the real userdata");
+    link_dir(&real, &root.join("userdata"));
+    let before = tree(&home.base);
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    assert!(report.found);
+    assert_eq!(report.users.len(), 0);
+    assert_eq!(report.folder_failures.len(), 1);
+    let failure = &report.folder_failures[0];
+    assert_eq!(failure.root, root);
+    assert!(!failure.flatpak);
+    assert!(
+        matches!(&failure.failure, Failure::Unsafe(path) if path.ends_with("userdata")),
+        "{:?}",
+        failure.failure
+    );
+    assert_eq!(tree(&home.base), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_userdata_folder_is_named_for_its_steam_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Home::new();
+    let root = home.native_root();
+    home.user_config(&root, "12345");
+    let userdata = root.join("userdata");
+    let before = tree(&home.base);
+    fs::set_permissions(&userdata, fs::Permissions::from_mode(0o000))
+        .expect("make userdata unreadable");
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    fs::set_permissions(&userdata, fs::Permissions::from_mode(0o755))
+        .expect("let userdata be read again");
+    assert!(report.found);
+    assert_eq!(report.users.len(), 0);
+    assert_eq!(report.folder_failures.len(), 1);
+    let failure = &report.folder_failures[0];
+    assert_eq!(failure.root, root);
+    assert!(
+        matches!(&failure.failure, Failure::Read { path, .. } if path.ends_with("userdata")),
+        "{:?}",
+        failure.failure
+    );
+    assert_eq!(tree(&home.base), before);
+}
+
+#[test]
+fn a_numeric_plain_file_is_no_steam_account() {
+    let home = Home::new();
+    let root = home.native_root();
+    home.user_config(&root, "200");
+    write(&root.join("userdata/12345"), b"not a folder");
+    let file = home.shortcuts_path(&root, "200");
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    assert!(
+        report.folder_failures.is_empty(),
+        "{:?}",
+        report.folder_failures
+    );
+    assert_eq!(report.users.len(), 1);
+    assert_eq!(report.users[0].id, "200");
+    assert_eq!(report.users[0].outcome, Outcome::Added);
+    assert!(file.is_file());
+    assert_eq!(
+        fs::read(root.join("userdata/12345")).expect("the plain file stays"),
+        b"not a folder"
+    );
+}
+
+#[test]
+fn an_account_folder_without_config_is_named() {
+    let home = Home::new();
+    let root = home.native_root();
+    fs::create_dir_all(root.join("userdata/100")).expect("make the account folder");
+    home.user_config(&root, "200");
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    assert_eq!(report.users.len(), 2);
+    assert_eq!(report.users[0].id, "100");
+    match &report.users[0].outcome {
+        Outcome::Failed(Failure::Read { path, .. }) => {
+            assert_eq!(path, &root.join("userdata/100/config"));
+        }
+        other => panic!("expected the missing config to be named, got {other:?}"),
+    }
+    assert_eq!(report.users[1].id, "200");
+    assert_eq!(report.users[1].outcome, Outcome::Added);
+}
+
+#[test]
+fn a_shortcuts_file_at_or_over_the_size_bound_is_written_whole_or_named_too_large() {
+    const BOUND: usize = 16 << 20;
+    // The exact bound is 16 MiB, so the test writes, reads and parses that much.
+    let base = shortcuts(&[entry("0", &[text("AppName", "Other"), text("Pad", "")])]);
+    let at_bound = shortcuts(&[entry(
+        "0",
+        &[
+            text("AppName", "Other"),
+            text("Pad", &"x".repeat(BOUND - base.len())),
+        ],
+    )]);
+    assert_eq!(at_bound.len(), BOUND);
+    let home = Home::new();
+    let root = home.native_root();
+    let config = home.user_config(&root, "12345");
+    let file = config.join("shortcuts.vdf");
+    write(&file, &at_bound);
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    assert_eq!(report.users.len(), 1);
+    assert_eq!(
+        report.users[0].outcome,
+        Outcome::Added,
+        "{:?}",
+        report.users[0].outcome
+    );
+    let written = fs::read(&file).expect("shortcuts written");
+    assert!(written.len() > BOUND);
+    assert_eq!(parse_shortcuts(&written).len(), 2);
+
+    let over = shortcuts(&[entry(
+        "0",
+        &[
+            text("AppName", "Other"),
+            text("Pad", &"x".repeat(BOUND + 1 - base.len())),
+        ],
+    )]);
+    assert_eq!(over.len(), BOUND + 1);
+    let home = Home::new();
+    let root = home.native_root();
+    let config = home.user_config(&root, "12345");
+    let file = config.join("shortcuts.vdf");
+    write(&file, &over);
+    let before = tree(&home.base);
+
+    let report = steam::add(&[native(&root)], &home.places(), || Ok(false));
+
+    assert_eq!(report.users.len(), 1);
+    assert_eq!(
+        report.users[0].outcome,
+        Outcome::Failed(Failure::TooLarge(file.clone()))
+    );
+    assert_eq!(fs::read(&file).expect("left as it was"), over);
+    assert_eq!(tree(&home.base), before);
 }

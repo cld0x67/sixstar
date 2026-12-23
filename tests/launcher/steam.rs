@@ -285,3 +285,71 @@ fn one_account_that_is_not_steams_keeps_its_own_outcome() {
     assert!(again.steam.lines.iter().any(|line| line.error));
     assert_eq!(fs::read(&damaged).unwrap(), original);
 }
+
+/// A leftover Flatpak Steam folder with no account gets no permission sentence, because no
+/// Flatpak shortcut was written.
+#[test]
+fn a_leftover_flatpak_folder_without_an_account_shows_no_permission_sentence() {
+    let home = Home::new("steam-flatpak-empty");
+    fs::create_dir_all(home.folders().config).expect("the config folder");
+    let native = native_root(&home);
+    user_config(&native, "100");
+    let flatpak = flatpak_root(&home);
+    fs::create_dir_all(flatpak.join("userdata/0")).expect("a Flatpak Steam folder with no account");
+
+    let mut run = Run::start(&home, &FakeCheck::default());
+    open_add_to_steam(&mut run);
+    let done = press(&mut run);
+
+    assert!(done.steam.added, "{:?}", done.steam);
+    assert_eq!(done.steam.command, "");
+    assert!(
+        done.steam
+            .lines
+            .iter()
+            .all(|line| !line.text.contains("Flatpak")),
+        "{:?}",
+        done.steam.lines
+    );
+    assert_eq!(done.steam.lines.len(), 1);
+    assert!(shortcuts(&native, "100").is_file());
+}
+
+/// After the person runs the command, coming back to the page looks at Flatpak Steam's
+/// permission again and drops the sentence and command.
+#[test]
+fn coming_back_to_the_page_looks_again_at_the_flatpak_permission() {
+    let home = Home::new("steam-flatpak-again");
+    fs::create_dir_all(home.folders().config).expect("the config folder");
+    let flatpak = flatpak_root(&home);
+    user_config(&flatpak, "300");
+
+    let mut run = Run::start(&home, &FakeCheck::default());
+    open_add_to_steam(&mut run);
+    let done = press(&mut run);
+    assert!(done.steam.added, "{:?}", done.steam);
+    assert_eq!(
+        done.steam.command,
+        "flatpak override --user --talk-name=org.freedesktop.Flatpak com.valvesoftware.Steam"
+    );
+    assert!(done.steam.lines.iter().any(|line| line.error));
+
+    run.handle(Event::ShowSection(Section::Folders));
+    run.until("Settings", |screen| {
+        screen.page == Page::Settings(Section::Folders)
+    });
+    write(
+        &home
+            .root
+            .join(".local/share/flatpak/overrides/com.valvesoftware.Steam"),
+        b"[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n",
+    );
+    run.handle(Event::ShowSection(Section::AddToSteam));
+    let again = run.until("the page looked again", |screen| {
+        screen.page == Page::Settings(Section::AddToSteam)
+            && screen.steam.command.is_empty()
+            && screen.steam.lines.iter().all(|line| !line.error)
+    });
+    assert!(again.steam.added, "{:?}", again.steam);
+    assert!(shortcuts(&flatpak, "300").is_file());
+}

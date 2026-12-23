@@ -115,6 +115,7 @@ impl Worker {
     /// The Storage page's state each screen: what a click can open now, why CLEAR is dimmed, and
     /// a count when the page opened anew, the folder changed or a clear ended.
     pub(super) fn show_storage(&mut self) {
+        self.show_steam();
         if self.screen.page != Page::Settings(Section::Storage) {
             return;
         }
@@ -122,7 +123,8 @@ impl Worker {
         for row in &mut self.screen.storage.parts {
             row.openable = folder
                 .as_deref()
-                .is_some_and(|folder| part_folder(folder, row.part).is_dir());
+                .and_then(|folder| part_folder(folder, row.part))
+                .is_some();
         }
         self.screen.storage.blocked = self.storage_blocked();
         let stale =
@@ -302,10 +304,12 @@ impl Worker {
                 self.screen.storage.counting = false;
             }
             Err(storage::Error::Cancelled) => {
+                self.forget_storage_sizes();
                 self.screen.storage.counting = false;
             }
             Err(error) => {
                 self.log("counting the data folder", &error);
+                self.forget_storage_sizes();
                 self.screen.storage.counting = false;
                 self.screen.storage.lines = vec![StorageLine {
                     text: words::storage_measure_problem(&error),
@@ -440,6 +444,15 @@ impl Worker {
         }
     }
 
+    /// Drops the sizes of a count that did not finish: what was never counted stays unknown.
+    fn forget_storage_sizes(&mut self) {
+        for row in &mut self.screen.storage.parts {
+            row.bytes = None;
+            row.builds.clear();
+        }
+        self.screen.storage.total = 0;
+    }
+
     /// The person clicked a row: opens its folder in the file manager on a thread of its own.
     pub(super) fn storage_open(&mut self, part: StorageKind) {
         if self.screen.page != Page::Settings(Section::Storage) {
@@ -447,8 +460,7 @@ impl Worker {
         }
         let Some(folder) = self
             .storage_folder()
-            .map(|folder| part_folder(&folder, part))
-            .filter(|folder| folder.is_dir())
+            .and_then(|folder| part_folder(&folder, part))
         else {
             return;
         };
@@ -535,14 +547,37 @@ fn clearable_of(part: StorageClear) -> Clearable {
     }
 }
 
-/// The folder a part's row opens: the main folder the part's files lie in.
-fn part_folder(data: &Path, part: StorageKind) -> PathBuf {
-    match part {
-        StorageKind::GameData => data.join("game").join("data"),
-        StorageKind::Proton => data.join("tools").join("proton"),
-        StorageKind::WindowsFolder => data.join("game").join("prefix"),
-        StorageKind::ShaderCache => data.join("game").join("cache"),
-        StorageKind::DownloadedUpdates => data.join("tools"),
-        StorageKind::Logs => data.join("logs"),
+/// The folder a part's row opens: the first folder the part really has, in the order its files
+/// lie, so a row that shows bytes always opens something.
+fn part_folder(data: &Path, part: StorageKind) -> Option<PathBuf> {
+    let candidates: &[&[&str]] = match part {
+        StorageKind::GameData => &[
+            &["game", "data"],
+            &["save-store"],
+            &["game", "joined"],
+            &["tools", ".mods"],
+            &["tools", ".setup"],
+            &["tools"],
+            &["game"],
+        ],
+        StorageKind::Proton => &[
+            &["tools", "proton"],
+            &["game", "umu"],
+            &["tools", "runtime"],
+        ],
+        StorageKind::WindowsFolder => &[&["game", "prefix"]],
+        StorageKind::ShaderCache => &[&["game", "cache"]],
+        StorageKind::DownloadedUpdates => &[&["tools"]],
+        StorageKind::Logs => &[&["logs"]],
+    };
+    for relative in candidates {
+        let mut folder = data.to_owned();
+        for part in *relative {
+            folder.push(part);
+        }
+        if folder.is_dir() {
+            return Some(folder);
+        }
     }
+    (part == StorageKind::GameData && data.is_dir()).then(|| data.to_owned())
 }

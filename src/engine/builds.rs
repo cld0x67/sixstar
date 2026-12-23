@@ -189,15 +189,43 @@ pub fn offer(release: &Release, installed: Option<&Installed>) -> Option<Offer> 
 /// The build's installed version, when one is complete in the data folder and holds the executable
 /// the list names for it. Asks no network and changes nothing.
 pub fn installed(data_folder: &Path, build: &Build) -> Option<Installed> {
+    installed_state(data_folder, build).ok().flatten()
+}
+
+/// `.installed.json` is there and cannot be read as a record of this source, so which version is
+/// installed cannot be told.
+#[derive(Debug)]
+pub(crate) struct UnreadableInstalled;
+
+/// The build's installed version, keeping apart a maker folder whose `.installed.json` is there
+/// and cannot be read (`Err`) from one with no version installed (`Ok(None)`). Asks no network
+/// and changes nothing.
+pub(crate) fn installed_state(
+    data_folder: &Path,
+    build: &Build,
+) -> Result<Option<Installed>, UnreadableInstalled> {
     let source = Source::of(build);
     let key = source.key();
-    let name = folder_name(build, key).ok()?;
+    let Ok(name) = folder_name(build, key) else {
+        return Ok(None);
+    };
     let folder = data_folder.join(TOOLS).join(name);
-    let record = Record::read(&folder, &source).ok()??;
-    let files = fetch::complete_files(&folder.join(record.slot()), record.sha256)?;
+    let record = match Record::state(&folder, &source) {
+        Ok(RecordState::Read(record)) => *record,
+        Ok(RecordState::Unreadable) => return Err(UnreadableInstalled),
+        Err(InstallError::File { .. } | InstallError::DiskFull { .. }) => {
+            return Err(UnreadableInstalled);
+        }
+        Ok(RecordState::Absent) | Err(_) => return Ok(None),
+    };
+    let Some(files) = fetch::complete_files(&folder.join(record.slot()), record.sha256) else {
+        return Ok(None);
+    };
     let executable = PathBuf::from(&build.executable);
-    let root = release_root(&files, &executable).ok()?;
-    Some(record.installed(key, root, executable))
+    let Ok(root) = release_root(&files, &executable) else {
+        return Ok(None);
+    };
+    Ok(Some(record.installed(key, root, executable)))
 }
 
 /// Installs the release as the build's version in use, beside larp and every other build, and
@@ -509,10 +537,29 @@ struct Record {
     sha256: Sha256,
 }
 
+/// What a maker folder's `.installed.json` says.
+enum RecordState {
+    /// No `.installed.json` is there.
+    Absent,
+    /// The file is there and does not read as a record of this source.
+    Unreadable,
+    /// The installed version's record.
+    Read(Box<Record>),
+}
+
 impl Record {
     /// Nothing also where the record does not prove an installation of this source: nothing starts
     /// from it, and a fresh install replaces it.
     fn read(folder: &Path, source: &Source) -> Result<Option<Self>, InstallError> {
+        Ok(match Self::state(folder, source)? {
+            RecordState::Read(record) => Some(*record),
+            RecordState::Absent | RecordState::Unreadable => None,
+        })
+    }
+
+    /// What `.installed.json` says, keeping a record that is there and cannot be read apart from
+    /// one that is not there.
+    fn state(folder: &Path, source: &Source) -> Result<RecordState, InstallError> {
         let path = folder.join(INSTALLED);
         match fs::symlink_metadata(folder) {
             Ok(meta) if meta.is_dir() => {}
@@ -521,20 +568,24 @@ impl Record {
                     id: source.id.clone(),
                 });
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(RecordState::Absent),
             Err(error) => return Err(on_disk(folder, error)),
         }
         let Some(bytes) = list::read_whole(&path, release::MAX_ANSWER + list::MAX_LIST)
             .map_err(|error| on_disk(&path, error))?
         else {
-            return Ok(None);
+            return Ok(RecordState::Absent);
         };
-        Ok(serde_json::from_slice(&bytes).ok().filter(|record: &Self| {
+        let record = serde_json::from_slice(&bytes).ok().filter(|record: &Self| {
             record.source == *source
                 && fetch::is_plain_name(&record.version)
                 && !record.fraction.ends_with('0')
                 && record.fraction.bytes().all(|byte| byte.is_ascii_digit())
-        }))
+        });
+        Ok(match record {
+            Some(record) => RecordState::Read(Box::new(record)),
+            None => RecordState::Unreadable,
+        })
     }
 
     fn slot(&self) -> String {

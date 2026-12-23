@@ -615,8 +615,9 @@ pub(crate) fn registry_texts(
     }))
 }
 
-/// The Steam folder this computer's registry names, where Steam is installed.
-pub(crate) fn steam_folder() -> Option<PathBuf> {
+/// The Steam folders this computer's registry names, in the order they are asked: the user's own
+/// value first, then the machine-wide ones.
+pub(crate) fn steam_folders() -> Vec<PathBuf> {
     let value = |hive: Hive, key: &str, name: &str| {
         registry_text(hive, key, OsStr::new(name))
             .ok()
@@ -633,9 +634,9 @@ pub(crate) fn steam_folder() -> Option<PathBuf> {
         (Hive::LocalMachine, r"SOFTWARE\Valve\Steam", "InstallPath"),
     ]
     .into_iter()
-    .find_map(|(hive, key, name)| value(hive, key, name))
+    .filter_map(|(hive, key, name)| value(hive, key, name))
     .map(|text| PathBuf::from(text.to_string_lossy().replace('/', "\\")))
-    .filter(|folder| folder.is_dir())
+    .collect()
 }
 
 /// Whether a process whose program is `steam.exe`, in any case, runs now.

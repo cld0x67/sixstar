@@ -16,6 +16,9 @@ pub(super) struct Work {
     pub(super) working: bool,
     /// The press under way, to join once it answered or the window closes.
     thread: Option<thread::JoinHandle<()>>,
+    /// The last press's report, kept to look again at Flatpak Steam's permission while the page
+    /// shows its command.
+    last: Option<steam::Report>,
 }
 
 impl Worker {
@@ -34,6 +37,43 @@ impl Worker {
         Some(places)
     }
 
+    /// While the Add to Steam page shows its command, the Flatpak permission is looked at again
+    /// each screen: a person who ran the command sees the page change when they come back or look
+    /// at the window again.
+    pub(super) fn show_steam(&mut self) {
+        if !matches!(self.screen.page, Page::Settings(Section::AddToSteam)) {
+            return;
+        }
+        if !self.steam.working {
+            self.recheck_steam_grant();
+        }
+    }
+
+    fn recheck_steam_grant(&mut self) {
+        let Some(report) = self.steam.last.as_ref() else {
+            return;
+        };
+        if report.flatpak_grant != steam::FlatpakGrant::Missing {
+            return;
+        }
+        let Some(places) = self.steam_places() else {
+            return;
+        };
+        let roots = steam::roots(&places);
+        let grant = steam::flatpak_grant(&roots, &places);
+        if grant == report.flatpak_grant {
+            return;
+        }
+        let Some(report) = self.steam.last.as_mut() else {
+            return;
+        };
+        report.flatpak_grant = grant;
+        let (lines, command, added) = words::steam_report(report);
+        self.screen.steam.lines = lines;
+        self.screen.steam.command = command;
+        self.screen.steam.added = added;
+    }
+
     /// The person pressed Add to Steam: asks the engine on a thread of its own.
     pub(super) fn steam_add(&mut self) {
         if !matches!(self.screen.page, Page::Settings(Section::AddToSteam)) {
@@ -47,6 +87,7 @@ impl Worker {
                 "the file to add to Steam",
                 &"it was replaced or deleted while SixStar runs",
             );
+            self.steam.last = None;
             *self.screen.steam = SteamPage {
                 working: false,
                 added: false,
@@ -61,6 +102,7 @@ impl Worker {
         self.steam.press = self.steam.press.wrapping_add(1);
         let number = self.steam.press;
         self.steam.working = true;
+        self.steam.last = None;
         *self.screen.steam = SteamPage {
             working: true,
             added: false,
@@ -103,6 +145,7 @@ impl Worker {
             std::panic::resume_unwind(panic);
         }
         self.steam.working = false;
+        self.steam.last = Some(report.clone());
         let (lines, command, added) = words::steam_report(report);
         *self.screen.steam = SteamPage {
             working: false,

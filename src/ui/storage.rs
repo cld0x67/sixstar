@@ -26,10 +26,10 @@ pub(super) fn display(window: &super::AppWindow, screen: &Screen) {
     );
     let known = page.parts.iter().any(|part| part.bytes.is_some());
     view.set_total(
-        if page.counting && !known {
-            "…".to_owned()
-        } else {
+        if known {
             words::storage_total(page.total)
+        } else {
+            "…".to_owned()
         }
         .into(),
     );
@@ -75,8 +75,7 @@ fn row_view(part: &StoragePart, page: &StoragePage) -> StorageRowView {
     } else {
         match part.bytes {
             Some(bytes) => words::storage_size(bytes),
-            None if page.counting => "…".to_owned(),
-            None => words::storage_size(0),
+            None => "…".to_owned(),
         }
     };
     let clear = clear_of(kind);
