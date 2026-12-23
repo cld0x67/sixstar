@@ -172,6 +172,7 @@ impl Job {
             id: Some(id.clone()),
             name: listed.map_or_else(|| id.clone(), |build| build.name),
             version: installed.map_or_else(|| Build::UNKNOWN.into(), |build| build.version),
+            repository: None,
         }
     }
 

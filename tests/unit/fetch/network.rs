@@ -1,6 +1,6 @@
 //! Cut lines, wrong files, several addresses, and what a request may go to.
 
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -499,6 +499,60 @@ fn a_redirect_without_https_is_refused_before_a_request_goes_there() {
 }
 
 #[test]
+fn a_download_without_a_pinned_hash_refuses_a_local_address_at_once_and_on_a_redirect() {
+    let data = Scratch::new("redirect-local");
+    let server = Server::start(|_, _, stream| {
+        head(
+            stream,
+            "302 Found",
+            "Location: https://127.0.0.1:9/file\r\nContent-Length: 0\r\n",
+        )
+    });
+    for address in [
+        server.address("file"),
+        "https://127.0.0.1:9/file".to_owned(),
+        "https://localhost/file".to_owned(),
+        "https://10.0.0.5/file".to_owned(),
+        "https://192.168.1.1/file".to_owned(),
+        "https://169.254.169.254/file".to_owned(),
+        "https://2130706433/file".to_owned(),
+        "https://[::1]/file".to_owned(),
+    ] {
+        let unpinned = Unpinned {
+            name: "build".to_owned(),
+            version: "v1".to_owned(),
+            alternate: false,
+            own_source: true,
+            download: Download::Single(address.clone()),
+            sums: None,
+            size: 4,
+            archive: Archive::Zip,
+        };
+        let result = fetch_unpinned(
+            &Conduct::through(server.door),
+            &data.join("tools"),
+            &unpinned,
+            &Cancel::default(),
+            &mut |_| {},
+        );
+        let refused = match &result {
+            Err(FetchError::NotHttps { address }) => address.clone(),
+            other => panic!("{address}: {other:?}"),
+        };
+        if address.starts_with("http://") {
+            assert_eq!(refused, "https://127.0.0.1:9/file", "{address}");
+        } else {
+            let sent = reqwest::Url::parse(&address)
+                .expect("an address")
+                .to_string();
+            assert_eq!(refused, sent, "{address}");
+        }
+    }
+    // Only the stand-in server was asked, before its redirect led nowhere.
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
 fn redirects_in_a_circle_end() {
     let data = Scratch::new("circle");
     let server = Server::start(|_, _, stream| {
@@ -639,4 +693,256 @@ fn a_request_says_nothing_about_this_computer() {
             &host
         ]
     );
+}
+
+fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
+    for (name, bytes) in entries {
+        archive.start_file(*name, options).expect("pack a file");
+        archive.write_all(bytes).expect("write the file");
+    }
+    archive.finish().expect("end the archive").into_inner()
+}
+
+/// A proxy at a local name on this computer.
+fn local_proxy(server: &Server, bypass: Option<&str>) -> Proxy {
+    Proxy::by_hand(&format!("http://localhost:{}", server.door.port()), bypass)
+}
+
+#[test]
+fn a_download_through_a_proxy_named_locally_goes_through_it() {
+    let archive = zip_of(&[("bin/run.exe", b"MZ")]);
+    for own_source in [false, true] {
+        let data = Scratch::new("proxy");
+        let target = Server::of(&archive);
+        let proxy = Server::of(&archive);
+        let unpinned = Unpinned {
+            name: "build".to_owned(),
+            version: "v1".to_owned(),
+            alternate: false,
+            own_source,
+            download: Download::Single(target.address("file")),
+            sums: None,
+            size: archive.len() as u64,
+            archive: Archive::Zip,
+        };
+        let conduct = Conduct {
+            proxy: Some(local_proxy(&proxy, None)),
+            ..quick(target.door)
+        };
+        let (folder, _) = fetch_unpinned(
+            &conduct,
+            &data.join("tools"),
+            &unpinned,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .unwrap_or_else(|error| panic!("own_source {own_source}: {error}"));
+        assert_eq!(
+            fs::read(folder.join("bin/run.exe")).expect("the program"),
+            b"MZ",
+            "{own_source}"
+        );
+        let asked = proxy.requests();
+        assert_eq!(asked.len(), 1, "{own_source}: {asked:?}");
+        assert!(
+            asked[0].all.starts_with("GET http://"),
+            "{own_source}: {:?}",
+            asked[0].all
+        );
+        assert!(
+            target.requests().is_empty(),
+            "{own_source}: the stand-in server was not asked"
+        );
+    }
+}
+
+#[test]
+fn a_links_download_behind_a_proxy_judges_its_host_before_the_request() {
+    let archive = zip_of(&[("bin/run.exe", b"MZ")]);
+    let target = Server::of(&archive);
+    let proxy =
+        Server::start(|_, _, stream| head(stream, "502 Bad Gateway", "Content-Length: 0\r\n"));
+    let conduct = Conduct {
+        proxy: Some(local_proxy(&proxy, None)),
+        ..quick(target.door)
+    };
+    // A local name or address in the link is refused before the request; the proxy is not asked.
+    for address in [
+        "https://localhost/file",
+        "https://127.0.0.1:9/file",
+        "https://10.0.0.5/file",
+        "https://100.64.0.1/file",
+        "https://[::1]/file",
+        "https://0x7f000001/file",
+    ] {
+        let data = Scratch::new("proxy-local");
+        let unpinned = Unpinned {
+            name: "larp".to_owned(),
+            version: "v1".to_owned(),
+            alternate: false,
+            own_source: true,
+            download: Download::Single(address.to_owned()),
+            sums: None,
+            size: 1,
+            archive: Archive::Zip,
+        };
+        let result = fetch_unpinned(
+            &conduct,
+            &data.join("tools"),
+            &unpinned,
+            &Cancel::default(),
+            &mut |_| {},
+        );
+        let sent = reqwest::Url::parse(address)
+            .expect("an address")
+            .to_string();
+        assert!(
+            matches!(&result, Err(FetchError::NotHttps { address: refused }) if *refused == sent),
+            "{address}: {result:?}"
+        );
+    }
+    assert!(proxy.requests().is_empty(), "no request went to the proxy");
+    // A redirect to a local address is refused before the second request.
+    let redirect = Server::start(|_, _, stream| {
+        head(
+            stream,
+            "302 Found",
+            "Location: https://127.0.0.1:9/file\r\nContent-Length: 0\r\n",
+        )
+    });
+    let redirected = Conduct {
+        proxy: Some(local_proxy(&redirect, None)),
+        ..quick(target.door)
+    };
+    let data = Scratch::new("proxy-redirect");
+    let unpinned = Unpinned {
+        name: "larp".to_owned(),
+        version: "v1".to_owned(),
+        alternate: false,
+        own_source: true,
+        download: Download::Single(target.address("file")),
+        sums: None,
+        size: archive.len() as u64,
+        archive: Archive::Zip,
+    };
+    let result = fetch_unpinned(
+        &redirected,
+        &data.join("tools"),
+        &unpinned,
+        &Cancel::default(),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&result, Err(FetchError::NotHttps { address }) if address == "https://127.0.0.1:9/file"),
+        "{result:?}"
+    );
+    assert_eq!(
+        redirect.requests().len(),
+        1,
+        "only the redirecting request went out"
+    );
+    // A name this computer cannot resolve goes on: only the proxy behind may know it.
+    let data = Scratch::new("proxy-name");
+    let unpinned = Unpinned {
+        name: "larp".to_owned(),
+        version: "v1".to_owned(),
+        alternate: false,
+        own_source: true,
+        download: Download::Single("https://larp.invalid/file".to_owned()),
+        sums: None,
+        size: 1,
+        archive: Archive::Zip,
+    };
+    let result = fetch_unpinned(
+        &conduct,
+        &data.join("tools"),
+        &unpinned,
+        &Cancel::default(),
+        &mut |_| {},
+    );
+    assert!(result.is_err(), "{result:?}");
+    let asked = proxy.requests();
+    // Each try of the download asks the proxy once.
+    assert!(
+        !asked.is_empty()
+            && asked
+                .iter()
+                .all(|request| request.all.starts_with("CONNECT larp.invalid:443 ")),
+        "{asked:?}"
+    );
+    // A host that NO_PROXY sends straight reaches the stand-in server, not the proxy.
+    let proxy = Server::of(&archive);
+    let direct = Conduct {
+        proxy: Some(local_proxy(&proxy, Some("127.0.0.1"))),
+        ..quick(target.door)
+    };
+    let data = Scratch::new("proxy-bypass");
+    let unpinned = Unpinned {
+        name: "larp".to_owned(),
+        version: "v1".to_owned(),
+        alternate: false,
+        own_source: true,
+        download: Download::Single(target.address("file")),
+        sums: None,
+        size: archive.len() as u64,
+        archive: Archive::Zip,
+    };
+    fetch_unpinned(
+        &direct,
+        &data.join("tools"),
+        &unpinned,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("straight to the server");
+    assert!(proxy.requests().is_empty(), "NO_PROXY bypassed the proxy");
+    assert_eq!(target.requests().len(), 1);
+}
+
+#[test]
+fn a_proxys_link_host_is_judged_locally_before_the_request() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let refuses = |host: &str, addresses: Option<Vec<SocketAddr>>| {
+        let found = addresses.ok_or_else(|| io::Error::other("no such name"));
+        runtime.block_on(refuses_host_when(host, std::future::ready(found)))
+    };
+    let local = SocketAddr::from(([127, 0, 0, 1], 443));
+    let private = SocketAddr::from(([10, 1, 2, 3], 443));
+    let public = SocketAddr::from(([8, 8, 8, 8], 443));
+    assert!(refuses("forge.example", Some(vec![local])));
+    assert!(refuses("forge.example", Some(vec![private])));
+    // One local address is enough, wherever it stands: the proxy picks which one it takes.
+    assert!(refuses("forge.example", Some(vec![local, public])));
+    assert!(refuses("forge.example", Some(vec![public, private])));
+    assert!(!refuses("forge.example", Some(vec![public])));
+    assert!(!refuses("forge.example", None));
+    assert!(refuses("localhost", None));
+    assert!(refuses("127.0.0.1", None));
+    assert!(refuses("100.64.0.1", None));
+    assert!(!refuses("198.18.0.1", None));
+    assert!(runtime.block_on(refuses_host("localhost")));
+}
+
+/// The resolver lets a proxy's host be a local one only under the name read here, and it is asked
+/// for the name as the address spells it.
+#[test]
+fn a_proxys_host_is_read_from_every_address_a_proxy_can_have() {
+    for (address, host) in [
+        ("proxy.lan:3128", Some("proxy.lan")),
+        ("http://proxy.lan:3128", Some("proxy.lan")),
+        ("https://Proxy.LAN", Some("Proxy.LAN")),
+        ("socks5h://proxy.lan:1080/", Some("proxy.lan")),
+        ("user:pass@proxy.lan:3128", Some("proxy.lan")),
+        ("http://user:p%40ss@proxy.lan:3128/", Some("proxy.lan")),
+        // An address reqwest passes over names a host too many, which changes nothing.
+        ("socks://proxy.lan:1080/", Some("proxy.lan")),
+        ("proxy.lan:3128/", Some("proxy.lan")),
+        ("", None),
+    ] {
+        assert_eq!(Proxy::host_of(address), host, "{address:?}");
+    }
 }

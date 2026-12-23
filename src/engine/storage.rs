@@ -42,7 +42,6 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::fetch::Cancel;
 use crate::engine::hardware::Card;
-use crate::engine::setup;
 use crate::engine::state::{DataFolder, Settings};
 use crate::engine::update::Updates;
 
@@ -138,6 +137,10 @@ pub struct BuildSize {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// The repository of the link a larp comes from, when it is one from a person's repository:
+    /// its host, owner and repository keep it apart from the official larp and from another
+    /// link's larp of the same version.
+    pub repository: Option<String>,
     /// The bytes of the installed version's own folder, as `du` counts them.
     pub bytes: u64,
 }
@@ -222,7 +225,7 @@ pub enum Error {
     #[error("cannot tell which files the next start uses: there is no signed list")]
     NoList,
     #[error("cannot tell which files the next start uses: {0}")]
-    Usage(#[source] setup::FilesError),
+    Usage(#[source] crate::engine::builds::StartError),
     #[error("cannot use {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
 }

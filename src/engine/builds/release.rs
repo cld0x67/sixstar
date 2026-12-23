@@ -9,11 +9,12 @@ use reqwest::{Client, StatusCode, redirect};
 use serde::Deserialize;
 use tokio::runtime::{self, Runtime};
 
-use super::{LookupError, Release, Source};
+use super::{Found, LookupError, Mark, Release, Source};
 use crate::engine::fetch::{
-    Archive, Asset, Cancel, Download, MAX_TEXT, Split, Sums, is_plain_name,
+    Archive, Asset, Cancel, Download, MAX_TEXT, Proxy, PublicResolver, Split, Sums, is_plain_name,
+    refuses_host,
 };
-use crate::engine::list::{Build, Date};
+use crate::engine::list::{self, Build, CardMaker, Date, System};
 
 /// The host whose repositories keep their releases at an API host of their own; every other host
 /// is taken for a Forgejo or Gitea that keeps them below `/api/v1`.
@@ -47,6 +48,9 @@ pub(crate) struct Pace {
     pub(crate) answer: Duration,
     #[cfg(test)]
     pub(crate) door: Option<std::net::SocketAddr>,
+    /// A proxy a test gives the client by hand; the released program reads the environment.
+    #[cfg(test)]
+    pub(crate) proxy: Option<Proxy>,
 }
 
 impl Pace {
@@ -55,6 +59,8 @@ impl Pace {
         answer: Duration::from_secs(30),
         #[cfg(test)]
         door: None,
+        #[cfg(test)]
+        proxy: None,
     };
 
     /// The address a request goes to: in a test build with a door, the test's server, with the
@@ -68,21 +74,94 @@ impl Pace {
         }
         address
     }
+
+    /// Whether `address` is the test's own server. Only a test build has a door.
+    #[cfg(test)]
+    fn is_door(&self, address: &str) -> bool {
+        self.door
+            .is_some_and(|door| address.starts_with(&format!("http://{door}/")))
+    }
+
+    #[cfg(not(test))]
+    fn is_door(&self, _address: &str) -> bool {
+        false
+    }
 }
 
-/// The newest release of the build's repository that its maker does not call a test release.
-pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Release, LookupError> {
+/// The proxy a lookup of the larp from a person's repository may go through: by hand in a test,
+/// else as the environment names one.
+fn proxy_of(pace: &Pace) -> Option<Proxy> {
+    #[cfg(test)]
+    {
+        pace.proxy.clone()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = pace;
+        Proxy::from_environment()
+    }
+}
+
+/// What a release's files are chosen as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Select {
+    /// The signed list's build: its one archive asset, or the parts its selector names.
+    List,
+    /// The larp from the person's repository: its one file by name for this system and card maker.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(
+            dead_code,
+            reason = "the public lookup refuses on Windows; the tests still drive it"
+        )
+    )]
+    Larp {
+        system: System,
+        maker: Option<CardMaker>,
+    },
+}
+
+/// The newest release of a build of the signed list that its maker does not call a test release.
+pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Found, LookupError> {
+    newest_for(pace, build, Select::List, cancel)
+}
+
+/// The newest release of the repository that its maker does not call a test release, with its
+/// file chosen as `select` says.
+pub(crate) fn newest_for(
+    pace: &Pace,
+    build: &Build,
+    select: Select,
+    cancel: &Cancel,
+) -> Result<Found, LookupError> {
     let repository = &build.repository;
-    let releases = releases_of(repository).ok_or_else(|| LookupError::Repository {
+    let releases = releases_of(repository, select).ok_or_else(|| LookupError::Repository {
+        detail: format!(
+            "{repository} is not a public repository address like https://host/owner/name"
+        ),
         repository: repository.clone(),
     })?;
     let address = pace.address(releases);
-    let body = Network::new(pace)
-        .map_err(|detail| LookupError::NoConnection {
+    let linked = matches!(select, Select::Larp { .. });
+    let proxy = if linked { proxy_of(pace) } else { None };
+    let network =
+        Network::new(pace, linked, proxy.as_ref()).map_err(|detail| LookupError::NoConnection {
             address: address.clone(),
             detail,
-        })?
-        .get(&address, cancel)?;
+        })?;
+    // A name whose lookup runs out of time is one this computer cannot resolve.
+    if proxy.is_some()
+        && !pace.is_door(&address)
+        && let Ok(url) = reqwest::Url::parse(&address)
+        && let Some(host) = url.host_str()
+        && network.wait(cancel, refuses_host(host))? == Some(true)
+    {
+        return Err(LookupError::Repository {
+            repository: repository.clone(),
+            detail: format!("{repository} names this computer or a private network"),
+        });
+    }
+    let body = network.get(&address, cancel)?;
     let releases: Vec<RawRelease> =
         serde_json::from_slice(&body).map_err(|error| LookupError::Unreadable {
             address: address.clone(),
@@ -142,7 +221,12 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
         archive,
         download,
         sums,
-    } = package(&release, build).map_err(|unfit| {
+        mark,
+    } = match select {
+        Select::List => package(&release, build),
+        Select::Larp { system, maker } => larp_package(&release, system, maker),
+    }
+    .map_err(|unfit| {
         let (build, repository, version) = (
             build.name.clone(),
             repository.clone(),
@@ -163,6 +247,9 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             Unfit::Sums => unreadable(format!(
                 "the release {version:?} has no single {SUMS} of 1 to {MAX_TEXT} bytes"
             )),
+            Unfit::Address(name) => unreadable(format!(
+                "the release {version:?} names {name:?} at an address the launcher does not take"
+            )),
         }
     })?;
     if !(1..=MAX_SIZE).contains(&size) {
@@ -170,41 +257,57 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             "the archive {asset:?} has {size} bytes"
         )));
     }
-    Ok(Release {
-        published,
-        fraction,
-        asset,
-        size,
-        source: Source::of(build).key(),
-        download,
-        sums,
-        archive,
-        version: release.tag_name,
+    Ok(Found {
+        release: Release {
+            published,
+            fraction,
+            asset,
+            size,
+            source: Source::of(build).key(),
+            download,
+            sums,
+            archive,
+            version: release.tag_name,
+        },
+        mark,
     })
 }
 
 /// The address of the repository's release list: `https://<host>/<owner>/<name>` as the list
-/// names it.
-fn releases_of(repository: &str) -> Option<String> {
+/// names it. The larp from a person's repository asks for a full page of releases.
+fn releases_of(repository: &str, select: Select) -> Option<String> {
     let (host, path) = repository.strip_prefix("https://")?.split_once('/')?;
     let (owner, name) = path.split_once('/')?;
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return None;
     }
-    Some(if host.eq_ignore_ascii_case(GITHUB) {
-        format!("{GITHUB_API}/{owner}/{name}/releases")
+    if matches!(select, Select::Larp { .. })
+        && (list::is_local_host(host) || host.contains([':', '@']))
+    {
+        return None;
+    }
+    let github = host.eq_ignore_ascii_case(GITHUB);
+    let query = match select {
+        Select::List => "",
+        Select::Larp { .. } if github => "?per_page=30",
+        Select::Larp { .. } => "?limit=30",
+    };
+    Some(if github {
+        format!("{GITHUB_API}/{owner}/{name}/releases{query}")
     } else {
-        format!("https://{host}/{FORGE_API}/{owner}/{name}/releases")
+        format!("https://{host}/{FORGE_API}/{owner}/{name}/releases{query}")
     })
 }
 
-/// The release's one archive for the build, and the list its maker published to check it with.
+/// The release's chosen file, and the list its maker published to check it with.
 struct Package {
     asset: String,
     size: u64,
     archive: Archive,
     download: Download,
     sums: Option<Sums>,
+    /// What the API said about the chosen file.
+    mark: Mark,
 }
 
 /// Why a release gives no package.
@@ -214,6 +317,93 @@ enum Unfit {
     SeveralArchives(Vec<String>),
     /// It names a list of sums that cannot be read, or two.
     Sums,
+    /// Its chosen archive is not at an address the launcher takes.
+    Address(String),
+}
+
+/// Whether larp's release names `name` as its full package for `system` and a card of `maker`.
+fn larp_asset(name: &str, system: System, maker: Option<CardMaker>) -> bool {
+    match (system, maker) {
+        (System::Linux, _) => name.starts_with("larp-") && name.ends_with("-linux-FULL.zip"),
+        (System::Windows, Some(CardMaker::Nvidia)) => name.ends_with("-windows-FULL.zip"),
+        (System::Windows, Some(CardMaker::Amd)) => name.ends_with("-amd-FULL.zip"),
+        (System::Windows, Some(CardMaker::Intel)) => name.ends_with("-arc-FULL.zip"),
+        (System::Windows, None | Some(CardMaker::Apple)) | (System::MacOs, _) => false,
+    }
+}
+
+/// Whether `address` is the local stand-in server a test build's requests go through.
+#[cfg(test)]
+fn test_door_address(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, path)) = rest.split_once('/') else {
+        return false;
+    };
+    !path.is_empty()
+        && port
+            .parse::<u16>()
+            .is_ok_and(|number| number != 0 && number.to_string() == port)
+}
+
+#[cfg(not(test))]
+fn test_door_address(_address: &str) -> bool {
+    false
+}
+
+/// The host of a plain `https://` address, before its first `/`.
+fn address_host(address: &str) -> Option<&str> {
+    address
+        .strip_prefix("https://")?
+        .split_once('/')
+        .map(|(host, _path)| host)
+}
+
+/// Whether `address` is the HTTPS address of a file the launcher takes a download from: a test
+/// build also takes the local stand-in server, the door its requests go through; any public host
+/// is taken for the file itself, and a local or private host is not.
+fn takes_address(address: &str) -> bool {
+    test_door_address(address)
+        || (list::is_address(address)
+            && address_host(address).is_some_and(|host| !list::is_local_host(host)))
+}
+
+/// The release's one full larp package for `system` and a card of `maker`, at an address the
+/// launcher takes. Its maker's sums list is not used: the file is chosen by name alone.
+fn larp_package(
+    release: &RawRelease,
+    system: System,
+    maker: Option<CardMaker>,
+) -> Result<Package, Unfit> {
+    let mut found = release
+        .assets
+        .iter()
+        .filter(|asset| larp_asset(&asset.name, system, maker));
+    match (found.next(), found.next()) {
+        (Some(one), None) => {
+            if !takes_address(&one.browser_download_url) {
+                return Err(Unfit::Address(one.name.clone()));
+            }
+            let (_, archive) = archive_of(&one.name).ok_or(Unfit::NoArchive)?;
+            Ok(Package {
+                asset: one.name.clone(),
+                size: one.size,
+                archive,
+                download: Download::Single(one.browser_download_url.clone()),
+                sums: None,
+                mark: one.mark(),
+            })
+        }
+        (None, _) => Err(Unfit::NoArchive),
+        (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
+            [first, second]
+                .into_iter()
+                .chain(found)
+                .map(|asset| asset.name.clone())
+                .collect(),
+        )),
+    }
 }
 
 fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
@@ -233,6 +423,13 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
             archive,
             download: Download::Split(split),
             sums,
+            mark: Mark {
+                id: None,
+                size,
+                digest: None,
+                updated: None,
+                created: None,
+            },
         });
     }
     let mut found = release.assets.iter().filter_map(|asset| {
@@ -254,6 +451,7 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
             archive,
             download: Download::Single(one.browser_download_url.clone()),
             sums: sums_for(&release.assets, &one.name)?,
+            mark: one.mark(),
         }),
         (None, _) => Err(Unfit::NoArchive),
         (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
@@ -415,9 +613,18 @@ struct RawRelease {
 
 #[derive(Deserialize)]
 struct RawAsset {
+    #[serde(default)]
+    id: Option<u64>,
     name: String,
     size: u64,
     browser_download_url: String,
+    /// GitHub's `digest`, as `sha256:<hex>`, where the host names one.
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
 impl RawAsset {
@@ -425,6 +632,16 @@ impl RawAsset {
         Asset {
             address: self.browser_download_url.clone(),
             size: self.size,
+        }
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            id: self.id,
+            size: self.size,
+            digest: self.digest.clone(),
+            updated: self.updated_at.clone(),
+            created: self.created_at.clone(),
         }
     }
 }
@@ -437,7 +654,7 @@ struct Network {
 }
 
 impl Network {
-    fn new(pace: &Pace) -> Result<Self, String> {
+    fn new(pace: &Pace, linked: bool, proxy: Option<&Proxy>) -> Result<Self, String> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -446,13 +663,20 @@ impl Network {
         // REST API's docs); every launcher sends the same one.
         let headers = HeaderMap::from_iter([(USER_AGENT, HeaderValue::from_static("sixstar"))]);
         // A moved repository is moved in the list, not followed here.
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(redirect::Policy::none())
             .connect_timeout(pace.connect)
             .default_headers(headers)
-            .https_only(!cfg!(test))
-            .build()
-            .map_err(|error| detail_of(&error))?;
+            .https_only(!cfg!(test));
+        #[cfg(test)]
+        if let Some(proxy) = &pace.proxy {
+            builder = proxy.configure(builder);
+        }
+        // A build of the signed list is looked up with no address check of ours.
+        if linked {
+            builder = builder.dns_resolver(PublicResolver::behind(proxy));
+        }
+        let client = builder.build().map_err(|error| detail_of(&error))?;
         Ok(Self {
             client,
             runtime: Some(runtime),
@@ -492,6 +716,21 @@ impl Network {
             }
             Ok(body)
         };
+        self.wait(cancel, work)?.unwrap_or_else(|| {
+            Err(LookupError::Slow {
+                address: address.to_owned(),
+                limit: self.answer.as_millis(),
+            })
+        })
+    }
+
+    /// Waits for `work`, for at most as long as an answer may take; nothing comes back when that
+    /// time ran out. A cancel ends the wait at once.
+    fn wait<T>(
+        &self,
+        cancel: &Cancel,
+        work: impl Future<Output = T>,
+    ) -> Result<Option<T>, LookupError> {
         let runtime = self
             .runtime
             .as_ref()
@@ -500,12 +739,7 @@ impl Network {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err(LookupError::Cancelled),
-                done = tokio::time::timeout(self.answer, work) => {
-                    done.unwrap_or_else(|_late| Err(LookupError::Slow {
-                        address: address.to_owned(),
-                        limit: self.answer.as_millis(),
-                    }))
-                }
+                done = tokio::time::timeout(self.answer, work) => Ok(done.ok()),
             }
         })
     }

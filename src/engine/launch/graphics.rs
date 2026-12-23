@@ -178,9 +178,10 @@ pub fn own_defaults_for(
 }
 
 /// [`own_defaults`] for the next start from `data_folder` with `settings`, for the window's
-/// Graphics page and question, which hold no prepared start: the start's files are read from the
-/// signed list and the setup's folder, as `launch::plan` finds them. The fixed defaults when the
-/// list names no files for this computer.
+/// Graphics page and question, which hold no prepared start: the start's files are those
+/// `builds::start_files` gives, the one function every start asks, so the larp of a person's
+/// repository link is read where it is installed. The fixed defaults when the list names no
+/// files for this computer or the link's larp cannot start here.
 #[must_use]
 #[cfg(target_os = "linux")]
 pub fn own_defaults_of(
@@ -192,8 +193,7 @@ pub fn own_defaults_of(
     let Some(card) = card.filter(|card| card.maker == crate::engine::hardware::Maker::Amd) else {
         return fixed_defaults().to_vec();
     };
-    match crate::engine::setup::Files::for_start_chosen(updates, Some(card), settings, data_folder)
-    {
+    match crate::engine::builds::start_files(updates, Some(card), settings, data_folder) {
         Ok(files) => own_defaults_for(data_folder, Some(card), &files),
         Err(_) => fixed_defaults().to_vec(),
     }

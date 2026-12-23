@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use sixstar::engine::list::{
     Build, CardMaker, Choice, Component, Crash, Date, Fault, File, Fix, Kind, Larp, Launcher,
     LauncherFile, Measurement, Mod, ModFile, Preset, Recompile, Refused, Remedy, Setting, Size,
-    Source, System, When, is_host_base,
+    Source, System, When, is_host_base, is_local_host, is_repository_link,
 };
 
 use crate::bench::{Bench, build, curated, file, fix, kept, larp, list, preset};
@@ -270,6 +270,117 @@ fn a_loopback_http_host_is_refused_in_the_shipped_build() {
         }
         assert_eq!(bench.lists.current().serial, 10, "{host}");
         assert!(!kept(&bench.folder).exists(), "{host}");
+    }
+}
+
+/// A host that names this computer or a private network, in every spelling IPv4 and IPv6
+/// allow, is refused as a repository link; public hosts stay taken.
+#[test]
+fn a_local_or_private_host_is_refused_in_every_spelling() {
+    for local in [
+        "localhost",
+        "LOCALHOST",
+        "localhost.",
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+        "foo.localhost",
+        "local",
+        "this-pc.local",
+        "127.0.0.1",
+        "127.1",
+        "127.0.1",
+        "127.255.255.254",
+        "2130706433",
+        "0x7f000001",
+        "0X7F000001",
+        "0177.0.0.1",
+        "017700000001",
+        "100.64.0.0",
+        "100.64.0.1",
+        "100.100.100.100",
+        "100.127.255.255",
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.0.1",
+        "169.254.0.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "0",
+        "0.0.0.1",
+        "255.255.255.255",
+        "::1",
+        "[::1]",
+        "0:0:0:0:0:0:0:1",
+        "::",
+        "[::]",
+        "fe80::1",
+        "[fe80::1]",
+        "fe80::1%eth0",
+        "febf::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "[fd00::1]",
+        "fec0::1",
+        "::ffff:127.0.0.1",
+        "::ffff:7f00:1",
+        "::ffff:192.168.1.1",
+        "::ffff:0:0",
+        "::127.0.0.1",
+        "64:ff9b::127.0.0.1",
+    ] {
+        assert!(is_local_host(local), "{local}");
+    }
+    for public in [
+        "forge.example",
+        "github.com",
+        "raw.githubusercontent.com",
+        "localhost.example",
+        "mylocal.example",
+        "127.0.0.1.example",
+        "0.example",
+        "8.8.8.8",
+        "1.1.1.1",
+        "100.63.255.255",
+        "100.128.0.0",
+        "172.15.255.255",
+        "172.32.0.1",
+        "192.169.0.1",
+        "198.18.0.1",
+        "198.19.255.255",
+        "2001:4860:4860::8888",
+        "::ffff:8.8.8.8",
+    ] {
+        assert!(!is_local_host(public), "{public}");
+    }
+    for local in [
+        "https://localhost/maker/larp",
+        "https://127.0.0.1/maker/larp",
+        "https://127.1/maker/larp",
+        "https://2130706433/maker/larp",
+        "https://0x7f000001/maker/larp",
+        "https://10.0.0.5/maker/larp",
+        "https://100.64.0.1/maker/larp",
+        "https://100.127.255.255/maker/larp",
+        "https://172.16.0.1/maker/larp",
+        "https://192.168.1.1/maker/larp",
+        "https://169.254.169.254/maker/larp",
+        "https://0.0.0.0/maker/larp",
+        "https://[::1]/maker/larp",
+        "https://foo.localhost/maker/larp",
+        "https://my-pc.local/maker/larp",
+    ] {
+        assert!(!is_repository_link(local), "{local}");
+    }
+    for public in [
+        "https://forge.example/maker/larp",
+        "https://github.com/maker/larp",
+        "https://forge.example/maker/larp.git",
+        "https://forge.example/maker/larp/",
+        "https://198.18.0.1/maker/larp",
+    ] {
+        assert!(is_repository_link(public), "{public}");
     }
 }
 

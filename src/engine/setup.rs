@@ -723,8 +723,11 @@ fn prepare_parts(
         },
         caches: {
             let caches = game_folder(&game, CACHES)?;
-            let name =
-                crate::engine::saves::key(files.build.as_ref().map(|build| build.id.as_str()));
+            let id = files
+                .build
+                .as_ref()
+                .map(crate::engine::builds::installed_saves_id);
+            let name = crate::engine::saves::key(id.as_deref());
             game_folder(&caches, &name)?.path().to_owned()
         },
         read_only: read_only.iter().map(|path| tools.resolve(path)).collect(),

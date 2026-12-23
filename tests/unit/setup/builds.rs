@@ -219,6 +219,45 @@ fn successive_setups_share_title_bytes_but_plan_distinct_writable_caches() {
     }
 }
 
+/// The larp of each repository link gets a shader cache of its own; the official larp and the
+/// builds of the signed list keep the folders they have.
+#[test]
+fn a_repository_larps_shader_cache_is_its_own() {
+    use crate::engine::builds::{self, Source};
+
+    let fixture = Fixture::new("link-cache");
+    for (link, cache) in [
+        (
+            "https://forge.example/maker/larp",
+            "build-6c6172702d3634626539376533313363626163393030356139623730353461366462346231",
+        ),
+        (
+            "https://forge.example/maker/other",
+            "build-6c6172702d3535393964633164353133663161333337393435353538353766653936313131",
+        ),
+    ] {
+        let build = builds::larp_build(link).expect("a repository link");
+        let source = Source::of(&build).key();
+        let release = fixture.data.join(format!("tools/maker-{source}/v2/files"));
+        write_all(&release, &[("bin/larp.exe", "the fork")]);
+        let installed = Build {
+            source,
+            ..installed("larp", "v2", &release, "bin/larp.exe")
+        };
+        let files = Files {
+            build: Some(installed),
+            ..fixture.files()
+        };
+        let ready = fixture.prepare(&files, &mut Vec::new()).expect("the setup");
+        assert_eq!(
+            ready.caches,
+            fixture.data.join("game/cache").join(cache),
+            "{link}"
+        );
+        assert_eq!(fs::read(ready.larp_exe).expect("the fork"), b"the fork");
+    }
+}
+
 /// With a build chosen, the setup names that build in larp's place, fetches the
 /// shared parts and never larp's release, and the start's executable is the build's in its
 /// folder of links; the game's folders are the ones larp's start uses.
