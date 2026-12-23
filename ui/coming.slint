@@ -3,7 +3,7 @@
 // nothing.
 
 import { Size, Theme } from "theme.slint";
-import { Hairline, Heading, TextButton, UnbuiltMark } from "controls.slint";
+import { TextButton, UnbuiltMark } from "controls.slint";
 
 component Words inherits Text {
     color: Theme.body;
@@ -78,24 +78,6 @@ export component SourcesSection inherits ComingPart {
     nothing: "No other sources yet.";
 }
 
-export component StorageSection inherits ComingPart {
-    in property <string> data-folder;
-
-    // PLACEHOLDER(copy): the Storage part: the line that names the data folder, the heading over
-    // the list of what takes the space, its empty list, its button.
-    about: root.data-folder == "" ? "" : "Data folder: " + root.data-folder;
-    about-wrap: char-wrap;
-    action: "CLEAR CACHES";
-    action-name: "Clear caches";
-    nothing: "Sizes show up here.";
-
-    Heading {
-        height: 22 * Size.px;
-        text: "WHAT TAKES THE SPACE";
-        font-size: Size.at(12, 13);
-    }
-}
-
 export component KeyBindingsSection inherits ComingPart {
     // PLACEHOLDER(copy): the Key bindings part: what it is for, its empty list.
     about: "Keys and controller buttons that drive SixStar.";
@@ -106,12 +88,4 @@ export component ReleaseNotesSection inherits ComingPart {
     // PLACEHOLDER(copy): the Release notes part: what it is for, its empty list.
     about: "What changed in each version of SixStar.";
     nothing: "No notes to show yet.";
-}
-
-export component AddToSteamSection inherits ComingPart {
-    // PLACEHOLDER(copy): the Add to Steam part: what its button does, and the button.
-    about: "Puts SixStar into your Steam library as a non-Steam game.";
-    action: "ADD TO STEAM";
-    // The part's row in the list of Settings is called Add to Steam.
-    action-name: "Add SixStar to Steam";
 }

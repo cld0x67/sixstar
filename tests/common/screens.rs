@@ -10,7 +10,8 @@ use sixstar::ui::{
     AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
     LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Progress,
     ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section, Slot, Stage,
-    Step, UpdateSettings, WindowSettings,
+    SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
+    UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.
@@ -264,7 +265,7 @@ pub(crate) fn settings(section: Section) -> Screen {
         name: name.into(),
         refused: None,
     };
-    let screen = Screen {
+    let mut screen = Screen {
         page: Page::Settings(section),
         more: More {
             graphics: Box::default(),
@@ -315,28 +316,269 @@ pub(crate) fn settings(section: Section) -> Screen {
         },
         ..found()
     };
-    if section != Section::Graphics {
-        return screen;
-    }
-    Screen {
-        picture: Picture {
-            profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
-                .map(String::from)
-                .to_vec(),
-            own: vec![false; 5],
-            chosen: 4,
-            reason: Reason::PickedFor {
-                card: "Radeon RX 7900 XTX".into(),
-                memory_gb: 24,
+    match section {
+        Section::Storage => {
+            screen.storage = Box::new(storage_filled());
+            screen
+        }
+        Section::AddToSteam => {
+            screen.steam = Box::new(steam_ready());
+            screen
+        }
+        Section::Graphics => Screen {
+            picture: Picture {
+                profiles: ["Very Low", "Low", "Balanced", "High", "Very High"]
+                    .map(String::from)
+                    .to_vec(),
+                own: vec![false; 5],
+                chosen: 4,
+                reason: Reason::PickedFor {
+                    card: "Radeon RX 7900 XTX".into(),
+                    memory_gb: 24,
+                },
+                line: Some("1440p on a 16:9 screen of 1440p or more, full textures.".into()),
+                ..Picture::default()
             },
-            line: Some("1440p on a 16:9 screen of 1440p or more, full textures.".into()),
-            ..Picture::default()
+            more: More {
+                graphics: Box::new(graphics()),
+                ..screen.more
+            },
+            ..screen
         },
-        more: More {
-            graphics: Box::new(graphics()),
-            ..screen.more
+        _ => screen,
+    }
+}
+
+const GIB: u64 = 1 << 30;
+const MIB: u64 = 1 << 20;
+
+/// The six parts of the Storage page's sample, in the order the page lists them: the sizes on the
+/// approved picture, with two installed builds under Game data.
+pub(crate) const STORAGE_BYTES: [u64; 6] = [
+    24 * GIB / 10 + 1,
+    18 * GIB / 10 + 1,
+    31 * GIB / 10 + 1,
+    620 * MIB,
+    480 * MIB,
+    34 * MIB,
+];
+
+/// The total of the six sample parts: 8.4 GB.
+pub(crate) const STORAGE_TOTAL: u64 = 9_027_400_501;
+
+fn storage_part(part: StorageKind, bytes: Option<u64>, builds: Vec<StorageBuild>) -> StoragePart {
+    StoragePart {
+        part,
+        bytes,
+        builds,
+        openable: bytes.is_some_and(|bytes| bytes > 0),
+    }
+}
+
+/// The Storage page with all six parts filled, as the approved picture shows them.
+pub(crate) fn storage_filled() -> StoragePage {
+    StoragePage {
+        parts: vec![
+            storage_part(
+                StorageKind::GameData,
+                Some(STORAGE_BYTES[0]),
+                vec![
+                    StorageBuild {
+                        name: "Alpine v5".into(),
+                        bytes: 1_503_238_554,
+                    },
+                    StorageBuild {
+                        name: "Fast v1.2".into(),
+                        bytes: 650_117_120,
+                    },
+                ],
+            ),
+            storage_part(StorageKind::Proton, Some(STORAGE_BYTES[1]), Vec::new()),
+            storage_part(
+                StorageKind::WindowsFolder,
+                Some(STORAGE_BYTES[2]),
+                Vec::new(),
+            ),
+            storage_part(StorageKind::ShaderCache, Some(STORAGE_BYTES[3]), Vec::new()),
+            storage_part(
+                StorageKind::DownloadedUpdates,
+                Some(STORAGE_BYTES[4]),
+                Vec::new(),
+            ),
+            storage_part(StorageKind::Logs, Some(STORAGE_BYTES[5]), Vec::new()),
+        ],
+        total: STORAGE_TOTAL,
+        counting: false,
+        clearing: None,
+        lines: Vec::new(),
+        blocked: None,
+    }
+}
+
+/// The Storage page while it counts: three parts known, three not yet reached.
+pub(crate) fn storage_counting() -> StoragePage {
+    let total = STORAGE_BYTES[0] + STORAGE_BYTES[1] + STORAGE_BYTES[3];
+    StoragePage {
+        parts: vec![
+            storage_part(StorageKind::GameData, Some(STORAGE_BYTES[0]), Vec::new()),
+            storage_part(StorageKind::Proton, Some(STORAGE_BYTES[1]), Vec::new()),
+            storage_part(StorageKind::WindowsFolder, None, Vec::new()),
+            storage_part(StorageKind::ShaderCache, Some(STORAGE_BYTES[3]), Vec::new()),
+            storage_part(StorageKind::DownloadedUpdates, None, Vec::new()),
+            storage_part(StorageKind::Logs, None, Vec::new()),
+        ],
+        total,
+        counting: true,
+        clearing: None,
+        lines: Vec::new(),
+        blocked: None,
+    }
+}
+
+/// The Storage page with Shader cache empty: 0 B and no CLEAR on its row.
+pub(crate) fn storage_empty_part() -> StoragePage {
+    let mut page = storage_filled();
+    page.parts[3] = storage_part(StorageKind::ShaderCache, Some(0), Vec::new());
+    page.total = STORAGE_TOTAL - STORAGE_BYTES[3];
+    page
+}
+
+/// The Storage page after a clear that freed most of the shader cache and left a link behind.
+pub(crate) fn storage_cleared() -> StoragePage {
+    let remaining = 5_000_000;
+    let mut page = storage_filled();
+    page.parts[3] = storage_part(StorageKind::ShaderCache, Some(remaining), Vec::new());
+    page.total = STORAGE_TOTAL - STORAGE_BYTES[3] + remaining;
+    page.lines = vec![
+        StorageLine {
+            text: format!(
+                "Freed {}.",
+                storage_size_sample(STORAGE_BYTES[3] - remaining)
+            ),
+            error: false,
         },
-        ..screen
+        StorageLine {
+            text: "Couldn't remove game/cache/larp: it's a link, so SixStar didn't follow it."
+                .into(),
+            error: true,
+        },
+    ];
+    page
+}
+
+/// The size of `bytes` as the Storage page spells it: only the samples this file makes are
+/// needed.
+fn storage_size_sample(bytes: u64) -> String {
+    if bytes < MIB {
+        return format!("{}\u{a0}MB", bytes / (1 << 10));
+    }
+    if bytes < GIB {
+        return format!("{}\u{a0}MB", bytes / MIB);
+    }
+    let tenths = u128::from(bytes) * 10 / u128::from(GIB);
+    format!("{}.{}\u{a0}GB", tenths / 10, tenths % 10)
+}
+
+/// The Add to Steam page before its press.
+pub(crate) fn steam_ready() -> SteamPage {
+    SteamPage::default()
+}
+
+/// The Add to Steam page after a press added SixStar for two accounts, one of them Flatpak's.
+pub(crate) fn steam_added_two() -> SteamPage {
+    SteamPage {
+        working: false,
+        added: true,
+        lines: vec![
+            SteamLine {
+                text: "Steam account 100: added.".into(),
+                error: false,
+            },
+            SteamLine {
+                text: "Steam account 200 (Flatpak): added.".into(),
+                error: false,
+            },
+            SteamLine {
+                text: "Steam shows it after its next start.".into(),
+                error: false,
+            },
+        ],
+        command: String::new(),
+    }
+}
+
+/// The Add to Steam page when Steam runs.
+pub(crate) fn steam_running() -> SteamPage {
+    SteamPage {
+        working: false,
+        added: false,
+        lines: vec![SteamLine {
+            text: "Steam is running. Close it, then try again.".into(),
+            error: true,
+        }],
+        command: String::new(),
+    }
+}
+
+/// The Add to Steam page with no Steam installation found.
+pub(crate) fn steam_none() -> SteamPage {
+    SteamPage {
+        working: false,
+        added: false,
+        lines: vec![SteamLine {
+            text: "SixStar found no Steam installation.".into(),
+            error: false,
+        }],
+        command: String::new(),
+    }
+}
+
+/// The Add to Steam page when Flatpak Steam lacks the permission its shortcut needs.
+pub(crate) fn steam_flatpak() -> SteamPage {
+    SteamPage {
+        working: false,
+        added: false,
+        lines: vec![
+            SteamLine {
+                text: "Added to your Steam library! Steam shows it after its next start.".into(),
+                error: false,
+            },
+            SteamLine {
+                text: "Flatpak Steam needs permission to start SixStar on your computer. Run this \
+                       command, then restart Steam:"
+                    .into(),
+                error: true,
+            },
+        ],
+        command: "flatpak override --user --talk-name=org.freedesktop.Flatpak \
+                  com.valvesoftware.Steam"
+            .into(),
+    }
+}
+
+/// The Add to Steam page after one of two accounts failed: each account keeps its outcome and the
+/// button is ready to try again.
+pub(crate) fn steam_one_failed() -> SteamPage {
+    SteamPage {
+        working: false,
+        added: false,
+        lines: vec![
+            SteamLine {
+                text: "Steam account 100: added.".into(),
+                error: false,
+            },
+            SteamLine {
+                text: "Steam account 200: not changed: /home/you/.local/share/Steam/userdata/200/\
+                       config/shortcuts.vdf isn't a Steam shortcuts file, so it was left as it was."
+                    .into(),
+                error: true,
+            },
+            SteamLine {
+                text: "Steam shows it after its next start.".into(),
+                error: false,
+            },
+        ],
+        command: String::new(),
     }
 }
 

@@ -50,6 +50,10 @@ mod settings;
 #[cfg(windows)]
 #[path = "../support/stand_in.rs"]
 mod stand_in;
+#[cfg(target_os = "linux")]
+mod steam;
+#[cfg(target_os = "linux")]
+mod storage;
 mod systems;
 #[cfg(target_os = "linux")]
 #[path = "../sandbox/trees.rs"]

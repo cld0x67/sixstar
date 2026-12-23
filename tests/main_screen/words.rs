@@ -142,7 +142,7 @@ fn every_state_says_its_words_in_reading_order() {
 fn status_names_the_one_missing_thing() {
     let exe = filled("/mnt/games/my-game-exe/game.exe", Origin::Chosen);
     let blocked = Stage::Blocked("Install bubblewrap to play.".into());
-    let cases = [
+    let cases = vec![
         ("both", screens::empty(), CHOOSE_ONE),
         ("exe", screens::stuck(), "Choose the game exe."),
         (

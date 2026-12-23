@@ -307,6 +307,8 @@ fn settings_shows_its_list_at_the_left_and_the_chosen_parts_controls_beside_it()
         "Folders",
         "Updates",
         "Advanced",
+        "Storage",
+        "Add to Steam",
         "Interface size",
         "Start maximized",
         "Logs",
@@ -471,14 +473,10 @@ fn places_with_waiting_controls() -> Vec<(&'static str, Screen, Vec<&'static str
         ("mods", on(Page::Mods, screens::found()), vec![]),
         ("saves", on(Page::Saves, screens::found()), vec![]),
         ("sources", settings(Section::Sources), vec!["Add source"]),
-        ("storage", settings(Section::Storage), vec!["Clear caches"]),
+        ("storage", settings(Section::Storage), vec![]),
         ("key-bindings", settings(Section::KeyBindings), vec![]),
         ("release-notes", settings(Section::ReleaseNotes), vec![]),
-        (
-            "add-to-steam",
-            settings(Section::AddToSteam),
-            vec!["Add SixStar to Steam"],
-        ),
+        ("add-to-steam", settings(Section::AddToSteam), vec![]),
         // The parts whose engine is there hold no such control.
         ("proton", settings(Section::Proton), vec![]),
         ("folders", settings(Section::Folders), vec![]),
@@ -541,7 +539,7 @@ fn controls_that_wait_for_a_later_part_are_marked_and_do_nothing() {
                 .count();
             let cards = usize::from(matches!(
                 place,
-                "sources" | "storage" | "key-bindings" | "release-notes"
+                "sources" | "key-bindings" | "release-notes"
             ));
             assert_eq!(on_cards, cards, "{what}: marks on no control");
 
@@ -594,22 +592,13 @@ fn empty_mods_offers_both_local_choices_without_a_waiting_control() {
 fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
     let settings = |section| screens::settings(section);
     // The place, its title or its part's heading, and the lines it shows.
-    let places: [(Screen, &str, &[&str]); 5] = [
+    let places: [(Screen, &str, &[&str]); 3] = [
         (
             settings(Section::Sources),
             "SOURCES",
             &[
                 "larp comes from its official releases.",
                 "No other sources yet.",
-            ],
-        ),
-        (
-            settings(Section::Storage),
-            "STORAGE",
-            &[
-                "Data folder: /mnt/games/sixstar",
-                "WHAT TAKES THE SPACE",
-                "Sizes show up here.",
             ],
         ),
         (
@@ -627,11 +616,6 @@ fn a_place_whose_engine_is_still_to_come_opens_on_its_empty_layout() {
                 "What changed in each version of SixStar.",
                 "No notes to show yet.",
             ],
-        ),
-        (
-            settings(Section::AddToSteam),
-            "ADD TO STEAM",
-            &["Puts SixStar into your Steam library as a non-Steam game."],
         ),
     ];
     let opened = Opened::new(&screens::found(), SIZES[0]);

@@ -31,6 +31,13 @@ pub(super) struct News {
     downloads: u64,
 }
 
+impl News {
+    /// Whether a newer launcher is being downloaded now.
+    pub(super) fn downloading(&self) -> bool {
+        self.launcher.is_some()
+    }
+}
+
 /// The newer launcher being downloaded.
 struct Download {
     number: u64,
