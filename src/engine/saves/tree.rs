@@ -22,6 +22,8 @@ use aws_lc_rs::digest;
 use linux::{Folder, identity};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(windows)]
+pub(crate) use windows::while_in_use;
+#[cfg(windows)]
 use windows::{Folder, identity};
 
 #[cfg(test)]

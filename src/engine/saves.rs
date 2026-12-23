@@ -22,6 +22,8 @@ use super::update::Updates;
 pub use store::{Backup, Kind};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use switch::tests::safety::{Step, fail_at};
+#[cfg(windows)]
+pub(crate) use tree::while_in_use;
 use tree::{Disk, Tree};
 pub(crate) use tree::{
     file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,

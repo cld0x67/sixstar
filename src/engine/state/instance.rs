@@ -25,6 +25,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use super::{DataFolderError, StartError};
+#[cfg(windows)]
+use crate::engine::saves::while_in_use;
 
 const LOCK_FILE: &str = "instance.lock";
 #[cfg(target_os = "linux")]
@@ -267,13 +269,24 @@ fn make_and_remove_file(folder: &Path) -> io::Result<()> {
     loop {
         let path = folder.join(format!(".write-check-{number}"));
         match File::create_new(&path) {
-            Ok(_) => return fs::remove_file(path),
+            Ok(_) => return remove_probe(&path),
             Err(error) if super::name_is_taken(&path, &error) => {
                 number = number.wrapping_add(1);
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+/// A virus scanner opens a file just made, and Windows removes none that it holds.
+fn remove_probe(path: &Path) -> io::Result<()> {
+    while_in_use(path, || fs::remove_file(path))
+}
+
+/// Only Windows refuses what another program has open.
+#[cfg(not(windows))]
+fn while_in_use<T>(_path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    step()
 }
 
 /// Refuses a data folder where no hard link can be made, as FAT and exFAT allow none: an archive
@@ -310,20 +323,21 @@ fn links_can_be_made_with(
             }
             Err(error) => return Err(error),
         };
-        match link(&source, &second) {
+        // Windows opens the folder for writing to link into it, as it does for a rename.
+        match while_in_use(&second, || link(&source, &second)) {
             Ok(()) => {
                 drop(file);
-                fs::remove_file(&second)?;
-                return fs::remove_file(&source);
+                remove_probe(&second)?;
+                return remove_probe(&source);
             }
             Err(error) if super::name_is_taken(&second, &error) => {
                 drop(file);
-                fs::remove_file(&source)?;
+                remove_probe(&source)?;
                 number = number.wrapping_add(1);
             }
             Err(error) => {
                 drop(file);
-                fs::remove_file(&source)?;
+                remove_probe(&source)?;
                 return Err(error);
             }
         }
@@ -389,6 +403,23 @@ mod tests {
             "{error}"
         );
         fs::remove_dir(&folder).expect("remove the probe folder");
+    }
+
+    /// Nobody is told that their drive makes no links because another program had the folder open.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_refused_while_the_folder_is_in_use_is_made_a_moment_later() {
+        let folder = test_folder("sixstar-link-in-use");
+        fs::create_dir_all(&folder).expect("create the probe folder");
+        let in_use = std::cell::Cell::new(true);
+        links_can_be_made_with(&folder, |source, second| {
+            if in_use.replace(false) {
+                return Err(io::Error::from_raw_os_error(32));
+            }
+            fs::hard_link(source, second)
+        })
+        .expect("the link is made at the second try");
+        fs::remove_dir(&folder).expect("the probe left nothing behind");
     }
 
     /// A data folder on a drive without links is refused when the launcher claims it, before a

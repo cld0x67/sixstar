@@ -20,11 +20,16 @@ enum Cut {
     Cleaning,
 }
 
-fn open(folders: &Folders) -> Saves {
+fn chosen_game(folders: &Folders) -> State {
     let mut state = State::open(folders.clone()).unwrap();
     let game = folders.config.with_file_name("game");
     state.settings_mut().game_folder = Some(game.clone());
     state.settings_mut().game_exe = Some(game.join("start.exe"));
+    state
+}
+
+fn open(folders: &Folders) -> Saves {
+    let mut state = chosen_game(folders);
     Saves::open(state.judge().unwrap(), state.settings()).unwrap()
 }
 

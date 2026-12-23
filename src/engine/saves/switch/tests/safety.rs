@@ -19,6 +19,8 @@ pub(crate) enum Step {
     Renamed,
     Unlink,
     Removed,
+    #[cfg(windows)]
+    InUse,
 }
 
 type Hook = Box<dyn FnMut(Step, &Path) -> io::Result<()>>;

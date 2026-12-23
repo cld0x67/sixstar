@@ -1,17 +1,61 @@
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{Access, Entry, Identity, MAX_ENTRIES};
+#[cfg(test)]
+use super::{Step, at};
 
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const LIST_DIRECTORY: u32 = 1;
 const SHARE_READ: u32 = 1;
 const SHARE_WRITE: u32 = 2;
+/// Another program has the entry open in a way this open does not share. A refused permission and
+/// an entry about to vanish both come as `ERROR_ACCESS_DENIED`, which no wait can tell apart.
+const SHARING_VIOLATION: i32 = 32;
+/// Far longer than another program's rename or a scanner's look at a new file takes, and short
+/// enough for the launcher's thread, on which Stop and Quit wait.
+const PATIENCE: Duration = Duration::from_secs(1);
+const BETWEEN_TRIES: Duration = Duration::from_millis(10);
+
+/// What stayed in use for the whole of [`PATIENCE`]. One operation opens the same folders again and
+/// again, and goes on past some refusals: only the first of them waits. An open that is no longer
+/// refused takes its path out.
+static GIVEN_UP: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn given_up() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    GIVEN_UP.lock().expect("given-up paths poisoned")
+}
+
+fn is_in_use<T>(result: &io::Result<T>) -> bool {
+    matches!(result, Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION))
+}
+
+/// Does `step` on `path`, again for up to [`PATIENCE`] while another program has it in use. Any
+/// other answer, a missing entry included, comes back at once.
+pub(crate) fn while_in_use<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let mut result = step();
+    let refused = Instant::now();
+    while is_in_use(&result) && refused.elapsed() < PATIENCE && !given_up().contains(path) {
+        #[cfg(test)]
+        at(Step::InUse, path)?;
+        thread::sleep(BETWEEN_TRIES);
+        result = step();
+    }
+    if is_in_use(&result) {
+        given_up().insert(path.to_owned());
+    } else {
+        given_up().remove(path);
+    }
+    result
+}
 
 // A path-based call needs every ancestor held against rename and reparse-point changes,
 // not just the last directory. A conflicting open must fail rather than relax sharing.
@@ -63,11 +107,13 @@ impl Folder {
     }
 
     fn pin(&mut self, share: u32) -> io::Result<()> {
-        let file = OpenOptions::new()
-            .access_mode(LIST_DIRECTORY)
-            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-            .share_mode(share)
-            .open(&self.path)?;
+        let file = while_in_use(&self.path, || {
+            OpenOptions::new()
+                .access_mode(LIST_DIRECTORY)
+                .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+                .share_mode(share)
+                .open(&self.path)
+        })?;
         if !Entry::read(&file)?.directory {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -138,7 +184,11 @@ impl Folder {
                 .create(matches!(access, Access::Lock))
                 .share_mode(SHARE_READ | SHARE_WRITE),
         };
-        options.open(self.path.join(name))
+        let path = self.path.join(name);
+        match access {
+            Access::Read | Access::New => options.open(path),
+            Access::Lock | Access::Probe => while_in_use(&path, || options.open(&path)),
+        }
     }
 
     pub(super) fn create(&self, name: &OsStr) -> io::Result<()> {

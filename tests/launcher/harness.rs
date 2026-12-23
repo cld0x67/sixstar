@@ -482,8 +482,9 @@ impl Run {
             match self.screens.recv_timeout(left) {
                 Ok(screen) => self.last = Some(screen),
                 Err(error) => {
+                    let log = self.log.lock().expect("the log").join("\n");
                     panic!(
-                        "{what}: no such screen ({error}); the last was {:?}",
+                        "{what}: no such screen ({error}); the last was {:?}; the log:\n{log}",
                         self.last
                     )
                 }

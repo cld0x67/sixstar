@@ -1,9 +1,44 @@
 use std::cell::Cell;
 use std::fs;
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use super::super::chosen_game;
 use super::{Build, Drive, Kind, Step, during};
 use crate::engine::launch;
+use crate::engine::state::{DataFolderError, StartError};
+
+fn open_writer(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(path)
+}
+
+/// Runs `run` while `folder` is open for writing, as a rename into it by another program opens it,
+/// and counts the waits for it. One that `lets_go` does so at the first wait.
+fn while_written<T>(folder: &Path, lets_go: bool, run: impl FnOnce() -> T) -> (T, u32) {
+    let mut writer = Some(open_writer(folder).unwrap());
+    let waits = Rc::new(Cell::new(0_u32));
+    let seen = Rc::clone(&waits);
+    let written = folder.to_owned();
+    let result = during(
+        move |step, path| {
+            if step == Step::InUse && path == written {
+                seen.set(seen.get().saturating_add(1));
+                if lets_go {
+                    drop(writer.take());
+                }
+            }
+            Ok(())
+        },
+        run,
+    );
+    (result, waits.get())
+}
 
 #[test]
 fn a_windows_lock_probe_shares_access_but_cannot_replace_the_lock() {
@@ -18,20 +53,13 @@ fn a_windows_lock_probe_shares_access_but_cannot_replace_the_lock() {
     fs::rename(data.join("game.lock"), data.join("displaced")).unwrap();
 }
 
+/// Takes over a second: the walk waits for a writer that stays before it is refused.
 #[test]
 fn a_windows_writer_and_a_save_walk_cannot_share_an_ancestor() {
-    use std::os::windows::fs::OpenOptionsExt;
-
     let drive = Drive::new();
     let store = drive.store();
     let build = Build::official("v1");
     let ancestor = store.root();
-    let open_writer = |path: &std::path::Path| {
-        fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(0x0200_0000 | 0x0020_0000)
-            .open(path)
-    };
     let writer = open_writer(&ancestor).unwrap();
     let failure = store.backup(&build, Kind::Manual).unwrap_err();
     let super::Error::File(denied) = failure else {
@@ -66,6 +94,54 @@ fn a_windows_writer_and_a_save_walk_cannot_share_an_ancestor() {
         ]
     );
     drop(open_writer(&ancestor).unwrap());
+}
+
+#[test]
+fn a_windows_writer_that_lets_go_stops_neither_a_claim_nor_a_backup() {
+    let drive = Drive::new();
+    let data = drive.store().data.path().to_owned();
+    let (store, waits) = while_written(data.parent().unwrap(), true, || drive.store());
+    assert_eq!(waits, 1);
+
+    let build = Build::official("v1");
+    let (backup, waits) = while_written(&store.root(), true, || store.backup(&build, Kind::Manual));
+    assert_eq!(waits, 1);
+    backup.unwrap().unwrap();
+    assert_eq!(
+        super::receipts(&store),
+        [(Kind::Manual, b"wanted".to_vec())]
+    );
+}
+
+/// Takes over a second: the first claim waits as long as a person would.
+#[test]
+fn a_windows_writer_that_stays_refuses_the_claim_and_is_waited_for_once() {
+    let drive = Drive::new();
+    let data = drive.store().data.path().to_owned();
+    let above = data.parent().unwrap();
+    let mut state = chosen_game(&drive.folders);
+    let mut refused = || {
+        let (claim, waits) = while_written(above, false, || state.judge());
+        match claim {
+            Err(StartError::DataFolder(DataFolderError::Io { path, source })) => {
+                assert_eq!(path, data);
+                assert_eq!(source.raw_os_error(), Some(32));
+            }
+            other => panic!("the claim must hit the open writer: {other:?}"),
+        }
+        waits
+    };
+
+    let start = Instant::now();
+    assert_ne!(refused(), 0);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(refused(), 0);
+
+    // Once it was free, the next writer is waited for again.
+    state.judge().unwrap();
+    drop(state);
+    let (_store, waits) = while_written(above, true, || drive.store());
+    assert_eq!(waits, 1);
 }
 
 #[test]
