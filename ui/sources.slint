@@ -1,0 +1,546 @@
+// The Sources page: where larp comes from, the download addresses of each part this system uses,
+// and the list hosts. A row shows the person's addresses above the official ones; ADD opens a
+// field in the row, Enter saves it and Escape closes it.
+
+import { Size, Theme } from "theme.slint";
+import {
+    Asking, Control, FocusSpot, Hairline, Heading, Motion, Question, TextBox, TextButton
+} from "controls.slint";
+import { PathView } from "main-page.slint";
+import { Line, Row } from "rows.slint";
+
+/// One kind of source on the Sources page: a part of the signed list's downloads, or its list
+/// hosts.
+export enum SourcePartView { larp, proton, umu, runtime, sdl3, d3dcompiler, hosts }
+
+/// One row of the Sources page.
+export struct SourceRowView {
+    kind: SourcePartView,
+    title: string,
+    /// The person's addresses, in the order they are tried.
+    added: [PathView],
+    /// The official addresses the signed list names, in the order they are asked.
+    official: [PathView],
+    /// Why the last change to the row could not be saved; empty while it saved.
+    problem: string,
+}
+
+export global SourcesView {
+    /// Where larp comes from: "Official", or the link's host, owner and repository.
+    in property <string> source;
+    /// How the source stands: the installed version, not downloaded yet, or a look under way.
+    in property <string> source-line;
+    /// Why the last look or download failed; empty while none did.
+    in property <string> source-problem;
+    /// A repository link is set, so the official larp can be used again.
+    in property <bool> has-link;
+    /// Why every control of the page is locked now; empty while the page can be changed.
+    in property <string> locked-note;
+    /// The page cannot be changed: another window or a game started outside holds the settings.
+    out property <bool> locked: self.locked-note != "";
+    in property <[SourceRowView]> rows;
+    /// The link field's text, and why it was refused.
+    in-out property <string> link-text;
+    in-out property <string> link-refused;
+    /// The row whose add field is open, or -1; the field's text and why it was refused.
+    in-out property <int> adding: -1;
+    in-out property <string> add-text;
+    in-out property <string> add-refused;
+
+    /// The person pressed USE on the link in the field.
+    callback use-link(text: string);
+    /// The person went back to the official larp.
+    callback clear-link();
+    /// Saves the address or host typed for a row.
+    callback add-address(kind: SourcePartView, address: string);
+    /// Removes the address or host at `index` of a row.
+    callback remove-address(kind: SourcePartView, index: int);
+}
+
+/// A one-line box to type in, with the look of the Fields of the other pages.
+component SourceField inherits Rectangle {
+    in property <string> name;
+    in property <bool> autofocus: false;
+    in property <bool> enabled: true;
+    in-out property <string> value;
+
+    callback accepted();
+    callback edited();
+    callback cancelled();
+
+    height: 26 * Size.px;
+    opacity: root.enabled ? 1 : 0.55;
+    border-width: Size.edge;
+    border-radius: 2 * Size.px;
+    border-color: input.has-focus ? Theme.white
+        : hover.has-hover ? Theme.white.with-alpha(56%) : Theme.white.with-alpha(30%);
+    background: Theme.field;
+
+    animate border-color { duration: Motion.duration; easing: Motion.easing; }
+
+    hover := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+
+        input := TextBox {
+            x: 8 * Size.px;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            enabled: root.enabled;
+            name: root.name;
+            text <=> root.value;
+            accepted => {
+                root.accepted();
+            }
+            edited => {
+                root.edited();
+            }
+            escaped => {
+                root.cancelled();
+                accept
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    FocusSpot.reveal(
+                        self.absolute-position.x, self.absolute-position.y, self.height);
+                }
+            }
+        }
+    }
+
+    init => {
+        if (self.autofocus) {
+            input.focus();
+        }
+    }
+}
+
+/// One address or host: shortened in its middle with its last part kept, and read whole under
+/// the pointer or the keyboard. A person's own row stands as tall as any row with a button, so
+/// its REMOVE button stands clear of its neighbours; an official one is a low line.
+component AddressLine inherits Rectangle {
+    in property <PathView> path;
+    /// The person added it: REMOVE stands beside it.
+    in property <bool> removable;
+    /// An official one of the signed list: its words are quieter.
+    in property <bool> official;
+    in property <string> remove-name;
+
+    callback remove-requested();
+
+    private property <bool> shortened: whole.preferred-width > self.text-room;
+    private property <bool> hovered: hover.has-hover;
+    private property <bool> unfolded: self.shortened
+        && (self.hovered || removeButton.has-focus || lineFocus.has-focus);
+    private property <bool> name-fits: nameMeasure.preferred-width + 24 * Size.px <= self.text-room;
+    private property <length> gap: 10 * Size.px;
+    private property <length> remove-room: root.removable ? removeButton.width + self.gap : 0px;
+    private property <length> text-room: root.width - self.remove-room;
+    private property <length> line-height: Size.at(21, 23);
+    private property <length> least-height: root.removable
+        ? Size.at(40, 47) : root.line-height;
+    private property <length> text-top: root.removable
+        ? round((root.least-height - root.line-height) / (2 * Size.px)) * Size.px : 0px;
+    private property <color> ink: root.official ? Theme.body : Theme.white;
+
+    height: root.least-height
+        + (root.unfolded ? wholePath.preferred-height + 4 * Size.px : 0px);
+
+    changed unfolded => {
+        if (self.unfolded) {
+            FocusSpot.reveal(self.absolute-position.x, self.absolute-position.y, self.height);
+        }
+    }
+
+    hover := TouchArea {
+        x: 0;
+        y: 0;
+        width: root.text-room;
+        height: parent.height;
+        mouse-cursor: default;
+    }
+
+    // An official address has no button beside it: the keyboard reads its whole line here.
+    lineFocus := FocusScope {
+        x: 0;
+        y: 0;
+        width: root.text-room;
+        height: root.height;
+        focus-on-click: false;
+        enabled: root.shortened && !root.removable;
+        accessible-role: text;
+        accessible-label: root.path.whole;
+        key-pressed(event) => {
+            reject
+        }
+    }
+
+    whole := Text {
+        visible: false;
+        text: root.path.whole;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    nameMeasure := Text {
+        visible: false;
+        text: root.path.name;
+        font-size: Size.at(12, 13);
+        letter-spacing: Theme.dashes(self.text);
+        accessible-role: none;
+    }
+
+    if !root.shortened: Text {
+        x: 0;
+        y: root.text-top
+            + round((root.line-height - self.height) / (2 * Size.px)) * Size.px;
+        width: root.text-room;
+        height: self.preferred-height;
+        text: root.path.whole;
+        color: root.ink;
+        font-size: Size.at(12, 13);
+        line-height-factor: 17 / 15.6;
+        letter-spacing: Theme.dashes(self.text);
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: root.path.whole;
+    }
+
+    if root.shortened && !root.unfolded: HorizontalLayout {
+        x: 0;
+        y: root.text-top;
+        width: root.text-room;
+        height: root.line-height;
+        spacing: 0;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
+            color: root.ink;
+            font-size: Size.at(12, 13);
+            line-height-factor: 17 / 15.6;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Text {
+            horizontal-stretch: 0;
+            text: root.name-fits ? root.path.name : root.path.name-end;
+            color: root.ink;
+            font-size: Size.at(12, 13);
+            line-height-factor: 17 / 15.6;
+            letter-spacing: Theme.dashes(self.text);
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if root.unfolded: Rectangle {
+        x: 0;
+        y: root.text-top;
+        width: root.text-room;
+        height: root.line-height;
+
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            spacing: 0;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.name-fits ? root.path.folder : root.path.folder + root.path.name-start;
+                color: root.ink;
+                font-size: Size.at(12, 13);
+                line-height-factor: 17 / 15.6;
+                letter-spacing: Theme.dashes(self.text);
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Text {
+                horizontal-stretch: 0;
+                text: root.name-fits ? root.path.name : root.path.name-end;
+                color: root.ink;
+                font-size: Size.at(12, 13);
+                line-height-factor: 17 / 15.6;
+                letter-spacing: Theme.dashes(self.text);
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    wholePath := Text {
+        visible: root.unfolded;
+        x: 0;
+        y: root.text-top + root.line-height;
+        width: root.text-room;
+        height: root.unfolded ? self.preferred-height : 0px;
+        text: root.path.whole;
+        color: root.ink;
+        font-size: Size.at(12, 13);
+        line-height-factor: 17 / 15.6;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: char-wrap;
+        accessible-role: none;
+    }
+
+    removeButton := TextButton {
+        visible: root.removable;
+        enabled: root.removable && !SourcesView.locked;
+        x: root.width - self.width;
+        y: round((root.least-height - self.height) / (2 * Size.px)) * Size.px;
+        // PLACEHOLDER(copy): the button that removes one address of a download part.
+        text: "REMOVE";
+        name: root.remove-name;
+        activated => {
+            root.remove-requested();
+        }
+    }
+}
+
+/// One part's row: its name with ADD, the person's addresses, an open field, and the official
+/// addresses under them.
+component SourceGroup inherits VerticalLayout {
+    in property <SourceRowView> entry;
+    in property <int> index;
+    private property <bool> adding: SourcesView.adding == root.index;
+    private property <bool> empty: root.entry.added.length == 0 && root.entry.official.length == 0;
+
+    spacing: Size.at(2, 3);
+
+    Row {
+        label: root.entry.title;
+        // PLACEHOLDER(copy): a part whose row the signed list names no address for; and the larp
+        // part, which holds the official larp's download addresses.
+        line: root.entry.kind == SourcePartView.larp
+            ? (root.empty
+                ? "The official larp's download addresses. None in the signed list."
+                : "The official larp's download addresses.")
+            : (root.empty ? "None in the signed list." : "");
+        problem: root.entry.problem;
+        least-height: Size.at(40, 47);
+        controls-width: root.adding ? 0px : add.width + 16 * Size.px;
+        last: true;
+
+        add := TextButton {
+            visible: !root.adding;
+            enabled: !SourcesView.locked;
+            x: parent.width - self.width;
+            y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+            // PLACEHOLDER(copy): the button that opens the field for another address of the part.
+            text: "ADD";
+            name: "Add " + root.entry.title;
+            activated => {
+                SourcesView.adding = root.index;
+                SourcesView.add-text = "";
+                SourcesView.add-refused = "";
+            }
+        }
+    }
+
+    if root.adding: HorizontalLayout {
+        width: parent.width;
+        height: 26 * Size.px;
+        spacing: 10 * Size.px;
+
+        addField := SourceField {
+            horizontal-stretch: 1;
+            autofocus: true;
+            enabled: !SourcesView.locked;
+            // PLACEHOLDER(copy): what a screen reader calls the open field of the part's row.
+            name: root.entry.kind == SourcePartView.hosts
+                ? "List host" : "Address for " + root.entry.title;
+            value <=> SourcesView.add-text;
+            accepted => {
+                root.save();
+            }
+            edited => {
+                SourcesView.add-refused = "";
+            }
+            cancelled => {
+                root.close();
+            }
+        }
+
+        submit := TextButton {
+            enabled: !SourcesView.locked;
+            // PLACEHOLDER(copy): the button that saves the address typed in the row's field.
+            text: "ADD";
+            name: "Save " + root.entry.title;
+            activated => {
+                root.save();
+            }
+        }
+
+        cancel := TextButton {
+            enabled: !SourcesView.locked;
+            // PLACEHOLDER(copy): the button that closes the row's open field without saving.
+            text: "CANCEL";
+            name: "Cancel " + root.entry.title;
+            activated => {
+                root.close();
+            }
+        }
+    }
+
+    if root.adding && SourcesView.add-refused != "": Line {
+        text: SourcesView.add-refused;
+        color: Theme.error;
+    }
+
+    for address[at] in root.entry.added: AddressLine {
+        path: address;
+        removable: true;
+        official: false;
+        // PLACEHOLDER(copy): what a screen reader calls a REMOVE button of one address.
+        remove-name: "Remove " + address.whole + " from " + root.entry.title;
+        remove-requested => {
+            add.take-focus();
+            SourcesView.remove-address(root.entry.kind, at);
+        }
+    }
+
+    for address in root.entry.official: AddressLine {
+        path: address;
+        removable: false;
+        official: true;
+        remove-name: "";
+    }
+
+    if root.index < SourcesView.rows.length - 1: Hairline {
+        strength: 18%;
+    }
+
+    function save() {
+        SourcesView.add-address(root.entry.kind, SourcesView.add-text);
+        if (SourcesView.adding == -1) {
+            add.take-focus();
+        }
+    }
+
+    function close() {
+        SourcesView.adding = -1;
+        SourcesView.add-refused = "";
+        add.take-focus();
+    }
+}
+
+/// The larp source row and its link field, then every part's addresses and the list hosts.
+export component SourcesSection inherits VerticalLayout {
+    spacing: Size.at(8, 10);
+
+    if SourcesView.locked-note != "": Line {
+        text: SourcesView.locked-note;
+        color: Theme.error;
+    }
+
+    VerticalLayout {
+        spacing: Size.at(8, 11);
+        padding-top: Size.at(2, 6);
+
+        // PLACEHOLDER(copy): the heading over the larp's source row and its link field.
+        Heading {
+            height: 22 * Size.px;
+            text: "WHERE LARP COMES FROM";
+            font-size: Size.at(12, 13);
+        }
+
+        Row {
+            // PLACEHOLDER(copy): the row of the larp's source, before "Official" or its repository.
+            label: "larp source: " + SourcesView.source;
+            line: SourcesView.source-line;
+            problem: SourcesView.source-problem;
+            least-height: Size.at(47, 60);
+            controls-width: back.visible ? back.width + 16 * Size.px : 0px;
+
+            back := TextButton {
+                visible: SourcesView.has-link;
+                enabled: !SourcesView.locked;
+                x: parent.width - self.width;
+                y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
+                // PLACEHOLDER(copy): the button that takes larp back to its official releases.
+                text: "USE OFFICIAL";
+                name: "Use the official larp";
+                activated => {
+                    SourcesView.clear-link();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            width: parent.width;
+            height: 26 * Size.px;
+            spacing: 10 * Size.px;
+
+            link := SourceField {
+                horizontal-stretch: 1;
+                enabled: !SourcesView.locked;
+                // PLACEHOLDER(copy): what a screen reader calls the repository link's field.
+                name: "Larp repository link";
+                value <=> SourcesView.link-text;
+                accepted => {
+                    SourcesView.use-link(SourcesView.link-text);
+                }
+                edited => {
+                    SourcesView.link-refused = "";
+                }
+                cancelled => {
+                    SourcesView.link-refused = "";
+                }
+            }
+
+            use := TextButton {
+                property <bool> asking: Question.asking == Asking.larp-source;
+                // The answer gives the keyboard back here.
+                changed asking => {
+                    if (!self.asking && Question.asking == Asking.nothing) {
+                        self.take-focus();
+                    }
+                }
+                // PLACEHOLDER(copy): the button that confirms the link typed in the field.
+                text: "USE";
+                name: "Use this larp source";
+                enabled: SourcesView.link-text != "" && !SourcesView.locked;
+                activated => {
+                    SourcesView.use-link(SourcesView.link-text);
+                }
+            }
+        }
+
+        // PLACEHOLDER(copy): an example of the link the empty field takes.
+        if SourcesView.link-text == "" && SourcesView.link-refused == "": Line {
+            text: "A repository link, like https://host/owner/name.";
+        }
+
+        if SourcesView.link-refused != "": Line {
+            text: SourcesView.link-refused;
+            color: Theme.error;
+        }
+    }
+
+    Hairline { strength: 18%; }
+
+    VerticalLayout {
+        spacing: Size.at(2, 3);
+        padding-top: Size.at(4, 8);
+
+        // PLACEHOLDER(copy): the heading over the download addresses and list hosts.
+        Heading {
+            height: 22 * Size.px;
+            text: "DOWNLOAD ADDRESSES";
+            font-size: Size.at(12, 13);
+        }
+
+        for row[index] in SourcesView.rows: SourceGroup {
+            entry: row;
+            index: index;
+        }
+    }
+}

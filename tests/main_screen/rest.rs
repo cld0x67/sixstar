@@ -62,7 +62,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
     assert_eq!(
         to_come,
         [
-            Page::Settings(Section::Sources),
             Page::Settings(Section::KeyBindings),
             Page::Settings(Section::ReleaseNotes),
         ]
@@ -71,7 +70,6 @@ fn nothing_that_is_still_to_come_shows_or_can_be_reached() {
         assert!(!page.is_here() && !waits_for.is_empty(), "{page:?}");
     }
     let hidden = [
-        "Sources",
         "Key bindings",
         "Release notes",
         "NOT BUILT",

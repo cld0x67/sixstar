@@ -14,14 +14,14 @@ use crate::engine::list::{Fault, Setting};
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView, PresetFormKind,
-    RunView, SectionView, SettingsView, SpotView,
+    RunView, SectionView, SettingsView, SourcesView, SpotView,
 };
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
     GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, LogLines, LogText, Logs, More,
     NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
-use crate::ui::view::{log_line, printable, replace};
+use crate::ui::view::{log_line, printable, printable_lines, replace};
 use crate::ui::words;
 
 /// Shows the place of `screen` that is in front, and what the places other than Play hold.
@@ -42,6 +42,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     super::saves::display(window, &screen.saves);
     super::storage::display(window, screen);
     super::steam::display(window, screen);
+    super::sources::display(window, screen);
     show_builds(
         &window.global::<BuildsView<'_>>(),
         &screen.builds,
@@ -147,12 +148,9 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds, platform: Platform) {
     view.set_sheet(builds.sheet);
     view.set_unavailable(text(builds.unavailable.as_deref()));
     view.set_checking(builds.checking);
-    view.set_checkable(
-        builds
-            .cards
-            .iter()
-            .any(|card| card.source == BuildSource::Maker),
-    );
+    view.set_checkable(builds.cards.iter().any(|card| {
+        card.source == BuildSource::Maker || (card.source == BuildSource::Link && !card.ask_first)
+    }));
     view.set_busy(busy);
     view.set_can_cancel_hidden(matches!(
         builds.hidden_work,
@@ -168,7 +166,9 @@ fn build_card(
 ) -> BuildCardView {
     let (name, line) = match card.source {
         BuildSource::Official => (words::OFFICIAL_BUILD, words::OFFICIAL_LINE),
-        BuildSource::Maker | BuildSource::Unlisted => (card.name.as_str(), card.line.as_str()),
+        BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted => {
+            (card.name.as_str(), card.line.as_str())
+        }
     };
     // larp's official release says nothing until its version is known.
     let state = match (card.source, &card.version) {
@@ -185,12 +185,14 @@ fn build_card(
         Some(BuildWork::Starting | BuildWork::Installing(_) | BuildWork::Removing)
     );
     let install = match (card.source, &card.offer, card.installed) {
-        (BuildSource::Maker, _, _) if installing => None,
-        (BuildSource::Maker, Some(offer), installed) => Some((installed, Some(offer.size))),
-        (BuildSource::Maker, None, false) => Some((false, None)),
-        (BuildSource::Maker, None, true) | (BuildSource::Official | BuildSource::Unlisted, ..) => {
-            None
+        (BuildSource::Maker | BuildSource::Link, _, _) if installing => None,
+        (BuildSource::Maker | BuildSource::Link, Some(offer), installed) => {
+            Some((installed, Some(offer.size)))
         }
+        (BuildSource::Maker, None, false) => Some((false, None)),
+        (BuildSource::Maker, None, true)
+        | (BuildSource::Link, None, _)
+        | (BuildSource::Official | BuildSource::Unlisted, ..) => None,
     };
     let progress = match card.work {
         Some(BuildWork::Installing(Progress::Active { done, total })) if total > 0 => {
@@ -217,7 +219,11 @@ fn build_card(
             printable(&words::build_install_name(update, name)).into()
         }),
         ask_first: card.ask_first,
-        removable: card.source == BuildSource::Maker && card.installed && !installing,
+        removable: matches!(
+            card.source,
+            BuildSource::Link | BuildSource::Maker | BuildSource::Unlisted
+        ) && card.installed
+            && !installing,
         changeable: changeable && card.work.is_none_or(|work| work == BuildWork::LookingUp),
         work: card
             .work
@@ -251,8 +257,16 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
         Some(Spot::Recommended(section)) if screen.page == Page::Settings(section) => {
             (SpotView::Recommended, 0)
         }
-        // A Graphics row's sentence is put beside it with its row.
-        None | Some(Spot::Graphics(_) | Spot::Recommended(_)) => (SpotView::None, 0),
+        // A Graphics row's sentence is put beside it with its row, and the Sources page puts its
+        // own beside its controls.
+        None
+        | Some(
+            Spot::Graphics(_)
+            | Spot::Recommended(_)
+            | Spot::LarpSource
+            | Spot::SourcePart(_)
+            | Spot::SourceHosts,
+        ) => (SpotView::None, 0),
     };
     view.set_unsaved(words::NOT_SAVED.into());
     view.set_unsaved_at(spot);
@@ -352,6 +366,7 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     let updates = &more.updates;
     view.set_launcher_version(printable(&updates.launcher).into());
     view.set_larp_version(text(updates.larp.as_deref()));
+    view.set_larp_source(text(updates.larp_source.as_deref()));
     view.set_proton_version(text(updates.proton.as_deref()));
     // One sentence a line.
     let news: Vec<String> = updates
@@ -364,6 +379,8 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     show_new_launcher(view, updates.new_launcher.as_ref());
     view.set_daily(updates.daily);
     view.set_updates_changed(updates.changed);
+    view.set_sources_changed(more.sources.changed);
+    view.set_larp_unchecked(more.sources.unchecked);
 
     // The Graphics page: a changed row says beside it why its last change could not be saved.
     let unsaved_row = match more.unsaved {
@@ -397,7 +414,7 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                 },
                 label: printable(&row.label).into(),
                 line: printable(&row.line).into(),
-                problem: printable(&problem).into(),
+                problem: printable_lines(&problem).into(),
                 name: printable(&row.name).into(),
                 control: match row.control {
                     GraphicsControl::None => GraphicsControlKind::None,
@@ -621,6 +638,7 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     super::saves::on_event(window, report);
     super::storage::on_event(window, report);
     super::steam::on_event(window, report);
+    super::sources::on_event(window, report);
     let view = window.global::<SettingsView<'_>>();
     let with = |make: fn() -> Event| {
         let report = Rc::clone(report);
@@ -751,6 +769,18 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_sandbox_off_asked({
         let report = Rc::clone(report);
         move |off| report(Event::SandboxOff(off))
+    });
+    view.on_use_larp_source({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move |link| {
+            if let Some(window) = window.upgrade() {
+                let sources = window.global::<SourcesView<'_>>();
+                sources.set_link_text(SharedString::new());
+                sources.set_link_refused(SharedString::new());
+            }
+            report(Event::UseLarpSource(link.to_string()));
+        }
     });
     view.on_set_graphics({
         let report = Rc::clone(report);

@@ -8,7 +8,6 @@ use std::thread;
 use super::{Cause, Message, Worker, deliver, words};
 use crate::engine::hardware::Card;
 use crate::engine::saves::{Backup, Build, Error, Interrupted, Inventory, Kind, Recovery, Saves};
-use crate::engine::setup::Files;
 use crate::engine::state::{DataFolder, Settings};
 use crate::engine::update::Updates;
 use crate::engine::{builds, find};
@@ -143,15 +142,19 @@ impl Job {
                 .updates
                 .as_ref()
                 .and_then(|updates| {
-                    let (card, settings) = (self.card.as_ref(), &self.settings);
+                    let files = crate::engine::builds::start_files(
+                        updates,
+                        self.card.as_ref(),
+                        &self.settings,
+                        self.data.path(),
+                    )
+                    .ok()?;
                     #[cfg(target_os = "linux")]
-                    let files =
-                        Files::for_start(updates, card, &settings.proton, &settings.sources);
-                    #[cfg(windows)]
-                    let files = Files::for_start(updates, card, &settings.sources);
-                    let files = files.ok()?;
-                    crate::engine::fetch::is_complete(self.data.path(), &files.larp)
-                        .then(|| Build::chosen(&files, updates))
+                    let complete = files.build.is_some()
+                        || crate::engine::fetch::is_complete(self.data.path(), &files.larp);
+                    #[cfg(not(target_os = "linux"))]
+                    let complete = crate::engine::fetch::is_complete(self.data.path(), &files.larp);
+                    complete.then(|| Build::chosen(&files, updates))
                 })
                 .unwrap_or_else(|| Build::official(Build::UNKNOWN));
         };
@@ -220,8 +223,22 @@ impl Worker {
             data: judged.data_folder.clone(),
             folder: judged.game_folder.clone(),
             exe: judged.game_exe.clone(),
-            build: self.more.build.clone(),
+            build: crate::engine::builds::saves_build_id(&self.more, &judged.data_folder),
         })
+    }
+
+    /// The name of the build or larp whose separate save set this is: the official larp for the
+    /// shared set, a list build by its name, and the larp of a repository link by its host and
+    /// owner.
+    fn saves_build_label(&self, id: Option<&str>) -> String {
+        match id {
+            None => words::OFFICIAL_BUILD.to_owned(),
+            Some(id) if larp_saves_id(id) => self.saves_repository(id).map_or_else(
+                || words::LARP_YOUR_REPOSITORY.to_owned(),
+                |repository| words::larp_card_name(&repository),
+            ),
+            Some(id) => self.build_name(id),
+        }
     }
 
     pub(super) fn refresh_saves(&mut self) {
@@ -352,10 +369,10 @@ impl Worker {
         }
         self.screen.saves.automatic = self.more.automatic_backups;
         self.screen.saves.request = self.saves.request;
-        self.screen.saves.build = self.more.build.as_deref().map_or_else(
-            || words::OFFICIAL_BUILD.to_owned(),
-            |id| self.build_name(id),
-        );
+        let current_set = self
+            .data_folder()
+            .and_then(|data| crate::engine::builds::saves_build_id(&self.more, &data));
+        self.screen.saves.build = self.saves_build_label(current_set.as_deref());
         let playing = matches!(
             &self.job,
             Some(job) if job.kind == super::play::Kind::Game && job.started.is_some()
@@ -668,7 +685,7 @@ impl Worker {
                 if id.is_empty() {
                     words::OFFICIAL_BUILD.to_owned()
                 } else {
-                    self.build_name(id)
+                    self.saves_build_label(Some(id))
                 }
             })
             .collect();
@@ -776,4 +793,10 @@ fn row(backup: &Backup) -> BackupRow {
             "Shared saves".into()
         },
     }
+}
+
+/// Whether `id` is a save set id of a larp from a repository: `larp-<32 hex>`.
+fn larp_saves_id(id: &str) -> bool {
+    id.strip_prefix("larp-")
+        .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }

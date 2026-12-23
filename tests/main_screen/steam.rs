@@ -399,6 +399,7 @@ fn the_button_is_the_only_control_on_the_page() {
                         | "Proton"
                         | "Folders"
                         | "Updates"
+                        | "Sources"
                         | "Advanced"
                         | "Storage"
                         | "Add to Steam"
