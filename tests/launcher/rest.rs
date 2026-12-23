@@ -399,7 +399,7 @@ fn the_window_says_one_preset_for_one_computer() {
     );
 
     // Back to recommended goes back to the preset picked for the card.
-    run.handle(Event::Recommended(Section::Advanced));
+    run.handle(Event::Recommended(Section::Graphics));
     run.until("recommended", |screen| {
         screen.picture.chosen == 1 && screen.stage == Stage::Ready
     });
@@ -553,12 +553,14 @@ fn a_single_change_is_the_persons_until_the_presets_value_is_back() {
     keep(&home, &settings);
     let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 8 << 10), parts());
     let shown = run.until("the settings", |screen| {
-        screen
-            .more
-            .graphics
-            .rows
-            .iter()
-            .any(|row| row.name == SCALE && row.kind == sixstar::ui::GraphicsKind::Option)
+        // The rows wait for the check's computer, as the preset card does.
+        !screen.picture.profiles.is_empty()
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == SCALE && row.kind == sixstar::ui::GraphicsKind::Option)
     });
     let rows = &shown.more.graphics.rows;
     let index = rows
@@ -853,7 +855,7 @@ fn graphics_rows_come_from_the_list_the_card_and_the_persons_changes() {
         .iter()
         .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option)
         .count();
-    assert_eq!(options, 145);
+    assert_eq!(options, 144);
     assert_eq!(
         rows.iter()
             .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option && row.next_start)
@@ -1013,12 +1015,14 @@ fn unusable_changes_show_p4_and_keep_the_preset_value() {
     keep(&home, &settings);
     let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 24 << 10), parts());
     let shown = run.until("the unusable rows", |screen| {
-        screen
-            .more
-            .graphics
-            .rows
-            .iter()
-            .any(|row| row.name == "LARP_RESOLUTION" && row.problem.is_some())
+        // The rows wait for the check's computer, as the preset card does.
+        !screen.picture.profiles.is_empty()
+            && screen
+                .more
+                .graphics
+                .rows
+                .iter()
+                .any(|row| row.name == "LARP_RESOLUTION" && row.problem.is_some())
     });
     let rows = &shown.more.graphics.rows;
     let resolution = rows
@@ -1045,6 +1049,6 @@ fn unusable_changes_show_p4_and_keep_the_preset_value() {
         rows.iter()
             .filter(|row| row.kind == sixstar::ui::GraphicsKind::Option)
             .count(),
-        146
+        145
     );
 }

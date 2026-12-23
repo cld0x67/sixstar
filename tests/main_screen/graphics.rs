@@ -1,4 +1,4 @@
-//! The Graphics page: the preset card, the 145 rows in larp's order, their controls, and the
+//! The Graphics page: the preset card, the 144 rows in larp's order, their controls, and the
 //! keyboard and wheel that move through them.
 
 use std::collections::BTreeMap;
@@ -100,7 +100,7 @@ fn fixture(
     )
 }
 
-/// W7-b: the view for a fixture list holds all 145 options in larp's F10 order, under larp's
+/// W7-b: the view for a fixture list holds all 144 options in larp's F10 order, under larp's
 /// headings, with each row's control, source line, next-start mark and changed value.
 #[test]
 fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
@@ -110,7 +110,11 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
         .iter()
         .filter(|row| row.kind == GraphicsKind::Option)
         .collect();
-    assert_eq!(options.len(), 145);
+    assert_eq!(options.len(), 144);
+    assert!(
+        options.iter().all(|row| row.name != "profile"),
+        "the profile comes with the key bindings"
+    );
     assert_eq!(
         options.first().map(|row| row.label.as_str()),
         Some("Console")
@@ -247,14 +251,14 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
         rows.iter()
             .filter(|row| row.kind == GraphicsKind::Option)
             .count(),
-        145
+        144
     );
     let rate = option(rows, "Frame-rate cap");
     assert_eq!(rate.source, Some(Source::Default));
     assert_eq!(rate.value, "Default");
     assert!(!rate.changed);
     assert!(rate.line.starts_with("larp's default"));
-    let stretch = option(rows, "Stretch to window");
+    let stretch = option(rows, "Stretch to the window");
     assert_eq!(stretch.source, Some(Source::Default));
     assert_eq!(stretch.value, "0");
     let console = option(rows, "Console");
@@ -343,15 +347,15 @@ fn the_page_shows_the_card_and_the_display_output_rows() {
 #[test]
 fn a_switch_row_flips_by_click_space_and_enter() {
     let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
-    scroll_until(&opened, "Stretch to window");
-    let label = opened.text("Stretch to window").edges.centre();
+    scroll_until(&opened, "Stretch to the window");
+    let label = opened.text("Stretch to the window").edges.centre();
     opened.headless.click(label);
     assert_eq!(
         opened.events(),
         [Event::SetGraphics("stretch".into(), "1".into())]
     );
-    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
-    opened.tab_to("Stretch to window");
+    opened.clear_focus();
+    opened.tab_to("Stretch to the window");
     for key in [Key::Space, Key::Return] {
         opened.headless.press(key);
         assert_eq!(
@@ -360,7 +364,7 @@ fn a_switch_row_flips_by_click_space_and_enter() {
             "{key:?}"
         );
     }
-    let control = opened.control("Stretch to window");
+    let control = opened.control("Stretch to the window");
     assert_eq!(control.role, AccessibleRole::Switch);
     assert_eq!(control.checked, Some(false));
 }
@@ -414,7 +418,8 @@ fn a_picker_steps_by_its_arrows_and_left_and_right() {
 
     // Left and Right keys on the focused picker, stepping only where a choice lies.
     let at_first = screens::settings(Section::Graphics);
-    let opened = Opened::new(&at_first, SIZES[0]);
+    opened.display(&at_first);
+    opened.clear_focus();
     opened.tab_to("Console");
     opened.headless.press(Key::RightArrow);
     assert_eq!(
@@ -471,8 +476,11 @@ fn a_slider_moves_through_larps_stops_by_key_and_pointer() {
 /// W7-c: the wheel over a picker or a slider scrolls the page and changes no value.
 #[test]
 fn the_wheel_over_a_picker_or_slider_scrolls_and_changes_nothing() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
     for name in ["Console", "Frame-rate cap"] {
-        let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
+        opened.display(&screens::found());
+        opened.display(&screens::settings(Section::Graphics));
+        opened.settle();
         let centre = opened.control(name).edges.centre();
         opened.headless.scroll(centre, -400.0);
         assert_eq!(opened.events(), [], "{name}");
@@ -488,7 +496,7 @@ fn the_wheel_over_a_picker_or_slider_scrolls_and_changes_nothing() {
 #[test]
 fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
     let screen = screens::settings(Section::Graphics);
-    let focusable: Vec<String> = screen
+    let focusable: Vec<(String, String)> = screen
         .more
         .graphics
         .rows
@@ -496,7 +504,14 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
         .filter(|row| {
             row.kind == GraphicsKind::Option && (row.control != GraphicsControl::None || row.proton)
         })
-        .map(|row| row.label.clone())
+        .map(|row| {
+            let control = if row.proton {
+                "Open the Proton page".to_owned()
+            } else {
+                row.label.clone()
+            };
+            (row.label.clone(), control)
+        })
         .collect();
     assert!(focusable.len() > 100, "{focusable:?}");
     let opened = Opened::new(&screen, SIZES[0]);
@@ -506,9 +521,13 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
     let without = opened.headless.picture(1000, 680);
     opened.tab_to("Back to recommended");
     opened.headless.press(Key::Tab);
-    for (index, label) in focusable.iter().take(14).enumerate() {
-        assert_eq!(opened.focused().as_deref(), Some(label.as_str()), "{index}");
-        let control = opened.control(label).edges;
+    for (index, (label, control_name)) in focusable.iter().take(14).enumerate() {
+        assert_eq!(
+            opened.focused().as_deref(),
+            Some(control_name.as_str()),
+            "{index} {label}"
+        );
+        let control = opened.control(control_name).edges;
         let list = list_box(&opened);
         assert!(
             list.left <= control.left && control.right <= list.right,
@@ -538,9 +557,13 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
 /// back starts at the top; pictures of each at both sizes.
 #[test]
 fn untested_groups_the_proton_row_and_the_bottom_of_the_list() {
+    let opened = Opened::new(&screens::settings(Section::Graphics), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
-        let opened = Opened::new(&screens::settings(Section::Graphics), (width, height));
+        opened.headless.resize(width, height);
+        opened.display(&screens::found());
+        opened.display(&screens::settings(Section::Graphics));
+        opened.settle();
 
         // A heading stands closer to its own rows than to the rows above it.
         scroll_until(&opened, "DISPLAY - PICTURE");
@@ -754,11 +777,17 @@ fn an_unusable_change_sits_beside_its_row() {
 /// Escape return to Play.
 #[test]
 fn open_graphics_opens_the_page_and_back_returns_to_play() {
+    let opened = Opened::new(&screens::found(), SIZES[0]);
     for (width, height) in SIZES {
         let what = format!("{width}x{height}");
-        let opened = Opened::new(&screens::found(), (width, height));
+        opened.headless.resize(width, height);
+        opened.display(&screens::found());
+        opened.headless.point_at((1.0, 1.0));
+        opened.clear_focus();
+        opened.settle();
         let picture = opened.headless.picture(width, height);
         picture.write(&pictures().join(format!("play-open-graphics-{what}.ppm")));
+        opened.events();
         opened.tab_to("Open graphics");
         opened.headless.press(Key::Return);
         assert_eq!(
@@ -773,6 +802,334 @@ fn open_graphics_opens_the_page_and_back_returns_to_play() {
         assert_eq!(opened.events(), [Event::Back], "{what}: Play's row");
         opened.assert_tidy(&what);
     }
+}
+
+/// The painted shapes wholly inside `area`.
+fn shapes_in(opened: &Opened, area: Edges) -> Vec<Edges> {
+    tree::painted(&opened.window)
+        .into_iter()
+        .filter(|shape| {
+            shape.left >= area.left - 0.5
+                && shape.right <= area.right + 0.5
+                && shape.top >= area.top - 0.5
+                && shape.bottom <= area.bottom + 0.5
+        })
+        .collect()
+}
+
+/// W7-b: the slider's stops and handle stand by their numbers; larp's default shows no handle.
+#[test]
+fn a_sliders_stops_and_handle_stand_by_their_numbers() {
+    let empty = BTreeMap::new();
+    let plain = fixture(None, None, &empty);
+    let rows = &plain.rows;
+    let rate = option(rows, "Frame-rate cap");
+    assert_eq!(rate.value, "Default");
+    assert_eq!(rate.stops, ["30", "40", "60"]);
+    assert_eq!(rate.stop_positions, [0, 333, 1000]);
+    assert_eq!(rate.handle_position, -1, "default has no handle");
+    assert_eq!(rate.pick_table.len(), 101);
+    assert_eq!(rate.pick_table[16], "30");
+    assert_eq!(rate.pick_table[17], "40");
+    assert_eq!(rate.pick_table[50], "40");
+    assert_eq!(rate.pick_table[95], "60");
+    // A default that is one of larp's own stops stands on it.
+    let exposure = option(rows, "Exposure (EV)");
+    assert_eq!(exposure.value, "0.0");
+    assert_eq!(exposure.handle_position, 500);
+    assert_eq!(exposure.stop_positions.first(), Some(&0));
+    assert_eq!(exposure.stop_positions.last(), Some(&1000));
+    // A title default that is no point of the scale shows no handle.
+    let gamma = option(rows, "Gamma");
+    assert_eq!(gamma.value, "Default");
+    assert_eq!(gamma.stops.len(), 31);
+    assert_eq!(gamma.handle_position, -1);
+
+    // 50 lies between larp's stops 40 and 60: the handle stands between them by its number.
+    let between = fixture(
+        None,
+        None,
+        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "50".to_owned())]),
+    );
+    let rate = option(&between.rows, "Frame-rate cap");
+    assert_eq!(rate.value, "50");
+    assert_eq!(rate.stops, ["30", "40", "60"]);
+    assert_eq!(rate.stop_positions, [0, 333, 1000]);
+    assert_eq!(rate.handle_position, 667);
+    assert_eq!(rate.pick_table[10], "30");
+    assert_eq!(rate.pick_table[20], "40");
+    assert_eq!(rate.pick_table[60], "40");
+    assert_eq!(rate.pick_table[80], "60");
+
+    // 75 lies past larp's highest stop 60: the scale stretches to cover it, so the handle
+    // stands beyond 60, not on it.
+    let beyond = fixture(
+        None,
+        None,
+        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]),
+    );
+    let rate = option(&beyond.rows, "Frame-rate cap");
+    assert_eq!(rate.stops, ["30", "40", "60"]);
+    assert_eq!(rate.stop_positions, [0, 222, 667]);
+    assert_eq!(rate.handle_position, 1000);
+    assert_eq!(rate.pick_table[10], "30");
+    assert_eq!(rate.pick_table[20], "40");
+    assert_eq!(rate.pick_table[60], "60");
+}
+
+/// W7-c: a slider's Left and Right wrap between larp's default and its stops, and a click on
+/// the track picks the nearest stop.
+#[test]
+fn a_sliders_keys_wrap_between_default_and_its_stops() {
+    let mut screen = screens::settings(Section::Graphics);
+    *screen.more.graphics = fixture(None, None, &BTreeMap::new());
+    let row = screen
+        .more
+        .graphics
+        .rows
+        .iter_mut()
+        .find(|row| row.name == "LARP_FRAME_RATE")
+        .expect("the frame-rate row");
+    assert_eq!(row.value, "Default");
+    let opened = Opened::new(&screen, SIZES[0]);
+    opened.tab_to("Frame-rate cap");
+    opened.headless.press(Key::RightArrow);
+    assert_eq!(
+        opened.events(),
+        [Event::SetGraphics("LARP_FRAME_RATE".into(), "30".into())],
+        "one step right from Default is the first stop"
+    );
+    let edges = opened.control("Frame-rate cap").edges;
+    opened.headless.click((edges.left + 2.0, edges.centre().1));
+    assert_eq!(
+        opened.events(),
+        [Event::SetGraphics("LARP_FRAME_RATE".into(), "30".into())],
+        "a click at the track's left end picks the first stop"
+    );
+
+    // One step left from the first stop goes back to larp's default.
+    let row = screen
+        .more
+        .graphics
+        .rows
+        .iter_mut()
+        .find(|row| row.name == "LARP_FRAME_RATE")
+        .expect("the frame-rate row");
+    row.value = "30".into();
+    row.chosen = row
+        .choices
+        .iter()
+        .position(|choice| choice == "30")
+        .expect("30");
+    row.handle_position = 0;
+    opened.display(&screen);
+    opened.clear_focus();
+    opened.tab_to("Frame-rate cap");
+    opened.headless.press(Key::LeftArrow);
+    assert_eq!(
+        opened.events(),
+        [Event::SetGraphics(
+            "LARP_FRAME_RATE".into(),
+            "default".into()
+        )],
+        "one step left from the first stop is Default"
+    );
+}
+
+/// W7-b: the slider's track fills the room up to the value column, stands at least 110 px wide
+/// at 1000x680, and the value stands right behind it.
+#[test]
+fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
+    let mut screen = screens::settings(Section::Graphics);
+    *screen.more.graphics = fixture(
+        None,
+        None,
+        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "50".to_owned())]),
+    );
+    let opened = Opened::new(&screen, SIZES[0]);
+    let control = opened.control("Frame-rate cap").edges;
+    let shapes = shapes_in(&opened, control);
+    let track = shapes
+        .iter()
+        .copied()
+        .find(|shape| shape.bottom - shape.top <= 3.0 && shape.right - shape.left >= 100.0)
+        .expect("the track");
+    let width = track.right - track.left;
+    assert!(width >= 110.0, "the track is only {width} px wide");
+    assert!(
+        (track.left - control.left).abs() <= 1.0,
+        "the track starts at {} not {}",
+        track.left,
+        control.left
+    );
+    let value = opened.text("50 *").edges;
+    let gap = value.left - track.right;
+    assert!(
+        (0.0..=16.0).contains(&gap),
+        "the gap from the track to the value is {gap} px"
+    );
+    assert!(
+        (value.right - control.right).abs() <= 0.5,
+        "the value ends at {} not {}",
+        value.right,
+        control.right
+    );
+    // The handle stands between the stops of 40 and 60, two thirds along the track.
+    let handle = shapes
+        .iter()
+        .copied()
+        .find(|shape| {
+            (shape.bottom - shape.top - 12.0).abs() <= 0.5
+                && (shape.right - shape.left - 12.0).abs() <= 0.5
+        })
+        .expect("the handle");
+    let run = (track.right - track.left) - (handle.right - handle.left);
+    let place = (handle.left - track.left) / run;
+    assert!(
+        (place - (20.0_f32 / 30.0)).abs() <= 0.03,
+        "the handle stands at {place}, not two thirds along the track"
+    );
+
+    // Larp's default shows a dimmed track with no handle.
+    *screen.more.graphics = fixture(None, None, &BTreeMap::new());
+    opened.display(&screen);
+    let control = opened.control("Frame-rate cap").edges;
+    let shapes = shapes_in(&opened, control);
+    assert!(
+        shapes.iter().all(|shape| shape.bottom - shape.top <= 3.0),
+        "a handle stands on larp's default: {shapes:?}"
+    );
+    assert!(opened.words().iter().any(|word| word == "Default"));
+
+    // 75 lies past the stops: the handle stands at the track's right end, beyond them.
+    *screen.more.graphics = fixture(
+        None,
+        None,
+        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]),
+    );
+    opened.display(&screen);
+    let control = opened.control("Frame-rate cap").edges;
+    let shapes = shapes_in(&opened, control);
+    let track = shapes
+        .iter()
+        .copied()
+        .find(|shape| shape.bottom - shape.top <= 3.0 && shape.right - shape.left >= 100.0)
+        .expect("the track");
+    let handle = shapes
+        .iter()
+        .copied()
+        .find(|shape| {
+            (shape.bottom - shape.top - 12.0).abs() <= 0.5
+                && (shape.right - shape.left - 12.0).abs() <= 0.5
+        })
+        .expect("the handle");
+    let run = (track.right - track.left) - (handle.right - handle.left);
+    let place = (handle.left - track.left) / run;
+    assert!(
+        place >= 0.98,
+        "75's handle stands at {place}, not past the stops"
+    );
+}
+
+/// W7-b, W7-f: the card is as low as its text, rows are quiet and 40 px high, and at least
+/// eight whole rows stand under the card at 1000x680.
+#[test]
+fn the_card_stays_low_and_eight_rows_stand_under_it() {
+    let screen = screens::settings(Section::Graphics);
+    let opened = Opened::new(&screen, SIZES[0]);
+    let card = tree::painted(&opened.window)
+        .into_iter()
+        .filter(|shape| {
+            shape.contains(opened.text("PRESET").edges)
+                && shape.contains(opened.control("Back to recommended").edges)
+        })
+        .min_by(|one, other| (one.bottom - one.top).total_cmp(&(other.bottom - other.top)))
+        .expect("the card");
+    let height = card.bottom - card.top;
+    assert!(height <= 100.0, "the card is {height} px high");
+
+    // The two lines of a row stand close together, and rows are 40 to 42 px high.
+    let console = opened.text("Console").edges;
+    let mode = opened.text("Window mode").edges;
+    let pitch = mode.top - console.top;
+    assert!(
+        (40.0..=42.0).contains(&pitch),
+        "rows stand {pitch} px apart"
+    );
+    let padding = mode.top - console.bottom;
+    assert!(
+        padding >= 0.0,
+        "the label of the next row overlaps the row above: {padding}"
+    );
+    let source = opened.text("larp's recommendation - next start").edges;
+    let line_gap = source.top - opened.text("Console").edges.bottom;
+    assert!(
+        line_gap <= 6.0,
+        "the source line stands {line_gap} px under its label"
+    );
+
+    // At least eight whole option rows stand under the card.
+    let list = list_box(&opened);
+    let labels: Vec<&str> = screen
+        .more
+        .graphics
+        .rows
+        .iter()
+        .filter(|row| row.kind == GraphicsKind::Option)
+        .map(|row| row.label.as_str())
+        .collect();
+    let words = opened.words();
+    let whole = labels
+        .iter()
+        .filter(|label| {
+            words.iter().any(|word| word == **label)
+                && opened
+                    .texts()
+                    .iter()
+                    .any(|text| text.text == **label && list.contains(text.edges))
+        })
+        .count();
+    assert!(whole >= 8, "only {whole} whole rows stand under the card");
+
+    // A picker's chevrons are plain at rest and take a click 31 px from the control's edge.
+    let picker = opened.control("Window mode").edges;
+    let grounds = shapes_in(&opened, picker)
+        .into_iter()
+        .filter(|shape| (shape.right - shape.left - 28.0).abs() <= 0.5)
+        .count();
+    assert_eq!(grounds, 0, "a chevron stands in a ground at rest");
+    opened
+        .headless
+        .click((picker.left + 31.0, picker.centre().1));
+    assert_eq!(
+        opened.events(),
+        [Event::SetGraphics(
+            "LARP_DISPLAY_MODE".into(),
+            "windowed".into()
+        )]
+    );
+    let resolution = opened.control("Resolution").edges;
+    opened
+        .headless
+        .click((resolution.right - 31.0, resolution.centre().1));
+    assert_eq!(
+        opened.events(),
+        [Event::SetGraphics(
+            "LARP_RESOLUTION".into(),
+            "1920x1080".into()
+        )]
+    );
+
+    // Under the pointer a chevron shows its ground.
+    opened
+        .headless
+        .point_at((picker.left + 16.0, picker.centre().1));
+    opened.settle();
+    let hovered = shapes_in(&opened, picker)
+        .into_iter()
+        .filter(|shape| (shape.right - shape.left - 28.0).abs() <= 0.5)
+        .count();
+    assert_eq!(hovered, 1, "no ground under the pointer");
 }
 
 /// The page stays tidy at the smallest window: a long label wraps inside its row and the value

@@ -1719,10 +1719,19 @@ fn graphics_rows_name_their_source() {
         (Source::Proton, "Set on the Proton page"),
     ] {
         let mut screen = screens::settings(Section::Graphics);
+        let label = screen.more.graphics.rows[index].label.clone();
         let row = &mut screen.more.graphics.rows[index];
         row.source = Some(source);
         row.line = words.to_owned();
         opened.display(&screen);
-        opened.text(words);
+        // Other rows may say the same words: the line stands under its own row's label.
+        let label_box = opened.text(&label).edges;
+        let under = opened.texts().into_iter().any(|text| {
+            text.text == words
+                && (text.edges.left - label_box.left).abs() <= 0.5
+                && text.edges.top >= label_box.bottom - 0.5
+                && text.edges.top <= label_box.bottom + 12.0
+        });
+        assert!(under, "no {words:?} under {label:?}: {:?}", opened.texts());
     }
 }

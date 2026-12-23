@@ -479,6 +479,7 @@ fn changes() -> Vec<Change> {
     let folders = screens::settings(Section::Folders);
     let updates = screens::settings(Section::Updates);
     let advanced = screens::settings(Section::Advanced);
+    let graphics = screens::settings(Section::Graphics);
     let logs = screens::logs(SystemTime::now());
     let mut changes: Vec<Change> = flipped_pages()
         .into_iter()
@@ -543,10 +544,15 @@ fn changes() -> Vec<Change> {
             text_colour("CHECK NOW"),
         ),
         Change::new(
-            "advanced: picker under the pointer",
-            advanced.clone(),
-            point_at("Next LARP_UPSCALER"),
-            fill_of_arrow("Next LARP_UPSCALER"),
+            "graphics: picker under the pointer",
+            graphics,
+            |opened: &Opened| {
+                let picker = opened.control("Window mode").edges;
+                opened
+                    .headless
+                    .point_at((picker.left + 16.0, picker.centre().1));
+            },
+            fill_of_arrow("Window mode"),
         ),
         Change::new(
             "advanced: text button turning usable",
@@ -1047,7 +1053,11 @@ fn every_more_settings_control_shows_a_hover_and_a_pressed_look() {
         ),
         (
             screens::settings(Section::Advanced),
-            ["Sandbox", "Next LARP_UPSCALER", "Back to recommended"].as_slice(),
+            ["Sandbox", "Back to recommended"].as_slice(),
+        ),
+        (
+            screens::settings(Section::Graphics),
+            ["Stretch to the window", "Back to recommended"].as_slice(),
         ),
         // Logs is a part of Settings now: its row in their list, and its starts below.
         (logs.clone(), ["Advanced"].as_slice()),

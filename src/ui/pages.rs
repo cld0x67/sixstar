@@ -388,6 +388,17 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
                         .collect::<Vec<SharedString>>(),
                 )),
                 chosen: i32::try_from(row.chosen).unwrap_or(0),
+                pick_table: ModelRc::new(VecModel::from(
+                    row.pick_table
+                        .iter()
+                        .map(|stop| printable(stop).into())
+                        .collect::<Vec<SharedString>>(),
+                )),
+                handle: if row.handle_position < 0 {
+                    -1.0
+                } else {
+                    row.handle_position as f32 / 1000.0
+                },
                 on: row.on,
                 on_value: printable(&row.on_value).into(),
                 off_value: printable(&row.off_value).into(),
