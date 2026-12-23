@@ -335,6 +335,159 @@ impl F10 {
     pub fn default_choice(&self) -> bool {
         matches!(self.default, DefaultValue::Own(_) | DefaultValue::Dynamic)
     }
+
+    /// The value of this option's table that `text`, as found in larp's own file or export, means,
+    /// or `None` when larp's reader for that file would not take it. The file is the one
+    /// [`F10::saved`] names: `settings.ini` matches a choice's text in any case, a choice's number
+    /// (`0.30` is `0.3`), `default`, and for `resolution` the words `4k`, `2160p`, `1440p`,
+    /// `1080p`, `936p` and `720p`; `menu_style.ini` matches a choice's exact text; `controls.ini`
+    /// matches larp's own spellings (`1`, `0` and `auto` for `vehicle_auto_center`, `1` and `0`
+    /// for `enabled` and `keyboard_driving`, `true`/`yes`/`on` and `false`/`no`/`off` for the
+    /// switches) and a number of `sensitivity` within a choice's number. In `controls.ini` the
+    /// older key `mouse_sensitivity` names `sensitivity` ([`F10::matches_key`]).
+    pub fn read(&self, text: &str) -> Option<&'static str> {
+        match self.saved {
+            Destination::Picture | Destination::Untested => self.read_settings(text),
+            Destination::MenuStyle => self.choices.iter().copied().find(|choice| *choice == text),
+            Destination::Controls => self.read_controls(text),
+        }
+    }
+
+    /// The text larp itself writes for `value`, a value of this option's table, into the file
+    /// [`F10::saved`] names: the choice's text in `settings.ini` and `menu_style.ini`, and larp's
+    /// own spelling in `controls.ini` (`1` for `on`, `0` for `off`, `1.50` for `1.5`). `default`
+    /// is `default` in `settings.ini`, and no line in the other two files (`None`); a value
+    /// outside larp's choices has no text in its file (`None`).
+    pub fn write(&self, value: &str) -> Option<String> {
+        if value == "default" {
+            return matches!(self.saved, Destination::Picture | Destination::Untested)
+                .then(|| "default".to_owned());
+        }
+        let choice = self
+            .choices
+            .iter()
+            .copied()
+            .find(|choice| *choice == value)?;
+        match (self.saved, self.key, choice) {
+            (
+                Destination::Controls,
+                "enabled" | "keyboard_driving" | "vehicle_auto_center",
+                "on",
+            ) => Some("1".to_owned()),
+            (
+                Destination::Controls,
+                "enabled" | "keyboard_driving" | "vehicle_auto_center",
+                "off",
+            ) => Some("0".to_owned()),
+            (Destination::Controls, "sensitivity", choice) => {
+                let number = choice.parse::<f32>().ok()?;
+                Some(format!("{number:.2}"))
+            }
+            _ => Some(choice.to_owned()),
+        }
+    }
+
+    /// Whether `key` names this option in the file it is saved in: its own key, and in
+    /// `controls.ini` the older key `mouse_sensitivity` for `sensitivity`.
+    pub fn matches_key(&self, key: &str) -> bool {
+        key.eq_ignore_ascii_case(self.key)
+            || (self.saved == Destination::Controls
+                && self.key == "sensitivity"
+                && key.eq_ignore_ascii_case("mouse_sensitivity"))
+    }
+
+    fn read_settings(&self, text: &str) -> Option<&'static str> {
+        if text.eq_ignore_ascii_case("default") {
+            return Some("default");
+        }
+        let lookup = if self.key == "resolution" {
+            output_size_alias(text)
+        } else {
+            text
+        };
+        if let Some(choice) = self
+            .choices
+            .iter()
+            .copied()
+            .find(|choice| choice.eq_ignore_ascii_case(lookup))
+        {
+            return Some(choice);
+        }
+        let number = text.parse::<f64>().ok()?;
+        self.choices.iter().copied().find(|choice| {
+            choice_number(choice).is_some_and(|choice| (choice - number).abs() < 1e-4)
+        })
+    }
+
+    fn read_controls(&self, text: &str) -> Option<&'static str> {
+        let lowered = text.trim().to_ascii_lowercase();
+        let choice = match self.key {
+            "profile" => match lowered.as_str() {
+                "classic" => "classic",
+                "modern" | "default" => "modern",
+                "custom" => "custom",
+                _ => return None,
+            },
+            "enabled" | "keyboard_driving" => match lowered.as_str() {
+                "1" | "true" | "yes" | "on" => "on",
+                "0" | "false" | "no" | "off" => "off",
+                _ => return None,
+            },
+            "invert_y" | "wheel_invert" => match lowered.as_str() {
+                "1" | "true" | "yes" | "on" => "1",
+                "0" | "false" | "no" | "off" => "0",
+                _ => return None,
+            },
+            "vehicle_auto_center" => match lowered.as_str() {
+                "auto" | "delay" | "pc" => "auto",
+                "1" | "true" | "yes" | "on" => "on",
+                "0" | "false" | "no" | "off" => "off",
+                _ => return None,
+            },
+            "sensitivity" => {
+                let number = lowered
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite() && *number >= 0.01)?;
+                return self.choices.iter().copied().find(|choice| {
+                    choice
+                        .parse::<f64>()
+                        .is_ok_and(|choice| (choice - number).abs() < 1e-4)
+                });
+            }
+            _ => return None,
+        };
+        self.choices.contains(&choice).then_some(choice)
+    }
+}
+
+/// larp's size words for `resolution`, as `larp` turns them into a size before matching its
+/// choices; any other text is trimmed for that match.
+fn output_size_alias(text: &str) -> &str {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("4k") || trimmed.eq_ignore_ascii_case("2160p") {
+        "3840x2160"
+    } else if trimmed.eq_ignore_ascii_case("1440p") {
+        "2560x1440"
+    } else if trimmed.eq_ignore_ascii_case("1080p") {
+        "1920x1080"
+    } else if trimmed.eq_ignore_ascii_case("936p") {
+        "1664x936"
+    } else if trimmed.eq_ignore_ascii_case("720p") {
+        "1280x720"
+    } else {
+        trimmed
+    }
+}
+
+/// The number larp matches a `settings.ini` value against for this choice: the choice shown as a
+/// percentage is its fraction (`150%` is `1.5`), any other numeric choice its own number.
+fn choice_number(choice: &str) -> Option<f64> {
+    let choice = choice.strip_prefix('+').unwrap_or(choice);
+    match choice.strip_suffix('%') {
+        Some(percent) => percent.parse::<f64>().ok().map(|number| number / 100.0),
+        None => choice.parse::<f64>().ok(),
+    }
 }
 
 fn is_number(value: &str) -> bool {
