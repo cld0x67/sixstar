@@ -489,7 +489,7 @@ fn refused(tools: &Path, error: mods::Error) -> InstallError {
     }
 }
 
-fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallError> {
+pub(crate) fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallError> {
     if !fetch::is_plain_name(&build.id) {
         return Err(InstallError::BadId {
             id: build.id.clone(),
@@ -643,10 +643,10 @@ fn clear(folder: &Path, kept: &[&OsStr]) -> Result<(), InstallError> {
 
 /// The claim on the builds of one data folder, let go when the call or its process ends.
 #[derive(Debug)]
-struct Claim(File);
+pub(crate) struct Claim(File);
 
 impl Claim {
-    fn acquire(tools: &Path) -> Result<Self, InstallError> {
+    pub(crate) fn acquire(tools: &Path) -> Result<Self, InstallError> {
         let path = tools.join(CLAIM);
         let file = OpenOptions::new()
             .write(true)

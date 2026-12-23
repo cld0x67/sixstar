@@ -1,0 +1,513 @@
+//! Counts the six parts of a data folder as `du`'s byte count does.
+
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, Metadata};
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+
+use crate::engine::fetch::{self, Cancel};
+
+use super::usage::{self, BuildFolder, Layout};
+use super::{BuildSize, Context, Error, Measured, Part, PartSize, Progress};
+use super::{CACHE, GAME, LOGS, PREFIX, TOOLS, UMU};
+
+const REPORT_EVERY: Duration = Duration::from_millis(100);
+const REPORT_ENTRIES: u64 = 256;
+
+/// A file's identity on its drive, for counting a file with two names once.
+pub(super) type Identity = (u64, u64);
+
+/// Whether the entry is a link of any kind and is never followed.
+#[cfg(not(windows))]
+pub(super) fn is_link(meta: &Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Whether the entry is a link of any kind and is never followed.
+#[cfg(windows)]
+pub(super) fn is_link(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Whether an error means an entry vanished between two looks.
+pub(super) fn vanished(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// The record a complete version carries beside its files folder, as the fetch part writes it.
+const RECORD_FILE: &str = "record.json";
+/// The folder a version keeps its files in, beside its record.
+const FILES_FOLDER: &str = "files";
+
+/// What a folder below a package's or a maker's folder is, by its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VersionKind {
+    /// Its record reads: a complete version.
+    Complete,
+    /// It has no record file and a files folder: an unpacking that was cut off.
+    CutOff,
+    /// A record file is there but cannot be read: damaged, or written by a newer SixStar.
+    Unknown,
+    /// It has neither a record file nor a files folder: not a version.
+    NotAVersion,
+}
+
+/// What `folder` is by its record. Only a folder without any record file is an unpacking that was
+/// cut off; a record file that is there and cannot be read leaves the folder unknown.
+pub(super) fn version_kind(folder: &Path) -> VersionKind {
+    match fs::symlink_metadata(folder.join(RECORD_FILE)) {
+        Ok(_) => {
+            if fetch::record::read(folder).is_some() {
+                VersionKind::Complete
+            } else {
+                VersionKind::Unknown
+            }
+        }
+        Err(error) if vanished(&error) => match fs::symlink_metadata(folder.join(FILES_FOLDER)) {
+            Ok(meta) if meta.is_dir() => VersionKind::CutOff,
+            Err(error) if !vanished(&error) => VersionKind::Unknown,
+            Ok(_) | Err(_) => VersionKind::NotAVersion,
+        },
+        Err(_unreadable) => VersionKind::Unknown,
+    }
+}
+
+/// The identity of the entry at `path`, when the system tells it.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "Windows may fail to open a file for its identity"
+    )
+)]
+pub(super) fn identity_of(path: &Path, meta: &Metadata) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        crate::engine::find::identity(path).ok()
+    }
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "only Windows may fail to open a file for its identity"
+    )
+)]
+enum Found {
+    Known(Identity),
+    Unknown,
+    Gone,
+}
+
+#[cfg(unix)]
+fn regular_identity(_path: &Path, meta: &Metadata) -> Found {
+    Found::Known((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn regular_identity(path: &Path, _meta: &Metadata) -> Found {
+    match crate::engine::find::identity(path) {
+        Ok(identity) => Found::Known(identity),
+        Err(error) if vanished(&error) => Found::Gone,
+        Err(_) => Found::Unknown,
+    }
+}
+
+/// The bytes an entry adds to a count, `0` when it is the second name of a file already counted,
+/// and `None` when it vanished. Folders add none.
+fn counted_bytes(seen: &mut HashSet<Identity>, path: &Path, meta: &Metadata) -> Option<u64> {
+    if !is_link(meta) && meta.is_dir() {
+        return Some(0);
+    }
+    if is_link(meta) {
+        return Some(meta.len());
+    }
+    if meta.is_file() {
+        match regular_identity(path, meta) {
+            Found::Known(identity) => {
+                if !seen.insert(identity) {
+                    return Some(0);
+                }
+            }
+            Found::Unknown => {}
+            Found::Gone => return None,
+        }
+    }
+    Some(meta.len())
+}
+
+/// The bytes below `path` as `du`'s byte count gives them, links not followed, a file with two
+/// names counted once, and nothing when `path` is missing.
+pub(super) fn bytes_below(path: &Path, cancel: Option<&Cancel>) -> Result<u64, Error> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if vanished(&error) => return Ok(0),
+        Err(source) => {
+            return Err(Error::File {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    if is_link(&meta) || !meta.is_dir() {
+        return Ok(meta.len());
+    }
+    let mut seen = HashSet::new();
+    let mut total = 0_u64;
+    let mut stack = vec![path.to_owned()];
+    while let Some(folder) = stack.pop() {
+        check_cancel(cancel)?;
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if vanished(&error) => continue,
+            Err(source) => {
+                return Err(Error::File {
+                    path: folder,
+                    source,
+                });
+            }
+        };
+        for entry in entries {
+            check_cancel(cancel)?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if vanished(&error) => continue,
+                Err(source) => {
+                    return Err(Error::File {
+                        path: folder,
+                        source,
+                    });
+                }
+            };
+            let child = entry.path();
+            let meta = match fs::symlink_metadata(&child) {
+                Ok(meta) => meta,
+                Err(error) if vanished(&error) => continue,
+                Err(source) => {
+                    return Err(Error::File {
+                        path: child,
+                        source,
+                    });
+                }
+            };
+            if !is_link(&meta) && meta.is_dir() {
+                stack.push(child);
+                continue;
+            }
+            if let Some(bytes) = counted_bytes(&mut seen, &child, &meta) {
+                total = total.saturating_add(bytes);
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn check_cancel(cancel: Option<&Cancel>) -> Result<(), Error> {
+    if cancel.is_some_and(Cancel::is_cancelled) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
+}
+
+/// Whether `path` is a folder itself, not a link to one.
+fn real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| !is_link(&meta) && meta.is_dir())
+}
+
+/// Counts the six parts of `folder`.
+pub(super) fn measure(
+    folder: &Path,
+    context: &Context<'_>,
+    cancel: &Cancel,
+    report: &mut dyn FnMut(Progress),
+) -> Result<Measured, Error> {
+    let layout = match usage::layout(context, folder) {
+        Ok(layout) => layout,
+        Err(_unknown) => Layout::unknown(),
+    };
+    let sizes = {
+        let mut scan = Scan {
+            layout: &layout,
+            cancel,
+            report,
+            sizes: [0; 6],
+            seen: HashSet::new(),
+            entries_since: 0,
+            reported_at: Instant::now(),
+            last_part: None,
+        };
+        scan.run(folder)?
+    };
+    let total = sizes
+        .iter()
+        .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
+    let mut parts: Vec<PartSize> = Part::ALL
+        .iter()
+        .map(|&part| PartSize {
+            part,
+            bytes: sizes[slot(part)],
+            builds: Vec::new(),
+        })
+        .collect();
+    let mut builds = Vec::new();
+    let tools = folder.join(TOOLS);
+    let tools_ok = real_folder(&tools);
+    for row in &layout.installed {
+        let maker = tools.join(&row.folder);
+        let path = maker.join(&row.slot);
+        let bytes = if tools_ok && real_folder(&maker) {
+            bytes_below(&path, Some(cancel))?
+        } else {
+            0
+        };
+        builds.push(BuildSize {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            version: row.version.clone(),
+            bytes,
+        });
+    }
+    if let Some(game_data) = parts.iter_mut().find(|size| size.part == Part::GameData) {
+        game_data.builds = builds;
+    }
+    Ok(Measured {
+        folder: folder.to_owned(),
+        parts,
+        total,
+    })
+}
+
+enum Scope {
+    Root,
+    Game,
+    Tools,
+    Package(&'static str),
+    Maker(BuildFolder),
+    Subtree(Part),
+}
+
+struct Scan<'a> {
+    layout: &'a Layout,
+    cancel: &'a Cancel,
+    report: &'a mut dyn FnMut(Progress),
+    sizes: [u64; 6],
+    seen: HashSet<Identity>,
+    entries_since: u64,
+    reported_at: Instant,
+    last_part: Option<Part>,
+}
+
+impl Scan<'_> {
+    fn run(&mut self, folder: &Path) -> Result<[u64; 6], Error> {
+        let mut stack: Vec<(PathBuf, Scope)> = vec![(folder.to_owned(), Scope::Root)];
+        while let Some((dir, scope)) = stack.pop() {
+            self.check_cancel()?;
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if vanished(&error) => continue,
+                Err(source) => {
+                    return Err(Error::File { path: dir, source });
+                }
+            };
+            let mut names: Vec<OsString> = Vec::new();
+            for entry in entries {
+                self.check_cancel()?;
+                match entry {
+                    Ok(entry) => names.push(entry.file_name()),
+                    Err(error) if vanished(&error) => {}
+                    Err(source) => {
+                        return Err(Error::File { path: dir, source });
+                    }
+                }
+            }
+            names.sort();
+            let mut subfolders = Vec::new();
+            for name in names {
+                self.check_cancel()?;
+                let path = dir.join(&name);
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(error) if vanished(&error) => continue,
+                    Err(source) => return Err(Error::File { path, source }),
+                };
+                let (part, next) = self.classify(&scope, &name, &path, &meta);
+                if !is_link(&meta) && meta.is_dir() {
+                    if let Some(next) = next {
+                        subfolders.push((path, next));
+                    }
+                } else {
+                    self.count(&path, &meta, part)?;
+                }
+            }
+            stack.extend(subfolders.into_iter().rev());
+        }
+        self.check_cancel()?;
+        if let Some(part) = self.last_part {
+            self.emit(part)?;
+        }
+        Ok(self.sizes)
+    }
+
+    fn classify(
+        &self,
+        scope: &Scope,
+        name: &OsStr,
+        path: &Path,
+        meta: &Metadata,
+    ) -> (Part, Option<Scope>) {
+        let text = name.to_str();
+        let dir_real = !is_link(meta) && meta.is_dir();
+        match scope {
+            Scope::Root => match text {
+                Some(GAME) => (Part::GameData, Some(Scope::Game)),
+                Some(TOOLS) => (Part::GameData, Some(Scope::Tools)),
+                Some(LOGS) => (Part::Logs, Some(Scope::Subtree(Part::Logs))),
+                _ => (Part::GameData, Some(Scope::Subtree(Part::GameData))),
+            },
+            Scope::Game => match text {
+                Some(PREFIX) => (
+                    Part::WindowsFolder,
+                    Some(Scope::Subtree(Part::WindowsFolder)),
+                ),
+                Some(CACHE) => (Part::ShaderCache, Some(Scope::Subtree(Part::ShaderCache))),
+                Some(UMU) => (Part::Proton, Some(Scope::Subtree(Part::Proton))),
+                _ => (Part::GameData, Some(Scope::Subtree(Part::GameData))),
+            },
+            Scope::Tools => {
+                if let Some(text) = text {
+                    if let Some(build) = self.layout.build(text) {
+                        return (Part::GameData, Some(Scope::Maker(build.clone())));
+                    }
+                    if let Some(package) = usage::package(text) {
+                        return (usage::package_part(package), Some(Scope::Package(package)));
+                    }
+                }
+                (Part::GameData, Some(Scope::Subtree(Part::GameData)))
+            }
+            Scope::Package(package) => {
+                let package = *package;
+                if !self.layout.known {
+                    let part = usage::package_part(package);
+                    return (part, Some(Scope::Subtree(part)));
+                }
+                if text.is_some_and(|version| self.layout.is_used(package, version)) {
+                    let part = usage::package_part(package);
+                    return (part, Some(Scope::Subtree(part)));
+                }
+                if dir_real && fetch::is_work(name) {
+                    return (
+                        Part::DownloadedUpdates,
+                        Some(Scope::Subtree(Part::DownloadedUpdates)),
+                    );
+                }
+                if dir_real {
+                    match version_kind(path) {
+                        VersionKind::Complete | VersionKind::CutOff => {
+                            return (
+                                Part::DownloadedUpdates,
+                                Some(Scope::Subtree(Part::DownloadedUpdates)),
+                            );
+                        }
+                        VersionKind::Unknown => {
+                            let part = usage::package_part(package);
+                            return (part, Some(Scope::Subtree(part)));
+                        }
+                        VersionKind::NotAVersion => {}
+                    }
+                }
+                (Part::GameData, Some(Scope::Subtree(Part::GameData)))
+            }
+            Scope::Maker(build) => {
+                if !self.layout.known {
+                    return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
+                }
+                if text.is_some_and(|name| build.slot.as_deref() == Some(name)) {
+                    return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
+                }
+                if build.installed && build.slot.is_none() {
+                    return (Part::GameData, Some(Scope::Subtree(Part::GameData)));
+                }
+                if dir_real && fetch::is_work(name) {
+                    return (
+                        Part::DownloadedUpdates,
+                        Some(Scope::Subtree(Part::DownloadedUpdates)),
+                    );
+                }
+                if dir_real
+                    && matches!(
+                        version_kind(path),
+                        VersionKind::Complete | VersionKind::CutOff
+                    )
+                {
+                    return (
+                        Part::DownloadedUpdates,
+                        Some(Scope::Subtree(Part::DownloadedUpdates)),
+                    );
+                }
+                (Part::GameData, Some(Scope::Subtree(Part::GameData)))
+            }
+            Scope::Subtree(part) => (*part, Some(Scope::Subtree(*part))),
+        }
+    }
+
+    fn count(&mut self, path: &Path, meta: &Metadata, part: Part) -> Result<(), Error> {
+        let Some(bytes) = counted_bytes(&mut self.seen, path, meta) else {
+            return Ok(());
+        };
+        let index = slot(part);
+        self.sizes[index] = self.sizes[index].saturating_add(bytes);
+        self.last_part = Some(part);
+        self.entries_since = self.entries_since.saturating_add(1);
+        if self.entries_since >= REPORT_ENTRIES || self.reported_at.elapsed() >= REPORT_EVERY {
+            self.emit(part)?;
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, part: Part) -> Result<(), Error> {
+        self.check_cancel()?;
+        let total = self
+            .sizes
+            .iter()
+            .fold(0_u64, |sum, bytes| sum.saturating_add(*bytes));
+        let bytes = self.sizes[slot(part)];
+        let progress = Progress { part, bytes, total };
+        (self.report)(progress);
+        self.entries_since = 0;
+        self.reported_at = Instant::now();
+        self.check_cancel()
+    }
+
+    fn check_cancel(&self) -> Result<(), Error> {
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+fn slot(part: Part) -> usize {
+    match part {
+        Part::GameData => 0,
+        Part::Proton => 1,
+        Part::WindowsFolder => 2,
+        Part::ShaderCache => 3,
+        Part::DownloadedUpdates => 4,
+        Part::Logs => 5,
+    }
+}

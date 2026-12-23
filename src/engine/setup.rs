@@ -54,7 +54,7 @@ const CACHES: &str = "cache";
 pub const NVIDIA_SHADER_CACHE: &str = "gl-shader-cache";
 const UMU_FOLDERS: &str = "umu";
 const LOGS: &str = "logs";
-const LOG: &str = "sixstar-setup.log";
+pub(crate) const LOG: &str = "sixstar-setup.log";
 /// Wine's settings window, which umu starts as it starts a game.
 const WINECFG: &str = "winecfg";
 const WINECFG_LOG: &str = "sixstar-winecfg.log";
