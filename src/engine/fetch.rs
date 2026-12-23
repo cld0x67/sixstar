@@ -28,12 +28,14 @@ mod unpack;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::engine::list::is_local_host;
 use crate::engine::state::{self, DataFolder};
 
 pub use record::{ParseSha256Error, Sha256};
@@ -107,6 +109,9 @@ pub(crate) struct Unpinned {
     pub(crate) name: String,
     pub(crate) version: String,
     pub(crate) alternate: bool,
+    /// Whether this is the larp from the repository link a person named: its hosts and redirects
+    /// are checked. A build of the signed list is downloaded with no address check of ours.
+    pub(crate) own_source: bool,
     pub(crate) download: Download,
     pub(crate) sums: Option<Sums>,
     pub(crate) size: u64,
@@ -337,6 +342,9 @@ pub(crate) struct Conduct {
     report_every: Duration,
     #[cfg(test)]
     door: Option<std::net::SocketAddr>,
+    /// A proxy a test gives the client by hand; the released program reads the environment.
+    #[cfg(test)]
+    pub(crate) proxy: Option<Proxy>,
 }
 
 impl Conduct {
@@ -347,6 +355,8 @@ impl Conduct {
         report_every: Duration::from_millis(100),
         #[cfg(test)]
         door: None,
+        #[cfg(test)]
+        proxy: None,
     };
 
     /// A quick conduct that also asks the test server at `door`, for the tests of other parts.
@@ -358,7 +368,153 @@ impl Conduct {
             pauses: [Duration::from_millis(1), Duration::from_millis(2)],
             report_every: Duration::ZERO,
             door: Some(door),
+            proxy: None,
         }
+    }
+}
+
+/// The proxies the environment names for HTTPS requests. Which of them a request goes through is
+/// reqwest's own reading; this holds every host it could take, whether reqwest takes it or not.
+/// One too many is harmless, because behind any proxy a link's host is judged before the request.
+#[derive(Debug, Clone)]
+pub(crate) struct Proxy {
+    hosts: Vec<String>,
+    /// The proxy a test gives its client by hand; the released program's client reads its own.
+    #[cfg(test)]
+    by_hand: reqwest::Proxy,
+}
+
+impl Proxy {
+    /// Nothing when no variable names a host: without its feature `system-proxy`, reqwest takes a
+    /// proxy for HTTPS from these variables alone.
+    #[cfg(not(test))]
+    pub(crate) fn from_environment() -> Option<Self> {
+        let hosts: Vec<String> = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .filter_map(|address| Self::host_of(&address).map(str::to_owned))
+            .collect();
+        (!hosts.is_empty()).then_some(Self { hosts })
+    }
+
+    /// The proxy a test gives its client by hand, at `address`; `bypass` is its `NO_PROXY` list.
+    #[cfg(test)]
+    pub(crate) fn by_hand(address: &str, bypass: Option<&str>) -> Self {
+        Self {
+            hosts: Self::host_of(address)
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+            by_hand: reqwest::Proxy::all(address)
+                .expect("a proxy address")
+                .no_proxy(bypass.and_then(reqwest::NoProxy::from_string)),
+        }
+    }
+
+    /// The host in a proxy's address, spelled as it is there, because the resolver is asked for
+    /// that spelling. It is never asked for an IP address, so an IPv6 one need not come out whole.
+    fn host_of(address: &str) -> Option<&str> {
+        let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let host = authority.rsplit('@').next()?.split(':').next()?;
+        (!host.is_empty()).then_some(host)
+    }
+
+    /// Adds the proxy a test gave by hand to `builder`.
+    #[cfg(test)]
+    pub(crate) fn configure(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        builder.proxy(self.by_hand.clone())
+    }
+}
+
+/// Whether a request for `host` that a proxy may carry must not be sent: a local name or address,
+/// or a name with any local address, because the proxy picks which one it connects to. A name this
+/// computer cannot resolve is not refused, because behind a proxy only the proxy may know it.
+pub(crate) async fn refuses_host(host: &str) -> bool {
+    refuses_host_when(host, look_up(host.to_owned())).await
+}
+
+async fn refuses_host_when(
+    host: &str,
+    addresses: impl Future<Output = io::Result<Vec<SocketAddr>>>,
+) -> bool {
+    is_local_host(host)
+        || addresses
+            .await
+            .is_ok_and(|addresses| addresses.iter().any(is_local))
+}
+
+/// The addresses the system gives for `host`. The lookup itself cannot be ended, so it runs on a
+/// thread of its own and the caller can stop waiting for it.
+async fn look_up(host: String) -> io::Result<Vec<SocketAddr>> {
+    tokio::task::spawn_blocking(move || {
+        (host.as_str(), 0_u16)
+            .to_socket_addrs()
+            .map(Iterator::collect)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+fn is_local(address: &SocketAddr) -> bool {
+    is_local_host(&address.ip().to_string())
+}
+
+/// Resolves host names through the system and drops every address that names this computer or a
+/// private network: a public name that resolves only there is refused where the connection is
+/// made. The release lookup and downloads of the larp from a person's repository connect through
+/// it. Behind a proxy the resolver is asked for the proxy's own host, which is reachable however
+/// it resolves, and for a host `NO_PROXY` sends straight; the link's host itself is judged before
+/// the request instead.
+#[derive(Debug, Clone)]
+pub(crate) struct PublicResolver {
+    /// The hosts that resolve without the public check.
+    proxies: Vec<String>,
+}
+
+impl PublicResolver {
+    /// The resolver for requests that may go through `proxy`: its hosts resolve however they name
+    /// this computer or a private network, and every other host is checked.
+    pub(crate) fn behind(proxy: Option<&Proxy>) -> Self {
+        Self {
+            proxies: proxy.map_or_else(Vec::new, |proxy| proxy.hosts.clone()),
+        }
+    }
+}
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        let is_proxy = self
+            .proxies
+            .iter()
+            .any(|proxy| proxy.eq_ignore_ascii_case(&host));
+        Box::pin(async move {
+            let refused = |detail: String| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(io::Error::new(ErrorKind::PermissionDenied, detail))
+            };
+            if !is_proxy && is_local_host(&host) {
+                return Err(refused(
+                    "the host names this computer or a private network".to_owned(),
+                ));
+            }
+            let looked = look_up(host)
+                .await
+                .map_err(|error| refused(error.to_string()))?;
+            if is_proxy {
+                return Ok(Box::new(looked.into_iter()) as reqwest::dns::Addrs);
+            }
+            let public: Vec<SocketAddr> = looked
+                .into_iter()
+                .filter(|address| !is_local(address))
+                .collect();
+            if public.is_empty() {
+                return Err(refused(
+                    "the host only resolves to this computer or a private network".to_owned(),
+                ));
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -430,6 +586,7 @@ pub(crate) fn fetch_unpinned(
         sums: build.sums.as_ref(),
         size: build.size,
         sha256: None,
+        own_source: build.own_source,
         kind: build.archive.kind(),
         // At least the archive itself; a disk that fills while unpacking says so then.
         unpacked_size: build.size,
@@ -527,6 +684,8 @@ struct Job<'a> {
     size: u64,
     /// What the download has to prove; nothing for an [`Unpinned`] build.
     sha256: Option<Sha256>,
+    /// Whether this is the larp from a person's repository link, whose hosts are checked.
+    own_source: bool,
     kind: Kind,
     unpacked_size: u64,
 }
@@ -541,6 +700,7 @@ impl Package {
             sums: None,
             size: self.size,
             sha256: Some(self.sha256),
+            own_source: false,
             kind: self.kind.clone(),
             unpacked_size: self.unpacked_size,
         }
@@ -881,7 +1041,7 @@ pub enum FetchError {
     },
     #[error("{address} answered with HTTP status {status}")]
     Status { address: String, status: u16 },
-    #[error("{address} is not an HTTPS address")]
+    #[error("{address} is not an HTTPS address to a public host")]
     NotHttps { address: String },
     #[error("{address} sends {}, expected {expected} bytes", found.map_or_else(|| "another size".to_owned(), |found| format!("{found} bytes")))]
     WrongSize {

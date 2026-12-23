@@ -268,7 +268,7 @@ impl Saves {
         let Some(newest) = list.first().filter(|newest| {
             newest.kind == Kind::BeforeVersion
                 && newest.private == self.is_private()
-                && newest.build == *build
+                && newest.build.same_as(build)
         }) else {
             return Ok(false);
         };

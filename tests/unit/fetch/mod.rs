@@ -65,6 +65,7 @@ fn quick(door: SocketAddr) -> Conduct {
         pauses: [Duration::from_millis(1), Duration::from_millis(2)],
         report_every: Duration::ZERO,
         door: Some(door),
+        proxy: None,
     }
 }
 

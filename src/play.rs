@@ -33,6 +33,8 @@ use std::thread;
 
 #[cfg(target_os = "linux")]
 use sixstar::engine::audio::{Reach, Way};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::builds;
 #[cfg(target_os = "linux")]
 use sixstar::engine::fetch::Cancel;
 #[cfg(target_os = "linux")]
@@ -60,7 +62,7 @@ use sixstar::engine::sandbox::{self, Breach};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
-use sixstar::engine::setup::{Event, FilesError, Host, Ready};
+use sixstar::engine::setup::{Event, Host, Ready};
 #[cfg(target_os = "linux")]
 use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
 #[cfg(any(target_os = "linux", windows))]
@@ -219,16 +221,16 @@ fn play_until(planned: &Planned, wait: impl FnOnce(Game) -> Outcome) -> Result<u
 }
 
 /// The files of the next start before a fallback to the version before: larp's official release
-/// for the card, or the build the settings saved in larp's place, as it lies whole in
-/// `data_folder`.
+/// for the card, the build the settings saved in larp's place, or the larp of the repository the
+/// person named, as it lies whole in `data_folder`.
 #[cfg(target_os = "linux")]
 fn chosen_files(
     updates: &Updates,
     card: Option<&Card>,
     settings: &Settings,
     data_folder: &Path,
-) -> Result<Files, FilesError> {
-    Files::for_start_chosen(updates, card, settings, data_folder)
+) -> Result<Files, builds::StartError> {
+    builds::start_files(updates, card, settings, data_folder)
 }
 
 /// What larp is started with, from the settings with the bench's changes over them. Downloads
@@ -384,7 +386,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
         mut missing,
     } = chosen;
     let older = if play && bench.is_none() && missing > 0 {
-        Files::for_start_before(&updates, card.as_ref(), &settings, state.data_folder())
+        builds::start_files_before(&updates, card.as_ref(), &settings, state.data_folder())
     } else {
         None
     };
@@ -551,7 +553,7 @@ fn fall_back_to_older(
     data_folder: &Path,
     files: &mut Files,
     missing: &mut u64,
-    older: Option<Result<Files, setup::FilesError>>,
+    older: Option<Result<Files, builds::StartError>>,
 ) -> bool {
     if *missing == 0 {
         return false;
@@ -834,6 +836,7 @@ mod tests {
     use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, NamespaceRule, Problem};
     use sixstar::engine::launch::KeptAwake;
     use sixstar::engine::list::{Choice, Larp, Preset, Size, Source, System, When};
+    use sixstar::engine::setup::FilesError;
     use sixstar::engine::state::SourcePart;
     use sixstar::engine::watch::{Crash, Ending};
 
@@ -1363,6 +1366,7 @@ mod tests {
                 id: Some("fast".to_owned()),
                 name: "Fast".to_owned(),
                 version: "v1".to_owned(),
+                repository: None,
             }
         );
         let prepared = fixture.path(&format!("data/tools/.setup/makers/{FAST}/v1/bin/run.exe"));
@@ -2414,10 +2418,10 @@ mod tests {
         settings.build = Some("fast".to_owned());
         assert_eq!(
             files(&settings),
-            Err(FilesError::BuildNotInstalled {
+            Err(builds::StartError::Files(FilesError::BuildNotInstalled {
                 id: "fast".to_owned(),
                 name: Some("Fast".to_owned()),
-            })
+            }))
         );
         settings.warned_sources = proof.warned_sources;
         let chosen = files(&settings).expect("Fast in larp's place");
@@ -2470,20 +2474,24 @@ mod tests {
         settings.build = Some("gone".to_owned());
         assert_eq!(
             chosen_files(&updates, None, &settings, &data).map(|files| files.build),
-            Err(sixstar::engine::setup::FilesError::BuildNotInstalled {
-                id: "gone".to_owned(),
-                name: None,
-            })
+            Err(builds::StartError::Files(
+                sixstar::engine::setup::FilesError::BuildNotInstalled {
+                    id: "gone".to_owned(),
+                    name: None,
+                }
+            ))
         );
         settings.build = Some("fast".to_owned());
         std::fs::remove_dir_all(data.join(format!("tools/maker-{FAST}")))
             .expect("remove Fast's files");
         assert_eq!(
             chosen_files(&updates, None, &settings, &data).map(|files| files.build),
-            Err(sixstar::engine::setup::FilesError::BuildNotInstalled {
-                id: "fast".to_owned(),
-                name: Some("Fast".to_owned()),
-            })
+            Err(builds::StartError::Files(
+                sixstar::engine::setup::FilesError::BuildNotInstalled {
+                    id: "fast".to_owned(),
+                    name: Some("Fast".to_owned()),
+                }
+            ))
         );
     }
 

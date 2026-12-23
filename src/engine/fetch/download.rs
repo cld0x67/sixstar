@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::{self, Runtime};
 
 use super::record::{Sha256, sha256_of};
-use super::{Conduct, FetchError, Job, Places, Reporter, Step, on_disk, system};
+use super::{
+    Conduct, FetchError, Job, Places, PublicResolver, Reporter, Step, on_disk, refuses_host, system,
+};
+use crate::engine::list::is_local_host;
 
 const MOST_REDIRECTS: usize = 10;
 /// A try that brought this much makes the tries count from the start again, so a line that drops
@@ -41,9 +44,11 @@ pub(super) fn download(
         conduct,
         job,
         reporter,
-        network: Network::new(conduct).map_err(|detail| FetchError::NoConnection {
-            address: job.addresses.join(", "),
-            detail,
+        network: Network::new(conduct, job.own_source).map_err(|detail| {
+            FetchError::NoConnection {
+                address: job.addresses.join(", "),
+                detail,
+            }
         })?,
         part,
     };
@@ -227,7 +232,15 @@ impl Loading<'_, '_> {
             address: address.to_owned(),
         })?;
         for _ in 0..=MOST_REDIRECTS {
-            if !self.conduct.allows(&url) {
+            let allowed = self.network.wait(
+                self.reporter,
+                self.conduct.silence,
+                self.conduct
+                    .allows(&url, self.job.own_source, self.network.behind_proxy),
+            )?;
+            // Only a name's lookup can run out of time, and that name is one this computer
+            // cannot resolve.
+            if allowed == Some(false) {
                 return Err(FetchError::NotHttps {
                     address: url.to_string(),
                 });
@@ -334,7 +347,12 @@ impl Loading<'_, '_> {
 }
 
 impl Conduct {
-    fn allows(&self, url: &Url) -> bool {
+    /// Whether a request may go to `url`. The test door's stand-in server is always allowed.
+    /// For the larp of a person's repository (`own_source`), `https` only, a local host is
+    /// refused before the request and, behind a proxy (`behind_proxy`), a host that this computer
+    /// looks up to any local address too. Any other download needs `https` and gets no address
+    /// check of ours.
+    async fn allows(&self, url: &Url, own_source: bool, behind_proxy: bool) -> bool {
         #[cfg(test)]
         if let Some(door) = self.door
             && url.scheme() == "http"
@@ -342,7 +360,20 @@ impl Conduct {
         {
             return true;
         }
-        url.scheme() == "https"
+        if url.scheme() != "https" {
+            return false;
+        }
+        if !own_source {
+            return true;
+        }
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        !if behind_proxy {
+            refuses_host(host).await
+        } else {
+            is_local_host(host)
+        }
     }
 }
 
@@ -380,10 +411,12 @@ struct Network {
     client: Client,
     /// Empty only while the value is dropped.
     runtime: Option<Runtime>,
+    /// Whether requests may go through a proxy: the link's host is then judged before each one.
+    behind_proxy: bool,
 }
 
 impl Network {
-    fn new(conduct: &Conduct) -> Result<Self, String> {
+    fn new(conduct: &Conduct, own_source: bool) -> Result<Self, String> {
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -393,15 +426,27 @@ impl Network {
             ACCEPT_ENCODING,
             reqwest::header::HeaderValue::from_static("identity"),
         )]);
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(redirect::Policy::none())
             .connect_timeout(conduct.connect)
-            .default_headers(headers)
-            .build()
-            .map_err(detail_of)?;
+            .default_headers(headers);
+        #[cfg(test)]
+        if let Some(proxy) = &conduct.proxy {
+            builder = proxy.configure(builder);
+        }
+        #[cfg(test)]
+        let proxy = conduct.proxy.clone();
+        #[cfg(not(test))]
+        let proxy = super::Proxy::from_environment();
+        let proxy = proxy.filter(|_| own_source);
+        if own_source {
+            builder = builder.dns_resolver(PublicResolver::behind(proxy.as_ref()));
+        }
+        let client = builder.build().map_err(detail_of)?;
         Ok(Self {
             client,
             runtime: Some(runtime),
+            behind_proxy: proxy.is_some(),
         })
     }
 

@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use sixstar::engine::builds;
 use sixstar::engine::fetch::Cancel;
 use sixstar::engine::find::join::{self, Originals};
 use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
@@ -160,9 +161,8 @@ fn choose(
         |_| {},
     );
     let updates = started.map_err(|error| error.to_string())?;
-    let files =
-        Files::for_start_chosen(&updates, card, settings.build.as_deref(), &settings.sources)
-            .map_err(|error| error.to_string())?;
+    let files = builds::start_files(&updates, card, &settings, state.data_folder())
+        .map_err(|error| error.to_string())?;
     let missing = setup::still_to_download(state.data_folder(), &files);
     Ok(Chosen {
         state,
@@ -184,7 +184,12 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         mut missing,
     } = chosen;
     let older = if play && missing > 0 {
-        Files::for_start_before(&updates, report.card.as_ref(), &settings.sources)
+        builds::start_files_before(
+            &updates,
+            report.card.as_ref(),
+            &settings,
+            state.data_folder(),
+        )
     } else {
         None
     };
