@@ -11,10 +11,11 @@ use std::time::SystemTime;
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 
 use crate::engine::list::{Fault, Setting};
+use crate::engine::update::LauncherOffer;
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
-    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, PageView, PartView, PresetFormKind,
-    RunView, SectionView, SettingsView, SourcesView, SpotView,
+    GraphicsControlKind, GraphicsRowKind, GraphicsRowView, LauncherOfferView, PageView, PartView,
+    PresetFormKind, RunView, SectionView, SettingsView, SourcesView, SpotView,
 };
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
@@ -278,19 +279,49 @@ fn show_unsaved(view: &SettingsView<'_>, screen: &Screen) {
 
 /// The newer launcher on the Updates page.
 fn show_new_launcher(view: &SettingsView<'_>, launcher: Option<&NewLauncher>) {
-    let (action, name) = match launcher.map(|launcher| launcher.action) {
-        None | Some(LauncherAction::None) => (SharedString::new(), ""),
-        Some(LauncherAction::Get(size)) => (words::download(size).into(), words::DOWNLOAD_NAME),
-        Some(LauncherAction::Cancel) => ("CANCEL".into(), words::CANCEL_DOWNLOAD_NAME),
+    let (action, name, cancels, relaunches) = match launcher.map(|launcher| &launcher.action) {
+        None | Some(LauncherAction::None) => (SharedString::new(), "", false, false),
+        Some(LauncherAction::Get(offer)) => {
+            view.set_new_launcher_offer(offer_view(offer));
+            (
+                words::download(offer.size).into(),
+                words::DOWNLOAD_NAME,
+                false,
+                false,
+            )
+        }
+        Some(LauncherAction::Cancel) => ("CANCEL".into(), words::CANCEL_DOWNLOAD_NAME, true, false),
+        Some(LauncherAction::Relaunch) => {
+            (words::RELAUNCH.into(), words::RELAUNCH_NAME, false, true)
+        }
     };
     view.set_new_launcher(text(launcher.map(|launcher| launcher.sentence.as_str())));
     view.set_new_launcher_line(text(launcher.and_then(|launcher| launcher.line.as_deref())));
     view.set_new_launcher_failed(launcher.is_some_and(|launcher| launcher.failed));
     view.set_new_launcher_action(action);
     view.set_new_launcher_name(name.into());
-    view.set_new_launcher_cancels(
-        launcher.is_some_and(|launcher| launcher.action == LauncherAction::Cancel),
-    );
+    view.set_new_launcher_cancels(cancels);
+    view.set_new_launcher_relaunches(relaunches);
+    view.set_new_launcher_enabled(launcher.is_none_or(|launcher| launcher.enabled));
+}
+
+fn offer_view(offer: &LauncherOffer) -> LauncherOfferView {
+    LauncherOfferView {
+        serial: offer.serial.to_string().into(),
+        version: offer.version.as_str().into(),
+        size: offer.size.to_string().into(),
+        sha256: offer.sha256.to_string().into(),
+    }
+}
+
+/// The offer a pressed Download button was drawn for, as [`offer_view`] handed it over.
+fn pressed_offer(view: &LauncherOfferView) -> Option<LauncherOffer> {
+    Some(LauncherOffer {
+        serial: view.serial.parse().ok()?,
+        version: view.version.to_string(),
+        size: view.size.parse().ok()?,
+        sha256: view.sha256.parse().ok()?,
+    })
 }
 
 /// `sandboxed` on Linux, the one system whose sandbox shows the game extra folders.
@@ -727,8 +758,26 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
         }
     });
     view.on_check_updates(with(|| Event::CheckUpdates));
-    view.on_get_launcher(with(|| Event::GetLauncher));
+    view.on_get_launcher({
+        let report = Rc::clone(report);
+        move |offer| {
+            if let Some(offer) = pressed_offer(&offer) {
+                report(Event::GetLauncher(offer));
+            }
+        }
+    });
     view.on_cancel_launcher(with(|| Event::CancelLauncher));
+    view.on_relaunch({
+        let report = Rc::clone(report);
+        let window = window.as_weak();
+        move || {
+            // What was typed is handed over before the launcher decides whether the window can go.
+            if let Some(window) = window.upgrade() {
+                window.leave_for_close();
+            }
+            report(Event::Relaunch);
+        }
+    });
     view.on_pick_build(index(Event::PickProton));
     view.on_remove_variable(index(Event::RemoveVariable));
     view.on_remove_extra_folder(index(Event::RemoveExtraFolder));
