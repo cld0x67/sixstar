@@ -398,12 +398,12 @@ impl Worker {
         self.keep(&mut settings);
         let computer = self.computer();
         let private = settings.uses_private_saves(&data, title);
+        #[cfg(target_os = "linux")]
+        let build = crate::engine::builds::saves_build_id(&settings, &data);
+        #[cfg(not(target_os = "linux"))]
+        let build = settings.build.clone();
         let set = SetKey {
-            build: if private {
-                settings.build.clone()
-            } else {
-                None
-            },
+            build: if private { build } else { None },
             data,
             folder: judged.game_folder.clone(),
             exe: judged.game_exe.clone(),

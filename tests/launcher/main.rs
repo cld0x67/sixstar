@@ -47,6 +47,8 @@ mod rest;
 mod search;
 #[cfg(target_os = "linux")]
 mod settings;
+#[cfg(target_os = "linux")]
+mod sources;
 #[cfg(windows)]
 #[path = "../support/stand_in.rs"]
 mod stand_in;

@@ -642,8 +642,28 @@ fn offer_view(offer: &Offer) -> OfferView {
         notes,
         size,
         waits,
+        cancels,
+        source_larp,
         problem,
     } = offer;
+    let (install, install_name) = if *waits {
+        (SharedString::new(), SharedString::new())
+    } else if *cancels {
+        (
+            words::LARP_CANCEL.into(),
+            words::larp_cancel_name(version).into(),
+        )
+    } else if *source_larp {
+        (
+            words::larp_source_get(*size).into(),
+            words::larp_source_get_name(version).into(),
+        )
+    } else {
+        (
+            words::build_install(false, Some(*size)).into(),
+            printable(&words::install_name(*what, version)).into(),
+        )
+    };
     OfferView {
         larp: *what == Offered::Larp,
         version: version.into(),
@@ -653,12 +673,8 @@ fn offer_view(offer: &Offer) -> OfferView {
         } else {
             printable(notes).into()
         },
-        install: if *waits {
-            SharedString::new()
-        } else {
-            words::build_install(false, Some(*size)).into()
-        },
-        install_name: printable(&words::install_name(*what, version)).into(),
+        install,
+        install_name,
         problem: pages::text(problem.as_deref()),
     }
 }
