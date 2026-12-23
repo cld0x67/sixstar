@@ -368,7 +368,8 @@ fn import_changes_only_the_single_changes_and_counts_what_it_left_out() {
         }
     }
 
-    // Files that are not usable settings files change nothing and say so.
+    // Files that are not usable settings files change nothing and say so. No two in a row say the
+    // same, so each answer is waited for.
     let before = home.settings();
     let large = home.root.join("large.ini");
     fs::write(&large, vec![b'a'; export::MAX_BYTES + 1]).expect("write the large file");
@@ -387,12 +388,12 @@ fn import_changes_only_the_single_changes_and_counts_what_it_left_out() {
             "That file isn't a settings file. Nothing changed.",
         ),
         (
-            other.as_path(),
-            "That file isn't a settings file. Nothing changed.",
-        ),
-        (
             missing.as_path(),
             "Couldn't read that file. Nothing changed.",
+        ),
+        (
+            other.as_path(),
+            "That file isn't a settings file. Nothing changed.",
         ),
     ] {
         run.handle(Event::ImportPath(path.to_string_lossy().into_owned()));
