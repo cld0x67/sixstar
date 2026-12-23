@@ -47,7 +47,9 @@ export component AppWindow inherits Window {
     private property <bool> opening-started;
     private property <bool> opening-skipped;
     private property <bool> awaits-first-draw;
-    private property <float> clock: self.opening-started ? 173 : 0;
+    /// The clock's first frame, before the mark starts to draw: `ENTRANCE` in `src/ui/loom.rs`.
+    private property <float> entrance: -24;
+    private property <float> clock: self.opening-started ? 173 : self.entrance;
     private property <bool> opened: Opening.finished || self.opening-skipped || self.clock >= 173;
     private property <float> phase: self.opened ? 190 : Opening.phase(self.clock);
     private property <bool> capturing;
@@ -65,7 +67,7 @@ export component AppWindow inherits Window {
     private property <float> stage-left: self.around-weave
         ? max(0, floor((self.stage-width - self.stage-height) / 2 + self.stage-top)) : 0;
 
-    animate clock { duration: 2883ms; easing: linear; }
+    animate clock { duration: 3283ms; easing: linear; }
 
     /// Puts `text` on the clipboard.
     public function copy-text(text: string) {
@@ -177,7 +179,7 @@ export component AppWindow inherits Window {
         triggered => {
             if (!Opening.can-open()) {
                 root.opening-skipped = true;
-            } else if (root.clock >= 0) {
+            } else if (root.clock >= root.entrance) {
                 root.opening-started = true;
                 // Timers run before the desktop has the window, and its first frame can take
                 // hundreds of milliseconds more. Without motion the clock stands at its end

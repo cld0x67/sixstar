@@ -32,6 +32,8 @@ const SNAPSHOT_PIXELS: u64 = 36_000_000;
 // While the zoom is this fast, its shutter and its focus soften every edge by more than a
 // drawn pixel, so a larger window draws no more pixels than one of the launcher's own size.
 const PUSH: Range<f32> = 164.0..180.0;
+// The clock's first frame, as `entrance` in `ui/app.slint`: the frame of the mark begins at 11.
+const ENTRANCE: f32 = -24.;
 const PUSH_PIXELS: f32 = 1000. * 680.;
 const LONGEST_SIDE: f32 = 3840.;
 const GRID: u32 = 720;
@@ -178,8 +180,12 @@ struct Pose {
 
 impl Pose {
     fn at(t: f32) -> Self {
-        let gather = ease(t, 3., 21.);
-        let v = 1. - ((t + 1.3) / 22.3).clamp(0., 1.);
+        // The star hangs large and turning before it rushes to its seat.
+        let gather = ease(t, -9., 21.);
+        let u = ((t - ENTRANCE) / (21. - ENTRANCE)).clamp(0., 1.);
+        let rush = ease(u.powf(1.5), 0., 1.);
+        let drift = (1. - u).mul_add(u - 1., 1.);
+        let v = 0.1_f32.mul_add(-drift, 0.9_f32.mul_add(-rush, 1.));
         let leave = ease(t, 83., 108.);
         let x = (t - 83.).clamp(0., 65.);
         let turn = if x <= 12. {
@@ -195,8 +201,8 @@ impl Pose {
         let seat_x = cubic(gather, 0., 0., 8.2547, 80.51);
         let seat_y = cubic(gather, 0., 2., 30.9818, 65.96);
         let centre_y = cubic(leave, seat_y, 69.96, -51., -57.);
-        let radius = 78.57 * (566.0_f32 / 78.57).powf(v.powf(1.85));
-        let angle = (32. * v).mul_add(-v, -30.) + 510. * turn / 53.;
+        let radius = 78.57 * (500.0_f32 / 78.57).powf(v);
+        let angle = (60. * v).mul_add(-v, -30.) + 510. * turn / 53.;
         Self {
             x: cubic(leave, seat_x, 95.51, 20., 0.),
             y: ease(t, 154., 172.).mul_add(36., pull.mul_add(21., centre_y)),

@@ -103,8 +103,9 @@ fn settled(screen: &Screen, (width, height): (u16, u16)) -> Picture {
     .expect("draw the settled window")
 }
 
+/// When `frame` of the opening is drawn: its clock starts 24 frames before frame 0.
 fn at(frame: u64) -> Duration {
-    Duration::from_millis((frame * 1000 + 30) / 60)
+    Duration::from_millis(((frame + 24) * 1000 + 30) / 60)
 }
 
 #[test]
@@ -134,6 +135,7 @@ fn the_weave_cools_then_stays_blue_above_six_white_stars_and_through_the_push() 
         thread::spawn(move || {
             let what = format!("{width}x{height}");
             let opened = Opened::opening(&screens::found(), (width, height));
+            let bare = opened.headless.picture(width, height);
             let mut elapsed = Duration::ZERO;
             let mut frame = |number| {
                 opened
@@ -142,7 +144,6 @@ fn the_weave_cools_then_stays_blue_above_six_white_stars_and_through_the_push() 
                 elapsed = at(number);
                 opened.headless.picture(width, height)
             };
-            let bare = frame(0);
             assert_eq!(opened.words(), Vec::<String>::new(), "{what}: at first");
             assert!(opened.controls().is_empty() && opened.places().is_empty());
             assert_eq!(bare.pixel(60, 40), DARK);
@@ -254,12 +255,12 @@ fn six_successive_bottom_tips_release_a_star_every_seventy_milliseconds() {
     let mut previous = 0;
     // Positions 30 ms into each flight on the 680-high stage, away from the weave.
     for (millis, x, y) in [
-        (1624, 472, 408),
-        (1694, 475, 397),
-        (1764, 491, 400),
-        (1834, 514, 379),
-        (1904, 538, 378),
-        (1974, 560, 378),
+        (2024, 472, 408),
+        (2094, 475, 397),
+        (2164, 491, 400),
+        (2234, 514, 379),
+        (2304, 538, 378),
+        (2374, 560, 378),
     ] {
         opened
             .headless
