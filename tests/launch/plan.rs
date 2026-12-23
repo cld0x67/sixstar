@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
+use sixstar::engine::builds;
 use sixstar::engine::find::Character;
 use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
 use sixstar::engine::launch::{Fence, Isolation, PlanError, Start, Switch};
@@ -2045,4 +2046,69 @@ fn a_build_at_each_layout_starts_with_larps_arguments_and_variables() {
         );
         assert_eq!(start.isolation, official.isolation, "{executable}");
     }
+}
+
+/// The run log names a larp from the person's repository only when the program this start
+/// prepared is that larp's own prepared program.
+#[test]
+fn the_run_log_names_a_repository_larp_only_when_its_program_starts() {
+    let fixture = Fixture::new();
+    let link = "https://forge.example/maker/larp";
+    let build = builds::larp_build(link).expect("a repository link");
+    let source = builds::Source::of(&build);
+    let key = source.key();
+    let folder = fixture.path(&format!("data/tools/maker-{key}/v2.0.0"));
+    fs::create_dir_all(folder.join("files/bin")).expect("the fork's files");
+    fs::write(folder.join("files/bin/larp.exe"), b"MZ").expect("the fork's program");
+    fs::write(
+        folder.join("record.json"),
+        r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":"Zip","entries":[]}"#,
+    )
+    .expect("the version's record");
+    fs::write(
+        fixture.path(&format!("data/tools/maker-{key}/.installed.json")),
+        serde_json::json!({
+            "source": source,
+            "version": "v2.0.0",
+            "published": 1,
+            "fraction": "",
+            "alternate": false,
+            "sha256": "0".repeat(64),
+        })
+        .to_string(),
+    )
+    .expect("the installed record");
+    let mut settings = sound_off();
+    settings
+        .sources
+        .set_larp_repository(link)
+        .expect("a repository link");
+    settings.confirm_larp(&build);
+
+    // The fixture's prepared program is the official larp's: nothing claims the repository larp.
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    assert_eq!(start.larp_log, None);
+
+    // The repository larp's prepared program: the run log starts with its link and version.
+    let ready = Ready {
+        larp_exe: fixture.path(&format!(
+            "data/tools/.setup/makers/{key}/v2.0.0/bin/larp.exe"
+        )),
+        ..fixture.ready()
+    };
+    let joined = fixture.joined();
+    let start = fixture
+        .plan_with(
+            &settings,
+            None,
+            &[],
+            &ready,
+            &joined,
+            crate::fixture::PROCESSORS,
+        )
+        .expect("a start");
+    assert_eq!(
+        start.larp_log.as_deref(),
+        Some("sixstar: larp from https://forge.example/maker/larp, version v2.0.0")
+    );
 }

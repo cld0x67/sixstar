@@ -9,11 +9,11 @@ use reqwest::{Client, StatusCode, redirect};
 use serde::Deserialize;
 use tokio::runtime::{self, Runtime};
 
-use super::{LookupError, Release, Source};
+use super::{Found, LookupError, Mark, Release, Source};
 use crate::engine::fetch::{
     Archive, Asset, Cancel, Download, MAX_TEXT, Split, Sums, is_plain_name,
 };
-use crate::engine::list::{Build, Date};
+use crate::engine::list::{self, Build, CardMaker, Date, System};
 
 /// The host whose repositories keep their releases at an API host of their own; every other host
 /// is taken for a Forgejo or Gitea that keeps them below `/api/v1`.
@@ -70,10 +70,33 @@ impl Pace {
     }
 }
 
-/// The newest release of the build's repository that its maker does not call a test release.
-pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Release, LookupError> {
+/// What a release's files are chosen as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Select {
+    /// The signed list's build: its one archive asset, or the parts its selector names.
+    List,
+    /// The larp from the person's repository: its one file by name for this system and card maker.
+    Larp {
+        system: System,
+        maker: Option<CardMaker>,
+    },
+}
+
+/// The newest release of a build of the signed list that its maker does not call a test release.
+pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Found, LookupError> {
+    newest_for(pace, build, Select::List, cancel)
+}
+
+/// The newest release of the repository that its maker does not call a test release, with its
+/// file chosen as `select` says.
+pub(crate) fn newest_for(
+    pace: &Pace,
+    build: &Build,
+    select: Select,
+    cancel: &Cancel,
+) -> Result<Found, LookupError> {
     let repository = &build.repository;
-    let releases = releases_of(repository).ok_or_else(|| LookupError::Repository {
+    let releases = releases_of(repository, select).ok_or_else(|| LookupError::Repository {
         repository: repository.clone(),
     })?;
     let address = pace.address(releases);
@@ -142,7 +165,12 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
         archive,
         download,
         sums,
-    } = package(&release, build).map_err(|unfit| {
+        mark,
+    } = match select {
+        Select::List => package(&release, build),
+        Select::Larp { system, maker } => larp_package(&release, system, maker),
+    }
+    .map_err(|unfit| {
         let (build, repository, version) = (
             build.name.clone(),
             repository.clone(),
@@ -163,6 +191,9 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             Unfit::Sums => unreadable(format!(
                 "the release {version:?} has no single {SUMS} of 1 to {MAX_TEXT} bytes"
             )),
+            Unfit::Address(name) => unreadable(format!(
+                "the release {version:?} names {name:?} at an address the launcher does not take"
+            )),
         }
     })?;
     if !(1..=MAX_SIZE).contains(&size) {
@@ -170,41 +201,52 @@ pub(crate) fn newest(pace: &Pace, build: &Build, cancel: &Cancel) -> Result<Rele
             "the archive {asset:?} has {size} bytes"
         )));
     }
-    Ok(Release {
-        published,
-        fraction,
-        asset,
-        size,
-        source: Source::of(build).key(),
-        download,
-        sums,
-        archive,
-        version: release.tag_name,
+    Ok(Found {
+        release: Release {
+            published,
+            fraction,
+            asset,
+            size,
+            source: Source::of(build).key(),
+            download,
+            sums,
+            archive,
+            version: release.tag_name,
+        },
+        mark,
     })
 }
 
 /// The address of the repository's release list: `https://<host>/<owner>/<name>` as the list
-/// names it.
-fn releases_of(repository: &str) -> Option<String> {
+/// names it. The larp from a person's repository asks for a full page of releases.
+fn releases_of(repository: &str, select: Select) -> Option<String> {
     let (host, path) = repository.strip_prefix("https://")?.split_once('/')?;
     let (owner, name) = path.split_once('/')?;
     if owner.is_empty() || name.is_empty() || name.contains('/') {
         return None;
     }
-    Some(if host.eq_ignore_ascii_case(GITHUB) {
-        format!("{GITHUB_API}/{owner}/{name}/releases")
+    let github = host.eq_ignore_ascii_case(GITHUB);
+    let query = match select {
+        Select::List => "",
+        Select::Larp { .. } if github => "?per_page=30",
+        Select::Larp { .. } => "?limit=30",
+    };
+    Some(if github {
+        format!("{GITHUB_API}/{owner}/{name}/releases{query}")
     } else {
-        format!("https://{host}/{FORGE_API}/{owner}/{name}/releases")
+        format!("https://{host}/{FORGE_API}/{owner}/{name}/releases{query}")
     })
 }
 
-/// The release's one archive for the build, and the list its maker published to check it with.
+/// The release's chosen file, and the list its maker published to check it with.
 struct Package {
     asset: String,
     size: u64,
     archive: Archive,
     download: Download,
     sums: Option<Sums>,
+    /// What the API said about the chosen file.
+    mark: Mark,
 }
 
 /// Why a release gives no package.
@@ -214,6 +256,82 @@ enum Unfit {
     SeveralArchives(Vec<String>),
     /// It names a list of sums that cannot be read, or two.
     Sums,
+    /// Its chosen archive is not at an address the launcher takes.
+    Address(String),
+}
+
+/// Whether larp's release names `name` as its full package for `system` and a card of `maker`.
+fn larp_asset(name: &str, system: System, maker: Option<CardMaker>) -> bool {
+    match (system, maker) {
+        (System::Linux, _) => name.starts_with("larp-") && name.ends_with("-linux-FULL.zip"),
+        (System::Windows, Some(CardMaker::Nvidia)) => name.ends_with("-windows-FULL.zip"),
+        (System::Windows, Some(CardMaker::Amd)) => name.ends_with("-amd-FULL.zip"),
+        (System::Windows, Some(CardMaker::Intel)) => name.ends_with("-arc-FULL.zip"),
+        (System::Windows, None | Some(CardMaker::Apple)) | (System::MacOs, _) => false,
+    }
+}
+
+/// Whether `address` is the local stand-in server a test build's requests go through.
+#[cfg(test)]
+fn test_door_address(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, path)) = rest.split_once('/') else {
+        return false;
+    };
+    !path.is_empty()
+        && port
+            .parse::<u16>()
+            .is_ok_and(|number| number != 0 && number.to_string() == port)
+}
+
+#[cfg(not(test))]
+fn test_door_address(_address: &str) -> bool {
+    false
+}
+
+/// Whether `address` is the HTTPS address of a file the launcher takes a download from: a test
+/// build also takes the local stand-in server, the door its requests go through.
+fn takes_address(address: &str) -> bool {
+    list::is_address(address) || test_door_address(address)
+}
+
+/// The release's one full larp package for `system` and a card of `maker`, at an address the
+/// launcher takes. Its maker's sums list is not used: the file is chosen by name alone.
+fn larp_package(
+    release: &RawRelease,
+    system: System,
+    maker: Option<CardMaker>,
+) -> Result<Package, Unfit> {
+    let mut found = release
+        .assets
+        .iter()
+        .filter(|asset| larp_asset(&asset.name, system, maker));
+    match (found.next(), found.next()) {
+        (Some(one), None) => {
+            if !takes_address(&one.browser_download_url) {
+                return Err(Unfit::Address(one.name.clone()));
+            }
+            let (_, archive) = archive_of(&one.name).ok_or(Unfit::NoArchive)?;
+            Ok(Package {
+                asset: one.name.clone(),
+                size: one.size,
+                archive,
+                download: Download::Single(one.browser_download_url.clone()),
+                sums: None,
+                mark: one.mark(),
+            })
+        }
+        (None, _) => Err(Unfit::NoArchive),
+        (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
+            [first, second]
+                .into_iter()
+                .chain(found)
+                .map(|asset| asset.name.clone())
+                .collect(),
+        )),
+    }
 }
 
 fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
@@ -233,6 +351,13 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
             archive,
             download: Download::Split(split),
             sums,
+            mark: Mark {
+                id: None,
+                size,
+                digest: None,
+                updated: None,
+                created: None,
+            },
         });
     }
     let mut found = release.assets.iter().filter_map(|asset| {
@@ -254,6 +379,7 @@ fn package(release: &RawRelease, build: &Build) -> Result<Package, Unfit> {
             archive,
             download: Download::Single(one.browser_download_url.clone()),
             sums: sums_for(&release.assets, &one.name)?,
+            mark: one.mark(),
         }),
         (None, _) => Err(Unfit::NoArchive),
         (Some(first), Some(second)) => Err(Unfit::SeveralArchives(
@@ -415,9 +541,18 @@ struct RawRelease {
 
 #[derive(Deserialize)]
 struct RawAsset {
+    #[serde(default)]
+    id: Option<u64>,
     name: String,
     size: u64,
     browser_download_url: String,
+    /// GitHub's `digest`, as `sha256:<hex>`, where the host names one.
+    #[serde(default)]
+    digest: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
 impl RawAsset {
@@ -425,6 +560,16 @@ impl RawAsset {
         Asset {
             address: self.browser_download_url.clone(),
             size: self.size,
+        }
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            id: self.id,
+            size: self.size,
+            digest: self.digest.clone(),
+            updated: self.updated_at.clone(),
+            created: self.created_at.clone(),
         }
     }
 }

@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::graphics;
+use crate::engine::builds;
 use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
@@ -85,6 +86,10 @@ pub struct Start {
     /// larp's arguments after `--execute`, from the preset.
     pub larp_arguments: Vec<String>,
     pub log: PathBuf,
+    /// The line the run log starts with when the start runs a larp from the person's repository:
+    /// its link and version. `None` for the official larp, and never printed by [`Self`]'s
+    /// `Display`.
+    pub larp_log: Option<String>,
     pub data_folder: PathBuf,
     /// The folder everything above was checked in, which the start asks for once more.
     pub tools: Tools,
@@ -348,6 +353,18 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     // By its name alone, in the folder Proton starts in: `cmd /c` drops the quotes around a path
     // that holds `&`, `^` or `(` and then reads those as its own (measured 2026-12-13, GE-Proton11-17).
     let arguments = vec!["cmd".into(), "/c".into(), BATCH.into()];
+    // The line names the repository larp only when the program this start prepared is that
+    // larp's: a start that runs another program never claims it.
+    let larp_log = builds::larp_in_use(settings, inputs.data_folder)
+        .filter(|(_, installed)| {
+            builds::prepared_program(ready.tools.path(), installed) == ready.larp_exe
+        })
+        .map(|(build, installed)| {
+            format!(
+                "sixstar: larp from {}, version {}",
+                build.repository, installed.version
+            )
+        });
     Ok(Start {
         program: ready.umu_run.clone(),
         arguments,
@@ -357,6 +374,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         route: None,
         larp_arguments,
         log: inputs.log.to_owned(),
+        larp_log,
         data_folder: inputs.data_folder.to_owned(),
         tools: ready.tools.clone(),
         isolation,
