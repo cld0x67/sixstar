@@ -1475,6 +1475,9 @@ pub enum LookupError {
     /// it has no start on this system yet.
     #[error("{detail}")]
     Repository { repository: String, detail: String },
+    /// The address's host names this computer or a private network, so the lookup refuses it.
+    #[error("{address} names this computer or a private network")]
+    PrivateNetwork { address: String },
     #[error("no connection to {address}: {detail}")]
     NoConnection { address: String, detail: String },
     #[error("{address} answered with HTTP status {status}")]

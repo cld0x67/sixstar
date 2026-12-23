@@ -11,8 +11,8 @@ use tokio::runtime::{self, Runtime};
 
 use super::{Found, LookupError, Mark, Release, Source};
 use crate::engine::fetch::{
-    Archive, Asset, Cancel, Download, MAX_TEXT, Proxy, PublicResolver, Split, Sums, is_plain_name,
-    refuses_host,
+    Archive, Asset, Cancel, Download, MAX_TEXT, PRIVATE_NETWORK, Proxy, PublicResolver, Split,
+    Sums, is_plain_name, refuses_host,
 };
 use crate::engine::list::{self, Build, CardMaker, Date, System};
 
@@ -156,9 +156,8 @@ pub(crate) fn newest_for(
         && let Some(host) = url.host_str()
         && network.wait(cancel, refuses_host(host))? == Some(true)
     {
-        return Err(LookupError::Repository {
-            repository: repository.clone(),
-            detail: format!("{repository} names this computer or a private network"),
+        return Err(LookupError::PrivateNetwork {
+            address: address.clone(),
         });
     }
     let body = network.get(&address, cancel)?;
@@ -688,10 +687,8 @@ impl Network {
     fn get(&self, address: &str, cancel: &Cancel) -> Result<Vec<u8>, LookupError> {
         let work = async {
             let send = self.client.get(address).send().await;
-            let mut response = send.map_err(|error| LookupError::NoConnection {
-                address: address.to_owned(),
-                detail: detail_of(&error),
-            })?;
+            let mut response =
+                send.map_err(|error| connection_error(address, detail_of(&error)))?;
             if response.status() != StatusCode::OK {
                 return Err(LookupError::Status {
                     address: address.to_owned(),
@@ -750,6 +747,21 @@ impl Drop for Network {
     fn drop(&mut self) {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
+        }
+    }
+}
+
+/// Why a request to `address` failed: a host the resolver refused as this computer or a private
+/// network is [`LookupError::PrivateNetwork`], never a network that is down.
+pub(super) fn connection_error(address: &str, detail: String) -> LookupError {
+    if detail.contains(PRIVATE_NETWORK) {
+        LookupError::PrivateNetwork {
+            address: address.to_owned(),
+        }
+    } else {
+        LookupError::NoConnection {
+            address: address.to_owned(),
+            detail,
         }
     }
 }

@@ -212,6 +212,8 @@ impl Worker {
                         .waiting
                         .iter()
                         .any(|(waits, taken)| *waits == what && *taken == version),
+                    cancels: false,
+                    source_larp: false,
                     problem: (self.news.unsaved == Some(what))
                         .then(|| words::ANSWER_NOT_SAVED.to_owned()),
                     version,
@@ -377,7 +379,7 @@ impl Worker {
             .before
             .larp
             .and(next.larp)
-            .filter(|_| self.more.build.is_none())
+            .filter(|_| self.more.build.is_none() && self.link_for_start().is_none())
             .map(|larp| words::offer_taken(Offered::Larp, &larp.version));
         larp.or_else(|| {
             next.before
