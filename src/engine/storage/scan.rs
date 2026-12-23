@@ -42,10 +42,42 @@ pub(super) fn vanished(error: &io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
-/// Whether `folder` is a version folder: one with a readable record, or an unpacking that was cut
-/// off before its record was written.
-pub(super) fn is_version_folder(folder: &Path) -> bool {
-    fetch::record::read(folder).is_some() || fetch::record::is_cut_off(folder).unwrap_or(false)
+/// The record a complete version carries beside its files folder, as the fetch part writes it.
+const RECORD_FILE: &str = "record.json";
+/// The folder a version keeps its files in, beside its record.
+const FILES_FOLDER: &str = "files";
+
+/// What a folder below a package's or a maker's folder is, by its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VersionKind {
+    /// Its record reads: a complete version.
+    Complete,
+    /// It has no record file and a files folder: an unpacking that was cut off.
+    CutOff,
+    /// A record file is there but cannot be read: damaged, or written by a newer SixStar.
+    Unknown,
+    /// It has neither a record file nor a files folder: not a version.
+    NotAVersion,
+}
+
+/// What `folder` is by its record. Only a folder without any record file is an unpacking that was
+/// cut off; a record file that is there and cannot be read leaves the folder unknown.
+pub(super) fn version_kind(folder: &Path) -> VersionKind {
+    match fs::symlink_metadata(folder.join(RECORD_FILE)) {
+        Ok(_) => {
+            if fetch::record::read(folder).is_some() {
+                VersionKind::Complete
+            } else {
+                VersionKind::Unknown
+            }
+        }
+        Err(error) if vanished(&error) => match fs::symlink_metadata(folder.join(FILES_FOLDER)) {
+            Ok(meta) if meta.is_dir() => VersionKind::CutOff,
+            Err(error) if !vanished(&error) => VersionKind::Unknown,
+            Ok(_) | Err(_) => VersionKind::NotAVersion,
+        },
+        Err(_unreadable) => VersionKind::Unknown,
+    }
 }
 
 /// The identity of the entry at `path`, when the system tells it.
@@ -383,11 +415,20 @@ impl Scan<'_> {
                         Some(Scope::Subtree(Part::DownloadedUpdates)),
                     );
                 }
-                if dir_real && is_version_folder(path) {
-                    return (
-                        Part::DownloadedUpdates,
-                        Some(Scope::Subtree(Part::DownloadedUpdates)),
-                    );
+                if dir_real {
+                    match version_kind(path) {
+                        VersionKind::Complete | VersionKind::CutOff => {
+                            return (
+                                Part::DownloadedUpdates,
+                                Some(Scope::Subtree(Part::DownloadedUpdates)),
+                            );
+                        }
+                        VersionKind::Unknown => {
+                            let part = usage::package_part(package);
+                            return (part, Some(Scope::Subtree(part)));
+                        }
+                        VersionKind::NotAVersion => {}
+                    }
                 }
                 (Part::GameData, Some(Scope::Subtree(Part::GameData)))
             }
@@ -407,7 +448,12 @@ impl Scan<'_> {
                         Some(Scope::Subtree(Part::DownloadedUpdates)),
                     );
                 }
-                if dir_real && fetch::record::read(path).is_some() {
+                if dir_real
+                    && matches!(
+                        version_kind(path),
+                        VersionKind::Complete | VersionKind::CutOff
+                    )
+                {
                     return (
                         Part::DownloadedUpdates,
                         Some(Scope::Subtree(Part::DownloadedUpdates)),

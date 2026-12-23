@@ -12,7 +12,9 @@ use crate::engine::launch::lock::{self, GameLock};
 use crate::engine::launch::{self, Holder};
 use crate::engine::state::{self, DataFolder};
 
-use super::scan::{Identity, bytes_below, identity_of, is_link, is_version_folder, vanished};
+use super::scan::{
+    Identity, VersionKind, bytes_below, identity_of, is_link, vanished, version_kind,
+};
 use super::usage::{self, BuildFolder, Layout};
 use super::{CACHE, GAME, LOGS, TOOLS};
 use super::{Clearable, Cleared, Context, Error, Reason, Stayed};
@@ -283,8 +285,13 @@ impl Clearing {
             }
             if fetch::is_work(&name) {
                 self.clear_whole(&path);
-            } else if is_version_folder(&path) {
-                self.clear_version(&path);
+                continue;
+            }
+            match version_kind(&path) {
+                VersionKind::Complete => self.clear_version(&path, false),
+                VersionKind::CutOff => self.clear_version(&path, true),
+                VersionKind::Unknown => self.stay(&path, Reason::UnreadableRecord),
+                VersionKind::NotAVersion => {}
             }
         }
     }
@@ -324,8 +331,13 @@ impl Clearing {
             }
             if fetch::is_work(&name) {
                 self.clear_whole(&path);
-            } else if fetch::record::read(&path).is_some() {
-                self.clear_version(&path);
+                continue;
+            }
+            match version_kind(&path) {
+                VersionKind::Complete => self.clear_version(&path, false),
+                VersionKind::CutOff => self.clear_version(&path, true),
+                VersionKind::Unknown => self.stay(&path, Reason::UnreadableRecord),
+                VersionKind::NotAVersion => {}
             }
         }
     }
@@ -357,9 +369,8 @@ impl Clearing {
         self.freed = self.freed.saturating_add(before.saturating_sub(after));
     }
 
-    fn clear_version(&mut self, path: &Path) {
+    fn clear_version(&mut self, path: &Path, cut_off: bool) {
         let before = bytes_below(path, None).unwrap_or(0);
-        let cut_off = fetch::record::is_cut_off(path).unwrap_or(false);
         let removed = if cut_off {
             delete_tree(path)
         } else {
