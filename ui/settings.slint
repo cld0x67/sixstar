@@ -53,6 +53,14 @@ export struct FolderView {
     problem: string,
 }
 
+/// The newer launcher the Download button is drawn for, which its click hands back.
+export struct LauncherOfferView {
+    serial: string,
+    version: string,
+    size: string,
+    sha256: string,
+}
+
 /// One start of the game.
 export struct RunView {
     when: string,
@@ -116,8 +124,13 @@ export global SettingsView {
     /// Its button and what a screen reader calls it; empty where there is none.
     in property <string> new-launcher-action;
     in property <string> new-launcher-name;
+    in property <LauncherOfferView> new-launcher-offer;
     /// The button stops the download instead of starting it.
     in property <bool> new-launcher-cancels;
+    /// The button starts the new version that already replaced this program's file.
+    in property <bool> new-launcher-relaunches;
+    /// The button takes a click: Relaunch waits, dimmed, while a game runs or gets ready.
+    in property <bool> new-launcher-enabled: true;
     in property <bool> daily;
     in property <bool> updates-changed;
     /// The Sources page holds a link, an address or a host of the person's.
@@ -193,8 +206,9 @@ export global SettingsView {
     callback extra-writable(index: int, on: bool);
     callback remove-extra-folder(index: int);
     callback check-updates();
-    callback get-launcher();
+    callback get-launcher(offer: LauncherOfferView);
     callback cancel-launcher();
+    callback relaunch();
     callback daily-check(on: bool);
     /// The person confirmed the link to use as larp's source, after the warning.
     callback use-larp-source(link: string);
@@ -866,6 +880,7 @@ component UpdatesSection inherits VerticalLayout {
 
         launcher := TextButton {
             visible: SettingsView.new-launcher-action != "";
+            enabled: SettingsView.new-launcher-enabled;
             x: parent.width - self.width;
             y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
             text: SettingsView.new-launcher-action;
@@ -873,8 +888,10 @@ component UpdatesSection inherits VerticalLayout {
             activated => {
                 if (SettingsView.new-launcher-cancels) {
                     SettingsView.cancel-launcher();
+                } else if (SettingsView.new-launcher-relaunches) {
+                    SettingsView.relaunch();
                 } else {
-                    SettingsView.get-launcher();
+                    SettingsView.get-launcher(SettingsView.new-launcher-offer);
                 }
             }
         }
