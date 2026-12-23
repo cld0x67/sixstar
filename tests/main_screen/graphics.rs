@@ -1,12 +1,11 @@
 //! The Graphics page: the preset card, the 144 rows in larp's order, their controls, and the
 //! keyboard and wheel that move through them.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::engine::list::{CardMaker, Size};
+use sixstar::engine::list::{CardMaker, Preset, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
     Event, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings, Section, Source, Spot,
@@ -70,12 +69,12 @@ fn scroll_control_until(opened: &Opened, name: &str) {
     panic!("the control {name} never came wholly into view");
 }
 
-/// The rows a fixture list gives the page for a computer with the given card, display and
-/// changes.
-fn fixture(
-    card: Option<(CardMaker, &str, u64)>,
-    display: Option<(u32, u32)>,
-    changes: &BTreeMap<String, String>,
+/// The page's rows for the built-in Very High preset on a computer with this card of 24 GB and
+/// this display, with the person's `changes` as names with their values.
+fn with_very_high(
+    (maker, name): (CardMaker, &str),
+    (width, height): (u32, u32),
+    changes: &[(&str, &str)],
 ) -> GraphicsSettings {
     let list = screens::built_in();
     let preset = list
@@ -84,19 +83,36 @@ fn fixture(
         .find(|preset| preset.id == "very-high")
         .expect("the Very High preset");
     let computer = Computer {
-        card: card.map(|(maker, name, mib)| Card {
+        card: Some(Card {
             name: name.into(),
             maker: Some(maker),
-            video_memory: Some(mib << 20),
+            video_memory: Some(24 << 30),
         }),
         ram: Some(64 << 30),
         threads: Some(24),
-        display: display.map(|(width, height)| Size { width, height }),
+        display: Some(Size { width, height }),
     };
+    rows_of(Some(preset), &computer, changes)
+}
+
+/// The page's rows with no preset chosen: larp's defaults and the person's `changes`.
+fn without_preset(changes: &[(&str, &str)]) -> GraphicsSettings {
+    rows_of(None, &Computer::default(), changes)
+}
+
+fn rows_of(
+    preset: Option<&Preset>,
+    computer: &Computer,
+    changes: &[(&str, &str)],
+) -> GraphicsSettings {
+    let changes = changes
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
     GraphicsSettings::from_engine(
-        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, changes),
+        &preset_graphics(preset.map(PresetRef::Listed), computer, &changes),
         false,
-        changes,
+        &changes,
     )
 }
 
@@ -199,30 +215,10 @@ fn the_view_holds_all_options_in_larps_order_with_controls_and_sources() {
 /// the table cannot use shows P4 beside its row without hiding the preset's value.
 #[test]
 fn preset_values_follow_the_card_and_display_and_an_unusable_change_keeps_them() {
-    let list = screens::built_in();
-    let preset = list
-        .presets
-        .iter()
-        .find(|preset| preset.id == "very-high")
-        .expect("the Very High preset");
-    let computer = Computer {
-        card: Some(Card {
-            name: "GeForce RTX 4090".into(),
-            maker: Some(CardMaker::Nvidia),
-            video_memory: Some(24 << 30),
-        }),
-        ram: Some(32 << 30),
-        threads: Some(24),
-        display: Some(Size {
-            width: 3840,
-            height: 2160,
-        }),
-    };
-    let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "1x1".to_owned())]);
-    let settings = GraphicsSettings::from_engine(
-        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, &changes),
-        false,
-        &changes,
+    let settings = with_very_high(
+        (CardMaker::Nvidia, "GeForce RTX 4090"),
+        (3840, 2160),
+        &[("LARP_RESOLUTION", "1x1")],
     );
     let rows = &settings.rows;
     let resolution = option(rows, "Resolution");
@@ -240,12 +236,7 @@ fn preset_values_follow_the_card_and_display_and_an_unusable_change_keeps_them()
 /// W7-b: with no preset and no change, every row shows larp's default as default.
 #[test]
 fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
-    let changes = BTreeMap::new();
-    let settings = GraphicsSettings::from_engine(
-        &preset_graphics(None, &Computer::default(), &changes),
-        false,
-        &changes,
-    );
+    let settings = without_preset(&[]);
     let rows = &settings.rows;
     assert_eq!(
         rows.iter()
@@ -552,6 +543,18 @@ fn tab_goes_row_by_row_and_keeps_the_focused_row_in_view() {
             };
             assert!(room.contains(ring), "{ring:?} around {control:?}");
         }
+        // This row was out of view, and made only when the keyboard went there: the arrow keys
+        // change it, not the row the keyboard came from.
+        if label == "HDR paper white (nits)" {
+            opened.headless.press(Key::RightArrow);
+            assert_eq!(
+                opened.events(),
+                [Event::SetGraphics(
+                    "LARP_HDR_PAPER_WHITE".into(),
+                    "203".into()
+                )]
+            );
+        }
         opened.headless.press(Key::Tab);
     }
 }
@@ -756,12 +759,11 @@ fn every_graphics_text_stands_out_from_what_is_behind_it() {
 /// W7-d: a change the table cannot use says P4 beside its row, and the row keeps its preset value.
 #[test]
 fn an_unusable_change_sits_beside_its_row() {
-    let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "1x1".to_owned())]);
     let mut screen = screens::settings(Section::Graphics);
-    *screen.more.graphics = fixture(
-        Some((CardMaker::Amd, "Radeon RX 7900 XTX", 24 << 10)),
-        Some((2560, 1440)),
-        &changes,
+    *screen.more.graphics = with_very_high(
+        (CardMaker::Amd, "Radeon RX 7900 XTX"),
+        (2560, 1440),
+        &[("LARP_RESOLUTION", "1x1")],
     );
     screen.more.graphics.changed = true;
     screen.more.unsaved = Some(Spot::Graphics(
@@ -808,7 +810,8 @@ fn open_graphics_opens_the_page_and_back_returns_to_play() {
         assert_eq!(opened.events(), [Event::Back], "{what}: Escape");
         opened.go_to("Play");
         assert_eq!(opened.events(), [Event::Back], "{what}: Play's row");
-        opened.assert_tidy(&what);
+        // The page still stands there, whose list ends in the middle of a row.
+        opened.assert_tidy_in_view(&what);
     }
 }
 
@@ -828,8 +831,7 @@ fn shapes_in(opened: &Opened, area: Edges) -> Vec<Edges> {
 /// W7-b: the slider's stops and handle stand by their numbers; larp's default shows no handle.
 #[test]
 fn a_sliders_stops_and_handle_stand_by_their_numbers() {
-    let empty = BTreeMap::new();
-    let plain = fixture(None, None, &empty);
+    let plain = without_preset(&[]);
     let rows = &plain.rows;
     let rate = option(rows, "Frame-rate cap");
     assert_eq!(rate.value, "Default");
@@ -854,11 +856,7 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     assert_eq!(gamma.handle_position, -1);
 
     // 50 lies between larp's stops 40 and 60: the handle stands between them by its number.
-    let between = fixture(
-        None,
-        None,
-        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "50".to_owned())]),
-    );
+    let between = without_preset(&[("LARP_FRAME_RATE", "50")]);
     let rate = option(&between.rows, "Frame-rate cap");
     assert_eq!(rate.value, "50");
     assert_eq!(rate.stops, ["30", "40", "60"]);
@@ -871,11 +869,7 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
 
     // 75 lies past larp's highest stop 60: the scale stretches to cover it, so the handle
     // stands beyond 60, not on it.
-    let beyond = fixture(
-        None,
-        None,
-        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]),
-    );
+    let beyond = without_preset(&[("LARP_FRAME_RATE", "75")]);
     let rate = option(&beyond.rows, "Frame-rate cap");
     assert_eq!(rate.stops, ["30", "40", "60"]);
     assert_eq!(rate.stop_positions, [0, 222, 667]);
@@ -890,7 +884,7 @@ fn a_sliders_stops_and_handle_stand_by_their_numbers() {
 #[test]
 fn a_sliders_keys_wrap_between_default_and_its_stops() {
     let mut screen = screens::settings(Section::Graphics);
-    *screen.more.graphics = fixture(None, None, &BTreeMap::new());
+    *screen.more.graphics = without_preset(&[]);
     let row = screen
         .more
         .graphics
@@ -949,11 +943,7 @@ fn a_sliders_keys_wrap_between_default_and_its_stops() {
 #[test]
 fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
     let mut screen = screens::settings(Section::Graphics);
-    *screen.more.graphics = fixture(
-        None,
-        None,
-        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "50".to_owned())]),
-    );
+    *screen.more.graphics = without_preset(&[("LARP_FRAME_RATE", "50")]);
     let opened = Opened::new(&screen, SIZES[0]);
     let control = opened.control("Frame-rate cap").edges;
     let shapes = shapes_in(&opened, control);
@@ -970,16 +960,17 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
         track.left,
         control.left
     );
-    let value = opened.text("50 *").edges;
-    let gap = value.left - track.right;
+    // The letters, not the box they stand in: a short value stands by its track too.
+    let value = opened.text("50 *");
+    let gap = value.ink.left - track.right;
     assert!(
         (0.0..=16.0).contains(&gap),
         "the gap from the track to the value is {gap} px"
     );
     assert!(
-        (value.right - control.right).abs() <= 0.5,
-        "the value ends at {} not {}",
-        value.right,
+        (value.edges.right - control.right).abs() <= 0.5,
+        "the value's column ends at {} not {}",
+        value.edges.right,
         control.right
     );
     // The handle stands between the stops of 40 and 60, two thirds along the track.
@@ -997,9 +988,14 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
         (place - (20.0_f32 / 30.0)).abs() <= 0.03,
         "the handle stands at {place}, not two thirds along the track"
     );
+    // Taking hold of the handle and letting go keeps a value that is none of larp's stops.
+    let (x, y) = handle.centre();
+    opened.headless.click((x + 3.0, y));
+    assert_eq!(opened.events(), [], "a click on the handle");
+    opened.headless.point_at((1.0, 1.0));
 
     // Larp's default shows a dimmed track with no handle.
-    *screen.more.graphics = fixture(None, None, &BTreeMap::new());
+    *screen.more.graphics = without_preset(&[]);
     opened.display(&screen);
     let control = opened.control("Frame-rate cap").edges;
     let shapes = shapes_in(&opened, control);
@@ -1010,11 +1006,7 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
     assert!(opened.words().iter().any(|word| word == "Default"));
 
     // 75 lies past the stops: the handle stands at the track's right end, beyond them.
-    *screen.more.graphics = fixture(
-        None,
-        None,
-        &BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]),
-    );
+    *screen.more.graphics = without_preset(&[("LARP_FRAME_RATE", "75")]);
     opened.display(&screen);
     let control = opened.control("Frame-rate cap").edges;
     let shapes = shapes_in(&opened, control);
@@ -1069,8 +1061,15 @@ fn the_card_stays_low_and_eight_rows_stand_under_it() {
         padding >= 0.0,
         "the label of the next row overlaps the row above: {padding}"
     );
-    let source = opened.text("larp's recommendation - next start").edges;
-    let line_gap = source.top - opened.text("Console").edges.bottom;
+    // Resolution says the same: the first is Console's own.
+    let source = opened
+        .texts()
+        .into_iter()
+        .find(|text| text.text == "larp's recommendation - next start")
+        .expect("Console's source line")
+        .edges;
+    assert!(source.bottom <= mode.top, "{source:?} is not Console's");
+    let line_gap = source.top - console.bottom;
     assert!(
         line_gap <= 6.0,
         "the source line stands {line_gap} px under its label"
@@ -1138,6 +1137,19 @@ fn the_card_stays_low_and_eight_rows_stand_under_it() {
         .filter(|shape| (shape.right - shape.left - 28.0).abs() <= 0.5)
         .count();
     assert_eq!(hovered, 1, "no ground under the pointer");
+    opened
+        .headless
+        .picture(1000, 680)
+        .write(&pictures().join("graphics-arrow-hover-1000x680.ppm"));
+    let slider = opened.control("Frame-rate cap").edges;
+    opened
+        .headless
+        .point_at((slider.left + 40.0, slider.centre().1));
+    opened.settle();
+    opened
+        .headless
+        .picture(1000, 680)
+        .write(&pictures().join("graphics-slider-hover-1000x680.ppm"));
 }
 
 /// The page stays tidy at the smallest window: a long label wraps inside its row and the value

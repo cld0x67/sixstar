@@ -694,8 +694,10 @@ pub struct AdvancedSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GraphicsSettings {
     pub rows: Vec<GraphicsRow>,
-    /// Every value a row can show, with its changed mark, for the width of the value column.
-    pub values: Vec<String>,
+    /// Every value a picker can show, with its changed mark, for the width of their value column.
+    pub picker_values: Vec<String>,
+    /// The same for the sliders, whose values are shorter and stand right behind the track.
+    pub slider_values: Vec<String>,
     pub changed: bool,
     /// The chosen preset is the person's own, by name.
     pub own: Option<String>,
@@ -869,28 +871,10 @@ impl GraphicsSettings {
                 .get(at + 1)
                 .map_or(-1, |&row| i32::try_from(row).unwrap_or(-1));
         }
-        let mut values: BTreeSet<String> = BTreeSet::new();
-        for row in &rows {
-            if row.kind != GraphicsKind::Option
-                || (row.control == GraphicsControl::None && !row.proton)
-            {
-                continue;
-            }
-            for choice in &row.choices {
-                let display = display_value(choice);
-                values.insert(display.clone());
-                // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
-                values.insert(format!("{display} *"));
-            }
-            if !row.value.is_empty() {
-                values.insert(row.value.clone());
-                // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
-                values.insert(format!("{} *", row.value));
-            }
-        }
         Self {
+            picker_values: column_values(&rows, GraphicsControl::Picker),
+            slider_values: column_values(&rows, GraphicsControl::Slider),
             rows,
-            values: values.into_iter().collect(),
             changed: false,
             own: None,
             has_changes: !changes.is_empty(),
@@ -899,6 +883,23 @@ impl GraphicsSettings {
             notice: None,
         }
     }
+}
+
+/// Every value the rows with this control can show, each once and with its changed mark.
+fn column_values(rows: &[GraphicsRow], control: GraphicsControl) -> Vec<String> {
+    let values: BTreeSet<String> = rows
+        .iter()
+        .filter(|row| row.control == control)
+        .flat_map(|row| {
+            row.choices
+                .iter()
+                .map(|choice| display_value(choice))
+                .chain([row.value.clone()])
+        })
+        // PLACEHOLDER(copy): the mark after a changed value, measured with the values.
+        .map(|value| format!("{value} *"))
+        .collect();
+    values.into_iter().collect()
 }
 
 fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
