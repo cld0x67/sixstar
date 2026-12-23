@@ -380,7 +380,7 @@ fn a_repository_larps_saves_belong_to_its_link_alone() {
     let back = saves(&mut state);
     assert!(back.is_private());
     assert_eq!(back.root(), official_set);
-    assert_eq!(tree(&back.title()), official_bytes);
+    assert_eq!(back.title(), official_set.join(TITLE));
     assert_eq!(tree(&official_set), official_bytes);
     let session = back.before(&build(), false).unwrap();
     session.started().unwrap();
