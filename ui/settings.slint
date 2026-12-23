@@ -7,8 +7,9 @@ import {
 import { MainView } from "main-page.slint";
 import { BuildsView, Scroller } from "builds.slint";
 import {
-    KeyBindingsSection, ReleaseNotesSection, SourcesSection
+    KeyBindingsSection, ReleaseNotesSection
 } from "coming.slint";
+import { SourcesSection, SourcesView } from "sources.slint";
 import { GraphicsRowView, GraphicsSection, PresetFormKind } from "graphics.slint";
 import { StorageSection, StorageView } from "storage.slint";
 import { AddToSteamSection } from "steam.slint";
@@ -103,6 +104,8 @@ export global SettingsView {
 
     in property <string> launcher-version;
     in property <string> larp-version;
+    /// Where the larp comes from while a repository link is set, beside its version.
+    in property <string> larp-source;
     in property <string> proton-version;
     in property <string> update-news;
     /// A newer version of the launcher; empty without one.
@@ -117,6 +120,10 @@ export global SettingsView {
     in property <bool> new-launcher-cancels;
     in property <bool> daily;
     in property <bool> updates-changed;
+    /// The Sources page holds a link, an address or a host of the person's.
+    in property <bool> sources-changed;
+    /// larp comes from a source SixStar does not check: the permanent line shows over every page.
+    in property <bool> larp-unchecked;
 
     in property <[GraphicsRowView]> graphics-rows;
     /// Every value a row can show, with its changed mark, for the width of the value column.
@@ -189,6 +196,8 @@ export global SettingsView {
     callback get-launcher();
     callback cancel-launcher();
     callback daily-check(on: bool);
+    /// The person confirmed the link to use as larp's source, after the warning.
+    callback use-larp-source(link: string);
     /// Sets the setting `name` to `value`, as the person's single change.
     callback set-graphics(name: string, value: string);
     callback save-as-preset();
@@ -780,15 +789,16 @@ component FoldersSection inherits VerticalLayout {
 component UpdatesSection inherits VerticalLayout {
     private property <length> row-height: Size.at(40, 47);
 
-    //the names beside the versions.
+    //the names beside the versions, and where larp comes from while a link is set.
     for version in [
-        { name: "SixStar", value: SettingsView.launcher-version },
-        { name: "larp", value: SettingsView.larp-version },
-        { name: "Proton", value: SettingsView.proton-version },
+        { name: "SixStar", value: SettingsView.launcher-version, note: "" },
+        { name: "larp", value: SettingsView.larp-version, note: SettingsView.larp-source },
+        { name: "Proton", value: SettingsView.proton-version, note: "" },
     ]: Row {
         visible: version.value != "";
         height: self.visible ? self.needed-height : 0px;
         label: version.name;
+        line: version.note;
         least-height: max(root.row-height, value.preferred-height + 14 * Size.px);
         controls-width: value.width + 16 * Size.px;
 
@@ -1239,6 +1249,9 @@ export component SettingsPage inherits Rectangle {
         SettingsView.adding-variable = false;
         SettingsView.name-refused = "";
         SettingsView.value-refused = "";
+        SourcesView.adding = -1;
+        SourcesView.add-refused = "";
+        SourcesView.link-refused = "";
         StorageView.asking = false;
     }
 
@@ -1265,6 +1278,7 @@ export component SettingsPage inherits Rectangle {
             : section == SectionView.proton ? SettingsView.proton-changed
             : section == SectionView.folders ? SettingsView.folders-changed
             : section == SectionView.updates ? SettingsView.updates-changed
+            : section == SectionView.sources ? SettingsView.sources-changed
             : section == SectionView.advanced ? SettingsView.advanced-changed
             : section == SectionView.interface-size ? SettingsView.interface-size-changed
             : section == SectionView.start-maximized ? SettingsView.start-maximized-changed : false
@@ -1274,8 +1288,8 @@ export component SettingsPage inherits Rectangle {
     pure function is-built(section: SectionView) -> bool {
         section == SectionView.graphics || section == SectionView.proton
             || section == SectionView.folders || section == SectionView.updates
-            || section == SectionView.advanced || section == SectionView.interface-size
-            || section == SectionView.start-maximized
+            || section == SectionView.sources || section == SectionView.advanced
+            || section == SectionView.interface-size || section == SectionView.start-maximized
     }
 
     VerticalLayout {
@@ -1639,6 +1653,26 @@ export component Questions inherits Rectangle {
             Question.asking = Asking.nothing;
             if (risky) {
                 SettingsView.delete-preset(Question.preset-name);
+            }
+        }
+    }
+
+    if Question.asking == Asking.larp-source: QuestionBox {
+        // PLACEHOLDER(copy): the title of the warning before a larp repository is used.
+        title: "Use this larp source?";
+        text: Question.larp-warning;
+        // PLACEHOLDER(copy): the safe answer of the larp source question.
+        safe-text: "CANCEL";
+        // PLACEHOLDER(copy): what a screen reader calls the safe answer.
+        safe-name: "Cancel";
+        // PLACEHOLDER(copy): the risky answer of the larp source question.
+        risky-text: "USE";
+        // PLACEHOLDER(copy): what a screen reader calls the risky answer.
+        risky-name: "Use this larp source";
+        answered(risky) => {
+            Question.asking = Asking.nothing;
+            if (risky) {
+                SettingsView.use-larp-source(Question.larp-link);
             }
         }
     }

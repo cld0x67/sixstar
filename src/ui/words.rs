@@ -15,7 +15,10 @@ use std::path::Path;
 use std::time::SystemTime;
 
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::builds::{InstallError, LookupError};
+use crate::engine::builds::InstallError;
+use crate::engine::builds::LookupError;
+#[cfg(any(target_os = "linux", windows))]
+use crate::engine::builds::StartError as BuildsStartError;
 use crate::engine::fetch::FetchError;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::find::join::JoinError;
@@ -36,7 +39,7 @@ use crate::engine::setup::OtherCards;
 use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::state::LogError;
-use crate::engine::state::{FolderError, Recovered, StartError, Unreadable};
+use crate::engine::state::{FolderError, Recovered, SourceError, StartError, Unreadable};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::steam;
 #[cfg(any(target_os = "linux", windows))]
@@ -46,8 +49,8 @@ use crate::engine::watch;
 #[cfg(target_os = "linux")]
 use crate::engine::{audio, sandbox};
 use crate::ui::screen::{
-    BuildWork, Ending, Offered, Platform, Progress, Section, Source, SteamLine, StorageClear,
-    StorageKind, UntestedCard, Which,
+    BuildWork, Ending, Offered, Platform, Progress, Section, Source, SourceKind, SteamLine,
+    StorageClear, StorageKind, UntestedCard, Which,
 };
 #[cfg(target_os = "linux")]
 use crate::ui::view::printable;
@@ -922,6 +925,263 @@ pub(crate) fn build_install_name(update: bool, name: &str) -> String {
     }
 }
 
+/// The name of a Sources page row: a download part or the list hosts.
+pub(crate) fn source_part_name(kind: SourceKind) -> &'static str {
+    // PLACEHOLDER(copy): the names of the download parts and of the list hosts on the Sources
+    // page.
+    match kind {
+        SourceKind::Larp => "larp",
+        SourceKind::Proton => "Proton",
+        SourceKind::Umu => "umu",
+        SourceKind::Runtime => "umu's runtime",
+        SourceKind::Sdl3 => "SDL3.dll",
+        SourceKind::D3dCompiler => "d3dcompiler_47.dll",
+        SourceKind::Hosts => "List hosts",
+    }
+}
+
+/// The link's host, owner and repository, as the Sources page names the larp's source.
+pub(crate) fn larp_source_name(repository: &str) -> String {
+    crate::engine::builds::repository_name(repository).to_owned()
+}
+
+/// The link's host and owner, as the larp's card names it in place of "official".
+pub(crate) fn larp_card_name(repository: &str) -> String {
+    // PLACEHOLDER(copy): the name on larp's card while a repository link is set.
+    let name = crate::engine::builds::repository_name(repository);
+    let (host, rest) = name.split_once('/').unwrap_or((name, ""));
+    let owner = rest.split('/').next().unwrap_or("");
+    if owner.is_empty() {
+        format!("larp ({host})")
+    } else {
+        format!("larp ({host}/{owner})")
+    }
+}
+
+/// The larp from a repository, named with its host, owner and repository, for sentences about a
+/// download.
+pub(crate) fn larp_build_label(repository: &str) -> String {
+    // PLACEHOLDER(copy): the larp from a repository, named in a sentence about its download.
+    format!("larp ({})", larp_source_name(repository))
+}
+
+// PLACEHOLDER(copy): how larp's official releases stand on the Sources page.
+pub(crate) const LARP_SOURCE_OFFICIAL: &str = "Checked against SixStar's signed list.";
+// PLACEHOLDER(copy): how the larp from a link stands while its repository is looked at.
+pub(crate) const LARP_SOURCE_CHECKING: &str = "Checking the repository…";
+// PLACEHOLDER(copy): how the larp from a link stands before it is downloaded.
+pub(crate) const LARP_SOURCE_NOT_DOWNLOADED: &str = "Not downloaded yet";
+// PLACEHOLDER(copy): how the larp from a link stands before the warning was answered.
+pub(crate) const LARP_SOURCE_NOT_CONFIRMED: &str = "Not confirmed yet";
+// PLACEHOLDER(copy): why a larp from a repository cannot start on this system yet.
+pub(crate) const LARP_SOURCE_UNSUPPORTED: &str =
+    "A larp from a repository can't start on this system yet.";
+
+/// How the Sources page says the larp of a repository link is installed.
+pub(crate) fn larp_source_installed(version: &str) -> String {
+    // PLACEHOLDER(copy): the Sources page's larp source once its larp is installed.
+    format!("{version} installed")
+}
+
+/// Why the Sources page refuses a repository link before anything is saved.
+pub(crate) fn larp_link_refused() -> String {
+    // PLACEHOLDER(copy): the refusal beside the larp repository link field.
+    "That isn't a repository link. Use one like https://host/owner/name.".to_owned()
+}
+
+/// Why the Sources page refuses an address or a host beside its field.
+pub(crate) fn source_refused(error: &SourceError) -> String {
+    // PLACEHOLDER(copy): the refusals beside an address or host field of the Sources page.
+    match error {
+        SourceError::Address(_) => {
+            "That isn't a web address. Use one that starts with https://.".to_owned()
+        }
+        SourceError::Host(_) => "A list host must be an https address ending in /.".to_owned(),
+        SourceError::Repository(_) => larp_link_refused(),
+    }
+}
+
+/// The warning before a larp repository link is saved, naming the repository.
+pub(crate) fn larp_source_warning(repository: &str) -> String {
+    // PLACEHOLDER(copy): the warning before a larp repository is used.
+    let name = larp_source_name(repository);
+    #[cfg(target_os = "linux")]
+    {
+        format!(
+            "The larp from {name} isn't the official release and isn't checked against SixStar's \
+             signed list. Its files run on your computer inside the sandbox."
+        )
+    }
+    #[cfg(windows)]
+    {
+        format!(
+            "The larp from {name} isn't the official release and isn't checked against SixStar's \
+             signed list. A larp from a repository can't start on Windows yet."
+        )
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        format!(
+            "The larp from {name} isn't the official release and isn't checked against SixStar's \
+             signed list."
+        )
+    }
+}
+
+/// Why a look at the larp repository link found no release to offer, under the source row and on
+/// the Updates page; `None` when the look was cancelled.
+pub(crate) fn larp_lookup_error(error: &LookupError, name: &str) -> Option<String> {
+    // PLACEHOLDER(copy): why a larp repository look found no release to offer.
+    Some(match error {
+        LookupError::Cancelled => return None,
+        LookupError::Repository { detail, .. } => {
+            if detail.contains("cannot start on this system yet") {
+                LARP_SOURCE_UNSUPPORTED.to_owned()
+            } else {
+                larp_link_refused()
+            }
+        }
+        LookupError::NoConnection { address, .. } => host_of(address).map_or_else(
+            || format!("Can't reach {name}. Check your network, then try again."),
+            |host| format!("{host} is unreachable. Check your network, then try again."),
+        ),
+        LookupError::Status { address, status } => host_of(address).map_or_else(
+            || format!("{name} didn't answer properly (HTTP {status}). Try again later."),
+            |host| format!("{host} didn't answer properly (HTTP {status}). Try again later."),
+        ),
+        LookupError::Slow { .. } => format!("{name} took too long to answer. Try again later."),
+        LookupError::Unreadable {
+            address, refused, ..
+        } => {
+            let host = host_of(address).unwrap_or_else(|| name.to_owned());
+            if *refused {
+                format!("{host}'s release list was refused. Try again later or pick another link.")
+            } else {
+                format!("{host} didn't answer properly. Try again later or pick another link.")
+            }
+        }
+        LookupError::NoRelease { .. } => {
+            format!("{name} has no stable larp release yet. Pick another link.")
+        }
+        LookupError::BadVersion { version, .. } => format!(
+            "The newest release of {name} has the tag {version:?}, which can't be a folder name. \
+             Pick another link."
+        ),
+        LookupError::NoArchive { version, .. } => {
+            format!("{name} {version} has no larp file for this computer. Pick another link.")
+        }
+        LookupError::SeveralArchives { version, .. } => format!(
+            "{name} {version} has more than one larp file for this computer, so SixStar can't \
+             pick one. Pick another link."
+        ),
+    })
+}
+
+/// The line under the name of the larp from a repository on its card.
+// PLACEHOLDER(copy): the line under the name of the larp from a repository on its card.
+pub(crate) const LINK_BUILD_LINE: &str = "Not checked against SixStar's signed list.";
+
+/// Beside the larp's version on the Updates page while a repository link is set.
+pub(crate) fn updates_larp_source(repository: &str) -> String {
+    // PLACEHOLDER(copy): where the larp comes from on the Updates page.
+    format!("From {}", larp_source_name(repository))
+}
+
+/// The sentence of a larp from a repository that Play and Updates offer: a first download, a
+/// newer release, or a changed file under the same version.
+#[cfg(target_os = "linux")]
+pub(crate) fn larp_source_offer(
+    name: &str,
+    version: &str,
+    from: Option<&str>,
+    changed: bool,
+) -> String {
+    // PLACEHOLDER(copy): the sentence of an offer of a larp from the person's repository.
+    match (from, changed) {
+        (Some(_), true) => {
+            format!("The larp file for {version} from {name} changed! Get the new copy?")
+        }
+        (Some(_), false) => {
+            format!("A new version of larp from {name} is available ({version})! Install update?")
+        }
+        (None, _) => format!("larp from {name} is available ({version})!"),
+    }
+}
+
+/// Under an offer of a larp from a repository: the larp in use keeps working until the new one is
+/// whole.
+#[cfg(target_os = "linux")]
+pub(crate) fn larp_source_offer_notes(from: Option<&str>, changed: bool) -> String {
+    // PLACEHOLDER(copy): under an offer of a larp from the person's repository.
+    match (from, changed) {
+        (Some(_), true) => {
+            "The larp you have keeps working until you install the changed file.".to_owned()
+        }
+        (Some(_), false) => {
+            "The larp you have keeps working until the new one is installed.".to_owned()
+        }
+        (None, _) => String::new(),
+    }
+}
+
+/// The button of an offer of a larp from a repository, naming its size.
+pub(crate) fn larp_source_get(size: u64) -> String {
+    // PLACEHOLDER(copy): the button of an offer of a larp from the person's repository.
+    format!("GET IT {}", size_of_download(size))
+}
+
+/// What a screen reader calls that button.
+pub(crate) fn larp_source_get_name(version: &str) -> String {
+    // PLACEHOLDER(copy): what a screen reader calls the button of an offer of a larp from the
+    // person's repository.
+    format!("Get larp {version} from your repository")
+}
+
+/// The button that stops a download of a larp from a repository.
+// PLACEHOLDER(copy): the button that stops a larp's download.
+pub(crate) const LARP_CANCEL: &str = "CANCEL";
+
+/// What a screen reader calls the button that stops a download of a larp from a repository.
+pub(crate) fn larp_cancel_name(version: &str) -> String {
+    // PLACEHOLDER(copy): what a screen reader calls the button that stops a larp's download.
+    format!("Cancel the download of larp {version}")
+}
+
+/// Why a download of the larp from a repository stopped when the person cancelled it.
+pub(crate) fn larp_download_cancelled(name: &str) -> String {
+    // PLACEHOLDER(copy): the download of a larp from a repository was cancelled.
+    format!("The download of {name} was cancelled. The larp you have keeps working.")
+}
+
+/// Why the window's Play or a tool could not choose the files of a start.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn start_files_error(error: &BuildsStartError, maker: Option<Maker>) -> String {
+    match error {
+        BuildsStartError::Files(error) => files_error(error, maker),
+        BuildsStartError::LarpNotInstalled { repository } => {
+            // PLACEHOLDER(copy): Play refused because the link's larp isn't installed yet.
+            format!(
+                "The larp from {} isn't installed yet. Install it on the Builds page.",
+                larp_source_name(repository)
+            )
+        }
+        BuildsStartError::LarpNotConfirmed { repository } => {
+            // PLACEHOLDER(copy): Play refused because the link's larp wasn't confirmed.
+            format!(
+                "Confirm the larp from {} in Settings > Sources first.",
+                larp_source_name(repository)
+            )
+        }
+        BuildsStartError::LarpUnsupported { repository } => {
+            // PLACEHOLDER(copy): Play refused because a larp from a link cannot start here yet.
+            format!(
+                "A larp from {} can't start on this system yet. Use the official larp to play.",
+                larp_source_name(repository)
+            )
+        }
+    }
+}
+
 /// What a build's install or removal is doing, under its card.
 pub(crate) fn build_work(work: BuildWork) -> String {
     // PLACEHOLDER(copy): what an install or a removal of a build is doing.
@@ -1144,7 +1404,8 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
 
 // PLACEHOLDER(copy): another install or removal of a build holds the data folder.
 #[cfg(any(target_os = "linux", windows))]
-const BUILD_BUSY: &str = "Another build is being installed or removed. Try again once it's done.";
+pub(crate) const BUILD_BUSY: &str =
+    "Another build is being installed or removed. Try again once it's done.";
 
 /// G0, above the Getting ready list of a first start.
 pub(crate) fn first_start(total: u64) -> String {

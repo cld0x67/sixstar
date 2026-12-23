@@ -8,7 +8,6 @@ use std::thread;
 use super::{Cause, Message, Worker, deliver, words};
 use crate::engine::hardware::Card;
 use crate::engine::saves::{Backup, Build, Error, Interrupted, Inventory, Kind, Recovery, Saves};
-use crate::engine::setup::Files;
 use crate::engine::state::{DataFolder, Settings};
 use crate::engine::update::Updates;
 use crate::engine::{builds, find};
@@ -143,15 +142,19 @@ impl Job {
                 .updates
                 .as_ref()
                 .and_then(|updates| {
-                    let (card, settings) = (self.card.as_ref(), &self.settings);
+                    let files = crate::engine::builds::start_files(
+                        updates,
+                        self.card.as_ref(),
+                        &self.settings,
+                        self.data.path(),
+                    )
+                    .ok()?;
                     #[cfg(target_os = "linux")]
-                    let files =
-                        Files::for_start(updates, card, &settings.proton, &settings.sources);
-                    #[cfg(windows)]
-                    let files = Files::for_start(updates, card, &settings.sources);
-                    let files = files.ok()?;
-                    crate::engine::fetch::is_complete(self.data.path(), &files.larp)
-                        .then(|| Build::chosen(&files, updates))
+                    let complete = files.build.is_some()
+                        || crate::engine::fetch::is_complete(self.data.path(), &files.larp);
+                    #[cfg(not(target_os = "linux"))]
+                    let complete = crate::engine::fetch::is_complete(self.data.path(), &files.larp);
+                    complete.then(|| Build::chosen(&files, updates))
                 })
                 .unwrap_or_else(|| Build::official(Build::UNKNOWN));
         };

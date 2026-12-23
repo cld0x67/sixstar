@@ -32,6 +32,7 @@ mod play;
 mod presets;
 #[cfg(any(target_os = "linux", windows))]
 mod saves;
+mod sources;
 #[cfg(any(target_os = "linux", windows))]
 mod steam;
 #[cfg(any(target_os = "linux", windows))]
@@ -499,6 +500,14 @@ enum Message {
     /// What the install or removal of this number tells.
     #[cfg(any(target_os = "linux", windows))]
     BuildWorked(u64, Worked),
+    /// What a look at the larp source's repository of this number told: the link and data folder
+    /// it was asked for, and the update or why there is none.
+    SourceLooked(
+        u64,
+        String,
+        PathBuf,
+        Result<Option<engine_builds::Update>, engine_builds::LookupError>,
+    ),
     #[cfg(any(target_os = "linux", windows))]
     Saves(u64, Box<saves::Answer>),
     #[cfg(any(target_os = "linux", windows))]
@@ -847,6 +856,12 @@ struct Worker {
     /// The builds beside larp's official release: what is installed, found and under way.
     #[cfg(any(target_os = "linux", windows))]
     shelf: Shelf,
+    /// The larp's repository link: its last look, its offer and whether it waits for a game's
+    /// end.
+    larp_source: sources::Work,
+    /// The test build's stand-in for the repository link's server.
+    #[cfg(test)]
+    source_door: Option<sources::SourceDoor>,
     #[cfg(any(target_os = "linux", windows))]
     saves: saves::Work,
     #[cfg(any(target_os = "linux", windows))]
@@ -897,11 +912,13 @@ struct Failure {
     cause: Cause,
 }
 
-/// What the person picked to play: the build, `None` for larp's official release, and the folders.
+/// What the person picked to play: the build, `None` for larp's official release, the larp's
+/// repository link while one is set, and the folders.
 #[cfg(any(target_os = "linux", windows))]
 #[derive(PartialEq, Eq)]
 struct PlayChoice {
     build: Option<String>,
+    source: Option<String>,
     paths: Judgement,
 }
 
@@ -1257,6 +1274,9 @@ impl Worker {
             extra_judged: None,
             #[cfg(any(target_os = "linux", windows))]
             shelf: Shelf::default(),
+            larp_source: sources::Work::default(),
+            #[cfg(test)]
+            source_door: None,
             #[cfg(any(target_os = "linux", windows))]
             saves: saves::Work::default(),
             #[cfg(any(target_os = "linux", windows))]
@@ -1352,13 +1372,21 @@ impl Worker {
                 Message::BuildsChecked(check) => self.builds_checked(check),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::BuildWorked(number, worked) => self.build_worked(number, worked),
+                Message::SourceLooked(number, repository, target, answer) => {
+                    self.source_looked(number, repository, target, answer);
+                }
                 #[cfg(windows)]
                 Message::HeapProved(fix, proved) => self.heap_proved(fix, proved),
                 #[cfg(windows)]
                 Message::Raised(fix, raised) => self.raised(*fix, raised),
                 #[cfg(any(target_os = "linux", windows))]
                 Message::Display(size) => self.display = Some(size),
-                Message::Update(event) => self.update_told(event),
+                Message::Update(event) => {
+                    if matches!(&event, update::Event::Checking) {
+                        self.source_check_begun();
+                    }
+                    self.update_told(event);
+                }
                 Message::NewLauncher(number, told) => self.launcher_told(number, told),
                 Message::Chosen(choice, answer) => self.chosen(choice, answer),
                 Message::Found(search, found) => {
@@ -1707,6 +1735,9 @@ impl Worker {
             self.set_hosts(settings);
         }
         self.more = settings.clone();
+        // The larp's source follows the settings: a link another window changed is looked at
+        // anew, once no game runs.
+        self.source_sync();
         // Only the first screen of a start maximizes: the person may make the window smaller after.
         if self.shown.is_none() {
             self.screen.maximize = settings.start_maximized;
@@ -1760,6 +1791,7 @@ impl Worker {
         settings.warned_builds.clone_from(&more.warned_builds);
         settings.warned_sources.clone_from(&more.warned_sources);
         settings.sources.clone_from(&more.sources);
+        settings.confirmed_larp.clone_from(&more.confirmed_larp);
     }
 
     /// Saves what [`Self::keep`] takes from the screen, when the settings are open.
@@ -1869,14 +1901,7 @@ impl Worker {
         let chosen_build = settings.build.is_some();
         let files_for = move |card: Option<&Card>, data_folder: &Path| {
             let updates = updates.as_ref()?;
-            #[cfg(target_os = "linux")]
-            let files = Files::for_start_chosen(updates, card, &settings, data_folder);
-            #[cfg(windows)]
-            let files = {
-                let _ = data_folder;
-                Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)
-            };
-            files.ok()
+            engine_builds::start_files(updates, card, &settings, data_folder).ok()
         };
         self.spawn("check", move || {
             let files = files_for(card.as_ref(), &data_folder);
@@ -2046,9 +2071,9 @@ impl Worker {
                         self.more.reset(Part::StartMaximized);
                         self.changed(spot);
                     }
+                    Section::Sources => self.reset_sources(),
                     // Later rows bring these parts, and with them what they recommend.
-                    Section::Sources
-                    | Section::Storage
+                    Section::Storage
                     | Section::KeyBindings
                     | Section::ReleaseNotes
                     | Section::AddToSteam => {}
@@ -2130,8 +2155,17 @@ impl Worker {
                 self.more.sandbox_off = off;
                 self.changed(Spot::Sandbox);
             }
-            Event::CheckUpdates => self.check_updates(),
-            Event::TakeOffer(what, version) => self.take_offer(what, version),
+            Event::CheckUpdates => {
+                self.check_updates();
+                if self.updates.is_none() {
+                    self.source_check_begun();
+                }
+            }
+            Event::TakeOffer(what, version) => {
+                if !self.take_source_offer(what, &version) {
+                    self.take_offer(what, version);
+                }
+            }
             Event::GetLauncher => self.get_launcher(),
             Event::CancelLauncher => self.cancel_launcher(),
             #[cfg(any(target_os = "linux", windows))]
@@ -2186,6 +2220,12 @@ impl Worker {
             Event::OpenBuildSheet => self.open_build_sheet(),
             #[cfg(any(target_os = "linux", windows))]
             Event::CloseBuildSheet => self.close_build_sheet(),
+            event @ (Event::UseLarpSource(_)
+            | Event::ClearLarpSource
+            | Event::AddSourceAddress(..)
+            | Event::RemoveSourceAddress(..)
+            | Event::AddSourceHost(_)
+            | Event::RemoveSourceHost(_)) => self.source_event(event),
             // Only Windows offers a fix that needs administrator rights.
             #[cfg(target_os = "linux")]
             Event::Elevate => {}
@@ -2408,20 +2448,6 @@ impl Worker {
             updates.game_started();
             self.cancel_launcher();
         }
-        #[cfg(target_os = "linux")]
-        let files = match kind {
-            Kind::Game => self.start_files(&updates, &settings, data.path()),
-            // The tools start no build: a chosen one that is gone leaves them larp's own.
-            Kind::Reset | Kind::Winecfg => {
-                Files::for_start(&updates, card, &settings.proton, &settings.sources).map(|files| {
-                    let official = files.clone();
-                    files
-                        .choose_build(&updates, data.path(), self.current_build_card(), &settings)
-                        .unwrap_or(official)
-                })
-            }
-        };
-        #[cfg(windows)]
         let files = self.start_files(&updates, &settings, data.path());
         let files = match files {
             Ok(files) => files,
@@ -2431,7 +2457,7 @@ impl Worker {
                 if kind == Kind::Game {
                     updates.game_ended();
                 }
-                self.refused(kind, words::files_error(&error, maker), Cause::Files);
+                self.refused(kind, words::start_files_error(&error, maker), Cause::Files);
                 // The chosen build's files may have gone from the disk: show its card as it is.
                 self.look_at_builds();
                 return;
@@ -2617,38 +2643,32 @@ impl Worker {
         (preset, run)
     }
 
-    /// The files the game starts from with these settings: the chosen build's for the card the
-    /// last report named, else larp's official ones for the card last known.
+    /// The files the game starts from with these settings: the chosen build's, the link's larp in
+    /// larp's place, or larp's official ones, all by the one rule every start reads.
     #[cfg(target_os = "linux")]
     fn start_files(
         &self,
         updates: &Updates,
         settings: &Settings,
         data_folder: &Path,
-    ) -> Result<Files, setup::FilesError> {
+    ) -> Result<Files, engine_builds::StartError> {
         let card = if settings.build.is_some() {
             self.current_build_card()
         } else {
             self.known_card.as_ref()
         };
-        Files::for_start_chosen(updates, card, settings, data_folder)
+        engine_builds::start_files(updates, card, settings, data_folder)
     }
 
-    /// The files the game starts from with these settings: larp's official ones for the card last
-    /// known.
+    /// As [`Self::start_files`] on Windows, where a larp from a repository cannot start yet.
     #[cfg(windows)]
     fn start_files(
         &self,
         updates: &Updates,
         settings: &Settings,
-        _data_folder: &Path,
-    ) -> Result<Files, setup::FilesError> {
-        Files::for_start_chosen(
-            updates,
-            self.known_card.as_ref(),
-            settings.build.as_deref(),
-            &settings.sources,
-        )
+        data_folder: &Path,
+    ) -> Result<Files, engine_builds::StartError> {
+        engine_builds::start_files(updates, self.known_card.as_ref(), settings, data_folder)
     }
 
     /// Says why a job did not begin or did not end well: beside Play for the game, beside its own
@@ -2681,6 +2701,7 @@ impl Worker {
         let data_folder = self.data_folder()?;
         Some(PlayChoice {
             build: self.more.build.clone(),
+            source: self.larp_source_repository(),
             paths: Judgement {
                 data_folder,
                 title: crate::engine::find::title_id(&game_folder).ok(),
@@ -2972,6 +2993,7 @@ impl Worker {
     #[cfg(any(target_os = "linux", windows))]
     fn quit(&mut self) {
         self.cancel_launcher();
+        self.cancel_source_look();
         #[cfg(target_os = "linux")]
         self.end_mod_work();
         self.finish_saves();
@@ -2989,8 +3011,9 @@ impl Worker {
 
     /// The window is gone. macOS started nothing else that would outlive it.
     #[cfg(not(any(target_os = "linux", windows)))]
-    fn quit(&self) {
+    fn quit(&mut self) {
         self.cancel_launcher();
+        self.cancel_source_look();
     }
 
     /// A change in Settings, made with the control at `spot`: kept like the others.
@@ -3091,13 +3114,8 @@ impl Worker {
         let card = self.report.as_ref()?.card.clone()?;
         let data_folder = self.data_folder()?;
         let updates = self.updates.as_ref()?;
-        let files = Files::for_start_chosen(
-            updates,
-            Some(&card),
-            self.more.build.as_deref(),
-            &self.more.sources,
-        )
-        .ok()?;
+        let files =
+            engine_builds::start_files(updates, Some(&card), &self.more, &data_folder).ok()?;
         let official = setup::prepared_larp(&data_folder, &files)
             .join("bin")
             .join("larp.exe");
@@ -3491,6 +3509,17 @@ impl Worker {
             recommended == *settings
         };
         let (larp_version, tested_proton) = self.next_versions();
+        let larp_version = if self.larp_source_repository().is_some() {
+            self.source_larp_version()
+        } else {
+            larp_version
+        };
+        let news = [self.source_lookup_news(), self.update_news()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let news = (!news.is_empty()).then_some(news);
         #[cfg(target_os = "linux")]
         let (proton, proton_version) = self.proton_shown(!recommended(Part::Proton), tested_proton);
         // The Proton page is Linux's alone.
@@ -3532,14 +3561,16 @@ impl Worker {
             },
             updates: shown::UpdateSettings {
                 larp: larp_version,
+                larp_source: self.source_larp_note(),
                 proton: proton_version,
-                news: self.update_news(),
+                news,
                 daily: settings.daily_update_check,
                 changed: !recommended(Part::Updates),
-                offers: self.offers_shown(),
+                offers: self.source_offers(self.offers_shown()),
                 new_launcher: self.new_launcher_shown(),
                 ..shown::UpdateSettings::default()
             },
+            sources: self.sources_shown(!recommended(Part::Sources)),
             advanced: shown::AdvancedSettings {
                 // Only Linux has a sandbox to turn off.
                 sandbox_off: Platform::THIS == Platform::Linux && settings.sandbox_off,
@@ -4528,6 +4559,7 @@ impl Worker {
     }
 
     fn show(&mut self) {
+        self.source_sync();
         self.judge_data_folder();
         #[cfg(target_os = "linux")]
         self.judge_extra_folders();
