@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 pub use folders::{FolderError, Folders};
 pub use log::{LogError, PastRun, RunLog, past_runs};
+pub(crate) use settings::path_bytes;
 pub use settings::{
     ExtraFolder, Loaded, Profile, Proton, Recovered, SaveError, Section, Settings, Unreadable,
 };

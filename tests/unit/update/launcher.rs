@@ -37,7 +37,7 @@ fn get_into(host: &Host, file: &File, folder: &Scratch) -> Result<Got, LauncherE
     get(
         &Conduct::through(host.server.door),
         "0.2.0".to_owned(),
-        file.clone(),
+        file,
         &folder.path().join("data"),
         &folder.path().join("Downloads"),
         &Cancel::default(),

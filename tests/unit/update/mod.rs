@@ -7,7 +7,9 @@
 mod minisign_support;
 
 mod asking;
+mod install;
 mod launcher;
+mod replace;
 mod versions;
 
 use std::collections::BTreeMap;

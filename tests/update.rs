@@ -6,7 +6,10 @@ use std::path::Path;
 use std::process;
 
 use sixstar::engine::list::{CardMaker, Lists};
-use sixstar::engine::update::{Before, Updates};
+use sixstar::engine::update::{
+    Before, Installation, RelaunchError, Running, Unclear, Updates, first_usable_state, relaunch,
+    window_started,
+};
 
 #[test]
 fn with_no_check_the_start_uses_the_built_in_list() {
@@ -28,4 +31,53 @@ fn with_no_check_the_start_uses_the_built_in_list() {
     assert_eq!(updates.checked_at(), None);
     drop(updates);
     fs::remove_dir_all(&folder).unwrap();
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("update-{name}-{}", process::id()));
+    if root.exists() {
+        fs::remove_dir_all(&root).unwrap();
+    }
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+#[test]
+fn the_running_file_is_classified_and_no_record_means_nothing_to_retire_or_relaunch() {
+    let root = scratch("self-update-public");
+    let app = root.join("app");
+    let config = root.join("config");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let launcher = app.join("sixstar.AppImage");
+    fs::write(&launcher, b"stand-in").unwrap();
+    let running = Running::at(&launcher).unwrap();
+    assert_eq!(
+        running.installation(),
+        Installation::Replaceable {
+            path: launcher.clone()
+        }
+    );
+    let linked = root.join("linked");
+    fs::hard_link(&launcher, &linked).unwrap();
+    assert!(matches!(
+        running.installation(),
+        Installation::Unclear {
+            reason: Unclear::Linked,
+            ..
+        }
+    ));
+    fs::remove_file(&linked).unwrap();
+
+    window_started(&config, &running).unwrap();
+    first_usable_state(&config, &running).unwrap();
+    assert!(matches!(relaunch(&config), Err(RelaunchError::NoRecord)));
+    assert_eq!(fs::read(&launcher).unwrap(), b"stand-in");
+    let entries: Vec<String> = fs::read_dir(&config)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, Vec::<String>::new());
+    fs::remove_dir_all(&root).unwrap();
 }
