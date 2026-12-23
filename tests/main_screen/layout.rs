@@ -261,7 +261,7 @@ fn a_page_stands_still_when_the_keyboard_leaves_it() {
             (&long, "Back to recommended", ["Play", "Proton", "Logs"]),
             (
                 &screens::full_picture(screens::found()),
-                "Very High",
+                "Open graphics",
                 ["Play", "Change game folder", "Change build"],
             ),
         ] {

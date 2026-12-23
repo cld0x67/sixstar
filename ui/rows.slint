@@ -32,11 +32,17 @@ export component Row inherits Rectangle {
     in property <length> controls-width;
     in property <bool> last;
     in property <TextWrap> label-wrap: word-wrap;
+    /// The room the words keep above and below them, and between them.
+    in property <length> pad: 14 * Size.px;
+    in property <length> words-gap: 2 * Size.px;
+    /// How loud the words are: the label's weight and the quiet line's size.
+    in property <int> label-weight: 400;
+    in property <length> line-size: Size.at(12, 13);
     private property <length> words-width: self.width - self.controls-width;
 
     /// What its words need, and at least `least-height`.
     out property <length> needed-height:
-        max(self.least-height, words.preferred-height + 14 * Size.px);
+        max(self.least-height, words.preferred-height + self.pad);
 
     height: self.needed-height;
 
@@ -45,19 +51,22 @@ export component Row inherits Rectangle {
         y: round((parent.height - self.height) / (2 * Size.px)) * Size.px;
         width: root.words-width;
         height: self.preferred-height;
-        spacing: 2 * Size.px;
+        spacing: root.words-gap;
 
         Label {
             text: root.label;
             wrap: root.label-wrap;
+            font-weight: root.label-weight;
         }
 
         if root.line != "": Line {
             text: root.line;
+            font-size: root.line-size;
         }
 
         if root.problem != "": Line {
             text: root.problem;
+            font-size: root.line-size;
             color: Theme.error;
         }
     }

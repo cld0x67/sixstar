@@ -716,6 +716,17 @@ pub struct GraphicsRow {
     pub choices: Vec<String>,
     /// Index into `choices`.
     pub chosen: usize,
+    /// A slider's stops: larp's own numeric choices, never a value between them.
+    pub stops: Vec<String>,
+    /// Each stop's place along the track in thousandths, from 0 at its left end to 1000 at its
+    /// right one.
+    pub stop_positions: Vec<i32>,
+    /// For each percent from the track's left end to its right one, the stop nearest to it: the
+    /// value a click there picks.
+    pub pick_table: Vec<String>,
+    /// Where the current value stands along the track in thousandths, or -1 for a value that is
+    /// no point of the scale (larp's default), which shows a dimmed track and no handle.
+    pub handle_position: i32,
     /// The switch is on.
     pub on: bool,
     /// The values a switch gives when it is flipped on and off.
@@ -733,7 +744,8 @@ pub struct GraphicsRow {
 
 impl GraphicsSettings {
     /// The Graphics page's lines for the options `graphics` lists, for the HDR switch's value and
-    /// the person's changes.
+    /// the person's changes. `profile` comes with the key bindings and has no row here: 144
+    /// options.
     #[must_use]
     pub fn from_engine(
         graphics: &crate::engine::preset::Graphics,
@@ -744,6 +756,10 @@ impl GraphicsSettings {
         let mut previous: Option<Heading> = None;
         let mut names: BTreeSet<&str> = BTreeSet::new();
         for row in &graphics.rows {
+            // `profile` comes with the key bindings: the page has no row for it.
+            if row.name == "profile" {
+                continue;
+            }
             let heading = row.option.heading;
             if previous != Some(heading) {
                 rows.push(text_row(GraphicsKind::Heading, heading_label(heading)));
@@ -759,7 +775,7 @@ impl GraphicsSettings {
             rows.push(option_row(row, hdr, &graphics.launch.unusable));
         }
         for change in &graphics.launch.unusable {
-            if names.contains(change.name.as_str()) {
+            if names.contains(change.name.as_str()) || change.name == "profile" {
                 continue;
             }
             let mut extra = text_row(GraphicsKind::Option, change.name.clone());
@@ -827,6 +843,10 @@ fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
         value: String::new(),
         choices: Vec::new(),
         chosen: 0,
+        stops: Vec::new(),
+        stop_positions: Vec::new(),
+        pick_table: Vec::new(),
+        handle_position: -1,
         on: false,
         on_value: String::new(),
         off_value: String::new(),
@@ -890,6 +910,7 @@ fn option_row(
         .iter()
         .position(|choice| choice == &raw)
         .unwrap_or(0);
+    let (stops, stop_positions, pick_table, handle_position) = slider_geometry(row, control, &raw);
     let switch = control == GraphicsControl::Switch;
     let on = switch && (raw == "on" || raw == "1");
     let (on_value, off_value) = if switch {
@@ -926,6 +947,10 @@ fn option_row(
         value: display,
         choices: row.choices.clone(),
         chosen,
+        stops,
+        stop_positions,
+        pick_table,
+        handle_position,
         on,
         on_value,
         off_value,
@@ -968,6 +993,75 @@ fn default_raw(option: &F10) -> &'static str {
         DefaultValue::Choice(value) => value,
         DefaultValue::Own(_) | DefaultValue::Dynamic => "default",
     }
+}
+
+/// Where a slider's stops and its current value stand along its track, in thousandths from the
+/// track's left end: larp's numeric choices in order, the stop nearest to each percent of the
+/// track, and the value's own place, or -1 where the value is no point of the scale (larp's
+/// default) and shows no handle. A numeric value outside larp's stops extends the scale to
+/// cover it, so the handle stands at the place its number gives it.
+fn slider_geometry(
+    row: &crate::engine::preset::Row,
+    control: GraphicsControl,
+    raw: &str,
+) -> (Vec<String>, Vec<i32>, Vec<String>, i32) {
+    if control != GraphicsControl::Slider {
+        return (Vec::new(), Vec::new(), Vec::new(), -1);
+    }
+    let stops: Vec<(String, f64)> = row
+        .option
+        .choices
+        .iter()
+        .filter_map(|choice| number(choice).map(|n| ((*choice).to_owned(), n)))
+        .collect();
+    let Some(first) = stops.first() else {
+        return (Vec::new(), Vec::new(), Vec::new(), -1);
+    };
+    let value = number(raw);
+    let mut lo = first.1;
+    let mut hi = first.1;
+    for &(_, n) in &stops {
+        lo = lo.min(n);
+        hi = hi.max(n);
+    }
+    if let Some(value) = value {
+        lo = lo.min(value);
+        hi = hi.max(value);
+    }
+    let place = |n: f64| -> i32 {
+        if hi > lo {
+            (((n - lo) / (hi - lo)) * 1000.0).round() as i32
+        } else {
+            0
+        }
+    };
+    let names: Vec<String> = stops.iter().map(|(name, _)| name.clone()).collect();
+    let positions: Vec<i32> = stops.iter().map(|&(_, n)| place(n)).collect();
+    let handle = value.map_or(-1, place);
+    // One entry for each percent of the track: the stop nearest to that place. The slider reads
+    // them from `share * 100.0`.
+    let table = (0..=100)
+        .map(|percent| {
+            let share = percent * 10;
+            let mut best = 0;
+            let mut closest = i32::MAX;
+            for (index, &position) in positions.iter().enumerate() {
+                let distance = (position - share).abs();
+                if distance < closest {
+                    closest = distance;
+                    best = index;
+                }
+            }
+            names[best].clone()
+        })
+        .collect();
+    (names, positions, table, handle)
+}
+
+fn number(value: &str) -> Option<f64> {
+    let value = value.trim_end_matches('%');
+    let value = value.strip_prefix('+').unwrap_or(value);
+    value.parse().ok()
 }
 
 /// The value as the person reads it: larp's own default marker is the word "Default".
