@@ -132,7 +132,18 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
     let imported = parse(text.as_bytes()).unwrap();
     assert_eq!(imported.skipped, 0);
     assert_eq!(imported.settings.len(), offered);
-    assert_eq!(render(&imported.settings), text);
+    // Importing carries the export's keys over the person's changes; the person's own 75, which
+    // larp's file cannot hold and the export leaves out, stays. Exporting those effective
+    // settings again gives the same text.
+    let mut replayed = changes;
+    imported.apply(&mut replayed);
+    let replayed_effective: Vec<Setting> =
+        Launch::new(current.presets.first(), &Computer::default(), &replayed)
+            .settings
+            .into_iter()
+            .map(|applied| applied.setting)
+            .collect();
+    assert_eq!(render(&replayed_effective), text);
     let changed: Vec<(&str, &str)> = imported
         .settings
         .iter()

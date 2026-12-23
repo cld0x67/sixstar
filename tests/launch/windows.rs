@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::hardware;
+use sixstar::engine::launch::graphics::Planned;
 use sixstar::engine::launch::{self, Game, Inputs, Outcome, PlanError, Start, StartError};
 use sixstar::engine::list::{CardMaker, Fault, Larp, Lists, Setting, System};
 use sixstar::engine::setup::Ready;
@@ -126,12 +127,13 @@ fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
     let bin = fixture.ready.larp.join("bin");
     let mut variables: BTreeMap<OsString, OsString> = [
         ("LARP_CACHE_DIR", text(&fixture.ready.caches)),
+        (
+            "LARP_CONTROLS_INI",
+            text(&fixture.ready.saves.join("00000000").join("controls.ini")),
+        ),
         ("LARP_DATA_DIR", text(&fixture.ready.saves)),
         ("LARP_DLSS_PATH", text(&bin.join("dlss"))),
-        ("LARP_DS_TRIGGERS", "1".to_owned()),
-        ("LARP_FRAME_RATE", "30".to_owned()),
         ("LARP_FSR_PATH", text(&bin.join("fsr"))),
-        ("LARP_PROMPTS", "auto".to_owned()),
         ("LARP_SHADER_REPLACE", text(&bin.join("shader-replace"))),
         ("LARP_TRAINER", "1".to_owned()),
     ]
@@ -143,18 +145,24 @@ fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
     }
     Start {
         program: bin.join("larp.exe"),
-        arguments: vec![
-            "run".into(),
-            exe.into(),
-            "--execute".into(),
-            "--console".into(),
-            "series-s".into(),
-        ],
+        arguments: vec!["run".into(), exe.into(), "--execute".into()],
         folder: fixture.ready.larp.clone(),
         variables,
         log: fixture.log.clone(),
         data_folder: fixture.data.clone(),
+        graphics: Planned::default(),
     }
+}
+
+/// Compares the start's fields the old expectations name; the planned files have their own
+/// tests.
+fn assert_start_eq(start: &Start, expected: &Start) {
+    assert_eq!(start.program, expected.program);
+    assert_eq!(start.arguments, expected.arguments);
+    assert_eq!(start.folder, expected.folder);
+    assert_eq!(start.variables, expected.variables);
+    assert_eq!(start.log, expected.log);
+    assert_eq!(start.data_folder, expected.data_folder);
 }
 
 fn preset() -> Vec<Setting> {
@@ -216,7 +224,7 @@ fn the_start_is_larps_own_for_each_maker() {
             log: &fixture.log,
         })
         .expect("the start");
-        assert_eq!(start, expected(&fixture, &exe, more), "{maker:?}");
+        assert_start_eq(&start, &expected(&fixture, &exe, more));
     }
 
     // A card of a maker no list names, on a list that gives every maker on Windows one file: the
@@ -248,7 +256,7 @@ fn the_start_is_larps_own_for_each_maker() {
         log: &fixture.log,
     })
     .expect("the start");
-    assert_eq!(start, expected(&fixture, &exe, &[]));
+    assert_start_eq(&start, &expected(&fixture, &exe, &[]));
 }
 
 #[test]
@@ -265,7 +273,7 @@ fn a_package_without_its_model_folders_names_none_of_them() {
     for name in ["LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_SHADER_REPLACE"] {
         expected.variables.remove(&OsString::from(name));
     }
-    assert_eq!(start, expected);
+    assert_start_eq(&start, &expected);
 }
 
 /// larp's own launcher reads these; the start never does.
@@ -339,7 +347,7 @@ fn a_variable_the_table_refuses_and_a_relative_exe_are_refused() {
     expected
         .variables
         .insert("LARP_FRAME_RATE".into(), "40".into());
-    assert_eq!(start, expected);
+    assert_start_eq(&start, &expected);
     let relative = fixture.plan(&Settings::default(), &[], Path::new("Game\\game.exe"));
     assert!(
         matches!(&relative, Err(PlanError::NotAbsolute { path }) if path == Path::new("Game\\game.exe")),
@@ -378,8 +386,6 @@ fn file_only_settings_and_default_sentinels_stay_off_the_windows_start() {
             OsString::from("run"),
             exe.into_os_string(),
             OsString::from("--execute"),
-            OsString::from("--console"),
-            OsString::from("series-x"),
         ]
     );
     for (name, value) in [("PROTON_LOG", "1"), ("LARP_FRAME_RATE", "75")] {
@@ -409,6 +415,26 @@ fn file_only_settings_and_default_sentinels_stay_off_the_windows_start() {
             "{hidden}"
         );
     }
+    let settings_file = start
+        .graphics
+        .files
+        .iter()
+        .find(|file| file.name == "settings.ini")
+        .expect("settings.ini");
+    assert_eq!(
+        String::from_utf8_lossy(&settings_file.bytes),
+        "[picture]\nresolution = default\ngamma = 15\nframe_generation = default\n"
+    );
+    let menu = start
+        .graphics
+        .files
+        .iter()
+        .find(|file| file.name == "menu_style.ini")
+        .expect("menu_style.ini");
+    assert_eq!(
+        String::from_utf8_lossy(&menu.bytes),
+        "console = series-x\nstyle = new\nprompts = auto\nds_triggers = 1\n"
+    );
 }
 
 #[test]
@@ -455,22 +481,25 @@ fn print_start_shows_the_windows_start() {
     let larp = text(&fixture.ready.larp);
     let expected = format!(
         "program: {larp}\\bin\\larp.exe\n\
-         arguments:\n  run\n  {exe}\n  --execute\n  --console\n  series-s\n\
+         arguments:\n  run\n  {exe}\n  --execute\n\
          folder: {larp}\n\
          variables, over the launcher's own without its LARP_*:\n\
          \x20 LARP_CACHE_DIR={caches}\n\
+         \x20 LARP_CONTROLS_INI={controls}\n\
          \x20 LARP_DATA_DIR={saves}\n\
          \x20 LARP_DLSS_PATH={larp}\\bin\\dlss\n\
-         \x20 LARP_DS_TRIGGERS=1\n\
-         \x20 LARP_FRAME_RATE=30\n\
          \x20 LARP_FSR_PATH={larp}\\bin\\fsr\n\
-         \x20 LARP_PROMPTS=auto\n\
          \x20 LARP_SHADER_REPLACE={larp}\\bin\\shader-replace\n\
          \x20 LARP_TRAINER=1\n\
          log: {log}\n\
-         sandbox: none on Windows\n",
+         sandbox: none on Windows\n\
+         graphics files:\n\
+         \x20 settings.ini: frame_rate = 30\n\
+         \x20 menu_style.ini: console = series-s, prompts = auto, ds_triggers = 1\n\
+         \x20 controls.ini: (none)\n",
         exe = text(&exe),
         caches = text(&fixture.ready.caches),
+        controls = text(&fixture.ready.saves.join("00000000").join("controls.ini")),
         saves = text(&fixture.ready.saves),
         log = text(&fixture.log),
     );
@@ -525,12 +554,13 @@ fn paths_reach_larp_exactly_and_the_launchers_own_larp_variables_do_not() {
         format!("argument {}", text(&exe)),
         "argument --execute".to_owned(),
         format!("variable LARP_CACHE_DIR={}", text(&fixture.ready.caches)),
+        format!(
+            "variable LARP_CONTROLS_INI={}",
+            text(&fixture.ready.saves.join("00000000").join("controls.ini"))
+        ),
         format!("variable LARP_DATA_DIR={}", text(&fixture.ready.saves)),
         format!("variable LARP_DLSS_PATH={larp}\\bin\\dlss"),
-        "variable LARP_DS_TRIGGERS=1".to_owned(),
-        "variable LARP_FRAME_RATE=60".to_owned(),
         format!("variable LARP_FSR_PATH={larp}\\bin\\fsr"),
-        "variable LARP_PROMPTS=auto".to_owned(),
         format!("variable LARP_SHADER_REPLACE={larp}\\bin\\shader-replace"),
         "variable LARP_TRAINER=1".to_owned(),
     ];
@@ -723,5 +753,86 @@ fn the_run_log_is_copied_where_larps_tools_look_without_writing_the_release() {
     assert_eq!(
         fs::read_to_string(&release).expect("read the release's file"),
         "the release's own"
+    );
+}
+
+/// G-windows: the Windows start gives the same routes and writes the same three files as Linux,
+/// with the launcher's own Windows defaults by file too.
+#[test]
+fn g_windows_the_start_writes_the_same_routes_to_the_three_files() {
+    let fixture = Fixture::new("larp");
+    let exe = fixture.game("game.exe");
+    let mut settings = Settings::default();
+    settings
+        .extra_variables
+        .insert("LARP_SHARPENING".to_owned(), "0.5".to_owned());
+    let preset = [
+        Setting::new("LARP_FRAME_RATE", "75").expect("on the table"),
+        Setting::new("--stream-budget", "2400").expect("on the table"),
+        Setting::new("gamma", "12").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+        Setting::new("sensitivity", "1.5").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "1920x1080").expect("on the table"),
+    ];
+    let start = fixture.plan(&settings, &preset, &exe).expect("the start");
+    assert_eq!(
+        start.arguments,
+        [
+            OsString::from("run"),
+            exe.into_os_string(),
+            OsString::from("--execute"),
+            OsString::from("--stream-budget"),
+            OsString::from("2400"),
+        ]
+    );
+    for (name, value) in [("LARP_FRAME_RATE", "75"), ("LARP_SHARPENING", "0.5")] {
+        assert_eq!(
+            start
+                .variables
+                .get(&OsString::from(name))
+                .and_then(|value| value.to_str()),
+            Some(value),
+            "{name}"
+        );
+    }
+    for name in ["LARP_RESOLUTION", "LARP_DS_TRIGGERS", "LARP_PROMPTS"] {
+        assert!(
+            !start.variables.contains_key(&OsString::from(name)),
+            "{name}"
+        );
+    }
+    let controls = text(&fixture.ready.saves.join("00000000").join("controls.ini"));
+    assert_eq!(
+        start
+            .variables
+            .get(&OsString::from("LARP_CONTROLS_INI"))
+            .and_then(|value| value.to_str()),
+        Some(controls.as_str())
+    );
+    let game = launch::start(&start).expect("the game starts");
+    assert_eq!(
+        end_of(game, Duration::from_secs(30)).ending.verdict,
+        Verdict::Ended
+    );
+    let title = fixture.ready.saves.join("00000000");
+    assert_eq!(
+        fs::read_to_string(title.join("settings.ini")).expect("read settings.ini"),
+        "[picture]\nresolution = 1920x1080\ngamma = 12\n"
+    );
+    assert_eq!(
+        fs::read_to_string(title.join("menu_style.ini")).expect("read menu_style.ini"),
+        "style = new\nprompts = auto\nds_triggers = 1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(title.join("controls.ini")).expect("read controls.ini"),
+        "sensitivity = 1.50\n"
+    );
+    assert!(
+        fixture
+            .data
+            .join("save-store")
+            .join("00000000")
+            .join("graphics.json")
+            .is_file()
     );
 }

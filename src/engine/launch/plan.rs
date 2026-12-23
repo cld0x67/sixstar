@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::graphics;
 use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
@@ -91,6 +92,8 @@ pub struct Start {
     /// Switches that are on and that this launcher cannot give the game yet. The game starts
     /// without what they would allow, never with less protection.
     pub withheld: Vec<Switch>,
+    /// What the start writes into larp's own files before larp runs, and what it refuses.
+    pub graphics: graphics::Planned,
 }
 
 /// larp's input script: timed presses of the gamepad's buttons, one step a line.
@@ -186,25 +189,57 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     variables.set("LARP_CACHE_DIR", windows(&ready.caches)?);
     let private_saves = (ready.saves != ready.game.join("data")).then(|| ready.saves.clone());
     variables.set("LARP_DATA_DIR", windows(&ready.saves)?);
+    let title_id = settings
+        .game_folder
+        .as_deref()
+        .and_then(|folder| find::title_id(folder).ok())
+        .unwrap_or(0);
+    let title_folder = ready.saves.join(format!("{title_id:08X}"));
+    variables.set(
+        "LARP_CONTROLS_INI",
+        windows(&title_folder.join("controls.ini"))?,
+    );
     let shader_replace = larp_bin.join(SHADER_REPLACE);
     if shader_replace.is_dir() {
         variables.set("LARP_SHADER_REPLACE", windows(&shader_replace)?);
     }
-    variables.set("LARP_FRAME_RATE", "60");
     variables.set("LARP_DSTORAGE_WORKERS", storage_workers(inputs.processors));
     variables.set("LARP_DSTORAGE_STAGING_MB", "128");
     variables.set("LARP_DSTORAGE_CACHE_GB", "64");
     if let Some(card) = inputs.card {
         about_card(card, ready, larp_bin, &mut variables)?;
     }
+    let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
+    let prepared = graphics::prepare(
+        inputs.data_folder,
+        &ready.saves,
+        title_id,
+        settings,
+        inputs.preset,
+        &own,
+    );
     let mut larp_arguments = Arguments::default();
     for setting in inputs.preset {
+        let allowed = setting.allowed();
         // The Proton page's switches alone decide their names over a preset, a fix or a single
         // change: the page shows what runs.
-        if setting.switch_decided() || setting.is_default() {
+        if setting.switch_decided() {
             continue;
         }
-        match setting.allowed().place {
+        if allowed.f10.is_some() {
+            if let Some(place) = prepared.routes.get(allowed.name) {
+                match place {
+                    Place::Variable => variables.set(setting.name(), setting.value()),
+                    Place::Argument => larp_arguments.set(setting.name(), setting.value()),
+                    Place::File => {}
+                }
+            }
+            continue;
+        }
+        if setting.is_default() {
+            continue;
+        }
+        match allowed.place {
             Place::Variable => variables.set(setting.name(), setting.value()),
             Place::Argument => larp_arguments.set(setting.name(), setting.value()),
             Place::File => {}
@@ -326,6 +361,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         tools: ready.tools.clone(),
         isolation,
         withheld,
+        graphics: prepared.planned,
     })
 }
 
@@ -363,8 +399,6 @@ fn about_card(
             let fsr = larp_bin.join(FSR);
             if fsr.join(FSR_LOADER).is_file() {
                 variables.set("LARP_FSR_PATH", windows(&fsr)?);
-                variables.set("LARP_UPSCALER", "fsr");
-                variables.set("LARP_UPSCALER_SCALE", "balanced");
             }
         }
         Maker::Nvidia => {
@@ -551,6 +585,34 @@ impl fmt::Display for Start {
         for switch in &self.withheld {
             writeln!(f, "not given yet: {switch}")?;
         }
+        write_graphics(f, &self.graphics)?;
         Ok(())
     }
+}
+
+/// `print-start` lists the values that go by file, one line per file.
+fn write_graphics(f: &mut fmt::Formatter<'_>, graphics: &graphics::Planned) -> fmt::Result {
+    writeln!(f, "graphics files:")?;
+    if let Some(refusal) = &graphics.refuse {
+        writeln!(
+            f,
+            "  refused: cannot use {}: {}",
+            refusal.path.display(),
+            refusal.reason
+        )?;
+        return Ok(());
+    }
+    for file in &graphics.files {
+        if file.values.is_empty() {
+            writeln!(f, "  {}: (none)", file.name)?;
+            continue;
+        }
+        let listed: Vec<String> = file
+            .values
+            .iter()
+            .map(|(key, value)| format!("{key} = {value}"))
+            .collect();
+        writeln!(f, "  {}: {}", file.name, listed.join(", "))?;
+    }
+    Ok(())
 }

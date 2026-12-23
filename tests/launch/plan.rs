@@ -54,6 +54,8 @@ fn sound_off() -> Settings {
 type Added = &'static [(&'static str, &'static str)];
 /// The larp arguments of a start.
 type Arguments = &'static [&'static str];
+/// The three files' expected entries a captured start gives.
+type CapturedFiles = Vec<(String, BTreeMap<String, String>)>;
 
 /// What every start holds, with the fixture's paths.
 fn common(fixture: &Fixture) -> BTreeMap<String, String> {
@@ -68,10 +70,13 @@ fn common(fixture: &Fixture) -> BTreeMap<String, String> {
         ("LARP_CACHE_DIR", windows("data/game/cache/larp")),
         ("LARP_DATA_DIR", windows("data/game/data")),
         (
+            "LARP_CONTROLS_INI",
+            windows("data/game/data/00000000/controls.ini"),
+        ),
+        (
             "LARP_SHADER_REPLACE",
             windows("data/tools/.setup/larp/1/bin/shader-replace"),
         ),
-        ("LARP_FRAME_RATE", "60".to_owned()),
         ("LARP_DSTORAGE_WORKERS", "16".to_owned()),
         ("LARP_DSTORAGE_STAGING_MB", "128".to_owned()),
         ("LARP_DSTORAGE_CACHE_GB", "64".to_owned()),
@@ -114,6 +119,30 @@ fn variables(start: &Start) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The entries one of the start's planned files gives larp: `key = value`, by key.
+fn file_values(start: &Start, name: &str) -> BTreeMap<String, String> {
+    let Some(file) = start.graphics.files.iter().find(|file| file.name == name) else {
+        return BTreeMap::new();
+    };
+    let text = String::from_utf8_lossy(&file.bytes);
+    let mut values = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with(';')
+            || line.starts_with('#')
+            || line.starts_with('[')
+        {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let value = value.split([';', '#']).next().unwrap_or("").trim();
+            values.insert(key.trim().to_owned(), value.to_owned());
+        }
+    }
+    values
+}
+
 fn with(mut base: BTreeMap<String, String>, more: &[(&str, &str)]) -> BTreeMap<String, String> {
     for (name, value) in more {
         base.insert((*name).to_owned(), (*value).to_owned());
@@ -146,8 +175,6 @@ fn amd_card_gets_larps_amd_settings_and_its_pin() {
             ("LARP_AMD_GLASS_PREPASS", "1"),
             ("PROTON_FSR4_UPGRADE", "1"),
             ("LARP_FSR_PATH", &fsr),
-            ("LARP_UPSCALER", "fsr"),
-            ("LARP_UPSCALER_SCALE", "performance"),
             (
                 "DXVK_FILTER_DEVICE_UUID",
                 "0102030405060708090a0b0c0d0e0f10",
@@ -157,6 +184,19 @@ fn amd_card_gets_larps_amd_settings_and_its_pin() {
     assert_eq!(variables(&start), expected);
     assert_eq!(start.larp_arguments, Vec::<String>::new());
     assert_eq!(start.batch_text, BATCH_WITHOUT_ARGUMENTS);
+    // SixStar's own AMD upscaler and the preset's upscaler mode go by file.
+    assert_eq!(
+        file_values(&start, "settings.ini")
+            .get("upscaler")
+            .map(String::as_str),
+        Some("fsr")
+    );
+    assert_eq!(
+        file_values(&start, "settings.ini")
+            .get("upscaler_mode")
+            .map(String::as_str),
+        Some("performance")
+    );
 }
 
 #[test]
@@ -189,22 +229,31 @@ fn nvidia_card_gets_larps_nvidia_settings_and_its_pin() {
                 "DXVK_FILTER_DEVICE_UUID",
                 "0102030405060708090a0b0c0d0e0f10",
             ),
-            ("LARP_FRAME_RATE", "30"),
         ],
     );
     assert_eq!(variables(&start), expected);
-    assert_eq!(
-        start.larp_arguments,
-        ["--console", "series-x", "--stream-budget", "2400"]
-    );
+    assert_eq!(start.larp_arguments, ["--stream-budget", "2400"]);
     assert_eq!(
         start.batch_text,
         "@echo off\r\n\
-         \"%SIXSTAR_LARP%\" run \"%SIXSTAR_GAME%\" --execute \"--console\" \"series-x\" \
-         \"--stream-budget\" \"2400\" >> \"%SIXSTAR_LOG%\" 2>&1\r\n\
+         \"%SIXSTAR_LARP%\" run \"%SIXSTAR_GAME%\" --execute \"--stream-budget\" \"2400\" >> \
+         \"%SIXSTAR_LOG%\" 2>&1\r\n\
          set LARP_RC=%ERRORLEVEL%\r\n\
          echo [larp exited with code %LARP_RC%] >> \"%SIXSTAR_LOG%\"\r\n\
          exit /b %LARP_RC%\r\n"
+    );
+    // The console and the frame rate cap are larp's own F10 choices, so they go by file.
+    assert_eq!(
+        file_values(&start, "menu_style.ini")
+            .get("console")
+            .map(String::as_str),
+        Some("series-x")
+    );
+    assert_eq!(
+        file_values(&start, "settings.ini")
+            .get("frame_rate")
+            .map(String::as_str),
+        Some("30")
     );
 }
 
@@ -572,19 +621,13 @@ fn file_only_settings_and_default_sentinels_stay_off_the_variables_and_arguments
     let start = fixture.plan(&settings, None, &preset).expect("a start");
     let expected = with(
         common(&fixture),
-        &[
-            ("LARP_FRAME_RATE", "75"),
-            ("LARP_UPSCALER_SCALE", "quality"),
-            ("PROTON_LOG", "1"),
-        ],
+        &[("LARP_FRAME_RATE", "75"), ("PROTON_LOG", "1")],
     );
     assert_eq!(variables(&start), expected);
-    assert_eq!(
-        start.larp_arguments,
-        ["--console", "series-s", "--stream-budget", "2400"]
-    );
+    assert_eq!(start.larp_arguments, ["--stream-budget", "2400"]);
     assert!(start.batch_text.contains("--execute"));
-    assert!(start.batch_text.contains("\"--console\" \"series-s\""));
+    assert!(start.batch_text.contains("\"--stream-budget\" \"2400\""));
+    assert!(!start.batch_text.contains("--console"));
     assert!(!start.batch_text.contains("default"));
     for (name, value) in &start.variables {
         for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
@@ -592,6 +635,25 @@ fn file_only_settings_and_default_sentinels_stay_off_the_variables_and_arguments
         }
         assert_ne!(value.to_str(), Some("default"), "{name:?}");
     }
+    // The file-route options and the frame rate cap's default marker go by file.
+    let settings_file = file_values(&start, "settings.ini");
+    assert_eq!(settings_file.get("gamma").map(String::as_str), Some("15"));
+    assert_eq!(
+        settings_file.get("resolution").map(String::as_str),
+        Some("default")
+    );
+    assert_eq!(
+        settings_file.get("frame_generation").map(String::as_str),
+        Some("default")
+    );
+    assert_eq!(
+        settings_file.get("upscaler_mode").map(String::as_str),
+        Some("quality")
+    );
+    assert!(!settings_file.contains_key("frame_rate"));
+    let menu = file_values(&start, "menu_style.ini");
+    assert_eq!(menu.get("style").map(String::as_str), Some("new"));
+    assert_eq!(menu.get("console").map(String::as_str), Some("series-s"));
 }
 
 #[test]
@@ -735,7 +797,7 @@ fn preset_ntsync_and_hdr_names_follow_the_switches_and_the_rest_reaches_the_star
                 settings.ntsync = ntsync;
                 settings.hdr = hdr;
                 let start = fixture.plan(&settings, None, &preset).expect("a start");
-                let mut expected = with(common(&fixture), &[("LARP_FRAME_RATE", "30")]);
+                let mut expected = common(&fixture);
                 if ntsync {
                     expected.remove("PROTON_NO_NTSYNC");
                 } else {
@@ -753,8 +815,20 @@ fn preset_ntsync_and_hdr_names_follow_the_switches_and_the_rest_reaches_the_star
                 );
                 assert_eq!(
                     start.larp_arguments,
-                    ["--console", "series-x"],
+                    Vec::<String>::new(),
                     "ntsync={ntsync} hdr={hdr} value={value}"
+                );
+                assert_eq!(
+                    file_values(&start, "menu_style.ini")
+                        .get("console")
+                        .map(String::as_str),
+                    Some("series-x")
+                );
+                assert_eq!(
+                    file_values(&start, "settings.ini")
+                        .get("frame_rate")
+                        .map(String::as_str),
+                    Some("30")
                 );
             }
         }
@@ -844,7 +918,7 @@ fn preset_hdr_and_wayland_driver_names_follow_the_switches_and_the_rest_reaches_
                             .insert("PROTON_NO_WM_DECORATION".to_owned(), "1".to_owned());
                     }
                     let start = fixture.plan(&settings, None, &preset).expect("a start");
-                    let mut expected = with(common(&fixture), &[("LARP_FRAME_RATE", "30")]);
+                    let mut expected = common(&fixture);
                     if hdr {
                         for name in ["PROTON_ENABLE_HDR", "DXVK_HDR", "LARP_HDR"] {
                             expected.insert(name.to_owned(), "1".to_owned());
@@ -863,8 +937,20 @@ fn preset_hdr_and_wayland_driver_names_follow_the_switches_and_the_rest_reaches_
                     );
                     assert_eq!(
                         start.larp_arguments,
-                        ["--console", "series-x"],
+                        Vec::<String>::new(),
                         "hdr={hdr} raw_input={raw_input} no_frame={no_frame} value={value}"
+                    );
+                    assert_eq!(
+                        file_values(&start, "settings.ini")
+                            .get("frame_rate")
+                            .map(String::as_str),
+                        Some("30")
+                    );
+                    assert_eq!(
+                        file_values(&start, "menu_style.ini")
+                            .get("console")
+                            .map(String::as_str),
+                        Some("series-x")
                     );
                 }
             }
@@ -1378,16 +1464,16 @@ fn built_in_presets_and_fixes_start_with_the_same_variables_as_before() {
         let start = fixture
             .plan(&sound_off(), None, &settings)
             .expect("a start");
-        assert_eq!(
-            variables(&start),
-            with(common(&fixture), vars),
-            "{id} {profile}"
-        );
-        assert_eq!(
-            start.larp_arguments,
-            args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>(),
-            "{id} {profile}"
-        );
+        let (files, args) = captured_files(vars, args);
+        assert_eq!(variables(&start), common(&fixture), "{id} {profile}");
+        assert_eq!(start.larp_arguments, args, "{id} {profile}");
+        for (name, expected) in files {
+            assert_eq!(
+                file_values(&start, &name),
+                expected,
+                "{id} {profile}: {name}"
+            );
+        }
     }
     let settings: Vec<_> = list
         .fixes
@@ -1406,13 +1492,275 @@ fn built_in_presets_and_fixes_start_with_the_same_variables_as_before() {
         let start = fixture
             .plan(&sound_off(), None, std::slice::from_ref(fixing))
             .expect("a start");
-        assert_eq!(variables(&start), with(common(&fixture), vars), "{id}");
+        let (files, args) = captured_files(vars, args);
+        assert_eq!(variables(&start), common(&fixture), "{id}");
+        assert_eq!(start.larp_arguments, args, "{id}");
+        for (name, expected) in files {
+            assert_eq!(file_values(&start, &name), expected, "{id}: {name}");
+        }
+    }
+}
+
+/// Turns the routes captured before larp's files took the F10 choices into what the start gives:
+/// each F10 choice in its file under larp's key, a table value larp's file does not take as its
+/// argument, and the frame rate cap 60 where the preset sets none.
+fn captured_files(vars: Added, args: Arguments) -> (CapturedFiles, Vec<String>) {
+    use sixstar::engine::list::{ALLOWED, Destination};
+    let mut settings = BTreeMap::new();
+    let mut menu = BTreeMap::new();
+    let mut controls = BTreeMap::new();
+    let mut place = |name: &str, value: &str| {
+        let allowed = ALLOWED
+            .iter()
+            .find(|allowed| allowed.name == name)
+            .unwrap_or_else(|| panic!("the table has {name}"));
+        let f10 = allowed
+            .f10
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} is an F10 option"));
+        let map = match f10.saved {
+            Destination::Picture | Destination::Untested => &mut settings,
+            Destination::MenuStyle => &mut menu,
+            Destination::Controls => &mut controls,
+        };
+        map.insert(f10.key.to_owned(), value.to_owned());
+    };
+    for (name, value) in vars {
+        place(name, value);
+    }
+    let mut expected_args = Vec::new();
+    let (pairs, remainder) = args.as_chunks::<2>();
+    match remainder {
+        [] => {}
+        other => panic!("an argument without its value: {other:?}"),
+    }
+    for pair in pairs {
+        let allowed = ALLOWED
+            .iter()
+            .find(|allowed| allowed.name == pair[0])
+            .unwrap_or_else(|| panic!("the table has {}", pair[0]));
+        let choice = allowed
+            .f10
+            .as_ref()
+            .is_some_and(|f10| f10.choices.contains(&pair[1]));
+        if choice {
+            place(pair[0], pair[1]);
+        } else {
+            expected_args.push(pair[0].to_owned());
+            expected_args.push(pair[1].to_owned());
+        }
+    }
+    settings
+        .entry("frame_rate".to_owned())
+        .or_insert_with(|| "60".to_owned());
+    (
+        vec![
+            ("settings.ini".to_owned(), settings),
+            ("menu_style.ini".to_owned(), menu),
+            ("controls.ini".to_owned(), controls),
+        ],
+        expected_args,
+    )
+}
+
+/// G-odd: a person's frame rate cap of 75 is a value larp's file does not take, so it reaches
+/// larp by the variable, and the file's line stays as it is.
+#[test]
+fn a_persons_frame_rate_goes_by_variable_and_the_file_line_stays() {
+    let fixture = Fixture::new();
+    let preset = [setting("LARP_FRAME_RATE", "75")];
+    let fresh = fixture.plan(&sound_off(), None, &preset).expect("a start");
+    assert_eq!(
+        variables(&fresh).get("LARP_FRAME_RATE").map(String::as_str),
+        Some("75")
+    );
+    assert!(!file_values(&fresh, "settings.ini").contains_key("frame_rate"));
+
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    let original = b"frame_rate = 30\n";
+    fs::write(title.join("settings.ini"), original).expect("write the settings file");
+    let record = fixture.path("data/save-store/00000000/graphics.json");
+    fs::create_dir_all(record.parent().expect("a folder")).expect("make the record's folder");
+    fs::write(
+        &record,
+        r#"{"version":1,"folders":{"game/data/00000000":{"LARP_FRAME_RATE":"30"}}}"#,
+    )
+    .expect("write the record");
+    let kept = fixture.plan(&sound_off(), None, &preset).expect("a start");
+    assert_eq!(
+        variables(&kept).get("LARP_FRAME_RATE").map(String::as_str),
+        Some("75")
+    );
+    let settings = kept
+        .graphics
+        .files
+        .iter()
+        .find(|file| file.name == "settings.ini")
+        .expect("the settings file");
+    assert_eq!(settings.bytes, original, "the file's line stays as it is");
+
+    // A person's extra variable on the Proton page wins over the preset and the file line stays
+    // as it is.
+    let mut overridden = sound_off();
+    overridden
+        .extra_variables
+        .insert("LARP_FRAME_RATE".to_owned(), "40".to_owned());
+    let start = fixture
+        .plan(&overridden, None, &[setting("LARP_FRAME_RATE", "30")])
+        .expect("a start");
+    assert_eq!(
+        variables(&start).get("LARP_FRAME_RATE").map(String::as_str),
+        Some("40")
+    );
+    let settings = start
+        .graphics
+        .files
+        .iter()
+        .find(|file| file.name == "settings.ini")
+        .expect("the settings file");
+    assert_eq!(settings.bytes, original, "the file's line stays as it is");
+
+    // While the game's change is open, a launch-route option gets no variable and no line write.
+    let changed = b"frame_rate = 30\nframe_rate = 60\n";
+    fs::write(title.join("settings.ini"), changed).expect("write the game's change");
+    let open = fixture.plan(&sound_off(), None, &preset).expect("a start");
+    assert!(!variables(&open).contains_key("LARP_FRAME_RATE"));
+    let settings = open
+        .graphics
+        .files
+        .iter()
+        .find(|file| file.name == "settings.ini")
+        .expect("the settings file");
+    assert_eq!(settings.bytes, changed, "the open line stays as it is");
+    let record_written = open.graphics.record.as_ref().expect("the record");
+    assert!(
+        String::from_utf8_lossy(&record_written.bytes).contains("\"LARP_FRAME_RATE\":\"30\""),
+        "the record keeps what it held"
+    );
+}
+
+/// U18-b: the three files lie in the title's folder of the save set `LARP_DATA_DIR` names.
+#[test]
+fn the_files_lie_in_the_titles_folder_of_the_save_set() {
+    let fixture = Fixture::new();
+    let config = fixture.path("disk/Game Folder/MicrosoftGame.Config");
+    for (text, folder) in [
+        ("<Game><TitleId>1A2B3C4D</TitleId></Game>", "1A2B3C4D"),
+        ("<Game><TitleId>1a2b</TitleId></Game>", "00001A2B"),
+        ("<config/>", "00000000"),
+        ("<Game></Game>", "00000000"),
+    ] {
+        fs::write(&config, text).expect("write the config");
+        let mut settings = sound_off();
+        settings.game_folder = Some(fixture.path("disk/Game Folder"));
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        let title = fixture.path(&format!("data/game/data/{folder}"));
+        for file in &start.graphics.files {
+            assert_eq!(file.path.parent(), Some(title.as_path()), "{text}");
+        }
+        let controls = win(&title.join("controls.ini"));
         assert_eq!(
-            start.larp_arguments,
-            args.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>(),
-            "{id}"
+            variables(&start)
+                .get("LARP_CONTROLS_INI")
+                .map(String::as_str),
+            Some(controls.as_str()),
+            "{text}"
+        );
+        let record = start.graphics.record.as_ref().expect("a record");
+        assert_eq!(
+            record.path,
+            fixture.path(&format!("data/save-store/{folder}/graphics.json")),
+            "{text}"
         );
     }
+    // An exe joined from elsewhere names the same title folder.
+    fs::write(&config, "<Game><TitleId>1A2B3C4D</TitleId></Game>").expect("write the config");
+    let mut settings = sound_off();
+    settings.game_folder = Some(fixture.path("disk/Game Folder"));
+    let ready = fixture.ready();
+    let mut joined = fixture.joined();
+    let first = fixture
+        .plan_with(
+            &settings,
+            None,
+            &[],
+            &ready,
+            &joined,
+            crate::fixture::PROCESSORS,
+        )
+        .expect("a start");
+    joined.exe = fixture.path("elsewhere/game.exe");
+    let second = fixture
+        .plan_with(
+            &settings,
+            None,
+            &[],
+            &ready,
+            &joined,
+            crate::fixture::PROCESSORS,
+        )
+        .expect("a start");
+    assert_eq!(first.graphics.files, second.graphics.files);
+    assert!(first.graphics.files.iter().all(|file| {
+        file.path
+            .starts_with(fixture.path("data/game/data/1A2B3C4D"))
+    }));
+}
+
+/// U18-f: the variables and arguments stay identical when a file-route option changes, and only
+/// the changed variable moves when a launch-route option changes; no file-route key is ever a
+/// variable or an argument.
+#[test]
+fn the_variables_and_arguments_change_only_with_a_launch_route_option() {
+    let fixture = Fixture::new();
+    let base = [
+        setting("gamma", "10"),
+        setting("LARP_RESOLUTION", "1920x1080"),
+        setting("--stream-budget", "2400"),
+        setting("LARP_FRAME_RATE", "75"),
+    ];
+    let mut other_file = base.clone();
+    other_file[0] = setting("gamma", "15");
+    let mut other_launch = base.clone();
+    other_launch[3] = setting("LARP_FRAME_RATE", "80");
+    let one = fixture.plan(&sound_off(), None, &base).expect("a start");
+    let two = fixture
+        .plan(&sound_off(), None, &other_file)
+        .expect("a start");
+    let three = fixture
+        .plan(&sound_off(), None, &other_launch)
+        .expect("a start");
+    assert_eq!(variables(&one), variables(&two));
+    assert_eq!(one.larp_arguments, two.larp_arguments);
+    assert_eq!(one.batch_text, two.batch_text);
+    assert_eq!(one.larp_arguments, ["--stream-budget", "2400"]);
+    assert_eq!(one.larp_arguments, three.larp_arguments);
+    let mut expected = variables(&one);
+    expected.insert("LARP_FRAME_RATE".to_owned(), "80".to_owned());
+    assert_eq!(variables(&three), expected);
+    let seen = variables(&one);
+    for allowed in sixstar::engine::list::ALLOWED {
+        if let Some(f10) = &allowed.f10
+            && allowed.place == sixstar::engine::list::Place::File
+        {
+            assert!(!seen.contains_key(allowed.name), "{}", allowed.name);
+            assert!(!one.larp_arguments.iter().any(|arg| arg.as_str() == f10.key));
+        }
+    }
+    assert!(!seen.contains_key("LARP_RESOLUTION"));
+    assert_eq!(
+        file_values(&one, "settings.ini")
+            .get("resolution")
+            .map(String::as_str),
+        Some("1920x1080")
+    );
+    assert_eq!(
+        file_values(&one, "settings.ini")
+            .get("gamma")
+            .map(String::as_str),
+        Some("10")
+    );
 }
 
 /// What an NVIDIA start adds over [`common`] with no preset, in the fixture's paths.
@@ -1459,9 +1807,15 @@ fn nvidia_start_names_the_release_s_dlss_folder_only_where_its_upscaler_is() {
     let without = fixture
         .plan(&sound_off(), Some(&nvidia_card), &preset)
         .expect("a start");
-    let expected_without = with(nvidia(&fixture), &[("LARP_UPSCALER", "dlss")]);
+    let expected_without = nvidia(&fixture);
     assert_eq!(variables(&without), expected_without);
     assert!(!without.to_string().contains("LARP_DLSS_PATH"), "{without}");
+    assert_eq!(
+        file_values(&without, "settings.ini")
+            .get("upscaler")
+            .map(String::as_str),
+        Some("dlss")
+    );
 
     release_dlss(&fixture);
     let dlss = fixture.path("data/tools/.setup/larp/1/bin/dlss");

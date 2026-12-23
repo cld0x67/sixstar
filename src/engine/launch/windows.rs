@@ -15,7 +15,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
+use super::graphics;
 use super::lock::GameLock;
+use crate::engine::find;
 use crate::engine::list::{CardMaker, Fault, Place, Setting};
 use crate::engine::setup::Ready;
 use crate::engine::state::Settings;
@@ -66,6 +68,8 @@ pub struct Start {
     pub variables: BTreeMap<OsString, OsString>,
     pub log: PathBuf,
     pub data_folder: PathBuf,
+    /// What the start writes into larp's own files before larp runs, and what it refuses.
+    pub graphics: graphics::Planned,
 }
 
 /// Why the start cannot be made.
@@ -165,7 +169,16 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     };
     set("LARP_CACHE_DIR", ready.caches.as_os_str());
     set("LARP_DATA_DIR", ready.saves.as_os_str());
-    set("LARP_FRAME_RATE", OsStr::new("60"));
+    let title_id = settings
+        .game_folder
+        .as_deref()
+        .and_then(|folder| find::title_id(folder).ok())
+        .unwrap_or(0);
+    let title_folder = ready.saves.join(format!("{title_id:08X}"));
+    set(
+        "LARP_CONTROLS_INI",
+        title_folder.join("controls.ini").as_os_str(),
+    );
     let bin = ready.larp.join(BIN);
     for (name, folder) in BESIDE_LARP {
         let folder = bin.join(folder);
@@ -173,44 +186,36 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             set(name, folder.as_os_str());
         }
     }
-    set("LARP_DS_TRIGGERS", OsStr::new("1"));
-    set("LARP_PROMPTS", OsStr::new("auto"));
     set("LARP_TRAINER", OsStr::new("1"));
     // The Intel Arc package's own launcher asks the driver for its crash reports.
     if ready.maker == CardMaker::Intel {
         set("LARP_D3D12_DRED", OsStr::new("1"));
     }
+    let own = graphics::own_defaults(None, &ready.larp_exe);
+    let prepared = graphics::prepare(data_folder, &ready.saves, title_id, settings, preset, &own);
     let mut larp_arguments: Vec<(String, String)> = Vec::new();
-    let mut take = |setting: &Setting| {
-        if setting.is_default() {
-            return;
-        }
-        match setting.allowed().place {
-            Place::Variable => {
-                variables.insert(setting.name().into(), setting.value().into());
-            }
-            Place::Argument => {
-                match larp_arguments
-                    .iter_mut()
-                    .find(|(known, _)| known == setting.name())
-                {
-                    Some((_, old)) => setting.value().clone_into(old),
-                    None => {
-                        larp_arguments.push((setting.name().to_owned(), setting.value().to_owned()))
-                    }
-                }
-            }
-            Place::File => {}
-        }
-    };
     for setting in preset {
+        let allowed = setting.allowed();
         // The Proton page's switches decide these names on Linux; Windows has no such page.
-        if !setting.switch_decided() {
-            take(setting);
+        if setting.switch_decided() {
+            continue;
         }
+        if allowed.f10.is_some() {
+            if let Some(place) = prepared.routes.get(allowed.name) {
+                take_setting(setting, *place, &mut variables, &mut larp_arguments);
+            }
+            continue;
+        }
+        take_setting(setting, allowed.place, &mut variables, &mut larp_arguments);
     }
     for (name, value) in settings.launch_overrides() {
-        take(&Setting::new(name, value).map_err(PlanError::Setting)?);
+        let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
+        take_setting(
+            &setting,
+            setting.allowed().place,
+            &mut variables,
+            &mut larp_arguments,
+        );
     }
     let mut arguments: Vec<OsString> = vec!["run".into(), exe.into(), "--execute".into()];
     arguments.extend(
@@ -226,7 +231,37 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         variables,
         log: log.to_owned(),
         data_folder: data_folder.to_owned(),
+        graphics: prepared.planned,
     })
+}
+
+/// A setting the start gives larp by variable or argument, unless it is larp's default sentinel.
+fn take_setting(
+    setting: &Setting,
+    place: Place,
+    variables: &mut BTreeMap<OsString, OsString>,
+    larp_arguments: &mut Vec<(String, String)>,
+) {
+    if setting.is_default() {
+        return;
+    }
+    match place {
+        Place::Variable => {
+            variables.insert(setting.name().into(), setting.value().into());
+        }
+        Place::Argument => {
+            match larp_arguments
+                .iter_mut()
+                .find(|(known, _)| known == setting.name())
+            {
+                Some((_, old)) => setting.value().clone_into(old),
+                None => {
+                    larp_arguments.push((setting.name().to_owned(), setting.value().to_owned()))
+                }
+            }
+        }
+        Place::File => {}
+    }
 }
 
 /// Starts the game as `start` says: `larp.exe` directly, without a console window, in a job that
@@ -256,6 +291,10 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
             }
         }
     }
+    graphics::commit(&start.graphics, &start.data_folder).map_err(|failure| StartError::File {
+        path: failure.path,
+        source: io::Error::other(failure.reason),
+    })?;
     let log = OpenOptions::new()
         .append(true)
         .create(true)
@@ -533,6 +572,29 @@ impl fmt::Display for Start {
             )?;
         }
         writeln!(f, "log: {}", self.log.display())?;
-        writeln!(f, "sandbox: none on Windows")
+        writeln!(f, "sandbox: none on Windows")?;
+        writeln!(f, "graphics files:")?;
+        if let Some(refusal) = &self.graphics.refuse {
+            writeln!(
+                f,
+                "  refused: cannot use {}: {}",
+                refusal.path.display(),
+                refusal.reason
+            )?;
+            return Ok(());
+        }
+        for file in &self.graphics.files {
+            if file.values.is_empty() {
+                writeln!(f, "  {}: (none)", file.name)?;
+                continue;
+            }
+            let listed: Vec<String> = file
+                .values
+                .iter()
+                .map(|(key, value)| format!("{key} = {value}"))
+                .collect();
+            writeln!(f, "  {}: {}", file.name, listed.join(", "))?;
+        }
+        Ok(())
     }
 }

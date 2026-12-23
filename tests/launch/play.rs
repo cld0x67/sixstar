@@ -827,7 +827,6 @@ fn play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launche
     let runtime = fixture.path("run");
     for (name, value) in [
         ("WAYLANDDRV_RAWINPUT", "1".to_owned()),
-        ("LARP_FRAME_RATE", "40".to_owned()),
         ("GAMEID", "umu-default".to_owned()),
         (
             "WINEPREFIX",
@@ -852,6 +851,12 @@ fn play_without_sandbox_gets_sixstars_variables_and_the_desktops_not_the_launche
     ] {
         assert_eq!(game.get(name), Some(&value), "{name}");
     }
+    assert_eq!(game.get("LARP_FRAME_RATE"), None, "the cap goes by file");
+    assert!(
+        fs::read_to_string(fixture.path("data/game/data/00000000/settings.ini"))
+            .expect("read settings.ini")
+            .contains("frame_rate = 40\n")
+    );
 
     // The HDR switch on gives the game HDR, though the launcher's own environment says nothing
     // about it.
@@ -964,9 +969,6 @@ fn bench_with_and_without_the_sandbox_differs_only_by_the_sandbox() {
         "the two sides differ beyond the sandbox"
     );
     for (name, value) in [
-        ("LARP_RESOLUTION", "1920x1080"),
-        ("LARP_DISPLAY_MODE", "borderless"),
-        ("LARP_FRAME_RATE", "40"),
         ("WAYLANDDRV_RAWINPUT", "1"),
         ("GAMEID", "umu-default"),
         ("PROTON_ENABLE_WAYLAND", "1"),
@@ -1035,4 +1037,17 @@ fn bench_with_and_without_the_sandbox_differs_only_by_the_sandbox() {
         off.get("SIXSTAR_RUN")
             .is_some_and(|value| !value.is_empty())
     );
+    let settings_file =
+        fs::read_to_string(fixture.path("data/game/data/00000000/settings.ini")).expect("settings");
+    assert!(
+        settings_file.contains("resolution = 1920x1080\n"),
+        "{settings_file}"
+    );
+    assert!(
+        settings_file.contains("frame_rate = 40\n"),
+        "{settings_file}"
+    );
+    let menu = fs::read_to_string(fixture.path("data/game/data/00000000/menu_style.ini"))
+        .expect("menu_style.ini");
+    assert!(menu.contains("display_mode = borderless\n"), "{menu}");
 }

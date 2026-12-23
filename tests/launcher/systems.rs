@@ -882,16 +882,24 @@ mod windows {
             let setup = Setup {
                 prepare: ready_nowhere,
                 start: |start| {
-                    let value = start
-                        .variables
-                        .get(OsStr::new("LARP_RESOLUTION"))
-                        .expect("the output in the Windows start");
+                    let value = match start.variables.get(OsStr::new("LARP_RESOLUTION")) {
+                        Some(value) => value.as_encoded_bytes().to_vec(),
+                        None => start
+                            .graphics
+                            .files
+                            .iter()
+                            .flat_map(|file| file.values.iter())
+                            .find_map(|(key, value)| {
+                                (key == "resolution").then(|| value.as_bytes().to_vec())
+                            })
+                            .expect("the output in the Windows start"),
+                    };
                     fs::File::options()
                         .create_new(true)
                         .write(true)
                         .open(start.data_folder.join("resolution"))
                         .expect("one start")
-                        .write_all(value.as_encoded_bytes())
+                        .write_all(&value)
                         .expect("record the output");
                     Err(launch::StartError::AlreadyRunning)
                 },
@@ -931,12 +939,14 @@ mod windows {
                     .iter()
                     .map(|word| word.to_string_lossy().into_owned())
                     .collect();
-                let textures = start.variables.get(OsStr::new("LARP_TEXTURE_DETAIL"));
-                fs::write(
-                    start.data_folder.join("planned"),
-                    format!("{} {textures:?}", words.join(" ")),
-                )
-                .expect("write the plan down");
+                let mut lines = vec![format!("arguments: {}", words.join(" "))];
+                for file in &start.graphics.files {
+                    for (key, value) in &file.values {
+                        lines.push(format!("{key} = {value}"));
+                    }
+                }
+                fs::write(start.data_folder.join("planned"), lines.join("\n"))
+                    .expect("write the plan down");
                 Err(launch::StartError::AlreadyRunning)
             },
             ..Setup::default()
@@ -963,9 +973,11 @@ mod windows {
         });
         let plan = fs::read_to_string(home.folders().data.join("planned")).expect("the plan");
         for wanted in [
-            "--console series-s",
             "--stream-budget 2400",
-            "2 levels down",
+            "resolution = 1920x1080",
+            "upscaler_mode = performance",
+            "texture_detail = 2 levels down",
+            "console = series-s",
         ] {
             assert!(plan.contains(wanted), "{wanted}: {plan}");
         }
