@@ -313,10 +313,14 @@ fn a_replaced_config_invalidates_the_command_plan_before_protection() {
     fs::write(config, original).unwrap();
     assert_eq!(play_to_end(&plan(&fixture, true, None).unwrap()), Ok(0));
     assert!(fixture.path("data/game/started").is_file());
-    // The game changed nothing, so the copy before its version holds its saves already.
+    // The game changed nothing; the start's own files made the set differ from the copy before
+    // its version, so the after-game backup holds the saves as the game left them.
     assert_eq!(
         backups(&fixture),
-        [(Kind::BeforeVersion, b"before".to_vec())]
+        [
+            (Kind::AfterGame, b"before".to_vec()),
+            (Kind::BeforeVersion, b"before".to_vec()),
+        ]
     );
 }
 
@@ -357,4 +361,71 @@ fn private_command_uses_the_selected_set_and_refuses_its_disappearance() {
         fs::read(fixture.path("data/game/data/00000000/saves/slot")).unwrap(),
         b"before"
     );
+}
+
+/// G-saves: writing larp's files makes no save set look as if it held progress, and the backup
+/// before a new version holds the files as the last game left them.
+#[test]
+fn g_saves_files_are_no_progress_and_a_version_backup_keeps_them_as_the_game_left_them() {
+    // A set holding only the launcher's files: no progress, and no backup after the game.
+    let fixture = Fixture::new();
+    fixture.set_up("echo '[larp exited with code 0]'");
+    let mut settings = Settings::default();
+    settings.game_folder = Some(fixture.path("disk/Game Folder"));
+    settings.game_exe = Some(fixture.path("disk/Game Folder/game.exe"));
+    settings.sandbox_off = true;
+    settings.automatic_backups = true;
+    settings.daily_update_check = false;
+    settings.profile = sixstar::engine::state::Profile::named("balanced".to_owned());
+    fixture.write_settings(&settings);
+    let planned = plan(&fixture, true, None).unwrap();
+    assert_eq!(play_to_end(&planned), Ok(0));
+    drop(planned);
+    assert!(
+        fixture
+            .path("data/game/data/00000000/settings.ini")
+            .is_file()
+    );
+    assert_eq!(backups(&fixture), [], "no progress, so no backup");
+    let mut state = State::open(folders(&fixture)).unwrap();
+    let saves = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    assert!(!saves.inspect().unwrap().progress);
+    drop((state, saves));
+
+    // A set with progress: the game changes larp's file; the backup before a new version holds
+    // the files as the last game left them.
+    let fixture = Fixture::new();
+    fixture.set_up(
+        "mkdir -p data/00000000/saves; \
+         printf after > data/00000000/saves/slot; \
+         printf 'gamma = 10\\n' >> data/00000000/settings.ini; \
+         echo '[larp exited with code 0]'",
+    );
+    let mut settings = Settings::default();
+    settings.game_folder = Some(fixture.path("disk/Game Folder"));
+    settings.game_exe = Some(fixture.path("disk/Game Folder/game.exe"));
+    settings.sandbox_off = true;
+    settings.automatic_backups = false;
+    settings.daily_update_check = false;
+    settings.profile = sixstar::engine::state::Profile::named("balanced".to_owned());
+    fixture.write_settings(&settings);
+    let planned = plan(&fixture, true, None).unwrap();
+    assert_eq!(play_to_end(&planned), Ok(0));
+    drop(planned);
+    let left = fs::read_to_string(fixture.path("data/game/data/00000000/settings.ini"))
+        .expect("read settings.ini");
+    assert!(left.trim_end().ends_with("gamma = 10"), "{left}");
+    let mut state = State::open(folders(&fixture)).unwrap();
+    let saves = Saves::open(state.judge().unwrap(), state.settings()).unwrap();
+    let build = sixstar::engine::saves::Build::official("9.9.9");
+    let session = saves.before(&build, false).unwrap();
+    drop(session);
+    let list = saves.list().unwrap();
+    let backup = list
+        .iter()
+        .find(|backup| backup.kind == Kind::BeforeVersion)
+        .expect("a backup before the new version");
+    let kept = fs::read_to_string(backup.contents().join("settings.ini"))
+        .expect("settings.ini in the backup");
+    assert_eq!(kept, left, "the files as the last game left them");
 }

@@ -414,6 +414,27 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
     let joined = joined(&settings, &ready)?;
     let (preset_id, preset) =
         updates.with_lists(|lists| preset(lists.current(), &settings, &computer));
+    if bench.is_some() {
+        // A benchmark measures the picture larp starts with; changes left in its files would
+        // measure another one.
+        let own = sixstar::engine::launch::graphics::own_defaults(card.as_ref(), &ready.larp_exe);
+        let target = sixstar::engine::launch::graphics::Target::new(
+            data.path(),
+            &ready.saves,
+            saves.id(),
+            &settings,
+            &preset,
+        )
+        .with_own(&own);
+        let open = target.open_changes().map_err(|error| error.to_string())?;
+        if !open.is_empty() {
+            return Err(
+                "the game's settings hold changes from the last game: keep or restore them in \
+                 SixStar's window first"
+                    .to_owned(),
+            );
+        }
+    }
     let log = RunLog::create(&data).map_err(|error| error.to_string())?;
     let processors = thread::available_parallelism().map_or(4, usize::from);
     let start = launch::plan(&Inputs {

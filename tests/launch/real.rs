@@ -363,18 +363,18 @@ fn real_paths_and_settings_reach_larp_exactly() {
         "argument run".to_owned(),
         format!("argument {}", win(&joined.exe)),
         "argument --execute".to_owned(),
-        "argument --console".to_owned(),
-        "argument series-s".to_owned(),
         format!(
             "variable LARP_CACHE_DIR={}",
             win(&data.join("game/cache/larp"))
+        ),
+        format!(
+            "variable LARP_CONTROLS_INI={}",
+            win(&data.join("game/data/00000000/controls.ini"))
         ),
         format!("variable LARP_DATA_DIR={}", win(&data.join("game/data"))),
         "variable LARP_DSTORAGE_CACHE_GB=64".to_owned(),
         "variable LARP_DSTORAGE_STAGING_MB=128".to_owned(),
         "variable LARP_DSTORAGE_WORKERS=8".to_owned(),
-        "variable LARP_FRAME_RATE=60".to_owned(),
-        "variable LARP_UPSCALER_SCALE=ultra quality".to_owned(),
     ];
     assert_eq!(probe_said, expected, "{said}");
     assert!(

@@ -19,6 +19,8 @@ mod fixture;
 #[path = "../support/flatpak.rs"]
 mod flatpak;
 #[cfg(target_os = "linux")]
+mod graphics;
+#[cfg(target_os = "linux")]
 mod pads;
 #[cfg(target_os = "linux")]
 mod plan;

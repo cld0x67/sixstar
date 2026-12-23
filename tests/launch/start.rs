@@ -438,14 +438,20 @@ fn file_only_settings_and_default_sentinels_never_reach_a_sandboxed_game() {
         Setting::new("--console", "series-s").expect("on the table"),
     ];
     let start = fixture.plan(&settings, None, &preset).expect("a start");
-    assert_eq!(start.larp_arguments, ["--console", "series-s"]);
+    assert_eq!(start.larp_arguments, Vec::<String>::new());
     assert!(
         !start.batch_text.contains("default"),
         "{}",
         start.batch_text
     );
     for (name, value) in &start.variables {
-        for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
+        for hidden in [
+            "gamma",
+            "style",
+            "LARP_RESOLUTION",
+            "LARP_FRAME_GENERATION",
+            "LARP_FRAME_RATE",
+        ] {
             assert_ne!(name.to_str(), Some(hidden), "{name:?}");
         }
         assert_ne!(value.to_str(), Some("default"), "{name:?}");
@@ -453,12 +459,38 @@ fn file_only_settings_and_default_sentinels_never_reach_a_sandboxed_game() {
     let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
     assert_eq!(outcome.ending.verdict, Verdict::Ended);
     let game = environment(&fixture.log_text());
-    for hidden in ["gamma", "style", "LARP_RESOLUTION", "LARP_FRAME_GENERATION"] {
+    for hidden in [
+        "gamma",
+        "style",
+        "LARP_RESOLUTION",
+        "LARP_FRAME_GENERATION",
+        "LARP_FRAME_RATE",
+    ] {
         assert_eq!(game.get(hidden), None, "{hidden}");
     }
     assert_eq!(game.get("PROTON_LOG").map(String::as_str), Some("1"));
-    assert_eq!(game.get("LARP_FRAME_RATE").map(String::as_str), Some("60"));
     assert!(game.values().all(|value| value.as_str() != "default"));
+    // The file-route values and SixStar's own frame rate cap went by the files.
+    let settings_file =
+        std::fs::read_to_string(fixture.path("data/game/data/00000000/settings.ini"))
+            .expect("read the settings file");
+    assert!(settings_file.contains("gamma = 15\n"), "{settings_file}");
+    assert!(
+        settings_file.contains("resolution = default\n"),
+        "{settings_file}"
+    );
+    assert!(
+        settings_file.contains("frame_generation = default\n"),
+        "{settings_file}"
+    );
+    assert!(
+        settings_file.contains("frame_rate = 60\n"),
+        "{settings_file}"
+    );
+    let menu = std::fs::read_to_string(fixture.path("data/game/data/00000000/menu_style.ini"))
+        .expect("read the menu style file");
+    assert!(menu.contains("style = new\n"), "{menu}");
+    assert!(menu.contains("console = series-s\n"), "{menu}");
 }
 
 #[test]
@@ -757,7 +789,6 @@ fn a_start_without_sandbox_gets_the_desktops_and_the_starts_variables_alone() {
         "the launcher's mark"
     );
     for (name, value) in [
-        ("LARP_FRAME_RATE", "40"),
         ("WAYLANDDRV_RAWINPUT", "1"),
         ("PROTON_ENABLE_HDR", "1"),
         ("DXVK_HDR", "1"),
@@ -765,6 +796,14 @@ fn a_start_without_sandbox_gets_the_desktops_and_the_starts_variables_alone() {
     ] {
         assert_eq!(game.get(name).map(String::as_str), Some(value), "{name}");
     }
+    assert_eq!(game.get("LARP_FRAME_RATE"), None, "the cap goes by file");
+    let settings_file =
+        std::fs::read_to_string(fixture.path("data/game/data/00000000/settings.ini"))
+            .expect("read the settings file");
+    assert!(
+        settings_file.contains("frame_rate = 40\n"),
+        "{settings_file}"
+    );
     assert_eq!(game, expected);
     for name in [
         "VK_ICD_FILENAMES",
@@ -989,4 +1028,507 @@ fn x11_start_without_sandbox_keeps_the_display_and_runs_without_a_session_bus() 
     ] {
         assert!(!game.contains_key(name), "{name} crossed");
     }
+}
+
+fn quiet_settings() -> Settings {
+    let mut settings = Settings::default();
+    settings.sound = false;
+    settings.sandbox_off = true;
+    settings
+}
+
+/// G-f10: with the built-in Balanced preset and no person's change, larp gets no variable or
+/// argument for any F10 option, and the three files hold the preset's values, so F10 can change
+/// every one of them.
+#[test]
+fn g_f10_the_balanced_preset_goes_by_file_and_leaves_no_f10_variable() {
+    use sixstar::engine::list::{CardMaker, Lists, Size};
+    use sixstar::engine::preset::{Card as PresetCard, Computer, Launch};
+
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let lists = Lists::open(&fixture.path("home/.config/sixstar"));
+    let balanced = lists
+        .current()
+        .presets
+        .iter()
+        .find(|preset| preset.id == "balanced")
+        .expect("the built-in list has Balanced");
+    let computer = Computer {
+        card: Some(PresetCard {
+            name: "NVIDIA GeForce RTX 4070".into(),
+            maker: Some(CardMaker::Nvidia),
+            video_memory: Some(12 << 30),
+        }),
+        ram: Some(32 << 30),
+        threads: Some(16),
+        display: Some(Size {
+            width: 1920,
+            height: 1080,
+        }),
+    };
+    let launch = Launch::new(Some(balanced), &computer, &BTreeMap::new());
+    assert_eq!(launch.unusable, []);
+    let preset: Vec<Setting> = launch.settings.into_iter().map(|a| a.setting).collect();
+    let start = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+
+    assert_eq!(start.larp_arguments, Vec::<String>::new());
+    for allowed in sixstar::engine::list::ALLOWED {
+        if let Some(f10) = &allowed.f10 {
+            assert!(
+                !start.variables.contains_key(OsStr::new(allowed.name)),
+                "{} must go by file",
+                allowed.name
+            );
+            assert!(
+                !start
+                    .larp_arguments
+                    .iter()
+                    .any(|arg| arg.as_str() == allowed.name || arg.as_str() == f10.key),
+                "{} must go by file",
+                allowed.name
+            );
+        }
+    }
+    let title = fixture.path("data/game/data/00000000");
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read settings.ini"),
+        b"[picture]\nresolution = 1920x1080\nframe_rate = 30\nupscaler = dlss\n\
+          upscaler_mode = balanced\ntexture_detail = 1 level down\nframe_generation = off\n\
+          reflex = boost\n"
+    );
+    assert_eq!(
+        fs::read(title.join("menu_style.ini")).expect("read menu_style.ini"),
+        b"console = series-s\ndisplay_mode = borderless\n"
+    );
+    assert!(
+        !title.join("controls.ini").exists(),
+        "a file that would be empty is not created"
+    );
+}
+
+fn utf16le(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// G-bytes: only the lines SixStar sets change. Comments, a comment behind a value, an unknown
+/// key, CRLF line ends, a repeated key's earlier line and a UTF-16 `controls.ini` with its
+/// bindings keep every byte.
+#[test]
+fn g_bytes_the_other_bytes_of_the_files_stay_as_they_were() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    let settings_before = b"; my comment\r\n[picture]\r\ngamma = 5 ; behind a value\r\n\
+        unknown_key = keep me\r\ngamma = 20\r\n";
+    fs::write(title.join("settings.ini"), settings_before).expect("write settings.ini");
+    let menu_before = b"; my note\r\nunknown = x\r\nstyle = classic\r\n";
+    fs::write(title.join("menu_style.ini"), menu_before).expect("write menu_style.ini");
+    let controls_before = "; my binds\r\njump = B\r\nsensitivity = 1 ; mine\r\n";
+    fs::write(title.join("controls.ini"), utf16le(controls_before)).expect("write controls.ini");
+    let record = fixture.path("data/save-store/00000000/graphics.json");
+    fs::create_dir_all(record.parent().expect("a folder")).expect("make the record's folder");
+    fs::write(
+        &record,
+        r#"{"version":1,"folders":{"game/data/00000000":{"gamma":"20","style":"classic"}}}"#,
+    )
+    .expect("write the record");
+    let preset = [
+        Setting::new("gamma", "12").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "1920x1080").expect("on the table"),
+        Setting::new("LARP_FRAME_RATE", "30").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+        Setting::new("sensitivity", "1.5").expect("on the table"),
+    ];
+    let start = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read settings.ini"),
+        b"; my comment\r\n[picture]\r\ngamma = 5 ; behind a value\r\n\
+          unknown_key = keep me\r\ngamma = 12\r\nresolution = 1920x1080\r\n\
+          frame_rate = 30\r\n"
+    );
+    assert_eq!(
+        fs::read(title.join("menu_style.ini")).expect("read menu_style.ini"),
+        b"; my note\r\nunknown = x\r\nstyle = new\r\n"
+    );
+    assert_eq!(
+        fs::read(title.join("controls.ini")).expect("read controls.ini"),
+        utf16le("; my binds\r\njump = B\r\nsensitivity = 1.50 ; mine\r\n")
+    );
+}
+
+fn refused_link_start(fixture: &Fixture) -> String {
+    let ran = fixture.path("data/game/umu-ran");
+    fixture.umu(&format!("touch '{}'", ran.display()));
+    let preset = [Setting::new("gamma", "12").expect("on the table")];
+    let start = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    let reason = match launch::start(&start, &fixture.desktop(), |_| {}) {
+        Err(StartError::File { source, .. }) => source.to_string(),
+        Err(other) => panic!("the start must refuse a link: {other:?}"),
+        Ok(_) => panic!("the start succeeded over a link"),
+    };
+    assert!(!ran.exists(), "the game started");
+    assert!(reason.to_lowercase().contains("link"), "{reason}");
+    reason
+}
+
+fn outside_with_marker(fixture: &Fixture) -> PathBuf {
+    let outside = fixture.path("outside");
+    fs::create_dir_all(&outside).expect("make the outside folder");
+    fs::write(outside.join("marker"), "untouched").expect("write the marker");
+    outside
+}
+
+/// G-links: a link at the saves root, at the title's folder, at each of the three files or at each
+/// temporary name refuses the start with a reason of its own, and its target is left as it was.
+#[test]
+fn g_links_a_link_left_by_the_game_refuses_the_start_and_leaves_its_target() {
+    // A link at the save set's root, `game/data`.
+    let fixture = Fixture::new();
+    let outside = outside_with_marker(&fixture);
+    let saves = fixture.path("data/game/data");
+    fs::remove_dir_all(&saves).expect("take the saves root away");
+    std::os::unix::fs::symlink(&outside, &saves).expect("link the saves root");
+    refused_link_start(&fixture);
+    assert_eq!(
+        fs::read_to_string(outside.join("marker")).unwrap(),
+        "untouched"
+    );
+    assert!(!outside.join("00000000").exists());
+
+    // A link at the title's folder.
+    let fixture = Fixture::new();
+    let title = fixture.path("data/game/data/00000000");
+    let outside = outside_with_marker(&fixture);
+    fs::write(outside.join("settings.ini"), "outside").expect("write outside's file");
+    std::os::unix::fs::symlink(&outside, &title).expect("link the title's folder");
+    refused_link_start(&fixture);
+    assert_eq!(
+        fs::read_to_string(outside.join("settings.ini")).unwrap(),
+        "outside"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("marker")).unwrap(),
+        "untouched"
+    );
+    assert!(!outside.join("menu_style.ini").exists());
+    assert!(!outside.join("controls.ini").exists());
+
+    // A link at each of the three files.
+    for name in ["settings.ini", "menu_style.ini", "controls.ini"] {
+        let fixture = Fixture::new();
+        let title = fixture.path("data/game/data/00000000");
+        fs::create_dir_all(&title).expect("make the title's folder");
+        let outside = outside_with_marker(&fixture);
+        let target = outside.join(name);
+        fs::write(&target, "outside").expect("write outside's file");
+        std::os::unix::fs::symlink(&target, title.join(name)).expect("link the file");
+        refused_link_start(&fixture);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "outside", "{name}");
+        for other in ["settings.ini", "menu_style.ini", "controls.ini"] {
+            if other != name {
+                assert!(!title.join(other).exists(), "{other}");
+            }
+        }
+        assert!(
+            fs::symlink_metadata(title.join(name))
+                .expect("the link stays")
+                .file_type()
+                .is_symlink(),
+            "{name}"
+        );
+    }
+
+    // A link at each temporary name.
+    for temp in ["settings.ini.new", "menu_style.ini.new", "controls.ini.new"] {
+        let fixture = Fixture::new();
+        let title = fixture.path("data/game/data/00000000");
+        fs::create_dir_all(&title).expect("make the title's folder");
+        let outside = outside_with_marker(&fixture);
+        let target = outside.join("target");
+        fs::write(&target, "outside").expect("write outside's file");
+        std::os::unix::fs::symlink(&target, title.join(temp)).expect("link the temporary name");
+        refused_link_start(&fixture);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "outside", "{temp}");
+        for name in ["settings.ini", "menu_style.ini", "controls.ini"] {
+            assert!(!title.join(name).exists(), "{name}");
+        }
+        assert!(
+            fs::symlink_metadata(title.join(temp))
+                .expect("the link stays")
+                .file_type()
+                .is_symlink(),
+            "{temp}"
+        );
+    }
+}
+
+/// G-cut: a temporary file a cut start leaves is replaced whole by the next, and a start that
+/// stops between two files leaves each file whole; the next start loses no value.
+#[test]
+fn g_cut_a_cut_start_leaves_whole_files_and_the_next_loses_no_value() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    // A start killed after making its first temporary file leaves a plain file there.
+    fs::write(title.join("settings.ini.new"), b"cut off").expect("leave a temporary file");
+    let first_preset = [Setting::new("gamma", "12").expect("on the table")];
+    let first = fixture
+        .plan(&quiet_settings(), None, &first_preset)
+        .expect("a start");
+    let outcome = run_to_end(launch::start(&first, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let before = fs::read(title.join("settings.ini")).expect("read settings.ini");
+    assert_eq!(before, b"[picture]\nframe_rate = 60\ngamma = 12\n");
+    assert!(!title.join("settings.ini.new").exists());
+
+    // A folder where a later temporary name belongs refuses the start before any file is
+    // replaced; the file already there stays whole, and the next start writes it whole.
+    let second_preset = [Setting::new("gamma", "15").expect("on the table")];
+    let second = fixture
+        .plan(&quiet_settings(), None, &second_preset)
+        .expect("a start");
+    fs::create_dir_all(title.join("menu_style.ini.new")).expect("block the second file");
+    let refused = launch::start(&second, &fixture.desktop(), |_| {});
+    assert!(
+        matches!(refused, Err(StartError::File { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read settings.ini"),
+        before
+    );
+    fs::remove_dir(title.join("menu_style.ini.new")).expect("clear the way");
+    let third = fixture
+        .plan(&quiet_settings(), None, &second_preset)
+        .expect("a start");
+    let outcome = run_to_end(launch::start(&third, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read settings.ini"),
+        b"[picture]\nframe_rate = 60\ngamma = 15\n"
+    );
+    assert!(!title.join("menu_style.ini").exists());
+    assert!(!title.join("controls.ini").exists());
+}
+
+/// A file that cannot be read, or is over 1 MiB, refuses the start with its reason and stays as
+/// it was; no new file replaces it.
+#[test]
+fn a_file_that_cannot_be_read_or_is_too_large_refuses_the_start_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let ran = fixture.path("data/game/umu-ran");
+    fixture.umu(&format!("touch '{}'", ran.display()));
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    let big = vec![b';'; (1 << 20) + 1];
+    fs::write(title.join("settings.ini"), &big).expect("write the big file");
+    let start = fixture.plan(&quiet_settings(), None, &[]).expect("a start");
+    let reason = match launch::start(&start, &fixture.desktop(), |_| {}) {
+        Err(StartError::File { source, .. }) => source.to_string(),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("the start read an oversized file"),
+    };
+    assert!(reason.contains("larger than 1 MiB"), "{reason}");
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read the big file"),
+        big
+    );
+    assert!(!ran.exists());
+
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: a root user reads any file");
+        return;
+    }
+    let fixture = Fixture::new();
+    let ran = fixture.path("data/game/umu-ran");
+    fixture.umu(&format!("touch '{}'", ran.display()));
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    let file = title.join("settings.ini");
+    fs::write(&file, b"gamma = 5\n").expect("write the settings file");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("lock the file");
+    let start = fixture.plan(&quiet_settings(), None, &[]).expect("a start");
+    let reason = match launch::start(&start, &fixture.desktop(), |_| {}) {
+        Err(StartError::File { source, .. }) => source.to_string(),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("the start read a locked file"),
+    };
+    assert!(reason.contains("cannot be read"), "{reason}");
+    assert!(!ran.exists());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("unlock the file");
+    assert_eq!(
+        fs::read(&file).expect("read the settings file"),
+        b"gamma = 5\n"
+    );
+    assert!(!title.join("menu_style.ini").exists());
+    assert!(!title.join("controls.ini").exists());
+}
+
+/// U18-c: a preset that sets a file option leaves that option's line when the next preset sets
+/// it no more; the line goes back to larp's default, or is removed from the other two files, and
+/// nothing is left to ask about.
+#[test]
+fn changing_the_preset_returns_a_line_sixstar_wrote_to_larps_default() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let first_preset = [
+        Setting::new("gamma", "12").expect("on the table"),
+        Setting::new("LARP_RESOLUTION", "1920x1080").expect("on the table"),
+        Setting::new("style", "new").expect("on the table"),
+    ];
+    let first = fixture
+        .plan(&quiet_settings(), None, &first_preset)
+        .expect("a start");
+    let outcome = run_to_end(launch::start(&first, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let title = fixture.path("data/game/data/00000000");
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read settings.ini"),
+        b"[picture]\nresolution = 1920x1080\nframe_rate = 60\ngamma = 12\n"
+    );
+    assert_eq!(
+        fs::read(title.join("menu_style.ini")).expect("read menu_style.ini"),
+        b"style = new\n"
+    );
+
+    let second = fixture.plan(&quiet_settings(), None, &[]).expect("a start");
+    let outcome =
+        run_to_end(launch::start(&second, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read settings.ini"),
+        b"[picture]\nresolution = default\nframe_rate = 60\ngamma = default\n"
+    );
+    assert_eq!(
+        fs::read(title.join("menu_style.ini")).expect("read menu_style.ini"),
+        b""
+    );
+    let data_folder = fixture.data();
+    let saves_root = fixture.path("data/game/data");
+    let settings = quiet_settings();
+    let target = launch::graphics::Target::new(&data_folder, &saves_root, 0, &settings, &[]);
+    assert_eq!(target.open_changes().expect("open"), Vec::new());
+}
+
+/// U18-d: a file or the record changed after the plan read it refuses the start with its own
+/// reason and nothing is written over it.
+#[test]
+fn a_file_or_record_changed_after_the_plan_refuses_the_start_before_writing() {
+    let fixture = Fixture::new();
+    let ran = fixture.path("data/game/umu-ran");
+    fixture.umu(&format!("touch '{}'", ran.display()));
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(title.join("settings.ini"), b"gamma = 5\n").expect("write settings.ini");
+    let preset = [Setting::new("gamma", "12").expect("on the table")];
+    let start = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    fs::write(title.join("settings.ini"), b"gamma = 6\n").expect("change the file after the plan");
+    let reason = match launch::start(&start, &fixture.desktop(), |_| {}) {
+        Err(StartError::File { source, .. }) => source.to_string(),
+        other => panic!("the start must refuse a changed file: {other:?}"),
+    };
+    assert!(
+        reason.contains("changed after the start was planned"),
+        "{reason}"
+    );
+    assert_eq!(
+        fs::read(title.join("settings.ini")).expect("read the changed settings.ini"),
+        b"gamma = 6\n"
+    );
+    assert!(!title.join("menu_style.ini").exists());
+    assert!(!title.join("controls.ini").exists());
+    assert!(!ran.exists());
+
+    let fixture = Fixture::new();
+    let ran = fixture.path("data/game/umu-ran");
+    fixture.umu(&format!("touch '{}'", ran.display()));
+    let start = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    let record = fixture.path("data/save-store/00000000/graphics.json");
+    fs::create_dir_all(record.parent().expect("a folder")).expect("make the record's folder");
+    fs::write(&record, r#"{"version":1,"folders":{}}"#).expect("change the record after the plan");
+    let reason = match launch::start(&start, &fixture.desktop(), |_| {}) {
+        Err(StartError::File { source, .. }) => source.to_string(),
+        other => panic!("the start must refuse a changed record: {other:?}"),
+    };
+    assert!(
+        reason.contains("changed after the start was planned"),
+        "{reason}"
+    );
+    assert_eq!(
+        fs::read_to_string(&record).expect("read the record"),
+        r#"{"version":1,"folders":{}}"#
+    );
+    assert!(
+        !fixture
+            .path("data/game/data/00000000/settings.ini")
+            .exists()
+    );
+    assert!(!ran.exists());
+}
+
+/// U18-c: a file whose bytes would stay the same is not written, and a file that would be empty
+/// is not created.
+#[test]
+fn an_unchanged_start_writes_nothing_and_an_empty_file_is_not_created() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let preset = [Setting::new("gamma", "12").expect("on the table")];
+    let first = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    let outcome = run_to_end(launch::start(&first, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let title = fixture.path("data/game/data/00000000");
+    assert!(title.join("settings.ini").is_file());
+    assert!(!title.join("menu_style.ini").exists());
+    assert!(!title.join("controls.ini").exists());
+    let settings = title.join("settings.ini");
+    let record = fixture.path("data/save-store/00000000/graphics.json");
+    let settings_before = fs::metadata(&settings).expect("settings.ini's metadata");
+    let record_before = fs::metadata(&record).expect("the record's metadata");
+    let second = fixture
+        .plan(&quiet_settings(), None, &preset)
+        .expect("a start");
+    let outcome =
+        run_to_end(launch::start(&second, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::metadata(&settings)
+            .expect("settings.ini's metadata")
+            .ino(),
+        settings_before.ino(),
+        "settings.ini was written again"
+    );
+    assert_eq!(
+        fs::metadata(&record).expect("the record's metadata").ino(),
+        record_before.ino(),
+        "the record was written again"
+    );
+    assert!(!title.join("menu_style.ini").exists());
+    assert!(!title.join("controls.ini").exists());
 }

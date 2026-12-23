@@ -15,6 +15,7 @@ mod awake;
 mod bench;
 #[cfg(target_os = "linux")]
 mod game;
+pub mod graphics;
 pub(crate) mod lock;
 #[cfg(target_os = "linux")]
 mod plan;

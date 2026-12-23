@@ -19,6 +19,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open, pidfd_send_signal};
 
 use super::awake::{Awake, KeptAwake};
+use super::graphics;
 use super::lock::GameLock;
 use super::plan::{Fence, Isolation, Start};
 use super::processes;
@@ -149,6 +150,10 @@ pub fn start(
         })?
         .ok_or(StartError::AlreadyRunning)?;
     start.tools.check().map_err(StartError::Tools)?;
+    graphics::commit(&start.graphics, &start.data_folder).map_err(|failure| StartError::File {
+        path: failure.path,
+        source: io::Error::other(failure.reason),
+    })?;
     write_whole(&start.batch, &start.batch_text)?;
     if let Some(route) = &start.route {
         write_whole(&route.path, &route.text)?;
@@ -655,6 +660,7 @@ mod tests {
             tools: mods::Tools::find(Path::new("/nonexistent")).expect("nothing is there"),
             isolation: Isolation::None,
             withheld: Vec::new(),
+            graphics: crate::engine::launch::graphics::Planned::default(),
         };
         let mut fence = Fence {
             sound: false,
@@ -723,6 +729,7 @@ mod tests {
             tools: mods::Tools::find(Path::new("/nonexistent")).expect("nothing is there"),
             isolation: Isolation::None,
             withheld: Vec::new(),
+            graphics: crate::engine::launch::graphics::Planned::default(),
         };
         let fence = Fence {
             sound: false,
