@@ -833,12 +833,23 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     let damaged_bytes = damaged_record.len() as u64 + 10;
     let newer_bytes = newer_record.len() as u64 + 11;
     let damaged_proton_bytes = damaged_proton_record.len() as u64 + 7;
+    // No start on Windows uses a Proton: a folder of that name there is nothing SixStar made.
+    let (proton, stray) = if cfg!(target_os = "linux") {
+        (damaged_proton_bytes, 0)
+    } else {
+        (0, damaged_proton_bytes)
+    };
     let damaged_build_bytes = damaged_build_record.len() as u64 + 5;
     assert_eq!(
         part_bytes(&before, Part::GameData),
-        damaged_bytes + newer_bytes + damaged_build_bytes + built.slot_bytes + built.marker_bytes
+        damaged_bytes
+            + newer_bytes
+            + damaged_build_bytes
+            + built.slot_bytes
+            + built.marker_bytes
+            + stray
     );
-    assert_eq!(part_bytes(&before, Part::Proton), damaged_proton_bytes);
+    assert_eq!(part_bytes(&before, Part::Proton), proton);
     assert_eq!(
         part_bytes(&before, Part::DownloadedUpdates),
         old.bytes() + 13
@@ -847,30 +858,25 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     let cleared =
         storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
     assert_eq!(cleared.freed, old.bytes() + 13);
-    assert_eq!(
-        cleared.stayed,
-        vec![
-            Stayed {
-                path: PathBuf::from("tools/larp/v1.2.7"),
-                why: Reason::UnreadableRecord,
-            },
-            Stayed {
-                path: PathBuf::from("tools/larp/v1.2.8"),
-                why: Reason::UnreadableRecord,
-            },
-            Stayed {
-                path: PathBuf::from(format!(
-                    "tools/maker-{}/v0",
-                    builds::Source::of(&build).key()
-                )),
-                why: Reason::UnreadableRecord,
-            },
-            Stayed {
-                path: PathBuf::from("tools/proton/GE-Proton11-10"),
-                why: Reason::UnreadableRecord,
-            },
-        ]
-    );
+    let mut stayed = vec![
+        PathBuf::from("tools/larp/v1.2.7"),
+        PathBuf::from("tools/larp/v1.2.8"),
+        PathBuf::from(format!(
+            "tools/maker-{}/v0",
+            builds::Source::of(&build).key()
+        )),
+    ];
+    if cfg!(target_os = "linux") {
+        stayed.push(PathBuf::from("tools/proton/GE-Proton11-10"));
+    }
+    let stayed: Vec<Stayed> = stayed
+        .into_iter()
+        .map(|path| Stayed {
+            path,
+            why: Reason::UnreadableRecord,
+        })
+        .collect();
+    assert_eq!(cleared.stayed, stayed);
     assert!(damaged.join("files/bin/larp.exe").is_file());
     assert!(newer.join("files/bin/larp.exe").is_file());
     assert!(damaged_proton.join("files/proton").is_file());
