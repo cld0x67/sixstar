@@ -191,6 +191,9 @@ pub enum Reason {
     NotAFolder,
     /// A folder or other entry lies where a file belongs.
     NotAFile,
+    /// A version's record file is there but cannot be read: damaged, or written by a newer
+    /// SixStar, so the folder cannot be told from one a start uses.
+    UnreadableRecord,
     /// The system refused access to it.
     PermissionDenied,
     /// Another program holds it open.
@@ -236,7 +239,9 @@ pub fn measure(
 /// Clears the clearable files of `part`, holding the game lock for its whole length.
 ///
 /// What cannot be removed stays in place and is named in [`Cleared::stayed`], while the rest goes.
-/// A link is never followed. A missing folder clears nothing and frees zero bytes.
+/// A link is never followed. A version whose record file is there and cannot be read is not
+/// cleared and stays with [`Reason::UnreadableRecord`]. A missing folder clears nothing and frees
+/// zero bytes.
 ///
 /// # Errors
 ///
