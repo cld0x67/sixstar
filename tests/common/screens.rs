@@ -250,7 +250,7 @@ pub(crate) fn graphics() -> GraphicsSettings {
     };
     let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
     let mut settings = GraphicsSettings::from_engine(
-        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, &changes),
+        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, &changes, &[]),
         false,
         &changes,
     );

@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::setting::{ALLOWED, Allowed, Destination, F10, Setting};
+use super::setting::{ALLOWED, Allowed, DefaultValue, Destination, F10, Setting};
 
 /// larp's name of the file its Export settings row writes beside `settings.ini`.
 pub const FILE_NAME: &str = "larp-settings-export.ini";
@@ -66,10 +66,12 @@ pub enum ImportError {
 
 /// Writes larp's export format for the effective settings: every offered option whose value
 /// larp's own file can hold, by larp's key and in the spelling larp writes for that file
-/// ([`F10::write`]). `default` is written in `settings.ini`; `default` in the other two files and
-/// a value outside larp's choices are left out, as larp's file has no text for them. Memory
-/// budgets and the name the Proton page's switches own are left out. A name repeated in
-/// `effective` counts by its last setting.
+/// ([`F10::write`]). An option `effective` does not name stands at larp's own default: `default`
+/// in `settings.ini`, and in the other two files the option's default choice where larp has one
+/// (`style = classic`, `enabled = 1`, `sensitivity = 1.00`, `see = 20`). A value outside larp's
+/// choices and a `default` of an option whose default larp takes from the machine are left out, as
+/// larp's file has no text for them. Memory budgets and the name the Proton page's switches own
+/// are left out. A name repeated in `effective` counts by its last setting.
 pub fn render(effective: &[Setting]) -> String {
     let mut out = format!("[{HEADER}]\nformat = {FORMAT}\nversion = {VERSION}\n");
     for section in [SETTINGS_SECTION, MENU_SECTION, CONTROLS_SECTION] {
@@ -81,11 +83,28 @@ pub fn render(effective: &[Setting]) -> String {
             if section_of(option.saved) != section {
                 continue;
             }
-            let value = effective
+            let raw = effective
                 .iter()
                 .rev()
                 .find(|setting| setting.name() == allowed.name)
                 .map_or("default", Setting::value);
+            let value = match (raw, option.default, option.saved) {
+                (
+                    "default",
+                    DefaultValue::Choice(choice),
+                    Destination::MenuStyle | Destination::Controls,
+                ) => choice,
+                ("default", DefaultValue::FollowsProfile, Destination::Controls) => {
+                    // larp's `keyboard_driving` is on with the profile `classic` and off otherwise.
+                    let profile = effective
+                        .iter()
+                        .rev()
+                        .find(|setting| setting.name() == "profile")
+                        .map_or("classic", Setting::value);
+                    if profile == "classic" { "on" } else { "off" }
+                }
+                _ => raw,
+            };
             let Some(written) = option.write(value) else {
                 continue;
             };
@@ -211,8 +230,15 @@ fn take(section: &str, key: &str, value: &str) -> Taken {
 }
 
 /// The table row and its F10 option for a line of an export: an offered option saved in that
-/// section's file, not a memory budget and not a name the Proton page's switches own.
+/// section's file, not a memory budget and not a name the Proton page's switches own. A
+/// `[settings]` line under one of larp's renamed old keys names its current key, as larp's import
+/// reads it.
 fn row(section: &str, key: &str) -> Option<(&'static Allowed, F10)> {
+    let key = if section == SETTINGS_SECTION {
+        F10::renamed_key(key).unwrap_or(key)
+    } else {
+        key
+    };
     ALLOWED.iter().find_map(|allowed| {
         let option = offered(allowed)?;
         (option.key == key && section_of(option.saved) == section).then_some((allowed, option))

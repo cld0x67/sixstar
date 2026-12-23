@@ -2053,8 +2053,7 @@ impl Worker {
                     | Section::ReleaseNotes
                     | Section::AddToSteam => {}
                     Section::Graphics => {
-                        self.more.profile = Profile::automatic();
-                        self.more.profile_switches.clear();
+                        self.more.reset(Part::Graphics);
                         self.changed(spot);
                     }
                     Section::Proton => {
@@ -3558,14 +3557,20 @@ impl Worker {
     fn graphics_shown(&self) -> shown::GraphicsSettings {
         let changes = &self.more.profile_switches;
         #[cfg(any(target_os = "linux", windows))]
+        let own = self.own_defaults_for(&self.more);
+        #[cfg(any(target_os = "linux", windows))]
         let built = self.with_pick(|_, computer, chosen, _| {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen));
-            preset::graphics(chosen.map(preset::Chosen::preset), computer, changes)
+            preset::graphics(chosen.map(preset::Chosen::preset), computer, changes, &own)
         });
         #[cfg(not(any(target_os = "linux", windows)))]
         let built: Option<preset::Graphics> = None;
-        let built =
-            built.unwrap_or_else(|| preset::graphics(None, &preset::Computer::default(), changes));
+        #[cfg(any(target_os = "linux", windows))]
+        let built = built
+            .unwrap_or_else(|| preset::graphics(None, &preset::Computer::default(), changes, &own));
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let built = built
+            .unwrap_or_else(|| preset::graphics(None, &preset::Computer::default(), changes, &[]));
         let mut graphics = shown::GraphicsSettings::from_engine(&built, self.more.hdr, changes);
         graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
             || !self.more.profile_switches.is_empty();
@@ -3600,25 +3605,35 @@ impl Worker {
             return;
         }
         #[cfg(any(target_os = "linux", windows))]
+        let own = self.own_defaults_for(&self.more);
+        #[cfg(any(target_os = "linux", windows))]
         let without_changes = self.with_pick(|_, computer, chosen, _| {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen));
             preset::graphics(
                 chosen.map(preset::Chosen::preset),
                 computer,
                 &BTreeMap::new(),
+                &own,
             )
         });
         #[cfg(not(any(target_os = "linux", windows)))]
         let without_changes: Option<preset::Graphics> = None;
+        #[cfg(any(target_os = "linux", windows))]
         let without_changes = without_changes.unwrap_or_else(|| {
-            preset::graphics(None, &preset::Computer::default(), &BTreeMap::new())
+            preset::graphics(None, &preset::Computer::default(), &BTreeMap::new(), &own)
+        });
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let without_changes = without_changes.unwrap_or_else(|| {
+            preset::graphics(None, &preset::Computer::default(), &BTreeMap::new(), &[])
         });
         let is_recommended = without_changes
             .rows
             .iter()
             .find(|row| row.name == name)
-            .is_some_and(|row| {
-                matches!(&row.value, preset::RowValue::Preset(preset) if preset.value == value)
+            .is_some_and(|row| match &row.value {
+                preset::RowValue::Preset(preset) => preset.value == value,
+                preset::RowValue::Own { value: own } => own == value,
+                preset::RowValue::Person { .. } | preset::RowValue::Default => false,
             });
         if is_recommended {
             self.more.profile_switches.remove(name);

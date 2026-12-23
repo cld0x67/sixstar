@@ -938,6 +938,17 @@ impl GraphicsSettings {
         hdr: bool,
         changes: &BTreeMap<String, String>,
     ) -> Self {
+        Self::from_engine_on(graphics, hdr, changes, Platform::THIS == Platform::Linux)
+    }
+
+    /// [`GraphicsSettings::from_engine`] for a window with or without the Proton page, which owns
+    /// the setting rows it decides.
+    fn from_engine_on(
+        graphics: &crate::engine::preset::Graphics,
+        hdr: bool,
+        changes: &BTreeMap<String, String>,
+        proton_page: bool,
+    ) -> Self {
         let mut rows: Vec<GraphicsRow> = Vec::new();
         let mut previous: Option<Heading> = None;
         let mut names: BTreeSet<&str> = BTreeSet::new();
@@ -958,7 +969,7 @@ impl GraphicsSettings {
                 previous = Some(heading);
             }
             names.insert(row.name);
-            rows.push(option_row(row, hdr, &graphics.launch.unusable));
+            rows.push(option_row(row, hdr, &graphics.launch.unusable, proton_page));
         }
         let own_origin = graphics.launch.origin == PresetOrigin::Own;
         for change in &graphics.launch.unusable {
@@ -1060,11 +1071,18 @@ fn option_row(
     row: &crate::engine::preset::Row,
     hdr: bool,
     unusable: &[crate::engine::preset::Unusable],
+    proton_page: bool,
 ) -> GraphicsRow {
     let next_start = row.option.next_start;
     let (raw, display, source, changed, beside) = if row.switch_decided {
-        let raw = if hdr { "on" } else { "off" };
-        (raw.to_owned(), raw.to_owned(), Source::Proton, false, None)
+        if proton_page {
+            let raw = if hdr { "on" } else { "off" };
+            (raw.to_owned(), raw.to_owned(), Source::Proton, false, None)
+        } else {
+            // No Proton page here: the option is larp's own menu's to set, and its value is not
+            // the Proton page's switch (which no window sets here).
+            (String::new(), String::new(), Source::LarpMenu, false, None)
+        }
     } else {
         match &row.value {
             crate::engine::preset::RowValue::Preset(preset) => (
@@ -1080,6 +1098,13 @@ fn option_row(
                 Source::Person,
                 true,
                 preset.as_ref().map(|preset| display_value(&preset.value)),
+            ),
+            crate::engine::preset::RowValue::Own { value } => (
+                value.clone(),
+                display_value(value),
+                Source::Sixstar,
+                false,
+                None,
             ),
             crate::engine::preset::RowValue::Default => {
                 let raw = default_raw(row.option);
@@ -1152,7 +1177,7 @@ fn option_row(
         on_value,
         off_value,
         changed,
-        proton: row.switch_decided,
+        proton: row.switch_decided && proton_page,
         source: Some(source),
         next_start,
         next_focus: -1,
@@ -1189,7 +1214,7 @@ fn source_of(source: PresetSource) -> Source {
 fn default_raw(option: &F10) -> &'static str {
     match option.default {
         DefaultValue::Choice(value) => value,
-        DefaultValue::Own(_) | DefaultValue::Dynamic => "default",
+        DefaultValue::Own(_) | DefaultValue::Dynamic | DefaultValue::FollowsProfile => "default",
     }
 }
 
@@ -1282,10 +1307,15 @@ pub enum Source {
     Person,
     /// Saved in a preset of the person's own.
     Own,
+    /// SixStar's own default: what the start gives larp unless a preset or the person changes it.
+    Sixstar,
     /// Neither the preset nor the person sets it: larp's own default.
     Default,
     /// The Proton page's switches decide this option.
     Proton,
+    /// Left to larp's own menu: the option the Proton page's switches would own, where there is
+    /// no Proton page.
+    LarpMenu,
 }
 
 /// The logs of the game's last starts.
@@ -1767,4 +1797,67 @@ pub enum Choice {
     ExportSave,
     /// The desktop's file chooser for a larp settings file to import.
     SettingsFile,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::preset::{Graphics, Launch, Row, RowValue};
+
+    fn hdr_graphics() -> Graphics {
+        let allowed = crate::engine::list::ALLOWED
+            .iter()
+            .find(|allowed| allowed.name == "LARP_HDR")
+            .expect("the HDR row");
+        let option = allowed.f10.as_ref().expect("an F10 option");
+        Graphics {
+            rows: vec![Row {
+                name: allowed.name,
+                option,
+                control: option.control(),
+                choices: option
+                    .choices
+                    .iter()
+                    .map(|choice| (*choice).to_owned())
+                    .collect(),
+                value: RowValue::Default,
+                switch_decided: true,
+            }],
+            launch: Launch::new(
+                None,
+                &crate::engine::preset::Computer::default(),
+                &BTreeMap::new(),
+            ),
+        }
+    }
+
+    /// R2 G3: the HDR row links the Proton page only where there is one; without it the row
+    /// stands with no link and no sentence about that page.
+    #[test]
+    fn the_hdr_row_links_the_proton_page_only_where_there_is_one() {
+        let graphics = hdr_graphics();
+        let with = GraphicsSettings::from_engine_on(&graphics, true, &BTreeMap::new(), true);
+        let row = with
+            .rows
+            .iter()
+            .find(|row| row.kind == GraphicsKind::Option)
+            .expect("the row");
+        assert!(row.proton);
+        assert_eq!(row.source, Some(Source::Proton));
+        assert_eq!(row.value, "on");
+        assert_eq!(row.line, "Set on the Proton page - next start");
+
+        let without = GraphicsSettings::from_engine_on(&graphics, false, &BTreeMap::new(), false);
+        let row = without
+            .rows
+            .iter()
+            .find(|row| row.kind == GraphicsKind::Option)
+            .expect("the row");
+        assert!(!row.proton, "no link to a page that is not there");
+        assert_eq!(row.control, GraphicsControl::None);
+        assert_eq!(row.source, Some(Source::LarpMenu));
+        assert_eq!(row.value, "");
+        assert_eq!(row.line, "Set in larp's own menu - next start");
+        assert!(!row.line.contains("Proton"));
+    }
 }

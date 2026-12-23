@@ -599,7 +599,7 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
         ]),
     );
     let changes = BTreeMap::new();
-    let built = preset_graphics(Some(PresetRef::Own(&own)), &computer, &changes);
+    let built = preset_graphics(Some(PresetRef::Own(&own)), &computer, &changes, &[]);
     assert!(
         built
             .launch
@@ -639,7 +639,7 @@ fn own_preset_rows_and_an_unusable_setting_show_on_the_page() {
 
     // A row changed over the own preset shows the person's value with the preset's beside it.
     let changes = BTreeMap::from([("stretch".to_owned(), "0".to_owned())]);
-    let built = preset_graphics(Some(PresetRef::Own(&own)), &computer, &changes);
+    let built = preset_graphics(Some(PresetRef::Own(&own)), &computer, &changes, &[]);
     let settings = GraphicsSettings::from_engine(&built, false, &changes);
     let stretch = settings
         .rows

@@ -181,6 +181,9 @@ pub enum DefaultValue {
     Own(&'static str),
     /// Taken from the title, the display, the layer or what is ready.
     Dynamic,
+    /// `keyboard_driving`: larp's default follows the `profile` option, `on` for `classic` and
+    /// `off` for a modern or custom profile.
+    FollowsProfile,
 }
 
 /// The file of larp's an F10 option is saved in.
@@ -296,6 +299,22 @@ impl Heading {
     }
 }
 
+/// How larp's `settings.ini` reader names an F10 option's choices as numbers, from larp's own
+/// settings table: a number in the file within `1e-4` of a choice's number is that choice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Numbers {
+    /// Every choice's own text as a number (`150%` is `1.5`), with a leading `+` allowed: larp's
+    /// number for each choice is that number.
+    Text,
+    /// Larp counts the choices from `first`, one apart, in the order of `choices`: `0` and `1` for
+    /// `off` and `on`, `0` to `3` for the quality levels, `1` to `3` for the frame generators.
+    Series { first: f64 },
+    /// Larp's own number for each choice, in the order of `choices`.
+    Values(&'static [f64]),
+}
+
+impl Eq for Numbers {}
+
 /// One of larp's F10 options the launcher can set before the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct F10 {
@@ -311,6 +330,9 @@ pub struct F10 {
     pub next_start: bool,
     /// The file of larp's the option is saved in.
     pub saved: Destination,
+    /// How larp numbers the option's choices in `settings.ini`; unused in the other two files,
+    /// which larp compares as text.
+    pub numbers: Numbers,
 }
 
 impl F10 {
@@ -333,18 +355,24 @@ impl F10 {
 
     /// Whether the control offers `default` as a choice, when larp's default is not one of them.
     pub fn default_choice(&self) -> bool {
-        matches!(self.default, DefaultValue::Own(_) | DefaultValue::Dynamic)
+        matches!(
+            self.default,
+            DefaultValue::Own(_) | DefaultValue::Dynamic | DefaultValue::FollowsProfile
+        )
     }
 
     /// The value of this option's table that `text`, as found in larp's own file or export, means,
     /// or `None` when larp's reader for that file would not take it. The file is the one
-    /// [`F10::saved`] names: `settings.ini` matches a choice's text in any case, a choice's number
-    /// (`0.30` is `0.3`), `default`, and for `resolution` the words `4k`, `2160p`, `1440p`,
-    /// `1080p`, `936p` and `720p`; `menu_style.ini` matches a choice's exact text; `controls.ini`
-    /// matches larp's own spellings (`1`, `0` and `auto` for `vehicle_auto_center`, `1` and `0`
-    /// for `enabled` and `keyboard_driving`, `true`/`yes`/`on` and `false`/`no`/`off` for the
-    /// switches) and a number of `sensitivity` within a choice's number. In `controls.ini` the
-    /// older key `mouse_sensitivity` names `sensitivity` ([`F10::matches_key`]).
+    /// [`F10::saved`] names: `settings.ini` matches a choice's text in any case, one of larp's own
+    /// numbers for the choices ([`Numbers`]; `0.30` is `0.3`, `1` is `on` for a switch), `default`,
+    /// and for `resolution` the words `4k`, `2160p`, `1440p`, `1080p`, `936p` and `720p`;
+    /// `menu_style.ini` matches a choice's exact text; `controls.ini` reads each key as larp does
+    /// (`enabled` is on unless its text is `0`, `false` or `off`; `keyboard_driving` is on only
+    /// for `1`, `true` or `on`; `invert_y` and `wheel_invert` are `1` only for those three words;
+    /// `vehicle_auto_center` takes `auto`/`delay`/`pc` and its own `on`/`off` words, else larp's
+    /// default; an unreadable `sensitivity` is larp's default `1`, and a number it reads that is
+    /// no choice of the table is `None`). In `controls.ini` the older key `mouse_sensitivity`
+    /// names `sensitivity` ([`F10::matches_key`]).
     pub fn read(&self, text: &str) -> Option<&'static str> {
         match self.saved {
             Destination::Picture | Destination::Untested => self.read_settings(text),
@@ -387,8 +415,9 @@ impl F10 {
         }
     }
 
-    /// Whether `key` names this option in the file it is saved in: its own key, and in
-    /// `controls.ini` the older key `mouse_sensitivity` for `sensitivity`.
+    /// Whether `key` names this option in `controls.ini`: its own key in any case and, for
+    /// `sensitivity`, the older key `mouse_sensitivity`. larp's other two files match keys
+    /// exactly.
     pub fn matches_key(&self, key: &str) -> bool {
         key.eq_ignore_ascii_case(self.key)
             || (self.saved == Destination::Controls
@@ -397,6 +426,7 @@ impl F10 {
     }
 
     fn read_settings(&self, text: &str) -> Option<&'static str> {
+        let text = text.trim();
         if text.eq_ignore_ascii_case("default") {
             return Some("default");
         }
@@ -414,9 +444,27 @@ impl F10 {
             return Some(choice);
         }
         let number = text.parse::<f64>().ok()?;
-        self.choices.iter().copied().find(|choice| {
-            choice_number(choice).is_some_and(|choice| (choice - number).abs() < 1e-4)
-        })
+        let index = match self.numbers {
+            Numbers::Text => {
+                return self.choices.iter().copied().find(|choice| {
+                    choice_number(choice).is_some_and(|choice| (choice - number).abs() < 1e-4)
+                });
+            }
+            Numbers::Series { first } => {
+                let offset = number - first;
+                let step = offset.round();
+                if (offset - step).abs() >= 1e-4
+                    || !(0.0..self.choices.len() as f64).contains(&step)
+                {
+                    return None;
+                }
+                step as usize
+            }
+            Numbers::Values(values) => values
+                .iter()
+                .position(|value| (value - number).abs() < 1e-4)?,
+        };
+        self.choices.get(index).copied()
     }
 
     fn read_controls(&self, text: &str) -> Option<&'static str> {
@@ -428,27 +476,35 @@ impl F10 {
                 "custom" => "custom",
                 _ => return None,
             },
-            "enabled" | "keyboard_driving" => match lowered.as_str() {
-                "1" | "true" | "yes" | "on" => "on",
-                "0" | "false" | "no" | "off" => "off",
-                _ => return None,
+            // larp reads `enabled` as on unless its text is one of `0`, `false` or `off`.
+            "enabled" => match lowered.as_str() {
+                "0" | "false" | "off" => "off",
+                _ => "on",
+            },
+            // larp's `on_off`: on only for `1`, `true` or `on`.
+            "keyboard_driving" => match lowered.as_str() {
+                "1" | "true" | "on" => "on",
+                _ => "off",
             },
             "invert_y" | "wheel_invert" => match lowered.as_str() {
-                "1" | "true" | "yes" | "on" => "1",
-                "0" | "false" | "no" | "off" => "0",
-                _ => return None,
+                "1" | "true" | "on" => "1",
+                _ => "0",
             },
             "vehicle_auto_center" => match lowered.as_str() {
                 "auto" | "delay" | "pc" => "auto",
-                "1" | "true" | "yes" | "on" => "on",
                 "0" | "false" | "no" | "off" => "off",
-                _ => return None,
+                // larp's `on` words, and any mode its parser does not know, which leaves it at
+                // its default, `on`.
+                _ => "on",
             },
             "sensitivity" => {
-                let number = lowered
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|number| number.is_finite() && *number >= 0.01)?;
+                let Ok(number) = lowered.parse::<f64>() else {
+                    // larp keeps its default when the text is no finite number of at least 0.01.
+                    return self.default_value();
+                };
+                if !number.is_finite() || number < 0.01 {
+                    return self.default_value();
+                }
                 return self.choices.iter().copied().find(|choice| {
                     choice
                         .parse::<f64>()
@@ -458,6 +514,56 @@ impl F10 {
             _ => return None,
         };
         self.choices.contains(&choice).then_some(choice)
+    }
+
+    /// larp's default choice for the option when it is one of the choices.
+    fn default_value(&self) -> Option<&'static str> {
+        match self.default {
+            DefaultValue::Choice(choice) => self.choices.contains(&choice).then_some(choice),
+            DefaultValue::Own(_) | DefaultValue::Dynamic | DefaultValue::FollowsProfile => None,
+        }
+    }
+}
+
+/// larp's keys renamed to their current ones (old key, current key), as larp's settings file
+/// renames them when it loads. Only `settings.ini` has them, matched exactly as written.
+pub(crate) const RENAMED_KEYS: &[(&str, &str)] = &[
+    ("lod_scale", "object_detail_distance"),
+    ("tex_lod_scale_global", "texture_distance_all"),
+    ("tex_lod_scale_mat_high", "texture_distance_high_mat"),
+    ("tex_lod_scale_mat_med", "texture_distance_medium_mat"),
+    ("tex_lod_scale_mat_low", "texture_distance_low_mat"),
+    ("tex_lod_scale_buildings", "texture_distance_buildings"),
+    ("tex_lod_scale_objects", "texture_distance_objects"),
+    ("tex_lod_scale_hd", "texture_distance_hd_models"),
+    ("tex_lod_scale_orphan_hd", "texture_distance_lone_hd"),
+    ("tex_lod_scale_lod", "texture_distance_distant"),
+    ("tex_lod_scale_slod1", "texture_distance_far_1"),
+    ("tex_lod_scale_slod2", "texture_distance_far_2"),
+    ("tex_lod_scale_slod3", "texture_distance_far_3"),
+    ("tex_lod_scale_slod4", "texture_distance_far_4"),
+    ("max_tex_upgrades_per_frame", "texture_upgrades_a_frame"),
+    ("decoration_resolution_shift", "decoration_texture_shift"),
+    ("manual_mip_bias", "texture_level_bias"),
+    ("ped_max_texture_quality", "people_texture_limit"),
+    ("ped_prop_max_texture_quality", "people_props_texture_limit"),
+    ("vehicle_max_texture_quality", "vehicle_texture_limit"),
+    ("weapon_max_texture_quality", "weapon_texture_limit"),
+];
+
+/// The current key of a renamed option's old key; none for any other key.
+pub(crate) fn renamed_key(key: &str) -> Option<&'static str> {
+    RENAMED_KEYS
+        .iter()
+        .find(|(old, _)| *old == key)
+        .map(|&(_, new)| new)
+}
+
+impl F10 {
+    /// The current key of an option's renamed old key in `settings.ini`; none for any other key.
+    /// larp renames the line when it loads the file, so the old key names the option with larp.
+    pub(crate) fn renamed_key(key: &str) -> Option<&'static str> {
+        renamed_key(key)
     }
 }
 
@@ -555,6 +661,21 @@ const DISPLAY_MODES: &[&str] = &["windowed", "borderless"];
 const HDRS: &[&str] = &["off", "on"];
 const HDR_PEAK_NITS: &[&str] = &["400", "600", "800", "1000", "1500", "2000", "4000"];
 const HDR_PAPER_WHITES: &[&str] = &["80", "100", "120", "150", "203", "250", "300", "400", "500"];
+/// larp's own number for each `resolution` choice: width times 65536 plus height.
+const RESOLUTION_VALUES: &[f64] = &[
+    251_660_400.0,
+    335_545_760.0,
+    225_445_280.0,
+    251_659_440.0,
+    167_773_600.0,
+    125_830_200.0,
+    109_052_840.0,
+    83_886_800.0,
+];
+/// larp's own number for each `upscaler_mode` choice: the render size's share of the output.
+const UPSCALER_MODE_VALUES: &[f64] = &[1.0, 0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0];
+/// larp's own number for each `upscaler_sharpening` choice: `off` is 0.
+const SHARPENING_VALUES: &[f64] = &[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 
 pub static ALLOWED: &[Allowed] = &[
     Allowed {
@@ -570,6 +691,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("series-x"),
             next_start: true,
             saved: Destination::MenuStyle,
+            numbers: Numbers::Text,
         }),
     },
     Allowed {
@@ -585,6 +707,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("windowed"),
             next_start: false,
             saved: Destination::MenuStyle,
+            numbers: Numbers::Text,
         }),
     },
     Allowed {
@@ -600,6 +723,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: true,
             saved: Destination::Picture,
+            numbers: Numbers::Values(RESOLUTION_VALUES),
         }),
     },
     Allowed {
@@ -618,6 +742,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Text,
         }),
     },
     option(
@@ -676,6 +801,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("off"),
             next_start: true,
             saved: Destination::Picture,
+            numbers: Numbers::Series { first: 0.0 },
         }),
     },
     Allowed {
@@ -694,6 +820,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("150"),
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Text,
         }),
     },
     Allowed {
@@ -712,6 +839,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: true,
             saved: Destination::Picture,
+            numbers: Numbers::Text,
         }),
     },
     option(
@@ -777,7 +905,7 @@ pub static ALLOWED: &[Allowed] = &[
         false,
         Destination::Picture,
     ),
-    option(
+    series_option(
         "language",
         "Language",
         Heading::DisplayLanguage,
@@ -787,6 +915,7 @@ pub static ALLOWED: &[Allowed] = &[
         DefaultValue::Own("auto"),
         false,
         Destination::Picture,
+        0.0,
     ),
     option(
         "weather_fix",
@@ -824,7 +953,7 @@ pub static ALLOWED: &[Allowed] = &[
         false,
         Destination::MenuStyle,
     ),
-    option(
+    series_option(
         "hud_placement",
         "HUD placement",
         Heading::DisplayOther,
@@ -832,6 +961,7 @@ pub static ALLOWED: &[Allowed] = &[
         DefaultValue::Choice("centered"),
         false,
         Destination::Picture,
+        0.0,
     ),
     option(
         "hud_scale",
@@ -892,7 +1022,7 @@ pub static ALLOWED: &[Allowed] = &[
         "Keyboard driving",
         Heading::ControlsVehicle,
         &["on", "off"],
-        DefaultValue::Dynamic,
+        DefaultValue::FollowsProfile,
         false,
         Destination::Controls,
     ),
@@ -1058,6 +1188,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("default"),
             next_start: true,
             saved: Destination::MenuStyle,
+            numbers: Numbers::Text,
         }),
     },
     Allowed {
@@ -1073,6 +1204,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("default"),
             next_start: true,
             saved: Destination::MenuStyle,
+            numbers: Numbers::Text,
         }),
     },
     option(
@@ -1098,6 +1230,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Series { first: 0.0 },
         }),
     },
     Allowed {
@@ -1113,9 +1246,10 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("performance"),
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Values(UPSCALER_MODE_VALUES),
         }),
     },
-    option(
+    series_option(
         "scaling_mode",
         "Render scale (title's)",
         Heading::UpscalingUpscaler,
@@ -1125,6 +1259,7 @@ pub static ALLOWED: &[Allowed] = &[
         DefaultValue::Dynamic,
         false,
         Destination::Picture,
+        0.0,
     ),
     Allowed {
         name: "LARP_SHARPENING",
@@ -1139,6 +1274,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("off"),
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Values(SHARPENING_VALUES),
         }),
     },
     option(
@@ -1163,6 +1299,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("full"),
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Series { first: 0.0 },
         }),
     },
     Allowed {
@@ -1178,6 +1315,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("off"),
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Series { first: 0.0 },
         }),
     },
     Allowed {
@@ -1194,6 +1332,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Dynamic,
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Series { first: 1.0 },
         }),
     },
     option(
@@ -1227,6 +1366,7 @@ pub static ALLOWED: &[Allowed] = &[
             default: DefaultValue::Choice("on"),
             next_start: false,
             saved: Destination::Picture,
+            numbers: Numbers::Series { first: 0.0 },
         }),
     },
     option(
@@ -2124,7 +2264,9 @@ const BUDGET: Values = Values::Whole {
     most: 1_048_576,
 };
 
-/// One F10 option saved in larp's own files: its name is larp's key.
+/// One F10 option saved in larp's own files: its name is larp's key. Its `settings.ini` numbers are
+/// larp's for an on/off switch and the quality levels, or its choices' own text numbers for the
+/// rest; [`series_option`] names the series larp counts itself.
 const fn option(
     key: &'static str,
     label: &'static str,
@@ -2133,6 +2275,60 @@ const fn option(
     default: DefaultValue,
     next_start: bool,
     saved: Destination,
+) -> Allowed {
+    option_with_numbers(
+        key,
+        label,
+        heading,
+        choices,
+        default,
+        next_start,
+        saved,
+        numbers_for(choices),
+    )
+}
+
+/// An F10 option whose `settings.ini` choices larp counts from `first`, one apart: the language
+/// codes, the render scales, the detail levels and the like.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the table row and its first number"
+)]
+const fn series_option(
+    key: &'static str,
+    label: &'static str,
+    heading: Heading,
+    choices: &'static [&'static str],
+    default: DefaultValue,
+    next_start: bool,
+    saved: Destination,
+    first: f64,
+) -> Allowed {
+    option_with_numbers(
+        key,
+        label,
+        heading,
+        choices,
+        default,
+        next_start,
+        saved,
+        Numbers::Series { first },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the table row"
+)]
+const fn option_with_numbers(
+    key: &'static str,
+    label: &'static str,
+    heading: Heading,
+    choices: &'static [&'static str],
+    default: DefaultValue,
+    next_start: bool,
+    saved: Destination,
+    numbers: Numbers,
 ) -> Allowed {
     Allowed {
         name: key,
@@ -2147,8 +2343,51 @@ const fn option(
             default,
             next_start,
             saved,
+            numbers,
         }),
     }
+}
+
+/// larp's numbers for the choice sets every option with them shares: an on/off switch and the
+/// four quality levels are numbered from 0 in the order of the choices; everything else matches a
+/// number to its choice's own text ([`Numbers::Text`]).
+const fn numbers_for(choices: &[&str]) -> Numbers {
+    if same_choices(choices, &["off", "on"])
+        || same_choices(choices, &["low", "medium", "high", "ultra"])
+    {
+        Numbers::Series { first: 0.0 }
+    } else {
+        Numbers::Text
+    }
+}
+
+const fn same_choices(one: &[&str], other: &[&str]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < one.len() {
+        if !same_text(one[at], other[at]) {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+const fn same_text(one: &str, other: &str) -> bool {
+    let (one, other) = (one.as_bytes(), other.as_bytes());
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < one.len() {
+        if one[at] != other[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 const fn harmless(heading: Heading) -> &'static str {

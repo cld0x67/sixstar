@@ -109,8 +109,9 @@ fn rows_of(
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
+    let own = sixstar::engine::launch::graphics::own_defaults(None, Path::new(""));
     GraphicsSettings::from_engine(
-        &preset_graphics(preset.map(PresetRef::Listed), computer, &changes),
+        &preset_graphics(preset.map(PresetRef::Listed), computer, &changes, &own),
         false,
         &changes,
     )
@@ -233,7 +234,8 @@ fn preset_values_follow_the_card_and_display_and_an_unusable_change_keeps_them()
     assert_eq!(upscaler.source, Some(Source::Larp));
 }
 
-/// W7-b: with no preset and no change, every row shows larp's default as default.
+/// W7-b: with no preset and no change, every row shows SixStar's own default where the start
+/// gives one, and larp's default as default everywhere else.
 #[test]
 fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
     let settings = without_preset(&[]);
@@ -245,10 +247,10 @@ fn with_no_preset_and_no_change_rows_show_larps_default_as_default() {
         144
     );
     let rate = option(rows, "Frame-rate cap");
-    assert_eq!(rate.source, Some(Source::Default));
-    assert_eq!(rate.value, "Default");
+    assert_eq!(rate.source, Some(Source::Sixstar));
+    assert_eq!(rate.value, "60");
     assert!(!rate.changed);
-    assert!(rate.line.starts_with("larp's default"));
+    assert!(rate.line.starts_with("SixStar's default"));
     let stretch = option(rows, "Stretch to the window");
     assert_eq!(stretch.source, Some(Source::Default));
     assert_eq!(stretch.value, "0");
@@ -828,16 +830,18 @@ fn shapes_in(opened: &Opened, area: Edges) -> Vec<Edges> {
         .collect()
 }
 
-/// W7-b: the slider's stops and handle stand by their numbers; larp's default shows no handle.
+/// W7-b: the slider's stops and handle stand by their numbers; a value off the scale shows no
+/// handle.
 #[test]
 fn a_sliders_stops_and_handle_stand_by_their_numbers() {
     let plain = without_preset(&[]);
     let rows = &plain.rows;
     let rate = option(rows, "Frame-rate cap");
-    assert_eq!(rate.value, "Default");
+    assert_eq!(rate.value, "60");
+    assert_eq!(rate.source, Some(Source::Sixstar));
     assert_eq!(rate.stops, ["30", "40", "60"]);
     assert_eq!(rate.stop_positions, [0, 333, 1000]);
-    assert_eq!(rate.handle_position, -1, "default has no handle");
+    assert_eq!(rate.handle_position, 1000, "SixStar's own 60 stands on 60");
     assert_eq!(rate.pick_table.len(), 101);
     assert_eq!(rate.pick_table[16], "30");
     assert_eq!(rate.pick_table[17], "40");
@@ -892,7 +896,15 @@ fn a_sliders_keys_wrap_between_default_and_its_stops() {
         .iter_mut()
         .find(|row| row.name == "LARP_FRAME_RATE")
         .expect("the frame-rate row");
-    assert_eq!(row.value, "Default");
+    // The person picked larp's `default` marker: the slider shows no handle and wraps to its
+    // stops from there.
+    row.value = "default".into();
+    row.chosen = row
+        .choices
+        .iter()
+        .position(|choice| choice == "default")
+        .expect("default");
+    row.handle_position = -1;
     let opened = Opened::new(&screen, SIZES[0]);
     opened.tab_to("Frame-rate cap");
     opened.headless.press(Key::RightArrow);
@@ -994,8 +1006,8 @@ fn a_slider_uses_its_room_and_shows_where_its_value_stands() {
     assert_eq!(opened.events(), [], "a click on the handle");
     opened.headless.point_at((1.0, 1.0));
 
-    // Larp's default shows a dimmed track with no handle.
-    *screen.more.graphics = without_preset(&[]);
+    // The person's `default` (no number) shows a dimmed track with no handle.
+    *screen.more.graphics = without_preset(&[("LARP_FRAME_RATE", "default")]);
     opened.display(&screen);
     let control = opened.control("Frame-rate cap").edges;
     let shapes = shapes_in(&opened, control);

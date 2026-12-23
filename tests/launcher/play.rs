@@ -222,6 +222,10 @@ fn prepared(
     Ok(ready)
 }
 
+/// The larp folder the fake setup lays out, named as the real setup names it for the built-in
+/// list's larp and `SDL3.dll`.
+pub(crate) const LARP_SETUP: &str = "tools/.setup/larp/v1.3.1+3.4.22";
+
 /// A finished data folder, with umu the stand-in of `stand-in.sh`.
 fn lay_out(data: &Path, host: &Host) -> Ready {
     for folder in [
@@ -230,17 +234,21 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
         "game/cache/larp",
         "game/umu",
         "logs",
-        "tools/.setup/larp/1/bin/shader-replace",
-        "tools/.setup/larp/1/bin/fsr",
-        "tools/proton/P/files/lib/wine/x86_64-windows",
-        "tools/umu/1",
+    ] {
+        fs::create_dir_all(data.join(folder)).expect("make a folder of the setup");
+    }
+    for folder in [
+        format!("{LARP_SETUP}/bin/shader-replace"),
+        format!("{LARP_SETUP}/bin/fsr"),
+        "tools/proton/P/files/lib/wine/x86_64-windows".to_owned(),
+        "tools/umu/1".to_owned(),
     ] {
         fs::create_dir_all(data.join(folder)).expect("make a folder of the setup");
     }
     for (file, content) in [
-        ("tools/.setup/larp/1/bin/larp.exe", "MZ"),
-        ("tools/.setup/larp/1/bin/SDL3.dll", "SDL3"),
-        ("tools/proton/P/proton", "#!/bin/sh\n"),
+        (format!("{LARP_SETUP}/bin/larp.exe"), "MZ".to_owned()),
+        (format!("{LARP_SETUP}/bin/SDL3.dll"), "SDL3".to_owned()),
+        ("tools/proton/P/proton".to_owned(), "#!/bin/sh\n".to_owned()),
     ] {
         fs::write(data.join(file), content).expect("write a file of the setup");
     }
@@ -254,7 +262,7 @@ fn lay_out(data: &Path, host: &Host) -> Ready {
     Ready {
         game: data.join("game"),
         read_only: vec![data.join("tools")],
-        larp_exe: data.join("tools/.setup/larp/1/bin/larp.exe"),
+        larp_exe: data.join(format!("{LARP_SETUP}/bin/larp.exe")),
         proton: data.join("tools/proton/P"),
         umu_run: umu,
         umu_folders: data.join("game/umu"),

@@ -218,7 +218,7 @@ fn default_matches(want: &str, got: DefaultValue) -> bool {
     match got {
         DefaultValue::Choice(value) => want.strip_prefix('=') == Some(value),
         DefaultValue::Own(value) => want.strip_prefix("own:") == Some(value),
-        DefaultValue::Dynamic => want == "dynamic",
+        DefaultValue::Dynamic | DefaultValue::FollowsProfile => want == "dynamic",
     }
 }
 

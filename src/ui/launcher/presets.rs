@@ -253,7 +253,7 @@ impl Worker {
         self.exporting = None;
         match result {
             Ok(path) => {
-                let saved = fs::canonicalize(&path).unwrap_or(path);
+                let saved = display_path(&path);
                 self.graphics_notice = Some(GraphicsNotice {
                     text: words::export_saved(&saved, self.parts.home.as_deref()),
                     failed: false,
@@ -313,6 +313,12 @@ fn with_list<T>(
     updates.with_lists(|lists| read(settings, lists.current(), computer))
 }
 
+/// The path of an exported file for the window's line: canonical, without the `\\?\` prefix
+/// Windows' `canonicalize` adds, which hides the home folder from the window's `~` shortening.
+fn display_path(path: &Path) -> PathBuf {
+    crate::engine::state::resolve(path)
+}
+
 /// Writes `bytes` whole to `path`, through a new file beside it and one rename, so that a kill
 /// or a full disk leaves either the old file or the whole new one and no partial file.
 fn write_export(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -354,4 +360,36 @@ fn write_export(path: &Path, bytes: &[u8]) -> io::Result<()> {
         drop(fs::remove_file(&temporary));
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_path;
+
+    /// R1 F8: the exported file's path loses the `\\?\` prefix Windows' `canonicalize` adds, so the
+    /// line under the preset card can name the home folder as `~`.
+    #[test]
+    fn an_exported_files_path_has_no_verbatim_prefix() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("export.ini");
+        std::fs::write(&file, b"x").expect("write the file");
+        let shown = display_path(&file);
+        let text = shown.to_string_lossy();
+        assert!(!text.starts_with(r"\\?\"), "{text:?}");
+        assert_eq!(shown.file_name(), Some(std::ffi::OsStr::new("export.ini")));
+        #[cfg(unix)]
+        assert_eq!(
+            shown,
+            std::fs::canonicalize(&file).expect("the canonical path")
+        );
+        #[cfg(windows)]
+        {
+            let canonical = std::fs::canonicalize(&file).expect("the canonical path");
+            assert!(
+                canonical.to_string_lossy().starts_with(r"\\?\"),
+                "{canonical:?}"
+            );
+            assert_eq!(text, canonical.to_string_lossy()[4..]);
+        }
+    }
 }

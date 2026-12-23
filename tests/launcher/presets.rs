@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::list::export;
-use sixstar::engine::state::Profile;
+use sixstar::engine::state::{OwnPreset, Profile};
 use sixstar::ui::{Event, GraphicsForm, Page, Portal, Reason, Section, Source, Spot, Stage};
 
 use crate::chooser::{Answer, Bus, portal};
@@ -983,4 +983,361 @@ fn a_gone_own_preset_falls_back_to_the_automatic_pick() {
     assert_eq!(shown.picture.profiles.len(), 5);
     assert_eq!(shown.picture.own, vec![false; 5]);
     assert_ne!(shown.picture.reason, Reason::ChosenByPerson);
+}
+
+/// R1 F1, R2 G1: once KEEP's settings are saved the record holds the kept files, so a later
+/// change on the Graphics page reaches larp and no stale question comes back.
+#[test]
+fn a_keep_then_a_page_change_reaches_larp_without_a_question() {
+    let home = Home::new("presets-keep-then-change");
+    keep(&home, &picked(&home));
+    let settings_file = title_folder(&home).join("settings.ini");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("echo 'gamma = 12' >> '{}'\nexit 0", settings_file.display()),
+    );
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    let shown = run.until("the question after the game", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    assert_eq!(shown.changes.rows.len(), 1);
+    run.handle(Event::KeepChanges);
+    run.until("kept", |screen| {
+        !screen.changes.showing
+            && home
+                .settings()
+                .profile_switches
+                .get("gamma")
+                .map(String::as_str)
+                == Some("12")
+    });
+    let record =
+        fs::read_to_string(record_folder(&home).join("graphics.json")).expect("the record");
+    assert!(
+        record.contains("\"gamma\":\"12\""),
+        "the kept file value was not recorded: {record}"
+    );
+
+    // Change Gamma on the page: the next start gives larp 15.
+    run.handle(Event::SetGraphics("gamma".to_owned(), "15".to_owned()));
+    run.until("the page change", |screen| {
+        screen.more.graphics.rows.iter().any(|row| {
+            row.name == "gamma" && row.source == Some(Source::Person) && row.value == "15"
+        })
+    });
+    // The next game changes an unrelated setting, so the question after it shows that setting
+    // alone: a still-open Gamma would come back beside it.
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "echo 'frame_rate = 30' >> '{}'\nexit 0",
+            settings_file.display()
+        ),
+    );
+    run.saves_read();
+    run.handle(Event::Play);
+    let shown = run.until("the question after the second game", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Frame-rate cap" && row.game == "30")
+    });
+    let text = fs::read_to_string(&settings_file).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line.trim() == "gamma = 15"),
+        "{text:?}"
+    );
+    assert_eq!(
+        shown
+            .changes
+            .rows
+            .iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Frame-rate cap"],
+        "a stale Gamma question came beside the frame rate"
+    );
+    run.handle(Event::RestoreChanges);
+    run.until("restored", |screen| {
+        !screen.changes.showing && screen.changes.rows.is_empty()
+    });
+    drop(run);
+
+    // A later opening asks nothing.
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = graphics_ready(&mut run);
+    let screens = run.during(Duration::from_millis(400));
+    assert!(
+        !shown.changes.showing
+            && screens
+                .iter()
+                .all(|screen| !screen.changes.showing && screen.changes.rows.is_empty()),
+        "the stale question came back: {screens:?}"
+    );
+}
+
+/// R3 F6: KEEP whose settings cannot be saved records nothing; a start in between leaves the
+/// game's value open, and the next opening asks again instead of overwriting it.
+#[test]
+fn a_keep_that_cannot_be_saved_stays_open_through_play_and_a_restart() {
+    let home = Home::new("presets-keep-unsaved-play");
+    keep(&home, &picked(&home));
+    let settings_file = title_folder(&home).join("settings.ini");
+    say(
+        &home,
+        "stand-in.sh",
+        &format!("echo 'gamma = 12' >> '{}'\nexit 0", settings_file.display()),
+    );
+    let mut run = Run::start_with(&home, &check(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    run.until("the game ended", |screen| {
+        screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+    });
+    run.until("the question", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    let blocker = home.folders().config.join("settings.json.tmp");
+    fs::create_dir_all(blocker.join("in-the-way")).expect("block the save");
+    run.handle(Event::KeepChanges);
+    run.until("the unsaved keep", |screen| {
+        screen.more.unsaved == Some(Spot::Preset) && !screen.changes.showing
+    });
+
+    // PLAY while the settings cannot be saved: the game's value stays open and is never recorded
+    // as SixStar's own, so the question comes back after that game ends.
+    say(
+        &home,
+        "stand-in.sh",
+        &format!(
+            "echo 'frame_rate = 30' >> '{}'\nexit 0",
+            settings_file.display()
+        ),
+    );
+    run.saves_read();
+    run.handle(Event::Play);
+    run.until("the question after the game", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Frame-rate cap" && row.game == "30")
+    });
+    let text = fs::read_to_string(&settings_file).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line.trim() == "gamma = 12"),
+        "{text:?}"
+    );
+    let record =
+        fs::read_to_string(record_folder(&home).join("graphics.json")).expect("the record");
+    assert!(
+        !record.contains("\"gamma\":\"12\"") && !record.contains("\"LARP_FRAME_RATE\":\"30\""),
+        "the unsaved kept value was recorded as settled: {record}"
+    );
+    drop(run);
+    fs::remove_dir_all(&blocker).expect("free the way");
+
+    // After a restart the question comes again, so the value is kept rather than overwritten.
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the question again after the restart", |screen| {
+        screen.changes.showing
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Gamma" && row.game == "12")
+    });
+    assert_eq!(shown.changes.rows.len(), 2, "{:?}", shown.changes.rows);
+    run.handle(Event::KeepChanges);
+    run.until("kept now", |screen| {
+        !screen.changes.showing
+            && home
+                .settings()
+                .profile_switches
+                .get("gamma")
+                .map(String::as_str)
+                == Some("12")
+            && home
+                .settings()
+                .profile_switches
+                .get("LARP_FRAME_RATE")
+                .map(String::as_str)
+                == Some("30")
+    });
+}
+
+/// R1 F7, R2 G4: the question knows SixStar's own AMD upscaler values from the start's files,
+/// and GO BACK writes them, not `default`.
+#[test]
+fn the_question_knows_sixstars_amd_upscaler_defaults() {
+    let home = Home::new("presets-amd-own-defaults");
+    let mut settings = picked(&home);
+    settings.profile = Profile::own("Mine".to_owned());
+    settings.own_presets = vec![OwnPreset::new(
+        "Mine".to_owned(),
+        std::collections::BTreeMap::from([("gamma".to_owned(), "10".to_owned())]),
+    )];
+    keep(&home, &settings);
+    let loader = home
+        .folders()
+        .data
+        .join(crate::play::LARP_SETUP)
+        .join("bin/fsr/amd_fidelityfx_loader_dx12.dll");
+    fs::create_dir_all(loader.parent().expect("the folder")).expect("make the larp folder");
+    fs::write(&loader, b"loader").expect("write the FSR loader");
+    write_larp(
+        &home,
+        "settings.ini",
+        "upscaler = dlss\nupscaler_mode = quality\n",
+    );
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the question", |screen| {
+        screen.changes.showing
+            && screen.changes.rows.len() == 2
+            && screen
+                .changes
+                .rows
+                .iter()
+                .any(|row| row.label == "Upscaler" && row.sixstar == "fsr")
+    });
+    let row = |label: &str| {
+        shown
+            .changes
+            .rows
+            .iter()
+            .find(|row| row.label == label)
+            .unwrap_or_else(|| panic!("no changed row {label}"))
+    };
+    assert_eq!(
+        (
+            row("Upscaler").sixstar.as_str(),
+            row("Upscaler").game.as_str()
+        ),
+        ("fsr", "dlss")
+    );
+    assert_eq!(
+        (
+            row("Upscaler mode").sixstar.as_str(),
+            row("Upscaler mode").game.as_str()
+        ),
+        ("balanced", "quality")
+    );
+    run.handle(Event::RestoreChanges);
+    run.until("restored", |screen| {
+        !screen.changes.showing && screen.changes.rows.is_empty()
+    });
+    let text = fs::read_to_string(title_folder(&home).join("settings.ini")).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line.trim() == "upscaler = fsr"),
+        "{text:?}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.trim() == "upscaler_mode = balanced"),
+        "{text:?}"
+    );
+}
+
+/// R3 end of window-build: after Escape closes the question, the memory warning beside Play
+/// speaks of the resolution larp starts with from the game's file.
+#[test]
+fn after_escape_the_memory_warning_speaks_of_the_files_resolution() {
+    let home = Home::new("presets-shortage-escaped");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("very-high".to_owned());
+    keep(&home, &settings);
+    write_larp(&home, "settings.ini", "resolution = 3840x2160\n");
+    let mut run = Run::start_with(&home, &FakeCheck::four_k(Maker::Amd, 8000), parts());
+    run.until("the question", |screen| {
+        screen.changes.showing
+            && screen.changes.rows.iter().any(|row| {
+                row.label == "Resolution" && row.sixstar == "2560x1440" && row.game == "3840x2160"
+            })
+    });
+    run.handle(Event::DismissChanges);
+    run.until("dismissed", |screen| !screen.changes.showing);
+    let shown = run.until("the warning", |screen| screen.picture.short.is_some());
+    assert_eq!(
+        shown.picture.short.as_deref(),
+        Some("Only 7.8\u{a0}GB of video memory; 8.4\u{a0}GB is recommended.")
+    );
+}
+
+/// R3 F3: choosing the preset that is chosen already and Back to recommended keep the fields a
+/// newer launcher wrote inside `profile`.
+#[test]
+fn a_newer_launchers_profile_fields_survive_recommended_and_reselecting() {
+    let home = Home::new("presets-profile-fields");
+    let settings = picked(&home);
+    keep(&home, &settings);
+    let path = home.folders().config.join("settings.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings")).expect("the settings file");
+    saved["profile"] = serde_json::json!({"kind": "automatic", "source": "hardware"});
+    fs::write(
+        &path,
+        serde_json::to_vec(&saved).expect("the newer settings"),
+    )
+    .expect("write the newer settings");
+    let mut run = Run::start_with(&home, &check(), parts());
+    graphics_ready(&mut run);
+    run.handle(Event::SetGraphics("gamma".to_owned(), "15".to_owned()));
+    run.until("the change", |screen| screen.more.graphics.has_changes);
+    run.handle(Event::Recommended(Section::Graphics));
+    run.until("back to recommended", |screen| {
+        !screen.more.graphics.has_changes
+    });
+    drop(run);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings after the reset"))
+            .expect("the settings file");
+    assert_eq!(saved["profile"]["kind"], "automatic", "{saved}");
+    assert_eq!(saved["profile"]["source"], "hardware", "{saved}");
+
+    saved["profile"] =
+        serde_json::json!({"kind": "named", "name": "very-high", "source": "hardware"});
+    fs::write(&path, serde_json::to_vec(&saved).expect("the newer choice"))
+        .expect("write the newer choice");
+    let mut run = Run::start_with(&home, &check(), parts());
+    let shown = run.until("the chosen preset", |screen| {
+        screen
+            .picture
+            .profiles
+            .get(screen.picture.chosen)
+            .is_some_and(|name| name == "very-high")
+    });
+    let index = shown.picture.chosen;
+    run.handle(Event::PickProfile(index));
+    drop(run);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("the settings after choosing again"))
+            .expect("the settings file");
+    assert_eq!(saved["profile"]["kind"], "named", "{saved}");
+    assert_eq!(saved["profile"]["name"], "very-high", "{saved}");
+    assert_eq!(saved["profile"]["source"], "hardware", "{saved}");
 }

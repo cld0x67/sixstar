@@ -134,6 +134,8 @@ pub fn delete(settings: &mut Settings, name: &str) -> Result<(), PresetError> {
 }
 
 /// Chooses a preset of the list or one of the person's own. The person's single changes stay.
+/// Choosing the preset that is chosen already changes nothing: the stored choice keeps the fields
+/// a newer launcher wrote inside it.
 ///
 /// # Errors
 ///
@@ -149,10 +151,16 @@ pub fn choose(
             if !list.presets.iter().any(|preset| preset.id == id) {
                 return Err(PresetError::UnknownListed);
             }
+            if settings.profile.listed() == Some(id.as_str()) {
+                return Ok(());
+            }
             settings.profile = Profile::named(id);
         }
         PresetChoice::Own(name) => {
             find_own(&settings.own_presets, &name)?;
+            if settings.profile.own_name() == Some(name.as_str()) {
+                return Ok(());
+            }
             settings.profile = Profile::own(name);
         }
     }

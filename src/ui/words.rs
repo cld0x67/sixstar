@@ -2246,10 +2246,15 @@ pub(crate) fn source(source: Source) -> &'static str {
         Source::Person => "Set by you",
         // PLACEHOLDER(copy): the line under a setting whose value comes from the person's own preset.
         Source::Own => "Set by your preset",
+        // PLACEHOLDER(copy): the line under a setting SixStar's own default gives larp.
+        Source::Sixstar => "SixStar's default",
         // PLACEHOLDER(copy): the line under a setting neither the preset nor the person sets.
         Source::Default => "larp's default",
         // PLACEHOLDER(copy): the line under a setting the Proton page's switches decide.
         Source::Proton => "Set on the Proton page",
+        // PLACEHOLDER(copy): the line under a setting left to larp's own menu where there is no
+        // Proton page.
+        Source::LarpMenu => "Set in larp's own menu",
     }
 }
 

@@ -1719,8 +1719,10 @@ fn graphics_rows_name_their_source() {
         (Source::Larp, "larp's recommendation"),
         (Source::Measured, "Measured by us"),
         (Source::Person, "Set by you"),
+        (Source::Sixstar, "SixStar's default"),
         (Source::Default, "larp's default"),
         (Source::Proton, "Set on the Proton page"),
+        (Source::LarpMenu, "Set in larp's own menu"),
     ] {
         let mut screen = screens::settings(Section::Graphics);
         let label = screen.more.graphics.rows[index].label.clone();

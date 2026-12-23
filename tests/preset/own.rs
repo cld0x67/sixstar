@@ -383,6 +383,35 @@ fn choose_sets_the_preset_kind_and_refuses_an_unknown_choice() {
     assert_eq!(settings, before);
 }
 
+/// R3 F3: choosing the preset that is chosen already changes nothing: the stored choice keeps the
+/// fields a newer launcher wrote inside it.
+#[test]
+fn choosing_the_same_preset_again_keeps_the_profile_as_it_was() {
+    let list = list_of();
+    let mut listed = settings_from(&json!({
+        "version": 1,
+        "profile": {"kind": "named", "name": "high", "source": "hardware"}
+    }));
+    let before = listed.clone();
+    choose(&mut listed, &list, PresetChoice::Listed("high".to_owned())).unwrap();
+    assert_eq!(listed, before);
+
+    let mut own_chosen = settings_from(&json!({
+        "version": 1,
+        "own_presets": [{"name": "Mine", "settings": {"gamma": "15"}}],
+        "profile": {"kind": "own", "name": "Mine", "source": "measured"}
+    }));
+    let before = own_chosen.clone();
+    choose(&mut own_chosen, &list, PresetChoice::Own("Mine".to_owned())).unwrap();
+    assert_eq!(own_chosen, before);
+
+    // Another choice replaces the profile, as a choice of its own.
+    let mut other = listed.clone();
+    other.own_presets = vec![own("Mine", &[("gamma", "15")])];
+    choose(&mut other, &list, PresetChoice::Own("Mine".to_owned())).unwrap();
+    assert_eq!(other.profile, Profile::own("Mine".to_owned()));
+}
+
 #[test]
 fn unknown_and_bad_settings_in_an_own_preset_stay_untouched_through_a_save() {
     let raw = json!({
