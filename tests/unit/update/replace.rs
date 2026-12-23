@@ -1382,7 +1382,7 @@ fn a_full_disk_leaves_the_old_file_and_removes_what_the_run_made() {
     fs::remove_file(&place.launcher).unwrap();
     stage.write_feed();
     let mount = format!(
-        "mount -t tmpfs -o size={SMALL_DISK} sixstar-test \"${{ROOT}}/app\" && exec \"$0\" \"$@\""
+        "mount -t tmpfs -o size={SMALL_DISK} sixstar-test \"${{{ROOT}}}/app\" && exec \"$0\" \"$@\""
     );
     let mut command = Command::new("unshare");
     command
@@ -1921,7 +1921,7 @@ fn a_link_at_a_stopped_runs_temporary_name_is_left_and_its_record_kept() {
 #[test]
 fn a_link_or_folder_at_the_recorded_path_is_left_with_the_backup_and_record() {
     let kinds: &[&str] = if cfg!(unix) {
-        &["symlink", "folder", "socket"]
+        &["symlink", "folder", "pipe"]
     } else {
         &["folder"]
     };
@@ -1935,20 +1935,15 @@ fn a_link_or_folder_at_the_recorded_path_is_left_with_the_backup_and_record() {
         let victim = place.scratch.path().join("victim");
         fs::write(&victim, b"keep me").unwrap();
         #[cfg(unix)]
-        let _listener = match *kind {
-            "symlink" => {
-                symlink(&victim, &place.launcher).unwrap();
-                None
+        match *kind {
+            "symlink" => symlink(&victim, &place.launcher).unwrap(),
+            "folder" => fs::create_dir_all(&place.launcher).unwrap(),
+            "pipe" => {
+                let made = Command::new("mkfifo").arg(&place.launcher).status();
+                assert!(made.expect("run mkfifo").success());
             }
-            "folder" => {
-                fs::create_dir_all(&place.launcher).unwrap();
-                None
-            }
-            "socket" => Some(
-                std::os::unix::net::UnixListener::bind(&place.launcher).expect("bind a socket"),
-            ),
             other => panic!("unknown kind {other}"),
-        };
+        }
         #[cfg(not(unix))]
         match *kind {
             "folder" => fs::create_dir_all(&place.launcher).unwrap(),
@@ -1971,10 +1966,10 @@ fn a_link_or_folder_at_the_recorded_path_is_left_with_the_backup_and_record() {
                 assert!(kept.file_type().is_symlink(), "{kind}");
             }
             "folder" => assert!(kept.is_dir(), "{kind}"),
-            "socket" => {
+            "pipe" => {
                 #[cfg(unix)]
                 assert!(
-                    std::os::unix::fs::FileTypeExt::is_socket(&kept.file_type()),
+                    std::os::unix::fs::FileTypeExt::is_fifo(&kept.file_type()),
                     "{kind}"
                 );
             }

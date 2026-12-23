@@ -736,6 +736,8 @@ impl Updates {
             record_written: false,
             temp_made: None,
             temp_identity: None,
+            #[cfg(not(windows))]
+            temp_held: None,
             backup_made: None,
             moved_old: None,
         };
@@ -802,6 +804,13 @@ impl Updates {
                 .map_err(|source| step_error(ReplaceStep::Temporary, temp_path.clone(), source))?;
             if size != clicked.size || sha256 != clicked.sha256 {
                 return Err(ReplaceError::WrongBytes { path: temp_path });
+            }
+            // Read-only, so that nothing keeps the swapped file open for writing when it starts.
+            #[cfg(not(windows))]
+            {
+                made.temp_held = open_plain(&temp_path).map_err(|source| {
+                    step_error(ReplaceStep::Temporary, temp_path.clone(), source)
+                })?;
             }
             drop(temp);
             at_step(ReplaceStep::Temporary, Step::Temporary, &temp_path)?;
@@ -1172,6 +1181,10 @@ struct Made {
     record_written: bool,
     temp_made: Option<PathBuf>,
     temp_identity: Option<Identity>,
+    /// The temporary file, open until the run ends: once it is closed and removed, the system can
+    /// give its number to somebody else's file, which would then pass for ours.
+    #[cfg(not(windows))]
+    temp_held: Option<File>,
     backup_made: Option<PathBuf>,
     /// Windows: the old file was moved off its path to this name.
     moved_old: Option<PathBuf>,
