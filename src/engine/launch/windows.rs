@@ -21,6 +21,7 @@ use crate::engine::find;
 use crate::engine::list::{CardMaker, Fault, Place, Setting};
 use crate::engine::setup::Ready;
 use crate::engine::state::Settings;
+use crate::engine::state::history;
 use crate::engine::update::Updates;
 use crate::engine::watch::{self, Ended, Ending, Status, Summary, Watch};
 use crate::windows::{Command, Job, Message, Process};
@@ -100,6 +101,8 @@ pub struct Game {
     inner: Arc<Inner>,
     watch: Watch,
     log: PathBuf,
+    /// The run's entry in the data folder's history, when this game is recorded.
+    history: Option<history::Running>,
     larp: PathBuf,
     _lock: GameLock,
 }
@@ -336,6 +339,7 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         inner,
         watch: Watch::new(start.log.clone(), started),
         log: start.log.clone(),
+        history: None,
         larp: start.folder.clone(),
         _lock: lock,
     })
@@ -358,9 +362,20 @@ impl Start {
 }
 
 impl Game {
+    /// Keeps this game's run in the data folder's history: its entry is brought up to date while
+    /// it runs and ended with how it ended when [`Self::wait`] returns.
+    pub fn record(&mut self, run: history::Running) {
+        self.history = Some(run);
+    }
+
     /// What the log said so far. Asked every [`watch::INTERVAL`], it knows what larp writes within
     /// a second.
     pub fn status(&mut self) -> Status {
+        if let Some(run) = &mut self.history
+            && let Err(error) = run.keep()
+        {
+            history_failed(&self.log, "keeping the run", &error);
+        }
         let processor_time = self.inner.job.processor_time().unwrap_or_default();
         self.watch.poll(Instant::now(), processor_time)
     }
@@ -390,7 +405,7 @@ impl Game {
     /// Waits until the job is empty, judges the run, and copies its log to where larp's own tools
     /// look for it.
     #[must_use]
-    pub fn wait(self) -> Outcome {
+    pub fn wait(mut self) -> Outcome {
         let code = self.inner.wait();
         let ended = if self.inner.stopped.load(Ordering::SeqCst) {
             Ended::Stopped
@@ -398,6 +413,11 @@ impl Game {
             Ended::ByItself { code }
         };
         let (ending, ran) = self.watch.end_measured(ended);
+        if let Some(run) = self.history.take()
+            && let Err(error) = run.end(&ending.verdict, ran.as_ref())
+        {
+            history_failed(&self.log, "ending the run", &error);
+        }
         let larp_log = mirror(&self.log, &self.larp);
         Outcome {
             ending,
@@ -405,6 +425,15 @@ impl Game {
             log: self.log,
             larp_log,
         }
+    }
+}
+
+/// Writes a failure of the run history into the run log; neither the start nor the end of a game
+/// stops for it.
+fn history_failed(log: &Path, step: &str, error: &history::HistoryError) {
+    if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(log) {
+        let line = format!("sixstar: run history, {step}: {error}\n");
+        drop(io::Write::write_all(&mut file, line.as_bytes()));
     }
 }
 

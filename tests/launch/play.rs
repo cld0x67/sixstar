@@ -13,7 +13,8 @@ use sixstar::engine::launch;
 use sixstar::engine::list::Lists;
 use sixstar::engine::saves::Saves;
 use sixstar::engine::setup::{self, Files};
-use sixstar::engine::state::{Proton, Settings, Sources, State};
+use sixstar::engine::state::history;
+use sixstar::engine::state::{Profile, Proton, Settings, Sources, State};
 use sixstar::engine::update::Updates;
 
 use crate::fixture::{BUILT_IN, Fixture, copy_into, environment, sandbox_off_settings, tree, win};
@@ -1331,4 +1332,60 @@ fn bench_with_and_without_the_sandbox_differs_only_by_the_sandbox() {
     let menu = fs::read_to_string(fixture.path("data/game/data/00000000/menu_style.ini"))
         .expect("menu_style.ini");
     assert!(menu.contains("display_mode = borderless\n"), "{menu}");
+}
+
+/// PA1-d: `--play` records each run with its build and preset; a run without larp's frames stays
+/// out of the sessions, and a later opening counts it no second time.
+#[test]
+fn play_records_each_run_in_the_history_with_its_build_and_preset() {
+    let fixture = Fixture::new();
+    fixture.set_up(PLAY_GAME);
+    let mut settings = sandbox_off_settings(&fixture);
+    settings.profile = Profile::named("high".to_owned());
+    fixture.write_settings(&settings);
+    let (code, stdout, stderr) = run_with(&fixture, &["--play"], &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let mut settings = sandbox_off_settings(&fixture);
+    settings.profile = Profile::named("low".to_owned());
+    fixture.write_settings(&settings);
+    let (code, stdout, stderr) = run_with(&fixture, &["--play"], &[]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+
+    let list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    let version = list["larp"]
+        .as_array()
+        .expect("larps")
+        .iter()
+        .find(|larp| larp["system"] == "linux")
+        .and_then(|larp| larp["version"].as_str())
+        .expect("a Linux larp version")
+        .to_owned();
+    let record = history::Record::open(&fixture.data()).expect("open the history");
+    assert_eq!(record.runs().len(), 2);
+    for (run, (id, name)) in record.runs().iter().zip([("high", "High"), ("low", "Low")]) {
+        assert_eq!(run.build.name, "larp");
+        assert_eq!(run.build.version, version, "the build's version");
+        assert!(run.build.id.is_none());
+        assert_eq!(
+            run.preset,
+            Some(history::PresetInfo {
+                id: Some(id.to_owned()),
+                name: name.to_owned(),
+            })
+        );
+        assert_eq!(run.ending, history::Ending::ByItself);
+        assert_eq!(run.average, None);
+        assert_eq!(run.lowest, None);
+        assert_eq!(run.video_memory, None);
+    }
+    let total: u64 = record.runs().iter().map(|run| run.length).sum();
+    assert_eq!(record.total(), total);
+    assert_eq!(
+        record.sessions().count(),
+        0,
+        "no larp frames to make a session"
+    );
+    let again = history::Record::open(&fixture.data()).expect("open again");
+    assert_eq!(again.runs().len(), 2);
+    assert_eq!(again.total(), total);
 }

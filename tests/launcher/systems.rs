@@ -797,6 +797,24 @@ mod windows {
         });
         assert_eq!(screen.stage, Stage::Stopped);
         drop(run);
+        // The window's Play recorded its run in the data folder's history.
+        let record = sixstar::engine::state::history::Record::open(&home.folders().data)
+            .expect("open the history");
+        assert_eq!(record.runs().len(), 1);
+        let recorded = record.last().expect("the run");
+        assert_eq!(
+            recorded.ending,
+            sixstar::engine::state::history::Ending::Stopped
+        );
+        assert_eq!(recorded.build.name, "larp");
+        assert_eq!(
+            recorded.preset,
+            Some(sixstar::engine::state::history::PresetInfo {
+                id: Some("very-high".to_owned()),
+                name: "Very High".to_owned(),
+            }),
+            "the preset the window picked on the card the check found"
+        );
         // The saves were copied before the first start of this version and after the game.
         let mut state = State::open(home.folders()).expect("the folders are let go");
         let data = state.judge().expect("the data folder");

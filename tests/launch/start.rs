@@ -15,9 +15,11 @@ use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::launch::{self, Isolation, Outcome, StartError};
 use sixstar::engine::list::Setting;
 use sixstar::engine::sandbox;
+use sixstar::engine::state::history;
 use sixstar::engine::state::{ExtraFolder as PickedFolder, Settings};
 use sixstar::engine::watch::{Crash, Verdict};
 
+use crate::clock::FakeClock;
 use crate::fixture::{Fixture, environment, wait_until};
 
 /// Set for the launcher that the tests start and kill: the fixture's folder.
@@ -1533,4 +1535,211 @@ fn an_unchanged_start_writes_nothing_and_an_empty_file_is_not_created() {
     );
     assert!(!title.join("menu_style.ini").exists());
     assert!(!title.join("controls.ini").exists());
+}
+
+/// larp's lines of a game in its world: 10 s at 60 and 40 frames a second, and the most of the
+/// card's memory it used.
+const WORLD_LINES: &str = "cat <<'LINE'
+2026-12-14T21:00:00.000000Z  INFO larp_gpu::host: 61.0 fps, 16.4 ms/frame (1.0 ms), 520 draws/frame; dropped per frame: 0
+2026-12-14T21:00:05.000000Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (1.0 ms), 610 draws/frame; dropped per frame: 0
+2026-12-14T21:00:05.000000Z  INFO larp_gpu::host: card memory, the system's count: the card's own in use 9626 MB of a budget of 20000 MB, 1
+2026-12-14T21:00:10.000000Z  INFO larp_gpu::host: 40.0 fps, 25.0 ms/frame (1.0 ms), 610 draws/frame; dropped per frame: 0
+[larp exited with code 0]
+LINE";
+
+fn recorded_larp(preset: Option<(&str, &str)>) -> history::Played {
+    history::Played {
+        build: history::BuildInfo {
+            id: None,
+            name: "larp".to_owned(),
+            version: "v1.3.1".to_owned(),
+        },
+        preset: preset.map(|(id, name)| history::PresetInfo {
+            id: Some(id.to_owned()),
+            name: name.to_owned(),
+        }),
+    }
+}
+
+/// PA1-b: a game that ends by itself, one ended by Stop and one that crashes each keep their
+/// full length in the history, none dropped or shortened.
+#[test]
+fn a_game_that_ends_by_itself_stopped_or_crashed_keeps_its_full_length_in_the_history() {
+    let fixture = Fixture::new();
+    let clock = FakeClock::new(1_700_000_000, true);
+    let played = recorded_larp(Some(("high", "High")));
+    let cases = [
+        (
+            "echo '[larp exited with code 0]'",
+            history::Ending::ByItself,
+        ),
+        ("sleep 1000", history::Ending::Stopped),
+        (
+            "echo '[larp exited with code 5]'; exit 1",
+            history::Ending::Crashed,
+        ),
+    ];
+    for (index, (body, expected)) in cases.into_iter().enumerate() {
+        fixture.umu(body);
+        let mut game =
+            launch::start(&fixture.silent(), &fixture.desktop(), |_| {}).expect("the start");
+        let (run, error) = history::begin(&fixture.data(), played.clone(), Box::new(clock.clone()));
+        assert!(error.is_none(), "{error:?}");
+        game.record(run);
+        clock.advance(90);
+        if expected == history::Ending::Stopped {
+            game.stop().expect("the stop");
+            drop(game.wait());
+        } else {
+            drop(run_to_end(game));
+        }
+        lock_frees(&fixture);
+        let record = history::Record::open(&fixture.data()).expect("open the history");
+        let run = record.last().expect("the run");
+        assert_eq!(run.ending, expected);
+        assert_eq!(run.length, 90);
+        assert_eq!(
+            run.started,
+            1_700_000_000 + 90 * u64::try_from(index).expect("a small index")
+        );
+        assert_eq!(run.build, played.build);
+        assert_eq!(run.preset, played.preset);
+        assert_eq!(run.average, None);
+        fixture.remove_latest_log();
+    }
+    let record = history::Record::open(&fixture.data()).expect("open the history");
+    assert_eq!(record.runs().len(), 3);
+    let lengths: Vec<u64> = record.runs().iter().map(|run| run.length).collect();
+    assert_eq!(lengths, [90, 90, 90]);
+    assert_eq!(record.total(), 270);
+    assert_eq!(
+        record.sessions().count(),
+        0,
+        "a run without larp's world figures stays out of the sessions"
+    );
+}
+
+/// A run that reached its world keeps larp's average and lowest frames and video memory from the
+/// same summary the after-game line shows, and counts as a session.
+#[test]
+fn a_history_run_that_reached_the_world_keeps_the_frames_and_video_memory() {
+    let fixture = Fixture::new();
+    fixture.umu(WORLD_LINES);
+    let clock = FakeClock::new(1_700_100_000, true);
+    let played = recorded_larp(Some(("very-high", "Very High")));
+    let mut game = launch::start(&fixture.silent(), &fixture.desktop(), |_| {}).expect("the start");
+    let (run, error) = history::begin(&fixture.data(), played, Box::new(clock.clone()));
+    assert!(error.is_none(), "{error:?}");
+    game.record(run);
+    clock.advance(45);
+    let outcome = run_to_end(game);
+    let summary = outcome.ran.as_ref().expect("larp's summary");
+    assert_eq!(
+        (summary.average, summary.lowest, summary.video_memory),
+        (50.0, 40.0, Some(9626))
+    );
+    lock_frees(&fixture);
+    let record = history::Record::open(&fixture.data()).expect("open the history");
+    let run = record.last().expect("the run");
+    assert_eq!(run.length, 45);
+    assert_eq!(run.ending, history::Ending::ByItself);
+    assert_eq!(
+        (run.average, run.lowest, run.video_memory),
+        (Some(50.0), Some(40.0), Some(9626))
+    );
+    let sessions: Vec<&history::Run> = record.sessions().collect();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].length, 45);
+    assert_eq!(record.total(), 45);
+}
+
+/// The launcher that [`a_killed_launcher_leaves_one_history_run_at_least_its_last_written_length`]
+/// starts and kills: a game without the sandbox, with its history run kept by a clock handed in
+/// that moves a minute on at once.
+#[test]
+#[ignore = "the launcher that the next history test starts and kills"]
+fn history_launcher() {
+    let root = PathBuf::from(env::var_os(LAUNCHER_ROOT).expect("only a test starts this"));
+    let fixture = Fixture::at(root);
+    fixture.umu("sleep 1000");
+    let clock = FakeClock::new(1_700_200_000, true);
+    let played = recorded_larp(Some(("high", "High")));
+    let mut game =
+        launch::start(&sandbox_off(&fixture), &fixture.desktop(), |_| {}).expect("the start");
+    let (run, error) = history::begin(&fixture.data(), played, Box::new(clock.clone()));
+    assert!(error.is_none(), "the history's start: {error:?}");
+    game.record(run);
+    clock.advance(65);
+    game.status();
+    fs::write(fixture.path("run/started"), "").expect("say the entry is written");
+    thread::sleep(Duration::from_secs(600));
+    drop(game);
+}
+
+/// PA1-c: a game runs and its launcher is killed with SIGKILL after the first minute's entry was
+/// written. The next opening shows one run at least its last written length, and the opening
+/// after that still one.
+#[test]
+fn a_killed_launcher_leaves_one_history_run_at_least_its_last_written_length() {
+    let fixture = Fixture::new();
+    let mut launcher = Command::new(env::current_exe().expect("the test knows its own file"))
+        .args([
+            "--exact",
+            "start::history_launcher",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(LAUNCHER_ROOT, &fixture.root)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .spawn()
+        .expect("start the launcher");
+    wait_until("the run's entry is written", || {
+        fixture.path("run/started").exists()
+    });
+    let pid = Pid::from_raw(i32::try_from(launcher.id()).expect("a number")).expect("not 0");
+    kill_process(pid, Signal::KILL).expect("kill the launcher");
+    drop(launcher.wait());
+
+    // The game lives on holding the lock: the next opening shows the one run, still running, at
+    // its last written length.
+    let name = game_entry(&fixture);
+    let record = history::Record::open(&fixture.data()).expect("open while the game runs");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, history::Ending::Running))
+    );
+    assert_eq!(record.total(), 65);
+
+    // The game ends without its launcher; the next opening closes the run as cut off, once.
+    let left = with_environment(&name);
+    assert!(!left.is_empty(), "the game outlives its killed launcher");
+    for &process in &left {
+        if let Some(pid) = i32::try_from(process).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+    }
+    wait_until("the game ends", || with_environment(&name).is_empty());
+    lock_frees(&fixture);
+    let record = history::Record::open(&fixture.data()).expect("open after the game ends");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, history::Ending::CutOff))
+    );
+    assert_eq!(record.total(), 65);
+    let closed = fs::read(fixture.path("data/logs/sixstar-history.json")).expect("read the record");
+
+    let again = history::Record::open(&fixture.data()).expect("open again");
+    assert_eq!(again.runs().len(), 1);
+    assert_eq!(
+        again.last().map(|run| (run.length, run.ending)),
+        Some((65, history::Ending::CutOff))
+    );
+    assert_eq!(again.total(), 65);
+    assert_eq!(
+        fs::read(fixture.path("data/logs/sixstar-history.json")).expect("read the record"),
+        closed
+    );
 }

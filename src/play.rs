@@ -63,6 +63,8 @@ use sixstar::engine::sandbox::{self, Breach};
 use sixstar::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
 use sixstar::engine::setup::{Event, Host, Ready};
+#[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::state::history;
 #[cfg(target_os = "linux")]
 use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
 #[cfg(any(target_os = "linux", windows))]
@@ -128,6 +130,8 @@ pub(crate) struct Planned {
     pub(crate) start: Start,
     /// The id of the preset the start was made with.
     pub(crate) preset: Option<String>,
+    /// The preset the start was made with, its id and name, for the run history.
+    pub(crate) preset_info: Option<history::PresetInfo>,
     /// The computer the start was made on, as its check said.
     pub(crate) computer: preset::Computer,
     updates: Updates,
@@ -208,7 +212,20 @@ fn play_until(planned: &Planned, wait: impl FnOnce(Game) -> Outcome) -> Result<u
         .saves
         .before(&planned.release, planned.automatic)
         .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
-    let (game, signals) = start(planned)?;
+    let (mut game, signals) = start(planned)?;
+    let played = history::Played {
+        build: history::BuildInfo::of(&planned.release),
+        preset: planned.preset_info.clone(),
+    };
+    let (run, error) = history::begin(
+        &planned.start.data_folder,
+        played,
+        Box::new(history::SystemClock::new()),
+    );
+    if let Some(error) = error {
+        say(&error.to_string());
+    }
+    game.record(run);
     if let Err(error) = session.started() {
         say(&format!("cannot record the version played: {error}"));
     }
@@ -414,7 +431,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
     ready.saves = saves.root();
     let release = sixstar::engine::saves::Build::chosen(&files, &updates);
     let joined = joined(&settings, &ready)?;
-    let (preset_id, preset) =
+    let (preset_id, preset_info, preset) =
         updates.with_lists(|lists| preset(lists.current(), &settings, &computer));
     if bench.is_some() {
         // A benchmark measures the picture larp starts with; changes left in its files would
@@ -457,6 +474,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
     Ok(Planned {
         start,
         preset: preset_id,
+        preset_info,
         computer,
         updates,
         record: play && bench.is_none(),
@@ -668,9 +686,9 @@ fn preset(
     list: &List,
     settings: &Settings,
     computer: &preset::Computer,
-) -> (Option<String>, Vec<Setting>) {
+) -> (Option<String>, Option<history::PresetInfo>, Vec<Setting>) {
     let profile: &Profile = &settings.profile;
-    let (id, launch) = match preset::resolve(list, computer, profile, &settings.own_presets) {
+    let (id, info, launch) = match preset::resolve(list, computer, profile, &settings.own_presets) {
         Some(preset::Chosen::Listed(picked)) => {
             if let Some(gone) = &picked.gone {
                 say(&format!(
@@ -679,13 +697,28 @@ fn preset(
                 ));
             }
             let launch = Launch::new(Some(picked.preset), computer, &settings.profile_switches);
-            (Some(picked.preset.id.clone()), launch)
+            (
+                Some(picked.preset.id.clone()),
+                Some(history::PresetInfo {
+                    id: Some(picked.preset.id.clone()),
+                    name: picked.preset.name.clone(),
+                }),
+                launch,
+            )
         }
         Some(preset::Chosen::Own(picked)) => {
             let launch = Launch::own(picked.preset, &settings.profile_switches);
-            (Some(picked.preset.name.clone()), launch)
+            (
+                Some(picked.preset.name.clone()),
+                Some(history::PresetInfo {
+                    id: None,
+                    name: picked.preset.name.clone(),
+                }),
+                launch,
+            )
         }
         None => (
+            None,
             None,
             Launch::new(None, computer, &settings.profile_switches),
         ),
@@ -701,7 +734,7 @@ fn preset(
         .into_iter()
         .map(|applied| applied.setting)
         .collect();
-    (id, chosen)
+    (id, info, chosen)
 }
 
 /// What changed in how the game's sound reaches the desktop.
@@ -1516,7 +1549,7 @@ mod tests {
 
     fn chosen(settings: &Settings, card: Option<&Card>) -> Vec<String> {
         preset(&with_presets(), settings, &computer(card))
-            .1
+            .2
             .iter()
             .map(|setting| format!("{}={}", setting.name(), setting.value()))
             .collect()
@@ -1579,7 +1612,7 @@ mod tests {
     #[test]
     fn the_preset_follows_the_display_and_the_card_the_check_found() {
         let settings = Settings::default();
-        let (id, chosen) = preset(&built_in(), &settings, &found(Some((3840, 2160)), true));
+        let (id, _, chosen) = preset(&built_in(), &settings, &found(Some((3840, 2160)), true));
         assert_eq!(id.as_deref(), Some("very-high"));
         assert!(
             chosen
@@ -1587,7 +1620,7 @@ mod tests {
                 .any(|set| set.name() == "LARP_RESOLUTION" && set.value() == "3840x2160"),
             "{chosen:?}"
         );
-        let (id, chosen) = preset(&built_in(), &settings, &found(Some((1920, 1080)), true));
+        let (id, _, chosen) = preset(&built_in(), &settings, &found(Some((1920, 1080)), true));
         assert_eq!(id.as_deref(), Some("very-high"));
         assert!(
             chosen
@@ -1595,7 +1628,7 @@ mod tests {
                 .any(|set| set.name() == "LARP_RESOLUTION" && set.value() == "1920x1080"),
             "{chosen:?}"
         );
-        let (id, chosen) = preset(&built_in(), &settings, &found(None, false));
+        let (id, _, chosen) = preset(&built_in(), &settings, &found(None, false));
         assert_eq!(id.as_deref(), Some("very-low"));
         assert!(
             chosen
@@ -1751,7 +1784,7 @@ mod tests {
             .profile_switches
             .insert("gamma".to_owned(), "20".to_owned());
         let gpu = card("NVIDIA GeForce RTX 3070", Maker::Nvidia, 8_192);
-        let (id, chosen) = preset(&with_presets(), &settings, &computer(Some(&gpu)));
+        let (id, _, chosen) = preset(&with_presets(), &settings, &computer(Some(&gpu)));
         assert_eq!(id.as_deref(), Some("High"));
         assert_eq!(
             chosen
@@ -1761,7 +1794,7 @@ mod tests {
             ["LARP_UPSCALER=off", "gamma=20"]
         );
         settings.profile_switches.clear();
-        let (id, chosen) = preset(&with_presets(), &settings, &computer(Some(&gpu)));
+        let (id, _, chosen) = preset(&with_presets(), &settings, &computer(Some(&gpu)));
         assert_eq!(id.as_deref(), Some("High"));
         assert_eq!(
             chosen
@@ -2759,6 +2792,10 @@ mod tests {
                 "{hidden}: {printed}"
             );
         }
+        assert!(
+            !printing.path("data/logs/sixstar-history.json").exists(),
+            "print-start recorded a run"
+        );
 
         let playing = Fixture::new();
         playing.set_up(LOCAL_PLAY);
@@ -2776,6 +2813,21 @@ mod tests {
         }
         assert_eq!(play_to_end(&planned), Ok(0));
         drop(planned);
+        let record = sixstar::engine::state::history::Record::open(&playing.data())
+            .expect("open the history");
+        assert_eq!(record.runs().len(), 1);
+        let recorded = record.last().expect("the run");
+        assert_eq!(
+            recorded.ending,
+            sixstar::engine::state::history::Ending::ByItself
+        );
+        assert_eq!(
+            recorded.preset,
+            Some(sixstar::engine::state::history::PresetInfo {
+                id: None,
+                name: "Mine".to_owned(),
+            })
+        );
         let play_title = playing.path("data/game/data/00000000");
         let settings_text =
             fs::read_to_string(play_title.join("settings.ini")).expect("read settings.ini");
@@ -2831,6 +2883,10 @@ mod tests {
         );
         drop(signals);
         drop(planned);
+        assert!(
+            !benching.path("data/logs/sixstar-history.json").exists(),
+            "bench recorded a run"
+        );
         let bench_title = benching.path("data/game/data/00000000");
         for name in ["settings.ini", "menu_style.ini", "controls.ini"] {
             assert_eq!(

@@ -687,6 +687,7 @@ fn clear_logs_keeps_the_play_time_and_frame_stats_records() {
         ("sixstar-run-abc.log", 19),
         ("sixstar-play-time.json", 23),
         ("sixstar-frame-stats.json", 29),
+        ("sixstar-history.json", 31),
         ("sixstar-winecfg.log", 5),
         ("notes.txt", 7),
     ];
@@ -722,7 +723,7 @@ fn clear_logs_keeps_the_play_time_and_frame_stats_records() {
     assert_eq!(fs::read(&save).expect("the save stays"), b"save");
 
     let after = measure_quiet(&data, &context);
-    assert_eq!(part_bytes(&after, Part::Logs), 19 + 23 + 29 + 5 + 7);
+    assert_eq!(part_bytes(&after, Part::Logs), 19 + 23 + 29 + 31 + 5 + 7);
     assert_eq!(after.total, before.total - (11 + 13 + 17));
 }
 
