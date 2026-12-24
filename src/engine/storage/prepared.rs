@@ -12,6 +12,21 @@ use super::TOOLS;
 use super::below::{is_link, vanished};
 use super::scan::{FILES_FOLDER, Identity, identity_of};
 
+/// The package folders a prepared larp folder is made from: this system's own names, and on
+/// Windows also the names before Windows' packages were kept apart from Linux's, where an older
+/// launcher's prepared folder still points. Linux keeps only its own, so it never clears a
+/// prepared folder Windows made in a shared data folder.
+#[cfg(target_os = "linux")]
+const PACKAGES: [[&str; 1]; 2] = [["larp"], ["sdl3"]];
+#[cfg(target_os = "windows")]
+const PACKAGES: [[&str; 2]; 2] = [["larp-windows", "larp"], ["sdl3-windows", "sdl3"]];
+/// The package folders a link in a prepared larp folder of this system leads into. A prepared
+/// folder Windows makes never holds links, so the names before the split are not roots here.
+#[cfg(target_os = "linux")]
+const ROOTS: [&str; 2] = ["larp", "sdl3"];
+#[cfg(target_os = "windows")]
+const ROOTS: [&str; 2] = ["larp-windows", "sdl3-windows"];
+
 /// What proves an entry of one prepared folder SixStar's own: a link into its tools, or a second
 /// name of a file in the versions the folder was made from.
 pub(super) struct Own {
@@ -24,25 +39,27 @@ impl Own {
     pub(super) fn of(root: &Path, name: &OsStr) -> Self {
         let tools = root.join(TOOLS);
         let mut sources = HashSet::new();
-        let versions = made_from(name);
-        for (package, version) in ["larp", "sdl3"].into_iter().zip(versions) {
-            // A clear that was stopped leaves the version under the name it was set aside with.
-            for folder in fs::read_dir(tools.join(package))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let name = folder.file_name();
-                if fetch::name_before(&name).or_else(|| name.to_str()) == Some(version) {
-                    collect_identities(&folder.path().join(FILES_FOLDER), &mut sources);
+        let mut versions = made_from(name);
+        for (folders, version) in PACKAGES.iter().zip(versions.by_ref()) {
+            for package in *folders {
+                // A clear that was stopped leaves the version under the name it was set aside with.
+                for folder in fs::read_dir(tools.join(package))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    let name = folder.file_name();
+                    if fetch::name_before(&name).or_else(|| name.to_str()) == Some(version) {
+                        collect_identities(&folder.path().join(FILES_FOLDER), &mut sources);
+                    }
                 }
             }
         }
         Self {
             sources,
             roots: [
-                tools.join("larp"),
-                tools.join("sdl3"),
+                tools.join(ROOTS[0]),
+                tools.join(ROOTS[1]),
                 tools.join(".mods").join("current").join("active"),
             ],
         }

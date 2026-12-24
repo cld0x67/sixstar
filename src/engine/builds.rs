@@ -212,7 +212,12 @@ pub(crate) fn saves_build_id(settings: &Settings, data_folder: &Path) -> Option<
     {
         let link = settings.sources.valid_larp_repository()?;
         let build = larp_build(link).ok()?;
-        installed(data_folder, &build).map(|installed| installed_saves_id(&installed))
+        match installed_check(data_folder, &build) {
+            InstalledCheck::Ready(_) | InstalledCheck::Broken => {
+                Some(repository_larp_id(Source::of(&build).key()))
+            }
+            InstalledCheck::Absent => None,
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -522,9 +527,23 @@ pub fn install_update(
 }
 
 /// The build's installed version, when one is complete in the data folder and holds the executable
-/// the list names for it. Asks no network and changes nothing.
+/// the list names for it, with every file its record names there of the recorded size. Asks no
+/// network and changes nothing.
 pub fn installed(data_folder: &Path, build: &Build) -> Option<Installed> {
     installed_state(data_folder, build).ok().flatten()
+}
+
+/// What the data folder holds of `build`'s version in use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstalledCheck {
+    /// The version is whole: its record reads, its files are there as the record names them and
+    /// the executable the list names is found.
+    Ready(Box<Installed>),
+    /// No version is installed here: no record, a record of another source or one that cannot be
+    /// read, or a files folder that is gone.
+    Absent,
+    /// A version is installed, and a file its record names is missing or of another size.
+    Broken,
 }
 
 /// `.installed.json` is there and cannot be read as a record of this source, so which version is
@@ -542,15 +561,44 @@ pub(crate) fn installed_state(
     installed_record(data_folder, build).map(|found| found.map(|(installed, _record)| installed))
 }
 
+/// Whether the build is whole, absent or has lost files its record names. Asks no network, reads
+/// names and sizes only and changes nothing.
+pub(crate) fn installed_check(data_folder: &Path, build: &Build) -> InstalledCheck {
+    match installed_found(data_folder, build) {
+        Ok(InstalledFound::Ready(installed, _record)) => InstalledCheck::Ready(installed),
+        Ok(InstalledFound::Absent) | Err(UnreadableInstalled) => InstalledCheck::Absent,
+        Ok(InstalledFound::Broken) => InstalledCheck::Broken,
+    }
+}
+
 /// As [`installed_state`], with the record that names the version.
 fn installed_record(
     data_folder: &Path,
     build: &Build,
 ) -> Result<Option<(Installed, Record)>, UnreadableInstalled> {
+    match installed_found(data_folder, build)? {
+        InstalledFound::Ready(installed, record) => Ok(Some((*installed, *record))),
+        InstalledFound::Absent | InstalledFound::Broken => Ok(None),
+    }
+}
+
+/// What the maker folder holds of the version in use.
+enum InstalledFound {
+    Ready(Box<Installed>, Box<Record>),
+    Absent,
+    /// The record and its files folder are there, and a file the record names is gone or of
+    /// another size.
+    Broken,
+}
+
+fn installed_found(
+    data_folder: &Path,
+    build: &Build,
+) -> Result<InstalledFound, UnreadableInstalled> {
     let source = Source::of(build);
     let key = source.key();
     let Ok(name) = folder_name(build, key) else {
-        return Ok(None);
+        return Ok(InstalledFound::Absent);
     };
     let folder = data_folder.join(TOOLS).join(name);
     let record = match Record::state(&folder, &source) {
@@ -559,17 +607,21 @@ fn installed_record(
         Err(InstallError::File { .. } | InstallError::DiskFull { .. }) => {
             return Err(UnreadableInstalled);
         }
-        Ok(RecordState::Absent) | Err(_) => return Ok(None),
+        Ok(RecordState::Absent) | Err(_) => return Ok(InstalledFound::Absent),
     };
-    let Some(files) = fetch::complete_files(&folder.join(record.slot()), record.sha256) else {
-        return Ok(None);
+    let slot = folder.join(record.slot());
+    let Some(files) = fetch::complete_files(&slot, record.sha256) else {
+        return Ok(InstalledFound::Absent);
     };
+    if !fetch::fits_record(&slot) {
+        return Ok(InstalledFound::Broken);
+    }
     let executable = PathBuf::from(&build.executable);
     let Ok(root) = release_root(&files, &executable) else {
-        return Ok(None);
+        return Ok(InstalledFound::Absent);
     };
     let installed = record.installed(key, root, executable);
-    Ok(Some((installed, record)))
+    Ok(InstalledFound::Ready(Box::new(installed), Box::new(record)))
 }
 
 /// How the larp of the repository the person named stands for a start.
@@ -583,6 +635,10 @@ enum Choice {
     /// The repository's larp is not installed here yet.
     #[cfg(target_os = "linux")]
     NotInstalled(Build),
+    /// The repository's larp is installed here, and a file its record names is missing or of
+    /// another size.
+    #[cfg(target_os = "linux")]
+    Incomplete(Build),
     /// The repository's larp is installed here, and the person has not confirmed it.
     #[cfg(target_os = "linux")]
     NotConfirmed(Build),
@@ -603,22 +659,23 @@ fn larp_choice(settings: &Settings, data_folder: &Path) -> Choice {
     let Ok(build) = larp_build(link) else {
         return Choice::Official;
     };
-    let installed = installed(data_folder, &build);
+    let found = installed_check(data_folder, &build);
     // No repository larp starts outside Linux yet. One whose files lie here is refused, never
     // replaced by the official larp; with none here (a settings file from another system) the
     // official larp keeps starting.
     #[cfg(not(target_os = "linux"))]
-    let choice = match installed {
-        Some(_) => Choice::Unsupported(Box::new(build)),
-        None => Choice::Official,
+    let choice = match found {
+        InstalledCheck::Absent => Choice::Official,
+        InstalledCheck::Ready(_) | InstalledCheck::Broken => Choice::Unsupported(Box::new(build)),
     };
     #[cfg(target_os = "linux")]
-    let choice = match installed {
-        None => Choice::NotInstalled(build),
-        Some(installed) if larp_confirmed(settings, &build) => {
-            Choice::Ready(Box::new(build), installed)
+    let choice = match found {
+        InstalledCheck::Absent => Choice::NotInstalled(build),
+        InstalledCheck::Broken => Choice::Incomplete(build),
+        InstalledCheck::Ready(installed) if larp_confirmed(settings, &build) => {
+            Choice::Ready(Box::new(build), *installed)
         }
-        Some(_) => Choice::NotConfirmed(build),
+        InstalledCheck::Ready(_) => Choice::NotConfirmed(build),
     };
     choice
 }
@@ -703,6 +760,13 @@ pub enum StartError {
          SixStar's window"
     )]
     LarpNotInstalled { repository: String },
+    /// The larp from the person's repository is installed here, and a file its record names is
+    /// missing or of another size: only a fresh install of it can start.
+    #[error(
+        "the larp from {repository} has files missing or changed; install it again in SixStar's \
+         window"
+    )]
+    LarpIncomplete { repository: String },
     /// The larp from the person's repository is installed here, and the person has not confirmed
     /// it after the warning.
     #[error("the larp from {repository} is not confirmed")]
@@ -769,6 +833,9 @@ fn apply_larp(
             Ok(files)
         }
         Choice::NotInstalled(build) => Err(StartError::LarpNotInstalled {
+            repository: build.repository,
+        }),
+        Choice::Incomplete(build) => Err(StartError::LarpIncomplete {
             repository: build.repository,
         }),
         Choice::NotConfirmed(build) => Err(StartError::LarpNotConfirmed {

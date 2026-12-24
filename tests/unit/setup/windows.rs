@@ -114,9 +114,9 @@ impl Fixture {
     /// larp of `version` packed from `names`, and `SDL3.dll`.
     fn files(&self, version: &str, names: &[&str]) -> Files {
         Files {
-            larp: self.package("larp", version, zip(names)),
+            larp: self.package(LARP_PACKAGE, version, zip(names)),
             maker: CardMaker::Nvidia,
-            sdl3: self.package("sdl3", "3", zip(&["SDL3.dll"])),
+            sdl3: self.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"])),
         }
     }
 
@@ -165,9 +165,9 @@ impl Fixture {
             zip_of(&files)
         };
         Files {
-            larp: self.package("larp", "v1", pack(&COMPLETE)),
+            larp: self.package(LARP_PACKAGE, "v1", pack(&COMPLETE)),
             maker: CardMaker::Nvidia,
-            sdl3: self.package("sdl3", "3", pack(&["SDL3.dll"])),
+            sdl3: self.package(SDL3_PACKAGE, "3", pack(&["SDL3.dll"])),
         }
     }
 }
@@ -177,6 +177,105 @@ impl Fixture {
 fn folder_name(files: &Files) -> String {
     let [larp, sdl3] = [&files.larp, &files.sdl3].map(|package| package.sha256.to_string());
     format!("{}+3+{}+{}", files.larp.version, &larp[..16], &sdl3[..16])
+}
+
+/// A version's record as Linux writes it: an OS name is `{"Unix":[bytes]}`, which this system
+/// refuses to read.
+fn linux_record(entries: &[(&str, u64)]) -> String {
+    let sha = "ab".repeat(32);
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|(name, size)| {
+            let bytes: Vec<u8> = name.bytes().collect();
+            format!(
+                r#"[{{"Unix":{bytes:?}}},{{"File":{{"size":{size},"sha256":"{sha}","executable":true}}}}]"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"sha256":"{sha}","kind":"Zip","entries":[{}]}}"#,
+        entries.join(",")
+    )
+}
+
+/// A data folder that Linux also uses keeps Linux's packages and larp folder: Windows brings its
+/// own `larp-windows` and `sdl3-windows` and touches neither, and the next start asks for nothing.
+#[test]
+fn a_data_folder_used_by_linux_too_keeps_linuxs_packages_and_larp_folder() {
+    let fixture = Fixture::new();
+    let files = fixture.files("v1", &COMPLETE);
+    let mut linux = Vec::new();
+    for (folder, name, data) in [
+        (
+            "tools/larp/v1",
+            "Larp/bin/larp.exe",
+            b"linux larp".as_slice(),
+        ),
+        ("tools/sdl3/3", "SDL3.dll", b"linux sdl3".as_slice()),
+    ] {
+        let package = fixture.data.join(folder);
+        let file = package.join("files").join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("make the folder");
+        fs::write(&file, data).expect("write the file");
+        let record = package.join("record.json");
+        fs::write(&record, linux_record(&[(name, data.len() as u64)])).expect("write the record");
+        linux.push((package, name.to_owned(), data.to_vec(), record));
+    }
+    let linux_folder = fixture.data.join("tools/.setup/larp/v1+3");
+    fs::create_dir_all(linux_folder.join("bin")).expect("make the folder");
+    fs::write(linux_folder.join("bin/larp.exe"), b"linux prepared").expect("write the file");
+
+    let ready = fixture.prepare(&files).0.expect("the Windows setup");
+    assert_eq!(ready.larp, fixture.larp_folder(&files));
+    assert_ne!(ready.larp, linux_folder);
+    assert_eq!(still_to_download(&fixture.data, &files), 0);
+    // Windows' packages are in their own folders.
+    assert!(
+        fixture
+            .data
+            .join(format!("tools/{LARP_PACKAGE}/v1/files/Larp/bin/larp.exe"))
+            .is_file()
+    );
+    assert!(
+        fixture
+            .data
+            .join(format!("tools/{SDL3_PACKAGE}/3/files/SDL3.dll"))
+            .is_file()
+    );
+    let check_linux = |fixture: &Fixture| {
+        for (package, name, data, record) in &linux {
+            assert_eq!(
+                fs::read(package.join("files").join(name)).expect("the Linux file"),
+                *data
+            );
+            assert!(
+                fs::read_to_string(record)
+                    .expect("the Linux record")
+                    .contains("\"Unix\"")
+            );
+        }
+        assert_eq!(
+            fs::read(linux_folder.join("bin/larp.exe")).expect("the Linux larp folder"),
+            b"linux prepared"
+        );
+        let kept: Vec<_> = fs::read_dir(fixture.data.join("tools"))
+            .expect("list the tools folder")
+            .filter_map(|entry| {
+                let name = entry.expect("an entry").file_name();
+                name.to_str()
+                    .filter(|name| name.starts_with(".kept-"))
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(kept, Vec::<String>::new(), "a folder was set aside");
+    };
+    check_linux(&fixture);
+
+    let requests = fixture.server.requests().len();
+    let again = fixture.prepare(&files).0.expect("the next Windows setup");
+    assert_eq!(again, ready);
+    assert_eq!(fixture.server.requests().len(), requests, "asked for more");
+    check_linux(&fixture);
 }
 
 /// Every file below `root` with its bytes.
@@ -548,9 +647,9 @@ fn the_larp_folder_is_named_by_the_versions_and_both_checksums() {
         unpacked_size: 1,
     };
     let files = |larp: &str, sdl3: &str| Files {
-        larp: package("larp", "v1.3.1", larp),
+        larp: package(LARP_PACKAGE, "v1.3.1", larp),
         maker: CardMaker::Nvidia,
-        sdl3: package("sdl3", "3.4.22", sdl3),
+        sdl3: package(SDL3_PACKAGE, "3.4.22", sdl3),
     };
     for (larp, sdl3, name) in [
         (
@@ -823,7 +922,9 @@ fn only_an_unchanged_larp_folder_of_the_packages_is_proved() {
     // Whole again by its names, but not from these packages: one of them is another by now.
     fixture.prepare(&files).0.expect("the setup again");
     assert_eq!(proved_larp(&fixture.data, &files), Some(larp));
-    let record = fixture.data.join("tools/larp/v1/record.json");
+    let record = fixture
+        .data
+        .join(format!("tools/{LARP_PACKAGE}/v1/record.json"));
     fs::remove_file(record).expect("take the package's record away");
     assert_eq!(proved_larp(&fixture.data, &files), None);
     assert_eq!(larp_to_check(&fixture.data, &files), None);
@@ -878,11 +979,13 @@ fn a_cancel_ends_the_setup_within_a_second_and_the_next_call_goes_on() {
     let fixture = Fixture::new();
     let files = fixture.files("v1", &COMPLETE);
     let served = fixture.served.lock().expect("the served files").clone();
-    let larp = served.get("/larp-v1").cloned().expect("larp is served");
+    let larp_path = format!("/{LARP_PACKAGE}-v1");
+    let larp = served.get(&larp_path).cloned().expect("larp is served");
     let half = larp.len() / 2;
+    let asked_path = larp_path.clone();
     // The first answer for larp stops halfway and holds the connection; every other is whole.
     let stalling = Server::start(move |_, request, stream| {
-        if request.path == "/larp-v1" && request.from.is_none() {
+        if request.path == asked_path && request.from.is_none() {
             head(
                 stream,
                 "200 OK",
@@ -899,8 +1002,8 @@ fn a_cancel_ends_the_setup_within_a_second_and_the_next_call_goes_on() {
         }
     });
     let mut stalled = files;
-    stalled.larp.addresses = vec![stalling.address("larp-v1")];
-    stalled.sdl3.addresses = vec![stalling.address("sdl3-3")];
+    stalled.larp.addresses = vec![stalling.address(&format!("{LARP_PACKAGE}-v1"))];
+    stalled.sdl3.addresses = vec![stalling.address(&format!("{SDL3_PACKAGE}-3"))];
     let cancel = Cancel::default();
     let mut asked = None;
     let mut events = Vec::new();
@@ -939,7 +1042,7 @@ fn a_cancel_ends_the_setup_within_a_second_and_the_next_call_goes_on() {
     let larp_starts: Vec<usize> = stalling
         .requests()
         .iter()
-        .filter(|request| request.path == "/larp-v1")
+        .filter(|request| request.path == larp_path)
         .map(|request| request.from.unwrap_or(0))
         .collect();
     assert!(

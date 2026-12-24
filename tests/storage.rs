@@ -2053,6 +2053,78 @@ fn an_unused_prepared_larp_folder_is_counted_and_cleared_with_its_version() {
     assert_eq!(before.total - after.total, cleared.freed);
 }
 
+/// The two systems' packages in one data folder: this system's unused version is under downloaded
+/// updates and is cleared; the other system's folder, whose record this system cannot read, stays
+/// game data and keeps every byte.
+#[test]
+fn a_shared_data_folder_keeps_the_other_systems_packages() {
+    let scratch = Scratch::new("both-systems");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    let files = start_files(&updates, &settings, &data);
+    let (ours, theirs) = (
+        files.larp.name.as_str(),
+        if cfg!(windows) {
+            "larp"
+        } else {
+            "larp-windows"
+        },
+    );
+    assert_ne!(ours, theirs);
+    let old_ours = version(&data, ours, "v1.2.0", &[("bin/larp.exe", 30)]);
+    let foreign_folder = data.join("tools").join(theirs).join("v1.2.0");
+    let foreign_file = foreign_folder.join("files/bin/larp.exe");
+    let foreign_bytes = vec![b'f'; 40];
+    write_file(&foreign_file, &foreign_bytes);
+    let name = if cfg!(windows) {
+        // A Linux record: `{"Unix":[bytes]}`, which Windows cannot read.
+        json!({"Unix": "bin/larp.exe".bytes().collect::<Vec<u8>>()})
+    } else {
+        // A Windows record: `{"Windows":[utf16 units]}`, which Linux cannot read.
+        json!({"Windows": "bin/larp.exe".encode_utf16().collect::<Vec<u16>>()})
+    };
+    let record = json!({
+        "sha256": Sha256::from([0x44; 32]),
+        "kind": Kind::Zip,
+        "entries": [[name, {"File": {"size": 40, "sha256": sha256_of(&foreign_bytes), "executable": false}}]],
+    })
+    .to_string();
+    let foreign_record = foreign_folder.join("record.json");
+    fs::write(&foreign_record, &record).expect("write the other system's record");
+
+    let before = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&before, Part::DownloadedUpdates),
+        old_ours.bytes()
+    );
+    assert_eq!(
+        part_bytes(&before, Part::GameData),
+        40 + record.len() as u64
+    );
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: old_ours.bytes(),
+            stayed: Vec::new(),
+        }
+    );
+    assert!(!old_ours.path.exists());
+    assert_eq!(
+        fs::read(&foreign_file).expect("the other system's file"),
+        foreign_bytes
+    );
+    assert_eq!(
+        fs::read_to_string(&foreign_record).expect("the other system's record"),
+        record
+    );
+}
+
 /// The work of a cut-off download goes. A version the download had replaced lies there too after a
 /// stop, with what a person put into it, or as the only copy of a version a start needs.
 #[test]

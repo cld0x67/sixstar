@@ -1791,6 +1791,10 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             },
             _,
         ) => build_not_installed(name),
+        // PLACEHOLDER(copy): Play refused because the chosen build's files are missing or changed.
+        (setup::FilesError::BuildIncomplete { name }, _) => {
+            format!("{name}'s files are missing or changed. Install it again on the Builds page.")
+        }
         // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
         (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
             format!(

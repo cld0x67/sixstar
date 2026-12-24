@@ -47,6 +47,10 @@ const LARP_FOLDERS: &str = "larp";
 /// longest file past the 260 characters of a Windows path below any person's own folder.
 const CHECKSUM_DIGITS: usize = 16;
 const BLOCK: usize = 128 * 1024;
+/// The packages below `tools/` of the Windows start. Linux keeps its own `larp` and `sdl3`, whose
+/// records carry Unix names, so a data folder both systems use keeps one of each.
+const LARP_PACKAGE: &str = "larp-windows";
+const SDL3_PACKAGE: &str = "sdl3-windows";
 const SAVES: &str = "data";
 const CACHES: &str = "cache";
 /// The official larp's folder below the shader caches: each build keeps its own.
@@ -260,10 +264,16 @@ impl Files {
             }
         })?;
         Ok(Self {
-            larp: package("larp", &larp.version, &larp.file, SourcePart::Larp, sources)?,
+            larp: package(
+                LARP_PACKAGE,
+                &larp.version,
+                &larp.file,
+                SourcePart::Larp,
+                sources,
+            )?,
             maker: larp.maker,
             sdl3: package(
-                "sdl3",
+                SDL3_PACKAGE,
                 &list.sdl3.version,
                 first(&list.sdl3)?,
                 SourcePart::Sdl3,

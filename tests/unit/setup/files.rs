@@ -1384,6 +1384,116 @@ fn a_chosen_build_takes_larps_place_only_where_it_is_installed() {
     );
 }
 
+/// A file of an installed build that is gone or of another size than its record says stops the
+/// start before Play, names the build and asks for an install on the Builds page; a file whose
+/// bytes changed without its size does not, and installing again repairs the build.
+#[test]
+fn a_build_missing_a_file_or_with_another_size_is_refused_and_installs_again() {
+    use crate::engine::builds::{self, Release};
+    use crate::engine::fetch::{Archive, Conduct};
+    use crate::engine::test_server::Server;
+
+    let folder = Scratch::new("files-build-incomplete");
+    let data = folder.0.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["builds"] = json!([{
+        "id": "fast",
+        "name": "Fast",
+        "line": "A build of the test's own.",
+        "repository": "https://forge.example/maker/fast",
+        "executable": "bin/run.exe",
+        "systems": ["linux"],
+    }]);
+    let updates = updates(&folder.0, &list.to_string(), None);
+    let mut settings = state::Settings::default();
+    let build = updates.with_lists(|lists| lists.current().builds[0].clone());
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".into(), builds::Source::of(&build));
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("bin/run.exe", b"run".as_slice()),
+        ("data/pack.bin", b"pack".as_slice()),
+    ] {
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("pack a file");
+        archive.write_all(bytes).expect("write the file");
+    }
+    let archive = archive.finish().expect("end the archive").into_inner();
+    let server = Server::of(&archive);
+    let release = Release {
+        version: "v1".to_owned(),
+        published: 100,
+        fraction: String::new(),
+        asset: "fast.zip".to_owned(),
+        size: archive.len() as u64,
+        source: builds::Source::of(&build).key(),
+        download: crate::engine::fetch::Download::Single(server.address("fast.zip")),
+        sums: None,
+        archive: Archive::Zip,
+    };
+    let install = || {
+        builds::install_with(
+            &Conduct::through(server.door),
+            &data,
+            &build,
+            &release,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+    };
+    install().expect("install Fast");
+    let chosen = Files::for_start_chosen(&updates, None, &settings, &data).expect("Fast starts");
+    assert_eq!(
+        chosen.build.as_ref().map(|found| found.version.as_str()),
+        Some("v1")
+    );
+    let pack_path = |installed: &builds::Installed| installed.root.join("data/pack.bin");
+    let installed = builds::installed(&data, &build).expect("Fast is installed");
+    let pack = pack_path(&installed);
+    assert_eq!(fs::read(&pack).expect("the packed file"), b"pack");
+
+    // Same size, other bytes: nothing is hashed at a start.
+    fs::write(&pack, b"PACK").expect("change the bytes");
+    Files::for_start_chosen(&updates, None, &settings, &data).expect("same size, other bytes");
+    assert!(builds::installed(&data, &build).is_some());
+
+    // Another size, or gone: the start is refused by name, and the build counts as not installed.
+    for (what, gone) in [("size", false), ("missing", true)] {
+        install().expect("install Fast again");
+        let installed = builds::installed(&data, &build).expect("Fast is installed again");
+        let pack = pack_path(&installed);
+        if gone {
+            fs::remove_file(&pack).expect("remove the file");
+        } else {
+            fs::write(&pack, b"packed").expect("write another size");
+        }
+        assert_eq!(
+            Files::for_start_chosen(&updates, None, &settings, &data),
+            Err(FilesError::BuildIncomplete {
+                name: "Fast".to_owned(),
+            }),
+            "{what}"
+        );
+        assert_eq!(builds::installed(&data, &build), None, "{what}");
+        // The Builds page offers an install: no version counts as installed here.
+        assert_eq!(
+            builds::installed_check(&data, &build),
+            builds::InstalledCheck::Broken,
+            "{what}"
+        );
+        // Installing it again repairs it.
+        install().expect("install it again");
+        assert!(
+            Files::for_start_chosen(&updates, None, &settings, &data).is_ok(),
+            "{what}"
+        );
+    }
+}
+
 /// The one selection seam the window and the command line share takes the saved build's
 /// installed files in larp's place with no card, and refuses what it cannot start by name.
 #[test]

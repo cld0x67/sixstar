@@ -186,6 +186,29 @@ pub(super) fn holds(
     }
 }
 
+/// Whether every entry the record names is below the files folder as the record names it: a
+/// folder, a file of the recorded size, or a link to the recorded target. Reads names and sizes,
+/// never a file's bytes.
+pub(super) fn fits_record(version: &Path) -> bool {
+    let Some(record) = read(version) else {
+        return false;
+    };
+    let files = version.join(FILES_FOLDER);
+    record.entries.iter().all(|(name, entry)| {
+        let path = files.join(name);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        match entry {
+            Entry::Folder => metadata.is_dir(),
+            Entry::Link { target } => {
+                fs::read_link(&path).is_ok_and(|found| found.as_os_str() == target)
+            }
+            Entry::File { size, .. } => metadata.is_file() && metadata.len() == *size,
+        }
+    })
+}
+
 /// The version's record, when the version was made from this very package: the same kind, and
 /// the same SHA-256 where the job has one to prove.
 pub(super) fn made_from(version: &Path, job: &Job<'_>) -> Option<Record> {

@@ -482,6 +482,45 @@ impl Disk {
         Ok(())
     }
 
+    /// Removes only the entries `tree` names below `path`, each by its relative place, and the
+    /// folder itself once it is empty: a file that came after the tree was read is not among them
+    /// and stays, and `false` says that something stayed. `record.json` goes last, so a backup a
+    /// stop leaves here can still be named by its record.
+    pub(super) fn remove_tree(&self, path: &Path, tree: &Tree) -> Result<bool> {
+        if !self.directory(path)? {
+            return Ok(true);
+        }
+        let record = Path::new("record.json");
+        let mut entries: Vec<_> = tree
+            .0
+            .iter()
+            .filter(|(relative, _)| relative.as_path() != record)
+            .collect();
+        entries.reverse();
+        for (relative, stamp) in entries {
+            let target = path.join(relative);
+            if stamp.is_none() {
+                match self.unlink(&target, true) {
+                    Err(Error::File(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                        return Ok(false);
+                    }
+                    other => other?,
+                }
+            } else {
+                self.unlink(&target, false)?;
+            }
+        }
+        if tree.0.contains_key(record) {
+            self.unlink(&path.join(record), false)?;
+        }
+        match self.remove_empty(path) {
+            Err(Error::File(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                Ok(false)
+            }
+            other => other.map(|()| true),
+        }
+    }
+
     pub(super) fn record<T: Serialize>(&self, path: &Path, value: &T) -> Result<Sha256> {
         let bytes = serde_json::to_vec(value).map_err(|_| Error::Integrity)?;
         if bytes.len() as u64 > MAX_RECORD {

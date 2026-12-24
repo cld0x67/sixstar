@@ -236,29 +236,85 @@ impl Saves {
             if self.disk.children(&old.directory)?.len() > 2 {
                 moved(self.set_aside(&old))?;
             } else if moved(self.disk.rename(&old.directory, &trash))? {
-                self.disk.remove(&trash)?;
+                self.discard_retired(&trash, &old)?;
             }
             sound.retain(|backup| *backup != old);
         }
         Ok(())
     }
 
-    /// Moves a backup out of the list without removing a byte of it.
-    fn set_aside(&self, backup: &Backup) -> Result<()> {
-        let folder = self.base().join("set-aside");
-        self.disk.ensure(&folder)?;
+    /// The backup `rotate` moved to `retired`: checked again at that place, since a file can come
+    /// into it between the check before the move and its removal. A sound one goes, each entry by
+    /// its recorded name; one that differs is moved whole into `set-aside/`. A move that is
+    /// refused leaves it in `retired` for the next look.
+    fn discard_retired(&self, trash: &Path, backup: &Backup) -> Result<()> {
         let name = backup
             .directory
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(Error::Unsafe)?;
-        let mut target = folder.join(name);
+        match backup.verify_at(&self.disk, trash) {
+            Ok(tree) => match self.disk.remove_tree(trash, &tree) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(Error::Changed | Error::Integrity | Error::Unsafe) => {
+                    moved(self.set_aside_at(trash, name))?;
+                    Ok(())
+                }
+                Err(Error::File(error)) if error.kind() == ErrorKind::PermissionDenied => Ok(()),
+                Err(error) => Err(error),
+            },
+            Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                moved(self.set_aside_at(trash, name))?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A backup that a stop left in `retired`: checked at that place as [`Self::discard_retired`]
+    /// does. One whose record cannot be read is kept whole in `set-aside/` as `retired`, unless
+    /// nothing is left in it.
+    pub(super) fn clear_retired(&self) -> Result<()> {
+        let trash = self.base().join("retired");
+        if !self.disk.directory(&trash)? {
+            return Ok(());
+        }
+        match self.read_backup(&trash) {
+            Ok(backup) => self.discard_retired(&trash, &backup),
+            Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                if self.disk.children(&trash)?.is_empty() {
+                    self.disk.remove_empty(&trash)?;
+                } else {
+                    moved(self.set_aside_at(&trash, "retired"))?;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Moves a backup out of the list without removing a byte of it.
+    fn set_aside(&self, backup: &Backup) -> Result<()> {
+        let name = backup
+            .directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unsafe)?;
+        self.set_aside_at(&backup.directory, name)
+    }
+
+    /// Moves the folder `folder` whole into `set-aside/` under `name`, numbered when that name is
+    /// taken. Nothing moved there is removed.
+    pub(super) fn set_aside_at(&self, folder: &Path, name: &str) -> Result<()> {
+        let aside = self.base().join("set-aside");
+        self.disk.ensure(&aside)?;
+        let mut target = aside.join(name);
         let mut number = 1_u32;
         while self.disk.directory(&target)? {
             number = number.checked_add(1).ok_or(Error::Integrity)?;
-            target = folder.join(format!("{number}-{name}"));
+            target = aside.join(format!("{number}-{name}"));
         }
-        self.disk.rename(&backup.directory, &target)
+        self.disk.rename(folder, &target)
     }
 
     /// Whether the newest backup is the copy an earlier try at this version made of these very

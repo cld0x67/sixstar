@@ -26,8 +26,9 @@ const PACKAGES: [&str; 7] = [
     "runtime",
     "sixstar",
 ];
+/// Windows' own packages, the names before they were kept apart from Linux's, and the launcher's.
 #[cfg(target_os = "windows")]
-const PACKAGES: [&str; 3] = ["larp", "sdl3", "sixstar"];
+const PACKAGES: [&str; 5] = ["larp-windows", "sdl3-windows", "larp", "sdl3", "sixstar"];
 
 /// Why the files of a start cannot be told.
 pub(super) enum Failure {
@@ -332,6 +333,7 @@ fn link_refused(error: &builds::StartError) -> bool {
     matches!(
         error,
         builds::StartError::LarpNotInstalled { .. }
+            | builds::StartError::LarpIncomplete { .. }
             | builds::StartError::LarpNotConfirmed { .. }
             | builds::StartError::LarpUnsupported { .. }
     )
