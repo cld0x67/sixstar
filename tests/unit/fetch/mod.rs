@@ -794,3 +794,19 @@ fn two_renames_stand_in_where_names_cannot_be_exchanged() {
     system::replace(&new, &current, &old).expect_err("a missing folder");
     assert!(current.join("new").exists());
 }
+
+/// A try that ended between the two renames leaves the only copy aside: the next one, which finds
+/// nothing to put in its place either, brings it back and never deletes it.
+#[cfg(windows)]
+#[test]
+fn a_second_try_to_replace_a_folder_keeps_the_only_copy() {
+    let root = Scratch::new("replace-again");
+    let (new, current, old) = (root.join("new"), root.join("current"), root.join("old"));
+    fs::create_dir_all(&old).expect("make the folder aside");
+    fs::write(old.join("only"), "").expect("make its file");
+    system::replace(&new, &current, &old).expect_err("a missing folder");
+    assert_eq!(
+        tree(&root),
+        expected_tree(&[("current", "folder"), ("current/only", "644 ")])
+    );
+}

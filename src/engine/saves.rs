@@ -33,12 +33,12 @@ pub use store::{Backup, Kind};
 pub(crate) use switch::tests::safety::fail_at;
 #[cfg(test)]
 pub(crate) use switch::tests::safety::{Step, during};
-#[cfg(windows)]
-pub(crate) use tree::while_in_use;
 use tree::{Disk, Tree};
 pub(crate) use tree::{
     file_or_missing, lock_file, lock_matches, prepare_folder, require_folder, root_id,
 };
+#[cfg(windows)]
+pub(crate) use tree::{is_in_use, is_sharing_violation, while_in_use};
 
 type Result<T> = std::result::Result<T, Error>;
 pub(super) type SetResult<T> = std::result::Result<T, SetError>;
@@ -186,7 +186,6 @@ impl Build {
     }
 
     pub fn chosen(files: &Files, updates: &Updates) -> Self {
-        #[cfg(target_os = "linux")]
         if let Some(installed) = &files.build {
             let name = if builds::is_repository_larp(installed) {
                 builds::LARP.to_owned()
@@ -207,9 +206,16 @@ impl Build {
                 repository: None,
             };
         }
+        #[cfg(target_os = "linux")]
+        let version = files.larp.version.as_str();
         #[cfg(windows)]
-        let _ = updates;
-        Self::official(&files.larp.version)
+        let version = files
+            .larp
+            .as_ref()
+            .expect("an official start has larp's package")
+            .version
+            .as_str();
+        Self::official(version)
     }
 
     fn validate(&self) -> Result<()> {

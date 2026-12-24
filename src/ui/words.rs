@@ -29,11 +29,11 @@ use crate::engine::hardware;
 use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::CardMaker;
 use crate::engine::list::{Date, Recompile, Refused};
 use crate::engine::preset::{self, Short};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::OtherCards;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
@@ -831,12 +831,12 @@ pub(crate) const WINDOWS_FOLDER: &str = "Setting up the game's Windows folder.";
 pub(crate) const WINECFG_OPEN: &str = "winecfg is open. Close it to play.";
 
 /// The window's name of a part of the Windows setup with its version, as the Getting ready list
-/// names it.
+/// names it. The chosen build's step takes its name from the list: [`build_step`].
 #[cfg(windows)]
 pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
     match part {
         setup::Part::Larp => format!("larp {version}"),
-        setup::Part::ControllerSupport => part_label(part).to_owned(),
+        setup::Part::Build | setup::Part::ControllerSupport => part_label(part).to_owned(),
     }
 }
 
@@ -845,6 +845,8 @@ pub(crate) fn part_name(part: setup::Part, version: &str) -> String {
 fn part_label(part: setup::Part) -> &'static str {
     match part {
         setup::Part::Larp => "larp",
+        // PLACEHOLDER(copy): the step of a build whose name nobody knows.
+        setup::Part::Build => "Build",
         setup::Part::ControllerSupport => "Controller support",
     }
 }
@@ -885,7 +887,7 @@ fn part_label(part: setup::Part) -> &'static str {
 
 /// The Getting ready list's step of the build that starts in larp's place: its name as the signed
 /// list words it, and its installed version.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_step(name: &str, version: &str) -> String {
     match (name.is_empty(), version.is_empty()) {
         (true, _) => part_label(setup::Part::Build).to_owned(),
@@ -1317,7 +1319,7 @@ pub(crate) const BUILD_WORK_UNDERWAY: &str = "A build is being installed or remo
 pub(crate) const BUILD_NOT_LISTED: &str = "This build is no longer offered. Pick another one.";
 
 /// On the card of the chosen build that the signed list keeps for other graphics cards.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
     match cards {
         OtherCards::Of(makers) => format!(
@@ -1333,7 +1335,7 @@ pub(crate) fn build_for_other_cards(cards: &OtherCards) -> String {
 }
 
 /// "an AMD card", or "an AMD, NVIDIA or Intel card": every name here takes "an".
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn card_of_any(makers: &[CardMaker]) -> String {
     let names: Vec<_> = makers.iter().map(|&maker| listed_maker(maker)).collect();
     match names.split_last() {
@@ -1344,7 +1346,7 @@ fn card_of_any(makers: &[CardMaker]) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn listed_maker(maker: CardMaker) -> &'static str {
     match maker {
         CardMaker::Amd => maker_name(Maker::Amd),
@@ -1360,7 +1362,7 @@ pub(crate) const BUILD_FAULT: &str =
     "A build step failed. Open Logs, and send the report from there.";
 
 /// Play refused: the chosen build is not installed, or its files are gone.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn build_not_installed(name: &str) -> String {
     // PLACEHOLDER(copy): Play refused because the chosen build isn't installed.
     format!("{name} isn't installed. Install it on the Builds page, or pick another build.")
@@ -1446,6 +1448,7 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             {
                 full()
             }
+            FetchError::InUse { .. } => build_in_use(name),
             FetchError::Archive { .. } => format!("{name} {version} can't be unpacked."),
             FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
             FetchError::Cancelled
@@ -1467,6 +1470,7 @@ pub(crate) fn install_error(error: &InstallError, name: &str) -> String {
             ..
         } => format!("{name} {version} holds {executable} twice."),
         InstallError::DiskFull { .. } => full(),
+        InstallError::InUse { .. } => build_in_use(name),
         InstallError::File { source, .. }
             if matches!(
                 source.kind(),
@@ -1490,6 +1494,7 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
     // PLACEHOLDER(copy): a build's removal failed.
     match error {
         InstallError::Busy => BUILD_BUSY.to_owned(),
+        InstallError::InUse { .. } => build_in_use(name),
         InstallError::DiskFull { .. } | InstallError::File { .. } => {
             format!("{name} couldn't be removed completely. Try again.")
         }
@@ -1502,6 +1507,15 @@ pub(crate) fn remove_error(error: &InstallError, name: &str) -> String {
         | InstallError::NoExecutable { .. }
         | InstallError::TwoExecutables { .. } => BUILD_FAULT.to_owned(),
     }
+}
+
+/// A file of the build `name` stayed open in another program past the wait.
+#[cfg(any(target_os = "linux", windows))]
+fn build_in_use(name: &str) -> String {
+    // PLACEHOLDER(copy): a build's install, update or removal stopped because a file is in use.
+    format!(
+        "{name} couldn't be changed because a file is still in use. Close what's using it, then try again."
+    )
 }
 
 // PLACEHOLDER(copy): another install or removal of a build holds the data folder.
@@ -1597,10 +1611,18 @@ pub(crate) fn setup_error(error: &SetupError) -> String {
             version,
             source,
         } => fetch_error(*part, version, source),
+        SetupError::InUse { .. } => setup_in_use(),
         SetupError::Incomplete { .. } | SetupError::DiskFull { .. } | SetupError::File { .. } => {
             FAULT.to_owned()
         }
     }
+}
+
+/// A file of the setup stayed open in another program past the wait.
+#[cfg(any(target_os = "linux", windows))]
+fn setup_in_use() -> String {
+    // PLACEHOLDER(copy): the setup stopped because a file is in use.
+    "A file is still in use. Close what's using it, then try again.".to_owned()
 }
 
 /// The sentence for a setup that did not finish: G7 to G20, P1, R19, B1 to B11, and X1 for the
@@ -1851,6 +1873,7 @@ fn fetch_error(part: setup::Part, version: &str, error: &FetchError) -> String {
              keeps happening."
         ),
         FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+        FetchError::InUse { .. } => setup_in_use(),
         FetchError::NotHttps { .. } | FetchError::BadName { .. } | FetchError::NoAddress { .. } => {
             FAULT.to_owned()
         }
@@ -2150,7 +2173,7 @@ fn sound_error(error: &audio::Error) -> String {
 }
 
 /// Name the chosen build when the list still names it, otherwise show its ID.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
     match (error, maker) {
         // PLACEHOLDER(copy): Play refused because the chosen build needs another maker's card.
@@ -2175,6 +2198,10 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
         (setup::FilesError::NoLarpForCard, Some(maker)) if maker != Maker::Other => {
             no_larp_for(maker)
         }
+        #[cfg(windows)]
+        (setup::FilesError::NoLarpForWindows, Some(maker)) if maker != Maker::Other => {
+            no_larp_for(maker)
+        }
         (
             setup::FilesError::BuildNotInstalled {
                 name: Some(name), ..
@@ -2185,26 +2212,16 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
         (setup::FilesError::BuildIncomplete { name }, _) => {
             format!("{name}'s files are missing or changed. Install it again on the Builds page.")
         }
+        #[cfg(windows)]
+        (setup::FilesError::InUse { id, name }, _) => {
+            build_in_use(name.as_deref().unwrap_or(id.as_str()))
+        }
         // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
         (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
             format!(
                 "{} is no longer offered. Pick another build.",
                 printable(id)
             )
-        }
-        _ => FAULT.to_owned(),
-    }
-}
-
-/// A missing Windows release and a missing release for this card use the same advice.
-#[cfg(windows)]
-pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> String {
-    match (error, maker) {
-        (setup::FilesError::BuildNotInstalled { .. }, _) => BUILD_NOT_LISTED.to_owned(),
-        (setup::FilesError::NoLarpForCard | setup::FilesError::NoLarpForWindows, Some(maker))
-            if maker != Maker::Other =>
-        {
-            no_larp_for(maker)
         }
         _ => FAULT.to_owned(),
     }
@@ -2603,12 +2620,12 @@ pub(crate) fn download(bytes: u64) -> String {
 pub(crate) const DOWNLOAD_NAME: &str = "Download the new SixStar";
 pub(crate) const CANCEL_DOWNLOAD_NAME: &str = "Cancel the download";
 
-/// U21: cloudy's words, 2026-12-15, for a file that replaced the running launcher.
+/// U21: a file replaced the running launcher.
 pub(crate) fn updated(version: &str) -> String {
     format!("SixStar updated to {version} successfully! Relaunch to use the new version.")
 }
 
-/// U21: the button of the updated notice, as cloudy named it; buttons stand in capitals.
+/// U21: the button of the updated notice; buttons stand in capitals.
 pub(crate) const RELAUNCH: &str = "RELAUNCH";
 
 // PLACEHOLDER(copy): what a screen reader calls the Relaunch button.
@@ -2938,6 +2955,11 @@ fn replace_download(error: &LauncherError, home: Option<&Path>) -> Option<Failur
                 "The new version can't be written; your old SixStar is still here. Check the data folder and try again.".to_owned(),
                 true,
             ),
+            FetchError::InUse { .. } => says(
+                // PLACEHOLDER(copy): a file of the new version is still open in another program.
+                "The new version's file is still open in another program; your old SixStar is still here. Close it and try again.".to_owned(),
+                true,
+            ),
             FetchError::WrongSize { .. }
             | FetchError::WrongSha256 { .. }
             | FetchError::Archive { .. }
@@ -3077,6 +3099,11 @@ pub(crate) fn launcher_error(error: &LauncherError, home: Option<&Path>) -> Opti
                 "The data folder's drive is full.".to_owned()
             }
             FetchError::File { .. } => DATA_FOLDER_UNWRITABLE.to_owned(),
+            FetchError::InUse { .. } => {
+                // PLACEHOLDER(copy): a file of the new launcher is still open in another program.
+                "The new SixStar's file is still open in another program. Close it and try again."
+                    .to_owned()
+            }
             FetchError::WrongSize { .. }
             | FetchError::WrongSha256 { .. }
             | FetchError::Archive { .. }

@@ -42,6 +42,8 @@ pub(crate) use saved::typed_rows;
 pub use signals::{Signals, stop_on_signals};
 #[cfg(windows)]
 pub use windows::{Game, Inputs, Outcome, PlanError, Start, StartError, Stopper, plan, start};
+#[cfg(windows)]
+pub(crate) use windows::{LARP_LOG, LARP_LOGS};
 
 #[cfg(target_os = "linux")]
 pub use super::watch::{Measure, Summary};

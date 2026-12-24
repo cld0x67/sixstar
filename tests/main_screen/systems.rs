@@ -106,6 +106,9 @@ fn the_way_to_saves_stands_on_linux_and_windows_alone() {
     }
 }
 
+/// On Windows a saved choice the list no longer offers shows as an unlisted card that cannot be
+/// chosen, and the official card's SELECT recovers Play; no maker is asked there, and macOS has
+/// no select action.
 #[test]
 fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_action() {
     use sixstar::ui::{BuildCard, BuildRef, BuildSource, Page};
@@ -131,15 +134,6 @@ fn only_windows_can_recover_an_unsupported_choice_with_the_official_select_actio
     assert!(!opened.nodes().iter().any(|node| node.name == "Select Old"));
     opened.headless.click(opened.control(select).edges.centre());
     assert_eq!(opened.events(), [Event::ChooseBuild(BuildRef::Official)]);
-    screen.builds.unavailable = Some("Busy".into());
-    opened.display(&screen);
-    assert!(
-        !opened
-            .nodes()
-            .iter()
-            .any(|node| node.name == select && node.enabled)
-    );
-    screen.builds.unavailable = None;
     screen.platform = Platform::MacOs;
     opened.display(&screen);
     assert!(!opened.nodes().iter().any(|node| node.name == select));

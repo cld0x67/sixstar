@@ -455,31 +455,32 @@ mod cards {
 /// heap's fix.
 #[cfg(windows)]
 mod windows {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsStr;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use serde_json::json;
-    use sixstar::engine::builds;
+    use serde_json::{Value, json};
+    use sixstar::engine::builds::{self, InstallError, LookupError, Source};
     use sixstar::engine::fetch::{self, Cancel};
     use sixstar::engine::hardware::{
         self, Computer, Facts, HeapError, Maker, Needs, PageFile, Problem, Raised,
     };
     use sixstar::engine::launch;
-    use sixstar::engine::list::{CardMaker, Lists};
+    use sixstar::engine::list::{Build as ListedBuild, CardMaker, Lists, System};
     use sixstar::engine::saves::{self, Saves};
     use sixstar::engine::setup::{self, Files, Part, Planned, Ready, SetupError};
     use sixstar::engine::state::{DataFolder, Profile, Settings, Sources, State};
     use sixstar::engine::update::Updates;
     use sixstar::ui::{
-        BuildSource, Check, Elevate, Event, Getting, Page, Phase, Progress, ProtonSettings,
-        RaiseShaderHeap, Reason, Running, Section, Stage, Step,
+        BuildRef, BuildSource, Check, Elevate, Event, Getting, Page, Phase, Progress,
+        ProtonSettings, RaiseShaderHeap, Reason, Running, Section, Stage, Step,
     };
 
     use super::keep_paths;
@@ -516,7 +517,7 @@ mod windows {
     /// A saved repository link changes nothing outside its own row on Windows: no permanent
     /// line, the official larp's version and offers on Updates and Play, and the row says a
     /// repository's larp cannot start here and that the official larp starts. A larp of the link
-    /// installed by another system in the same data folder changes nothing either.
+    /// that lies installed in the data folder changes nothing either.
     #[test]
     fn a_saved_repository_link_changes_only_its_own_row_on_windows() {
         let home = Home::new("windows-link-unsupported");
@@ -535,13 +536,14 @@ mod windows {
         settings
             .save(&home.folders().config)
             .expect("save the settings");
-        // The link's larp installed here, as a data folder shared with Linux holds it.
+        // The link's larp installed here under the name Windows looks for.
         let source = builds::Source::of(&build);
+        let key = source.key().to_string();
         let folder = home
             .folders()
             .data
             .join("tools")
-            .join(format!("maker-{}", source.key()));
+            .join(format!("maker-{}", &key[..16]));
         let slot = folder.join("v1.3.1");
         fs::create_dir_all(slot.join("files/bin")).expect("make the larp's folder");
         fs::write(slot.join("files/bin/larp.exe"), b"MZ").expect("write the larp's program");
@@ -668,7 +670,9 @@ mod windows {
         );
         let screen = run.until("the check answered", |screen| {
             screen.stage
-                == Stage::Failed("This build is no longer offered. Pick another one.".to_owned())
+                == Stage::Failed("fast is no longer offered. Pick another build.".to_owned())
+                && screen.builds.chosen == 1
+                && screen.builds.cards.len() >= 2
         });
         assert_eq!(screen.builds.chosen, 1);
         assert_eq!(
@@ -697,9 +701,10 @@ mod windows {
             &check,
             Setup {
                 prepare: |data, files, cancel, told| {
-                    assert_eq!(files.maker, CardMaker::Nvidia);
+                    assert_eq!(files.maker, Some(CardMaker::Nvidia));
                     let mut ready = ready_nowhere(data, files, cancel, told)?;
-                    ready.larp = setup::prepared_larp(data.path(), files);
+                    ready.larp = setup::prepared_larp(data.path(), files)
+                        .expect("the official larp's folder");
                     ready.larp_exe = ready.larp.join("bin/larp.exe");
                     fs::create_dir_all(ready.larp.join("bin")).unwrap();
                     fs::write(&ready.larp_exe, b"official").unwrap();
@@ -748,7 +753,12 @@ mod windows {
         told(setup::Event::Plan(vec![
             Planned {
                 part: Part::Larp,
-                version: files.larp.version.clone(),
+                version: files
+                    .larp
+                    .as_ref()
+                    .expect("the official larp's package")
+                    .version
+                    .clone(),
                 download: 100 * MIB,
             },
             Planned {
@@ -861,9 +871,12 @@ mod windows {
             .set(Ready {
                 larp_exe: bin.join("larp.exe"),
                 larp: larp.clone(),
-                maker: CardMaker::Nvidia,
+                maker: Some(CardMaker::Nvidia),
                 caches: larp.join("game-cache"),
                 saves: larp.join("game-data"),
+                official: true,
+                set_aside: BTreeSet::new(),
+                put_back: BTreeSet::new(),
             })
             .expect("one start of this test");
         let check = nvidia_check(Vec::new());
@@ -978,9 +991,12 @@ mod windows {
         Ok(Ready {
             larp_exe: larp.join("bin").join("larp.exe"),
             larp: larp.clone(),
-            maker: CardMaker::Nvidia,
+            maker: Some(CardMaker::Nvidia),
             saves: larp.join("saves"),
             caches: larp.join("caches"),
+            official: true,
+            set_aside: BTreeSet::new(),
+            put_back: BTreeSet::new(),
         })
     }
 
@@ -1468,7 +1484,7 @@ mod windows {
             done.lock().expect("the finished checks").last().cloned()
         };
         finished(2);
-        let folder = setup::prepared_larp(&data, &files);
+        let folder = setup::prepared_larp(&data, &files).expect("the official larp's folder");
         let calls = || fs::read_to_string(folder.join("calls.txt")).unwrap_or_default();
         assert!(!folder.exists());
 
@@ -1505,6 +1521,301 @@ mod windows {
             screen.elevate == Elevate::Offered
         });
         assert_eq!(screen.stage, Stage::Advised(HEAP_ADVICE.to_owned()));
+    }
+
+    // ---- Signed-list builds offered in the Windows window: WB-1 and WB-3 ----
+
+    const LIST_KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
+    const FAST_REPO: &str = "https://forge.example/maker/fast";
+
+    fn listed_build(id: &str, name: &str, repository: &str, executable: &str) -> ListedBuild {
+        ListedBuild {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            line: "A build of the test's own.".to_owned(),
+            repository: repository.to_owned(),
+            executable: executable.to_owned(),
+            tag_prefix: None,
+            archive_name: None,
+            archive_parts: None,
+            systems: vec![System::Windows],
+            makers: Vec::new(),
+            not_makers: Vec::new(),
+        }
+    }
+
+    fn build_json(build: &ListedBuild, makers: &[&str]) -> Value {
+        json!({
+            "id": build.id,
+            "name": build.name,
+            "line": build.line,
+            "repository": build.repository,
+            "executable": build.executable,
+            "systems": ["windows"],
+            "makers": makers,
+        })
+    }
+
+    /// The built-in list with these builds, asking no host.
+    fn windows_updates(home: &Home, builds: Value) -> Arc<Updates> {
+        let config = home.folders().config;
+        fs::create_dir_all(&config).expect("make the config folder");
+        let mut list: Value =
+            serde_json::from_str(include_str!("../../src/engine/list/built-in.json"))
+                .expect("the built-in list");
+        list["hosts"] = json!(["https://127.0.0.1/"]);
+        list["builds"] = builds;
+        let lists = Lists::open_from(&config, LIST_KEY, &list.to_string()).expect("the test list");
+        Arc::new(Updates::start(lists, &config, None, false, |_| {}).expect("the update thread"))
+    }
+
+    /// Leaves `build` installed as `version` in the data folder: its files, fetch's record and the
+    /// installed record. No setup runs on it.
+    fn install_fixture(home: &Home, build: &ListedBuild, version: &str) {
+        let data = home.folders().data;
+        let key = Source::of(build).key().to_string();
+        let folder = data.join("tools").join(format!("maker-{}", &key[..16]));
+        let slot = folder.join(version);
+        let executable = slot.join("files").join(&build.executable);
+        fs::create_dir_all(executable.parent().expect("the program's folder"))
+            .expect("make the release folder");
+        fs::write(&executable, b"run").expect("write the program");
+        let sha = fetch::Sha256::from([0x55; 32]);
+        fs::write(
+            slot.join("record.json"),
+            json!({"sha256": sha, "kind": "Zip", "entries": []}).to_string(),
+        )
+        .expect("write the fetch record");
+        fs::write(
+            folder.join(".installed.json"),
+            json!({
+                "source": Source::of(build),
+                "version": version,
+                "published": 1,
+                "fraction": "",
+                "alternate": false,
+                "sha256": sha,
+            })
+            .to_string(),
+        )
+        .expect("write the installed record");
+    }
+
+    #[expect(clippy::result_large_err, reason = "it has the type of Windows' setup")]
+    fn never_prepare(
+        _data: &DataFolder,
+        _files: &Files,
+        _cancel: &Cancel,
+        _told: &mut dyn FnMut(setup::Event),
+    ) -> Result<Ready, SetupError> {
+        panic!("the setup ran without a confirmed build")
+    }
+
+    fn never_start(_start: &launch::Start) -> Result<launch::Game, launch::StartError> {
+        panic!("the start ran without a confirmed build")
+    }
+
+    /// WB-1: the card lists the builds the list names for Windows and this card, and no other.
+    #[test]
+    fn windows_offers_the_builds_the_list_names_for_windows_and_its_card() {
+        let home = Home::new("windows-builds-offered");
+        let fast = listed_build("fast", "Fast", FAST_REPO, "bin/run.exe");
+        let linux_only = listed_build(
+            "lin",
+            "Linux only",
+            "https://forge.example/maker/lin",
+            "bin/run.exe",
+        );
+        let amd = listed_build(
+            "amd",
+            "AMD only",
+            "https://forge.example/maker/amd",
+            "bin/run.exe",
+        );
+        let mut linux_json = build_json(&linux_only, &[]);
+        linux_json["systems"] = json!(["linux"]);
+        let updates = windows_updates(
+            &home,
+            json!([
+                build_json(&fast, &["nvidia"]),
+                linux_json,
+                build_json(&amd, &["amd"]),
+            ]),
+        );
+        let check = nvidia_check(Vec::new());
+        let mut run = Run::start_with(
+            &home,
+            &check,
+            Setup {
+                updates: Some(updates),
+                ..Setup::default()
+            },
+        );
+        let screen = run.until("the check answered", |screen| screen.stage == Stage::Ready);
+        let ids = |screen: &sixstar::ui::Screen| {
+            screen
+                .builds
+                .cards
+                .iter()
+                .filter_map(|card| match &card.id {
+                    BuildRef::Official => None,
+                    BuildRef::Id(id) => Some(id.clone()),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&screen), ["fast"]);
+
+        *check.card.lock().expect("the card") = Some(card(Maker::Amd));
+        run.launcher.came_to_front();
+        let screen = run.until("the AMD card", |screen| {
+            screen
+                .builds
+                .cards
+                .iter()
+                .any(|card| matches!(&card.id, BuildRef::Id(id) if id == "amd"))
+        });
+        assert_eq!(ids(&screen), ["amd"]);
+    }
+
+    /// WB-3: without the yes to the warning nothing is asked of the maker's host and nothing
+    /// starts; a changed repository asks the question again.
+    #[test]
+    fn windows_asks_before_installing_and_again_after_a_change_of_repository() {
+        let home = Home::new("windows-builds-warning");
+        let fast = listed_build("fast", "Fast", FAST_REPO, "bin/run.exe");
+        install_fixture(&home, &fast, "v1");
+        let updates = windows_updates(&home, json!([build_json(&fast, &[])]));
+        let game = home.game_folder("my-game");
+        let exe = home.exe("my-game/game.exe");
+        let mut settings = Settings::default();
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe);
+        settings.build = Some("fast".to_owned());
+        fs::create_dir_all(home.folders().config).expect("make the config folder");
+        settings
+            .save(&home.folders().config)
+            .expect("save the settings");
+        let look_ups = Arc::new(AtomicUsize::new(0));
+        let installs = Arc::new(AtomicUsize::new(0));
+        let look = Arc::clone(&look_ups);
+        let install = Arc::clone(&installs);
+        let setup = Setup {
+            updates: Some(updates),
+            prepare: never_prepare,
+            start: never_start,
+            look_up: Arc::new(
+                move |_: &ListedBuild, _: &Cancel| -> Result<builds::Release, LookupError> {
+                    look.fetch_add(1, Ordering::SeqCst);
+                    Err(LookupError::Cancelled)
+                },
+            ),
+            install_build: Arc::new(
+                move |_: &DataFolder,
+                      _: &ListedBuild,
+                      _: &builds::Release,
+                      _: &Cancel,
+                      _: &mut dyn FnMut(fetch::Progress)|
+                      -> Result<builds::Installed, InstallError> {
+                    install.fetch_add(1, Ordering::SeqCst);
+                    Err(InstallError::Cancelled)
+                },
+            ),
+            ..Setup::default()
+        };
+        let check = nvidia_check(Vec::new());
+        let mut run = Run::start_with(&home, &check, setup);
+        let not_installed = Stage::Failed(
+            "Fast isn't installed. Install it on the Builds page, or pick another build."
+                .to_owned(),
+        );
+        let showing_fast = |screen: &sixstar::ui::Screen| {
+            screen.stage == not_installed
+                && screen.builds.cards.len() >= 2
+                && matches!(&screen.builds.cards[1].id, BuildRef::Id(id) if id == "fast")
+        };
+        let screen = run.until("the check answered", showing_fast);
+        assert!(screen.builds.cards[1].ask_first);
+        assert!(!screen.builds.cards[1].installed);
+        let consent = screen.builds.consents[1].clone();
+
+        // Play is refused, naming the build, and no host is asked and nothing starts.
+        run.handle(Event::Play);
+        let screen = run.until("Play refused", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        assert_eq!(
+            screen.stage,
+            Stage::Failed(
+                "Fast isn't installed. Install it on the Builds page, or pick another build."
+                    .to_owned()
+            )
+        );
+        assert_eq!(look_ups.load(Ordering::SeqCst), 0);
+        assert_eq!(installs.load(Ordering::SeqCst), 0);
+
+        // An install without the yes to the warning asks nothing and installs nothing.
+        run.handle(Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent.clone(),
+            false,
+        ));
+        drop(run.during(Duration::from_millis(200)));
+        assert_eq!(look_ups.load(Ordering::SeqCst), 0);
+        assert_eq!(installs.load(Ordering::SeqCst), 0);
+        assert!(home.settings().warned_sources.is_empty());
+
+        // With the yes, the maker's host is asked for the newest release and the source is
+        // remembered.
+        run.handle(Event::InstallBuild(
+            BuildRef::Id("fast".to_owned()),
+            consent,
+            true,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while look_ups.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the look-up never ran");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            home.settings().warned_sources.get("fast"),
+            Some(&Source::of(&fast))
+        );
+        drop(run);
+
+        // The repository changes: the question comes again and Play is refused again.
+        let changed = listed_build(
+            "fast",
+            "Fast",
+            "https://forge.example/maker/fast-2",
+            "bin/run.exe",
+        );
+        install_fixture(&home, &changed, "v1");
+        let changed_updates = windows_updates(&home, json!([build_json(&changed, &[])]));
+        let check = nvidia_check(Vec::new());
+        let mut run = Run::start_with(
+            &home,
+            &check,
+            Setup {
+                updates: Some(changed_updates),
+                prepare: never_prepare,
+                start: never_start,
+                ..Setup::default()
+            },
+        );
+        let screen = run.until("the changed list", showing_fast);
+        assert!(screen.builds.cards[1].ask_first);
+        assert!(!screen.builds.cards[1].installed);
+        run.handle(Event::Play);
+        let screen = run.until("Play refused again", |screen| {
+            matches!(screen.stage, Stage::Failed(_))
+        });
+        assert_eq!(
+            screen.stage,
+            Stage::Failed(
+                "Fast isn't installed. Install it on the Builds page, or pick another build."
+                    .to_owned()
+            )
+        );
     }
 }
 
