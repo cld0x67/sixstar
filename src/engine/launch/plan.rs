@@ -15,7 +15,7 @@ use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
 use crate::engine::list::{LetThrough, Overrides, Place, Setting};
 use crate::engine::mods::Tools;
-use crate::engine::sandbox::{Devices, ExtraFolder};
+use crate::engine::sandbox::{Devices, ExtraFolder, RawNodes};
 use crate::engine::setup::{self, Ready, SavedProton};
 use crate::engine::state::Settings;
 
@@ -34,6 +34,10 @@ const ROUTE: &str = "sixstar-route.txt";
 /// larp presses the gamepad's buttons as the file it names says. No setting of the table can name
 /// it: only [`Start::follow`] sets it.
 const INPUT_SCRIPT: &str = "LARP_INPUT_SCRIPT";
+/// The builds that read a pad's own raw HID node, by their id in the signed list. larp's official
+/// release does not beside `SDL3.dll`, which every install has. Neither it nor the larp of a
+/// person's repository is a build of the list, so no id here can name one.
+const READS_RAW_NODES: [&str; 2] = ["vodka", "vodka-rdna"];
 /// What the release's `bin/` holds besides `larp.exe`.
 const SHADER_REPLACE: &str = "shader-replace";
 const FSR: &str = "fsr";
@@ -133,6 +137,8 @@ pub struct Fence {
     /// The computer whose input nodes udev marks as a gamepad the game sees, or `None` when it sees
     /// none.
     pub controllers: Option<Devices>,
+    /// Whether it also sees the raw HID nodes of those gamepads.
+    pub raw_nodes: RawNodes,
     pub wayland: PathBuf,
     /// The shared data inside is hidden when a private set is mounted.
     pub game: PathBuf,
@@ -352,6 +358,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             sound: settings.sound,
             microphone: settings.microphone,
             controllers: settings.controllers.then(Devices::host),
+            raw_nodes: raw_nodes(settings),
             wayland: inputs
                 .wayland
                 .ok_or(PlanError::NoWaylandSession)?
@@ -433,6 +440,15 @@ impl Start {
             .insert(INPUT_SCRIPT.into(), windows(&path)?.into());
         self.route = Some(Route { path, text: script });
         Ok(())
+    }
+}
+
+/// Whether the build these settings choose from the signed list reads a pad's raw node. A start
+/// never runs another program than the chosen build's: one that is not there is refused.
+fn raw_nodes(settings: &Settings) -> RawNodes {
+    match settings.build.as_deref() {
+        Some(id) if READS_RAW_NODES.contains(&id) => RawNodes::Passed,
+        _ => RawNodes::Withheld,
     }
 }
 
