@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{ALLOWED, CardMaker, Control, Fault, List};
+use sixstar::engine::list::{ALLOWED, CardMaker, Control, Fault, List, Overrides};
 use sixstar::engine::preset::{
     Graphics, Launch, PresetOrigin, PresetRef, PresetSource, PresetValue, Row, RowValue, Unusable,
     graphics,
@@ -34,6 +34,7 @@ fn rows_cover_the_table_in_order_with_controls_and_choices() {
     ]));
     let computer = computer(Some(card("Card", Some(CardMaker::Amd), Some(8192))), None);
     let page = graphics(
+        Overrides::strict(),
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &BTreeMap::new(),
@@ -124,6 +125,7 @@ fn conditional_choices_pick_the_first_fit_with_its_source() {
     let picked = |maker, mib, display| {
         let computer = computer(Some(card("Card", Some(maker), Some(mib))), display);
         let page = graphics(
+            Overrides::strict(),
             Some(PresetRef::Listed(&list.presets[0])),
             &computer,
             &BTreeMap::new(),
@@ -183,6 +185,7 @@ fn a_personal_change_wins_with_the_presets_value_beside_it() {
         ("--stream-budget".to_owned(), "2400".to_owned()),
     ]);
     let page = graphics(
+        Overrides::strict(),
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
@@ -242,6 +245,7 @@ fn an_unusable_change_stays_unusable_and_leaves_the_preset_value() {
         ("style".to_owned(), "compact".to_owned()),
     ]);
     let page = graphics(
+        Overrides::strict(),
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
@@ -249,7 +253,13 @@ fn an_unusable_change_stays_unusable_and_leaves_the_preset_value() {
     );
     assert_eq!(
         page.launch.unusable,
-        Launch::new(Some(&list.presets[0]), &computer, &changes).unusable
+        Launch::new(
+            Overrides::strict(),
+            Some(&list.presets[0]),
+            &computer,
+            &changes
+        )
+        .unusable
     );
     assert_eq!(
         page.launch.unusable,
@@ -309,6 +319,7 @@ fn default_in_effect_is_a_choice_of_its_row() {
         ("panel_opacity".to_owned(), "default".to_owned()),
     ]);
     let page = graphics(
+        Overrides::strict(),
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
@@ -353,6 +364,7 @@ fn default_suppresses_only_the_value_it_replaces() {
     let computer = computer(None, None);
     let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "default".to_owned())]);
     let page = graphics(
+        Overrides::strict(),
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &changes,
@@ -386,7 +398,7 @@ fn default_suppresses_only_the_value_it_replaces() {
     assert_eq!(page.launch.unusable, []);
 
     let alone = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "default".to_owned())]);
-    let page = graphics(None, &computer, &alone, &[]);
+    let page = graphics(Overrides::strict(), None, &computer, &alone, &[]);
     assert_eq!(
         row(&page, "resolution").value,
         RowValue::Person {
@@ -413,7 +425,13 @@ fn an_own_presets_values_are_told_apart_from_the_lists_and_from_a_change() {
         ]),
     );
     let changes = BTreeMap::from([("panel_opacity".to_owned(), "50".to_owned())]);
-    let page = graphics(Some(PresetRef::Own(&own)), &computer, &changes, &[]);
+    let page = graphics(
+        Overrides::strict(),
+        Some(PresetRef::Own(&own)),
+        &computer,
+        &changes,
+        &[],
+    );
     assert_eq!(
         row(&page, "gamma").value,
         RowValue::Preset(PresetValue {
@@ -463,7 +481,7 @@ fn sixstars_own_defaults_stand_under_the_preset_and_the_persons_change() {
         ("prompts", "auto"),
     ];
     let computer = computer(None, None);
-    let page = graphics(None, &computer, &BTreeMap::new(), &own);
+    let page = graphics(Overrides::strict(), None, &computer, &BTreeMap::new(), &own);
     assert_eq!(
         row(&page, "frame_rate").value,
         RowValue::Own {
@@ -488,7 +506,7 @@ fn sixstars_own_defaults_stand_under_the_preset_and_the_persons_change() {
 
     // The person's change wins over SixStar's own default, without a preset value beside it.
     let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
-    let page = graphics(None, &computer, &changes, &own);
+    let page = graphics(Overrides::strict(), None, &computer, &changes, &own);
     assert_eq!(
         row(&page, "frame_rate").value,
         RowValue::Person {
@@ -502,6 +520,7 @@ fn sixstars_own_defaults_stand_under_the_preset_and_the_persons_change() {
         { "name": "LARP_FRAME_RATE", "value": "30", "source": "larp" },
     ]));
     let page = graphics(
+        Overrides::strict(),
         Some(PresetRef::Listed(&list.presets[0])),
         &computer,
         &BTreeMap::new(),

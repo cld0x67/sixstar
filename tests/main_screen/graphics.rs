@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use i_slint_core::items::AccessibleRole;
-use sixstar::engine::list::{CardMaker, Preset, Size};
+use sixstar::engine::list::{CardMaker, Overrides, Preset, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
     Event, GraphicsControl, GraphicsKind, GraphicsRow, GraphicsSettings, Section, Source, Spot,
@@ -111,7 +111,13 @@ fn rows_of(
         .collect();
     let own = sixstar::engine::launch::graphics::own_defaults(None, Path::new(""));
     GraphicsSettings::from_engine(
-        &preset_graphics(preset.map(PresetRef::Listed), computer, &changes, &own),
+        &preset_graphics(
+            Overrides::strict(),
+            preset.map(PresetRef::Listed),
+            computer,
+            &changes,
+            &own,
+        ),
         false,
         &changes,
     )

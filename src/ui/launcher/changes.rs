@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::engine::launch::graphics::{Change, Error as GraphicsError, Target};
-use crate::engine::list::{Setting, export};
-use crate::engine::preset::{Computer, Launch};
+use crate::engine::list::{Overrides, Setting, export};
+use crate::engine::preset::Computer;
 use crate::engine::saves::Saves;
 use crate::engine::state::{DataFolder, OwnPreset, Profile, Settings};
 use crate::ui::screen::{ChangedOption, Page, Spot, Stage};
 use crate::ui::words;
 
-use super::{Message, Worker, deliver, play};
+use super::{Message, Worker, deliver, picture, play};
 
 /// What the next start uses for a save set: its data folder, game, build and save set root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub(super) struct InputsKey {
     profile: Profile,
     switches: BTreeMap<String, String>,
     own: Vec<OwnPreset>,
+    /// With the lists off, the entries typed on the Proton page, which then reach the files too.
+    typed: Option<Vec<(String, String)>>,
 }
 
 /// A save set and the settings the next start gives larp.
@@ -252,7 +254,11 @@ impl Worker {
             .open
             .iter()
             .map(|change| ChangedOption {
-                label: change.label.to_owned(),
+                // larp has no label for a line of the person's own: its key names it.
+                label: change
+                    .custom
+                    .as_ref()
+                    .map_or_else(|| change.label.to_owned(), |(_, key)| key.clone()),
                 sixstar: shown(&change.sixstar),
                 game: shown(&change.file),
             })
@@ -436,6 +442,12 @@ impl Worker {
             profile: settings.profile.clone(),
             switches: settings.profile_switches.clone(),
             own: settings.own_presets.clone(),
+            typed: Overrides::of(&settings).lists_off().then(|| {
+                let typed = settings.launch_overrides();
+                typed
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            }),
         };
         Some((Key { set, inputs }, settings))
     }
@@ -450,24 +462,11 @@ impl Worker {
         computer: &Computer,
         settings: &Settings,
     ) -> Vec<Setting> {
-        if let Some(updates) = updates {
-            updates.with_lists(|lists| {
-                play::pick_and_launch(
-                    lists.current(),
-                    computer,
-                    &settings.profile,
-                    &settings.profile_switches,
-                    &settings.own_presets,
-                )
-                .1
-            })
-        } else {
-            Launch::new(None, computer, &settings.profile_switches)
-        }
-        .settings
-        .into_iter()
-        .map(|applied| applied.setting)
-        .collect()
+        picture::launch_of(updates.map(Arc::as_ref), computer, settings)
+            .settings
+            .into_iter()
+            .map(|applied| applied.setting)
+            .collect()
     }
 
     /// The card the system check last named, if any.

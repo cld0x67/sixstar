@@ -996,14 +996,10 @@ fn manual_receipts_use_the_install_even_before_the_card_and_survive_removal() {
     let rows = worker.screen.saves.rows.iter();
     let details: Vec<&str> = rows.map(|row| row.detail.as_str()).collect();
     assert_eq!(details, ["Manual larp", "Manual Fast", "Manual Fast v7"]);
-    let official = Files::for_start(
-        worker.updates.as_deref().unwrap(),
-        None,
-        &worker.more.proton,
-        &worker.more.sources,
-    )
-    .unwrap()
-    .larp;
+    let updates = worker.updates.as_deref().unwrap();
+    let official = Files::for_start_official(updates, None, &worker.more)
+        .unwrap()
+        .larp;
     let folder = fixture.data().join("tools/larp").join(OFFICIAL);
     fs::create_dir_all(folder.join("files/bin")).unwrap();
     fs::write(folder.join("files/bin/larp.exe"), b"MZ").unwrap();

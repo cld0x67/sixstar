@@ -21,6 +21,7 @@ pub(crate) mod lock;
 mod plan;
 #[cfg(target_os = "linux")]
 mod processes;
+mod saved;
 mod signals;
 #[cfg(windows)]
 mod windows;
@@ -36,6 +37,8 @@ pub(crate) use lock::GameLock;
 pub use lock::{Holder, holder, is_running};
 #[cfg(target_os = "linux")]
 pub use plan::{Fence, Inputs, Isolation, PlanError, Route, Start, Switch, plan};
+pub use saved::LeftOut;
+pub(crate) use saved::typed_rows;
 pub use signals::{Signals, stop_on_signals};
 #[cfg(windows)]
 pub use windows::{Game, Inputs, Outcome, PlanError, Start, StartError, Stopper, plan, start};

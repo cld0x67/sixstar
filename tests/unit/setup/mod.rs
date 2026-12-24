@@ -384,6 +384,7 @@ impl Fixture {
                     ),
                 ]),
             ),
+            overrides: crate::engine::list::Overrides::strict(),
         }
     }
 
@@ -1381,6 +1382,92 @@ fn a_proton_that_needs_another_runtime_is_refused_before_any_download() {
         );
     }
     assert_eq!(fixture.server.requests().len(), 0);
+}
+
+#[test]
+fn with_the_lists_off_an_older_proton_is_tried_as_it_is_and_places_no_runtime() {
+    use std::collections::BTreeSet;
+
+    use crate::engine::list::Overrides;
+    use crate::engine::state::Settings;
+
+    let fixture = Fixture::new("older-proton");
+    let mut files = fixture.files();
+    let installed = fixture.installed_proton("");
+    fs::write(
+        installed.join("toolmanifest.vdf"),
+        b"\"manifest\"\n{\n  \"require_tool_appid\" \"1628350\"\n}\n",
+    )
+    .expect("write the older manifest");
+    files.proton = Proton::Installed(installed.clone());
+    assert!(matches!(
+        check_installed_proton(&installed),
+        Err(SetupError::OtherRuntime { .. })
+    ));
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    check_installed_proton_with(&installed, overrides).expect("accepted with the lists off");
+
+    // The installed list shows it refused with the lists on and accepted with them off.
+    let tools = fixture
+        .home
+        .join(".local/share/Steam/compatibilitytools.d/GE-Proton9-1");
+    fs::create_dir_all(&tools).expect("make Steam's tools folder");
+    fs::copy(installed.join("proton"), tools.join("proton")).expect("copy proton");
+    fs::copy(
+        installed.join("toolmanifest.vdf"),
+        tools.join("toolmanifest.vdf"),
+    )
+    .expect("copy the manifest");
+    let strict = installed_protons(&fixture.home);
+    assert_eq!(strict.len(), 1);
+    assert!(matches!(
+        strict[0].refused,
+        Some(SetupError::OtherRuntime { .. })
+    ));
+    assert_eq!(
+        strict[0].path,
+        fs::canonicalize(&tools).expect("the folder")
+    );
+    let loose = installed_protons_with(&fixture.home, overrides);
+    assert_eq!(loose.len(), 1);
+    assert!(loose[0].refused.is_none());
+
+    // With the lists on the setup still refuses it before any download.
+    let result = fixture.prepare(&files, &mut Vec::new());
+    assert!(
+        matches!(result, Err(SetupError::OtherRuntime { .. })),
+        "{result:?}"
+    );
+    assert_eq!(fixture.server.requests().len(), 0);
+    // With the lists off the setup starts from that Proton as it is and places no runtime.
+    files.overrides = overrides;
+    let ready = fixture
+        .prepare(&files, &mut Vec::new())
+        .expect("the older Proton is tried as it is");
+    assert_eq!(ready.proton, installed);
+    assert!(
+        !ready.umu_folders.join("umu/steamrt4").exists(),
+        "a runtime SixStar does not bring was placed"
+    );
+    // SixStar fetched nothing for the older Proton, the runtime included.
+    let expected: BTreeSet<String> = [&files.larp, &files.umu, &files.sdl3, &files.shader_compiler]
+        .into_iter()
+        .map(|package| format!("/{}-{}", package.name, package.version))
+        .collect();
+    let asked: BTreeSet<String> = fixture
+        .server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    assert!(asked.is_subset(&expected), "{asked:?}");
+    let runtime = format!("/{}-{}", files.runtime.name, files.runtime.version);
+    assert!(
+        !asked.contains(&runtime),
+        "SixStar fetched the runtime for an older Proton: {asked:?}"
+    );
 }
 
 #[test]

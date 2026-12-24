@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Report};
-use sixstar::engine::list::{CardMaker, Size};
+use sixstar::engine::list::{CardMaker, Overrides, Size};
 use sixstar::engine::preset::{Advice, Computer, Launch, Reason, Short, pick, short};
 
 use crate::built_in::built_in;
@@ -54,7 +54,12 @@ fn the_reported_display_and_threads_are_the_presets_own() {
     );
     assert_eq!(computer.threads, Some(24));
     let picked = pick(&list, &computer, Some("very-high")).unwrap();
-    let launch = Launch::new(Some(picked.preset), &computer, &BTreeMap::new());
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &computer,
+        &BTreeMap::new(),
+    );
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("3840x2160"));
     assert_eq!(short(&computer, picked.preset, &launch), None);
 
@@ -65,12 +70,22 @@ fn the_reported_display_and_threads_are_the_presets_own() {
         Some((3840, 2160)),
     ));
     let picked = pick(&list, &eight, Some("very-high")).unwrap();
-    let launch = Launch::new(Some(picked.preset), &eight, &BTreeMap::new());
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &eight,
+        &BTreeMap::new(),
+    );
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("2560x1440"));
     assert_eq!(short(&eight, picked.preset, &launch), None);
 
     let override_4k = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "3840x2160".to_owned())]);
-    let launch = Launch::new(Some(picked.preset), &eight, &override_4k);
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &eight,
+        &override_4k,
+    );
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("3840x2160"));
     assert_eq!(
         short(&eight, picked.preset, &launch),
@@ -92,7 +107,12 @@ fn the_reported_display_and_threads_are_the_presets_own() {
         Some((1920, 1080)),
     ));
     let picked = pick(&list, &small, Some("very-high")).unwrap();
-    let launch = Launch::new(Some(picked.preset), &small, &BTreeMap::new());
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &small,
+        &BTreeMap::new(),
+    );
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("1920x1080"));
     assert_eq!(short(&small, picked.preset, &launch), None);
 
@@ -187,7 +207,12 @@ fn the_detected_computer_plans_the_preset_at_the_displays_size() {
             None => Computer::of(&report(None, Some(64 * GIB), Some(24), display)),
         };
         let picked = pick(&list, &computer, None).unwrap();
-        let launch = Launch::new(Some(picked.preset), &computer, &BTreeMap::new());
+        let launch = Launch::new(
+            Overrides::strict(),
+            Some(picked.preset),
+            &computer,
+            &BTreeMap::new(),
+        );
         assert_eq!(launch.unusable, []);
         (
             picked.preset.id.clone(),

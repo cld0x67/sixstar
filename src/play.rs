@@ -56,7 +56,7 @@ use sixstar::engine::list::{List, Setting};
 #[cfg(target_os = "linux")]
 use sixstar::engine::mods::Tools;
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::preset::{self, Launch};
+use sixstar::engine::preset;
 #[cfg(target_os = "linux")]
 use sixstar::engine::sandbox::{self, Breach};
 #[cfg(any(target_os = "linux", windows))]
@@ -64,11 +64,11 @@ use sixstar::engine::setup::{self, Files};
 #[cfg(target_os = "linux")]
 use sixstar::engine::setup::{Event, Host, Ready};
 #[cfg(any(target_os = "linux", windows))]
+use sixstar::engine::state::Settings;
+#[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::state::history;
 #[cfg(target_os = "linux")]
-use sixstar::engine::state::{DataFolder, Folders, RunLog, StartError, State};
-#[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::state::{Profile, Settings};
+use sixstar::engine::state::{DataFolder, Folders, Profile, RunLog, StartError, State};
 #[cfg(target_os = "linux")]
 use sixstar::engine::update::Event as UpdateEvent;
 #[cfg(any(target_os = "linux", windows))]
@@ -541,6 +541,10 @@ pub(crate) fn start(planned: &Planned) -> Result<(Game, Signals), String> {
             "this launcher cannot give the game its {switch} yet"
         ));
     }
+    for left_out in &start.left_out {
+        // PLACEHOLDER(copy)
+        say(&format!("left out: {left_out}"));
+    }
     let told = |reach| say(reached(reach));
     let game = if planned.record {
         start.start_for_person(&desktop, told, &planned.updates, planned.build)
@@ -686,8 +690,8 @@ fn preset(
     settings: &Settings,
     computer: &preset::Computer,
 ) -> (Option<String>, Option<history::PresetInfo>, Vec<Setting>) {
-    let profile: &Profile = &settings.profile;
-    let (id, info, launch) = match preset::resolve(list, computer, profile, &settings.own_presets) {
+    let (picked, launch) = preset::for_start(Some(list), computer, settings);
+    let (id, info) = match picked {
         Some(preset::Chosen::Listed(picked)) => {
             if let Some(gone) = &picked.gone {
                 say(&format!(
@@ -695,39 +699,23 @@ fn preset(
                     picked.preset.name
                 ));
             }
-            let launch = Launch::new(Some(picked.preset), computer, &settings.profile_switches);
             (
                 Some(picked.preset.id.clone()),
                 Some(history::PresetInfo {
                     id: Some(picked.preset.id.clone()),
                     name: picked.preset.name.clone(),
                 }),
-                launch,
             )
         }
-        Some(preset::Chosen::Own(picked)) => {
-            let launch = Launch::own(picked.preset, &settings.profile_switches);
-            (
-                Some(picked.preset.name.clone()),
-                Some(history::PresetInfo {
-                    id: None,
-                    name: picked.preset.name.clone(),
-                }),
-                launch,
-            )
-        }
-        None => (
-            None,
-            None,
-            Launch::new(None, computer, &settings.profile_switches),
+        Some(preset::Chosen::Own(picked)) => (
+            Some(picked.preset.name.clone()),
+            Some(history::PresetInfo {
+                id: None,
+                name: picked.preset.name.clone(),
+            }),
         ),
+        None => (None, None),
     };
-    for left_out in &launch.unusable {
-        say(&format!(
-            "the setting {} is left out: {}",
-            left_out.name, left_out.why
-        ));
-    }
     let chosen = launch
         .settings
         .into_iter()
@@ -2533,6 +2521,7 @@ mod tests {
     /// with a computer of the test's own, so the test needs no graphics card of the host.
     #[test]
     fn g_keep_a_games_changes_survive_play_and_keep_and_restore_settle_them() {
+        use sixstar::engine::list::Overrides;
         use sixstar::engine::list::Setting;
         use sixstar::engine::preset::{Card as PresetCard, Computer, Launch};
 
@@ -2593,7 +2582,7 @@ mod tests {
             display: None,
         };
         let preset = |changes: &BTreeMap<String, String>| -> Vec<Setting> {
-            Launch::new(Some(balanced), &computer, changes)
+            Launch::new(Overrides::strict(), Some(balanced), &computer, changes)
                 .settings
                 .into_iter()
                 .map(|applied| applied.setting)

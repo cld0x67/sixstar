@@ -1,6 +1,6 @@
 //! Decides what larp is started with, and writes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -8,14 +8,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::graphics;
+use super::saved::{self, LeftOut};
 use crate::engine::builds;
 use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
-use crate::engine::list::{Fault, Place, Setting};
+use crate::engine::list::{LetThrough, Overrides, Place, Setting};
 use crate::engine::mods::Tools;
 use crate::engine::sandbox::{Devices, ExtraFolder};
-use crate::engine::setup::{self, Ready};
+use crate::engine::setup::{self, Ready, SavedProton};
 use crate::engine::state::Settings;
 
 /// The batch file larp is started through, in the game's folder, where the start begins. Each
@@ -99,6 +100,12 @@ pub struct Start {
     pub withheld: Vec<Switch>,
     /// What the start writes into larp's own files before larp runs, and what it refuses.
     pub graphics: graphics::Planned,
+    /// Whether the lists are off for this start.
+    pub overrides: Overrides,
+    /// What the lists let through, for the run log and the report.
+    pub let_through: LetThrough,
+    /// Saved entries the lists refuse: left out of the start and named.
+    pub left_out: Vec<LeftOut>,
 }
 
 /// larp's input script: timed presses of the gamepad's buttons, one step a line.
@@ -159,9 +166,6 @@ pub enum PlanError {
     /// Proton's container takes its folders as one list split at `:`.
     #[error("{} holds a colon, which Proton's container cannot be given", path.display())]
     Colon { path: PathBuf },
-    /// A variable of the Proton page that the table of settings does not allow.
-    #[error("the Proton page's setting is refused: {0}")]
-    Setting(Fault),
     #[error("the sandbox needs a Wayland session, and there is none")]
     NoWaylandSession,
 }
@@ -178,7 +182,7 @@ impl Settings {
 ///
 /// # Errors
 ///
-/// A [`PlanError`] when a path cannot reach larp or a setting of the person is refused.
+/// A [`PlanError`] when a path cannot reach larp, or the sandbox has no session to show the game on.
 pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     let Inputs {
         settings,
@@ -187,6 +191,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         ..
     } = *inputs;
     let larp_bin = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
+    let overrides = Overrides::of(settings);
     let mut variables = Variables::default();
     for (name, value) in ready.environment() {
         variables.set(name, value);
@@ -214,18 +219,23 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     if let Some(card) = inputs.card {
         about_card(card, ready, larp_bin, &mut variables)?;
     }
+    let own_names: BTreeSet<OsString> = variables.0.keys().cloned().collect();
+    let accepted = saved::given(settings, inputs.preset);
     let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
     let prepared = graphics::prepare(
         inputs.data_folder,
         &ready.saves,
         title_id,
         settings,
-        inputs.preset,
+        &accepted,
         &own,
     );
     let mut larp_arguments = Arguments::default();
-    for setting in inputs.preset {
-        let allowed = setting.allowed();
+    for setting in &accepted {
+        // A key the table lacks goes to larp's files alone.
+        let Some(allowed) = setting.allowed() else {
+            continue;
+        };
         // The Proton page's switches alone decide their names over a preset, a fix or a single
         // change: the page shows what runs.
         if setting.switch_decided() {
@@ -262,16 +272,32 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     } else {
         variables.set("PROTON_NO_NTSYNC", "1");
     }
-    for (name, value) in settings.launch_overrides() {
-        let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
-        if setting.is_default() {
-            continue;
-        }
-        match setting.allowed().place {
+    let saved::Typed {
+        rows,
+        variables: typed_variables,
+        mut let_through,
+        left_out: typed_left_out,
+    } = saved::typed(settings, &own_names);
+    for setting in &rows {
+        match setting.place() {
             Place::Variable => variables.set(setting.name(), setting.value()),
             Place::Argument => larp_arguments.set(setting.name(), setting.value()),
             Place::File => {}
         }
+    }
+    for (name, value) in typed_variables {
+        variables.set(name, value);
+    }
+    let_through.settings = saved::beyond_the_table(&accepted);
+    let mut left_out = saved::left_out_changes(settings);
+    left_out.extend(typed_left_out);
+    match SavedProton::of(settings) {
+        SavedProton::Kept => {}
+        SavedProton::LetThrough(path) => let_through.proton = Some(path),
+        SavedProton::LeftOut { path, why } => left_out.push(LeftOut {
+            name: path.display().to_string(),
+            why: why.to_string(),
+        }),
     }
     // larp's `run.sh` leaves vkd3d-proton's own cache alone where larp's is off.
     if variables.get("LARP_PIPELINE_BLOBS") != Some(OsStr::new("0")) {
@@ -380,6 +406,9 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         isolation,
         withheld,
         graphics: prepared.planned,
+        overrides,
+        let_through,
+        left_out,
     })
 }
 
@@ -602,6 +631,13 @@ impl fmt::Display for Start {
         }
         for switch in &self.withheld {
             writeln!(f, "not given yet: {switch}")?;
+        }
+        if self.overrides.lists_off() {
+            writeln!(f, "lists: off, let through: {}", self.let_through)?;
+        }
+        for left_out in &self.left_out {
+            // PLACEHOLDER(copy)
+            writeln!(f, "left out: {left_out}")?;
         }
         write_graphics(f, &self.graphics)?;
         Ok(())

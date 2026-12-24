@@ -66,7 +66,7 @@ use crate::engine::hardware::{HeapError, Raised};
 use crate::engine::launch::Desktop;
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch::{self, Game, Holder, Start};
-use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Setting, System};
+use crate::engine::list::{ALLOWED, Build as ListBuild, Larp, Lists, Overrides, Setting, System};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::list::{CardMaker, Size};
 use crate::engine::preset;
@@ -563,6 +563,7 @@ fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
         sdl3,
         shader_compiler,
         runtime,
+        overrides: _,
     } = files;
     let mut packages = vec![
         (setup::Part::Umu, umu),
@@ -702,6 +703,7 @@ impl FolderInputs {
             wayland: self.wayland.clone(),
             // The folders are judged alone: nothing runs.
             environment: Vec::new(),
+            overrides: crate::engine::list::Overrides::strict(),
             program: PathBuf::new(),
             arguments: Vec::new(),
         }
@@ -1739,27 +1741,7 @@ impl Worker {
         settings.controllers = allowed(Access::Controller);
         settings.network = allowed(Access::Network);
         settings.microphone = allowed(Access::Microphone);
-        let more = &self.more;
-        settings.data_folder.clone_from(&more.data_folder);
-        settings.extra_folders.clone_from(&more.extra_folders);
-        settings.sandbox_off = more.sandbox_off;
-        settings.profile.clone_from(&more.profile);
-        settings.profile_switches.clone_from(&more.profile_switches);
-        settings.own_presets.clone_from(&more.own_presets);
-        settings.proton.clone_from(&more.proton);
-        settings
-            .wayland_driver_options
-            .clone_from(&more.wayland_driver_options);
-        settings.hdr = more.hdr;
-        settings.ntsync = more.ntsync;
-        settings.extra_variables.clone_from(&more.extra_variables);
-        settings.daily_update_check = more.daily_update_check;
-        settings.interface_size = more.interface_size;
-        settings.start_maximized = more.start_maximized;
-        settings.build.clone_from(&more.build);
-        settings.warned_builds.clone_from(&more.warned_builds);
-        settings.warned_sources.clone_from(&more.warned_sources);
-        settings.sources.clone_from(&more.sources);
+        settings.take_pages(&self.more);
     }
 
     /// Saves what [`Self::keep`] takes from the screen, when the settings are open.
@@ -2413,7 +2395,10 @@ impl Worker {
             Kind::Game => self.start_files(&updates, &settings, data.path()),
             // The tools start no build: a chosen one that is gone leaves them larp's own.
             Kind::Reset | Kind::Winecfg => {
-                Files::for_start(&updates, card, &settings.proton, &settings.sources).map(|files| {
+                if let setup::SavedProton::LeftOut { why, .. } = setup::SavedProton::of(&settings) {
+                    (self.parts.log)(&format!("the tested Proton is used instead: {why}"));
+                }
+                Files::for_start_official(&updates, card, &settings).map(|files| {
                     let official = files.clone();
                     files
                         .choose_build(&updates, data.path(), self.current_build_card(), &settings)
@@ -2574,21 +2559,9 @@ impl Worker {
     ) -> (Vec<Setting>, Option<history::PresetInfo>, crash::Run) {
         let computer = self.computer();
         let (preset_info, launch) = updates.with_lists(|lists| {
-            let (chosen, launch) = play::pick_and_launch(
-                lists.current(),
-                &computer,
-                &self.more.profile,
-                &self.more.profile_switches,
-                &self.more.own_presets,
-            );
+            let (chosen, launch) = preset::for_start(Some(lists.current()), &computer, &self.more);
             (history::PresetInfo::from_chosen(chosen.as_ref()), launch)
         });
-        for left_out in &launch.unusable {
-            (self.parts.log)(&format!(
-                "the change of {} is left out: {}",
-                left_out.name, left_out.why
-            ));
-        }
         let preset = launch
             .settings
             .iter()
@@ -2596,9 +2569,10 @@ impl Worker {
             .collect();
         #[cfg(target_os = "linux")]
         let (larp, official, proton) = {
-            let proton = match &self.more.proton {
-                Proton::Installed { path, .. } => folder_name(path),
-                Proton::Tested { .. } | Proton::Unknown { .. } => self.next_versions().1,
+            // The one the start uses, which the lists may put in place of the saved one.
+            let proton = match &files.proton {
+                setup::Proton::Installed(path) => folder_name(path),
+                setup::Proton::Download(package) => package.version.clone(),
             };
             match &files.build {
                 Some(build) => {
@@ -2891,8 +2865,10 @@ impl Worker {
             }
             Told::Ended(outcome, backup) => {
                 let run = job.run.take();
+                let left_out = job.started.as_mut().map(|started| &mut started.left_out);
+                let left_out = left_out.map_or_default(std::mem::take);
                 let crash = run.and_then(|run| self.crashed(run, &outcome));
-                self.screen.last_game = outcome.ran.as_ref().map(words::last_game);
+                self.screen.last_game = words::last_start(outcome.ran.as_ref(), &left_out);
                 let stage = match outcome.ending.verdict {
                     #[cfg(target_os = "linux")]
                     Verdict::Stopped => match &outcome.breach {
@@ -3564,21 +3540,24 @@ impl Worker {
     /// person's changes.
     fn graphics_shown(&self) -> shown::GraphicsSettings {
         let changes = &self.more.profile_switches;
+        let rows_of = |chosen: Option<preset::PresetRef<'_>>,
+                       computer: &preset::Computer,
+                       own: &[(&'static str, &'static str)]| {
+            preset::graphics(Overrides::of(&self.more), chosen, computer, changes, own)
+        };
         #[cfg(any(target_os = "linux", windows))]
         let own = self.own_defaults_for(&self.more);
         #[cfg(any(target_os = "linux", windows))]
         let built = self.with_pick(|_, computer, chosen, _| {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen));
-            preset::graphics(chosen.map(preset::Chosen::preset), computer, changes, &own)
+            rows_of(chosen.map(preset::Chosen::preset), computer, &own)
         });
         #[cfg(not(any(target_os = "linux", windows)))]
         let built: Option<preset::Graphics> = None;
         #[cfg(any(target_os = "linux", windows))]
-        let built = built
-            .unwrap_or_else(|| preset::graphics(None, &preset::Computer::default(), changes, &own));
+        let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
-        let built = built
-            .unwrap_or_else(|| preset::graphics(None, &preset::Computer::default(), changes, &[]));
+        let built = built.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &[]));
         let mut graphics = shown::GraphicsSettings::from_engine(&built, self.more.hdr, changes);
         graphics.changed = !matches!(self.more.profile, Profile::Automatic { .. })
             || !self.more.profile_switches.is_empty();
@@ -3609,31 +3588,30 @@ impl Worker {
         let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name) else {
             return;
         };
-        if allowed.switch_decided() || Setting::new(name, value).is_err() {
+        let overrides = Overrides::of(&self.more);
+        if allowed.switch_decided() || overrides.setting(name, value, None).is_err() {
             return;
         }
+        let rows_of = |chosen: Option<preset::PresetRef<'_>>,
+                       computer: &preset::Computer,
+                       own: &[(&'static str, &'static str)]| {
+            preset::graphics(overrides, chosen, computer, &BTreeMap::new(), own)
+        };
         #[cfg(any(target_os = "linux", windows))]
         let own = self.own_defaults_for(&self.more);
         #[cfg(any(target_os = "linux", windows))]
         let without_changes = self.with_pick(|_, computer, chosen, _| {
             let chosen = chosen.filter(|chosen| self.is_settled(chosen));
-            preset::graphics(
-                chosen.map(preset::Chosen::preset),
-                computer,
-                &BTreeMap::new(),
-                &own,
-            )
+            rows_of(chosen.map(preset::Chosen::preset), computer, &own)
         });
         #[cfg(not(any(target_os = "linux", windows)))]
         let without_changes: Option<preset::Graphics> = None;
         #[cfg(any(target_os = "linux", windows))]
-        let without_changes = without_changes.unwrap_or_else(|| {
-            preset::graphics(None, &preset::Computer::default(), &BTreeMap::new(), &own)
-        });
+        let without_changes =
+            without_changes.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &own));
         #[cfg(not(any(target_os = "linux", windows)))]
-        let without_changes = without_changes.unwrap_or_else(|| {
-            preset::graphics(None, &preset::Computer::default(), &BTreeMap::new(), &[])
-        });
+        let without_changes =
+            without_changes.unwrap_or_else(|| rows_of(None, &preset::Computer::default(), &[]));
         let is_recommended = without_changes
             .rows
             .iter()
@@ -5322,15 +5300,10 @@ mod tests {
         worker.report = Some(report(8192, None));
         assert_eq!(worker.stage(), Stage::Ready, "the window's 1080p fallback");
         assert_eq!(worker.picture_shown().short, None);
-        let switches = std::collections::BTreeMap::new();
+        let mut very_high = Settings::default();
+        very_high.profile = Profile::named("very-high".to_owned());
         let (id, resolution) = updates.with_lists(|lists| {
-            let (chosen, launch) = play::pick_and_launch(
-                lists.current(),
-                &computer,
-                &Profile::named("very-high".to_owned()),
-                &switches,
-                &[],
-            );
+            let (chosen, launch) = preset::for_start(Some(lists.current()), &computer, &very_high);
             let id = match chosen.expect("a preset") {
                 preset::Chosen::Listed(picked) => picked.preset.id.clone(),
                 preset::Chosen::Own(picked) => picked.preset.name.clone(),

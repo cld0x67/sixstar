@@ -6,7 +6,9 @@ use std::fs;
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, File, Kind, List, Lists, Remedy, Source, System};
+use sixstar::engine::list::{
+    CardMaker, File, Kind, List, Lists, Overrides, Remedy, Source, System,
+};
 use sixstar::engine::preset::{By, Card, Launch, Run, fix, pick};
 use sixstar::engine::watch::{Ended, LAST_LINES, Watch};
 
@@ -118,7 +120,12 @@ fn started(card: Card, display: (u32, u32)) -> (String, Vec<String>) {
     let list = built_in();
     let computer = computer(Some(card), Some(display));
     let picked = pick(&list, &computer, None).unwrap();
-    let launch = Launch::new(Some(picked.preset), &computer, &BTreeMap::new());
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &computer,
+        &BTreeMap::new(),
+    );
     assert_eq!(launch.unusable, []);
     let settings = labelled(&launch);
     (picked.preset.id.clone(), settings)
@@ -975,7 +982,12 @@ fn deadlock_far_into_a_run_gets_its_fix_through_the_watch() {
     let ending = Watch::new(path.clone(), Instant::now()).end(Ended::ByItself { code: Some(0) });
     fs::remove_file(&path).unwrap();
     assert!(!ending.last_lines.iter().any(|line| line == POOL));
-    let launch = Launch::new(None, &computer(None, None), &BTreeMap::new());
+    let launch = Launch::new(
+        Overrides::strict(),
+        None,
+        &computer(None, None),
+        &BTreeMap::new(),
+    );
     let card = card(
         "NVIDIA GeForce RTX 2060",
         Some(CardMaker::Nvidia),

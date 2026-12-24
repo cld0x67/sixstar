@@ -27,6 +27,9 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use crate::engine::list::Overrides;
+
 /// The variable AppImageLauncher's bypass sets to the AppImage it copied into memory. Its shim
 /// answers `readlink` on `/proc/self/exe` with this path.
 pub(crate) const REDIRECT_APPIMAGE: &str = "REDIRECT_APPIMAGE";
@@ -245,9 +248,11 @@ const GIVEN_FAMILIES: [&str; 16] = [
     "__NV_",
 ];
 
-/// Whether a game may be given a variable named `name` by its start.
+/// Whether `name` is on the list of variables a game may be given, before any switch: the
+/// names [`INHERITED`], [`GIVEN`] and [`GIVEN_FAMILIES`] hold. [`Overrides::may_be_given`] asks
+/// this and adds any storable name with the lists off.
 #[cfg(target_os = "linux")]
-pub(crate) fn may_be_given(name: &OsStr) -> bool {
+pub(crate) fn listed(name: &OsStr) -> bool {
     let Some(text) = name.to_str() else {
         return false;
     };
@@ -260,9 +265,34 @@ pub(crate) fn may_be_given(name: &OsStr) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+/// The base list is Linux's; no other system asks it.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn listed(_name: &OsStr) -> bool {
+    false
+}
+
+/// Whether SixStar's own sandbox layout or its sound gives the game this variable, so a typed
+/// one of the same name must not replace it. In any letter case, as Wine looks a variable up.
+pub(crate) fn layout_owned(name: &OsStr) -> bool {
+    [
+        "HOME",
+        "LOGNAME",
+        "PATH",
+        "USER",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "PULSE_SERVER",
+        "PULSE_RUNTIME_PATH",
+    ]
+    .iter()
+    .any(|own| name.eq_ignore_ascii_case(own))
+}
+
 /// The environment of a game started without the sandbox: the desktop's variables and
 /// [`INHERITED`] from the launcher's own environment `launcher`, and `start`'s variables over
-/// them, which must be on the list the game may be given.
+/// them, which must be on the list the game may be given. With the lists off, a typed variable
+/// named like one of the desktop's own the sandbox or sound sets is left out: SixStar's value
+/// stands.
 ///
 /// # Errors
 ///
@@ -271,6 +301,7 @@ pub(crate) fn may_be_given(name: &OsStr) -> bool {
 pub(crate) fn without_sandbox(
     launcher: &BTreeMap<OsString, OsString>,
     start: &BTreeMap<OsString, OsString>,
+    overrides: Overrides,
 ) -> Result<BTreeMap<OsString, OsString>, OsString> {
     let steam_flag = launcher
         .get(OsStr::new(STEAM_INPUT_FLAG))
@@ -284,8 +315,11 @@ pub(crate) fn without_sandbox(
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     for (name, value) in start {
-        if !may_be_given(name) {
+        if !overrides.may_be_given(name) {
             return Err(name.clone());
+        }
+        if overrides.lists_off() && layout_owned(name) {
+            continue;
         }
         environment.insert(name.clone(), value.clone());
     }
@@ -295,6 +329,14 @@ pub(crate) fn without_sandbox(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// [`without_sandbox`] with the lists on, as every test before the switch had it.
+    fn without_sandbox(
+        launcher: &BTreeMap<OsString, OsString>,
+        start: &BTreeMap<OsString, OsString>,
+    ) -> Result<BTreeMap<OsString, OsString>, OsString> {
+        super::without_sandbox(launcher, start, Overrides::strict())
+    }
 
     fn variables(pairs: &[(&str, &str)]) -> BTreeMap<OsString, OsString> {
         pairs
@@ -522,5 +564,79 @@ mod tests {
                 without_sandbox(&launcher, &BTreeMap::new()).expect("the environment");
             assert_eq!(environment, launcher, "{flag:?}");
         }
+    }
+
+    /// With the lists off any name the system can store crosses, and the desktop's own sandbox,
+    /// sound and home variables stand over a typed one of the same name.
+    #[test]
+    fn with_the_lists_off_a_typed_variable_crosses_and_the_desktops_own_stands() {
+        let mut settings = crate::engine::state::Settings::default();
+        settings.lists_off = true;
+        let overrides = Overrides::of(&settings);
+        let launcher = variables(&[
+            ("HOME", "/home/person"),
+            ("PATH", "/usr/bin:/bin"),
+            ("USER", "person"),
+            ("LOGNAME", "person"),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ("PULSE_SERVER", "unix:/run/user/1000/pulse/native"),
+            ("DISPLAY", ":0"),
+            ("LANG", "de_DE.UTF-8"),
+        ]);
+        let start = variables(&[
+            ("MANGOHUD", "1"),
+            ("VK_ICD_FILENAMES", "/tmp/icd.json"),
+            ("LD_PRELOAD", "/opt/x.so"),
+            ("LANG", "en_GB.UTF-8"),
+            ("DISPLAY", ":1"),
+            ("HOME", "/tmp/fake"),
+            ("PATH", "/tmp/bin"),
+            ("WAYLAND_DISPLAY", "wayland-99"),
+            ("XDG_RUNTIME_DIR", "/tmp/run"),
+            ("PULSE_SERVER", "unix:/tmp/pulse"),
+        ]);
+        let environment =
+            super::without_sandbox(&launcher, &start, overrides).expect("the environment");
+        assert_eq!(
+            environment,
+            variables(&[
+                ("HOME", "/home/person"),
+                ("PATH", "/usr/bin:/bin"),
+                ("USER", "person"),
+                ("LOGNAME", "person"),
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ("PULSE_SERVER", "unix:/run/user/1000/pulse/native"),
+                ("DISPLAY", ":1"),
+                ("LANG", "en_GB.UTF-8"),
+                ("MANGOHUD", "1"),
+                ("VK_ICD_FILENAMES", "/tmp/icd.json"),
+                ("LD_PRELOAD", "/opt/x.so"),
+            ])
+        );
+    }
+
+    /// A name the OS cannot store is refused with the lists off too, and a name off the list is
+    /// refused with them on as before.
+    #[test]
+    fn an_unstorable_name_is_refused_with_the_lists_off_as_before() {
+        let mut settings = crate::engine::state::Settings::default();
+        settings.lists_off = true;
+        let overrides = Overrides::of(&settings);
+        let launcher = variables(&[("HOME", "/home/person")]);
+        for name in ["", "A=B", "A\0B"] {
+            let start = variables(&[(name, "x")]);
+            assert_eq!(
+                super::without_sandbox(&launcher, &start, overrides),
+                Err(OsString::from(name)),
+                "{name:?}"
+            );
+        }
+        let start = variables(&[("MANGOHUD", "1")]);
+        assert_eq!(
+            super::without_sandbox(&launcher, &start, Overrides::strict()),
+            Err(OsString::from("MANGOHUD"))
+        );
     }
 }

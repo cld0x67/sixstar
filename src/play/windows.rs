@@ -53,6 +53,10 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         "starting the game; its log is {}",
         planned.start.log.display()
     ));
+    for left_out in &planned.start.left_out {
+        // PLACEHOLDER(copy)
+        say(&format!("left out: {left_out}"));
+    }
     let session = planned
         .saves
         .before(&planned.release, planned.automatic)

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sixstar::engine::list::{CardMaker, Preset};
+use sixstar::engine::list::{CardMaker, Overrides, Preset};
 use sixstar::engine::preset::{Card, Launch};
 
 use crate::built_in::{built_in, labelled};
@@ -22,7 +22,7 @@ fn started(id: &str, card: Card, display: (u32, u32), changes: &[(&str, &str)]) 
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    let launch = Launch::new(Some(preset), &computer, &changes);
+    let launch = Launch::new(Overrides::strict(), Some(preset), &computer, &changes);
     assert_eq!(launch.unusable, []);
     labelled(&launch)
 }

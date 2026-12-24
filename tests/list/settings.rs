@@ -1,7 +1,10 @@
 //! What a list can set, and what it cannot.
 
 use serde_json::json;
-use sixstar::engine::list::{ALLOWED, Fault, Place, Remedy, Setting, Values};
+use sixstar::engine::list::{
+    ALLOWED, Destination, Fault, LetThrough, Overrides, Place, Remedy, Setting, Values, Variable,
+};
+use sixstar::engine::state::Settings;
 
 use crate::bench::{Bench, fix, list, preset};
 
@@ -118,10 +121,11 @@ fn a_list_takes_a_new_f10_option_or_leaves_its_entry_out_alone() {
             .map(|choice| (
                 choice.setting.name(),
                 choice.setting.value(),
-                choice.setting.allowed().place,
+                choice.setting.place(),
                 choice
                     .setting
                     .allowed()
+                    .expect("on the table")
                     .f10
                     .as_ref()
                     .expect("an F10 option")
@@ -175,7 +179,7 @@ fn setting_of_a_list_is_what_was_written() {
         .iter()
         .map(|choice| {
             let setting = &choice.setting;
-            (setting.name(), setting.value(), setting.allowed().place)
+            (setting.name(), setting.value(), setting.place())
         })
         .collect();
     assert_eq!(
@@ -331,7 +335,7 @@ fn debug_variables_take_their_documented_pathless_values() {
             let setting =
                 Setting::new(name, value).unwrap_or_else(|fault| panic!("{name}={value}: {fault}"));
             assert_eq!((setting.name(), setting.value()), (name, value));
-            assert_eq!(setting.allowed().place, Place::Variable, "{name}");
+            assert_eq!(setting.place(), Place::Variable, "{name}");
         }
     }
 }
@@ -496,7 +500,7 @@ fn debug_variables_refuse_a_path_and_path_named_variables_stay_out() {
 fn nvidia_workaround_takes_one_value_and_the_heap_variable_stays_out() {
     let setting = Setting::new("VKD3D_DISABLE_EXTENSIONS", "VK_NV_raw_access_chains").unwrap();
     assert_eq!(
-        (setting.name(), setting.value(), setting.allowed().place),
+        (setting.name(), setting.value(), setting.place()),
         (
             "VKD3D_DISABLE_EXTENSIONS",
             "VK_NV_raw_access_chains",
@@ -572,5 +576,481 @@ fn switch_decided_names_keep_a_preset_and_a_fix_in_the_list() {
                 "{name}={value}"
             );
         }
+    }
+}
+
+fn lists_off() -> Overrides {
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    Overrides::of(&settings)
+}
+
+#[test]
+fn without_the_switch_the_table_answers_as_before() {
+    let strict = Overrides::strict();
+    assert_eq!(
+        strict.setting("gamma", "15", None),
+        Setting::new("gamma", "15")
+    );
+    for (name, value, fault) in [
+        (
+            "gamma",
+            "999",
+            Fault::Value {
+                name: "gamma",
+                value: "999".to_owned(),
+            },
+        ),
+        (
+            "picture/foo",
+            "1",
+            Fault::UnknownSetting("picture/foo".to_owned()),
+        ),
+        (
+            "DXVK_CONFIG_FILE",
+            "/x",
+            Fault::UnknownSetting("DXVK_CONFIG_FILE".to_owned()),
+        ),
+    ] {
+        assert_eq!(
+            strict
+                .setting(name, value, Some(Destination::Picture))
+                .unwrap_err(),
+            fault,
+            "{name}={value}"
+        );
+    }
+    assert_eq!(
+        Setting::new("picture/foo", "1"),
+        Err(Fault::UnknownSetting("picture/foo".to_owned()))
+    );
+}
+
+#[test]
+fn with_the_switch_on_a_known_key_keeps_its_place_and_takes_any_value() {
+    let overrides = lists_off();
+    let frame_rate = overrides
+        .setting("LARP_FRAME_RATE", "2000", None)
+        .expect("any value");
+    assert_eq!(
+        (frame_rate.name(), frame_rate.value(), frame_rate.place()),
+        ("LARP_FRAME_RATE", "2000", Place::Variable)
+    );
+    let gamma = overrides.setting("gamma", "999", None).expect("any value");
+    assert_eq!(
+        (gamma.name(), gamma.value(), gamma.place()),
+        ("gamma", "999", Place::File)
+    );
+    // A stored name that carries another section still names the table's key.
+    let stored = overrides
+        .setting("untested/gamma", "999", None)
+        .expect("table place wins");
+    assert_eq!((stored.name(), stored.place()), ("gamma", Place::File));
+    // A hidden character stays refused.
+    for bad in ["a\nb", "a\rb", "a\0b", "a\u{2028}b"] {
+        assert!(
+            matches!(
+                overrides.setting("gamma", bad, None),
+                Err(Fault::Value { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn with_the_switch_on_a_key_the_table_lacks_goes_under_the_section_it_names() {
+    let overrides = lists_off();
+    for (section, key, stored) in [
+        (Destination::Picture, "foo", "picture/foo"),
+        (Destination::Untested, "foo", "untested/foo"),
+        (Destination::MenuStyle, "foo", "menu/foo"),
+        (Destination::Controls, "foo", "controls/foo"),
+    ] {
+        let value = if section == Destination::Controls {
+            "a value"
+        } else {
+            "a value; with # marks"
+        };
+        let setting = overrides
+            .setting(key, value, Some(section))
+            .expect("custom");
+        assert_eq!(setting.name(), stored);
+        assert_eq!(setting.custom(), Some((section, key)));
+        assert_eq!(setting.place(), Place::File);
+        assert!(setting.allowed().is_none());
+        // The stored name reads back to the same setting.
+        assert_eq!(
+            overrides.setting(stored, setting.value(), None),
+            Ok(setting)
+        );
+    }
+    // A key without a section, or with a section no larp file has, stays refused.
+    assert_eq!(
+        overrides.setting("foo", "1", None),
+        Err(Fault::UnknownSetting("foo".to_owned()))
+    );
+    assert_eq!(
+        overrides.setting("weird/foo", "1", None),
+        Err(Fault::UnknownSetting("weird/foo".to_owned()))
+    );
+    // A key with a hidden character, `=` or a shape larp's file cannot hold stays refused.
+    for bad in [
+        "",
+        "foo\nbar",
+        "foo\rbar",
+        "foo\0bar",
+        "a=b",
+        "[untested]",
+        ";comment",
+        "#comment",
+        " foo",
+        "foo ",
+    ] {
+        assert!(
+            overrides
+                .setting(bad, "1", Some(Destination::Picture))
+                .is_err(),
+            "{bad:?}"
+        );
+    }
+    for bad in ["a\nb", "a\rb", "a\0b", "a\u{2028}b"] {
+        assert!(
+            overrides
+                .setting("foo", bad, Some(Destination::Picture))
+                .is_err(),
+            "{bad:?}"
+        );
+    }
+    // A key that itself starts with a section name is held under the picked section when the
+    // section is given, and read back from the stored name.
+    let doubled = overrides
+        .setting("menu/foo", "1", Some(Destination::Picture))
+        .expect("raw key");
+    assert_eq!(doubled.name(), "picture/menu/foo");
+    assert_eq!(doubled.custom(), Some((Destination::Picture, "menu/foo")));
+    assert_eq!(
+        overrides.setting("picture/menu/foo", "1", None),
+        Ok(doubled)
+    );
+}
+
+#[test]
+fn the_variables_list_names_what_sixstar_takes_and_refuses_what_it_cannot_store() {
+    use std::ffi::OsStr;
+    assert_eq!(
+        Overrides::strict().variable(OsStr::new("MANGOHUD")),
+        Variable::Refused
+    );
+    let overrides = lists_off();
+    assert_eq!(
+        overrides.variable(OsStr::new("MANGOHUD")),
+        Variable::Allowed
+    );
+    assert_eq!(
+        overrides.variable(OsStr::new("LD_PRELOAD")),
+        Variable::Allowed
+    );
+    for taken in [
+        "HOME",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "PATH",
+        "WINEPREFIX",
+        "LARP_DATA_DIR",
+        "LARP_CACHE_DIR",
+        "PROTONPATH",
+        "PRESSURE_VESSEL_FILESYSTEMS_RW",
+        "PULSE_SERVER",
+        "SIXSTAR_LARP",
+        "LARP_INPUT_SCRIPT",
+    ] {
+        assert_eq!(
+            overrides.variable(OsStr::new(taken)),
+            Variable::Taken,
+            "{taken}"
+        );
+        assert!(overrides.taken_by_sixstar(OsStr::new(taken)), "{taken}");
+    }
+    for bad in ["", "A=B", "A\0B"] {
+        assert_eq!(
+            overrides.variable(OsStr::new(bad)),
+            Variable::Refused,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn the_let_through_line_names_each_kind() {
+    assert_eq!(LetThrough::default().to_string(), "nothing");
+    let used = LetThrough {
+        variables: vec!["MANGOHUD".to_owned()],
+        taken: vec!["HOME".to_owned()],
+        settings: vec!["picture/foo".to_owned()],
+        proton: Some(std::path::PathBuf::from("/tools/GE-Proton10")),
+    };
+    assert_eq!(
+        used.to_string(),
+        "variables MANGOHUD; taken by SixStar HOME; settings picture/foo; older Proton /tools/GE-Proton10"
+    );
+}
+
+#[test]
+fn with_the_switch_on_a_custom_line_is_accepted_only_when_it_reads_back() {
+    let overrides = lists_off();
+    for (section, key, value) in [
+        (Destination::Picture, "foo", "1"),
+        (Destination::Picture, "foo", "a;b"),
+        (Destination::Picture, "foo", "a # b"),
+        (Destination::Picture, "foo", "a\"b"),
+        (Destination::Picture, "foo", "\"abc"),
+        (Destination::Picture, "foo", " two "),
+        (Destination::Picture, "foo", ""),
+        (Destination::Untested, "bar", "two words"),
+        (Destination::MenuStyle, "foo", "dark"),
+        (Destination::MenuStyle, "foo", "a;b"),
+        (Destination::Controls, "foo", "5"),
+        (Destination::Controls, "foo", ""),
+    ] {
+        let setting = overrides
+            .setting(key, value, Some(section))
+            .unwrap_or_else(|why| panic!("{section:?} {key}={value:?} was refused: {why}"));
+        assert_eq!(setting.value(), value);
+        assert_eq!(setting.custom(), Some((section, key)));
+    }
+    for (section, key, value) in [
+        (Destination::Picture, "foo", "a\" ; b"),
+        (Destination::Picture, "foo", "a\";b"),
+        (Destination::MenuStyle, "foo", " spaced "),
+        (Destination::MenuStyle, "foo", ""),
+        (Destination::Controls, "foo", "a;b"),
+        (Destination::Controls, "foo", "a#b"),
+        (Destination::Controls, "foo", " spaced "),
+        (Destination::Controls, "foo", "5 "),
+        (Destination::Controls, "Foo", "5"),
+    ] {
+        assert!(
+            matches!(
+                overrides.setting(key, value, Some(section)),
+                Err(Fault::Shape(_))
+            ),
+            "{section:?} {key}={value:?} was accepted"
+        );
+    }
+    for (section, key) in [
+        (Destination::Controls, "foo;bar"),
+        (Destination::MenuStyle, "foo#bar"),
+        (Destination::Picture, "a=b"),
+        (Destination::Picture, " foo"),
+    ] {
+        assert!(
+            matches!(
+                overrides.setting(key, "1", Some(section)),
+                Err(Fault::Word { .. })
+            ),
+            "{section:?} key {key:?} was accepted"
+        );
+    }
+    assert!(matches!(
+        overrides.setting("foo\nbar", "1", Some(Destination::Picture)),
+        Err(Fault::Hidden { .. })
+    ));
+    assert!(matches!(
+        overrides.setting("foo", "a\tb", Some(Destination::Picture)),
+        Err(Fault::Hidden { .. })
+    ));
+    let long_key = "k".repeat(257);
+    assert_eq!(
+        overrides.setting(&long_key, "1", Some(Destination::Picture)),
+        Err(Fault::TooLong {
+            field: "setting name",
+            length: 257,
+            limit: 256,
+        })
+    );
+    assert_eq!(
+        overrides
+            .setting(&"k".repeat(256), "1", Some(Destination::Picture))
+            .map(|setting| setting.value().to_owned()),
+        Ok("1".to_owned())
+    );
+    let long_value = "v".repeat(4097);
+    assert_eq!(
+        overrides.setting("foo", &long_value, Some(Destination::Picture)),
+        Err(Fault::TooLong {
+            field: "setting value",
+            length: 4097,
+            limit: 4096,
+        })
+    );
+    assert_eq!(
+        overrides
+            .setting("foo", &"v".repeat(4096), Some(Destination::Picture))
+            .map(|setting| setting.value().chars().count()),
+        Ok(4096)
+    );
+}
+
+#[test]
+fn with_the_switch_on_a_known_key_is_the_row_by_any_name() {
+    let overrides = lists_off();
+    let frame = overrides
+        .setting("frame_rate", "120", Some(Destination::Picture))
+        .expect("the row by larp's key");
+    assert_eq!(
+        (frame.name(), frame.place(), frame.custom()),
+        ("LARP_FRAME_RATE", Place::Variable, None)
+    );
+    assert_eq!(
+        overrides.setting("picture/frame_rate", "120", None),
+        Ok(frame.clone())
+    );
+    assert_eq!(overrides.setting("frame_rate", "120", None), Ok(frame));
+    let renamed = overrides
+        .setting("lod_scale", "1.5", Some(Destination::Picture))
+        .expect("the row by its earlier key");
+    assert_eq!(
+        (renamed.name(), renamed.place(), renamed.custom()),
+        ("object_detail_distance", Place::File, None)
+    );
+    for key in ["Sensitivity", "sensitivity", "mouse_sensitivity"] {
+        let setting = overrides
+            .setting(key, "2", Some(Destination::Controls))
+            .expect("the controls row in any case");
+        assert_eq!(
+            (setting.name(), setting.place(), setting.custom()),
+            ("sensitivity", Place::File, None),
+            "{key}"
+        );
+    }
+    let argument = overrides
+        .setting("card_budget", "4096", Some(Destination::MenuStyle))
+        .expect("an argument row by its larp key");
+    assert_eq!(
+        (argument.name(), argument.place(), argument.custom()),
+        ("--card-budget", Place::Argument, None)
+    );
+    overrides
+        .setting("gamma", "999", None)
+        .expect("an out-of-table value for a file row");
+    assert!(matches!(
+        overrides.setting("gamma", "a\" ; b", None),
+        Err(Fault::Shape(_))
+    ));
+    assert!(matches!(
+        overrides.setting("gamma", " 999 ", None),
+        Err(Fault::Shape(_))
+    ));
+    // With the switch off only the row's own name is known, as before.
+    assert_eq!(
+        Overrides::strict().setting("frame_rate", "60", None),
+        Err(Fault::UnknownSetting("frame_rate".to_owned()))
+    );
+    assert_eq!(
+        Overrides::strict().setting("mouse_sensitivity", "1.0", None),
+        Err(Fault::UnknownSetting("mouse_sensitivity".to_owned()))
+    );
+}
+
+#[test]
+fn with_the_switch_on_variable_names_and_values_are_bounded() {
+    use std::ffi::OsStr;
+    let overrides = lists_off();
+    assert_eq!(
+        Overrides::variable_name_fault(OsStr::new("A\nB")),
+        Some(Fault::Hidden {
+            field: "variable name",
+        })
+    );
+    assert_eq!(
+        Overrides::variable_name_fault(OsStr::new("A\u{7f}B")),
+        Some(Fault::Hidden {
+            field: "variable name",
+        })
+    );
+    assert_eq!(
+        Overrides::variable_name_fault(OsStr::new("")),
+        Some(Fault::Empty {
+            field: "variable name",
+        })
+    );
+    assert_eq!(overrides.variable(OsStr::new("A\nB")), Variable::Refused);
+    let long_name = "A".repeat(257);
+    assert_eq!(
+        Overrides::variable_name_fault(OsStr::new(&long_name)),
+        Some(Fault::TooLong {
+            field: "variable name",
+            length: 257,
+            limit: 256,
+        })
+    );
+    assert_eq!(
+        overrides.variable(OsStr::new(&"A".repeat(256))),
+        Variable::Allowed
+    );
+    assert_eq!(
+        Overrides::variable_value_fault("a\nb"),
+        Some(Fault::Hidden {
+            field: "variable value",
+        })
+    );
+    assert_eq!(
+        Overrides::variable_value_fault(&"v".repeat(4097)),
+        Some(Fault::TooLong {
+            field: "variable value",
+            length: 4097,
+            limit: 4096,
+        })
+    );
+    assert_eq!(Overrides::variable_value_fault(&"v".repeat(4096)), None);
+}
+
+/// larp keeps two settings of its own under `[layer]`, at the end of its file, and takes a key's last
+/// line: one of them under another section would be accepted and never count.
+#[test]
+fn larps_layer_settings_are_taken_for_their_own_section_alone() {
+    let overrides = lists_off();
+    for key in ["pipeline_cache_dir", "keep_graphics_pipelines"] {
+        let setting = overrides
+            .setting(key, "on", Some(Destination::Layer))
+            .expect("larp's own section");
+        assert_eq!(setting.custom(), Some((Destination::Layer, key)));
+        assert_eq!(
+            overrides.setting(&format!("layer/{key}"), "on", None),
+            Ok(setting)
+        );
+        for section in [
+            Destination::Picture,
+            Destination::Untested,
+            Destination::MenuStyle,
+            Destination::Controls,
+        ] {
+            assert!(
+                matches!(
+                    overrides.setting(key, "on", Some(section)),
+                    Err(Fault::Shape(_))
+                ),
+                "{key} under {section:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_variable_name_is_compared_without_letter_case() {
+    use std::ffi::OsStr;
+    let overrides = lists_off();
+    let row = overrides
+        .setting("larp_frame_rate", "120", None)
+        .expect("the row in any letter case");
+    assert_eq!(row.name(), "LARP_FRAME_RATE");
+    for name in ["larp_data_dir", "Larp_Data_Dir", "WinePrefix", "home"] {
+        assert_eq!(
+            overrides.variable(OsStr::new(name)),
+            Variable::Taken,
+            "{name}"
+        );
+        assert!(overrides.taken_by_sixstar(OsStr::new(name)), "{name}");
     }
 }

@@ -1,12 +1,27 @@
 //! The preset on Play and the rows of the Graphics page. One preset, picked in one place for one
 //! computer, is what the window names, what it warns and advises about, and what Play starts with.
 
-use crate::engine::list::{List, Setting};
+use crate::engine::list::{List, Overrides, Setting};
 use crate::engine::preset::{self, Chosen, Computer, Launch, Picked};
+use crate::engine::state::Settings;
+use crate::engine::update::Updates;
 use crate::ui::screen::{Picture, Reason, Spot};
 use crate::ui::words;
 
 use super::{Worker, play};
+
+/// What the next start with `settings` gives larp on `computer`, from the list `updates` has in use.
+pub(super) fn launch_of(
+    updates: Option<&Updates>,
+    computer: &Computer,
+    settings: &Settings,
+) -> Launch {
+    match updates {
+        Some(updates) => updates
+            .with_lists(|lists| preset::for_start(Some(lists.current()), computer, settings).1),
+        None => preset::for_start(None, computer, settings).1,
+    }
+}
 
 impl Worker {
     /// The computer the preset is picked for: what the last check reported, with the card a check
@@ -31,13 +46,7 @@ impl Worker {
         self.updates.as_ref().map(|updates| {
             updates.with_lists(|lists| {
                 let list = lists.current();
-                let (chosen, launch) = play::pick_and_launch(
-                    list,
-                    &computer,
-                    &self.more.profile,
-                    &self.more.profile_switches,
-                    &self.more.own_presets,
-                );
+                let (chosen, launch) = preset::for_start(Some(list), &computer, &self.more);
                 read(list, &computer, chosen.as_ref(), &launch)
             })
         })
@@ -57,20 +66,7 @@ impl Worker {
     /// What the next start gives larp for the preset that counts on `computer`, with the person's
     /// changes: the same launch Play starts and the page shows.
     pub(super) fn effective_launch(&self, computer: &Computer) -> Launch {
-        if let Some(updates) = &self.updates {
-            updates.with_lists(|lists| {
-                play::pick_and_launch(
-                    lists.current(),
-                    computer,
-                    &self.more.profile,
-                    &self.more.profile_switches,
-                    &self.more.own_presets,
-                )
-                .1
-            })
-        } else {
-            Launch::new(None, computer, &self.more.profile_switches)
-        }
+        launch_of(self.updates.as_deref(), computer, &self.more)
     }
 
     /// The settings of [`Self::effective_launch`] in table order.
@@ -93,8 +89,9 @@ impl Worker {
         launch: &Launch,
     ) -> Option<preset::Short> {
         let mut launch = launch.clone();
+        let overrides = Overrides::of(&self.more);
         for change in &self.changes.known {
-            match Setting::new(change.name, &change.file) {
+            match overrides.setting(change.name, &change.file, None) {
                 Ok(setting) => {
                     let applied = preset::Applied {
                         setting,
