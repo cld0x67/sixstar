@@ -184,8 +184,77 @@ fn an_address_whose_name_is_no_plain_name_gives_the_file_a_name_of_its_own() {
     fs::create_dir_all(folder.path().join("data")).unwrap();
 
     let got = get_into(&host, &file, &folder).unwrap();
-    assert_eq!(got.path, folder.path().join("Downloads/sixstar-0.2.0"));
+    let named = if cfg!(windows) {
+        "Downloads/sixstar-windows-0.2.0"
+    } else {
+        "Downloads/sixstar-0.2.0"
+    };
+    assert_eq!(got.path, folder.path().join(named));
     assert_eq!(fs::read(&got.path).unwrap(), bytes);
+    let package = if cfg!(windows) {
+        "sixstar-windows"
+    } else {
+        "sixstar"
+    };
+    assert!(
+        folder
+            .path()
+            .join("data/tools")
+            .join(package)
+            .join("0.2.0")
+            .join("record.json")
+            .is_file()
+    );
+}
+
+/// One data folder used by both systems keeps one launcher download for each: the other system's
+/// folder and its record stay byte-for-byte, and nothing is set aside.
+#[test]
+fn a_shared_data_folder_keeps_both_systems_launcher_downloads() {
+    let bytes = b"the new launcher".repeat(1000);
+    let (host, file) = hosted(&bytes, &bytes);
+    let folder = Scratch::new("launcher-shared");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let ours = if cfg!(windows) {
+        "sixstar-windows"
+    } else {
+        "sixstar"
+    };
+    let theirs = if cfg!(windows) {
+        "sixstar"
+    } else {
+        "sixstar-windows"
+    };
+    let foreign = data.join("tools").join(theirs).join("0.2.0");
+    let foreign_file = foreign.join("files/foreign");
+    let foreign_record = foreign.join("record.json");
+    fs::create_dir_all(foreign_file.parent().unwrap()).unwrap();
+    fs::write(&foreign_file, b"the other system's copy").unwrap();
+    let record = if cfg!(windows) {
+        r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":{"File":{"name":"sixstar"}},"entries":[[{"Unix":[115,105,120,115,116,97,114]},{"File":{"size":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","executable":false}}]]}"#
+    } else {
+        r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","kind":{"File":{"name":"sixstar"}},"entries":[[{"Windows":[115,105,120,115,116,97,114]},{"File":{"size":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","executable":false}}]]}"#
+    };
+    fs::write(&foreign_record, record).unwrap();
+
+    let got = get_into(&host, &file, &folder).unwrap();
+    assert_eq!(got.path, folder.path().join("Downloads").join(NAME));
+    assert!(
+        data.join("tools")
+            .join(ours)
+            .join("0.2.0")
+            .join("record.json")
+            .is_file()
+    );
+    assert_eq!(fs::read(&foreign_file).unwrap(), b"the other system's copy");
+    assert_eq!(fs::read_to_string(&foreign_record).unwrap(), record);
+    let kept: Vec<_> = fs::read_dir(data.join("tools").join(ours))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".kept-"))
+        .collect();
+    assert!(kept.is_empty(), "a folder was set aside: {kept:?}");
 }
 
 #[test]

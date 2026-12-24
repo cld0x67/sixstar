@@ -33,6 +33,19 @@ use super::{
 
 /// The largest record that is read, in bytes: over 100,000 links of usual length.
 const RECORD_LIMIT: u64 = 64 * 1024 * 1024;
+/// The joined folder's name below the data folder's `game` folder: Linux's `joined`, and on
+/// Windows `joined-windows`, a name of its own so one data folder used by both keeps one joined
+/// folder and one record for each.
+#[cfg(target_os = "windows")]
+const FOLDER: &str = "joined-windows";
+#[cfg(not(target_os = "windows"))]
+const FOLDER: &str = "joined";
+
+/// Where a joined folder lies below `data_folder`.
+#[must_use]
+pub fn joined_folder(data_folder: &Path) -> PathBuf {
+    data_folder.join("game").join(FOLDER)
+}
 
 /// What is joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

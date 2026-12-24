@@ -896,10 +896,19 @@ pub(crate) fn build_state(version: Option<&str>, installed: bool) -> String {
     }
 }
 
-/// The same with the newer release its maker offers, on the Builds page.
+/// The same with the newer release its maker offers, or with its files missing or changed when
+/// the offer is the version already installed, on the Builds page.
 pub(crate) fn build_state_with_offer(state: &str, offer: &str) -> String {
-    // PLACEHOLDER(copy): a build's state with the newer release on offer.
-    format!("{state} · {offer} available")
+    // PLACEHOLDER(copy): a build's state with the newer release on offer, and with its files
+    // missing or changed so that a fresh install repairs it.
+    if state
+        .strip_prefix(offer)
+        .is_some_and(|rest| rest.starts_with(" · "))
+    {
+        format!("{state} · files missing or changed")
+    } else {
+        format!("{state} · {offer} available")
+    }
 }
 
 /// INSTALL or UPDATE of a build's release with the size it downloads, when its size is known.
@@ -1791,6 +1800,10 @@ pub(crate) fn files_error(error: &setup::FilesError, maker: Option<Maker>) -> St
             },
             _,
         ) => build_not_installed(name),
+        // PLACEHOLDER(copy): Play refused because the chosen build's files are missing or changed.
+        (setup::FilesError::BuildIncomplete { name }, _) => {
+            format!("{name}'s files are missing or changed. Install it again on the Builds page.")
+        }
         // PLACEHOLDER(copy): Play refused because the chosen build is no longer offered.
         (setup::FilesError::BuildNotInstalled { id, name: None }, _) => {
             format!(

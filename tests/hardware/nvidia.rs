@@ -6,6 +6,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use sixstar::engine::hardware::{Card, DriverId, Feature, Maker, OldDriver, Problem, Sandbox};
+use sixstar::engine::setup;
 
 use crate::desk::{Desk, GIB, card};
 
@@ -240,6 +241,8 @@ fn a_shader_cache_past_4_gib_names_its_folder() {
     let data = desk.path().join("data");
     desk.needs.data_folder.clone_from(&data);
     let folder = data.join("game/cache/gl-shader-cache");
+    assert_eq!(folder, setup::nvidia_shader_cache(&data, None));
+    desk.needs.nvidia_shader_cache.clone_from(&folder);
     let sized = |path: PathBuf, bytes: u64| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         // Sparse: the size counts, and no disk is filled.
@@ -268,6 +271,47 @@ fn a_shader_cache_past_4_gib_names_its_folder() {
     desk.plug_in("0000:03:00.0", "0x030000", "0x1002");
     desk.cards(&[card("Good card")]);
     assert_eq!(desk.problems(), []);
+}
+
+/// A maker build's start uses its own shader cache, and the check measures and names that folder,
+/// not the official larp's.
+#[test]
+fn a_maker_builds_shader_cache_past_4_gib_is_measured_and_named() {
+    let mut desk = nvidia_desk();
+    let data = desk.path().join("data");
+    let folder = setup::nvidia_shader_cache(&data, Some("fast"));
+    assert_eq!(
+        folder,
+        data.join("game/cache/build-66617374/gl-shader-cache")
+    );
+    let official = setup::nvidia_shader_cache(&data, None);
+    assert_eq!(official, data.join("game/cache/gl-shader-cache"));
+    let sized = |path: PathBuf, bytes: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create(&path).unwrap().set_len(bytes).unwrap();
+        path
+    };
+    // The official larp's folder is over the limit too, and is not the one this start uses.
+    sized(official.join("official.bin"), 5 * GIB);
+    sized(folder.join("GLCache/a1/b2/one.bin"), 3 * GIB);
+    sized(folder.join("GLCache/a1/two.toc"), GIB);
+    sized(folder.join("three.bin"), 1);
+    desk.needs.nvidia_shader_cache.clone_from(&folder);
+    let full = Problem::FullNvidiaShaderCache {
+        folder,
+        size: 4 * GIB + 1,
+    };
+    assert_eq!(desk.problems(), std::slice::from_ref(&full));
+    assert!(!full.blocks());
+    // With the official larp chosen again, the top folder is measured instead.
+    desk.needs.nvidia_shader_cache = official;
+    assert_eq!(
+        desk.problems(),
+        [Problem::FullNvidiaShaderCache {
+            folder: data.join("game/cache/gl-shader-cache"),
+            size: 5 * GIB,
+        }]
+    );
 }
 
 #[test]

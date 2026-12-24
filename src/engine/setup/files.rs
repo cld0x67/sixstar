@@ -144,13 +144,16 @@ impl Files {
         match listed
             .as_ref()
             .filter(|build| settings.warned_sources.get(id) == Some(&builds::Source::of(build)))
-            .and_then(|build| builds::installed(data_folder, build))
+            .map(|build| (build, builds::installed_check(data_folder, build)))
         {
-            Some(installed) => {
-                self.build = Some(installed);
+            Some((_, builds::InstalledCheck::Ready(installed))) => {
+                self.build = Some(*installed);
                 Ok(self)
             }
-            None => Err(FilesError::BuildNotInstalled {
+            Some((build, builds::InstalledCheck::Broken)) => Err(FilesError::BuildIncomplete {
+                name: build.name.clone(),
+            }),
+            _ => Err(FilesError::BuildNotInstalled {
                 id: id.to_owned(),
                 name: listed.map(|build| build.name),
             }),
@@ -243,6 +246,10 @@ pub enum FilesError {
         name.as_deref().unwrap_or(id.as_str())
     )]
     BuildNotInstalled { id: String, name: Option<String> },
+    /// `name` is the build's name: a file its version's record names is missing or of another
+    /// size, so the start needs a fresh install.
+    #[error("the build {name} has files missing or changed; install it again")]
+    BuildIncomplete { name: String },
     #[error("the build {name} chosen to start is not for this computer's graphics card")]
     BuildNotForCard { name: String, cards: OtherCards },
     #[error("the signed list names no larp for Linux")]

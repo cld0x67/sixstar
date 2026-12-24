@@ -21,6 +21,7 @@ fn installed(id: &str, version: &str, root: &Path, executable: &str) -> Build {
         published: 1,
         root: root.to_owned(),
         executable: PathBuf::from(executable),
+        damaged: false,
     }
 }
 

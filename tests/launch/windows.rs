@@ -68,7 +68,7 @@ impl Fixture {
                 larp,
                 maker: CardMaker::Nvidia,
                 saves: data.join("game").join("data"),
-                caches: data.join("game").join("cache").join("larp"),
+                caches: data.join("game").join("cache").join("larp-windows"),
             },
             log: data.join("logs").join("run.log"),
             data,
@@ -728,7 +728,7 @@ fn play_while_a_game_runs_is_refused_with_that_reason() {
     fixture.data = root.join("Local").join("sixstar");
     fs::create_dir_all(&fixture.data).expect("make the data folder");
     fixture.ready.saves = fixture.data.join("game/data");
-    fixture.ready.caches = fixture.data.join("game/cache/larp");
+    fixture.ready.caches = fixture.data.join("game/cache/larp-windows");
     let game = fixture.start("game sleep.exe");
     let output = Command::new(env!("CARGO_BIN_EXE_sixstar"))
         .arg("--play")

@@ -715,7 +715,7 @@ mod windows {
     ) -> Result<Ready, SetupError> {
         // The start makes the caches in the data folder alone, as the setup lays them out.
         Ok(Ready {
-            caches: data.path().join("game/cache/larp"),
+            caches: data.path().join("game/cache/larp-windows"),
             ..READY.get().expect("the test placed larp").clone()
         })
     }
