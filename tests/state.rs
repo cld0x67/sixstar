@@ -223,6 +223,7 @@ fn all_changed(root: &Path) -> Settings {
     settings.microphone = true;
     settings.extra_folders = vec![ExtraFolder::new(root.join("extra"), true)];
     settings.sandbox_off = true;
+    settings.lists_off = true;
     settings.profile = Profile::named("low".to_owned());
     settings
         .profile_switches
@@ -1283,7 +1284,10 @@ fn back_to_recommended_restores_one_section_and_leaves_the_rest() {
                 expected.extra_variables.clear();
             }
             Section::Updates => expected.daily_update_check = true,
-            Section::Advanced => expected.sandbox_off = false,
+            Section::Advanced => {
+                expected.sandbox_off = false;
+                expected.lists_off = false;
+            }
             Section::InterfaceSize => expected.interface_size = 100,
             Section::StartMaximized => expected.start_maximized = false,
             Section::Sources => expected.sources.clear(),
@@ -4165,4 +4169,44 @@ fn back_to_recommended_of_graphics_clears_changes_and_keeps_own_presets() {
     )
     .expect("parse the saved settings");
     assert_eq!(saved["profile"]["source"], "hardware");
+}
+
+#[test]
+fn the_lists_switch_is_off_by_default_and_advanced_turns_it_off() {
+    let mut settings = Settings::default();
+    assert!(!settings.lists_off);
+    let root = scratch("lists-off");
+    let config = root.join("config");
+    fs::create_dir_all(&config).expect("create the config folder");
+    // An older settings file without the field loads with the lists on.
+    fs::write(
+        config.join("settings.json"),
+        r#"{"version": 1, "sandbox_off": true}"#,
+    )
+    .expect("write an older settings file");
+    let loaded = Settings::load(&config);
+    assert!(loaded.unreadable.is_none());
+    assert!(!loaded.settings.lists_off);
+    assert!(loaded.settings.sandbox_off);
+
+    settings.lists_off = true;
+    settings.save(&config).expect("save the settings");
+    let saved: serde_json::Value = serde_json::from_slice(
+        &fs::read(config.join("settings.json")).expect("read the saved settings"),
+    )
+    .expect("parse the saved settings");
+    assert_eq!(saved["lists_off"], true);
+    assert!(Settings::load(&config).settings.lists_off);
+
+    // A window that read the file before the switch turned on keeps the switch.
+    let read = Settings::default();
+    let merged = settings.clone().on_top_of(&read, read.clone());
+    assert!(merged.lists_off);
+    // Advanced's back to recommended turns the switch off again, with the sandbox.
+    let mut reset = settings;
+    reset.sandbox_off = true;
+    assert!(reset.reset(Section::Advanced));
+    assert!(!reset.lists_off);
+    assert!(!reset.sandbox_off);
+    assert!(!reset.reset(Section::Advanced));
 }

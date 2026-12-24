@@ -38,6 +38,7 @@ use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
 use crate::engine::launch::GameLock;
+use crate::engine::list::Overrides;
 use crate::engine::mods::{self, Tools};
 use crate::engine::sandbox::{self, Sandbox};
 use crate::engine::state::DataFolder;
@@ -85,6 +86,9 @@ pub struct Files {
     pub shader_compiler: Package,
     /// umu's runtime for the Proton.
     pub runtime: Package,
+    /// Whether the lists are off for this start: an installed Proton that asks for a runtime
+    /// SixStar does not bring is tried as it is.
+    pub overrides: Overrides,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +216,7 @@ impl Ready {
             controllers: Vec::new(),
             wayland: None,
             environment: self.environment(),
+            overrides: Overrides::strict(),
             program: self.umu_run.clone(),
             arguments,
         }
@@ -263,6 +268,12 @@ pub struct Installed {
 /// The GE-Protons installed where Steam keeps a person's tools below `home`, each once, the newest
 /// first. A folder that holds no Proton is left out.
 pub fn installed_protons(home: &Path) -> Vec<Installed> {
+    installed_protons_with(home, Overrides::strict())
+}
+
+/// [`installed_protons`] as the lists `overrides` holds let them be picked: with the lists off,
+/// an installed Proton that asks for a runtime SixStar does not bring is not refused.
+pub fn installed_protons_with(home: &Path, overrides: Overrides) -> Vec<Installed> {
     let mut found: Vec<Installed> = Vec::new();
     for folder in STEAM_TOOLS {
         // A folder Steam never made, or one that cannot be read, holds none Steam would list.
@@ -283,7 +294,7 @@ pub fn installed_protons(home: &Path) -> Vec<Installed> {
             {
                 continue;
             }
-            match runtime::required(&path) {
+            match runtime::required(&path, overrides) {
                 Ok(_) => found.push(Installed {
                     path,
                     refused: None,
@@ -324,7 +335,18 @@ fn version_numbers(path: &Path) -> Vec<u64> {
 /// [`SetupError::ProtonGone`] where it holds no Proton, [`SetupError::OtherRuntime`] where it
 /// needs a runtime SixStar does not bring.
 pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
-    runtime::required(path).map(|_| ())
+    check_installed_proton_with(path, Overrides::strict())
+}
+
+/// [`check_installed_proton`] as the lists `overrides` holds let it be picked: with the lists
+/// off, any installed GE-Proton is accepted, to be tried as it is.
+///
+/// # Errors
+///
+/// [`SetupError::ProtonGone`] where it holds no Proton; [`SetupError::OtherRuntime`] only with
+/// the list on.
+pub fn check_installed_proton_with(path: &Path, overrides: Overrides) -> Result<(), SetupError> {
+    runtime::required(path, overrides).map(drop)
 }
 
 /// What a reset of the prefix kept, each with its folder.
@@ -572,7 +594,7 @@ fn prepare_parts(
     }
     python::check(&conduct.python)?;
     if let Proton::Installed(path) = &files.proton {
-        runtime::required(path)?;
+        runtime::required(path, files.overrides)?;
     }
     let downloads = downloads(files);
     let mut plan: Vec<Planned> = downloads
@@ -702,9 +724,11 @@ fn prepare_parts(
     } = shown_folders(data_folder, installed);
     make_folder(&game_path)?;
     let game = Folder::open(&game_path).map_err(|source| on_disk(&game_path, source))?;
-    let known = runtime::required(&proton)?;
+    let known = runtime::required(&proton, files.overrides)?;
     let umu_folders = game_folder(&game, UMU_FOLDERS)?;
-    runtime::place(&runtime_files, known, &umu_folders, cancel)?;
+    if let runtime::Runtime::Brought(known) = known {
+        runtime::place(&runtime_files, known, &umu_folders, cancel)?;
+    }
     report(Event::Done {
         part: Part::ProtonRuntime,
     });

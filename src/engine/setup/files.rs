@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
-use crate::engine::list::{self, Build, CardMaker, Component, List, System};
+use crate::engine::list::{self, Build, CardMaker, Component, List, Overrides, System};
 use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
 
@@ -61,12 +61,9 @@ impl Files {
         settings: &state::Settings,
         data_folder: &Path,
     ) -> Result<Self, FilesError> {
-        Self::for_start(updates, card, &settings.proton, &settings.sources)?.choose_build(
-            updates,
-            data_folder,
-            card,
-            settings,
-        )
+        let mut files = Self::for_start(updates, card, &settings.proton, &settings.sources)?;
+        files.overrides = Overrides::of(settings);
+        files.choose_build(updates, data_folder, card, settings)
     }
 
     /// The files the start used before a yes the person has not started yet: `None` while no yes
@@ -103,7 +100,8 @@ impl Files {
             ))
         });
         older.map(|files| {
-            let files = files?;
+            let mut files = files?;
+            files.overrides = Overrides::of(settings);
             files.choose_build(updates, data_folder, card, settings)
         })
     }
@@ -207,6 +205,7 @@ impl Files {
                 SourcePart::Runtime,
                 sources,
             )?,
+            overrides: Overrides::strict(),
         })
     }
 }

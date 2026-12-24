@@ -563,6 +563,7 @@ fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
         sdl3,
         shader_compiler,
         runtime,
+        overrides: _,
     } = files;
     let mut packages = vec![
         (setup::Part::Umu, umu),
@@ -702,6 +703,7 @@ impl FolderInputs {
             wayland: self.wayland.clone(),
             // The folders are judged alone: nothing runs.
             environment: Vec::new(),
+            overrides: crate::engine::list::Overrides::strict(),
             program: PathBuf::new(),
             arguments: Vec::new(),
         }

@@ -1,6 +1,6 @@
 //! Decides what larp is started with, and writes nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -12,11 +12,11 @@ use crate::engine::builds;
 use crate::engine::find::join::Joined;
 use crate::engine::find::{self, Refused};
 use crate::engine::hardware::{Card, Maker};
-use crate::engine::list::{Fault, Place, Setting};
+use crate::engine::list::{Fault, LetThrough, Overrides, Place, Setting, Variable, excerpt};
 use crate::engine::mods::Tools;
 use crate::engine::sandbox::{Devices, ExtraFolder};
 use crate::engine::setup::{self, Ready};
-use crate::engine::state::Settings;
+use crate::engine::state::{Proton, Settings};
 
 /// The batch file larp is started through, in the game's folder, where the start begins. Each
 /// start writes it anew.
@@ -99,6 +99,10 @@ pub struct Start {
     pub withheld: Vec<Switch>,
     /// What the start writes into larp's own files before larp runs, and what it refuses.
     pub graphics: graphics::Planned,
+    /// Whether the lists are off for this start.
+    pub overrides: Overrides,
+    /// What the lists let through, for the run log and the report.
+    pub let_through: LetThrough,
 }
 
 /// larp's input script: timed presses of the gamepad's buttons, one step a line.
@@ -187,6 +191,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         ..
     } = *inputs;
     let larp_bin = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
+    let overrides = Overrides::of(settings);
     let mut variables = Variables::default();
     for (name, value) in ready.environment() {
         variables.set(name, value);
@@ -214,18 +219,36 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     if let Some(card) = inputs.card {
         about_card(card, ready, larp_bin, &mut variables)?;
     }
+    let own_names: BTreeSet<OsString> = variables.0.keys().cloned().collect();
+    // A setting the lists refuse is left out of the start: with them on, only what `Launch`
+    // could produce; with them off, nothing.
+    let accepted: Vec<Setting> = inputs
+        .preset
+        .iter()
+        .filter(|setting| {
+            let checked = match setting.custom() {
+                Some((section, key)) => overrides.setting(key, setting.value(), Some(section)),
+                None => overrides.setting(setting.name(), setting.value(), None),
+            };
+            checked.is_ok()
+        })
+        .cloned()
+        .collect();
     let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
     let prepared = graphics::prepare(
         inputs.data_folder,
         &ready.saves,
         title_id,
         settings,
-        inputs.preset,
+        &accepted,
         &own,
     );
     let mut larp_arguments = Arguments::default();
-    for setting in inputs.preset {
-        let allowed = setting.allowed();
+    for setting in &accepted {
+        // A key the table lacks goes to larp's files alone.
+        let Some(allowed) = setting.allowed() else {
+            continue;
+        };
         // The Proton page's switches alone decide their names over a preset, a fix or a single
         // change: the page shows what runs.
         if setting.switch_decided() {
@@ -262,15 +285,65 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     } else {
         variables.set("PROTON_NO_NTSYNC", "1");
     }
+    let mut let_through = LetThrough::default();
+    let mut typed_variables: Vec<(String, String)> = Vec::new();
     for (name, value) in settings.launch_overrides() {
-        let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
-        if setting.is_default() {
+        if !overrides.lists_off() {
+            let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
+            if setting.is_default() {
+                continue;
+            }
+            match setting.place() {
+                Place::Variable => variables.set(setting.name(), setting.value()),
+                Place::Argument => larp_arguments.set(setting.name(), setting.value()),
+                Place::File => {}
+            }
             continue;
         }
-        match setting.allowed().place {
-            Place::Variable => variables.set(setting.name(), setting.value()),
-            Place::Argument => larp_arguments.set(setting.name(), setting.value()),
-            Place::File => {}
+        // With the lists off, the person's typed entries cross as variables: any name and value
+        // the system can store, except the names SixStar itself gives the game, whose own value
+        // stands.
+        let taken =
+            overrides.taken_by_sixstar(OsStr::new(name)) || own_names.contains(OsStr::new(name));
+        match overrides.variable(OsStr::new(name)) {
+            Variable::Allowed if !taken => {
+                if value.contains('\0') {
+                    return Err(PlanError::Setting(Fault::Hidden {
+                        field: "variable value",
+                    }));
+                }
+                typed_variables.push((name.clone(), value.clone()));
+            }
+            Variable::Taken | Variable::Allowed => let_through.taken.push(name.clone()),
+            Variable::Refused => {
+                return Err(PlanError::Setting(Fault::UnknownSetting(excerpt(name))));
+            }
+        }
+    }
+    for (name, value) in typed_variables {
+        variables.set(name.clone(), value);
+        let_through.variables.push(name);
+    }
+    if overrides.lists_off() {
+        // What the table would have refused: keys it lacks and values it does not take.
+        for setting in &accepted {
+            let checked = match setting.custom() {
+                Some((section, key)) => {
+                    Overrides::strict().setting(key, setting.value(), Some(section))
+                }
+                None => Overrides::strict().setting(setting.name(), setting.value(), None),
+            };
+            if checked.is_err() {
+                let_through.settings.push(setting.name().to_owned());
+            }
+        }
+        if let Proton::Installed { path, .. } = &settings.proton
+            && matches!(
+                setup::check_installed_proton_with(path, Overrides::strict()),
+                Err(crate::engine::setup::SetupError::OtherRuntime { .. })
+            )
+        {
+            let_through.proton = Some(path.clone());
         }
     }
     // larp's `run.sh` leaves vkd3d-proton's own cache alone where larp's is off.
@@ -380,6 +453,8 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         isolation,
         withheld,
         graphics: prepared.planned,
+        overrides,
+        let_through,
     })
 }
 
@@ -602,6 +677,9 @@ impl fmt::Display for Start {
         }
         for switch in &self.withheld {
             writeln!(f, "not given yet: {switch}")?;
+        }
+        if self.overrides.lists_off() {
+            writeln!(f, "lists: off, let through: {}", self.let_through)?;
         }
         write_graphics(f, &self.graphics)?;
         Ok(())

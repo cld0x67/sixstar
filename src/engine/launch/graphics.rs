@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::lock::GameLock;
-use crate::engine::list::{ALLOWED, Allowed, DefaultValue, Destination, F10, Place, Setting};
+use crate::engine::list::{
+    ALLOWED, Allowed, DefaultValue, Destination, F10, Overrides, Place, Setting,
+};
 use crate::engine::state::Settings;
 
 const SETTINGS_FILE: &str = "settings.ini";
@@ -307,7 +309,8 @@ impl<'a> Target<'a> {
             match &state.action {
                 Action::Open => {
                     if let Some(change) = &state.open
-                        && let Some(value) = kept_value(state.allowed, &change.file)
+                        && let Some(value) =
+                            kept_value(state.allowed, &change.file, Overrides::of(self.settings))
                     {
                         changes.insert(state.allowed.name.to_owned(), value);
                         continue;
@@ -393,6 +396,7 @@ impl<'a> Target<'a> {
             return Ok(());
         }
         let mut entries = record.entries.clone();
+        let overrides = Overrides::of(self.settings);
         for state in &states {
             match &state.action {
                 Action::Open => {
@@ -403,13 +407,17 @@ impl<'a> Target<'a> {
                         Some(effective)
                             if effective != DEFAULT && f10.write(effective).is_none() =>
                         {
-                            None
+                            (state.allowed.place == Place::File
+                                && overrides
+                                    .setting(state.allowed.name, effective, None)
+                                    .is_ok())
+                            .then(|| effective.clone())
                         }
                         Some(effective) if effective != DEFAULT => Some(effective.clone()),
                         Some(_) | None => Some(DEFAULT.to_owned()),
                     };
                     if let Some(value) = written {
-                        apply_write(&mut files, f10, &value);
+                        apply_write(&mut files, state.allowed, &value, overrides);
                         entries.insert(
                             state.allowed.name.to_owned(),
                             record_value(f10, &defaults, &value),
@@ -520,10 +528,12 @@ fn prepare_inner(
     own: &[(&'static str, &'static str)],
 ) -> Result<Prepared, Failure> {
     let layout = Layout::new(data_folder, saves_root, title_id)?;
-    let (mut files, record) = read_snapshot(&layout, data_folder)?;
+    let (mut files, mut record) = read_snapshot(&layout, data_folder)?;
     let defaults = Defaults::of(&files);
+    let overrides = Overrides::of(settings);
     let states = classify(&files, &record, settings, preset, own);
     let mut entries = record.entries.clone();
+    let mut originals = record.originals.clone();
     let mut routes = BTreeMap::new();
     let mut listed: [Vec<(String, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for state in &states {
@@ -545,12 +555,17 @@ fn prepare_inner(
                 }
             }
             Action::Write(value) => {
-                apply_write(&mut files, f10, value);
+                apply_write(&mut files, allowed, value, overrides);
                 if !state.keep_record {
                     entries.insert(allowed.name.to_owned(), record_value(f10, &defaults, value));
                 }
                 if let Some(text) = written_text(f10, value) {
                     listed[kind_index(f10.saved)].push((f10.key.to_owned(), text));
+                } else if value != DEFAULT
+                    && allowed.place == Place::File
+                    && overrides.setting(allowed.name, value, None).is_ok()
+                {
+                    listed[kind_index(f10.saved)].push((f10.key.to_owned(), value.clone()));
                 }
             }
         }
@@ -558,6 +573,68 @@ fn prepare_inner(
             entries.insert(allowed.name.to_owned(), UNANSWERED.to_owned());
         }
     }
+    // Keys the table lacks that the lists switch let through: written under their section as
+    // typed, after any table option, and recorded so a later start with the switch off puts back
+    // a line SixStar wrote and the game left as it was.
+    let mut custom: BTreeMap<String, (Destination, String, String)> = BTreeMap::new();
+    for setting in preset {
+        if let Some((section, key)) = setting.custom() {
+            custom.insert(
+                setting.name().to_owned(),
+                (section, key.to_owned(), setting.value().to_owned()),
+            );
+        }
+    }
+    for (name, (section, key, value)) in &custom {
+        let existing = files.file(*section).custom_value(key);
+        // A line the person's file already holds with this value is not SixStar's to write or to
+        // record: with the switch off, SixStar leaves it where it was.
+        if existing.as_deref() == Some(value.as_str()) {
+            if entries.contains_key(name) {
+                entries.insert(name.clone(), value.clone());
+            } else {
+                originals.remove(name);
+            }
+        } else {
+            if !entries.contains_key(name) {
+                match &existing {
+                    // Put back the value larp's file held before SixStar wrote over it.
+                    Some(old) => {
+                        originals.insert(name.clone(), old.clone());
+                    }
+                    None => {
+                        originals.remove(name);
+                    }
+                }
+            } else if existing.is_none() {
+                originals.remove(name);
+            }
+            files.file_mut(*section).set_custom(*section, key, value);
+            entries.insert(name.clone(), value.clone());
+        }
+        listed[kind_index(*section)].push((key.clone(), value.clone()));
+    }
+    let gone: Vec<String> = entries
+        .keys()
+        .filter(|name| !custom.contains_key(*name) && split_custom(name).is_some())
+        .cloned()
+        .collect();
+    for name in gone {
+        let original = originals.remove(&name);
+        let Some(value) = entries.remove(&name) else {
+            continue;
+        };
+        let Some((section, key)) = split_custom(&name) else {
+            continue;
+        };
+        match original {
+            Some(old) => files
+                .file_mut(section)
+                .restore_custom(section, key, &value, &old),
+            None => files.file_mut(section).remove_custom(key, &value),
+        }
+    }
+    record.originals = originals;
     let mut files_out = Vec::new();
     for kind in [Kind::Settings, Kind::Menu, Kind::Controls] {
         let index = match kind {
@@ -908,6 +985,9 @@ struct Record {
     root: Map<String, Value>,
     key: String,
     entries: BTreeMap<String, String>,
+    /// For a key the table lacks that SixStar wrote over a line larp's file already had: the
+    /// value that line held, put back when the key is no longer set.
+    originals: BTreeMap<String, String>,
     original: Option<Vec<u8>>,
 }
 
@@ -921,23 +1001,27 @@ impl Record {
             },
             None => empty_record_root(),
         };
-        let entries = root
-            .get("folders")
-            .and_then(Value::as_object)
-            .and_then(|folders| folders.get(key))
-            .and_then(Value::as_object)
-            .map_or_else(BTreeMap::new, |folder| {
-                folder
-                    .iter()
-                    .filter_map(|(name, value)| {
-                        value.as_str().map(|value| (name.clone(), value.to_owned()))
-                    })
-                    .collect()
-            });
+        let folder = |top: &str| {
+            root.get(top)
+                .and_then(Value::as_object)
+                .and_then(|folders| folders.get(key))
+                .and_then(Value::as_object)
+                .map_or_else(BTreeMap::new, |folder| {
+                    folder
+                        .iter()
+                        .filter_map(|(name, value)| {
+                            value.as_str().map(|value| (name.clone(), value.to_owned()))
+                        })
+                        .collect()
+                })
+        };
+        let entries = folder("folders");
+        let originals = folder("originals");
         Self {
             root,
             key: key.to_owned(),
             entries,
+            originals,
             original,
         }
     }
@@ -954,6 +1038,28 @@ impl Record {
             .collect();
         folders.insert(self.key.clone(), Value::Object(values));
         root.insert("folders".to_owned(), Value::Object(folders));
+        let mut originals = match root.remove("originals") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        if self.originals.is_empty() {
+            originals.remove(&self.key);
+        } else {
+            originals.insert(
+                self.key.clone(),
+                Value::Object(
+                    self.originals
+                        .iter()
+                        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+                        .collect(),
+                ),
+            );
+        }
+        if originals.is_empty() {
+            root.remove("originals");
+        } else {
+            root.insert("originals".to_owned(), Value::Object(originals));
+        }
         if !root.contains_key("version") {
             root.insert("version".to_owned(), Value::from(1));
         }
@@ -1006,7 +1112,8 @@ fn classify(
 ) -> Vec<OptionState> {
     let defaults = Defaults::of(files);
     let effective = effective_values(preset, own);
-    let overrides = override_names(settings);
+    let overridden = override_names(settings);
+    let overrides = Overrides::of(settings);
     let mut states = Vec::new();
     for allowed in ALLOWED {
         let Some(f10) = &allowed.f10 else {
@@ -1016,7 +1123,7 @@ fn classify(
         if f10.key == "profile" {
             continue;
         }
-        if allowed.switch_decided() || overrides.contains(allowed.name) {
+        if allowed.switch_decided() || overridden.contains(allowed.name) {
             continue;
         }
         let default = default_value(f10, &defaults);
@@ -1053,7 +1160,7 @@ fn classify(
         } else if let Some(recorded) = &recorded_canonical
             && !unanswered
             && *recorded != default
-            && kept_value(allowed, recorded).is_none()
+            && kept_value(allowed, recorded, overrides).is_none()
             && !settings.profile_switches.contains_key(allowed.name)
         {
             (Action::LeftAlone, None)
@@ -1102,13 +1209,16 @@ fn effective_values(
         if setting.switch_decided() {
             continue;
         }
-        let Some(f10) = &setting.allowed().f10 else {
+        let Some(allowed) = setting.allowed() else {
+            continue;
+        };
+        let Some(f10) = &allowed.f10 else {
             continue;
         };
         if f10.key == "profile" {
             continue;
         }
-        map.insert(setting.name(), setting.value().to_owned());
+        map.insert(allowed.name, setting.value().to_owned());
     }
     for (name, value) in own {
         if let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == *name)
@@ -1123,13 +1233,24 @@ fn effective_values(
     map
 }
 
+/// The F10 options the Proton page's typed variables name themselves, so their file lines stay
+/// as they are and the variable reaches the game over them. With the lists off, a typed entry
+/// names its option whatever value it holds (without a hidden character); with them on, only a
+/// value the table takes and that is not its `default` sentinel does.
 fn override_names(settings: &Settings) -> BTreeSet<&'static str> {
+    let overrides = Overrides::of(settings);
     let mut names = BTreeSet::new();
     for (name, value) in settings.launch_overrides() {
         let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name.as_str()) else {
             continue;
         };
         if allowed.place == Place::File || allowed.f10.is_none() {
+            continue;
+        }
+        if overrides.lists_off() {
+            if overrides.setting(allowed.name, value, None).is_ok() {
+                names.insert(allowed.name);
+            }
             continue;
         }
         match Setting::new(allowed.name, value) {
@@ -1214,11 +1335,12 @@ fn record_value(f10: &F10, defaults: &Defaults, value: &str) -> String {
 
 /// The table value the person keeps for a value in larp's file: larp's reader first, else a raw
 /// value the table takes (such as a frame-rate cap outside larp's file choices). A value the table
-/// does not take stays in the file and is left alone.
-fn kept_value(allowed: &Allowed, file_value: &str) -> Option<String> {
+/// does not take stays in the file and is left alone, unless the lists are off.
+fn kept_value(allowed: &Allowed, file_value: &str, overrides: Overrides) -> Option<String> {
     let f10 = allowed.f10.as_ref()?;
     if let Some(canonical) = f10.read(file_value) {
-        return Setting::new(allowed.name, canonical)
+        return overrides
+            .setting(allowed.name, canonical, None)
             .ok()
             .map(|_| canonical.to_owned());
     }
@@ -1226,16 +1348,27 @@ fn kept_value(allowed: &Allowed, file_value: &str) -> Option<String> {
     if trimmed.eq_ignore_ascii_case(DEFAULT) {
         return None;
     }
-    Setting::new(allowed.name, trimmed)
+    overrides
+        .setting(allowed.name, trimmed, None)
         .ok()
         .map(|_| trimmed.to_owned())
 }
 
-fn apply_write(files: &mut FileSet, f10: &F10, value: &str) {
+fn apply_write(files: &mut FileSet, allowed: &Allowed, value: &str, overrides: Overrides) {
+    let Some(f10) = allowed.f10 else {
+        return;
+    };
     let file = files.file_mut(f10.saved);
     match f10.write(value) {
-        Some(text) => file.set_value(f10, &text),
-        None if value == DEFAULT => file.remove_key(f10),
+        Some(text) => file.set_value(&f10, &text),
+        None if value == DEFAULT => file.remove_key(&f10),
+        // With the lists off a value larp's menu has no choice for is still the person's value:
+        // the table's place holds it as typed.
+        None if allowed.place == Place::File
+            && overrides.setting(allowed.name, value, None).is_ok() =>
+        {
+            file.set_custom(f10.saved, f10.key, value);
+        }
         None => {}
     }
 }
@@ -1412,52 +1545,129 @@ impl TextFile {
                 })
         });
         if let Some((index, (start, end))) = found {
-            let units = &self.lines[index].units;
-            let mut replaced = Vec::with_capacity(units.len() + value.len());
-            replaced.extend_from_slice(&units[..start]);
-            replaced.extend(ascii_units(value));
-            replaced.extend_from_slice(&units[end..]);
-            self.lines[index].units = replaced;
+            self.replace_value(index, (start, end), value);
             return;
         }
-        let units = ascii_units(&format!("{} = {value}", f10.key));
+        let line = format!("{} = {value}", f10.key);
+        let header = (self.kind == Kind::Settings).then_some(match f10.saved {
+            Destination::Untested => "[untested]",
+            Destination::Picture | Destination::MenuStyle | Destination::Controls => "[picture]",
+        });
+        self.insert_line(&line, header);
+    }
+
+    /// A key the table lacks that the lists switch let through: `key = value` in place of the
+    /// key's last line, or at the end of its section, as larp's own menu writes it. `control.ini`
+    /// keys larp reads in any case, so its key is matched that way.
+    fn set_custom(&mut self, section: Destination, key: &str, value: &str) {
+        let written = match self.kind {
+            Kind::Settings => quoted(value),
+            Kind::Menu | Kind::Controls => value.to_owned(),
+        };
+        let found = self
+            .lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, line)| {
+                parse_entry(self.kind, self.encoding, &line.units)
+                    .filter(|entry| custom_key_matches(self.kind, key, &entry.key))
+                    .map(|entry| (index, entry.span))
+            });
+        if let Some((index, span)) = found {
+            self.replace_value(index, span, &written);
+            return;
+        }
+        let line = format!("{key} = {written}");
+        let header = (self.kind == Kind::Settings).then_some(match section {
+            Destination::Untested => "[untested]",
+            Destination::Picture | Destination::MenuStyle | Destination::Controls => "[picture]",
+        });
+        self.insert_line(&line, header);
+    }
+
+    /// Takes back the line SixStar wrote for a key the table lacks, when it is the last line of
+    /// that key and still holds the value SixStar wrote; a value changed since stays.
+    fn remove_custom(&mut self, key: &str, value: &str) {
+        let found = self
+            .lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, line)| {
+                parse_entry(self.kind, self.encoding, &line.units)
+                    .filter(|entry| custom_key_matches(self.kind, key, &entry.key))
+                    .map(|entry| (index, entry.value))
+            });
+        if let Some((index, found)) = found
+            && found == value
+        {
+            self.lines.remove(index);
+        }
+    }
+
+    /// The value larp's file holds for the custom key `key` on its last line, when it has one.
+    fn custom_value(&self, key: &str) -> Option<String> {
+        self.lines.iter().rev().find_map(|line| {
+            parse_entry(self.kind, self.encoding, &line.units)
+                .filter(|entry| custom_key_matches(self.kind, key, &entry.key))
+                .map(|entry| entry.value)
+        })
+    }
+
+    /// Puts back the value larp's file held before SixStar wrote `written` for the key, when the
+    /// line still holds that value; a value changed since stays.
+    fn restore_custom(&mut self, section: Destination, key: &str, written: &str, old: &str) {
+        let found = self.lines.iter().rev().find_map(|line| {
+            parse_entry(self.kind, self.encoding, &line.units)
+                .filter(|entry| custom_key_matches(self.kind, key, &entry.key))
+                .map(|entry| entry.value)
+        });
+        if found.as_deref() == Some(written) {
+            self.set_custom(section, key, old);
+        }
+    }
+
+    fn replace_value(&mut self, index: usize, (start, end): (usize, usize), value: &str) {
+        let units = &self.lines[index].units;
+        let mut replaced = Vec::with_capacity(units.len() + value.len());
+        replaced.extend_from_slice(&units[..start]);
+        replaced.extend(value_units(self.encoding, value));
+        replaced.extend_from_slice(&units[end..]);
+        self.lines[index].units = replaced;
+    }
+
+    fn insert_line(&mut self, line: &str, header: Option<&str>) {
+        let units = value_units(self.encoding, line);
         let eol = self.default_eol();
-        match self.kind {
-            Kind::Settings => {
-                let header = match f10.saved {
-                    Destination::Untested => "[untested]",
-                    Destination::Picture | Destination::MenuStyle | Destination::Controls => {
-                        "[picture]"
+        if let Some(header) = header {
+            if let Some(start) = self
+                .lines
+                .iter()
+                .position(|line| is_header(&line.units, header))
+            {
+                let mut end = self.lines.len();
+                for (offset, line) in self.lines.iter().enumerate().skip(start + 1) {
+                    let (open, close) = trim_range(&line.units);
+                    if open < close && u16::from(b'[') == line.units[open] {
+                        end = offset;
+                        break;
                     }
-                };
-                if let Some(start) = self
-                    .lines
-                    .iter()
-                    .position(|line| is_header(&line.units, header))
-                {
-                    let mut end = self.lines.len();
-                    for (offset, line) in self.lines.iter().enumerate().skip(start + 1) {
-                        let (open, close) = trim_range(&line.units);
-                        if open < close && u16::from(b'[') == line.units[open] {
-                            end = offset;
-                            break;
-                        }
-                    }
-                    let mut after = start;
-                    for index in (start + 1..end).rev() {
-                        if parse_entry(self.kind, self.encoding, &self.lines[index].units).is_some()
-                        {
-                            after = index;
-                            break;
-                        }
-                    }
-                    self.insert_after(after, units, eol);
-                } else {
-                    self.append(ascii_units(header), eol.clone());
-                    self.append(units, eol);
                 }
+                let mut after = start;
+                for index in (start + 1..end).rev() {
+                    if parse_entry(self.kind, self.encoding, &self.lines[index].units).is_some() {
+                        after = index;
+                        break;
+                    }
+                }
+                self.insert_after(after, units, eol);
+            } else {
+                self.append(value_units(self.encoding, header), eol.clone());
+                self.append(units, eol);
             }
-            Kind::Menu | Kind::Controls => self.append(units, eol),
+        } else {
+            self.append(units, eol);
         }
     }
 
@@ -1677,11 +1887,38 @@ fn unit_text(encoding: Encoding, units: &[u16]) -> String {
     }
 }
 
-fn ascii_units(text: &str) -> Vec<u16> {
-    const QUESTION: u16 = b'?' as u16;
-    text.chars()
-        .map(|character| u16::try_from(u32::from(character)).unwrap_or(QUESTION))
-        .collect()
+/// `text` in the units [`TextFile`] holds: raw bytes in a UTF-8 file, UTF-16 code units in a
+/// UTF-16 one.
+fn value_units(encoding: Encoding, text: &str) -> Vec<u16> {
+    match encoding {
+        Encoding::Utf8 => text.bytes().map(u16::from).collect(),
+        Encoding::Utf16Le | Encoding::Utf16Be => text.encode_utf16().collect(),
+    }
+}
+
+/// A custom value as larp's `settings.ini` writer writes it: in double quotes when written plain
+/// it would not read back as itself.
+fn quoted(value: &str) -> String {
+    if value.contains([';', '#']) || value.trim() != value || value.starts_with('"') {
+        format!("\"{value}\"")
+    } else {
+        value.to_owned()
+    }
+}
+
+/// Whether `key`, as written in larp's file, names the custom key `wanted`: exact in `settings.ini`
+/// and `menu_style.ini`, any case in `controls.ini`, where larp lowercases keys.
+fn custom_key_matches(kind: Kind, wanted: &str, key: &str) -> bool {
+    match kind {
+        Kind::Settings | Kind::Menu => key == wanted,
+        Kind::Controls => key.eq_ignore_ascii_case(wanted),
+    }
+}
+
+/// The section and key a stored name of a key the table lacks carries.
+fn split_custom(name: &str) -> Option<(Destination, &str)> {
+    let (token, key) = name.split_once('/')?;
+    Some((Destination::from_token(token)?, key)).filter(|(_, key)| !key.is_empty())
 }
 
 fn is_header(units: &[u16], header: &str) -> bool {

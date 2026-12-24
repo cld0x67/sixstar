@@ -30,7 +30,8 @@ pub use content::{
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 pub use setting::{
-    ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, Place, Setting, Values,
+    ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, LetThrough, Overrides,
+    Place, Setting, Values, Variable,
 };
 
 const FILE: &str = "list.json";

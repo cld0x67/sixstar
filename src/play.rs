@@ -52,7 +52,7 @@ use sixstar::engine::list::CardMaker;
 #[cfg(target_os = "linux")]
 use sixstar::engine::list::Lists;
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::list::{List, Setting};
+use sixstar::engine::list::{List, Overrides, Setting};
 #[cfg(target_os = "linux")]
 use sixstar::engine::mods::Tools;
 #[cfg(any(target_os = "linux", windows))]
@@ -669,6 +669,7 @@ fn preset(
     settings: &Settings,
     computer: &preset::Computer,
 ) -> (Option<String>, Vec<Setting>) {
+    let overrides = Overrides::of(settings);
     let profile: &Profile = &settings.profile;
     let (id, launch) = match preset::resolve(list, computer, profile, &settings.own_presets) {
         Some(preset::Chosen::Listed(picked)) => {
@@ -678,16 +679,21 @@ fn preset(
                     picked.preset.name
                 ));
             }
-            let launch = Launch::new(Some(picked.preset), computer, &settings.profile_switches);
+            let launch = Launch::new_with(
+                overrides,
+                Some(picked.preset),
+                computer,
+                &settings.profile_switches,
+            );
             (Some(picked.preset.id.clone()), launch)
         }
         Some(preset::Chosen::Own(picked)) => {
-            let launch = Launch::own(picked.preset, &settings.profile_switches);
+            let launch = Launch::own_with(overrides, picked.preset, &settings.profile_switches);
             (Some(picked.preset.name.clone()), launch)
         }
         None => (
             None,
-            Launch::new(None, computer, &settings.profile_switches),
+            Launch::new_with(overrides, None, computer, &settings.profile_switches),
         ),
     };
     for left_out in &launch.unusable {

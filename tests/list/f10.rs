@@ -322,7 +322,10 @@ fn every_f10_option_takes_its_choices_and_default_alone() {
             let setting = Setting::new(allowed.name, value)
                 .unwrap_or_else(|fault| panic!("{}/{value}: {fault}", allowed.name));
             assert_eq!((setting.name(), setting.value()), (allowed.name, value));
-            assert_eq!(setting.allowed().place, allowed.place);
+            assert_eq!(
+                setting.allowed().expect("on the table").place,
+                allowed.place
+            );
         }
         let setting = Setting::new(allowed.name, "default").expect("default is on every option");
         assert_eq!(
@@ -366,10 +369,11 @@ fn left_out_rows_stay_out_of_the_table() {
 #[test]
 fn launch_names_keep_their_route_and_new_options_are_file_only() {
     let resolution = Setting::new("LARP_RESOLUTION", "3840x1200").expect("larp's choice");
-    assert_eq!(resolution.allowed().place, Place::Variable);
+    assert_eq!(resolution.place(), Place::Variable);
     assert_eq!(
         resolution
             .allowed()
+            .expect("on the table")
             .f10
             .as_ref()
             .expect("on the F10 table")
@@ -380,8 +384,7 @@ fn launch_names_keep_their_route_and_new_options_are_file_only() {
         assert_eq!(
             Setting::new("LARP_HDR", value)
                 .expect("still on the table")
-                .allowed()
-                .place,
+                .place(),
             Place::Variable,
             "{value}"
         );

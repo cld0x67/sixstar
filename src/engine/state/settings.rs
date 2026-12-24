@@ -68,6 +68,9 @@ pub struct Settings {
     pub extra_folders: Vec<ExtraFolder>,
     /// Whether the game runs without the sandbox at all.
     pub sandbox_off: bool,
+    /// Whether the person turned off SixStar's lists over variables, larp's settings and Proton
+    /// builds; off by default, and an older settings file loads it off.
+    pub lists_off: bool,
     /// The chosen picture profile.
     pub profile: Profile,
     /// The profile's single switches the person changed by hand.
@@ -141,6 +144,7 @@ impl Default for Settings {
             microphone: false,
             extra_folders: Vec::new(),
             sandbox_off: false,
+            lists_off: false,
             profile: Profile::automatic(),
             profile_switches: BTreeMap::new(),
             own_presets: Vec::new(),
@@ -359,7 +363,10 @@ impl Settings {
                 self.extra_variables.clear();
             }
             Section::Updates => self.daily_update_check = true,
-            Section::Advanced => self.sandbox_off = false,
+            Section::Advanced => {
+                self.sandbox_off = false;
+                self.lists_off = false;
+            }
             Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
             Section::StartMaximized => self.start_maximized = false,
             Section::Sources => {
@@ -419,6 +426,7 @@ impl Settings {
                 file.extra_folders,
             ),
             sandbox_off: changed(self.sandbox_off, &read.sandbox_off, file.sandbox_off),
+            lists_off: changed(self.lists_off, &read.lists_off, file.lists_off),
             profile: changed(self.profile, &read.profile, file.profile),
             profile_switches: changed_entries(
                 self.profile_switches,

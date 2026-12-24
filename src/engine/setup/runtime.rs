@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use super::inside::Folder;
 use super::{Part, SetupError, on_disk};
 use crate::engine::fetch::Cancel;
+use crate::engine::list::Overrides;
 
 /// A runtime that SixStar brings: the application id a Proton's `toolmanifest.vdf` asks for, umu's
 /// name for it and the folder its archive holds.
@@ -39,8 +40,20 @@ const MADE_FROM: &str = ".sixstar-made-from";
 /// umu's own folder in `UMU_FOLDERS_PATH`.
 const UMU_LOCAL: &str = "umu";
 
-/// The runtime that the Proton in `proton` asks for.
-pub(super) fn required(proton: &Path) -> Result<Known, SetupError> {
+/// The runtime the Proton in `proton` asks for, as the Proton list lets it be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Runtime {
+    /// A runtime SixStar brings, placed into umu's folders from `tools/`.
+    Brought(Known),
+    /// A runtime SixStar does not bring. With the lists off the Proton is tried as it is, with
+    /// whatever runtime is already in umu's folders; without them [`required`] refuses it.
+    Other { appid: Option<String> },
+}
+
+/// The runtime that the Proton in `proton` asks for. With the lists off, a Proton that asks for
+/// a runtime SixStar does not bring is let through to be tried as it is; nothing is downloaded
+/// for it. With them on, it is refused with [`SetupError::OtherRuntime`].
+pub(super) fn required(proton: &Path, overrides: Overrides) -> Result<Runtime, SetupError> {
     let manifest = proton.join(MANIFEST);
     let text = fs::read_to_string(&manifest).map_err(|source| match source.kind() {
         io::ErrorKind::NotFound => SetupError::ProtonGone {
@@ -49,13 +62,20 @@ pub(super) fn required(proton: &Path) -> Result<Known, SetupError> {
         _ => on_disk(&manifest, source),
     })?;
     let appid = appid_in(&text);
-    KNOWN
+    if let Some(known) = KNOWN
         .into_iter()
         .find(|known| Some(known.appid) == appid.as_deref())
-        .ok_or_else(|| SetupError::OtherRuntime {
+    {
+        return Ok(Runtime::Brought(known));
+    }
+    if overrides.lists_off() {
+        Ok(Runtime::Other { appid })
+    } else {
+        Err(SetupError::OtherRuntime {
             proton: proton.to_owned(),
             appid,
         })
+    }
 }
 
 /// The value of `require_tool_appid` in a `toolmanifest.vdf`.

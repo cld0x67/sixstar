@@ -151,6 +151,8 @@ fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
         log: fixture.log.clone(),
         data_folder: fixture.data.clone(),
         graphics: Planned::default(),
+        overrides: sixstar::engine::list::Overrides::strict(),
+        let_through: sixstar::engine::list::LetThrough::default(),
     }
 }
 
