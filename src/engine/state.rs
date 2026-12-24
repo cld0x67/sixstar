@@ -11,6 +11,7 @@
 //! the launcher joins and starts reach the folder through paths those writers returned.
 
 mod folders;
+pub mod history;
 mod instance;
 mod log;
 mod settings;

@@ -36,7 +36,7 @@ use crate::engine::setup::{self, Files};
 use crate::engine::setup::{Host, Kept, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
-use crate::engine::state::{DataFolder, OwnPreset, Profile, RunLog, Settings};
+use crate::engine::state::{DataFolder, OwnPreset, Profile, RunLog, Settings, history};
 use crate::engine::update::Updates;
 use crate::engine::watch::{self, Status};
 use crate::ui::words::{self, Known};
@@ -229,6 +229,8 @@ pub(super) struct Job {
     pub(super) report: Option<Report>,
     /// What the preset the window shows gives larp, with the person's changes; empty for the tools.
     pub(super) preset: Vec<Setting>,
+    /// The preset the window picked when it planned the start, for the run history.
+    pub(super) preset_info: Option<history::PresetInfo>,
     pub(super) updates: Arc<Updates>,
     pub(super) calls: Calls,
     pub(super) log: Arc<Log>,
@@ -379,7 +381,7 @@ impl Job {
         if self.cancel.is_cancelled() {
             return Err(words::setup_error(&SetupError::Cancelled, &self.known()).into());
         }
-        let game = (self.calls.start)(&start, &desktop, told).map_err(|error| Refusal {
+        let mut game = (self.calls.start)(&start, &desktop, told).map_err(|error| Refusal {
             sentence: self.failed(
                 "the start",
                 &error,
@@ -387,6 +389,16 @@ impl Job {
             ),
             cause: Cause::of_start(error),
         })?;
+        let played = history::Played {
+            build: history::BuildInfo::of(&build),
+            preset: self.preset_info.clone(),
+        };
+        let (run, error) =
+            history::begin(&self.data, played, Box::new(history::SystemClock::new()));
+        if let Some(error) = error {
+            (self.log)(&error.to_string());
+        }
+        game.record(run);
         if let Err(error) = session.started() {
             (self.log)(&format!("keeping the version played: {error}"));
         }
@@ -449,13 +461,23 @@ impl Job {
         if self.cancel.is_cancelled() {
             return Err(words::setup_error(&setup::SetupError::Cancelled).into());
         }
-        let game = (self.calls.start)(&start).map_err(|error| Refusal {
+        let mut game = (self.calls.start)(&start).map_err(|error| Refusal {
             sentence: self.failed("the start", &error, words::game_error(&error)),
             cause: match error {
                 launch::StartError::AlreadyRunning => Cause::Running,
                 launch::StartError::File { .. } | launch::StartError::Start(_) => Cause::Start,
             },
         })?;
+        let played = history::Played {
+            build: history::BuildInfo::of(&build),
+            preset: self.preset_info.clone(),
+        };
+        let (run, error) =
+            history::begin(&self.data, played, Box::new(history::SystemClock::new()));
+        if let Some(error) = error {
+            (self.log)(&error.to_string());
+        }
+        game.record(run);
         if let Err(error) = session.started() {
             (self.log)(&format!("keeping the version played: {error}"));
         }

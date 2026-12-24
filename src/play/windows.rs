@@ -13,7 +13,7 @@ use sixstar::engine::hardware::{self, Computer, Needs, Report, Sandbox};
 use sixstar::engine::launch::{self, Holder, Inputs, Start};
 use sixstar::engine::list::{CardMaker, Lists};
 use sixstar::engine::setup::{self, Event, Files, Ready};
-use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State};
+use sixstar::engine::state::{DataFolder, Folders, RunLog, Settings, StartError, State, history};
 use sixstar::engine::update::{Event as UpdateEvent, Updates};
 
 use super::{
@@ -29,9 +29,13 @@ const CHOOSE: &str = "choose the game's folder and exe in SixStar's window first
 /// game runs.
 struct Planned {
     start: Start,
+    /// The data folder the start was made in, claimed.
+    data: DataFolder,
     updates: Updates,
     saves: sixstar::engine::saves::Saves,
     release: sixstar::engine::saves::Build,
+    /// The preset the start was made with, its id and name, for the run history.
+    preset_info: Option<history::PresetInfo>,
     automatic: bool,
     _log: RunLog,
     _state: State,
@@ -53,10 +57,19 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         .saves
         .before(&planned.release, planned.automatic)
         .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
-    let game = planned
+    let mut game = planned
         .start
         .start_for_person(&planned.updates)
         .map_err(|error| error.to_string())?;
+    let played = history::Played {
+        build: history::BuildInfo::of(&planned.release),
+        preset: planned.preset_info.clone(),
+    };
+    let (run, error) = history::begin(&planned.data, played, Box::new(history::SystemClock::new()));
+    if let Some(error) = error {
+        say(&error.to_string());
+    }
+    game.record(run);
     if let Err(error) = session.started() {
         say(&format!("cannot record the version played: {error}"));
     }
@@ -209,7 +222,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
     ready.saves = saves.root();
     let release = sixstar::engine::saves::Build::chosen(&files, &updates);
     let exe = game_exe(&settings, &data)?;
-    let (_, preset) = updates.with_lists(|lists| {
+    let (_, preset_info, preset) = updates.with_lists(|lists| {
         preset(
             lists.current(),
             &settings,
@@ -231,9 +244,11 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
     }
     Ok(Planned {
         start,
+        data,
         updates,
         saves,
         release,
+        preset_info,
         automatic: settings.automatic_backups,
         _log: log,
         _state: state,

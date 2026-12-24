@@ -17,11 +17,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sixstar::engine::saves::Build;
+use sixstar::engine::state::history::{
+    self, BuildInfo, Ending, HistoryError, Played, PresetInfo, Record,
+};
 use sixstar::engine::state::{
     DataFolder, DataFolderError, ExtraFolder, Folders, NamedKind, OwnPreset, Profile, Proton,
     RunLog, SaveError, Section, Settings, SourceError, SourcePart, Sources, StartError, State,
     Unreadable, past_runs,
 };
+use sixstar::engine::watch::{Crash, Summary, Verdict};
+
+#[path = "support/clock.rs"]
+mod clock;
+
+use clock::FakeClock;
 
 fn scratch(name: &str) -> PathBuf {
     let root =
@@ -115,6 +125,17 @@ fn judged_data(root: &Path) -> (State, DataFolder) {
     settings.data_folder = Some(root.join("data"));
     let folders = folders_holding(root, &settings);
     open_judged(&folders).expect("judge the data folder")
+}
+
+/// The data folder `path` of `root`, judged and claimed against a stand-in game. The claim lasts
+/// as long as the returned folder.
+fn claimed_data(root: &Path, path: &Path) -> DataFolder {
+    let mut settings = with_game(root, Settings::default());
+    settings.data_folder = Some(path.to_owned());
+    let folders = folders_holding(root, &settings);
+    let (state, data) = open_judged(&folders).expect("judge the data folder");
+    drop(state);
+    data
 }
 
 fn entries(folder: &Path) -> Vec<String> {
@@ -4165,4 +4186,1198 @@ fn back_to_recommended_of_graphics_clears_changes_and_keeps_own_presets() {
     )
     .expect("parse the saved settings");
     assert_eq!(saved["profile"]["source"], "hardware");
+}
+
+// The play-time record.
+
+/// The history record's file in `data_folder`.
+fn history_file(data_folder: &Path) -> PathBuf {
+    data_folder.join("logs/sixstar-history.json")
+}
+
+/// What a run played, for the record's tests.
+fn played(build: &str, version: &str, preset: Option<(&str, &str)>) -> Played {
+    Played {
+        build: BuildInfo {
+            id: None,
+            name: build.to_owned(),
+            version: version.to_owned(),
+        },
+        preset: preset.map(|(id, name)| PresetInfo {
+            id: Some(id.to_owned()),
+            name: name.to_owned(),
+        }),
+    }
+}
+
+/// What larp counted in a run's world, with the given averages.
+fn frames(average: f64, lowest: f64, video_memory: Option<u64>) -> Summary {
+    Summary {
+        seconds: 10.0,
+        average,
+        lowest,
+        one_percent_low: None,
+        frames: None,
+        video_memory,
+    }
+}
+
+/// Both lock files a running game of `data_folder` holds, released on drop.
+fn hold_game(data_folder: &Path) -> (fs::File, fs::File) {
+    fs::create_dir_all(data_folder).expect("make the data folder");
+    let lock = |name: &str| {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(data_folder.join(name))
+            .expect("open a game's lock");
+        file.try_lock().expect("hold a game's lock");
+        file
+    };
+    (lock("game.lock"), lock("playing.lock"))
+}
+
+/// Blocks the record's temporary file with a folder, so every write of the record fails.
+fn block_history_writes(data_folder: &Path) {
+    let temporary = data_folder.join("logs/sixstar-history.json.tmp");
+    fs::create_dir_all(&temporary).expect("block the temporary file");
+}
+
+/// Takes the block away so writes of the record succeed again.
+fn unblock_history_writes(data_folder: &Path) {
+    fs::remove_dir(data_folder.join("logs/sixstar-history.json.tmp")).expect("unblock the record");
+}
+
+/// One move of the clock in a test of the fallback clock.
+#[derive(Clone, Copy)]
+enum FakeStep {
+    Advance(u64),
+    Sleep(u64),
+    Keep,
+}
+
+/// A case of the fallback clock: its steps and the length they must give.
+struct ClockCase {
+    label: &'static str,
+    steps: &'static [FakeStep],
+    expected: u64,
+}
+
+/// Sessions of one build and version with one preset, and their averages.
+struct SessionCase {
+    build: &'static str,
+    version: &'static str,
+    preset: Option<(&'static str, &'static str)>,
+    averages: &'static [f64],
+}
+
+#[test]
+fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
+    let root = scratch("history-record");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(1_000_000, true);
+    let build = BuildInfo {
+        id: Some("larp-abc".to_owned()),
+        name: "larp".to_owned(),
+        version: "v1.3.1".to_owned(),
+    };
+    let preset = Some(PresetInfo {
+        id: Some("high".to_owned()),
+        name: "High".to_owned(),
+    });
+
+    let (run, error) = history::begin(
+        &data,
+        Played {
+            build: build.clone(),
+            preset: preset.clone(),
+        },
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(90);
+    run.end(&Verdict::Ended, Some(&frames(50.0, 40.0, Some(4000))))
+        .expect("end the first run");
+
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.total(), 90);
+    assert_eq!(record.runs().len(), 1);
+    let first = record.last().expect("the first run");
+    assert_eq!(first.started, 1_000_000);
+    assert_eq!(first.length, 90);
+    assert_eq!(first.ending, Ending::ByItself);
+    assert_eq!(first.build, build);
+    assert_eq!(first.preset, preset);
+    assert_eq!(
+        (first.average, first.lowest, first.video_memory),
+        (Some(50.0), Some(40.0), Some(4000))
+    );
+    assert!(first.has_figures());
+    assert_eq!(record.sessions().count(), 1);
+
+    // A stopped run that never reached its world keeps its seconds and stays out of the sessions.
+    let (run, error) = history::begin(
+        &data,
+        Played {
+            build: build.clone(),
+            preset: None,
+        },
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(30);
+    run.end(&Verdict::Stopped, None)
+        .expect("end the stopped run");
+
+    // A crashed run keeps its full length too.
+    let (run, error) = history::begin(
+        &data,
+        Played {
+            build: build.clone(),
+            preset: preset.clone(),
+        },
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(20);
+    run.end(
+        &Verdict::Crashed(Crash {
+            code: Some(5),
+            line: None,
+            known: None,
+        }),
+        None,
+    )
+    .expect("end the crashed run");
+
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.total(), 140);
+    let endings: Vec<Ending> = record.runs().iter().map(|run| run.ending).collect();
+    assert_eq!(
+        endings,
+        [Ending::ByItself, Ending::Stopped, Ending::Crashed]
+    );
+    let lengths: Vec<u64> = record.runs().iter().map(|run| run.length).collect();
+    assert_eq!(lengths, [90, 30, 20]);
+    let starts: Vec<u64> = record.runs().iter().map(|run| run.started).collect();
+    assert_eq!(starts, [1_000_000, 1_000_090, 1_000_120]);
+    assert_eq!(
+        record.sessions().map(|run| run.started).collect::<Vec<_>>(),
+        [1_000_000],
+        "a run without larp's figures is left out of the sessions"
+    );
+
+    // A second session comes before the first when sessions are listed newest first.
+    let (run, error) = history::begin(
+        &data,
+        Played {
+            build: build.clone(),
+            preset,
+        },
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(10);
+    run.end(&Verdict::Ended, Some(&frames(60.0, 55.0, None)))
+        .expect("end the second session");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(
+        record.sessions().map(|run| run.started).collect::<Vec<_>>(),
+        [1_000_140, 1_000_000],
+        "the newest session comes first"
+    );
+
+    // The file holds the format number, the total and the runs, and none of the person's paths.
+    let bytes = fs::read(history_file(data.path())).expect("read the record file");
+    let file: serde_json::Value = serde_json::from_slice(&bytes).expect("the record as JSON");
+    assert_eq!(file["version"].as_u64(), Some(1));
+    assert_eq!(file["total"].as_u64(), Some(150));
+    assert_eq!(file["runs"].as_array().map(Vec::len), Some(4));
+    let last = &file["runs"][3];
+    assert_eq!(last["started"].as_u64(), Some(1_000_140));
+    assert_eq!(last["length"].as_u64(), Some(10));
+    assert_eq!(last["ending"].as_str(), Some("by_itself"));
+    assert_eq!(last["build"]["name"].as_str(), Some("larp"));
+    assert_eq!(last["build"]["version"].as_str(), Some("v1.3.1"));
+    assert_eq!(last["preset"]["id"].as_str(), Some("high"));
+    assert_eq!(last["preset"]["name"].as_str(), Some("High"));
+    assert_eq!(last["average"].as_f64(), Some(60.0));
+    assert_eq!(last["lowest"].as_f64(), Some(55.0));
+    assert!(last.get("video_memory").is_none());
+    let text = String::from_utf8(bytes).expect("UTF-8");
+    let folder = root.to_str().expect("the test's plain path");
+    assert!(!text.contains(folder), "the record names a path");
+    assert!(
+        !text.contains("repository"),
+        "the record names a repository"
+    );
+
+    // A larp from a person's own repository keeps its name and id, never its link.
+    let repository_larp = Build {
+        id: Some("larp-abc".to_owned()),
+        name: "larp".to_owned(),
+        version: "v1.3.1".to_owned(),
+        repository: Some("https://user@host.invalid/owner/repo".to_owned()),
+    };
+    let info = BuildInfo::of(&repository_larp);
+    assert_eq!(info, build);
+    let json = serde_json::to_string(&info).expect("the build as JSON");
+    assert!(
+        !json.contains("host.invalid") && !json.contains("user") && !json.contains("repository"),
+        "{json}"
+    );
+}
+
+#[test]
+fn the_record_holds_five_hundred_runs_newest_last_and_keeps_dropped_seconds_in_the_total() {
+    let root = scratch("history-cap");
+    let data = claimed_data(&root, &root.join("data"));
+    let logs = data.path().join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    let runs: Vec<serde_json::Value> = (0..500)
+        .map(|index| {
+            serde_json::json!({
+                "started": 1000 + index,
+                "length": 1,
+                "ending": "by_itself",
+                "build": {"name": "larp", "version": "v1.3.1"},
+                "preset": {"id": "high", "name": "High"},
+                "average": 50.0,
+                "lowest": 40.0,
+            })
+        })
+        .collect();
+    let file = serde_json::json!({
+        "version": 1,
+        "total": 500,
+        "runs": runs,
+    });
+    fs::write(
+        history_file(data.path()),
+        serde_json::to_vec(&file).expect("the record as JSON"),
+    )
+    .expect("write a full record");
+
+    let clock = FakeClock::new(1_000_000, true);
+    let (run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("very-high", "Very High"))),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(7);
+    run.end(&Verdict::Ended, None).expect("end the 501st run");
+
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.runs().len(), 500);
+    assert_eq!(record.runs().first().map(|run| run.started), Some(1001));
+    let newest = record.last().expect("the 501st run");
+    assert_eq!((newest.started, newest.length), (1_000_000, 7));
+    assert_eq!(newest.ending, Ending::ByItself);
+    assert_eq!(
+        record.total(),
+        507,
+        "the dropped run's second stays in the total"
+    );
+}
+
+#[test]
+fn each_data_folder_keeps_its_own_history_record() {
+    let root = scratch("history-folders");
+    let one = claimed_data(&root, &root.join("data-one"));
+    let two = claimed_data(&root, &root.join("data-two"));
+    let clock = FakeClock::new(2_000_000, true);
+    let (run, error) = history::begin(
+        &one,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(10);
+    run.end(&Verdict::Ended, Some(&frames(50.0, 40.0, None)))
+        .expect("end in the first folder");
+    let (run, error) = history::begin(
+        &two,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(20);
+    run.end(&Verdict::Stopped, None)
+        .expect("end in the second folder");
+
+    let first = Record::open(&one).expect("open the first folder");
+    assert_eq!(first.total(), 10);
+    assert_eq!(first.runs().len(), 1);
+    assert_eq!(
+        first.last().map(|run| (run.started, run.length)),
+        Some((2_000_000, 10))
+    );
+    let second = Record::open(&two).expect("open the second folder");
+    assert_eq!(second.total(), 20);
+    assert_eq!(second.runs().len(), 1);
+    assert_eq!(
+        second.last().map(|run| (run.started, run.length)),
+        Some((2_000_010, 20))
+    );
+    assert_eq!(second.last().map(|run| run.ending), Some(Ending::Stopped));
+
+    let empty = claimed_data(&root, &root.join("data-empty"));
+    let record = Record::open(&empty).expect("open a folder without a record");
+    assert_eq!(record.total(), 0);
+    assert_eq!(record.runs(), []);
+    assert!(
+        !history_file(empty.path()).exists(),
+        "opening wrote a record"
+    );
+}
+
+#[test]
+fn the_length_runs_only_while_awake_and_a_wall_clock_change_does_not_move_it() {
+    let root = scratch("history-awake");
+    // An hour asleep is not counted.
+    let sleepy = claimed_data(&root, &root.join("sleepy"));
+    let clock = FakeClock::new(3_000_000, true);
+    let (run, error) = history::begin(
+        &sleepy,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(100);
+    clock.sleep(3600);
+    clock.advance(100);
+    run.end(&Verdict::Ended, None).expect("end after sleeping");
+    let record = Record::open(&sleepy).expect("open the sleepy run");
+    let run = record.last().expect("the run");
+    assert_eq!(run.length, 200, "the hour asleep was counted");
+    assert_eq!(run.started, 3_000_000);
+
+    // Setting the wall clock back a day neither shortens the length nor moves the start.
+    let backwards = claimed_data(&root, &root.join("backwards"));
+    let clock = FakeClock::new(3_100_000, true);
+    let (run, error) = history::begin(
+        &backwards,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(50);
+    clock.set_wall(3_013_650);
+    clock.advance(25);
+    run.end(&Verdict::Stopped, None)
+        .expect("end after the clock was set back");
+    let record = Record::open(&backwards).expect("open the run");
+    let run = record.last().expect("the run");
+    assert_eq!(run.length, 75);
+    assert_eq!(run.started, 3_100_000);
+    assert_eq!(record.total(), 75);
+}
+
+#[test]
+fn without_a_clock_that_stops_while_asleep_a_sleep_gap_counts_as_two_minutes() {
+    let root = scratch("history-fallback");
+    let cases = [
+        ClockCase {
+            label: "a wait",
+            steps: &[FakeStep::Advance(100)],
+            expected: 100,
+        },
+        ClockCase {
+            label: "a two minute gap",
+            steps: &[FakeStep::Sleep(120)],
+            expected: 120,
+        },
+        ClockCase {
+            label: "an hour asleep",
+            steps: &[FakeStep::Sleep(3600)],
+            expected: 120,
+        },
+        ClockCase {
+            label: "two looks around an hour asleep",
+            steps: &[
+                FakeStep::Advance(30),
+                FakeStep::Keep,
+                FakeStep::Sleep(3600),
+                FakeStep::Keep,
+                FakeStep::Advance(10),
+            ],
+            expected: 160,
+        },
+    ];
+    for (index, case) in cases.into_iter().enumerate() {
+        let label = case.label;
+        let data = claimed_data(&root, &root.join(format!("case-{index}")));
+        let clock = FakeClock::new(4_000_000, false);
+        let (mut run, error) = history::begin(
+            &data,
+            played("larp", "v1.3.1", None),
+            Box::new(clock.clone()),
+        );
+        assert!(error.is_none(), "{label}: {error:?}");
+        for step in case.steps {
+            match step {
+                FakeStep::Advance(seconds) => clock.advance(*seconds),
+                FakeStep::Sleep(seconds) => clock.sleep(*seconds),
+                FakeStep::Keep => run.keep().expect("keep the run"),
+            }
+        }
+        run.end(&Verdict::Ended, None).expect("end the run");
+        let record = Record::open(&data).expect("open the record");
+        let run = record.last().expect("the run");
+        assert_eq!(run.length, case.expected, "{label}");
+        assert_eq!(record.total(), case.expected, "{label}");
+    }
+
+    // Setting the wall clock back adds no time and loses none.
+    let backwards = claimed_data(&root, &root.join("backwards"));
+    let clock = FakeClock::new(5_000_000, false);
+    let (mut run, error) = history::begin(
+        &backwards,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(50);
+    run.keep().expect("keep before the clock is set back");
+    clock.set_wall(5_000_050 - 86_400);
+    run.keep().expect("keep after the clock is set back");
+    clock.advance(20);
+    run.end(&Verdict::Ended, None)
+        .expect("end after the clock was set back");
+    let record = Record::open(&backwards).expect("open the record");
+    let run = record.last().expect("the run");
+    assert_eq!(run.length, 70);
+    assert_eq!(record.total(), 70);
+}
+
+#[test]
+fn a_running_entry_is_written_at_the_start_and_once_a_minute() {
+    let root = scratch("history-running");
+    let data = claimed_data(&root, &root.join("data"));
+    let _locks = hold_game(data.path());
+    let clock = FakeClock::new(6_000_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("high", "High"))),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.runs().len(), 1);
+    let entry = record.last().expect("the running entry");
+    assert_eq!((entry.length, entry.ending), (0, Ending::Running));
+    assert_eq!(record.total(), 0);
+
+    clock.advance(59);
+    run.keep().expect("keep before the minute");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(
+        record.last().map(|run| run.length),
+        Some(0),
+        "written before a minute"
+    );
+
+    clock.advance(2);
+    run.keep().expect("keep at the minute");
+    let record = Record::open(&data).expect("open the record");
+    let entry = record.last().expect("the running entry");
+    assert_eq!((entry.length, entry.ending), (61, Ending::Running));
+    assert_eq!(record.total(), 61);
+
+    clock.advance(60);
+    run.keep().expect("keep at the next minute");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.last().map(|run| run.length), Some(121));
+    assert_eq!(record.total(), 121);
+
+    clock.advance(4);
+    run.end(&Verdict::Stopped, Some(&frames(60.0, 55.0, None)))
+        .expect("end the run");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.runs().len(), 1);
+    let entry = record.last().expect("the ended entry");
+    assert_eq!((entry.length, entry.ending), (125, Ending::Stopped));
+    assert_eq!((entry.average, entry.lowest), (Some(60.0), Some(55.0)));
+    assert_eq!(record.total(), 125);
+}
+
+#[test]
+fn a_running_entry_without_its_game_lock_is_closed_as_cut_off_once() {
+    let root = scratch("history-cutoff");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(7_000_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("high", "High"))),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(65);
+    run.keep().expect("keep the run");
+    drop(run); // The launcher dies before the game ends.
+
+    // The game still holds the lock: its entry stays running.
+    let locks = hold_game(data.path());
+    let record = Record::open(&data).expect("open while the game runs");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, Ending::Running))
+    );
+    assert_eq!(record.total(), 65);
+    drop(locks);
+
+    // The game ended: the next opening closes the entry at the length it last had.
+    let record = Record::open(&data).expect("open after the game ended");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, Ending::CutOff))
+    );
+    assert_eq!(record.total(), 65);
+    let closed = fs::read(history_file(data.path())).expect("read the closed record");
+
+    // Opening again leaves it as it is, and counts it once.
+    let record = Record::open(&data).expect("open again");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, Ending::CutOff))
+    );
+    assert_eq!(record.total(), 65);
+    assert_eq!(
+        fs::read(history_file(data.path())).expect("read the record"),
+        closed
+    );
+}
+
+#[test]
+fn a_new_run_closes_a_stale_running_entry_before_its_own() {
+    let root = scratch("history-stale");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(8_000_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(70);
+    run.keep().expect("keep the first run");
+    drop(run); // The launcher dies.
+
+    let _locks = hold_game(data.path());
+    clock.advance(5);
+    let (run, error) = history::begin(&data, played("larp", "v1.3.1", None), Box::new(clock));
+    assert!(error.is_none(), "{error:?}");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.runs().len(), 2);
+    assert_eq!(record.runs()[0].ending, Ending::CutOff);
+    assert_eq!(record.runs()[0].length, 70);
+    assert_eq!(
+        (record.runs()[1].length, record.runs()[1].ending),
+        (0, Ending::Running)
+    );
+    assert_eq!(record.total(), 70);
+    drop(run);
+}
+
+#[test]
+fn a_newer_history_format_is_neither_read_nor_written() {
+    let root = scratch("history-newer");
+    let data = claimed_data(&root, &root.join("data"));
+    let logs = data.path().join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    let newer: &[u8] = br#"{"version": 2, "total": 50, "runs": [{"opaque": true}], "future": 1}"#;
+    fs::write(history_file(data.path()), newer).expect("write a newer record");
+
+    assert!(matches!(
+        Record::open(&data),
+        Err(HistoryError::Newer { version: 2 })
+    ));
+    let clock = FakeClock::new(9_000_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("high", "High"))),
+        Box::new(clock.clone()),
+    );
+    assert!(
+        matches!(error, Some(HistoryError::Newer { version: 2 })),
+        "{error:?}"
+    );
+    clock.advance(61);
+    run.keep()
+        .expect("a newer record is left alone after the first refusal");
+    clock.advance(10);
+    run.end(&Verdict::Ended, Some(&frames(60.0, 50.0, Some(100))))
+        .expect("the end leaves it alone");
+    assert_eq!(
+        fs::read(history_file(data.path())).expect("read the record"),
+        newer
+    );
+    assert!(!logs.join("sixstar-history.damaged.json").exists());
+
+    // A newer file that appears while a run goes on stops the writes and is left as it is.
+    let mid = claimed_data(&root, &root.join("mid"));
+    let (mut run, error) = history::begin(
+        &mid,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    fs::write(history_file(mid.path()), newer).expect("replace the record with a newer one");
+    clock.advance(61);
+    assert!(matches!(
+        run.keep(),
+        Err(HistoryError::Newer { version: 2 })
+    ));
+    clock.advance(61);
+    run.keep().expect("left alone after the first refusal");
+    run.end(&Verdict::Ended, None)
+        .expect("left alone at the end");
+    assert_eq!(
+        fs::read(history_file(mid.path())).expect("read the record"),
+        newer
+    );
+    assert!(
+        !mid.path()
+            .join("logs/sixstar-history.damaged.json")
+            .exists()
+    );
+}
+
+#[test]
+fn a_damaged_record_is_moved_aside_and_a_new_one_begins() {
+    let root = scratch("history-damaged");
+    let cases: [(&str, &[u8]); 3] = [
+        ("not json", b"not json {"),
+        ("truncated", br#"{"version": 1, "total": 5, "runs": [{"#),
+        (
+            "wrong type",
+            br#"{"version": 1, "total": "many", "runs": []}"#,
+        ),
+    ];
+    for (label, bytes) in cases {
+        let data = claimed_data(
+            &root,
+            &root.join(format!("data-{}", label.replace(' ', "-"))),
+        );
+        let logs = data.path().join("logs");
+        fs::create_dir_all(&logs).expect("make the logs folder");
+        fs::write(history_file(data.path()), bytes).expect("write a damaged record");
+        fs::write(logs.join("sixstar-history.damaged.json"), b"older").expect("older damaged");
+        let record = Record::open(&data).expect("open a damaged record");
+        assert_eq!(record.total(), 0, "{label}");
+        assert!(record.runs().is_empty(), "{label}");
+        assert_eq!(
+            fs::read(logs.join("sixstar-history.damaged.json")).expect("the damaged file"),
+            bytes,
+            "{label}: the damaged file was not kept, replacing the older one"
+        );
+        assert!(
+            !history_file(data.path()).exists(),
+            "{label}: a new record before a run"
+        );
+        let clock = FakeClock::new(100, true);
+        let (run, error) = history::begin(
+            &data,
+            played("larp", "v1.3.1", Some(("high", "High"))),
+            Box::new(clock),
+        );
+        assert!(error.is_none(), "{label}: {error:?}");
+        run.end(&Verdict::Ended, None).expect("end the new run");
+        let record = Record::open(&data).expect("open the new record");
+        assert_eq!(record.runs().len(), 1, "{label}");
+        assert_eq!(record.last().map(|run| run.ending), Some(Ending::ByItself));
+        assert!(!logs.join("sixstar-history.json.tmp").exists(), "{label}");
+    }
+
+    // An unreadable record: a folder in its place holds no file to read, and is moved aside too.
+    let data = claimed_data(&root, &root.join("data-folder"));
+    let logs = data.path().join("logs");
+    fs::create_dir_all(logs.join("sixstar-history.json/inside"))
+        .expect("a folder in place of the record");
+    fs::write(logs.join("sixstar-history.damaged.json"), b"older").expect("older damaged");
+    let record = Record::open(&data).expect("open an unreadable record");
+    assert_eq!(record.total(), 0);
+    assert_eq!(record.runs(), []);
+    assert!(!history_file(data.path()).exists());
+    assert!(
+        logs.join("sixstar-history.damaged.json").is_dir(),
+        "the unreadable record was not moved aside"
+    );
+    let (run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(FakeClock::new(100, true)),
+    );
+    assert!(error.is_none(), "{error:?}");
+    run.end(&Verdict::Ended, None).expect("end the new run");
+    let record = Record::open(&data).expect("open the new record");
+    assert_eq!(record.runs().len(), 1);
+}
+
+/// A record that cannot be read for a moment is no damaged one: it stays, with the older damaged
+/// copy beside it, and once it can be read again a run counts onto it. A link that leads to itself
+/// stands in for the moment.
+#[cfg(unix)]
+#[test]
+fn a_record_that_cannot_be_read_for_a_moment_is_left_alone() {
+    let root = scratch("history-held");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(100, true);
+    let (run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(50);
+    run.end(&Verdict::Ended, None).expect("end the first run");
+    let file = history_file(data.path());
+    let whole = root.join("whole");
+    let older = data.path().join("logs/sixstar-history.damaged.json");
+    fs::write(&older, b"older").expect("older damaged");
+    fs::rename(&file, &whole).expect("take the record away");
+    std::os::unix::fs::symlink(&file, &file).expect("a link to itself");
+
+    let refused = Record::open(&data);
+    assert!(
+        matches!(&refused, Err(HistoryError::File { path, .. }) if *path == file),
+        "{refused:?}"
+    );
+    let (run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(
+        matches!(error, Some(HistoryError::File { .. })),
+        "{error:?}"
+    );
+    assert!(file.is_symlink(), "the record was moved");
+    assert_eq!(fs::read(&older).expect("the older copy"), b"older");
+
+    fs::rename(&whole, &file).expect("bring the record back");
+    clock.advance(30);
+    run.end(&Verdict::Ended, None).expect("end the second run");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.total(), 80);
+    let lengths: Vec<u64> = record.runs().iter().map(|run| run.length).collect();
+    assert_eq!(lengths, [50, 30]);
+}
+
+#[test]
+fn a_history_write_that_fails_is_reported_and_changes_nothing() {
+    let root = scratch("history-full");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(6_000_000, true);
+    let (old, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(10);
+    old.end(&Verdict::Ended, None).expect("end the old run");
+    let before = fs::read(history_file(data.path())).expect("read the old record");
+
+    block_history_writes(data.path());
+    clock.advance(100);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(
+        matches!(error, Some(HistoryError::File { .. })),
+        "the start's write was not reported: {error:?}"
+    );
+    clock.advance(65);
+    assert!(matches!(run.keep(), Err(HistoryError::File { .. })));
+    clock.advance(5);
+    assert!(matches!(
+        run.end(&Verdict::Stopped, None),
+        Err(HistoryError::File { .. })
+    ));
+    assert_eq!(
+        fs::read(history_file(data.path())).expect("read the record"),
+        before,
+        "a failed write changed the record"
+    );
+    let record = Record::open(&data).expect("open the old record");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(record.total(), 10);
+}
+
+#[test]
+fn a_failed_start_write_is_made_up_later_and_a_failed_end_leaves_a_cut_off_entry() {
+    let root = scratch("history-retry");
+    // A record that could not be written at the start is written at the next minute and the end.
+    let data = claimed_data(&root, &root.join("start-fails"));
+    let clock = FakeClock::new(7_000_000, true);
+    block_history_writes(data.path());
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("high", "High"))),
+        Box::new(clock.clone()),
+    );
+    assert!(
+        matches!(error, Some(HistoryError::File { .. })),
+        "{error:?}"
+    );
+    unblock_history_writes(data.path());
+    clock.advance(70);
+    run.keep().expect("the next minute writes the entry");
+    let locks = hold_game(data.path());
+    let record = Record::open(&data).expect("open the running record");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((70, Ending::Running))
+    );
+    assert_eq!(record.total(), 70);
+    drop(locks);
+    clock.advance(20);
+    run.end(
+        &Verdict::Crashed(Crash {
+            code: None,
+            line: None,
+            known: None,
+        }),
+        Some(&frames(30.0, 20.0, None)),
+    )
+    .expect("the end writes the whole run");
+    let record = Record::open(&data).expect("open the record");
+    let run = record.last().expect("the run");
+    assert_eq!((run.length, run.ending), (90, Ending::Crashed));
+    assert_eq!((run.average, run.lowest), (Some(30.0), Some(20.0)));
+    assert_eq!(record.total(), 90);
+
+    // A record whose end cannot be written keeps the last entry, closed as cut off later.
+    let data = claimed_data(&root, &root.join("end-fails"));
+    let clock = FakeClock::new(8_000_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(70);
+    run.keep().expect("keep the run");
+    block_history_writes(data.path());
+    clock.advance(30);
+    assert!(matches!(
+        run.end(&Verdict::Ended, Some(&frames(60.0, 50.0, Some(100)))),
+        Err(HistoryError::File { .. })
+    ));
+    unblock_history_writes(data.path());
+    let record = Record::open(&data).expect("open the record");
+    let run = record.last().expect("the last entry");
+    assert_eq!(run.length, 70, "the length last written");
+    assert_eq!(run.ending, Ending::CutOff);
+    assert_eq!(run.average, None);
+    assert_eq!(record.total(), 70);
+}
+
+#[test]
+fn the_comparison_groups_by_build_version_and_preset_and_compares_disjoint_ranges_of_three() {
+    let root = scratch("history-comparison");
+    let data = claimed_data(&root, &root.join("data"));
+    let clock = FakeClock::new(9_000_000, true);
+    let high = Some(("high", "High"));
+    let very_high = Some(("very-high", "Very High"));
+    let low = Some(("low", "Low"));
+    let balanced = Some(("balanced", "Balanced"));
+    let cases = [
+        SessionCase {
+            build: "larp",
+            version: "v1.3.1",
+            preset: high,
+            averages: &[50.0, 52.0, 100.0],
+        },
+        SessionCase {
+            build: "larp",
+            version: "v1.3.1",
+            preset: very_high,
+            averages: &[120.0, 130.0, 140.0],
+        },
+        SessionCase {
+            build: "larp",
+            version: "v1.3.2",
+            preset: high,
+            averages: &[200.0, 210.0, 220.0],
+        },
+        SessionCase {
+            build: "larp",
+            version: "v1.3.1",
+            preset: low,
+            averages: &[300.0, 310.0],
+        },
+        SessionCase {
+            build: "larp",
+            version: "v1.3.1",
+            preset: balanced,
+            averages: &[100.0, 101.0, 102.0],
+        },
+    ];
+    for case in cases {
+        for &average in case.averages {
+            let (run, error) = history::begin(
+                &data,
+                played(case.build, case.version, case.preset),
+                Box::new(clock.clone()),
+            );
+            assert!(error.is_none(), "{error:?}");
+            clock.advance(10);
+            run.end(&Verdict::Ended, Some(&frames(average, average - 5.0, None)))
+                .expect("end the session");
+        }
+    }
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.runs().len(), 14);
+    assert_eq!(record.total(), 140);
+    let starts: Vec<u64> = record.sessions().map(|run| run.started).collect();
+    assert!(
+        starts.windows(2).all(|pair| pair[0] > pair[1]),
+        "sessions are not newest first: {starts:?}"
+    );
+    let comparison = record.comparison();
+    assert_eq!(comparison.groups.len(), 5);
+    let index = |version: &str, choice: Option<(&str, &str)>| -> usize {
+        let wanted = choice.map(|(id, name)| PresetInfo {
+            id: Some(id.to_owned()),
+            name: name.to_owned(),
+        });
+        comparison
+            .groups
+            .iter()
+            .position(|group| {
+                group.build_name == "larp"
+                    && group.build_version == version
+                    && group.preset == wanted
+            })
+            .expect("the group")
+    };
+    let a = index("v1.3.1", high);
+    let b = index("v1.3.1", very_high);
+    let c = index("v1.3.2", high);
+    let d = index("v1.3.1", low);
+    let e = index("v1.3.1", balanced);
+    let check = |at: usize, count: usize, lowest: f64, highest: f64, middle: f64| {
+        let group = &comparison.groups[at];
+        assert_eq!(group.count, count);
+        assert_eq!(group.lowest, lowest);
+        assert_eq!(group.highest, highest);
+        assert_eq!(group.middle, middle);
+    };
+    check(a, 3, 50.0, 100.0, 52.0);
+    check(b, 3, 120.0, 140.0, 130.0);
+    check(c, 3, 200.0, 220.0, 210.0);
+    check(d, 2, 300.0, 310.0, 305.0);
+    check(e, 3, 100.0, 102.0, 101.0);
+
+    // A vs E touches at 100; D has only two sessions; B and C share only the build name, and A
+    // and C differ only in the build's version: none of those is compared.
+    let mut differences: Vec<(usize, usize, f64)> = comparison
+        .differences
+        .iter()
+        .map(|difference| (difference.faster, difference.slower, difference.gap))
+        .collect();
+    differences.sort_by_key(|&(faster, slower, _)| (faster, slower));
+    let mut expected = vec![(b, a, 78.0), (c, a, 158.0), (b, e, 29.0)];
+    expected.sort_by_key(|&(faster, slower, _)| (faster, slower));
+    assert_eq!(differences, expected);
+}
+
+/// The record is renamed over the old one, never written through a link a person's file sits
+/// behind; a valid record behind a link is read as it is.
+#[cfg(unix)]
+#[test]
+fn the_history_record_is_never_written_through_a_link() {
+    let root = scratch("history-link");
+    let data = claimed_data(&root, &root.join("data"));
+    let logs = data.path().join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    let precious = root.join("precious.json");
+    let content = br#"{"version": 1, "total": 5, "runs": []}"#;
+    fs::write(&precious, content).expect("write the person's file");
+    symlink(&precious, logs.join("sixstar-history.json")).expect("link the record to it");
+
+    let record = Record::open(&data).expect("open through the link");
+    assert_eq!(
+        record.total(),
+        5,
+        "a valid record behind a link is read as it is"
+    );
+    let clock = FakeClock::new(10, true);
+    let (run, error) = history::begin(&data, played("larp", "v1.3.1", None), Box::new(clock));
+    assert!(error.is_none(), "{error:?}");
+    run.end(&Verdict::Ended, None).expect("end the run");
+    assert_eq!(
+        fs::read(&precious).expect("the person's file"),
+        content,
+        "the record was written through the link"
+    );
+    let meta = fs::symlink_metadata(logs.join("sixstar-history.json")).expect("the record");
+    assert!(
+        !meta.file_type().is_symlink(),
+        "the link stayed in place of the record"
+    );
+    let record = Record::open(&data).expect("open the new record");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(record.total(), 5);
+}
+
+// Windows refuses to rename a folder while the claim's lock file is open in it.
+/// The record writes only into the data folder it claims: a folder swapped at the same path or a
+/// drive gone from it gets no `logs/`, no new record and no damaged file moved aside, and the real
+/// folder's record stays as it was left.
+#[cfg(unix)]
+#[test]
+fn the_record_writes_nothing_into_another_folder_at_the_path() {
+    // Another folder lies at the path when the run ends, holding a damaged record of its own.
+    let root = scratch("history-swapped");
+    let data = claimed_data(&root, &root.join("data"));
+    let old = root.join("original");
+    let clock = FakeClock::new(1_200_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("high", "High"))),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    clock.advance(65);
+    run.keep().expect("keep the run");
+    fs::rename(data.path(), &old).expect("move the data folder away");
+    let new_logs = data.path().join("logs");
+    fs::create_dir_all(&new_logs).expect("the swapped-in folder's logs");
+    let other_record: &[u8] = b"not a record {";
+    let other_older: &[u8] = b"other older";
+    fs::write(new_logs.join("sixstar-history.json"), other_record).expect("the other damaged file");
+    fs::write(new_logs.join("sixstar-history.damaged.json"), other_older)
+        .expect("the other older damaged file");
+    let opened = Record::open(&data);
+    assert!(
+        matches!(opened, Err(HistoryError::Changed { .. })),
+        "another folder was read: {opened:?}"
+    );
+    assert_eq!(
+        fs::read(new_logs.join("sixstar-history.json")).expect("the other damaged file"),
+        other_record,
+        "another folder had its damaged record moved aside"
+    );
+    assert_eq!(
+        fs::read(new_logs.join("sixstar-history.damaged.json")).expect("the other damaged file"),
+        other_older,
+        "another folder had its damaged record replaced"
+    );
+    assert!(!new_logs.join("sixstar-history.json.tmp").exists());
+    clock.advance(60);
+    let ended = run.end(&Verdict::Ended, Some(&frames(60.0, 50.0, None)));
+    assert!(
+        matches!(ended, Err(HistoryError::Changed { .. })),
+        "the end wrote into another folder: {ended:?}"
+    );
+    assert_eq!(
+        fs::read(new_logs.join("sixstar-history.json")).expect("the other damaged file"),
+        other_record,
+        "the end wrote a record into another folder"
+    );
+    assert!(!new_logs.join("sixstar-history.json.tmp").exists());
+    drop(data);
+    let moved = claimed_data(&root, &old);
+    let record = Record::open(&moved).expect("open the moved folder");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, Ending::CutOff)),
+        "the real folder's entry kept its last written length and was closed once"
+    );
+    assert_eq!(record.total(), 65);
+
+    // Nothing lies at the path any more: neither the end nor an opening makes a folder there.
+    let root = scratch("history-gone");
+    let data = claimed_data(&root, &root.join("data"));
+    let pulled = root.join("pulled");
+    let clock = FakeClock::new(1_300_000, true);
+    let (run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", None),
+        Box::new(clock.clone()),
+    );
+    assert!(error.is_none(), "{error:?}");
+    fs::rename(data.path(), &pulled).expect("the drive leaves");
+    clock.advance(30);
+    let ended = run.end(&Verdict::Stopped, None);
+    assert!(
+        matches!(ended, Err(HistoryError::Changed { .. })),
+        "the end wrote where the drive had been: {ended:?}"
+    );
+    assert!(
+        !data.path().exists(),
+        "the end made a folder where the drive had been"
+    );
+    assert!(matches!(
+        Record::open(&data),
+        Err(HistoryError::Changed { .. })
+    ));
+    assert!(
+        !data.path().exists(),
+        "opening made a folder where the drive had been"
+    );
+}
+
+/// A record renamed into place before its folder's own flush fails is still written: the run is
+/// one entry brought up to date in place, never closed and added again with its whole length.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_renamed_before_its_folders_flush_fails_is_written_once() {
+    let root = scratch("history-unflushed");
+    let data_path = root.join("data");
+    let logs = data_path.join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    // A folder its owner can write in but not open for a flush: the rename lands, the flush fails.
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o300))
+        .expect("a logs folder that cannot be opened for its flush");
+    let data = claimed_data(&root, &data_path);
+    let clock = FakeClock::new(1_400_000, true);
+    let (mut run, error) = history::begin(
+        &data,
+        played("larp", "v1.3.1", Some(("high", "High"))),
+        Box::new(clock.clone()),
+    );
+    let started = matches!(error, Some(HistoryError::File { .. }));
+    clock.advance(60);
+    let kept = matches!(run.keep(), Err(HistoryError::File { .. }));
+    clock.advance(60);
+    let kept_again = matches!(run.keep(), Err(HistoryError::File { .. }));
+    clock.advance(30);
+    let ended = matches!(
+        run.end(&Verdict::Ended, Some(&frames(60.0, 50.0, Some(100)))),
+        Err(HistoryError::File { .. })
+    );
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o700))
+        .expect("let the folder be opened again");
+    assert!(started, "the start's flush failure was not reported");
+    assert!(kept, "the first minute's flush failure was not reported");
+    assert!(
+        kept_again,
+        "the second minute's flush failure was not reported"
+    );
+    assert!(ended, "the end's flush failure was not reported");
+    let record = Record::open(&data).expect("open the record");
+    assert_eq!(record.runs().len(), 1, "the run was added more than once");
+    let run = record.last().expect("the run");
+    assert_eq!((run.length, run.ending), (150, Ending::ByItself));
+    assert_eq!(
+        (run.average, run.lowest, run.video_memory),
+        (Some(60.0), Some(50.0), Some(100))
+    );
+    assert_eq!(record.total(), 150, "the length was counted more than once");
+    assert_eq!(record.sessions().count(), 1);
 }

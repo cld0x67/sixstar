@@ -752,10 +752,21 @@ mod windows {
             })
             .expect("one start of this test");
         let check = nvidia_check(Vec::new());
+        // Changing the console of the very-high preset hides which preset the settings alone
+        // would fit: the run keeps the preset the window picked.
+        let home = Home::new("windows-start");
+        let game = home.game_folder("my-game");
+        let exe = home.exe("my-game/sleep-game.exe");
+        let mut kept = Settings::default();
+        kept.game_folder = Some(game);
+        kept.game_exe = Some(exe);
+        kept.profile_switches
+            .insert("--console".to_owned(), "series-s".to_owned());
+        kept.save(&home.folders().config)
+            .expect("save the game's paths");
         // `sleep` in the exe's name keeps the probe running until it is ended.
-        let (home, mut run) = ready_to_play(
-            "windows-start",
-            "sleep-game.exe",
+        let mut run = Run::start_with(
+            &home,
             &check,
             Setup {
                 prepare: ready_at_once,
@@ -763,6 +774,7 @@ mod windows {
                 ..Setup::default()
             },
         );
+        run.until("ready to play", |screen| screen.stage == Stage::Ready);
         let slot = home
             .folders()
             .data
@@ -797,9 +809,27 @@ mod windows {
         });
         assert_eq!(screen.stage, Stage::Stopped);
         drop(run);
-        // The saves were copied before the first start of this version and after the game.
+        // The window's Play recorded its run in the data folder's history.
         let mut state = State::open(home.folders()).expect("the folders are let go");
         let data = state.judge().expect("the data folder");
+        let record =
+            sixstar::engine::state::history::Record::open(&data).expect("open the history");
+        assert_eq!(record.runs().len(), 1);
+        let recorded = record.last().expect("the run");
+        assert_eq!(
+            recorded.ending,
+            sixstar::engine::state::history::Ending::Stopped
+        );
+        assert_eq!(recorded.build.name, "larp");
+        assert_eq!(
+            recorded.preset,
+            Some(sixstar::engine::state::history::PresetInfo {
+                id: Some("very-high".to_owned()),
+                name: "Very High".to_owned(),
+            }),
+            "the preset the window picked on the card the check found, even with the console changed"
+        );
+        // The saves were copied before the first start of this version and after the game.
         let kept = Saves::open(data, state.settings()).expect("the saves");
         let kinds: Vec<_> = kept
             .list()
