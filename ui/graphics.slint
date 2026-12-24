@@ -55,7 +55,7 @@ export struct GraphicsRowView {
 /// A box that keeps only the rows in view: its repeated children are rows of one height, laid out
 /// by the runtime, and the rows that leave the view are let go. Drag its bar or turn the wheel to
 /// scroll; the keyboard's row is brought wholly into view by `reveal`.
-component ListView inherits Rectangle {
+export component ListView inherits Rectangle {
     /// Its page is in front, so the keyboard's moves are its own.
     in property <bool> active;
     /// What its rows show past its left and right edges, so that a focused control's ring at one

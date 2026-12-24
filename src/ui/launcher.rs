@@ -22,6 +22,7 @@ mod builds;
 mod changes;
 #[cfg(any(target_os = "linux", windows))]
 mod crash;
+mod history;
 #[cfg(target_os = "linux")]
 mod mods;
 #[cfg(any(target_os = "linux", windows))]
@@ -83,7 +84,7 @@ use crate::engine::setup::{self, Files, Ready, SetupError};
 use crate::engine::state::Proton;
 use crate::engine::state::{
     self, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Profile, Section as Part,
-    Settings, StartError, State, history,
+    Settings, StartError, State,
 };
 use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
@@ -93,7 +94,7 @@ use crate::engine::watch::{Status, Verdict};
 use crate::ui::screen::Elevate;
 use crate::ui::screen::{
     self as shown, Access, Choice, Event, FolderBox, LogLines, LogText, Match, More, Origin, Page,
-    Platform, ProtonSwitch, Readiness, Run, Screen, Section, Slot, Spot, Stage, Variable, Which,
+    Platform, ProtonSwitch, Readiness, Screen, Section, Slot, Spot, Stage, Variable, Which,
 };
 #[cfg(any(target_os = "linux", windows))]
 use crate::ui::screen::{Getting, Phase, Progress, Running, Step};
@@ -527,6 +528,11 @@ enum Message {
     PageShown,
     /// The text of a log, by the number of the read; `None` where it could not be read.
     LogRead(u64, Option<LogLines>),
+    /// The report of the opened session, by the number of the open: its text, its ZIP and whether
+    /// its own log is still kept; `None` where it could not be made.
+    ReportOpened(u64, Option<(String, Vec<u8>, bool)>),
+    /// Where SAVE put the report, by the number of the save.
+    ReportSaved(u64, Result<PathBuf, io::Error>),
     /// The installed Protons the picker lists after the tested one.
     #[cfg(target_os = "linux")]
     Protons(Vec<Build>),
@@ -852,10 +858,20 @@ struct Worker {
     held: Vec<(setup::Part, u64)>,
     /// The list in use where no update thread could start, which else holds it.
     lists: Option<Lists>,
-    /// The run logs on the Logs page, in its order.
-    runs: Vec<PathBuf>,
+    /// The Logs page's rows, in its order, with where each one's log and record lie.
+    rows: Vec<crate::ui::history::Row>,
     /// Counts the reads of a log; only the last one's text is shown.
     log_read: u64,
+    /// The data folder's run record, as last read for Play's strip and the Logs page.
+    history: Option<state::history::Record>,
+    /// The opened session's report ZIP, as made beside the window.
+    report_zip: Option<Vec<u8>>,
+    /// Counts the opens of a session's report; only the last answer is taken.
+    report_open: u64,
+    /// Counts the saves of a report; only the last answer is taken.
+    report_save: u64,
+    /// Counts the copies of an opened report put on the clipboard.
+    report_copies: i32,
     /// The sandbox switch the last check that started was asked with.
     #[cfg(target_os = "linux")]
     checked_sandbox_off: Option<bool>,
@@ -1354,8 +1370,13 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             held: Vec::new(),
             lists: None,
-            runs: Vec::new(),
+            rows: Vec::new(),
             log_read: 0,
+            history: None,
+            report_zip: None,
+            report_open: 0,
+            report_save: 0,
+            report_copies: 0,
             #[cfg(target_os = "linux")]
             checked_sandbox_off: None,
             #[cfg(target_os = "linux")]
@@ -1515,6 +1536,8 @@ impl Worker {
                         self.screen.logs.text = lines.map_or(LogText::Unreadable, LogText::Read);
                     }
                 }
+                Message::ReportOpened(number, built) => self.report_opened(number, built),
+                Message::ReportSaved(number, result) => self.report_saved(number, result),
                 #[cfg(target_os = "linux")]
                 Message::Protons(builds) => {
                     self.protons = builds;
@@ -2227,7 +2250,11 @@ impl Worker {
             #[cfg(any(target_os = "linux", windows))]
             Event::Saves(request, action) => self.save_action(request, action),
             Event::OpenLogs => self.open(Page::Logs),
-            Event::PickLog(index) => self.read_log(index),
+            Event::PickGame(index) => self.choose_row(index),
+            Event::ShowLog => self.show_log(),
+            Event::ShowReport => self.show_report(),
+            Event::ToggleCompare => self.toggle_compare(),
+            Event::SaveReport => self.ask_save_report(),
             #[cfg(any(target_os = "linux", windows))]
             Event::ClearStorage(part) => self.storage_clear(part),
             #[cfg(any(target_os = "linux", windows))]
@@ -2367,8 +2394,11 @@ impl Worker {
             Event::PickProfile(index) => self.pick_profile(index),
             #[cfg(any(target_os = "linux", windows))]
             Event::ApplyFix => self.apply_fix(),
-            #[cfg(any(target_os = "linux", windows))]
-            Event::CopyReport => self.copy_report(),
+            Event::CopyReport => {
+                #[cfg(any(target_os = "linux", windows))]
+                self.copy_report();
+                self.copy_session_report();
+            }
             #[cfg(any(target_os = "linux", windows))]
             Event::OpenFullLog => self.open_full_log(),
             #[cfg(any(target_os = "linux", windows))]
@@ -2442,7 +2472,6 @@ impl Worker {
             Event::PickProfile(_)
             | Event::Saves(..)
             | Event::ApplyFix
-            | Event::CopyReport
             | Event::OpenFullLog
             | Event::PickProton(_)
             | Event::ResetWindowsFolder
@@ -2507,6 +2536,11 @@ impl Worker {
         self.screen.page = page;
         if page == Page::Logs {
             self.list_logs();
+        } else {
+            // A game's report stands while its page is in front; coming back opens a fresh one.
+            self.screen.logs.report = shown::Report::default();
+            self.screen.logs.comparing = false;
+            self.report_zip = None;
         }
     }
 
@@ -2827,11 +2861,14 @@ impl Worker {
         &self,
         files: &Files,
         updates: &Updates,
-    ) -> (Vec<Setting>, Option<history::PresetInfo>, crash::Run) {
+    ) -> (Vec<Setting>, Option<state::history::PresetInfo>, crash::Run) {
         let computer = self.computer();
         let (preset_info, launch) = updates.with_lists(|lists| {
             let (chosen, launch) = preset::for_start(Some(lists.current()), &computer, &self.more);
-            (history::PresetInfo::from_chosen(chosen.as_ref()), launch)
+            (
+                state::history::PresetInfo::from_chosen(chosen.as_ref()),
+                launch,
+            )
         });
         let preset = launch
             .settings
@@ -3152,7 +3189,6 @@ impl Worker {
                 let left_out = job.started.as_mut().map(|started| &mut started.left_out);
                 let left_out = left_out.map_or_default(std::mem::take);
                 let crash = run.and_then(|run| self.crashed(run, &outcome));
-                self.screen.last_game = words::last_start(outcome.ran.as_ref(), &left_out);
                 let stage = match outcome.ending.verdict {
                     #[cfg(target_os = "linux")]
                     Verdict::Stopped => match &outcome.breach {
@@ -3172,6 +3208,18 @@ impl Worker {
                     no_backup: backup.as_ref().err().cloned(),
                 };
                 self.ended(ending, backup.unwrap_or_else(Some));
+                // The run's entry is ended on disk now: the strip takes the new total and the
+                // length in front of how the game ran, while the ending is kept.
+                self.refresh_history();
+                if self.after.is_some() {
+                    let length = self
+                        .history
+                        .as_ref()
+                        .and_then(state::history::Record::last)
+                        .map(|run| run.length);
+                    self.screen.last_game =
+                        words::last_start(length, outcome.ran.as_ref(), &left_out);
+                }
             }
             Told::Failed(Refusal { sentence, cause }) => {
                 let kind = job.kind;
@@ -3628,6 +3676,11 @@ impl Worker {
                 self.adopt(state);
                 self.state_problem = None;
                 self.data_folder_problem = None;
+                // The play time and sessions of the folder left go; the next judge reads the new
+                // one's record.
+                self.history = None;
+                self.show_history();
+                self.sync_logs();
                 self.cancel_launcher();
                 // Bytes a download held and what the last check counted belong to the old folder.
                 #[cfg(any(target_os = "linux", windows))]
@@ -3665,56 +3718,6 @@ impl Worker {
     )]
     fn held_data(&self, _chosen: &Path) -> Option<&DataFolder> {
         None
-    }
-
-    /// Lists the run logs and reads the newest.
-    fn list_logs(&mut self) {
-        // Without a home folder there is no data folder to look in.
-        let runs = match self.data_folder().map(|folder| state::past_runs(&folder)) {
-            None => Vec::new(),
-            Some(Ok(runs)) => runs,
-            Some(Err(error)) => {
-                self.log("the run logs", &error);
-                Vec::new()
-            }
-        };
-        self.screen.logs.runs = runs
-            .iter()
-            .map(|run| Run {
-                started: run.started,
-                // Nothing records how a run ended yet.
-                ending: None,
-            })
-            .collect();
-        self.runs = runs.into_iter().map(|run| run.path).collect();
-        self.read_log(0);
-    }
-
-    /// Reads the log at `index` of the list beside the window, and shows it once it is read.
-    fn read_log(&mut self, index: usize) {
-        self.log_read = self.log_read.wrapping_add(1);
-        let Some(path) = self.runs.get(index).cloned() else {
-            self.screen.logs.chosen = 0;
-            self.screen.logs.text = LogText::None;
-            return;
-        };
-        self.screen.logs.chosen = index;
-        self.screen.logs.text = LogText::Reading;
-        let (read, sender, log) = (
-            self.log_read,
-            self.sender.clone(),
-            Arc::clone(&self.parts.log),
-        );
-        self.spawn("log reader", move || {
-            let lines = match log_end(&path) {
-                Ok(text) => Some(LogLines::new(text)),
-                Err(error) => {
-                    log(&format!("reading {}: {error}", path.display()));
-                    None
-                }
-            };
-            deliver(&sender, Message::LogRead(read, lines));
-        });
     }
 
     /// The data folder in use, or while the settings are not open, as during a game started outside
@@ -4135,7 +4138,11 @@ impl Worker {
         let now = match choice {
             Choice::Slot(which) => self.slot(which).beneath().path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
-            Choice::ModFile | Choice::ModFolder | Choice::ExportSave | Choice::SettingsFile => None,
+            Choice::ModFile
+            | Choice::ModFolder
+            | Choice::ExportSave
+            | Choice::ReportSave
+            | Choice::SettingsFile => None,
             Choice::ExtraFolder => self
                 .more
                 .extra_folders
@@ -4166,6 +4173,7 @@ impl Worker {
             (Choice::ExtraFolder, Ok(Some(path))) => self.take_folder(FolderBox::Extra, path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::ExportSave, Ok(Some(path))) => self.start_export(path),
+            (Choice::ReportSave, Ok(Some(path))) => self.start_save_report(path),
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Ok(Some(path))) => self.start_import(path),
             (Choice::Slot(which), Err(error)) => {
@@ -4183,6 +4191,10 @@ impl Worker {
                 self.graphics_form = Some(shown::GraphicsForm::ExportPath {
                     why: self.unopened_chooser(&error),
                 });
+            }
+            (Choice::ReportSave, Err(error)) => {
+                self.log("the desktop's window to save in", &error);
+                self.report_dialog_failed();
             }
             #[cfg(any(target_os = "linux", windows))]
             (Choice::SettingsFile, Err(error)) => {
@@ -4798,7 +4810,15 @@ impl Worker {
             }
             words::start_error(&error, self.parts.home.as_deref())
         });
+        let judged_ok = verdict.is_ok();
         self.judged = Some((judgement, verdict));
+        if judged_ok {
+            self.refresh_history();
+        } else {
+            self.history = None;
+            self.show_history();
+            self.sync_logs();
+        }
     }
 
     /// While no game is judged here, looks whether another launcher holds the data folder: the
@@ -5005,32 +5025,9 @@ fn switch_option(settings: &mut Settings, name: &str, on: bool) {
     }
 }
 
-/// The text of a log, or its last part where it is longer than the window holds: from the first
-/// line that starts in that part, or all of it where no line starts there.
+/// The text of a log, or its last part where it is longer than the window holds.
 fn log_end(path: &Path) -> io::Result<String> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    let mut file = std::fs::File::open(path)?;
-    let length = file.metadata()?.len();
-    let skipped = length.saturating_sub(LOG_SHOWN);
-    // With the byte before the part shown, which says whether a line starts right at that part.
-    let from = skipped.saturating_sub(1);
-    file.seek(SeekFrom::Start(from))?;
-    let mut bytes = Vec::new();
-    file.take(LOG_SHOWN + (skipped - from))
-        .read_to_end(&mut bytes)?;
-    // Up to the first line end, a line cut off, unless nothing follows that end: then the part
-    // shown, without the byte before it.
-    if skipped > 0 {
-        let first_line = bytes
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .filter(|&at| at + 1 < bytes.len())
-            .map_or(1, |at| at + 1);
-        bytes.drain(..first_line);
-    }
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+    state::log_tail(path, LOG_SHOWN)
 }
 
 /// The path a box was left with. A text that is still the one the box began with names the path it

@@ -1566,6 +1566,7 @@ fn recorded_larp(preset: Option<(&str, &str)>) -> history::Played {
             id: Some(id.to_owned()),
             name: name.to_owned(),
         }),
+        log: None,
     }
 }
 

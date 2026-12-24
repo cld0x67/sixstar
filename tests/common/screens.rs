@@ -6,13 +6,15 @@ use std::time::{Duration, SystemTime};
 
 use sixstar::engine::list::{CardMaker, Lists, Overrides, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
+use sixstar::engine::state::history;
 use sixstar::engine::update::LauncherOffer;
 use sixstar::ui::{
-    AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
-    LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
-    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section,
-    Slot, SourceKind, SourceRow, SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild,
-    StorageKind, StorageLine, StoragePage, StoragePart, UpdateSettings, WindowSettings,
+    AdvancedSettings, CrashNews, ExtraFolder, FolderSettings, Game, Getting, GraphicsSettings,
+    Group, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
+    PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Report, ReportState,
+    ReportView, Running, Screen, Section, Slot, SourceKind, SourceRow, SourceSettings, Stage,
+    SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine, StoragePage, StoragePart,
+    UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.
@@ -217,8 +219,8 @@ pub(crate) fn offered() -> Screen {
         problem: None,
     }];
     screen.last_game = Some(
-        "Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. Generated frames \
-         excluded."
+        "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
+         frames excluded."
             .into(),
     );
     screen
@@ -670,28 +672,297 @@ pub(crate) fn steam_one_failed() -> SteamPage {
     }
 }
 
-/// Logs, with three starts of the game, the newest chosen.
+/// Play with one short run recorded: 42 minutes in all, last played 2 hours ago.
+pub(crate) fn short_run(now: SystemTime) -> Screen {
+    Screen {
+        play_time: Some(PlayTime {
+            total: 42 * 60,
+            last: now
+                .checked_sub(Duration::from_mins(122))
+                .expect("a time after 1970"),
+        }),
+        ..found()
+    }
+}
+
+/// Play with a long total: 14 h 22 min in all, last played 2 days ago.
+pub(crate) fn long_total(now: SystemTime) -> Screen {
+    Screen {
+        play_time: Some(PlayTime {
+            total: 14 * 3600 + 22 * 60,
+            last: now
+                .checked_sub(Duration::from_mins(2882))
+                .expect("a time after 1970"),
+        }),
+        ..found()
+    }
+}
+
+/// Play after a game: the long total and the after-game line with the run's length in front.
+pub(crate) fn after_game(now: SystemTime) -> Screen {
+    Screen {
+        last_game: Some(
+            "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. \
+             Generated frames excluded."
+                .into(),
+        ),
+        ..long_total(now)
+    }
+}
+
+/// Logs, with three games played, the newest chosen and its log open.
 pub(crate) fn logs(now: SystemTime) -> Screen {
-    let run = |hours_ago: u64, ending| Run {
-        started: now
-            .checked_sub(Duration::from_secs(hours_ago * 3600 + 120))
-            .expect("a time after 1970"),
-        ending,
-    };
     let text = (1..=60)
         .map(|line| format!("00:14:{:02} game   line {line}\n", line % 60))
         .collect::<String>();
     Screen {
         page: Page::Logs,
         logs: Logs {
-            runs: vec![
-                run(0, Some(Ending::Crashed)),
-                run(3, Some(Ending::Stopped)),
-                run(50, Some(Ending::Closed)),
+            games: vec![
+                game(
+                    now,
+                    0,
+                    "larp",
+                    "v1.3.0",
+                    Some("High"),
+                    Some(14 * 60),
+                    Some(60),
+                    Some(52),
+                    Some("9.4\u{a0}GB"),
+                    Some(history::Ending::Crashed),
+                    true,
+                ),
+                game(
+                    now,
+                    3,
+                    "larp",
+                    "v1.3.0",
+                    Some("Balanced"),
+                    Some(22 * 60),
+                    Some(48),
+                    Some(30),
+                    Some("4.2\u{a0}GB"),
+                    Some(history::Ending::Stopped),
+                    true,
+                ),
+                game(
+                    now,
+                    50,
+                    "larp",
+                    "v1.3.0",
+                    Some("High"),
+                    Some(50 * 60),
+                    Some(61),
+                    Some(43),
+                    Some("9.4\u{a0}GB"),
+                    Some(history::Ending::Stopped),
+                    true,
+                ),
             ],
             chosen: 0,
             text: LogText::Read(LogLines::new(text)),
+            ..Logs::default()
         },
         ..found()
     }
+}
+
+/// Logs before any game was played.
+pub(crate) fn logs_none() -> Screen {
+    Screen {
+        page: Page::Logs,
+        logs: Logs::default(),
+        ..found()
+    }
+}
+
+/// One game of the sample, as the record and its log give it: `hours_ago` hours before `now`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a sample row names each of its fields as the record and the log give them"
+)]
+pub(crate) fn game(
+    now: SystemTime,
+    hours_ago: u64,
+    build: &str,
+    version: &str,
+    preset: Option<&str>,
+    length: Option<u64>,
+    average: Option<u32>,
+    lowest: Option<u32>,
+    memory: Option<&str>,
+    ending: Option<history::Ending>,
+    has_log: bool,
+) -> Game {
+    Game {
+        started: now
+            .checked_sub(Duration::from_secs(hours_ago * 3600 + 120))
+            .expect("a time after 1970"),
+        ending,
+        build: build.into(),
+        version: version.into(),
+        preset: preset.map(str::to_owned),
+        length,
+        average: average.map(|value| format!("{value}")),
+        lowest: lowest.map(|value| format!("{value}")),
+        video_memory: memory.map(str::to_owned),
+        has_log,
+        recorded: ending.is_some(),
+    }
+}
+
+/// Logs with `count` games recorded: one build at two presets, newest first.
+pub(crate) fn logs_games(now: SystemTime, count: usize) -> Screen {
+    let games: Vec<Game> = (0..count)
+        .map(|index| {
+            let preset = if index.is_multiple_of(2) {
+                "High"
+            } else {
+                "Balanced"
+            };
+            let base = if index.is_multiple_of(2) { 60 } else { 48 };
+            let average = base + u32::try_from(index % 5).unwrap_or(0);
+            game(
+                now,
+                u64::try_from(index).unwrap_or(0) * 4 + 1,
+                "larp",
+                "v1.3.0",
+                Some(preset),
+                Some(50 * 60 + 7),
+                Some(average),
+                Some(average / 2),
+                Some("9.4\u{a0}GB"),
+                Some(history::Ending::ByItself),
+                true,
+            )
+        })
+        .collect();
+    let mut screen = logs(now);
+    screen.logs.games = games;
+    screen
+}
+
+/// Logs with one game recorded.
+pub(crate) fn logs_one(now: SystemTime) -> Screen {
+    let mut screen = logs(now);
+    screen.logs.games = vec![game(
+        now,
+        3,
+        "larp",
+        "v1.3.0",
+        Some("High"),
+        Some(14 * 60),
+        Some(60),
+        Some(52),
+        Some("9.4\u{a0}GB"),
+        Some(history::Ending::Crashed),
+        true,
+    )];
+    screen
+}
+
+/// Logs with sixty games recorded.
+pub(crate) fn logs_sixty(now: SystemTime) -> Screen {
+    logs_games(now, 60)
+}
+
+/// Logs with the chosen game's report shown in the box.
+pub(crate) fn logs_report(now: SystemTime) -> Screen {
+    let mut screen = logs_one(now);
+    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+                run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
+                build: larp v1.3.0\n\
+                average: 60 FPS\n\
+                the log of this run (sixstar-run-000001.log):\nthe game started\n";
+    screen.logs.showing_report = true;
+    screen.logs.report = Report {
+        state: ReportState::Ready(Box::new(ReportView {
+            text: text.into(),
+            lines: LogLines::new(text.to_owned()),
+            log_kept: true,
+            copied: None,
+            saving: false,
+            note: None,
+        })),
+    };
+    screen
+}
+
+/// What a screen reader calls a game's row on the Logs page.
+pub(crate) fn row_name(game: &Game, first: &str, second: &str) -> String {
+    let mut parts = Vec::new();
+    for part in [first, second] {
+        if !part.is_empty() {
+            parts.push(part.to_owned());
+        }
+    }
+    if let Some(average) = &game.average {
+        parts.push(format!("average {average} FPS"));
+    }
+    if let Some(lowest) = &game.lowest {
+        parts.push(format!("lowest {lowest} FPS"));
+    }
+    if let Some(memory) = &game.video_memory {
+        parts.push(format!("video memory {memory}"));
+    }
+    parts.join(", ")
+}
+
+/// Logs with one game whose log is no longer kept: it opens on its report, saying so.
+pub(crate) fn logs_no_log(now: SystemTime) -> Screen {
+    let mut screen = logs_one(now);
+    screen.logs.games[0].has_log = false;
+    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+                run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
+                build: larp v1.3.0\n\
+                average: 60 FPS\n\
+                the log of this run is no longer kept.\n";
+    screen.logs.showing_report = true;
+    screen.logs.report = Report {
+        state: ReportState::Ready(Box::new(ReportView {
+            text: text.into(),
+            lines: LogLines::new(text.to_owned()),
+            log_kept: false,
+            copied: None,
+            saving: false,
+            note: None,
+        })),
+    };
+    screen
+}
+
+/// The comparison groups of a sample: two presets of one build with `counts` sessions each.
+pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: bool) -> Screen {
+    let mut screen = logs(now);
+    let line = |one: &str, other: &str| match (low, high, spread) {
+        (low, high, _) if low < 3 || high < 3 => {
+            format!("Too few runs to tell between {one} and {other}.")
+        }
+        (_, _, true) => format!("The runs spread too much to tell between {one} and {other}."),
+        _ => format!("{one} is 12 FPS faster than {other} (60 against 48 FPS average)."),
+    };
+    let high_title = "larp v1.3.0 - High";
+    let low_title = "larp v1.3.0 - Balanced";
+    screen.logs.groups = vec![
+        Group {
+            build: "larp".into(),
+            version: "v1.3.0".into(),
+            preset: Some("High".into()),
+            count: high,
+            lowest: if spread { "53".into() } else { "55".into() },
+            highest: "68".into(),
+            lines: vec![line(high_title, low_title)],
+        },
+        Group {
+            build: "larp".into(),
+            version: "v1.3.0".into(),
+            preset: Some("Balanced".into()),
+            count: low,
+            lowest: if spread { "45".into() } else { "40".into() },
+            highest: if spread { "54".into() } else { "50".into() },
+            lines: Vec::new(),
+        },
+    ];
+    screen.logs.comparing = true;
+    screen
 }

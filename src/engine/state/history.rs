@@ -166,6 +166,8 @@ impl PresetInfo {
 pub struct Played {
     pub build: BuildInfo,
     pub preset: Option<PresetInfo>,
+    /// The file name of the run's log in the log folder, so a report can find it while it is kept.
+    pub log: Option<String>,
 }
 
 /// How a run ended.
@@ -205,6 +207,10 @@ pub struct Run {
     pub build: BuildInfo,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<PresetInfo>,
+    /// The file name of the run's log in the log folder, when it was recorded; a run of an older
+    /// record has none, and its log is looked for by its start alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
     /// Average frames a second in the world, when larp's lines gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub average: Option<f64>,
@@ -330,6 +336,7 @@ pub struct Running {
     started: u64,
     build: BuildInfo,
     preset: Option<PresetInfo>,
+    log: Option<String>,
     clock: Box<dyn Clock>,
     /// The start on the clock that stops while the computer sleeps, where there is one.
     base: Option<Duration>,
@@ -368,6 +375,7 @@ pub fn begin(
         started: utc_seconds(wall),
         build: played.build,
         preset: played.preset,
+        log: played.log,
         clock,
         base,
         last_wall: wall,
@@ -513,6 +521,7 @@ impl Running {
                     ending,
                     build: self.build.clone(),
                     preset: self.preset.clone(),
+                    log: self.log.clone(),
                     average,
                     lowest,
                     video_memory,
@@ -637,7 +646,8 @@ impl Comparison {
 
 /// Whether two groups can be set against each other: those of one build, with its name and
 /// version, or those of one preset. A group without a preset names none to share.
-fn comparable(one: &Group, other: &Group) -> bool {
+#[must_use]
+pub fn comparable(one: &Group, other: &Group) -> bool {
     (one.build_name == other.build_name && one.build_version == other.build_version)
         || (one.preset.is_some() && one.preset == other.preset)
 }

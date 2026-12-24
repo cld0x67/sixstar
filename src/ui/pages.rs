@@ -3,26 +3,25 @@
 
 mod mods;
 
-use std::any::Any;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::engine::list::{Fault, Setting};
 use crate::engine::update::LauncherOffer;
 use crate::markup::{
     AppWindow, BuildCardView, BuildsView, ChangedRowView, FolderBoxView, FolderView,
     GraphicsControlKind, GraphicsRowKind, GraphicsRowView, LauncherOfferView, PageView, PartView,
-    PresetFormKind, RunView, SectionView, SettingsView, SourcesView, SpotView,
+    PresetFormKind, SectionView, SettingsView, SourcesView, SpotView,
 };
 use crate::ui::screen::{
     BuildCard, BuildRef, BuildSource, BuildWork, Builds, ChangesQuestion, Event, FolderBox,
-    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, LogLines, LogText, Logs, More,
-    NewLauncher, Page, Platform, Progress, ProtonSwitch, Screen, Section, Spot, Variable,
+    GraphicsControl, GraphicsForm, GraphicsKind, LauncherAction, More, NewLauncher, Page, Platform,
+    Progress, ProtonSwitch, Screen, Section, Spot, Variable,
 };
-use crate::ui::view::{log_line, printable, printable_lines, replace};
+use crate::ui::view::{printable, printable_lines, replace};
 use crate::ui::words;
 
 /// Shows the place of `screen` that is in front, and what the places other than Play hold.
@@ -54,7 +53,7 @@ pub(super) fn display(window: &AppWindow, screen: &Screen) {
     mods::display(window, screen, view.get_data_folder() != previous_folder);
     show_unsaved(&view, screen);
     show_changes(&view, &screen.changes);
-    show_logs(&view, &screen.logs, SystemTime::now());
+    super::history::display(window, screen, SystemTime::now());
 }
 
 /// The question about settings changed in the game.
@@ -550,71 +549,6 @@ fn show_more(view: &SettingsView<'_>, more: &More, sandboxed: bool) {
     view.set_start_maximized_changed(window.maximized_changed);
 }
 
-fn show_logs(view: &SettingsView<'_>, logs: &Logs, now: SystemTime) {
-    replace(
-        &view.get_runs(),
-        logs.runs
-            .iter()
-            .map(|run| RunView {
-                when: words::ago(run.started, now).into(),
-                ending: run.ending.map_or("", words::ending).into(),
-            })
-            .collect(),
-        |model| view.set_runs(model),
-    );
-    let chosen = logs.chosen.min(logs.runs.len().saturating_sub(1));
-    view.set_run(i32::try_from(chosen).unwrap_or(0));
-    view.set_log_problem(match logs.text {
-        LogText::Unreadable => words::FAULT.into(),
-        LogText::None | LogText::Reading | LogText::Read(_) => SharedString::new(),
-    });
-    let lines = match &logs.text {
-        LogText::Read(lines) => Some(lines),
-        LogText::None | LogText::Reading | LogText::Unreadable => None,
-    };
-    let shown = view.get_log();
-    let same = shown
-        .as_any()
-        .downcast_ref::<LogModel>()
-        .map(|model| &model.lines)
-        == lines;
-    if !same {
-        view.set_log(lines.map_or_else(ModelRc::default, |lines| {
-            ModelRc::new(LogModel {
-                lines: lines.clone(),
-                notify: ModelNotify::default(),
-            })
-        }));
-        view.set_log_generation(view.get_log_generation().wrapping_add(1));
-    }
-}
-
-/// A log's lines as the markup asks for them: one at a time, and only those in view.
-struct LogModel {
-    lines: LogLines,
-    notify: ModelNotify,
-}
-
-impl Model for LogModel {
-    type Data = SharedString;
-
-    fn row_count(&self) -> usize {
-        self.lines.len()
-    }
-
-    fn row_data(&self, row: usize) -> Option<SharedString> {
-        self.lines.line(row).map(|line| log_line(line).into())
-    }
-
-    fn model_tracker(&self) -> &dyn ModelTracker {
-        &self.notify
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 pub(super) fn text(text: Option<&str>) -> SharedString {
     text.map_or_else(SharedString::new, |text| printable(text).into())
 }
@@ -676,6 +610,7 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     super::storage::on_event(window, report);
     super::steam::on_event(window, report);
     super::sources::on_event(window, report);
+    super::history::on_event(window, report);
     let view = window.global::<SettingsView<'_>>();
     let with = |make: fn() -> Event| {
         let report = Rc::clone(report);
@@ -784,7 +719,6 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_pick_build(index(Event::PickProton));
     view.on_remove_variable(index(Event::RemoveVariable));
     view.on_remove_extra_folder(index(Event::RemoveExtraFolder));
-    view.on_pick_log(index(Event::PickLog));
     view.on_pick_interface_size(index(Event::InterfaceSize));
     view.on_start_maximized_switched({
         let report = Rc::clone(report);

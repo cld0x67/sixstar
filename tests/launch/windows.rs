@@ -966,6 +966,7 @@ fn a_windows_start_records_its_run_in_the_history() {
             id: Some("high".to_owned()),
             name: "High".to_owned(),
         }),
+        log: None,
     };
     let mut game = fixture.start("game sleep.exe");
     let (run, error) = history::begin(&data, played, Box::new(clock.clone()));

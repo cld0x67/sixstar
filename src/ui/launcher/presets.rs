@@ -1,11 +1,9 @@
 //! The person's own presets in the window: saving, updating, renaming and deleting them, and
 //! exporting and importing larp's settings file.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use crate::engine::list::export;
@@ -16,8 +14,6 @@ use crate::ui::words;
 
 use super::changes::read_import;
 use super::{Message, Worker, deliver};
-
-static TEMP: AtomicU64 = AtomicU64::new(0);
 
 impl Worker {
     /// Opens the form that saves the current settings as a new own preset.
@@ -206,7 +202,7 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name("export settings".to_owned())
             .spawn(move || {
-                let result = write_export(&path, &bytes).map(|()| path);
+                let result = super::history::write_whole(&path, &bytes).map(|()| path);
                 deliver(&sender, Message::Exported(number, result));
             });
         if let Err(error) = spawned {
@@ -320,49 +316,6 @@ fn with_list<T>(
 /// Windows' `canonicalize` adds, which hides the home folder from the window's `~` shortening.
 fn display_path(path: &Path) -> PathBuf {
     crate::engine::state::resolve(path)
-}
-
-/// Writes `bytes` whole to `path`, through a new file beside it and one rename, so that a kill
-/// or a full disk leaves either the old file or the whole new one and no partial file.
-fn write_export(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "it has no file name",
-        ));
-    }
-    let parent = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if path.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::IsADirectory,
-            "it is a folder",
-        ));
-    }
-    let sequence = TEMP.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".sixstar-export-{}-{sequence}.tmp",
-        std::process::id()
-    ));
-    let written = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)?;
-        #[cfg(target_os = "linux")]
-        fs::File::open(parent)?.sync_all()?;
-        Ok(())
-    })();
-    if written.is_err() {
-        drop(fs::remove_file(&temporary));
-    }
-    written
 }
 
 #[cfg(test)]
