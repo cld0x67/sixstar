@@ -232,17 +232,25 @@ impl Worker {
         let running = self.job.is_some() || self.external_game.is_some();
         let current = self.current_settings();
         let possible = current.is_some();
-        let dismissed = current
-            .as_ref()
-            .is_some_and(|(key, _)| self.changes.dismissed.as_ref() == Some(&key.set));
         let (set_changed, inputs_changed) = current.as_ref().map_or((false, false), |(key, _)| {
             self.changes
                 .last_checked
                 .as_ref()
-                .map_or((true, true), |last| {
+                .map_or((true, false), |last| {
                     (last.set != key.set, last.inputs != key.inputs)
                 })
         });
+        if inputs_changed {
+            // A change on the page can show a value the game changed that the page hid: look at
+            // the files again, and let Play wait for the look as after a restore or an import.
+            self.changes_ended();
+            if self.changes.moved == Moved::No {
+                self.changes.moved = Moved::Yes;
+            }
+        }
+        let dismissed = current
+            .as_ref()
+            .is_some_and(|(key, _)| self.changes.dismissed.as_ref() == Some(&key.set));
         if let Some((key, settings)) = current {
             let settled = self.report.is_some()
                 || !matches!(
@@ -253,10 +261,8 @@ impl Worker {
             self.changes.recheck = false;
             let pending =
                 self.changes.in_flight.is_some() && self.changes.pending_key.as_ref() == Some(&key);
-            let want = self.changes.ask_again
-                || set_changed
-                || (inputs_changed && !self.changes.open.is_empty())
-                || (refresh && !pending);
+            let want =
+                self.changes.ask_again || set_changed || inputs_changed || (refresh && !pending);
             if settled && !running && !dismissed && want {
                 let keep_open =
                     refresh && !self.changes.ask_again && !set_changed && !inputs_changed;

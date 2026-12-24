@@ -8,7 +8,8 @@ use i_slint_core::accessibility::{
 use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Flickable, FocusReason,
-    ImageItem, Opacity, Orientation, Rectangle, SimpleText, TextHorizontalAlignment, TextWrap,
+    ImageItem, Opacity, Orientation, Path, Rectangle, SimpleText, TextHorizontalAlignment,
+    TextWrap,
 };
 use i_slint_core::window::{WindowAdapter, WindowInner};
 use slint::{Brush, ComponentHandle, Image};
@@ -263,6 +264,19 @@ pub(crate) fn painted(window: &impl ComponentHandle) -> Vec<Edges> {
         .iter()
         .filter(|item| paints(item))
         .map(Edges::of)
+        .collect()
+}
+
+/// The box of every visible path the window draws with a stroke, such as a chevron or the undo
+/// arrow.
+pub(crate) fn stroked_paths(window: &impl ComponentHandle) -> Vec<Edges> {
+    visible_items(window)
+        .iter()
+        .filter(|item| !faded_out(item))
+        .filter_map(|item| {
+            let path = item.downcast::<Path>()?;
+            (!path.as_pin_ref().stroke().is_transparent()).then(|| Edges::of(item))
+        })
         .collect()
 }
 

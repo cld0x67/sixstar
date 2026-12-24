@@ -326,7 +326,12 @@ impl<'a> Target<'a> {
                         changes.insert(name.to_owned(), value);
                     }
                     None => {
-                        marks.insert(name.to_owned(), Mark::settled(state.file_value));
+                        let owner = if the_person_sets(self.settings, name) {
+                            Owner::Person
+                        } else {
+                            Owner::Larp
+                        };
+                        marks.insert(name.to_owned(), Mark::settled_by(state.file_value, owner));
                     }
                 }
             } else if !state.keep_record {
@@ -373,7 +378,12 @@ impl<'a> Target<'a> {
         for state in classify(&files, &record, self.settings, &given, &own) {
             let name = state.allowed.name;
             if answered.contains(name) {
-                marks.insert(name.to_owned(), Mark::settled(state.file_value));
+                let owner = if the_person_sets(self.settings, name) {
+                    Owner::Person
+                } else {
+                    Owner::Larp
+                };
+                marks.insert(name.to_owned(), Mark::settled_by(state.file_value, owner));
             } else if !state.keep_record {
                 hold(&mut marks, name, state.file_value);
             }
@@ -390,6 +400,7 @@ impl<'a> Target<'a> {
                     value: held.value,
                     free: false,
                     original: Some(held.raw),
+                    owner: Owner::Larp,
                 };
                 marks.insert(state.name, mark);
             }
@@ -414,6 +425,9 @@ impl<'a> Target<'a> {
         for state in classify(&files, &record, self.settings, &given, &own) {
             if state.allowed.name == name {
                 hold(&mut marks, name, state.file_value);
+                if let Some(mark) = marks.get_mut(name) {
+                    mark.owner = Owner::Person;
+                }
             }
         }
         write_record(&layout, self.data_folder, &record, &marks)?;
@@ -470,10 +484,18 @@ impl<'a> Target<'a> {
             }
             apply_write(&mut files, f10, value, free);
             let before = marks.remove(name).filter(|_| free);
+            let owner = match state.effective.as_deref() {
+                Some(value) if value != DEFAULT && the_person_sets(self.settings, name) => {
+                    Owner::Person
+                }
+                Some(value) if value != DEFAULT => Owner::SixStar,
+                _ => Owner::Larp,
+            };
             let mark = Mark {
                 value: record_value(f10, &defaults, value),
                 free,
                 original: before.and_then(|mark| mark.original),
+                owner,
             };
             marks.insert(name.to_owned(), mark);
         }
@@ -642,10 +664,18 @@ fn prepare_inner(
                 } else {
                     record_value(f10, &defaults, &value)
                 };
+                let owner = match state.effective.as_deref() {
+                    Some(value) if value != DEFAULT && the_person_sets(settings, name) => {
+                        Owner::Person
+                    }
+                    Some(value) if value != DEFAULT => Owner::SixStar,
+                    _ => Owner::Larp,
+                };
                 let mark = Mark {
                     value: held,
                     free,
                     original,
+                    owner,
                 };
                 marks.insert(name.to_owned(), mark);
                 if let Some(text) = f10.write(&value).or_else(|| free.then_some(value)) {
@@ -708,6 +738,7 @@ fn prepare_inner(
                     value: value.clone(),
                     free: false,
                     original,
+                    owner: Owner::Larp,
                 };
                 marks.insert(name.clone(), mark);
                 listed.push((state.key.clone(), value));
@@ -1264,6 +1295,42 @@ impl Held {
     }
 }
 
+/// Who set a recorded line: larp on its own, SixStar's value, or the person's change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// larp or its menu wrote the line on its own; the exceptions in `classify` leave it.
+    Larp,
+    /// SixStar wrote the line from an effective value: a preset's or its own default's.
+    SixStar,
+    /// A change of the person's set the line; once none of theirs is left, SixStar's value goes in.
+    Person,
+}
+
+impl Owner {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Larp => "larp",
+            Self::SixStar => "sixstar",
+            Self::Person => "person",
+        }
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "larp" => Some(Self::Larp),
+            "sixstar" => Some(Self::SixStar),
+            "person" => Some(Self::Person),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the person's own single change is stored for the option: a change made on the Graphics
+/// page, a kept game value or the crash panel's fix.
+fn the_person_sets(settings: &Settings, name: &str) -> bool {
+    settings.profile_switches.contains_key(name)
+}
+
 /// What the record says of one line: what stood there before SixStar, and what is settled now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
@@ -1275,15 +1342,23 @@ struct Mark {
     /// What stood there before SixStar wrote a custom line or a free value, put back when SixStar
     /// lets the line go; `None` where no line stood.
     original: Option<Raw>,
+    /// Who set the line when it was settled.
+    owner: Owner,
 }
 
 impl Mark {
     /// A value nobody has to put back.
     fn settled(value: String) -> Self {
+        Self::settled_by(value, Owner::Larp)
+    }
+
+    /// A value set by `owner`.
+    fn settled_by(value: String, owner: Owner) -> Self {
         Self {
             value,
             free: false,
             original: None,
+            owner,
         }
     }
 }
@@ -1333,6 +1408,12 @@ impl Pending {
             if let Some(original) = &mark.original {
                 map.insert("original".to_owned(), original.to_json());
             }
+            if mark.owner != Owner::Larp {
+                map.insert(
+                    "owner".to_owned(),
+                    Value::String(mark.owner.token().to_owned()),
+                );
+            }
         }
         Value::Object(map)
     }
@@ -1348,6 +1429,11 @@ impl Pending {
                 value: value.to_owned(),
                 free: map.get("free").and_then(Value::as_bool).unwrap_or(false),
                 original: raw("original"),
+                owner: map
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .and_then(Owner::from_token)
+                    .unwrap_or(Owner::Larp),
             }),
         })
     }
@@ -1383,6 +1469,14 @@ impl Record {
         for name in free.filter_map(Value::as_str) {
             if let Some(mark) = marks.get_mut(name) {
                 mark.free = true;
+            }
+        }
+        for (name, owner) in names("owners") {
+            let Some(owner) = owner.as_str().and_then(Owner::from_token) else {
+                continue;
+            };
+            if let Some(mark) = marks.get_mut(name) {
+                mark.owner = owner;
             }
         }
         let pending = names("pending")
@@ -1435,6 +1529,15 @@ impl Record {
             .map(|(name, _)| Value::String(name.clone()))
             .collect();
         put("free", (!free.is_empty()).then_some(Value::Array(free)));
+        let owners: Map<String, Value> = marks
+            .iter()
+            .filter(|(_, mark)| mark.owner != Owner::Larp)
+            .map(|(name, mark)| (name.clone(), Value::String(mark.owner.token().to_owned())))
+            .collect();
+        put(
+            "owners",
+            (!owners.is_empty()).then_some(Value::Object(owners)),
+        );
         let pending: Map<String, Value> = pending
             .iter()
             .map(|(name, pending)| (name.clone(), pending.to_json()))
@@ -1546,6 +1649,11 @@ fn classify(
         let mark = record.marks.get(allowed.name);
         let unanswered = mark.is_some_and(|mark| mark.value == UNANSWERED);
         let free = mark.is_some_and(|mark| mark.free);
+        let owner = mark.map_or(Owner::Larp, |mark| mark.owner);
+        // The person's change is gone from the page: the line stands because of a decision they
+        // took back, so SixStar's value goes in as if it had set the line itself.
+        let taken_back =
+            owner == Owner::Person && !settings.profile_switches.contains_key(allowed.name);
         let recorded_canonical = mark.map(|mark| {
             if unanswered {
                 mark.value.clone()
@@ -1577,6 +1685,7 @@ fn classify(
         } else if !unanswered
             && free
             && !by_the_person.contains(allowed.name)
+            && !taken_back
             && (effective_value.is_none()
                 || mark.is_some_and(|mark| stood_outside_the_table(allowed, mark)))
         {
@@ -1589,6 +1698,7 @@ fn classify(
             // marks what it writes with them off.
             && kept_value(allowed, recorded, Overrides::strict()).is_none()
             && !by_the_person.contains(allowed.name)
+            && !taken_back
         {
             (Action::LeftAlone, None)
         } else {
@@ -1606,8 +1716,12 @@ fn classify(
                 }
                 Some(_) => Action::Write(DEFAULT.to_owned()),
                 // `keyboard_driving`'s default follows `profile`, which larp keeps in sync with the
-                // line it writes itself: SixStar never removes a line larp may have written.
-                None if f10.key == "keyboard_driving" => Action::Keep,
+                // line it writes itself: a line larp wrote on its own stays, while a line SixStar
+                // or a change of the person's set goes back to larp's default.
+                None if f10.key == "keyboard_driving" => match owner {
+                    Owner::Larp => Action::Keep,
+                    Owner::SixStar | Owner::Person => Action::Write(DEFAULT.to_owned()),
+                },
                 None => match &recorded_canonical {
                     Some(recorded) if *recorded != default => Action::Write(DEFAULT.to_owned()),
                     _ => Action::Keep,

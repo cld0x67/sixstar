@@ -412,6 +412,155 @@ fn a_profile_switch_in_larp_keeps_its_keyboard_driving_line() {
     }
 }
 
+/// graphics.md: a single change removed on the page writes the preset's value, or larp's default
+/// where nobody sets one, over the line the change left and records it: SixStar's `keyboard_driving`
+/// line goes back to larp's default (no line, profile classic), and a value larp's menu wrote that
+/// the table cannot take gives way to the preset's upscaler once the change over it is removed.
+#[test]
+fn a_removed_change_writes_the_presets_value_or_larps_default_and_records_it() {
+    for via_keep in [false, true] {
+        let fixture = Fixture::new();
+        fixture.umu("exit 0");
+        let data = fixture.data();
+        let saves = fixture.path("data/game/data");
+        let title = saves.join("00000000");
+        let controls = title.join("controls.ini");
+        let ready = fixture.ready();
+        let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+        let mut settings = quiet_settings();
+        if via_keep {
+            // The game's menu turned keyboard driving off; Keep makes it the person's change.
+            let start = plan_for(&fixture, &saves, &settings, &[]);
+            let outcome =
+                run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+            assert_eq!(outcome.ending.verdict, Verdict::Ended);
+            fs::create_dir_all(&title).expect("make the title's folder");
+            fs::write(&controls, "keyboard_driving = 0\n").expect("write the game's change");
+            let target = Target::new(&data, &saves, 0, &settings, &[]).with_own(&own);
+            let open = target.open_changes().expect("the open changes");
+            assert_eq!(
+                open.iter()
+                    .map(|change| (change.name, change.file.as_str()))
+                    .collect::<Vec<_>>(),
+                [("keyboard_driving", "off")],
+                "the menu's change is open"
+            );
+            let changes = target.keep().expect("keep the game's change");
+            assert_eq!(
+                changes.get("keyboard_driving").map(String::as_str),
+                Some("off")
+            );
+            let answered: BTreeSet<String> = changes.keys().cloned().collect();
+            settings.profile_switches.extend(changes);
+            let preset = [Setting::new("keyboard_driving", "off").expect("on the table")];
+            Target::new(&data, &saves, 0, &settings, &preset)
+                .with_own(&own)
+                .record_files(&answered)
+                .expect("record the kept files");
+        } else {
+            settings
+                .profile_switches
+                .insert("keyboard_driving".to_owned(), "off".to_owned());
+            let preset = [Setting::new("keyboard_driving", "off").expect("on the table")];
+            let start = plan_for(&fixture, &saves, &settings, &preset);
+            let outcome =
+                run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+            assert_eq!(outcome.ending.verdict, Verdict::Ended);
+            assert_eq!(
+                last_value(&controls, "keyboard_driving").as_deref(),
+                Some("keyboard_driving = 0"),
+                "SixStar wrote the person's change"
+            );
+        }
+        // Undo: the person's change goes; the next start puts back larp's default and records it.
+        settings.profile_switches.clear();
+        let target = Target::new(&data, &saves, 0, &settings, &[]).with_own(&own);
+        assert_eq!(
+            target.open_changes().expect("the open changes after undo"),
+            Vec::new()
+        );
+        let start = plan_for(&fixture, &saves, &settings, &[]);
+        let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended);
+        let text = fs::read_to_string(&controls).unwrap_or_default();
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.trim_start().starts_with("keyboard_driving")),
+            "{via_keep}: larp's line stayed: {text}"
+        );
+        let record =
+            fs::read_to_string(data.join("save-store/00000000/graphics.json")).expect("the record");
+        assert!(
+            record.contains("\"keyboard_driving\":\"on\""),
+            "{via_keep}: the default was not recorded: {record}"
+        );
+    }
+
+    // A value larp's menu wrote that the table cannot take is recorded by Keep while the person's
+    // change over it stays; undoing the change writes the preset's upscaler and records it.
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let data = fixture.data();
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    let settings_file = title.join("settings.ini");
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let mut settings = quiet_settings();
+    settings
+        .profile_switches
+        .insert("LARP_UPSCALER".to_owned(), "off".to_owned());
+    let off = [Setting::new("LARP_UPSCALER", "off").expect("on the table")];
+    let start = plan_for(&fixture, &saves, &settings, &off);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        last_value(&settings_file, "upscaler").as_deref(),
+        Some("upscaler = off")
+    );
+    let changed = fs::read_to_string(&settings_file)
+        .expect("settings.ini")
+        .replace("upscaler = off", "upscaler = dittosr");
+    fs::write(&settings_file, changed).expect("write the game's change");
+    let target = Target::new(&data, &saves, 0, &settings, &off).with_own(&own);
+    let open = target.open_changes().expect("the open changes");
+    assert_eq!(
+        open.iter()
+            .map(|change| (change.name, change.file.as_str()))
+            .collect::<Vec<_>>(),
+        [("LARP_UPSCALER", "dittosr")]
+    );
+    assert_eq!(
+        target.keep().expect("keep the game's value"),
+        BTreeMap::new()
+    );
+    target
+        .record_files(&BTreeSet::new())
+        .expect("record the kept file");
+    // Undo over the kept value: the preset's upscaler goes in and is recorded.
+    settings.profile_switches.clear();
+    let fsr = [Setting::new("LARP_UPSCALER", "fsr").expect("on the table")];
+    let target = Target::new(&data, &saves, 0, &settings, &fsr).with_own(&own);
+    assert_eq!(
+        target.open_changes().expect("the open changes after undo"),
+        Vec::new()
+    );
+    let start = plan_for(&fixture, &saves, &settings, &fsr);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        last_value(&settings_file, "upscaler").as_deref(),
+        Some("upscaler = fsr")
+    );
+    let record =
+        fs::read_to_string(data.join("save-store/00000000/graphics.json")).expect("the record");
+    assert!(
+        record.contains("\"LARP_UPSCALER\":\"fsr\""),
+        "the preset's value was not recorded: {record}"
+    );
+}
+
 /// R1 F2, R3 F4: larp's numbers name choices whose text is no number; the file holds the option's
 /// value and asks nothing.
 #[test]
