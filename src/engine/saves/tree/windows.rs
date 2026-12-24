@@ -17,6 +17,9 @@ const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const LIST_DIRECTORY: u32 = 1;
 const SHARE_READ: u32 = 1;
 const SHARE_WRITE: u32 = 2;
+const SHARE_DELETE: u32 = 4;
+const DELETE: u32 = 0x0001_0000;
+const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 /// Another program has the entry open in a way this open does not share. A refused permission and
 /// an entry about to vanish both come as `ERROR_ACCESS_DENIED`, which no wait can tell apart.
 const SHARING_VIOLATION: i32 = 32;
@@ -58,6 +61,22 @@ pub(crate) fn while_in_use<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> 
         given_up().remove(path);
     }
     result
+}
+
+/// Opens `path` asking for deletion, sharing everything: another program that holds it without
+/// sharing deletion, or rights that refuse deletion, answer here, and a read-only attribute does.
+pub(super) fn delete_handle(path: &Path) -> io::Result<File> {
+    let file = while_in_use(path, || {
+        OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+            .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
+            .open(path)
+    })?;
+    if file.metadata()?.permissions().readonly() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
 }
 
 // A path-based call needs every ancestor held against rename and reparse-point changes,

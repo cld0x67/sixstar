@@ -44,6 +44,16 @@ pub(super) fn problem(error: &Error) -> &'static str {
         Error::Config(_) => "The game's config can't be read to find the saves.",
         Error::NotChosen => "Choose the game folder and exe on Play again.",
         Error::Unsafe => "Remove links and special files from the save folder first.",
+        // PLACEHOLDER(copy): a delete refused because a file in the set cannot be removed now.
+        Error::Removal(_) => {
+            "Couldn't remove the save files. Close any program using them or check the folder \
+             permissions, then try again."
+        }
+        // PLACEHOLDER(copy): a delete refused after it began, leaving what is left in its place.
+        Error::Left(_) => {
+            "Some save files couldn't be removed and stay in the list. Close any program using \
+             them, then try again."
+        }
         Error::File(error)
             if matches!(
                 error.kind(),
