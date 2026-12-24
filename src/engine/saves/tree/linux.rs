@@ -6,8 +6,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, mkdirat, openat2, renameat,
-    renameat_with, unlinkat,
+    Access as Rights, AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, ResolveFlags, accessat,
+    mkdirat, openat2, renameat, renameat_with, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -117,6 +117,17 @@ impl Folder {
 
     pub(super) fn create(&self, name: &OsStr) -> io::Result<()> {
         Ok(mkdirat(&self.0, name, Mode::from_bits_truncate(0o700))?)
+    }
+
+    /// Whether this folder's own rights let its entries be removed.
+    pub(super) fn takes_removal(&self) -> io::Result<()> {
+        accessat(
+            &self.0,
+            ".",
+            Rights::WRITE_OK | Rights::EXEC_OK,
+            AtFlags::EACCESS,
+        )
+        .map_err(io::Error::from)
     }
 
     pub(super) fn rename(

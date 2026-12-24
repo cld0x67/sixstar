@@ -35,6 +35,8 @@ use crate::engine::state::DataFolder;
 const MAX_RECORD: u64 = 16 << 20;
 const MAX_ENTRIES: usize = 65_536;
 const MAX_DEPTH: usize = 64;
+/// The files that say what the folder they lie in is.
+const RECORDS: [&str; 2] = ["record.json", "job.json"];
 /// The drive's number and the entry's on it, which tell two entries apart only until the computer
 /// restarts.
 pub(super) type Identity = (u64, u64);
@@ -119,7 +121,7 @@ pub(super) struct Disk {
 }
 
 impl Disk {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -375,7 +377,7 @@ impl Disk {
         Ok(())
     }
 
-    fn new_file(&self, path: &Path) -> Result<File> {
+    pub(super) fn new_file(&self, path: &Path) -> Result<File> {
         let folder = self.folder(parent(path)?)?;
         #[cfg(test)]
         at(Step::Create, path)?;
@@ -446,6 +448,11 @@ impl Disk {
         Ok(())
     }
 
+    /// Flushes the names in a folder this disk holds.
+    pub(super) fn sync_folder(&self, path: &Path) -> Result<()> {
+        self.folder(path)?.sync().map_err(Error::File)
+    }
+
     fn unlink(&self, path: &Path, directory: bool) -> Result<()> {
         let folder = self.folder(parent(path)?)?;
         if self
@@ -482,37 +489,81 @@ impl Disk {
         Ok(())
     }
 
-    /// Removes only the entries `tree` names below `path`, each by its relative place, and the
-    /// folder itself once it is empty: `tree` is the tree of `path` itself, and a file that came
-    /// after the tree was read is not among them and stays, and `false` says that something
-    /// stayed. `record.json` goes last, so a backup a stop leaves here can still be named by its
-    /// record.
-    pub(super) fn remove_tree(&self, path: &Path, tree: &Tree) -> Result<bool> {
+    /// Whether everything in `tree` below `path` can be removed: each folder's own rights on
+    /// Linux, and on Windows an open of each entry that asks for deletion. The caller's move of
+    /// the folder itself is checked by its rename, which refuses while another program holds it.
+    pub(super) fn removable(&self, path: &Path, tree: &Tree) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.folder(path)?.takes_removal()?;
+            for (relative, stamp) in &tree.0 {
+                if stamp.is_none() {
+                    self.folder(&path.join(relative))?.takes_removal()?;
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.can_delete(path)?;
+            for relative in tree.0.keys() {
+                self.can_delete(&path.join(relative))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// On Windows an entry can be removed when an open that asks for deletion succeeds and it is
+    /// not read-only: it answers while another program holds it or its rights refuse.
+    #[cfg(windows)]
+    fn can_delete(&self, at: &Path) -> Result<()> {
+        let expected = self.entry(at)?.ok_or(Error::Changed)?;
+        let file = windows::delete_handle(at)?;
+        let seen = Entry::read(&file)?;
+        if seen.id != expected.id || seen.directory != expected.directory {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    /// The one way a folder with files in it goes: `tree` records what the folder `path` held, and
+    /// a file goes only while its bytes are still the recorded ones and `spare` lets it go. What a
+    /// stop left of the folder goes on by the same record. `false` says that something stayed: a
+    /// file that came in or changed, which stops the removal before its first file when it is
+    /// there by then. The folder's own record goes last, so a stop leaves one that can still be
+    /// told by it.
+    pub(super) fn remove_tree(
+        &self,
+        path: &Path,
+        tree: &Tree,
+        spare: impl Fn(&Path, &Stamp) -> bool,
+    ) -> Result<bool> {
         if !self.directory(path)? {
             return Ok(true);
         }
-        let record = Path::new("record.json");
-        let mut entries: Vec<_> = tree
-            .0
-            .iter()
-            .filter(|(relative, _)| relative.as_path() != record)
-            .collect();
-        entries.reverse();
-        for (relative, stamp) in entries {
+        let Some(left) = tree.left_at(self, path)? else {
+            return Ok(false);
+        };
+        let (records, entries): (Vec<_>, Vec<_>) =
+            left.0.iter().rev().partition(|(relative, _)| {
+                RECORDS
+                    .iter()
+                    .any(|record| relative.as_path() == Path::new(record))
+            });
+        for (relative, stamp) in entries.into_iter().chain(records) {
             let target = path.join(relative);
-            if stamp.is_none() {
+            if let Some(stamp) = stamp {
+                if self.stamp(&target)? != *stamp || !spare(relative, stamp) {
+                    return Ok(false);
+                }
+                self.unlink(&target, false)?;
+            } else {
                 match self.unlink(&target, true) {
                     Err(Error::File(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
                         return Ok(false);
                     }
                     other => other?,
                 }
-            } else {
-                self.unlink(&target, false)?;
             }
-        }
-        if tree.0.contains_key(record) {
-            self.unlink(&path.join(record), false)?;
         }
         match self.remove_empty(path) {
             Err(Error::File(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
@@ -539,12 +590,40 @@ impl Disk {
     }
 
     fn read(&self, path: &Path) -> Result<Vec<u8>> {
+        self.read_bytes(path, MAX_RECORD)
+    }
+
+    /// Opens a regular file for reading and gives its size, refusing a link or another name.
+    pub(super) fn open_read(&self, path: &Path) -> Result<(File, u64)> {
+        let entry = self.entry(path)?.ok_or(Error::Integrity)?;
+        if entry.directory {
+            return Err(Error::Unsafe);
+        }
+        let file = self.read_file(path, entry)?;
+        Ok((file, entry.bytes))
+    }
+
+    /// The size and hash of the file at `path` as it is now.
+    pub(super) fn stamp(&self, path: &Path) -> Result<Stamp> {
+        let entry = self.entry(path)?.ok_or(Error::Changed)?;
+        stamp_of(&mut self.read_file(path, entry)?, entry, None)
+    }
+
+    /// Whether `path` is a folder or a file, and its size; a link or special entry is unsafe.
+    pub(super) fn stat(&self, path: &Path) -> Result<Option<(bool, u64)>> {
+        Ok(self
+            .entry(path)?
+            .map(|entry| (entry.directory, entry.bytes)))
+    }
+
+    /// Reads a whole record-like file up to `limit` bytes.
+    pub(super) fn read_bytes(&self, path: &Path, limit: u64) -> Result<Vec<u8>> {
         let entry = self.entry(path)?.ok_or(Error::Integrity)?;
         let mut bytes = Vec::new();
         self.read_file(path, entry)?
-            .take(MAX_RECORD + 1)
+            .take(limit.saturating_add(1))
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RECORD || bytes.len() as u64 != entry.bytes {
+        if bytes.len() as u64 > limit || bytes.len() as u64 != entry.bytes {
             return Err(Error::Integrity);
         }
         Ok(bytes)
@@ -636,13 +715,13 @@ pub(crate) fn require_folder(data: &Path, path: &Path) -> io::Result<()> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Tree(BTreeMap<PathBuf, Option<Stamp>>);
+pub(super) struct Tree(pub(super) BTreeMap<PathBuf, Option<Stamp>>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Stamp {
-    bytes: u64,
-    sha256: Sha256,
+pub(super) struct Stamp {
+    pub(super) bytes: u64,
+    pub(super) sha256: Sha256,
 }
 
 impl Tree {
@@ -663,6 +742,19 @@ impl Tree {
             return Err(Error::Integrity);
         }
         Ok(())
+    }
+
+    /// What is left of this tree at `path`, or `None` when an entry there is not one of its own.
+    pub(super) fn left_at(&self, disk: &Disk, path: &Path) -> Result<Option<Self>> {
+        let left = Self::read(disk, path)?;
+        Ok(left.within(self).then_some(left))
+    }
+
+    /// Whether `other` holds every entry of this tree, each file with these very bytes.
+    pub(super) fn within(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .all(|(name, stamp)| other.0.get(name) == Some(stamp))
     }
 
     pub(super) fn size(&self) -> Result<u64> {
@@ -721,31 +813,11 @@ impl Tree {
                         .as_deref()
                         .map(|path| disk.new_file(path))
                         .transpose()?;
-                    let mut hash = digest::Context::new(&digest::SHA256);
-                    let mut buffer = [0; 16 * 1024];
-                    let mut bytes = 0_u64;
-                    loop {
-                        let count = file.read(&mut buffer)?;
-                        if count == 0 {
-                            break;
-                        }
-                        let piece = &buffer[..count];
-                        bytes = bytes.checked_add(count as u64).ok_or(Error::Integrity)?;
-                        hash.update(piece);
-                        if let Some(out) = &mut output {
-                            out.write_all(piece)?;
-                        }
-                    }
-                    if bytes != entry.bytes || Entry::read(&file)? != entry {
-                        return Err(Error::Integrity);
-                    }
+                    let stamp = stamp_of(&mut file, entry, output.as_mut())?;
                     if let Some(out) = output {
                         out.sync_all()?;
                     }
-                    Some(Stamp {
-                        bytes,
-                        sha256: sha(hash.finish()),
-                    })
+                    Some(stamp)
                 };
                 if entries.insert(relative.to_owned(), stamp).is_some() {
                     return Err(Error::Integrity);
@@ -758,6 +830,33 @@ impl Tree {
         }
         Ok(Self(entries))
     }
+}
+
+/// Reads `file` to its end, into `output` where there is one, and refuses one that is no longer
+/// what `entry` says.
+fn stamp_of(file: &mut File, entry: Entry, mut output: Option<&mut File>) -> Result<Stamp> {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = [0; 16 * 1024];
+    let mut bytes = 0_u64;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let piece = &buffer[..count];
+        bytes = bytes.checked_add(count as u64).ok_or(Error::Integrity)?;
+        hash.update(piece);
+        if let Some(out) = &mut output {
+            out.write_all(piece)?;
+        }
+    }
+    if bytes != entry.bytes || Entry::read(file)? != entry {
+        return Err(Error::Integrity);
+    }
+    Ok(Stamp {
+        bytes,
+        sha256: sha(hash.finish()),
+    })
 }
 
 fn sha(value: digest::Digest) -> Sha256 {

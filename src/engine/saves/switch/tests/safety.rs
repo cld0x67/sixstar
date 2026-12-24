@@ -57,7 +57,7 @@ pub(crate) fn fail_at(
     receiver
 }
 
-pub(in crate::engine::saves) fn at(step: Step, path: &Path) -> io::Result<()> {
+pub(crate) fn at(step: Step, path: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mut failures = FAILURES.lock().unwrap();
@@ -77,7 +77,7 @@ pub(in crate::engine::saves) fn at(step: Step, path: &Path) -> io::Result<()> {
     })
 }
 
-fn during<T>(
+pub(crate) fn during<T>(
     hook: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
     run: impl FnOnce() -> T,
 ) -> T {
@@ -92,21 +92,32 @@ struct Stopped;
 /// Runs `run` with `action` called at every step that changes the disk, every step but [`Step::Read`].
 /// The `stop`-th step `action` lets through unwinds the call with no cleanup after it, as a killed
 /// process leaves the disk; `None` says the run stopped there and `Some` holds its value.
-pub(super) fn stopped<T>(
+pub(in crate::engine::saves) fn stopped<T>(
     stop: usize,
     mut action: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
     run: impl FnOnce() -> T,
 ) -> Option<T> {
-    let count = std::rc::Rc::new(std::cell::Cell::new(0_usize));
-    let seen = std::rc::Rc::clone(&count);
+    let mut count = 0_usize;
+    killed(
+        move |step, path| {
+            if step == Step::Read {
+                return Ok(false);
+            }
+            action(step, path)?;
+            count += 1;
+            Ok(count == stop)
+        },
+        run,
+    )
+}
+
+/// As [`stopped`], at the first step `here` answers `true` for.
+pub(in crate::engine::saves) fn killed<T>(
+    mut here: impl FnMut(Step, &Path) -> io::Result<bool> + 'static,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
     let wrapped = move |step: Step, path: &Path| -> io::Result<()> {
-        if step == Step::Read {
-            return Ok(());
-        }
-        action(step, path)?;
-        let next = seen.get() + 1;
-        seen.set(next);
-        if next == stop {
+        if here(step, path)? {
             std::panic::panic_any(Stopped);
         }
         Ok(())
