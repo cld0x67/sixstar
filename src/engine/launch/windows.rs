@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::graphics;
 use super::lock::GameLock;
@@ -126,6 +126,10 @@ struct Inner {
     stopped: AtomicBool,
     run: Mutex<Run>,
     changed: Condvar,
+    /// When [`Inner::stop`] was first accepted, in Windows' ticks since 1601.
+    stopped_at: Mutex<Option<u64>>,
+    /// How long after that the last larp process it followed ended, from Windows' own exit times.
+    stopped_after: Mutex<Option<Duration>>,
 }
 
 /// Whether the job still holds a process.
@@ -321,6 +325,8 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         stopped: AtomicBool::new(false),
         run: Mutex::new(Run::Running),
         changed: Condvar::new(),
+        stopped_at: Mutex::new(None),
+        stopped_after: Mutex::new(None),
     });
     let program = start.program.file_name().map(OsStr::to_owned);
     let follower = Arc::clone(&inner);
@@ -381,6 +387,15 @@ impl Game {
         self.inner.stop()
     }
 
+    /// How long after [`Self::stop`] Windows ended the last larp process of the game it followed
+    /// (the started larp and any process running the same program it replaced itself with), from
+    /// the kernel's own exit times, or until its job was seen empty when none of them ended after
+    /// the Stop; `None` while the game has not ended and when it ended without a Stop.
+    #[must_use]
+    pub fn stopped_after(&self) -> Option<Duration> {
+        *lock(&self.inner.stopped_after)
+    }
+
     /// Stops the game from another thread.
     #[must_use]
     pub fn stopper(&self) -> Stopper {
@@ -424,9 +439,20 @@ impl Inner {
     /// Windows refuses takes the mark back.
     fn stop(&self) -> io::Result<()> {
         self.stopped.store(true, Ordering::SeqCst);
+        let first = {
+            let mut asked = lock(&self.stopped_at);
+            let first = asked.is_none();
+            if first {
+                *asked = now_in_ticks();
+            }
+            first
+        };
         let stopped = self.job.terminate();
         if stopped.is_err() {
             self.stopped.store(false, Ordering::SeqCst);
+            if first {
+                *lock(&self.stopped_at) = None;
+            }
         }
         stopped
     }
@@ -471,9 +497,22 @@ fn follow(inner: &Inner, root: Process, program: Option<OsString>) {
             break;
         }
     }
-    *lock(&inner.run) = Run::Empty {
-        code: last_exit_code(&processes),
-    };
+    // A job can count no process while Windows still takes the last one down, and only one that is
+    // gone has its code and its end.
+    for process in &processes {
+        process.wait(TAKEN_DOWN);
+    }
+    let code = last_exit_code(&processes);
+    // A larp the stop ended before it was opened here gave no time: the empty job's stands in.
+    let stopped_after = lock(&inner.stopped_at).map(|asked| {
+        let ended = last_exit_time(&processes)
+            .filter(|ended| *ended >= asked)
+            .or_else(now_in_ticks)
+            .unwrap_or(asked);
+        Duration::from_nanos(ended.saturating_sub(asked).saturating_mul(100))
+    });
+    *lock(&inner.stopped_after) = stopped_after;
+    *lock(&inner.run) = Run::Empty { code };
     inner.changed.notify_all();
 }
 
@@ -502,6 +541,37 @@ fn last_exit_code(processes: &[Process]) -> Option<i32> {
         })
         .max_by_key(|(when, _)| *when)
         .map(|(_, code)| i32::from_ne_bytes(code.to_ne_bytes()))
+}
+
+/// When the larp process that ended last ended, in Windows' ticks since 1601, where Windows said.
+fn last_exit_time(processes: &[Process]) -> Option<u64> {
+    processes
+        .iter()
+        .filter_map(|process| process.exit_time().ok())
+        .max()
+}
+
+/// How long Windows may take to finish a process its job counts no more.
+const TAKEN_DOWN: Duration = Duration::from_secs(10);
+
+/// Windows counts time in 100 ns ticks since 1601; Unix counts seconds from 1970.
+const EPOCH_TICKS: u64 = 11_644_473_600 * 10_000_000;
+
+/// The time now, as Windows gives the end of a process.
+fn now_in_ticks() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(windows_ticks)
+}
+
+/// A time since the Unix epoch in Windows' 100 ns ticks since 1601, as process exit times are given.
+fn windows_ticks(since: Duration) -> u64 {
+    since
+        .as_secs()
+        .saturating_mul(10_000_000)
+        .saturating_add(u64::from(since.subsec_nanos() / 100))
+        .saturating_add(EPOCH_TICKS)
 }
 
 /// The launcher's own environment without its `LARP_*` and without what the start sets, then what

@@ -6,11 +6,12 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use sixstar::engine::launch::{self, Cut, Measure, Timing, Usage};
+use sixstar::engine::launch::{self, Cut, Measure, Timing, Told, Usage};
 use sixstar::engine::list::{Fault, Setting};
 use sixstar::engine::preset::{Computer, Launch, Unusable};
 use sixstar::engine::state::Settings;
@@ -358,14 +359,77 @@ fn game_of_the_test(fixture: &Fixture, sandbox_off: bool, end: Option<u64>) {
     ));
 }
 
+/// `/proc` counts processor time in this many ticks per second on every Linux: the kernel's
+/// `USER_HZ`.
+const USER_HZ: u64 = 100;
+
+/// The Linux kernel's own count of one process's processor time: `utime`, `stime`, `cutime` and
+/// `cstime` of `/proc/<pid>/stat`, in ticks of 1/[`USER_HZ`] second.
+fn kernel_ticks(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields
+        .split_whitespace()
+        .skip(11)
+        .take(4)
+        .map(|field| field.parse::<u64>().ok())
+        .sum()
+}
+
+/// The host process number of the stand-in game `fixture` started: the process whose command line
+/// runs `bench::stand_in_game` and whose home lies in the fixture.
+fn stand_in_pid(fixture: &Fixture) -> u32 {
+    let deadline = Instant::now() + Duration::from_mins(1);
+    loop {
+        for entry in fs::read_dir("/proc").expect("list the processes") {
+            let entry = entry.expect("a process entry");
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Ok(cmdline) = fs::read(entry.path().join("cmdline")) else {
+                continue;
+            };
+            if !cmdline
+                .split(|byte| *byte == 0)
+                .any(|argument| argument == b"bench::stand_in_game")
+            {
+                continue;
+            }
+            let Ok(environ) = fs::read(entry.path().join("environ")) else {
+                continue;
+            };
+            let in_fixture = environ.split(|byte| *byte == 0).any(|entry| {
+                entry.strip_prefix(b"HOME=").is_some_and(|home| {
+                    Path::new(OsStr::from_bytes(home)).starts_with(&fixture.root)
+                })
+            });
+            if in_fixture {
+                return pid;
+            }
+        }
+        assert!(Instant::now() < deadline, "the stand-in game did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// One look the bench took: the kernel's count of the stand-in's processor time, read just before
+/// the moment recorded, in ticks of 1/[`USER_HZ`] second.
+struct Look {
+    at: Instant,
+    ticks: Option<u64>,
+}
+
 /// The bench's figures for a stand-in game that holds 64 MiB and keeps one thread busy: the RAM
 /// within a tenth of the stand-in's own resident size before it took the 64 MiB plus those 64 MiB,
-/// and the processor load within a tenth of one thread's share of this computer, in the sandbox and
-/// without it. The person's settings file stays as it was.
+/// and the processor load equal to what the kernel itself counted for the stand-in over the same
+/// window, in the sandbox and without it. The person's settings file stays as it was.
 #[test]
 fn ram_and_processor_load_are_measured_over_the_world() {
     let threads = threads();
-    let one_thread = 100.0 / f64::from(threads);
     for sandbox_off in [false, true] {
         let fixture = Fixture::new();
         let mut settings = Settings::default();
@@ -377,11 +441,27 @@ fn ram_and_processor_load_are_measured_over_the_world() {
         game_of_the_test(&fixture, sandbox_off, None);
         let start = fixture.plan(&settings, None, &[]).expect("a start");
         let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
+        let pid = stand_in_pid(&fixture);
+        let mut looks = Vec::new();
+        let mut first = None;
         let benched = launch::bench(
             game,
             timing(Some(HELD_SECONDS), LIMIT),
             Some(threads),
-            |_| {},
+            |told| match told {
+                Told::Status(_) => {
+                    // Read the count before the time, so a pause during the read moves both.
+                    let ticks = kernel_ticks(pid);
+                    looks.push(Look {
+                        at: Instant::now(),
+                        ticks,
+                    });
+                }
+                Told::World(_) => {
+                    first = Some(looks.len().checked_sub(1).expect("a look before the world"));
+                }
+                Told::NotStopped(error) => panic!("the bench could not stop the game: {error}"),
+            },
         );
         assert_eq!(
             (benched.cut, benched.outcome.ending.verdict),
@@ -404,9 +484,42 @@ fn ram_and_processor_load_are_measured_over_the_world() {
             "{ram} MiB against {expected} MiB, sandbox off: {sandbox_off}"
         );
         let load = processor_load.expect("the load was measured");
+        let first = first.expect("the first look in the world");
+        let start = looks[first].at;
+        // The bench's last in-world look is the first one at or past the hold; a look after the
+        // stop finds the stand-in ended or its count frozen, so step back over those.
+        let mut last = looks
+            .iter()
+            .enumerate()
+            .skip(first + 1)
+            .find(|(_, look)| look.at.duration_since(start) >= HELD_SECONDS)
+            .map_or(looks.len() - 1, |(index, _)| index);
+        while last > first + 1
+            && (looks[last].ticks.is_none() || looks[last].ticks == looks[last - 1].ticks)
+        {
+            last -= 1;
+        }
+        let first_ticks = looks[first]
+            .ticks
+            .expect("the kernel's count of the stand-in");
+        let last_ticks = looks[last]
+            .ticks
+            .expect("the kernel's count of the stand-in");
+        let seconds = looks[last]
+            .at
+            .saturating_duration_since(start)
+            .as_secs_f64();
+        let counted = 100.0 * ((last_ticks - first_ticks) as f64 / USER_HZ as f64)
+            / seconds
+            / f64::from(threads);
+        // The kernel counts in ticks of 1/USER_HZ: a count read at either window edge can be a
+        // tick off, and the bench reads its own count a moment after the test's look, so allow 6
+        // ticks of processor time over the span. A wrong figure (the wrong processes, or the
+        // whole processor in place of one thread) misses by many times this.
+        let allowance = 100.0 * (6.0 / USER_HZ as f64) / seconds / f64::from(threads);
         assert!(
-            (load - one_thread).abs() <= one_thread / 10.0,
-            "{load} % against {one_thread} %, sandbox off: {sandbox_off}"
+            (load - counted).abs() <= allowance,
+            "{load} % against the kernel's {counted} % over {seconds:.3} s, sandbox off: {sandbox_off}"
         );
         assert_eq!(
             fs::read(&settings_file).expect("read the settings again"),

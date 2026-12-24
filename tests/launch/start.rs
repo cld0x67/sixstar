@@ -653,14 +653,17 @@ fn killed_launcher_leaves_its_game_without_sandbox_the_only_one() {
         game.stop().expect("the stop");
         drop(game.wait());
     }
-    // The person ends the game that lost its launcher.
-    for &process in &left {
-        if let Some(pid) = i32::try_from(process).ok().and_then(Pid::from_raw) {
-            // One that ended meanwhile is no matter.
-            let _ = kill_process(pid, Signal::KILL);
+    // The person ends the game that lost its launcher, with what it starts meanwhile.
+    wait_until("the game ends", || {
+        let running = with_environment(&name);
+        for &process in &running {
+            if let Some(pid) = i32::try_from(process).ok().and_then(Pid::from_raw) {
+                // One that ended meanwhile is no matter.
+                let _ = kill_process(pid, Signal::KILL);
+            }
         }
-    }
-    wait_until("the game ends", || with_environment(&name).is_empty());
+        running.is_empty()
+    });
     assert!(!left.is_empty(), "the game outlives its killed launcher");
     assert!(!second_started, "a second game started beside the first");
     assert_eq!(holder, Some(launch::Holder::Game));

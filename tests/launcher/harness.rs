@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", windows))]
 use std::sync::Condvar;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -63,6 +63,16 @@ pub(crate) struct Home {
 
 /// Tells apart two homes of one name that tests of one process make at the same time.
 static HOMES: AtomicUsize = AtomicUsize::new(0);
+
+/// The Linux task number of the calling thread, from `/proc/thread-self`.
+#[cfg(target_os = "linux")]
+pub(crate) fn current_tid() -> i32 {
+    let path = fs::read_link("/proc/thread-self").expect("read this thread's task folder");
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.parse().ok())
+        .expect("a task number")
+}
 
 impl Home {
     pub(crate) fn new(name: &str) -> Self {
@@ -265,6 +275,8 @@ pub(crate) struct Run {
     /// The last screen shown; none before the first.
     last: Option<Screen>,
     pub(crate) log: Arc<Mutex<Vec<String>>>,
+    /// The Linux task number of the thread that showed the last screen: the launcher's own.
+    shown_on: Arc<AtomicI32>,
 }
 
 pub(crate) struct Setup {
@@ -455,7 +467,13 @@ impl Run {
             look_up: setup.look_up,
             install_build: setup.install_build,
         };
+        let shown_on = Arc::new(AtomicI32::new(0));
+        let shown = Arc::clone(&shown_on);
         let launcher = Launcher::start(parts, move |screen| {
+            #[cfg(target_os = "linux")]
+            shown.store(current_tid(), Ordering::Release);
+            #[cfg(not(target_os = "linux"))]
+            let _ = &shown;
             drop(sender.send(screen));
         })
         .expect("start the launcher");
@@ -464,7 +482,14 @@ impl Run {
             screens,
             last: None,
             log,
+            shown_on,
         }
+    }
+
+    /// The Linux task number of the thread that showed the last screen.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn worker_tid(&self) -> i32 {
+        self.shown_on.load(Ordering::Acquire)
     }
 
     pub(crate) fn handle(&self, event: Event) {
