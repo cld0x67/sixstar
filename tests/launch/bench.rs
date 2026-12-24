@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sixstar::engine::launch::{self, Cut, Measure, Timing, Told, Usage};
-use sixstar::engine::list::{Fault, Setting};
+use sixstar::engine::list::{Fault, Overrides, Setting};
 use sixstar::engine::preset::{Computer, Launch, Unusable};
 use sixstar::engine::state::Settings;
 use sixstar::engine::watch::{self, Verdict};
@@ -126,7 +126,7 @@ fn input_script_is_named_by_the_bench_alone() {
         display: None,
     };
     let changes = BTreeMap::from([("LARP_INPUT_SCRIPT".to_owned(), "Z:\\route.txt".to_owned())]);
-    let launch = Launch::new(None, &computer, &changes);
+    let launch = Launch::new(Overrides::strict(), None, &computer, &changes);
     assert_eq!(launch.settings, Vec::new());
     assert_eq!(
         launch.unusable,

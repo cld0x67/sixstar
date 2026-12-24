@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use sixstar::engine::list::{CardMaker, Lists, Size};
+use sixstar::engine::list::{CardMaker, Lists, Overrides, Size};
 use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_graphics};
 use sixstar::ui::{
     AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
@@ -250,7 +250,13 @@ pub(crate) fn graphics() -> GraphicsSettings {
     };
     let changes = BTreeMap::from([("LARP_FRAME_RATE".to_owned(), "75".to_owned())]);
     let mut settings = GraphicsSettings::from_engine(
-        &preset_graphics(Some(PresetRef::Listed(preset)), &computer, &changes, &[]),
+        &preset_graphics(
+            Overrides::strict(),
+            Some(PresetRef::Listed(preset)),
+            &computer,
+            &changes,
+            &[],
+        ),
         false,
         &changes,
     );

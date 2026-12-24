@@ -219,9 +219,7 @@ impl Worker {
         self.shelf.looks = self.shelf.looks.wrapping_add(1);
         let (look, sender) = (self.shelf.looks, self.sender.clone());
         let card = self.known_card.clone();
-        #[cfg(target_os = "linux")]
-        let proton = self.more.proton.clone();
-        let sources = self.more.sources.clone();
+        let settings = self.more.clone();
         self.spawn("builds", move || {
             let installed = offered
                 .iter()
@@ -231,9 +229,9 @@ impl Worker {
                 })
                 .collect();
             #[cfg(target_os = "linux")]
-            let files = Files::for_start(&updates, card.as_ref(), &proton, &sources);
+            let files = Files::for_start_official(&updates, card.as_ref(), &settings);
             #[cfg(windows)]
-            let files = Files::for_start(&updates, card.as_ref(), &sources);
+            let files = Files::for_start(&updates, card.as_ref(), &settings.sources);
             let official = files.ok().map(|files| {
                 let there = fetch::is_complete(&data_folder, &files.larp);
                 (files.larp.version, there)

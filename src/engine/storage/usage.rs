@@ -434,6 +434,7 @@ fn add_packages(
         sdl3,
         shader_compiler,
         runtime,
+        overrides: _,
     } = files;
     if let Some(installed) = build {
         *chosen = Some(installed.clone());

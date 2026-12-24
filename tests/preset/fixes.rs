@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, List, System};
+use sixstar::engine::list::{CardMaker, List, Overrides, System};
 use sixstar::engine::preset::{Card, Computer, Launch, Run, fix};
 use sixstar::engine::watch::{Crash, Ending, Verdict};
 
@@ -33,7 +33,7 @@ pub(crate) fn fixed(
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    let launch = Launch::new(None, &Computer::default(), &changes);
+    let launch = Launch::new(Overrides::strict(), None, &Computer::default(), &changes);
     assert_eq!(launch.unusable, []);
     let run = Run {
         ending,

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, Fault, Lists, Size};
+use sixstar::engine::list::{CardMaker, Fault, Lists, Overrides, Size};
 use sixstar::engine::preset::{Computer, Launch, Reason, Short, pick, short};
 
 use crate::built_in::built_in;
@@ -175,7 +175,7 @@ fn a_card_below_the_need_at_the_output_size_is_short_at_it_is_not() {
             display,
         );
         let picked = pick(&list, &computer, chosen).unwrap();
-        let launch = Launch::new(Some(picked.preset), &computer, changes);
+        let launch = Launch::new(Overrides::strict(), Some(picked.preset), &computer, changes);
         let found = (
             picked.preset.id.clone(),
             short(&computer, picked.preset, &launch),
@@ -216,7 +216,12 @@ fn a_card_below_the_need_at_the_output_size_is_short_at_it_is_not() {
         Some((1920, 1080)),
     );
     let picked = pick(&list, &forty_hundred, None).unwrap();
-    let launch = Launch::new(Some(picked.preset), &forty_hundred, none);
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &forty_hundred,
+        none,
+    );
     assert_eq!(picked.preset.id, "very-low");
     assert_eq!(
         short(&forty_hundred, picked.preset, &launch),
@@ -293,7 +298,7 @@ fn a_card_below_the_need_at_the_output_size_is_short_at_it_is_not() {
         Some((1920, 1080)),
     );
     let picked = pick(&list, &eight, Some("very-high")).unwrap();
-    let launch = Launch::new(Some(picked.preset), &eight, &own_4k);
+    let launch = Launch::new(Overrides::strict(), Some(picked.preset), &eight, &own_4k);
     assert_eq!(launch.value("LARP_RESOLUTION"), Some("3840x2160"));
     assert_eq!(
         short(&eight, picked.preset, &launch),
@@ -311,6 +316,6 @@ fn a_card_below_the_need_at_the_output_size_is_short_at_it_is_not() {
     );
     let no_card = Computer::default();
     let picked = pick(&list, &no_card, Some("low")).unwrap();
-    let launch = Launch::new(Some(picked.preset), &no_card, none);
+    let launch = Launch::new(Overrides::strict(), Some(picked.preset), &no_card, none);
     assert_eq!(short(&no_card, picked.preset, &launch), None);
 }

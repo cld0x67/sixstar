@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, Fault, List, Place, Setting, Source};
+use sixstar::engine::list::{CardMaker, Fault, List, Overrides, Place, Setting, Source};
 use sixstar::engine::preset::{
     By, Card, Chosen, Computer, Frames, Launch, PresetOrigin, Reason, Unusable, frames, pick,
     resolve,
 };
-use sixstar::engine::state::{OwnPreset, Profile};
+use sixstar::engine::state::{OwnPreset, Profile, Settings};
 
 use crate::{card, computer, list, preset};
 
@@ -21,7 +21,12 @@ fn launch(list: &List, computer: &Computer, changes: &[(&str, &str)]) -> Launch 
         .iter()
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    Launch::new(list.presets.first(), computer, &changes)
+    Launch::new(
+        Overrides::strict(),
+        list.presets.first(),
+        computer,
+        &changes,
+    )
 }
 
 /// Each setting as `name=value`, in order.
@@ -299,7 +304,7 @@ fn person_changes_win_and_bad_ones_are_left_out() {
 fn without_a_preset_only_the_person_changes_count() {
     let computer = computer(None, None);
     let changes = BTreeMap::from([("LARP_REFLEX".to_owned(), "off".to_owned())]);
-    let started = Launch::new(None, &computer, &changes);
+    let started = Launch::new(Overrides::strict(), None, &computer, &changes);
     assert_eq!(set(&started), ["LARP_REFLEX=off"]);
 }
 
@@ -336,7 +341,7 @@ fn file_only_and_default_settings_stay_off_the_variables_and_arguments() {
     let places: Vec<(Place, By)> = started
         .settings
         .iter()
-        .map(|applied| (applied.setting.allowed().place, applied.by))
+        .map(|applied| (applied.setting.place(), applied.by))
         .collect();
     assert_eq!(
         places,
@@ -477,7 +482,12 @@ fn choice_and_changes_stay_when_a_new_list_arrives() {
         let picked = pick(list, &computer, Some("low")).unwrap();
         assert_eq!(picked.preset.id, "low");
         assert_eq!(picked.gone, None);
-        let started = Launch::new(Some(picked.preset), &computer, &changes);
+        let started = Launch::new(
+            Overrides::strict(),
+            Some(picked.preset),
+            &computer,
+            &changes,
+        );
         assert_eq!(set(&started), [rate, "LARP_REFLEX=off"]);
     }
     // Without a choice, the new limits move the same card.
@@ -488,7 +498,12 @@ fn choice_and_changes_stay_when_a_new_list_arrives() {
         (picked.preset.id.as_str(), picked.gone.as_deref()),
         ("medium", Some("low"))
     );
-    let started = Launch::new(Some(picked.preset), &computer, &changes);
+    let started = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &computer,
+        &changes,
+    );
     assert_eq!(set(&started), ["LARP_REFLEX=off"]);
 }
 
@@ -574,7 +589,12 @@ fn frames_follow_neither_choice_nor_changes_and_take_a_new_lists_runs() {
         ("LARP_RESOLUTION".to_owned(), "1280x720".to_owned()),
         ("LARP_DLSS_PATH".to_owned(), "C:\\x.dll".to_owned()),
     ]);
-    let started = Launch::new(Some(picked.preset), &computer, &changes);
+    let started = Launch::new(
+        Overrides::strict(),
+        Some(picked.preset),
+        &computer,
+        &changes,
+    );
     assert_eq!(started.value("LARP_RESOLUTION"), Some("1280x720"));
     assert_eq!(frames(picked.preset, computer.card.as_ref()), expected_low);
 
@@ -632,17 +652,16 @@ fn an_own_preset_wins_over_the_automatic_pick_and_reaches_every_route() {
     assert_eq!(picked.preset.name, "Mine");
     assert_eq!(picked.advice, []);
     let changes = BTreeMap::from([("gamma".to_owned(), "30".to_owned())]);
-    let launch = chosen.preset().launch(&computer, &changes);
+    let launch = chosen
+        .preset()
+        .launch(Overrides::strict(), &computer, &changes);
     assert_eq!(launch.origin, PresetOrigin::Own);
     assert_eq!(launch.value("LARP_UPSCALER"), Some("off"));
     assert_eq!(launch.value("gamma"), Some("30"));
     assert_eq!(launch.value("LARP_FRAME_RATE"), Some("60"));
     assert_eq!(launch.value("--stream-budget"), Some("4000"));
     assert_eq!(launch.value("LARP_RESOLUTION"), None);
-    assert_eq!(
-        Setting::new("gamma", "30").unwrap().allowed().place,
-        Place::File
-    );
+    assert_eq!(Setting::new("gamma", "30").unwrap().place(), Place::File);
     assert_eq!(
         launch.variables().collect::<Vec<_>>(),
         [("LARP_FRAME_RATE", "60"), ("LARP_UPSCALER", "off")]
@@ -678,7 +697,7 @@ fn an_own_preset_leaves_out_each_setting_the_table_does_not_take() {
         ]),
     );
     let changes = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "1x1".to_owned())]);
-    let launch = Launch::own(&own, &changes);
+    let launch = Launch::own(Overrides::strict(), &own, &changes);
     assert_eq!(set(&launch), ["gamma=15"]);
     assert_eq!(
         launch.unusable,
@@ -718,5 +737,70 @@ fn an_own_preset_leaves_out_each_setting_the_table_does_not_take() {
                 },
             },
         ]
+    );
+}
+
+#[test]
+fn with_the_lists_off_an_own_preset_keeps_a_custom_key_and_takes_any_value() {
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let mut values = BTreeMap::new();
+    values.insert("gamma".to_owned(), "999".to_owned());
+    values.insert("picture/foo".to_owned(), "1".to_owned());
+    values.insert("plain_unknown".to_owned(), "x".to_owned());
+    let own = OwnPreset::new("mine".to_owned(), values);
+    let loose = Launch::own(overrides, &own, &BTreeMap::new());
+    assert_eq!(set(&loose), ["gamma=999", "picture/foo=1"]);
+    assert_eq!(
+        loose.unusable,
+        [Unusable {
+            name: "plain_unknown".to_owned(),
+            why: Fault::UnknownSetting("plain_unknown".to_owned()),
+        }]
+    );
+    assert_eq!(loose.origin, PresetOrigin::Own);
+    assert_eq!(
+        loose.variables().collect::<Vec<_>>(),
+        Vec::<(&str, &str)>::new()
+    );
+
+    // The person's single change over it holds a custom key and a known key as well.
+    let changes = BTreeMap::from([
+        ("gamma".to_owned(), "7".to_owned()),
+        ("picture/foo".to_owned(), "2".to_owned()),
+    ]);
+    let changed = Launch::own(overrides, &own, &changes);
+    assert_eq!(set(&changed), ["gamma=7", "picture/foo=2"]);
+
+    // With the lists on, none of the three is taken.
+    let strict = Launch::own(Overrides::strict(), &own, &BTreeMap::new());
+    assert_eq!(strict.settings, [] as [sixstar::engine::preset::Applied; 0]);
+    assert_eq!(strict.unusable.len(), 3);
+}
+
+#[test]
+fn updating_a_preset_that_is_not_chosen_keeps_its_custom_keys() {
+    let list = one(json!([{ "name": "gamma", "value": "15", "source": "larp" }]));
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    settings.own_presets = vec![
+        OwnPreset::new(
+            "Other".to_owned(),
+            BTreeMap::from([("picture/foo".to_owned(), "1".to_owned())]),
+        ),
+        OwnPreset::new("Mine".to_owned(), BTreeMap::new()),
+    ];
+    settings.profile = Profile::own("Mine".to_owned());
+    let computer = computer(None, None);
+    sixstar::engine::preset::update(&mut settings, &list, &computer, "Other").expect("update");
+    let other = settings
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "Other")
+        .expect("the preset");
+    assert_eq!(
+        other.settings,
+        BTreeMap::from([("picture/foo".to_owned(), "1".to_owned())])
     );
 }

@@ -27,13 +27,8 @@ fn files(host: &Host) -> Files {
     let lists = Lists::open(&host.config);
     let updates =
         Updates::start(lists, &host.config, None, false, |_| {}).expect("the update thread");
-    Files::for_start(
-        &updates,
-        None,
-        &state::Proton::tested(),
-        &state::Sources::default(),
-    )
-    .expect("the files of the list")
+    Files::for_start_official(&updates, None, &state::Settings::default())
+        .expect("the files of the list")
 }
 
 /// The data folder as the launcher judges it before writing into it, against a stand-in game

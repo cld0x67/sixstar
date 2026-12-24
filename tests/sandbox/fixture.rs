@@ -117,6 +117,7 @@ impl Fixture {
             controllers: Vec::new(),
             wayland: Some(self.path("run/wayland-7")),
             environment: vec![(QUESTIONS.into(), questions.join("\n").into())],
+            overrides: sixstar::engine::list::Overrides::strict(),
             program: probe,
             arguments: probe::START.map(Into::into).to_vec(),
         }

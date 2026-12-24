@@ -3,7 +3,6 @@
 //! through the [`DataFolder`] the launcher's thread judged before it began. Windows has Play alone:
 //! its start needs neither a Windows folder nor Wine.
 
-use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::fs;
 use std::path::Path;
@@ -25,7 +24,7 @@ use crate::engine::host_environment;
 use crate::engine::launch::{self, Game, Inputs, Outcome, Stopper};
 #[cfg(target_os = "linux")]
 use crate::engine::launch::{Desktop, Isolation, Switch};
-use crate::engine::list::{List, Setting, Size};
+use crate::engine::list::{Setting, Size};
 #[cfg(target_os = "linux")]
 use crate::engine::mods;
 use crate::engine::preset::{self, Launch};
@@ -36,7 +35,7 @@ use crate::engine::setup::{self, Files};
 use crate::engine::setup::{Host, Kept, SetupError};
 #[cfg(target_os = "linux")]
 use crate::engine::state::Proton;
-use crate::engine::state::{DataFolder, OwnPreset, Profile, RunLog, Settings, history};
+use crate::engine::state::{DataFolder, RunLog, Settings, history};
 use crate::engine::update::Updates;
 use crate::engine::watch::{self, Status};
 use crate::ui::words::{self, Known};
@@ -178,6 +177,8 @@ impl Cause {
 
 pub(super) struct Started {
     pub(super) stopper: Stopper,
+    /// The names of the saved entries the start left out.
+    pub(super) left_out: Vec<String>,
     /// The desktop gave the game's window the plain connection.
     #[cfg(target_os = "linux")]
     pub(super) plain_window: bool,
@@ -408,6 +409,7 @@ impl Job {
         }
         self.tell(Told::Started(Started {
             stopper: game.stopper(),
+            left_out: left_out_names(&start),
             plain_window: matches!(game.window(), Some(WindowConnection::Plain(_))),
             withheld: start.withheld.clone(),
             fenced_controllers: matches!(start.isolation, Isolation::Sandbox(_))
@@ -478,6 +480,7 @@ impl Job {
         self.keep_started();
         self.tell(Told::Started(Started {
             stopper: game.stopper(),
+            left_out: left_out_names(&start),
         }));
         Ok(self.watch(game, session))
     }
@@ -584,6 +587,14 @@ impl Job {
     }
 }
 
+fn left_out_names(start: &launch::Start) -> Vec<String> {
+    start
+        .left_out
+        .iter()
+        .map(|left_out| left_out.name.clone())
+        .collect()
+}
+
 /// What the preset is picked for: the computer the report describes, with the window's display
 /// and threads for each fact the report lacks. The check's largest detected display and online
 /// threads count whenever it reported them, so the window, Play, `--play` and `print-start` use
@@ -605,30 +616,9 @@ pub(super) fn window_threads() -> Option<u32> {
     u32::try_from(threads.get()).ok()
 }
 
-/// The preset chosen or picked for `computer`, and the launch it gives with the person's own
-/// changes: what Play starts and the line under it both read, so the two cannot drift.
-pub(super) fn pick_and_launch<'a>(
-    list: &'a List,
-    computer: &preset::Computer,
-    profile: &Profile,
-    switches: &BTreeMap<String, String>,
-    own: &'a [OwnPreset],
-) -> (Option<preset::Chosen<'a>>, Launch) {
-    let chosen = preset::resolve(list, computer, profile, own);
-    let launch = chosen.as_ref().map_or_else(
-        || Launch::new(None, computer, switches),
-        |chosen| chosen.preset().launch(computer, switches),
-    );
-    (chosen, launch)
-}
-
-/// Advice uses the last valid override in the platform's launch order. The start itself refuses
-/// invalid settings instead of dropping them.
+/// `launch` with the entries typed on the Proton page over it, as the start takes them.
 pub(super) fn with_page_settings(mut launch: Launch, settings: &Settings) -> Launch {
-    for (name, value) in settings.launch_overrides() {
-        let Ok(setting) = Setting::new(name, value) else {
-            continue;
-        };
+    for setting in launch::typed_rows(settings) {
         let applied = preset::Applied {
             setting,
             by: preset::By::Person,
@@ -636,7 +626,7 @@ pub(super) fn with_page_settings(mut launch: Launch, settings: &Settings) -> Lau
         match launch
             .settings
             .iter_mut()
-            .find(|set| set.setting.name() == name)
+            .find(|set| set.setting.name() == applied.setting.name())
         {
             Some(set) => *set = applied,
             None => launch.settings.push(applied),

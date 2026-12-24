@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::engine::hardware::Card;
 use crate::engine::launch::Outcome;
 use crate::engine::launch::graphics::Error as GraphicsError;
-use crate::engine::list::{Fix, Remedy, Setting};
+use crate::engine::list::{Fix, Overrides, Remedy, Setting, Typed};
 use crate::engine::preset::{self, Computer, Launch};
 use crate::engine::watch::{self, About, Ending, Verdict};
 use crate::ui::screen::{CopiedReport, CrashNews, Page, Spot};
@@ -127,13 +127,24 @@ impl Worker {
             );
             return;
         }
-        // An extra variable of the name counts over the preset's settings: the change goes where
-        // the person set it.
-        let in_extra = self.more.extra_variables.contains_key(&name);
+        // An extra variable names the row under any of larp's names, and counts over the preset's
+        // settings: the change goes to that one entry.
+        let overrides = Overrides::of(&self.more);
+        let typed = self
+            .more
+            .extra_variables
+            .iter()
+            .rev()
+            .find_map(|(key, value)| match overrides.typed(key, value) {
+                Typed::Row(setting) if setting.name() == name => Some(key.clone()),
+                Typed::Row(_) | Typed::Variable | Typed::Taken | Typed::Refused(_) => None,
+            });
+        let in_extra = typed.is_some();
+        let key = typed.unwrap_or_else(|| name.clone());
         let previous = if in_extra {
-            self.more.extra_variables.get(&name).cloned()
+            self.more.extra_variables.get(&key).cloned()
         } else {
-            self.more.profile_switches.get(&name).cloned()
+            self.more.profile_switches.get(&key).cloned()
         };
         let (spot, was_unsaved, was_spot) = (
             if in_extra {
@@ -149,17 +160,17 @@ impl Worker {
         } else {
             &mut self.more.profile_switches
         };
-        target.insert(name.clone(), value);
+        target.insert(key.clone(), value);
         self.changed(spot);
         if self.unsaved {
-            self.undo_fix(&name, in_extra, previous.as_deref());
+            self.undo_fix(&key, in_extra, previous.as_deref());
             self.unsaved = was_unsaved;
             self.unsaved_spot = was_spot;
             self.refused(Kind::Game, words::NOT_SAVED.to_owned(), Cause::Start);
             return;
         }
         if !in_extra && let Err(error) = self.settle_files(&name) {
-            self.undo_fix(&name, in_extra, previous.as_deref());
+            self.undo_fix(&key, in_extra, previous.as_deref());
             self.save();
             self.unsaved_spot = self.unsaved.then_some(spot);
             self.refused(Kind::Game, words::changes_error(&error), Cause::Start);

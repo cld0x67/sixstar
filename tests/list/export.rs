@@ -3,8 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use sixstar::engine::list::export::{FILE_NAME, Import, ImportError, MAX_BYTES, parse, render};
-use sixstar::engine::list::{ALLOWED, DefaultValue, Destination, F10, Setting};
+use sixstar::engine::list::export::{
+    FILE_NAME, Import, ImportError, MAX_BYTES, parse, parse_with, render,
+};
+use sixstar::engine::list::{ALLOWED, DefaultValue, Destination, F10, Overrides, Setting};
 use sixstar::engine::preset::{Computer, Launch};
 use sixstar::engine::state::{Profile, Settings};
 
@@ -56,7 +58,12 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
         ("--card-budget".to_owned(), "8192".to_owned()),
         ("radv_disable_dcc_stores".to_owned(), "true".to_owned()),
     ]);
-    let launch = Launch::new(current.presets.first(), &Computer::default(), &changes);
+    let launch = Launch::new(
+        Overrides::strict(),
+        current.presets.first(),
+        &Computer::default(),
+        &changes,
+    );
     let effective: Vec<Setting> = launch
         .settings
         .into_iter()
@@ -87,7 +94,7 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
                     return None;
                 }
                 let saved = match f10.saved {
-                    Destination::Picture | Destination::Untested => "settings",
+                    Destination::Picture | Destination::Untested | Destination::Layer => "settings",
                     Destination::MenuStyle => "menu",
                     Destination::Controls => "controls",
                 };
@@ -144,12 +151,16 @@ fn an_export_holds_the_effective_value_of_every_offered_option_in_larps_format()
     // settings again gives the same text.
     let mut replayed = changes;
     imported.apply(&mut replayed);
-    let replayed_effective: Vec<Setting> =
-        Launch::new(current.presets.first(), &Computer::default(), &replayed)
-            .settings
-            .into_iter()
-            .map(|applied| applied.setting)
-            .collect();
+    let replayed_effective: Vec<Setting> = Launch::new(
+        Overrides::strict(),
+        current.presets.first(),
+        &Computer::default(),
+        &replayed,
+    )
+    .settings
+    .into_iter()
+    .map(|applied| applied.setting)
+    .collect();
     assert_eq!(render(&replayed_effective), text);
     let changed: Vec<(&str, &str)> = imported
         .settings
@@ -827,7 +838,7 @@ fn the_f10_table_writes_each_value_in_larps_own_spelling() {
             continue;
         };
         match option.saved {
-            Destination::Picture | Destination::Untested => {
+            Destination::Picture | Destination::Untested | Destination::Layer => {
                 assert_eq!(option.write("default").as_deref(), Some("default"));
                 for &choice in option.choices {
                     assert_eq!(
@@ -1083,5 +1094,81 @@ fn an_import_reads_larps_numbers_and_renamed_old_keys() {
             ("LARP_UPSCALER", "fsr"),
             ("texture_distance_buildings", "0.75"),
         ]
+    );
+}
+
+#[test]
+fn with_the_lists_off_an_import_keeps_keys_the_table_lacks_for_their_files_section() {
+    let text = "\
+[larp-settings]
+format = larp-settings
+version = 1
+[settings]
+gamma = 999
+custom_pic = one
+[menu]
+style = new
+custom_menu = dark
+sensitivity = 2
+[controls]
+custom_controls = 5
+[other]
+custom_other = 1
+[settings]
+custom_bad = a\tb
+";
+    // With the lists on, the table keeps refusing everything it does not take.
+    assert_eq!(
+        parse(text.as_bytes()),
+        Ok(Import {
+            settings: vec![Setting::new("style", "new").unwrap()],
+            skipped: 7,
+            switch_decided: BTreeSet::new(),
+        })
+    );
+
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let expected: Vec<Setting> = [
+        overrides.setting("gamma", "999", None).unwrap(),
+        overrides.setting("style", "new", None).unwrap(),
+        // A known key under another section keeps the table's place.
+        overrides.setting("sensitivity", "2", None).unwrap(),
+        overrides
+            .setting("custom_controls", "5", Some(Destination::Controls))
+            .unwrap(),
+        overrides
+            .setting("custom_menu", "dark", Some(Destination::MenuStyle))
+            .unwrap(),
+        overrides
+            .setting("custom_pic", "one", Some(Destination::Picture))
+            .unwrap(),
+    ]
+    .to_vec();
+    assert_eq!(
+        parse_with(text.as_bytes(), overrides),
+        Ok(Import {
+            settings: expected,
+            // `[other]` is no file of larp's, and the tab in `custom_bad` is a control character.
+            skipped: 2,
+            switch_decided: BTreeSet::new(),
+        })
+    );
+
+    // The import's changes hold the stored names, ready for the person's single changes.
+    let import = parse_with(text.as_bytes(), overrides).expect("an import");
+    let mut changes = BTreeMap::new();
+    import.apply(&mut changes);
+    assert_eq!(
+        changes,
+        BTreeMap::from([
+            ("gamma".to_owned(), "999".to_owned()),
+            ("style".to_owned(), "new".to_owned()),
+            ("sensitivity".to_owned(), "2".to_owned()),
+            ("controls/custom_controls".to_owned(), "5".to_owned()),
+            ("menu/custom_menu".to_owned(), "dark".to_owned()),
+            ("picture/custom_pic".to_owned(), "one".to_owned()),
+        ])
     );
 }

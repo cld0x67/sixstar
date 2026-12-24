@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process};
 use sixstar::engine::launch::{self, Isolation, Outcome, StartError};
-use sixstar::engine::list::Setting;
+use sixstar::engine::list::{Destination, Overrides, Setting};
 use sixstar::engine::sandbox;
 use sixstar::engine::state::history;
 use sixstar::engine::state::{ExtraFolder as PickedFolder, Settings};
@@ -1074,7 +1074,12 @@ fn g_f10_the_balanced_preset_goes_by_file_and_leaves_no_f10_variable() {
             height: 1080,
         }),
     };
-    let launch = Launch::new(Some(balanced), &computer, &BTreeMap::new());
+    let launch = Launch::new(
+        Overrides::strict(),
+        Some(balanced),
+        &computer,
+        &BTreeMap::new(),
+    );
     assert_eq!(launch.unusable, []);
     let preset: Vec<Setting> = launch.settings.into_iter().map(|a| a.setting).collect();
     let start = fixture
@@ -1749,4 +1754,306 @@ fn a_killed_launcher_leaves_one_history_run_at_least_its_last_written_length() {
         fs::read(fixture.path("data/logs/sixstar-history.json")).expect("read the record"),
         closed
     );
+}
+
+/// With the lists off, a typed variable reaches the game inside the sandbox and without it, and
+/// SixStar's own value stands for the variables it gives the game itself.
+#[test]
+fn with_the_lists_off_typed_variables_reach_the_game_inside_and_outside_the_sandbox() {
+    for sandboxed in [true, false] {
+        let fixture = Fixture::new();
+        fixture.umu("env | sort");
+        let mut settings = Settings::default();
+        settings.sound = false;
+        settings.lists_off = true;
+        settings.sandbox_off = !sandboxed;
+        for (name, value) in [
+            ("EXTRA_FLAG", "on"),
+            ("MANGOHUD", "1"),
+            ("VK_ICD_FILENAMES", "/tmp/icd.json"),
+            ("HOME", "/tmp/fake-home"),
+            ("WAYLAND_DISPLAY", "wayland-99"),
+            ("XDG_RUNTIME_DIR", "/tmp/fake-run"),
+            ("WINEPREFIX", "/tmp/fake-prefix"),
+            ("LARP_DATA_DIR", "Z:\\tmp\\fake-data"),
+            ("PRESSURE_VESSEL_FILESYSTEMS_RW", "/"),
+        ] {
+            settings
+                .extra_variables
+                .insert(name.to_owned(), value.to_owned());
+        }
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
+        let outcome = run_to_end(game);
+        assert_eq!(
+            outcome.ending.verdict,
+            Verdict::Ended,
+            "sandboxed={sandboxed}"
+        );
+        let mut actual = environment(&fixture.log_text());
+        actual.remove("SIXSTAR_RUN");
+        assert_eq!(
+            actual.get("EXTRA_FLAG").map(String::as_str),
+            Some("on"),
+            "sandboxed={sandboxed}"
+        );
+        assert_eq!(
+            actual.get("MANGOHUD").map(String::as_str),
+            Some("1"),
+            "sandboxed={sandboxed}"
+        );
+        assert_eq!(
+            actual.get("VK_ICD_FILENAMES").map(String::as_str),
+            Some("/tmp/icd.json"),
+            "sandboxed={sandboxed}"
+        );
+        // SixStar's own values stand where the typed ones name the same variable.
+        let prefix = fixture.path("data/game/prefix").display().to_string();
+        assert_eq!(
+            actual.get("WINEPREFIX").map(String::as_str),
+            Some(prefix.as_str()),
+            "sandboxed={sandboxed}"
+        );
+        let data = crate::fixture::win(&fixture.path("data/game/data"));
+        assert_eq!(
+            actual.get("LARP_DATA_DIR").map(String::as_str),
+            Some(data.as_str()),
+            "sandboxed={sandboxed}"
+        );
+        let writable = actual
+            .get("PRESSURE_VESSEL_FILESYSTEMS_RW")
+            .expect("the writable folders");
+        assert!(writable.contains(&fixture.path("data/game").display().to_string()));
+        if sandboxed {
+            let home = fixture.path("data/game/home").display().to_string();
+            assert_eq!(actual.get("HOME").map(String::as_str), Some(home.as_str()));
+            assert_eq!(
+                actual.get("WAYLAND_DISPLAY").map(String::as_str),
+                Some("wayland-0")
+            );
+            let runtime = format!("/run/user/{}", rustix::process::getuid().as_raw());
+            assert_eq!(
+                actual.get("XDG_RUNTIME_DIR").map(String::as_str),
+                Some(runtime.as_str())
+            );
+        } else {
+            let home = fixture.path("home").display().to_string();
+            assert_eq!(actual.get("HOME").map(String::as_str), Some(home.as_str()));
+            assert_eq!(actual.get("WAYLAND_DISPLAY"), None);
+            assert_eq!(actual.get("XDG_RUNTIME_DIR"), None);
+        }
+        assert_eq!(
+            start.let_through.variables,
+            ["EXTRA_FLAG", "MANGOHUD", "VK_ICD_FILENAMES"]
+        );
+        for taken in [
+            "HOME",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "WINEPREFIX",
+            "LARP_DATA_DIR",
+            "PRESSURE_VESSEL_FILESYSTEMS_RW",
+        ] {
+            assert!(
+                start.let_through.taken.iter().any(|name| name == taken),
+                "{taken} is not named as taken by SixStar"
+            );
+        }
+        // The run log opens with the switch's line.
+        let log = fixture.log_text();
+        let first = log.lines().next().unwrap_or_default();
+        assert!(
+            first.starts_with("sixstar: lists off, let through: "),
+            "{first}"
+        );
+        assert!(
+            first.contains("variables EXTRA_FLAG, MANGOHUD, VK_ICD_FILENAMES"),
+            "{first}"
+        );
+        assert!(first.contains("taken by SixStar"), "{first}");
+    }
+}
+
+/// With the lists on, the same typed entry is left out of the start and named, and the start runs.
+#[test]
+fn with_the_lists_on_a_typed_variable_off_the_table_is_left_out_and_named() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = Settings::default();
+    settings.sound = false;
+    settings
+        .extra_variables
+        .insert("EXTRA_FLAG".to_owned(), "on".to_owned());
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    assert!(
+        !start
+            .variables
+            .contains_key(std::ffi::OsStr::new("EXTRA_FLAG"))
+    );
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, "EXTRA_FLAG");
+    assert_eq!(
+        start.left_out[0].why,
+        sixstar::engine::list::Fault::UnknownSetting("EXTRA_FLAG".to_owned()).to_string()
+    );
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert!(
+        !fixture
+            .log_text()
+            .starts_with("sixstar: lists off, let through:"),
+        "{}",
+        fixture.log_text()
+    );
+}
+
+/// With the lists off, a key the table lacks reaches larp's files under its section, a known key
+/// takes a value outside the table, and with the lists back on the line SixStar wrote goes away.
+#[test]
+fn with_the_lists_off_custom_settings_reach_larps_files_and_come_back_out() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.sandbox_off = false;
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    // A line the person's own file already holds with the custom row's value.
+    let title = fixture.path("data/game/data/00000000");
+    fs::create_dir_all(&title).expect("make the title folder");
+    fs::write(
+        title.join("settings.ini"),
+        "[picture]\nperson_key = 7\nreplaced_key = old\n",
+    )
+    .expect("write the person's settings");
+    let preset = [
+        overrides
+            .setting("foo_picture", "1", Some(Destination::Picture))
+            .expect("a custom picture key"),
+        overrides
+            .setting("person_key", "7", Some(Destination::Picture))
+            .expect("a key the person's file has"),
+        overrides
+            .setting("replaced_key", "new", Some(Destination::Picture))
+            .expect("a key the person's file has another value for"),
+        overrides
+            .setting("foo_semi", "a;b", Some(Destination::Picture))
+            .expect("a quoted custom picture key"),
+        overrides
+            .setting("foo_untested", "two words", Some(Destination::Untested))
+            .expect("a custom untested key"),
+        overrides
+            .setting("foo_menu", "new", Some(Destination::MenuStyle))
+            .expect("a custom menu key"),
+        overrides
+            .setting("foo_controls", "5", Some(Destination::Controls))
+            .expect("a custom controls key"),
+        overrides.setting("gamma", "999", None).expect("any value"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    assert_eq!(
+        start.let_through.settings,
+        [
+            "picture/foo_picture",
+            "picture/person_key",
+            "picture/replaced_key",
+            "picture/foo_semi",
+            "untested/foo_untested",
+            "menu/foo_menu",
+            "controls/foo_controls",
+            "gamma",
+        ]
+    );
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let settings_ini = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert!(settings_ini.contains("[picture]\n"), "{settings_ini}");
+    assert_eq!(
+        settings_ini
+            .lines()
+            .filter(|line| *line == "person_key = 7")
+            .count(),
+        1,
+        "the person's line was duplicated or changed: {settings_ini}"
+    );
+    assert!(
+        settings_ini
+            .lines()
+            .any(|line| line == "replaced_key = new"),
+        "{settings_ini}"
+    );
+    assert!(
+        settings_ini.lines().any(|line| line == "foo_picture = 1"),
+        "{settings_ini}"
+    );
+    assert!(
+        settings_ini
+            .lines()
+            .any(|line| line == "foo_semi = \"a;b\""),
+        "{settings_ini}"
+    );
+    assert!(
+        settings_ini
+            .lines()
+            .any(|line| line == "foo_untested = two words"),
+        "{settings_ini}"
+    );
+    assert!(
+        settings_ini.lines().any(|line| line == "gamma = 999"),
+        "{settings_ini}"
+    );
+    // The untested key sits under its own section.
+    let untested = settings_ini
+        .find("[untested]")
+        .expect("an untested section");
+    let untested_line = settings_ini
+        .find("foo_untested = two words")
+        .expect("the untested line");
+    assert!(untested_line > untested, "{settings_ini}");
+    let menu = fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini");
+    assert!(menu.lines().any(|line| line == "foo_menu = new"), "{menu}");
+    let controls = fs::read_to_string(title.join("controls.ini")).expect("controls.ini");
+    assert!(
+        controls.lines().any(|line| line == "foo_controls = 5"),
+        "{controls}"
+    );
+
+    // With the lists back on, the custom lines SixStar wrote go back and the table's own value
+    // stays where it was left alone; nothing custom is written anew.
+    settings.lists_off = false;
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    assert_eq!(start.let_through.settings, [] as [String; 0]);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("the start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let settings_ini = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert!(!settings_ini.contains("foo_picture"), "{settings_ini}");
+    assert!(!settings_ini.contains("foo_semi"), "{settings_ini}");
+    assert!(!settings_ini.contains("foo_untested"), "{settings_ini}");
+    assert!(
+        settings_ini.lines().any(|line| line == "gamma = default"),
+        "an out-of-table value SixStar wrote goes back to larp's default: {settings_ini}"
+    );
+    assert!(
+        !settings_ini.lines().any(|line| line == "gamma = 999"),
+        "the switch-off start left SixStar's out-of-table value behind: {settings_ini}"
+    );
+    assert!(
+        settings_ini.lines().any(|line| line == "person_key = 7"),
+        "a line SixStar never wrote stays: {settings_ini}"
+    );
+    assert!(
+        settings_ini
+            .lines()
+            .any(|line| line == "replaced_key = old"),
+        "the value larp's file held before SixStar wrote it is put back: {settings_ini}"
+    );
+    assert!(
+        !settings_ini
+            .lines()
+            .any(|line| line == "replaced_key = new"),
+        "{settings_ini}"
+    );
+    let menu = fs::read_to_string(title.join("menu_style.ini")).unwrap_or_default();
+    assert!(!menu.contains("foo_menu"), "{menu}");
+    let controls = fs::read_to_string(title.join("controls.ini")).unwrap_or_default();
+    assert!(!controls.contains("foo_controls"), "{controls}");
 }

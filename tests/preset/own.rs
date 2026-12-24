@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use serde_json::json;
-use sixstar::engine::list::{CardMaker, List};
+use sixstar::engine::list::{CardMaker, List, Overrides};
 use sixstar::engine::preset::{
     Chosen, PresetChoice, PresetError, Reason, choose, delete, rename, resolve, save_as, update,
 };
@@ -592,7 +592,7 @@ fn unknown_and_bad_settings_in_an_own_preset_stay_untouched_through_a_save() {
     let chosen = resolve(&list, &computer, &settings.profile, &settings.own_presets).unwrap();
     let launch = chosen
         .preset()
-        .launch(&computer, &settings.profile_switches);
+        .launch(Overrides::strict(), &computer, &settings.profile_switches);
     assert_eq!(launch.value("gamma"), Some("15"));
     assert_eq!(launch.value("future_option"), None);
     assert_eq!(launch.value("LARP_FRAME_RATE"), None);
@@ -627,7 +627,9 @@ fn a_new_list_leaves_own_presets_and_an_own_choice_alone_and_a_dropped_listed_on
         panic!("the own preset does not count: {chosen:?}");
     };
     assert_eq!(picked.preset.name, "Mine");
-    let launch = chosen.preset().launch(&computer, &BTreeMap::new());
+    let launch = chosen
+        .preset()
+        .launch(Overrides::strict(), &computer, &BTreeMap::new());
     assert_eq!(launch.value("gamma"), Some("15"));
     assert_eq!(launch.value("LARP_UPSCALER"), None);
     assert_eq!(settings, before);

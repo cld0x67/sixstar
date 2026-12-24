@@ -7,7 +7,7 @@ use super::crash::Run;
 use super::tests::parts_on;
 use super::{After, Stage, Worker, mpsc, play};
 use crate::engine::launch::{KeptAwake, Outcome};
-use crate::engine::list::Lists;
+use crate::engine::list::{Lists, Overrides};
 use crate::engine::preset::Computer;
 use crate::engine::state::Folders;
 use crate::engine::update::Updates;
@@ -72,6 +72,7 @@ fn a_fix_is_offered_for_the_official_larp_alone() {
             computer: Computer::default(),
             launch: play::with_page_settings(
                 crate::engine::preset::Launch::new(
+                    Overrides::strict(),
                     None,
                     &Computer::default(),
                     &std::collections::BTreeMap::new(),

@@ -775,7 +775,7 @@ pub(crate) fn proton(folder: &Path, runtime: Option<&str>) {
 
 /// The runtime GE-Proton 11 asks for, which SixStar brings, and the one older releases ask for.
 pub(crate) const STEAM_RUNTIME_4: &str = "4183110";
-const STEAM_RUNTIME_3: &str = "1628350";
+pub(crate) const STEAM_RUNTIME_3: &str = "1628350";
 
 #[test]
 fn installed_ge_protons_are_listed_and_an_older_one_cannot_be_picked() {

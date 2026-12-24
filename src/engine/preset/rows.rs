@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Computer, Launch, PresetRef, fits};
-use crate::engine::list::{ALLOWED, Allowed, Control, F10, Setting, Source};
+use crate::engine::list::{ALLOWED, Allowed, Control, F10, Overrides, Setting, Source};
 
 /// The Graphics page: one row for each of larp's F10 options in larp's group order, and what larp
 /// is started with.
@@ -69,21 +69,29 @@ pub enum RowValue {
 /// values SixStar gives larp itself ([`crate::engine::launch::graphics::own_defaults`]): all 145
 /// options in larp's F10 group order. A change the table cannot use comes back in the launch's
 /// `unusable` list and leaves a preset's value in its row; an own preset's setting the table
-/// cannot use comes back there too and leaves the row as if the preset set none.
+/// cannot use comes back there too and leaves the row as if the preset set none. The lists
+/// `overrides` hold answer what the table can use, as they do for the start.
 pub fn graphics(
+    overrides: Overrides,
     preset: Option<PresetRef<'_>>,
     computer: &Computer,
     changes: &BTreeMap<String, String>,
     own: &[(&'static str, &'static str)],
 ) -> Graphics {
     let launch = match preset {
-        Some(preset) => preset.launch(computer, changes),
-        None => Launch::new(None, computer, changes),
+        Some(preset) => preset.launch(overrides, computer, changes),
+        None => Launch::new(overrides, None, computer, changes),
     };
     let mut rows = Vec::new();
     for allowed in ALLOWED {
         if let Some(option) = &allowed.f10 {
-            rows.push(row(allowed, option, preset, computer, changes, own));
+            let from_preset =
+                preset.and_then(|preset| value_of(overrides, preset, allowed.name, computer));
+            let change = changes
+                .get(allowed.name)
+                .filter(|value| overrides.setting(allowed.name, value, None).is_ok())
+                .cloned();
+            rows.push(row(allowed, option, from_preset, change, own));
         }
     }
     Graphics { rows, launch }
@@ -92,17 +100,11 @@ pub fn graphics(
 fn row(
     allowed: &'static Allowed,
     option: &'static F10,
-    preset: Option<PresetRef<'_>>,
-    computer: &Computer,
-    changes: &BTreeMap<String, String>,
+    from_preset: Option<PresetValue>,
+    change: Option<String>,
     own: &[(&'static str, &'static str)],
 ) -> Row {
     let name = allowed.name;
-    let from_preset = preset.and_then(|preset| value_of(preset, name, computer));
-    let change = changes
-        .get(name)
-        .filter(|value| Setting::new(name, value.as_str()).is_ok())
-        .cloned();
     let from_own = own.iter().find_map(|&(own_name, value)| {
         (own_name == name && Setting::new(name, value).is_ok()).then(|| value.to_owned())
     });
@@ -146,8 +148,13 @@ fn row(
     }
 }
 
-/// The preset's value for one option, when the table takes it.
-fn value_of(preset: PresetRef<'_>, name: &str, computer: &Computer) -> Option<PresetValue> {
+/// The preset's value for one option, when the lists take it.
+fn value_of(
+    overrides: Overrides,
+    preset: PresetRef<'_>,
+    name: &str,
+    computer: &Computer,
+) -> Option<PresetValue> {
     match preset {
         PresetRef::Listed(preset) => preset
             .settings
@@ -163,7 +170,7 @@ fn value_of(preset: PresetRef<'_>, name: &str, computer: &Computer) -> Option<Pr
         PresetRef::Own(preset) => preset
             .settings
             .get(name)
-            .filter(|value| Setting::new(name, value).is_ok())
+            .filter(|value| overrides.setting(name, value, None).is_ok())
             .map(|value| PresetValue {
                 value: value.clone(),
                 source: PresetSource::Own,

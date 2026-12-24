@@ -120,6 +120,64 @@ fn the_fix_changes_the_extra_variable_that_would_win_over_it() {
     assert!(kept.profile_switches.is_empty());
 }
 
+/// C4-b: the change goes to the one typed entry that names the row, under another name larp's
+/// table knows it by, and the next game gets that value.
+#[test]
+fn the_fix_changes_a_typed_entry_that_names_the_row_by_another_name() {
+    for key in ["upscaler_mode", "larp_upscaler_scale"] {
+        let home = Home::new(&format!("rest-fix-alias-{key}"));
+        let mut settings = picked(&home);
+        settings.lists_off = true;
+        settings.profile = Profile::named("balanced".to_owned());
+        settings
+            .extra_variables
+            .insert(key.to_owned(), "native".to_owned());
+        keep(&home, &settings);
+        let marker = home.root.join("crashed-once");
+        let seen = home.root.join("scale-seen");
+        say(
+            &home,
+            "stand-in.sh",
+            &format!(
+                "if [ ! -e '{m}' ]; then\n  touch '{m}'\n  {crash}\nfi\n\
+                 printf '%s\\n' \"$LARP_UPSCALER_SCALE\" > '{seen}'\nexit 0",
+                m = marker.display(),
+                crash = NATIVE_CRASH,
+                seen = seen.display(),
+            ),
+        );
+        let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+        ready(&mut run);
+        run.handle(Event::Play);
+        assert_eq!(crash(&mut run).crash.fix.as_deref(), Some(SCALE), "{key}");
+        fs::remove_file(home.root.join("prepared")).expect("forget the first start");
+        run.saves_read();
+        run.handle(Event::ApplyFix);
+        run.until("the fixed game ended", |screen| {
+            screen.stage == Stage::Closed || screen.stage == Stage::Stopped
+        });
+        assert_eq!(
+            fs::read_to_string(&seen)
+                .expect("what the second game got")
+                .trim(),
+            "quality",
+            "{key}: the start did not use the fixed value"
+        );
+        let kept = home.settings();
+        assert_eq!(
+            kept.extra_variables.get(key).map(String::as_str),
+            Some("quality"),
+            "{key}: the typed entry was not changed"
+        );
+        assert_eq!(
+            kept.extra_variables.len(),
+            1,
+            "{key}: another entry was added"
+        );
+        assert!(kept.profile_switches.is_empty(), "{key}");
+    }
+}
+
 /// C4-b: a game the person stopped has no fix, whatever its log says; neither has a start that
 /// failed before the game ran, nor a crash once Play would start something else.
 #[test]
