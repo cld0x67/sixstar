@@ -52,7 +52,7 @@ fn pages_open_and_close_and_leave_the_rest_as_it_was() {
     }
     run.handle(Event::OpenLogs);
     let logs = run.until("Logs", |screen| screen.page == Page::Logs);
-    assert_eq!(logs.logs.runs, []);
+    assert_eq!(logs.logs.games, []);
     run.handle(Event::Back);
     assert_eq!(run.until("back", |screen| screen.page == Page::Main), main);
 }
@@ -326,7 +326,7 @@ fn logs_list_the_run_logs_newest_first_and_read_the_chosen_one() {
         matches!(screen.logs.text, LogText::Read(_))
     });
     assert_eq!(shown.page, Page::Logs);
-    let started: Vec<SystemTime> = shown.logs.runs.iter().map(|run| run.started).collect();
+    let started: Vec<SystemTime> = shown.logs.games.iter().map(|game| game.started).collect();
     assert_eq!(started.len(), 2);
     // The file system's clock runs in coarser steps than the test's.
     let slack = Duration::from_secs(1);
@@ -345,7 +345,7 @@ fn logs_list_the_run_logs_newest_first_and_read_the_chosen_one() {
         ["the newer run", "its last line"]
     );
 
-    run.handle(Event::PickLog(1));
+    run.handle(Event::PickGame(1));
     let shown = run.until("the older log read", |screen| {
         screen.logs.chosen == 1 && matches!(screen.logs.text, LogText::Read(_))
     });

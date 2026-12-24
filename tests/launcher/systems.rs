@@ -159,7 +159,7 @@ mod every {
             matches!(screen.logs.text, LogText::Read(_))
         });
         assert_eq!(screen.page, Page::Logs);
-        assert_eq!(screen.logs.runs.len(), 2);
+        assert_eq!(screen.logs.games.len(), 2);
         let LogText::Read(lines) = &screen.logs.text else {
             unreachable!("waited for it")
         };

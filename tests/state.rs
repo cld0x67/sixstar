@@ -4299,6 +4299,7 @@ fn played(build: &str, version: &str, preset: Option<(&str, &str)>) -> Played {
             id: Some(id.to_owned()),
             name: name.to_owned(),
         }),
+        log: None,
     }
 }
 
@@ -4385,6 +4386,7 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         Played {
             build: build.clone(),
             preset: preset.clone(),
+            log: None,
         },
         Box::new(clock.clone()),
     );
@@ -4415,6 +4417,7 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         Played {
             build: build.clone(),
             preset: None,
+            log: None,
         },
         Box::new(clock.clone()),
     );
@@ -4429,6 +4432,7 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         Played {
             build: build.clone(),
             preset: preset.clone(),
+            log: None,
         },
         Box::new(clock.clone()),
     );
@@ -4467,6 +4471,7 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
         Played {
             build: build.clone(),
             preset,
+            log: Some("sixstar-run-000004.log".to_owned()),
         },
         Box::new(clock.clone()),
     );
@@ -4498,6 +4503,11 @@ fn the_record_keeps_each_run_what_was_played_and_how_it_ended() {
     assert_eq!(last["average"].as_f64(), Some(60.0));
     assert_eq!(last["lowest"].as_f64(), Some(55.0));
     assert!(last.get("video_memory").is_none());
+    assert_eq!(last["log"].as_str(), Some("sixstar-run-000004.log"));
+    assert!(
+        file["runs"][0].get("log").is_none(),
+        "a run without a log keeps no such key"
+    );
     let text = String::from_utf8(bytes).expect("UTF-8");
     let folder = root.to_str().expect("the test's plain path");
     assert!(!text.contains(folder), "the record names a path");

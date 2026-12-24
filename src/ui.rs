@@ -2,6 +2,7 @@
 
 #[cfg(not(target_os = "linux"))]
 mod chooser;
+mod history;
 mod launcher;
 mod loom;
 mod pages;
@@ -51,6 +52,15 @@ pub use screen::{
     SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild,
     StorageClear, StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard,
     UpdateSettings, Variable, VariableRow, Which, WindowSettings,
+    ExtraFolder, FolderBox, FolderSettings, Game, Getting, GraphicsControl, GraphicsForm,
+    GraphicsKind, GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES,
+    LauncherAction, LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning,
+    Mods, More, NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime,
+    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Report, ReportNote,
+    ReportState, ReportView, Running, Screen, Section, Slot, Source, SourceKind, SourceRow,
+    SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
+    StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard, UpdateSettings,
+    Variable, Which, WindowSettings,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

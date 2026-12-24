@@ -25,6 +25,8 @@ mod compositor;
 mod desk;
 mod harness;
 #[cfg(target_os = "linux")]
+mod history;
+#[cfg(target_os = "linux")]
 mod kept;
 #[cfg(target_os = "linux")]
 mod lists;

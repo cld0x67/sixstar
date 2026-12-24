@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 
 pub use frames::{Measure, Summary};
 pub use larp::Known;
-pub use report::{About, Card, Person, without_sources};
+pub use report::{
+    About, Card, KeptLog, LOG_TAIL, PcFacts, Person, RunReport, RunSource, ZIP_NAME, play_time,
+    run_report, utc_time, without_sources,
+};
 
 /// How often the caller asks: what larp writes is known this long after at the latest.
 pub const INTERVAL: Duration = Duration::from_millis(250);

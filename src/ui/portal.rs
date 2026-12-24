@@ -112,6 +112,8 @@ impl Portal {
             Choice::ModFolder => ("Choose a mod folder", true, false),
             // PLACEHOLDER(copy): the export and import file chooser titles.
             Choice::ExportSave => ("Export settings", false, true),
+            // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
+            Choice::ReportSave => ("Save report", false, true),
             Choice::SettingsFile => ("Import settings", false, false),
         };
         let mut options: HashMap<&str, Value<'_>> = HashMap::from([
@@ -119,10 +121,11 @@ impl Portal {
             ("modal", Value::from(true)),
         ]);
         if save {
-            options.insert(
-                "current_name",
-                Value::from(crate::engine::list::export::FILE_NAME),
-            );
+            let name = match choice {
+                Choice::ReportSave => crate::engine::watch::ZIP_NAME,
+                _ => crate::engine::list::export::FILE_NAME,
+            };
+            options.insert("current_name", Value::from(name));
         } else {
             options.insert("directory", Value::from(directory));
         }
