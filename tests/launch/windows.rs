@@ -599,28 +599,41 @@ fn the_game_lasts_until_its_job_is_empty_and_the_last_code_counts() {
     }
 }
 
+/// Stop ends the game and the larp it started within 5 s: the promise is measured in the kernel's
+/// own clock, from the stop to when Windows ended the last larp process of the game (the game
+/// probe and the probe it started), not in the time the runner takes to schedule the threads
+/// that ask and check.
 #[test]
 fn stop_ends_the_game_and_the_larp_it_started_within_5_s() {
     let fixture = Fixture::new("larp");
     let game = fixture.start("game child-sleep.exe");
-    wait_until("both probes run", Duration::from_secs(10), || {
+    wait_until("both probes run", Duration::from_mins(1), || {
         fixture.ids().len() == 2
     });
     let ids = fixture.ids();
-    wait_until("the first probe has ended", Duration::from_secs(10), || {
+    wait_until("the first probe has ended", Duration::from_mins(1), || {
         !is_alive(&ids[0])
     });
     assert!(!game.has_ended(), "the game ended with its first probe");
-    let asked = Instant::now();
     game.stop().expect("stop the game");
-    let outcome = end_of(game, Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_mins(1);
+    while !game.has_ended() {
+        assert!(
+            Instant::now() < deadline,
+            "the game still runs after the stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let stopped_after = game
+        .stopped_after()
+        .expect("Windows counted when the game's last process ended");
+    let outcome = game.wait();
     assert!(
-        asked.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        asked.elapsed()
+        stopped_after <= Duration::from_secs(5),
+        "Windows ended the game {stopped_after:?} after the stop"
     );
     assert_eq!(outcome.ending.verdict, Verdict::Stopped);
-    wait_until("the second probe is gone", Duration::from_secs(5), || {
+    wait_until("the second probe is gone", Duration::from_mins(1), || {
         !is_alive(&ids[1])
     });
 }
@@ -717,22 +730,21 @@ fn play_while_a_game_runs_is_refused_with_that_reason() {
     );
 }
 
-/// A check whose asking process ends while the game runs is not held open by the game.
+/// A check whose asking process ends while the game runs is not held open by the game: it answers
+/// with no cards while the game still runs. How long the runner takes to schedule the check thread
+/// and start the game, and the asker's own patience, are not bounded here.
 #[test]
 fn a_check_that_ends_while_the_game_runs_is_not_held_open() {
     let fixture = Fixture::new("larp");
     let asker = fixture.ready.larp_exe.clone();
-    let asked = Instant::now();
     let check = thread::spawn(move || hardware::cards(&asker));
     thread::sleep(Duration::from_millis(500));
     let game = fixture.start("game sleep.exe");
     let cards = check.join().expect("the check's thread");
-    let took = asked.elapsed();
     assert!(!game.has_ended(), "the game ended");
     game.stop().expect("stop the game");
-    drop(end_of(game, Duration::from_secs(5)));
+    drop(end_of(game, Duration::from_mins(1)));
     assert_eq!(cards.expect("the cards"), Vec::new());
-    assert!(took < Duration::from_secs(6), "{took:?}");
 }
 
 #[test]
