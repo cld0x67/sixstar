@@ -200,6 +200,9 @@ export global SettingsView {
     callback use-larp-source(link: string);
     /// Sets the setting `name` to `value`, as the person's single change.
     callback set-graphics(name: string, value: string);
+    /// Removes the person's single change to the setting `name`, putting its row back to the
+    /// chosen preset's value.
+    callback undo-graphics(name: string);
     callback save-as-preset();
     callback open-rename-preset();
     callback update-preset();
@@ -1481,6 +1484,9 @@ export component SettingsPage inherits Rectangle {
         }
         set-graphics(name, value) => {
             SettingsView.set-graphics(name, value);
+        }
+        undo-graphics(name) => {
+            SettingsView.undo-graphics(name);
         }
         open-proton => {
             SettingsView.show-section(SectionView.proton);

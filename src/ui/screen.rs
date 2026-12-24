@@ -1017,6 +1017,9 @@ pub struct GraphicsRow {
     pub on_value: String,
     pub off_value: String,
     pub changed: bool,
+    /// The row holds the person's single change, which the undo button puts back to the chosen
+    /// preset's value.
+    pub undo: bool,
     /// The Proton page's switches decide this option: no control, a way there.
     pub proton: bool,
     pub source: Option<Source>,
@@ -1086,6 +1089,7 @@ impl GraphicsSettings {
             extra.name.clone_from(&change.name);
             extra.value = changes.get(&change.name).cloned().unwrap_or_default();
             extra.changed = true;
+            extra.undo = from_person;
             extra.source = Some(source);
             rows.push(extra);
         }
@@ -1094,7 +1098,7 @@ impl GraphicsSettings {
             .enumerate()
             .filter(|(_, row)| {
                 row.kind == GraphicsKind::Option
-                    && (row.control != GraphicsControl::None || row.proton)
+                    && (row.control != GraphicsControl::None || row.proton || row.undo)
             })
             .map(|(index, _)| index)
             .collect();
@@ -1157,6 +1161,7 @@ fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
         on_value: String::new(),
         off_value: String::new(),
         changed: false,
+        undo: false,
         proton: false,
         source: None,
         next_start: false,
@@ -1275,6 +1280,7 @@ fn option_row(
         on_value,
         off_value,
         changed,
+        undo: changed,
         proton: row.switch_decided && proton_page,
         source: Some(source),
         next_start,
@@ -1836,6 +1842,9 @@ pub enum Event {
     CancelLauncher,
     /// Sets the option `name` of the table of settings to `value`, as the person's single change.
     SetGraphics(String, String),
+    /// Removes the person's single change to the Graphics option `name`, so its row holds the
+    /// chosen preset's value again and every other row stays as it is.
+    UndoGraphics(String),
     /// Opens the form that saves the current settings as an own preset.
     OpenSavePreset,
     /// Opens the form that renames the chosen own preset.
@@ -1971,5 +1980,92 @@ mod tests {
         assert_eq!(row.value, "");
         assert_eq!(row.line, "Set in larp's own menu - next start");
         assert!(!row.line.contains("Proton"));
+    }
+
+    /// graphics.md: the undo button marks a person's single change to an offered option; a
+    /// Proton page row, an unusable change, and an own preset's unusable setting never get it,
+    /// while a person's unusable setting of a name the table does not know does.
+    #[test]
+    fn undo_marks_only_the_persons_single_changes() {
+        let changes = BTreeMap::from([
+            ("stretch".to_owned(), "1".to_owned()),
+            ("LARP_RESOLUTION".to_owned(), "1x1".to_owned()),
+            ("LARP_GONE".to_owned(), "1".to_owned()),
+            ("LARP_HDR".to_owned(), "on".to_owned()),
+        ]);
+        let built = crate::engine::preset::graphics(
+            crate::engine::list::Overrides::strict(),
+            None,
+            &crate::engine::preset::Computer::default(),
+            &changes,
+            &[],
+        );
+        let settings = GraphicsSettings::from_engine_on(&built, true, &changes, true);
+        let row = |name: &str| {
+            settings
+                .rows
+                .iter()
+                .find(|row| row.kind == GraphicsKind::Option && row.name == name)
+                .unwrap_or_else(|| panic!("no row {name}"))
+        };
+        let stretch = row("stretch");
+        assert!(stretch.changed);
+        assert!(stretch.undo, "the person's own change");
+        let resolution = row("LARP_RESOLUTION");
+        assert!(!resolution.changed);
+        assert!(!resolution.undo, "a change the table cannot use");
+        assert!(resolution.problem.is_some());
+        let hdr = row("LARP_HDR");
+        assert!(hdr.proton);
+        assert!(!hdr.changed);
+        assert!(!hdr.undo, "the Proton page's row");
+        let gone = row("LARP_GONE");
+        assert_eq!(gone.source, Some(Source::Person));
+        assert!(gone.undo, "the person's change of a name the table lacks");
+        assert_eq!(gone.control, GraphicsControl::None);
+
+        let own = crate::engine::state::OwnPreset::new(
+            "Mine".to_owned(),
+            BTreeMap::from([("future".to_owned(), "1".to_owned())]),
+        );
+        let built = crate::engine::preset::graphics(
+            crate::engine::list::Overrides::strict(),
+            Some(crate::engine::preset::PresetRef::Own(&own)),
+            &crate::engine::preset::Computer::default(),
+            &BTreeMap::new(),
+            &[],
+        );
+        let settings = GraphicsSettings::from_engine_on(&built, true, &BTreeMap::new(), true);
+        let future = settings
+            .rows
+            .iter()
+            .find(|row| row.kind == GraphicsKind::Option && row.name == "future")
+            .expect("the own preset's unusable setting");
+        assert_eq!(future.source, Some(Source::Own));
+        assert!(
+            !future.undo,
+            "an own preset's setting, not the person's change"
+        );
+
+        // With the lists switch on, a value the table would refuse on an offered row is the
+        // person's single change too, so its row shows the undo button.
+        let mut open = crate::engine::state::Settings::default();
+        open.lists_off = true;
+        let out = BTreeMap::from([("LARP_RESOLUTION".to_owned(), "1x1".to_owned())]);
+        let built = crate::engine::preset::graphics(
+            crate::engine::list::Overrides::of(&open),
+            None,
+            &crate::engine::preset::Computer::default(),
+            &out,
+            &[],
+        );
+        let settings = GraphicsSettings::from_engine_on(&built, true, &out, true);
+        let resolution = settings
+            .rows
+            .iter()
+            .find(|row| row.name == "LARP_RESOLUTION")
+            .expect("the resolution row");
+        assert!(resolution.changed);
+        assert!(resolution.undo);
     }
 }

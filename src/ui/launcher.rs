@@ -37,6 +37,7 @@ mod sources;
 mod steam;
 #[cfg(any(target_os = "linux", windows))]
 mod storage;
+mod undo;
 mod updates;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1980,6 +1981,7 @@ impl Worker {
             Event::OpenSettings => self.open(self.settings_part),
             Event::ShowSection(section) => self.open(Page::Settings(section)),
             Event::SetGraphics(name, value) => self.pick_graphics(&name, &value),
+            Event::UndoGraphics(name) => self.undo_graphics(&name),
             #[cfg(any(target_os = "linux", windows))]
             Event::OpenSavePreset => self.open_save_preset(),
             #[cfg(any(target_os = "linux", windows))]
