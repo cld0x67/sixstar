@@ -25,6 +25,7 @@ fn build(fixture: &Fixture, id: &str, exe: &str) -> Installed {
         fraction: String::new(),
         root,
         executable: exe.into(),
+        damaged: false,
     }
 }
 

@@ -76,9 +76,6 @@ use sixstar::engine::update::Updates;
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::watch::{self, Status, Verdict};
 
-/// The joined folder of a start without the window, below the game's folder.
-#[cfg(target_os = "linux")]
-const JOINED: &str = "joined";
 /// The exit code of a start that did not happen.
 const REFUSED: u8 = 2;
 
@@ -428,7 +425,7 @@ fn finish_plan(play: bool, bench: Option<&Changes>, chosen: Chosen) -> Result<Pl
     let mut ready = ready_without_downloads(&data, &files, &host)?;
     ready.saves = saves.root();
     let release = sixstar::engine::saves::Build::chosen(&files, &updates);
-    let joined = joined(&settings, &ready)?;
+    let joined = joined(&settings, data.path())?;
     let (preset_id, preset_info, preset) =
         updates.with_lists(|lists| preset(lists.current(), &settings, &computer));
     if bench.is_some() {
@@ -496,12 +493,14 @@ fn checked(
     trial: impl FnOnce() -> Sandbox,
     ask: impl FnOnce(&Needs) -> Report,
 ) -> Result<Report, String> {
+    let build = builds::saves_build_id(settings, data_folder);
     let report = ask(&Needs {
         sandbox: if settings.sandbox_off {
             Sandbox::Off
         } else {
             trial()
         },
+        nvidia_shader_cache: setup::nvidia_shader_cache(data_folder, build.as_deref()),
         data_folder: data_folder.to_owned(),
         to_download: 0,
         for_shaders: 0,
@@ -659,7 +658,7 @@ fn signed_list(text: &str) -> (String, String) {
 
 /// The game's folder and exe as the person picked them, joined for larp.
 #[cfg(target_os = "linux")]
-fn joined(settings: &Settings, ready: &Ready) -> Result<join::Joined, String> {
+fn joined(settings: &Settings, data_folder: &Path) -> Result<join::Joined, String> {
     let (Some(game_folder), Some(exe)) = (&settings.game_folder, &settings.game_exe) else {
         return Err("choose the game's folder and exe in SixStar's window first".to_owned());
     };
@@ -673,7 +672,7 @@ fn joined(settings: &Settings, ready: &Ready) -> Result<join::Joined, String> {
             exe,
             exe_name,
         },
-        &ready.game.join(JOINED),
+        &join::joined_folder(data_folder),
     )
     .map_err(|error| error.to_string())
 }
@@ -1953,13 +1952,52 @@ mod tests {
             Path::new("/data"),
             || panic!("the sandbox was tried"),
             |needs| {
-                asked = Some((needs.sandbox.clone(), needs.hdr, needs.data_folder.clone()));
+                asked = Some((
+                    needs.sandbox.clone(),
+                    needs.hdr,
+                    needs.data_folder.clone(),
+                    needs.nvidia_shader_cache.clone(),
+                ));
                 report(vec![Problem::HdrOnNvidia])
             },
         )
         .expect("advice alone lets the game start");
         assert_eq!(passed.problems, [Problem::HdrOnNvidia]);
-        assert_eq!(asked, Some((Sandbox::Off, true, PathBuf::from("/data"))));
+        assert_eq!(
+            asked,
+            Some((
+                Sandbox::Off,
+                true,
+                PathBuf::from("/data"),
+                PathBuf::from("/data/game/cache/gl-shader-cache")
+            ))
+        );
+    }
+
+    /// A chosen build's start uses its own shader cache folder, and `--play`'s check is given
+    /// that folder.
+    #[test]
+    fn play_with_a_chosen_build_checks_that_builds_shader_cache() {
+        let mut settings = Settings::default();
+        settings.build = Some("fast".to_owned());
+        settings.sandbox_off = true;
+        let mut asked = None;
+        checked(
+            &settings,
+            Path::new("/data"),
+            || panic!("the sandbox was tried"),
+            |needs| {
+                asked = Some(needs.nvidia_shader_cache.clone());
+                report(Vec::new())
+            },
+        )
+        .expect("no problem lets the game start");
+        assert_eq!(
+            asked,
+            Some(PathBuf::from(
+                "/data/game/cache/build-66617374/gl-shader-cache"
+            ))
+        );
     }
 
     #[test]
@@ -2495,6 +2533,7 @@ mod tests {
                 published: 100,
                 root: data.join(format!("tools/maker-{FAST}/v1/files")),
                 executable: PathBuf::from("bin/run.exe"),
+                damaged: false,
             })
         );
         // No card, and so no graphics card: the saved build is still the one chosen.

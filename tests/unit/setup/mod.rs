@@ -643,6 +643,109 @@ fn from_nothing_everything_is_brought_reported_and_prepared_in_the_sandbox() {
     );
 }
 
+/// A version's record as Windows writes it: an OS name is `{"Windows":[utf16 units]}`, which this
+/// system refuses to read.
+fn windows_record(entries: &[(&str, u64)]) -> String {
+    let sha = "ab".repeat(32);
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|(name, size)| {
+            let units: Vec<u16> = name.encode_utf16().collect();
+            format!(
+                r#"[{{"Windows":{units:?}}},{{"File":{{"size":{size},"sha256":"{sha}","executable":true}}}}]"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"sha256":"{sha}","kind":"Zip","entries":[{}]}}"#,
+        entries.join(",")
+    )
+}
+
+/// A data folder that Windows also uses keeps Windows' packages and larp folder: Linux brings its
+/// own `larp` and `sdl3` and touches neither, and the next start asks for nothing.
+#[test]
+fn a_data_folder_used_by_windows_too_keeps_windows_packages_and_larp_folder() {
+    let fixture = Fixture::new("shared-with-windows");
+    let files = fixture.files();
+    for (folder, name, data) in [
+        (
+            "tools/larp-windows/v1",
+            "Larp\\bin\\larp.exe",
+            b"windows larp".as_slice(),
+        ),
+        (
+            "tools/sdl3-windows/3.4.22",
+            "SDL3.dll",
+            b"windows sdl3".as_slice(),
+        ),
+    ] {
+        let package = fixture.data.join(folder);
+        let file = package.join("files").join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("make the folder");
+        fs::write(&file, data).expect("write the file");
+        fs::write(
+            package.join("record.json"),
+            windows_record(&[(name, data.len() as u64)]),
+        )
+        .expect("write the record");
+    }
+    let windows_folder = fixture
+        .data
+        .join("tools/.setup/larp/v1+3.4.22+0123456789abcdef+fedcba9876543210");
+    fs::create_dir_all(windows_folder.join("bin")).expect("make the folder");
+    fs::write(windows_folder.join("bin/larp.exe"), b"windows prepared").expect("write it");
+    let before = snapshot(&fixture.data);
+    let owned = |path: &Path| {
+        path.starts_with(fixture.data.join("tools/larp-windows"))
+            || path.starts_with(fixture.data.join("tools/sdl3-windows"))
+            || path.starts_with(&windows_folder)
+    };
+    let unchanged = |fixture: &Fixture| {
+        let after = snapshot(&fixture.data);
+        let kept: Vec<_> = after
+            .keys()
+            .filter_map(|path| path.file_name()?.to_str())
+            .filter(|name| name.starts_with(".kept-"))
+            .collect();
+        assert!(kept.is_empty(), "a folder was set aside: {kept:?}");
+        for (path, what) in before.iter().filter(|(path, _)| owned(path)) {
+            assert_eq!(after.get(path), Some(what), "{} changed", path.display());
+        }
+    };
+
+    let ready = fixture
+        .prepare(&files, &mut Vec::new())
+        .expect("the Linux setup");
+    assert_eq!(
+        ready.larp_exe,
+        fixture
+            .data
+            .join("tools/.setup/larp/v1+3.4.22/bin/larp.exe")
+    );
+    assert!(
+        fixture
+            .data
+            .join("tools/larp/v1/files/Larp/bin/larp.exe")
+            .is_file()
+    );
+    assert!(
+        fixture
+            .data
+            .join("tools/sdl3/3.4.22/files/SDL3.dll")
+            .is_file()
+    );
+    unchanged(&fixture);
+
+    let requests = fixture.server.requests().len();
+    let again = fixture
+        .prepare(&files, &mut Vec::new())
+        .expect("the next Linux setup");
+    assert_eq!(again, ready);
+    assert_eq!(fixture.server.requests().len(), requests, "asked for more");
+    unchanged(&fixture);
+}
+
 #[test]
 fn a_finished_setup_changes_nothing_needs_no_network_and_takes_under_a_second() {
     let mut fixture = Fixture::new("twice");

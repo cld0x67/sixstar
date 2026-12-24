@@ -212,7 +212,14 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     variables.set("LARP_DSTORAGE_STAGING_MB", "128");
     variables.set("LARP_DSTORAGE_CACHE_GB", "64");
     if let Some(card) = inputs.card {
-        about_card(card, ready, larp_bin, &mut variables)?;
+        about_card(
+            card,
+            ready,
+            larp_bin,
+            settings,
+            inputs.data_folder,
+            &mut variables,
+        )?;
     }
     let own = graphics::own_defaults(inputs.card, &ready.larp_exe);
     let prepared = graphics::prepare(
@@ -405,6 +412,8 @@ fn about_card(
     card: &Card,
     ready: &Ready,
     larp_bin: &Path,
+    settings: &Settings,
+    data_folder: &Path,
     variables: &mut Variables,
 ) -> Result<(), PlanError> {
     match card.maker {
@@ -424,13 +433,10 @@ fn about_card(
             variables.set("__GL_SHADER_DISK_CACHE", "1");
             variables.set("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "0");
             variables.set("__GL_SHADER_DISK_CACHE_SIZE", NVIDIA_CACHE_SIZE);
+            let build = builds::saves_build_id(settings, data_folder);
             variables.set(
                 "__GL_SHADER_DISK_CACHE_PATH",
-                if ready.caches == ready.game.join("cache/larp") {
-                    setup::nvidia_shader_cache(ready.game.parent().unwrap_or(&ready.game))
-                } else {
-                    ready.caches.join(setup::NVIDIA_SHADER_CACHE)
-                },
+                setup::nvidia_shader_cache(data_folder, build.as_deref()),
             );
             // The release's own DLSS, never the driver's files: with the driver's older
             // `nvngx_dlssg.dll` beside the release's DLSS, frame generation went off (larp commit

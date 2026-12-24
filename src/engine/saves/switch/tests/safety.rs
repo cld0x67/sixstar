@@ -1,3 +1,4 @@
+mod foreign;
 mod recovery;
 #[cfg(windows)]
 mod windows;
@@ -84,6 +85,39 @@ fn during<T>(
     let result = run();
     HOOK.set(None);
     result
+}
+
+struct Stopped;
+
+/// Runs `run` with `action` called at every step that changes the disk, every step but [`Step::Read`].
+/// The `stop`-th step `action` lets through unwinds the call with no cleanup after it, as a killed
+/// process leaves the disk; `None` says the run stopped there and `Some` holds its value.
+pub(super) fn stopped<T>(
+    stop: usize,
+    mut action: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let seen = std::rc::Rc::clone(&count);
+    let wrapped = move |step: Step, path: &Path| -> io::Result<()> {
+        if step == Step::Read {
+            return Ok(());
+        }
+        action(step, path)?;
+        let next = seen.get() + 1;
+        seen.set(next);
+        if next == stop {
+            std::panic::panic_any(Stopped);
+        }
+        Ok(())
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| during(wrapped, run)));
+    HOOK.set(None);
+    match outcome {
+        Ok(value) => Some(value),
+        Err(payload) if payload.is::<Stopped>() => None,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 struct Drive {

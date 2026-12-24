@@ -242,13 +242,17 @@ pub fn shown_folders(data_folder: &Path, installed: Option<&Path>) -> Shown {
 }
 
 /// Where a start in `data_folder` keeps NVIDIA's own shader cache, also before [`prepare`] made the
-/// folder it lies in.
+/// folder it lies in: the official larp's at the top of the caches, and a build's in its own cache
+/// folder, named by the build's saves id as the start names it.
 #[must_use]
-pub fn nvidia_shader_cache(data_folder: &Path) -> PathBuf {
-    data_folder
-        .join(GAME)
-        .join(CACHES)
-        .join(NVIDIA_SHADER_CACHE)
+pub fn nvidia_shader_cache(data_folder: &Path, build: Option<&str>) -> PathBuf {
+    let caches = data_folder.join(GAME).join(CACHES);
+    match build {
+        None => caches.join(NVIDIA_SHADER_CACHE),
+        Some(id) => caches
+            .join(crate::engine::saves::key(Some(id)))
+            .join(NVIDIA_SHADER_CACHE),
+    }
 }
 
 /// A GE-Proton that the person installed for Steam.

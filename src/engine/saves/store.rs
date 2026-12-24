@@ -1,7 +1,7 @@
 //! Backup identity covers both the file inventory and the set it belongs to. Ordering comes from
 //! the store, not from the wall clock, the folder enumeration order or a row number in the window.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,15 +52,32 @@ impl Backup {
     }
 
     pub(super) fn verify_at(&self, disk: &Disk, directory: &Path) -> Result<Tree> {
+        Ok(self.checked_at(disk, directory)?.0)
+    }
+
+    /// The tree of the backup folder at `directory` for a removal to go by: its record at the root
+    /// and the files the record names below `files`. The tree a removal goes by is the tree of
+    /// exactly the folder it removes: a third entry at its root is a person's and stops it.
+    pub(super) fn folder_tree_at(&self, disk: &Disk, directory: &Path) -> Result<Tree> {
+        let (files, hash, bytes) = self.checked_at(disk, directory)?;
+        if disk.children(directory)?.len() != 2 {
+            return Err(Error::Integrity);
+        }
+        Ok(files.in_folder("files", "record.json", bytes, hash))
+    }
+
+    /// The files the record at `directory` names, checked there, its digest and its length. What
+    /// a person put beside them harms no backup.
+    fn checked_at(&self, disk: &Disk, directory: &Path) -> Result<(Tree, Sha256, u64)> {
         if !disk.directory(directory)? {
             return Err(Error::Integrity);
         }
-        let (saved, hash) = disk.load::<Record>(&directory.join("record.json"))?;
+        let (saved, hash, bytes) = disk.load_stamped::<Record>(&directory.join("record.json"))?;
         if hash != self.digest {
             return Err(Error::Integrity);
         }
         saved.files.verify(disk, &directory.join("files"))?;
-        Ok(saved.files)
+        Ok((saved.files, hash, bytes))
     }
 }
 
@@ -230,35 +247,96 @@ impl Saves {
             }
         }
         let trash = self.base().join("retired");
+        self.clear_retired()?;
         while sound.len() > KEEP {
             let old = oldest(&sound, keep)?.clone();
             // The record and the files are the launcher's; a third entry is a person's.
             if self.disk.children(&old.directory)?.len() > 2 {
                 moved(self.set_aside(&old))?;
+            } else if self.disk.directory(&trash)? {
+                // A clearing that was refused left its backup in `retired`: the oldest stays in
+                // the list for the next look.
             } else if moved(self.disk.rename(&old.directory, &trash))? {
-                self.disk.remove(&trash)?;
+                self.discard_retired(&trash, &old)?;
             }
             sound.retain(|backup| *backup != old);
         }
         Ok(())
     }
 
-    /// Moves a backup out of the list without removing a byte of it.
-    fn set_aside(&self, backup: &Backup) -> Result<()> {
-        let folder = self.base().join("set-aside");
-        self.disk.ensure(&folder)?;
+    /// The backup `rotate` moved to `retired`: checked again at that place, since a file can come
+    /// into it between the check before the move and its removal. A sound one goes, each entry by
+    /// its recorded name; one that differs is moved whole into `set-aside/`. A move that is
+    /// refused leaves it in `retired` for the next look, and [`Self::rotate`] then leaves the next
+    /// oldest in the list until a look clears it.
+    fn discard_retired(&self, trash: &Path, backup: &Backup) -> Result<()> {
         let name = backup
             .directory
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(Error::Unsafe)?;
-        let mut target = folder.join(name);
+        match backup.folder_tree_at(&self.disk, trash) {
+            Ok(tree) => match self.disk.remove_tree(trash, &tree) {
+                Ok(true) => Ok(()),
+                Ok(false) | Err(Error::Changed | Error::Integrity | Error::Unsafe) => {
+                    moved(self.set_aside_at(trash, name))?;
+                    Ok(())
+                }
+                Err(Error::File(error)) if held(&error) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                moved(self.set_aside_at(trash, name))?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A backup that a stop left in `retired`: checked at that place as [`Self::discard_retired`]
+    /// does. One whose record cannot be read is kept whole in `set-aside/` as `retired`, unless
+    /// nothing is left in it.
+    pub(super) fn clear_retired(&self) -> Result<()> {
+        let trash = self.base().join("retired");
+        if !self.disk.directory(&trash)? {
+            return Ok(());
+        }
+        match self.read_backup(&trash) {
+            Ok(backup) => self.discard_retired(&trash, &backup),
+            Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                if self.disk.children(&trash)?.is_empty() {
+                    self.disk.remove_empty(&trash)?;
+                } else {
+                    moved(self.set_aside_at(&trash, "retired"))?;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Moves a backup out of the list without removing a byte of it.
+    fn set_aside(&self, backup: &Backup) -> Result<()> {
+        let name = backup
+            .directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Error::Unsafe)?;
+        self.set_aside_at(&backup.directory, name)
+    }
+
+    /// Moves the folder `folder` whole into `set-aside/` under `name`, numbered when that name is
+    /// taken. Nothing moved there is removed.
+    pub(super) fn set_aside_at(&self, folder: &Path, name: &str) -> Result<()> {
+        let aside = self.base().join("set-aside");
+        self.disk.ensure(&aside)?;
+        let mut target = aside.join(name);
         let mut number = 1_u32;
         while self.disk.directory(&target)? {
             number = number.checked_add(1).ok_or(Error::Integrity)?;
-            target = folder.join(format!("{number}-{name}"));
+            target = aside.join(format!("{number}-{name}"));
         }
-        self.disk.rename(&backup.directory, &target)
+        self.disk.rename(folder, &target)
     }
 
     /// Whether the newest backup is the copy an earlier try at this version made of these very
@@ -292,12 +370,25 @@ impl Saves {
     }
 }
 
+/// Windows' `ERROR_SHARING_VIOLATION`: another program holds the file open without sharing deletion.
+#[cfg(windows)]
+const SHARING_VIOLATION: Option<i32> = Some(32);
+#[cfg(not(windows))]
+const SHARING_VIOLATION: Option<i32> = None;
+
+/// Whether another program holds the entry, so the next look tries again: a refused permission, or
+/// on Windows a sharing violation.
+fn held(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::PermissionDenied
+        || SHARING_VIOLATION.is_some_and(|code| error.raw_os_error() == Some(code))
+}
+
 /// Whether a backup left the list. A refusal that the next try would meet again is no error.
 fn moved(result: Result<()>) -> Result<bool> {
     match result {
         Ok(()) => Ok(true),
         Err(Error::Unsafe) => Ok(false),
-        Err(Error::File(error)) if error.kind() == ErrorKind::PermissionDenied => Ok(false),
+        Err(Error::File(error)) if held(&error) => Ok(false),
         Err(error) => Err(error),
     }
 }
