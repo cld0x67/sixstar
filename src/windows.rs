@@ -1237,3 +1237,61 @@ fn environment_block(variables: &[(OsString, OsString)]) -> io::Result<Vec<u16>>
     block.push(0);
     Ok(block)
 }
+
+/// Gives a program built without a console (a Windows subsystem program) the console of the shell
+/// that started it, so its lines reach that console. A redirected standard handle stays as it is,
+/// and with no parent console nothing changes.
+pub fn attach_parent_console() {
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    use windows::core::PCWSTR;
+
+    /// Whether this process has no usable standard handle of the kind `which`.
+    fn invalid(which: STD_HANDLE) -> bool {
+        // SAFETY: GetStdHandle only reads this process's standard handle; it dereferences nothing.
+        unsafe { GetStdHandle(which) }.is_err()
+    }
+
+    if !invalid(STD_OUTPUT_HANDLE) && !invalid(STD_ERROR_HANDLE) {
+        return;
+    }
+    // SAFETY: AttachConsole takes the constant parent process id and no pointer.
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+        return;
+    }
+    let handles = [
+        (STD_OUTPUT_HANDLE, "CONOUT$", GENERIC_WRITE.0),
+        (STD_ERROR_HANDLE, "CONOUT$", GENERIC_WRITE.0),
+        (STD_INPUT_HANDLE, "CONIN$", (GENERIC_READ | GENERIC_WRITE).0),
+    ];
+    for (which, name, access) in handles {
+        if !invalid(which) {
+            continue;
+        }
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 console name that outlives this call;
+        // CreateFileW opens the console device without dereferencing any other pointer.
+        let opened: windows::core::Result<HANDLE> = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        if let Ok(handle) = opened {
+            // SAFETY: `handle` is a live handle returned by CreateFileW, and SetStdHandle only
+            // records it as this process's standard handle for that kind.
+            drop(unsafe { SetStdHandle(which, handle) });
+        }
+    }
+}

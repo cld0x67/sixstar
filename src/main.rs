@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+// Without a console window of its own: a person starts SixStar from Explorer or its icon. The
+// lines of `--play` and the hidden commands still reach the shell that called them, through
+// `attach_parent_console`; redirected handles keep working as they are.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(target_os = "linux")]
 mod bench;
@@ -44,13 +48,16 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    sixstar::attach_parent_console();
     let cli = Cli::parse();
     match cli.command {
         None if cli.play => play::play(),
         None => match run_window() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("error: {error}");
+                // A window started without a console has nowhere to print: the exit code tells.
+                drop(writeln!(io::stderr(), "error: {error}"));
                 ExitCode::FAILURE
             }
         },
@@ -63,11 +70,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// The window, connected to the engine; engine text goes to the terminal.
+/// The window, connected to the engine; engine text goes to the terminal, and a window started
+/// without one keeps running when nothing can take it.
 fn run_window() -> Result<(), ui::Error> {
     ui::run(|| {
         ui::Parts::this_computer(Arc::new(|line: &str| {
-            eprintln!("{line}");
+            drop(writeln!(io::stderr(), "{line}"));
         }))
     })
 }

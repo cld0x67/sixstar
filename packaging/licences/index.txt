@@ -1,0 +1,15 @@
+# The texts in this folder that packaging/notices.sh puts into the notice, because a crate comes
+# without them. Each line names the file, then what it belongs to: crates, or one font as
+# crate-version/path. A crate that names no maker and a font that no line names stop the build.
+
+accesskit.txt accesskit accesskit_atspi_common accesskit_consumer accesskit_macos accesskit_unix accesskit_windows
+lyon.txt lyon_algorithms lyon_extra lyon_geom lyon_path
+taffy.txt taffy
+# Their own text leaves the maker's line open; their sources carry it.
+slint-helpers.txt const-field-offset const-field-offset-macro vtable vtable-macro
+# In the macOS program alone. dispatch comes without any text and is by the same maker.
+objc2.txt block2 dispatch dispatch2 objc-sys objc2 objc2-app-kit objc2-core-foundation objc2-core-graphics objc2-core-text objc2-encode objc2-foundation objc2-quartz-core objc2-uniform-type-identifiers
+
+cantarell.txt sctk-adwaita-0.10.1/src/title/Cantarell-Regular.ttf
+# "-": not in the program. Slint compiles this one in for wasm and QNX alone.
+- i-slint-common-1.19.1/sharedfontique/Inter-VariableFont.ttf
