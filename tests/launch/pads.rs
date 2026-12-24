@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 use rustix::fs::{major, minor};
 use rustix::io::Errno;
 use sixstar::engine::launch::{self, Isolation, Start};
-use sixstar::engine::sandbox::{self, Breach, InputNode, PadWatch, SteamLists};
+use sixstar::engine::sandbox::{self, Breach, InputNode, PadWatch, RawNodes, SteamLists};
 use sixstar::engine::watch::{About, Person, Verdict};
 
 use crate::fixture::{Fixture, wait_until};
 use crate::start::{in_namespace, sandbox_of};
-use crate::trees::{Kind, Trees};
+use crate::trees::{Kind, Reports, Trees};
 
 const JOYSTICK: [&str; 1] = ["ID_INPUT_JOYSTICK=1"];
 const KEYBOARD: [&str; 2] = ["ID_INPUT_KEY=1", "ID_INPUT_KEYBOARD=1"];
@@ -204,6 +204,42 @@ fn a_keyboard_that_takes_a_passed_pads_number_stops_the_game_as_stop_does_and_sa
     assert_eq!(in_namespace(&namespace), Vec::<u32>::new());
 }
 
+/// The game finds the pad's raw node when the start says that its build reads one, and the event
+/// node alone when it does not.
+#[test]
+fn a_start_shows_the_game_the_raw_node_only_for_a_build_that_reads_one() {
+    let trees = Trees::new();
+    let hid = "pci0000:00/usb1/1-2/1-2:1.0/0003:054C:0CE6.0005";
+    trees.arrive(
+        "event20",
+        80,
+        &format!("{hid}/input/input20"),
+        ("054c", "0ce6"),
+        Kind::Pad,
+    );
+    trees.entry(80, 1001, &JOYSTICK);
+    trees.raw(hid, "hidraw3", Reports::Pad);
+    for (raw_nodes, shown) in [
+        (RawNodes::Passed, "/dev/hidraw3\n/dev/input/event20\n"),
+        (RawNodes::Withheld, "/dev/input/event20\n"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.umu(
+            "for node in /dev/hidraw* /dev/input/*; do [ -e \"$node\" ] && echo \"$node\"; done; \
+             exit 0",
+        );
+        let mut start = with_pads_of(&fixture, &trees);
+        let Isolation::Sandbox(fence) = &mut start.isolation else {
+            panic!("a sandbox");
+        };
+        fence.raw_nodes = raw_nodes;
+        let game = launch::start(&start, &fixture.desktop(), |_| {}).expect("the start");
+        wait_until("the game ends", || game.has_ended());
+        drop(game.wait());
+        assert_eq!(fixture.log_text(), shown, "{raw_nodes:?}");
+    }
+}
+
 #[test]
 fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     let trees = one_pad();
@@ -213,7 +249,7 @@ fn a_watch_that_cannot_begin_leaves_the_pads_out_and_says_so() {
     fs::set_permissions(&class, fs::Permissions::from_mode(0o100)).unwrap();
     let refused = PadWatch::begin(&trees.devices());
     let chosen =
-        sandbox::select_controllers(&trees.dev, &trees.udev, &trees.sys, SteamLists::Absent);
+        sandbox::select_controllers(&trees.devices(), SteamLists::Absent, RawNodes::Withheld);
     let fixture = Fixture::new();
     fixture.umu(
         "if [ -e /dev/input ]; then echo 'pads: shown'; else echo 'pads: none'; fi; \

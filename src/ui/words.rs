@@ -751,6 +751,7 @@ pub(crate) fn extra_folder(error: &sandbox::Error, home: &Path, config: &Path) -
         | Error::NoWaylandSocket(_)
         | Error::OutputIsATerminal
         | Error::Unwatched
+        | Error::Node(_)
         | Error::Setup { .. }
         | Error::Start(_) => FAULT.to_owned(),
     }
@@ -2054,7 +2055,8 @@ fn sandbox_error(error: &sandbox::Error, known: &Known<'_>) -> String {
         | Error::Missing(_)
         | Error::Unreadable { .. }
         | Error::OutputIsATerminal
-        | Error::Unwatched => FAULT.to_owned(),
+        | Error::Unwatched
+        | Error::Node(_) => FAULT.to_owned(),
     }
 }
 

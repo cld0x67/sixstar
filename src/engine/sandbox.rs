@@ -11,6 +11,7 @@ mod controllers;
 mod environment;
 mod error;
 mod folders;
+mod hid;
 mod input_id;
 mod pad_watch;
 mod running;
@@ -22,9 +23,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use connection::{NotRestricted, WindowConnection};
-pub use controllers::{Devices, InputNode, SteamLists, VirtualPad, select as select_controllers};
+pub use controllers::{
+    Devices, InputNode, RawNodes, SteamLists, Sysfs, VirtualPad, select as select_controllers,
+};
 pub use error::Error;
 pub use folders::check_extra;
+pub use hid::RawEntry;
 pub use pad_watch::{Breach, PadWatch, WatchError};
 pub use running::Running;
 
@@ -70,8 +74,8 @@ pub struct Sandbox {
     pub read_only: Vec<PathBuf>,
     /// The folders the person added.
     pub extra: Vec<ExtraFolder>,
-    /// The gamepad input nodes the Controllers switch gives the game, chosen by the
-    /// [`PadWatch`] that [`Self::start_watched`] gets.
+    /// The gamepad nodes the Controllers switch gives the game, chosen by the [`PadWatch`] that
+    /// [`Self::start_watched`] gets.
     pub controllers: Vec<InputNode>,
     /// The socket of the person's Wayland session. A program that opens no window, such as one
     /// that prepares the game's Windows folder, gets none.
@@ -126,13 +130,14 @@ impl Sandbox {
     }
 
     /// [`Self::start_with`] for a description whose gamepad nodes `watch` chose: from before the
-    /// program enters until the sandbox ends, a node that takes the device number of one of them
-    /// and is no gamepad stops the sandbox, and [`Running::breach`] says why. Without gamepad
-    /// nodes the watch ends at once.
+    /// program enters until the sandbox ends, a device that takes the number of one of them and is
+    /// no gamepad stops the sandbox, and [`Running::breach`] says why. Without gamepad nodes the
+    /// watch ends at once.
     ///
     /// # Errors
     ///
-    /// As [`Self::start`]; [`Error::Unwatched`] when a gamepad node is not of `watch`'s choice.
+    /// As [`Self::start`]; [`Error::Node`] for a gamepad node whose paths lead elsewhere than to
+    /// one, and [`Error::Unwatched`] for one that is not of `watch`'s choice.
     pub fn start_watched(
         &self,
         output: impl Into<OwnedFd>,
@@ -142,6 +147,7 @@ impl Sandbox {
         if self.controllers.is_empty() {
             return self.start_guarded(output, descriptors, None);
         }
+        controllers::check(&self.controllers)?;
         watch.keep(&self.controllers)?;
         self.start_guarded(output, descriptors, Some(watch))
     }
