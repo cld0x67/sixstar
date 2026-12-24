@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Fails when a file tells who built it or on which computer: a folder of this computer, its
-# user's name or its own. Looks into folders, .tar.gz archives and AppImages too.
+# user's name or its own. Looks into folders, .app bundles, .tar.gz and .zip archives and
+# AppImages too.
 # Usage: check-private.sh PATH...
 set -euo pipefail # a search that could not run must not pass as one that found nothing
-shopt -s inherit_errexit
+shopt -s inherit_errexit 2>/dev/null || true # bash 4.4+; macOS bash 3.2 lacks it
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=packaging/private.sh
@@ -15,7 +16,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 }
 
 scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
+trap 'rm -rf "$scratch"' EXIT
 
 # As patterns that also print what stands around a find.
 {
@@ -26,7 +27,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 # The account that publishes the program is public, and may be the name of the user as well: only
 # the application id and the address of the repository may hold it.
 desktop_files=("$here"/*.desktop)
-app_id=$(basename -- "${desktop_files[0]}" .desktop)
+desktop=${desktop_files[0]##*/}
+app_id=${desktop%.desktop}
 IFS=. read -r _ _ account program <<<"$app_id"
 public="s#io[./_]github[./_]${account}[./_]$program#:#gI
 s#(github(usercontent)?\.com|codeberg\.org)/((api/v1/)?repos/)?$account/$program#:#gI"
@@ -73,15 +75,19 @@ image_start() {
 }
 
 check() {
-    local path=$1 name=$2 files file offset
+    local path=$1 name=$2 file entry unpacked
     if [[ -d $path ]]; then
-        find "$path" -mindepth 1 -printf '%P\n%l\n' >"$scratch/names"
+        find "$path" -mindepth 1 -print0 >"$scratch/entries"
+        : >"$scratch/names"
+        while IFS= read -r -d '' entry; do
+            printf '%s\n' "${entry#"$path"/}" >>"$scratch/names"
+            [[ ! -L $entry ]] || readlink "$entry" >>"$scratch/names"
+        done <"$scratch/entries"
         search "a name in $name" <"$scratch/names"
         find "$path" -type f -print0 >"$scratch/files"
-        mapfile -d '' files <"$scratch/files"
-        for file in "${files[@]}"; do
+        while IFS= read -r -d '' file; do
             check "$file" "$name/${file#"$path"/}"
-        done
+        done <"$scratch/files"
         return
     fi
     search "$name" <"$path"
@@ -91,21 +97,46 @@ check() {
             # The archive's own lists name the user and the group of each file.
             search "$name, unpacked" <"$scratch/archive"
             ;;
+        *.zip)
+            unpacked=$(mktemp -d "$scratch/zip.XXXXXX")
+            if ! unzip -qq -o "$path" -d "$unpacked" >"$scratch/log" 2>&1; then
+                echo "cannot unpack $name:" >&2
+                cat "$scratch/log" >&2
+                exit 1
+            fi
+            check "$unpacked" "$name, unpacked"
+            rm -rf "$unpacked"
+            ;;
         *.AppImage)
             if ! offset=$(image_start "$path") ||
                 ! unsquashfs -quiet -no-progress -no-xattrs -offset "$offset" \
                     -dest "$scratch/image" "$path" >"$scratch/log" 2>&1; then
                 echo "cannot unpack $name:" >&2
-                cat -- "$scratch/log" >&2
+                cat "$scratch/log" >&2
                 exit 1
             fi
             check "$scratch/image" "$name, unpacked"
-            rm -r -- "$scratch/image"
+            rm -r "$scratch/image"
             ;;
     esac
 }
 
+# Makes $1 absolute, resolving a folder on the way but not a symlink at the end; fails when a
+# folder it lies in is missing.
+absolute() {
+    local dir base
+    if [[ -d $1 ]]; then
+        (CDPATH='' cd -P "$1" && pwd -P)
+        return
+    fi
+    dir=${1%/*}
+    base=${1##*/}
+    [[ $dir != "$1" ]] || dir=.
+    (CDPATH='' cd -P "$dir" && printf '%s/%s\n' "$(pwd -P)" "$base")
+}
+
 for path in "$@"; do
-    check "$(realpath -e -- "$path")" "$path"
+    real=$(absolute "$path") || exit 1
+    check "$real" "$path"
 done
 exit "$status"

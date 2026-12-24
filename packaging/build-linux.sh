@@ -26,22 +26,8 @@ say() {
     printf '==> %s\n' "$1"
 }
 
-# Puts the download $1 at $tools/$1. A file from an earlier run counts only with the right hash.
-fetch() {
-    local hash name url line
-    line=$(awk -v name="$1" '!/^#/ && $2 == name' packaging/downloads.txt)
-    read -r hash name url <<<"$line"
-    [[ -n $url ]] || die "packaging/downloads.txt does not name $1"
-    local file=$tools/$name
-    if ! sha256sum --check --status <<<"$hash  $file" 2>/dev/null; then
-        mkdir -p "${file%/*}"
-        curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 -o "$file.part" "$url" ||
-            die "cannot download $url"
-        sha256sum --check --status <<<"$hash  $file.part" ||
-            die "$url is not the file that packaging/downloads.txt names: its hash is $(sha256sum <"$file.part")"
-        mv -f -- "$file.part" "$file"
-    fi
-}
+# shellcheck source=packaging/fetch.sh
+. packaging/fetch.sh
 
 # Unpacks the download $1 into $tools/$2, without the archive's own top folder.
 unpack() {
