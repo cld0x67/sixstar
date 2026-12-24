@@ -140,6 +140,7 @@ fn installed_at(version: &str, published: u64) -> Installed {
         sha256: [3; 32].into(),
         root: PathBuf::from("files"),
         executable: PathBuf::from("fast.exe"),
+        damaged: false,
     }
 }
 
@@ -170,6 +171,13 @@ fn a_release_newer_than_the_installed_version_is_offered_with_its_version_and_si
         offer(&release, Some(&installed_at("v1.4.0", V1_4_0))),
         None,
         "the same version"
+    );
+    let mut damaged = installed_at("v1.4.0", V1_4_0);
+    damaged.damaged = true;
+    assert_eq!(
+        offer(&release, Some(&damaged)),
+        offered,
+        "the same version damaged: a fresh install repairs it"
     );
     assert_eq!(
         offer(&release, Some(&installed_at("v1.3.9", V1_4_0))),

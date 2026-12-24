@@ -667,6 +667,42 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
     }
 }
 
+/// A damaged installed build says its files are missing or changed, keeps its REMOVE, and offers
+/// an INSTALL of its own version to repair it.
+#[test]
+fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
+    let damaged = Screen {
+        page: Page::Builds,
+        ..with_builds(
+            vec![
+                BuildCard::official(Some("v1.3.1".to_owned()), true),
+                BuildCard {
+                    offer: Some(BuildOffer {
+                        version: "v1".to_owned(),
+                        size: 96 << 20,
+                    }),
+                    ..card("Wide", Some("v1"), true)
+                },
+            ],
+            0,
+        )
+    };
+    let opened = Opened::new(&damaged, SIZES[0]);
+    opened.text("v1 · Installed · files missing or changed");
+    let install = opened.control("Install Wide");
+    assert!(install.enabled);
+    assert!(opened.control("Remove Wide").enabled);
+    opened.headless.click(install.edges.centre());
+    assert_eq!(
+        opened.events(),
+        [Event::InstallBuild(
+            BuildRef::Id("wide".to_owned()),
+            consent_of("wide"),
+            false
+        )]
+    );
+}
+
 /// Work whose build changed source or target while it ran stays busy on the
 /// Builds page and says why, and an install keeps a Cancel there.
 #[test]

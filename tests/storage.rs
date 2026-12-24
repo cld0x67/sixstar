@@ -42,6 +42,25 @@ const SYSTEM_NAME: &str = "windows";
 #[cfg(windows)]
 const SYSTEM: System = System::Windows;
 
+/// This system's package names below `tools/`; the other system keeps its own.
+#[cfg(target_os = "linux")]
+const LARP_PACKAGE: &str = "larp";
+#[cfg(windows)]
+const LARP_PACKAGE: &str = "larp-windows";
+#[cfg(target_os = "linux")]
+const SDL3_PACKAGE: &str = "sdl3";
+#[cfg(windows)]
+const SDL3_PACKAGE: &str = "sdl3-windows";
+#[cfg(target_os = "linux")]
+const LAUNCHER_PACKAGE: &str = "sixstar";
+#[cfg(windows)]
+const LAUNCHER_PACKAGE: &str = "sixstar-windows";
+/// The other system's names for the same packages, whose records this system cannot read.
+#[cfg(target_os = "linux")]
+const OTHER_PACKAGES: [&str; 3] = ["larp-windows", "sdl3-windows", "sixstar-windows"];
+#[cfg(windows)]
+const OTHER_PACKAGES: [&str; 3] = ["larp", "sdl3", "sixstar"];
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -375,9 +394,15 @@ fn sizes_count_each_part_as_du_does_and_sum_the_whole_folder() {
     sized(&data.join("game/joined/game.exe"), 3);
     sized(&data.join("tools/.mods/installed.json"), 5);
     sized(&data.join("tools/.setup/larp/prepared"), 4);
-    sized(&data.join("tools/larp/v1.3.1/files/bin/larp.exe"), 101);
+    sized(
+        &data.join(format!("tools/{LARP_PACKAGE}/v1.3.1/files/bin/larp.exe")),
+        101,
+    );
     sized(&data.join("tools/umu/1.4.4/files/umu-run"), 103);
-    sized(&data.join("tools/sdl3/3.4.22/files/SDL3.dll"), 102);
+    sized(
+        &data.join(format!("tools/{SDL3_PACKAGE}/3.4.22/files/SDL3.dll")),
+        102,
+    );
     sized(
         &data.join("tools/d3dcompiler/47/files/d3dcompiler_47.dll"),
         104,
@@ -398,8 +423,11 @@ fn sizes_count_each_part_as_du_does_and_sum_the_whole_folder() {
     sized(&data.join("logs/sixstar-setup.log"), 53);
 
     // Downloaded updates: an unused version, a sound one with its record, and cut work.
-    let old = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 102)]);
-    sized(&data.join("tools/larp/.v1.4.0.work/download"), 17);
+    let old = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 102)]);
+    sized(
+        &data.join(format!("tools/{LARP_PACKAGE}/.v1.4.0.work/download")),
+        17,
+    );
     #[cfg(target_os = "linux")]
     let old_proton = version(&data, "proton", "GE-Proton11-17", &[("files/proton", 19)]);
 
@@ -617,6 +645,245 @@ fn each_installed_build_is_named_with_its_own_size() {
     assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
 }
 
+/// A damaged installed build stays installed for Storage: its row, its size under Game data and
+/// its bytes stay, it is never offered as a downloaded update, and old versions still clear.
+#[test]
+fn a_damaged_installed_build_stays_installed_in_storage() {
+    for (what, gone) in [("resized", false), ("missing", true)] {
+        let scratch = Scratch::new("damaged-build");
+        let data_folder = claim(&scratch);
+        let data = data_folder.path().to_owned();
+        let build = fast_build();
+        let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+        with_build(&mut value);
+        let updates = updates_for(&scratch.path().join("updates"), &value);
+        let settings = Settings::default();
+        let context = context(Some(&updates), &settings);
+
+        let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+        let old = version(
+            &data,
+            &format!("maker-{}", builds::Source::of(&build).key()),
+            "v0",
+            &[("bin/run.exe", 3)],
+        );
+        let program = built.slot.join("files/bin/run.exe");
+        let slot_bytes = if gone {
+            fs::remove_file(&program).expect("remove the program");
+            built.slot_bytes - 4
+        } else {
+            fs::write(&program, b"longer").expect("write another size");
+            built.slot_bytes + 2
+        };
+        assert!(
+            builds::installed(&data, &build).is_some_and(|installed| installed.damaged),
+            "{what}"
+        );
+
+        let measured = measure_quiet(&data, &context);
+        let game = measured
+            .parts
+            .iter()
+            .find(|size| size.part == Part::GameData)
+            .expect("game data");
+        assert_eq!(
+            game.builds,
+            vec![storage::BuildSize {
+                id: "fast".to_owned(),
+                name: "Fast".to_owned(),
+                version: "v1".to_owned(),
+                repository: None,
+                bytes: slot_bytes,
+            }],
+            "{what}"
+        );
+        assert_eq!(
+            part_bytes(&measured, Part::GameData),
+            slot_bytes + built.marker_bytes,
+            "{what}"
+        );
+        assert_eq!(
+            part_bytes(&measured, Part::DownloadedUpdates),
+            old.bytes(),
+            "{what}"
+        );
+
+        let cleared = storage::clear(&data_folder, Clearable::DownloadedUpdates, &context)
+            .expect("the clear");
+        assert_eq!(
+            cleared,
+            Cleared {
+                freed: old.bytes(),
+                stayed: Vec::new(),
+            },
+            "{what}"
+        );
+        assert!(!old.path.exists(), "{what}");
+        assert!(built.marker.is_file(), "{what}");
+        assert!(built.slot.join("files").is_dir(), "{what}");
+        assert!(
+            builds::installed(&data, &build).is_some_and(|installed| installed.damaged),
+            "{what}"
+        );
+        let after = measure_quiet(&data, &context);
+        assert_eq!(
+            part_bytes(&after, Part::GameData),
+            slot_bytes + built.marker_bytes,
+            "{what}"
+        );
+        assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0, "{what}");
+    }
+}
+
+/// Storage measures and clears as before while the chosen build is damaged; only a start refuses
+/// it.
+#[cfg(target_os = "linux")]
+#[test]
+fn storage_measures_and_clears_while_the_chosen_build_is_damaged() {
+    let scratch = Scratch::new("chosen-damaged");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let build = fast_build();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let mut settings = Settings::default();
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".into(), builds::Source::of(&build));
+    let context = context(Some(&updates), &settings);
+
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+    let old = version(
+        &data,
+        &format!("maker-{}", builds::Source::of(&build).key()),
+        "v0",
+        &[("bin/run.exe", 3)],
+    );
+    fs::write(built.slot.join("files/bin/run.exe"), b"longer").expect("write another size");
+    let slot_bytes = built.slot_bytes + 2;
+    assert_eq!(
+        setup::Files::for_start_chosen(&updates, None, &settings, &data),
+        Err(setup::FilesError::BuildIncomplete {
+            name: "Fast".to_owned(),
+        })
+    );
+
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|size| size.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(
+        game.builds,
+        vec![storage::BuildSize {
+            id: "fast".to_owned(),
+            name: "Fast".to_owned(),
+            version: "v1".to_owned(),
+            repository: None,
+            bytes: slot_bytes,
+        }]
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::GameData),
+        slot_bytes + built.marker_bytes
+    );
+    assert_eq!(part_bytes(&measured, Part::DownloadedUpdates), old.bytes());
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: old.bytes(),
+            stayed: Vec::new(),
+        }
+    );
+    assert!(!old.path.exists());
+    assert!(built.marker.is_file());
+    assert!(built.slot.join("files/bin").is_dir());
+    let after = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&after, Part::GameData),
+        slot_bytes + built.marker_bytes
+    );
+    assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
+}
+
+/// A damaged larp from a repository link stays installed for Storage too: its row with its
+/// repository and size stays under Game data, old versions still clear, and its version is kept.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_damaged_larp_from_a_repository_link_stays_installed_in_storage() {
+    let scratch = Scratch::new("damaged-link");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let forge = builds::larp_build("https://forge.example/maker/larp").expect("a repository link");
+    let built = install_build(&data, &forge, "v1.3.1", &[("bin/larp.exe", 4)]);
+    let old = version(
+        &data,
+        &format!("maker-{}", builds::Source::of(&forge).key()),
+        "v0",
+        &[("bin/larp.exe", 3)],
+    );
+    let mut settings = Settings::default();
+    settings
+        .sources
+        .set_larp_repository("https://forge.example/maker/larp")
+        .expect("the link");
+    settings.confirm_larp(&forge);
+    let context = context(Some(&updates), &settings);
+    fs::write(built.slot.join("files/bin/larp.exe"), b"longer").expect("write another size");
+    let slot_bytes = built.slot_bytes + 2;
+    assert!(builds::installed(&data, &forge).is_some_and(|installed| installed.damaged));
+
+    let measured = measure_quiet(&data, &context);
+    let game = measured
+        .parts
+        .iter()
+        .find(|size| size.part == Part::GameData)
+        .expect("game data");
+    assert_eq!(
+        game.builds,
+        vec![storage::BuildSize {
+            id: "larp".to_owned(),
+            name: "larp".to_owned(),
+            version: "v1.3.1".to_owned(),
+            repository: Some("https://forge.example/maker/larp".to_owned()),
+            bytes: slot_bytes,
+        }]
+    );
+    assert_eq!(
+        part_bytes(&measured, Part::GameData),
+        slot_bytes + built.marker_bytes
+    );
+    assert_eq!(part_bytes(&measured, Part::DownloadedUpdates), old.bytes());
+
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: old.bytes(),
+            stayed: Vec::new(),
+        }
+    );
+    assert!(!old.path.exists());
+    assert!(built.marker.is_file());
+    assert!(built.slot.join("files/bin").is_dir());
+    let after = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&after, Part::GameData),
+        slot_bytes + built.marker_bytes
+    );
+    assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
+}
+
 #[test]
 fn clear_shader_cache_empties_only_the_cache_and_refreshes_the_size() {
     let scratch = Scratch::new("clear-cache");
@@ -635,7 +902,7 @@ fn clear_shader_cache_empties_only_the_cache_and_refreshes_the_size() {
     sized(&data.join("game/cache/build-666f6f/b"), 7);
     let log = data.join("logs/sixstar-run-000001.log");
     write_file(&log, b"log-5");
-    let used = data.join("tools/larp/v1.3.1/files/x");
+    let used = data.join(format!("tools/{LARP_PACKAGE}/v1.3.1/files/x"));
     write_file(&used, b"use");
 
     let before = measure_quiet(&data, &context);
@@ -737,13 +1004,19 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
     let context = context(Some(&updates), &settings);
 
     let used = [
-        ("tools/larp/v1.3.1/files/bin/larp.exe", 10),
-        ("tools/sdl3/3.4.22/files/SDL3.dll", 11),
-        ("tools/umu/1.4.4/files/umu/umu-run", 12),
-        ("tools/d3dcompiler/47/files/d3dcompiler_47.dll", 13),
+        (
+            format!("tools/{LARP_PACKAGE}/v1.3.1/files/bin/larp.exe"),
+            10,
+        ),
+        (format!("tools/{SDL3_PACKAGE}/3.4.22/files/SDL3.dll"), 11),
+        ("tools/umu/1.4.4/files/umu/umu-run".to_owned(), 12),
+        (
+            "tools/d3dcompiler/47/files/d3dcompiler_47.dll".to_owned(),
+            13,
+        ),
     ];
-    for (path, len) in used {
-        sized(&data.join(path), len);
+    for (path, len) in &used {
+        sized(&data.join(path), *len);
     }
     #[cfg(target_os = "linux")]
     for (path, len) in [
@@ -770,14 +1043,14 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
         kept_bytes.push((full, content));
     }
 
-    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 20)]);
-    let old_sdl3 = version(&data, "sdl3", "3.4.21", &[("SDL3.dll", 21)]);
-    let partial = version(&data, "larp", "v1.2.0", &[("bin/larp.exe", 6)]);
+    let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
+    let old_sdl3 = version(&data, SDL3_PACKAGE, "3.4.21", &[("SDL3.dll", 21)]);
+    let partial = version(&data, LARP_PACKAGE, "v1.2.0", &[("bin/larp.exe", 6)]);
     write_file(&partial.path.join("files/own.txt"), b"mine");
-    let cut = data.join("tools/larp/.v1.4.0.work/download");
+    let cut = data.join(format!("tools/{LARP_PACKAGE}/.v1.4.0.work/download"));
     sized(&cut, 17);
     // Files without a record: a download never leaves a version so, but a person does by hand.
-    let by_hand = data.join("tools/sdl3/3.4.20/files/SDL3.dll");
+    let by_hand = data.join(format!("tools/{SDL3_PACKAGE}/3.4.20/files/SDL3.dll"));
     sized(&by_hand, 23);
     #[cfg(target_os = "linux")]
     let old_proton = version(&data, "proton", "GE-Proton11-17", &[("files/proton", 22)]);
@@ -791,9 +1064,9 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
     assert_eq!(cleared.freed, freed);
     assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
 
-    for (path, len) in used {
+    for (path, len) in &used {
         assert!(data.join(path).is_file(), "{path}");
-        assert_eq!(fs::read(data.join(path)).expect("used").len(), len);
+        assert_eq!(fs::read(data.join(path)).expect("used").len(), *len);
     }
     #[cfg(target_os = "linux")]
     for (path, len) in [
@@ -865,12 +1138,12 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
 
     // A record file that cannot be read: damaged bytes, and a newer SixStar's shape.
     let damaged_record = b"{ not a record";
-    let damaged = data.join("tools/larp/v1.2.8");
+    let damaged = data.join(format!("tools/{LARP_PACKAGE}/v1.2.8"));
     write_file(&damaged.join("files/bin/larp.exe"), &[b'x'; 10]);
     write_file(&damaged.join("record.json"), damaged_record);
 
     let newer_record = br#"{"format":2,"sha256":"0000000000000000000000000000000000000000000000000000000000000000","files":[]}"#;
-    let newer = data.join("tools/larp/v1.2.7");
+    let newer = data.join(format!("tools/{LARP_PACKAGE}/v1.2.7"));
     write_file(&newer.join("files/bin/larp.exe"), &[b'x'; 11]);
     write_file(&newer.join("record.json"), newer_record);
 
@@ -885,10 +1158,10 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     write_file(&damaged_build.join("record.json"), damaged_build_record);
 
     // A files folder without a record file: nothing says that a download made it.
-    let by_hand = data.join("tools/larp/v1.2.5");
+    let by_hand = data.join(format!("tools/{LARP_PACKAGE}/v1.2.5"));
     write_file(&by_hand.join("files/bin/larp.exe"), &[b'x'; 13]);
 
-    let old = version(&data, "larp", "v1.2.0", &[("bin/larp.exe", 6)]);
+    let old = version(&data, LARP_PACKAGE, "v1.2.0", &[("bin/larp.exe", 6)]);
 
     let before = measure_quiet(&data, &context);
     let damaged_bytes = damaged_record.len() as u64 + 10;
@@ -918,8 +1191,8 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
         storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
     assert_eq!(cleared.freed, old.bytes());
     let mut stayed = vec![
-        PathBuf::from("tools/larp/v1.2.7"),
-        PathBuf::from("tools/larp/v1.2.8"),
+        PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.2.7")),
+        PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.2.8")),
         PathBuf::from(format!(
             "tools/maker-{}/v0",
             builds::Source::of(&build).key()
@@ -1023,9 +1296,9 @@ fn an_older_larp_stays_while_it_is_the_way_back() {
         "the older larp is the way back"
     );
 
-    let newer = version(&data, "larp", "v1.3.1", &[("bin/larp.exe", 30)]);
-    let way_back = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 31)]);
-    let older = version(&data, "larp", "v1.2.9", &[("bin/larp.exe", 32)]);
+    let newer = version(&data, LARP_PACKAGE, "v1.3.1", &[("bin/larp.exe", 30)]);
+    let way_back = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 31)]);
+    let older = version(&data, LARP_PACKAGE, "v1.2.9", &[("bin/larp.exe", 32)]);
     let settings = Settings::default();
     let context = context(Some(&updates), &settings);
     let measured = measure_quiet(&data, &context);
@@ -1231,7 +1504,7 @@ fn a_link_not_installed_yet_keeps_storage_showing_and_clearing_the_rest() {
     with_build(&mut value);
     let updates = updates_for(&scratch.path().join("updates"), &value);
     let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
-    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 20)]);
+    let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
 
     let mut settings = Settings::default();
     settings
@@ -1408,7 +1681,7 @@ fn clear_downloaded_updates_refuses_when_it_cannot_tell() {
     let data = data_folder.path().to_owned();
     let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
     let updates = updates_for(&scratch.path().join("updates"), &value);
-    let old = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 40)]);
+    let old = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 40)]);
 
     let mut settings = Settings::default();
     settings.build = Some("gone".to_owned());
@@ -1445,8 +1718,8 @@ fn clear_refuses_while_a_game_or_setup_holds_the_lock_and_works_after() {
     sized(&run_log, 13);
     let setup_log = data.join("logs/sixstar-setup.log");
     sized(&setup_log, 17);
-    let old = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 19)]);
-    let used = data.join("tools/larp/v1.3.1/files/x");
+    let old = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 19)]);
+    let used = data.join(format!("tools/{LARP_PACKAGE}/v1.3.1/files/x"));
     write_file(&used, b"used");
 
     let lock = OpenOptions::new()
@@ -1598,16 +1871,16 @@ fn a_file_where_a_folder_belongs_is_left_with_its_reason() {
     );
     assert_eq!(fs::read(&logs).expect("the file stays"), b"logs is a file");
 
-    let larp = data.join("tools/larp");
+    let larp = data.join(format!("tools/{LARP_PACKAGE}"));
     write_file(&larp, b"larp is a file");
-    let old = version(&data, "sdl3", "3.4.21", &[("SDL3.dll", 21)]);
+    let old = version(&data, SDL3_PACKAGE, "3.4.21", &[("SDL3.dll", 21)]);
     let cleared =
         storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
     assert_eq!(cleared.freed, old.bytes());
     assert_eq!(
         cleared.stayed,
         vec![Stayed {
-            path: PathBuf::from("tools/larp"),
+            path: PathBuf::from(format!("tools/{LARP_PACKAGE}")),
             why: Reason::NotAFolder,
         }]
     );
@@ -1894,8 +2167,11 @@ fn the_launchers_own_downloads_are_downloaded_updates_and_clearable() {
     let settings = Settings::default();
     let context = context(Some(&updates), &settings);
 
-    let launcher = version(&data, "sixstar", "v0.2.0", &[("sixstar", 61)]);
-    sized(&data.join("tools/sixstar/.v0.3.0.work/download"), 17);
+    let launcher = version(&data, LAUNCHER_PACKAGE, "v0.2.0", &[("sixstar", 61)]);
+    sized(
+        &data.join(format!("tools/{LAUNCHER_PACKAGE}/.v0.3.0.work/download")),
+        17,
+    );
     let before = measure_quiet(&data, &context);
     assert_eq!(
         part_bytes(&before, Part::DownloadedUpdates),
@@ -1908,7 +2184,11 @@ fn the_launchers_own_downloads_are_downloaded_updates_and_clearable() {
     assert_eq!(cleared.freed, launcher.bytes() + 17);
     assert!(cleared.stayed.is_empty(), "{:?}", cleared.stayed);
     assert!(!launcher.path.exists());
-    assert!(!data.join("tools/sixstar/.v0.3.0.work").exists());
+    assert!(
+        !data
+            .join(format!("tools/{LAUNCHER_PACKAGE}/.v0.3.0.work"))
+            .exists()
+    );
     let after = measure_quiet(&data, &context);
     assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
 }
@@ -1978,8 +2258,8 @@ fn an_unused_prepared_larp_folder_is_counted_and_cleared_with_its_version() {
     let settings = Settings::default();
     let context = context(Some(&updates), &settings);
 
-    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 40)]);
-    let old_sdl = version(&data, "sdl3", "3.4.21", &[("SDL3.dll", 5)]);
+    let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 40)]);
+    let old_sdl = version(&data, SDL3_PACKAGE, "3.4.21", &[("SDL3.dll", 5)]);
     let old_prepared = data
         .join("tools/.setup/larp")
         .join(prepared_name("v1.3.0", "3.4.21"));
@@ -2053,6 +2333,88 @@ fn an_unused_prepared_larp_folder_is_counted_and_cleared_with_its_version() {
     assert_eq!(before.total - after.total, cleared.freed);
 }
 
+/// The two systems' packages in one data folder: this system's unused version is under downloaded
+/// updates and is cleared; the other system's larp, SDL3 and launcher folders, whose records this
+/// system cannot read, stay game data, are neither offered nor named for clearing, and keep every
+/// byte.
+#[test]
+fn a_shared_data_folder_keeps_the_other_systems_packages() {
+    let scratch = Scratch::new("both-systems");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    let files = start_files(&updates, &settings, &data);
+    assert_eq!(files.larp.name, LARP_PACKAGE);
+    assert!(!OTHER_PACKAGES.contains(&files.larp.name.as_str()));
+    let old_ours = version(&data, &files.larp.name, "v1.2.0", &[("bin/larp.exe", 30)]);
+    let name = if cfg!(windows) {
+        // A Linux record: `{"Unix":[bytes]}`, which Windows cannot read.
+        json!({"Unix": "bin/larp.exe".bytes().collect::<Vec<u8>>()})
+    } else {
+        // A Windows record: `{"Windows":[utf16 units]}`, which Linux cannot read.
+        json!({"Windows": "bin/larp.exe".encode_utf16().collect::<Vec<u16>>()})
+    };
+    let foreign_prepared_name = if cfg!(windows) {
+        "v1.2.0+3.4.20"
+    } else {
+        "v1.2.0+3.4.20+0123456789abcdef+fedcba9876543210"
+    };
+    let foreign_prepared_file = data
+        .join("tools/.setup/larp")
+        .join(foreign_prepared_name)
+        .join("bin/larp.exe");
+    write_file(&foreign_prepared_file, b"prepared");
+    let mut foreign_bytes_total = 8_u64;
+    let mut foreign = Vec::new();
+    for theirs in OTHER_PACKAGES {
+        let folder = data.join("tools").join(theirs).join("v1.2.0");
+        let file = folder.join("files/bin/larp.exe");
+        let bytes = vec![b'f'; 40];
+        write_file(&file, &bytes);
+        let record = json!({
+            "sha256": Sha256::from([0x44; 32]),
+            "kind": Kind::Zip,
+            "entries": [[name.clone(), {"File": {"size": 40, "sha256": sha256_of(&bytes), "executable": false}}]],
+        })
+        .to_string();
+        let record_path = folder.join("record.json");
+        fs::write(&record_path, &record).expect("write the other system's record");
+        foreign_bytes_total += 40 + record.len() as u64;
+        foreign.push((file, bytes, record_path, record));
+    }
+
+    let before = measure_quiet(&data, &context);
+    assert_eq!(
+        part_bytes(&before, Part::DownloadedUpdates),
+        old_ours.bytes()
+    );
+    assert_eq!(part_bytes(&before, Part::GameData), foreign_bytes_total);
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    assert_eq!(
+        cleared,
+        Cleared {
+            freed: old_ours.bytes(),
+            stayed: Vec::new(),
+        }
+    );
+    assert!(!old_ours.path.exists());
+    assert_eq!(
+        fs::read(&foreign_prepared_file).expect("the other system's prepared folder"),
+        b"prepared"
+    );
+    for (file, bytes, record_path, record) in foreign {
+        assert_eq!(fs::read(&file).expect("the other system's file"), bytes);
+        assert_eq!(
+            fs::read_to_string(&record_path).expect("the other system's record"),
+            record
+        );
+    }
+}
+
 /// The work of a cut-off download goes. A version the download had replaced lies there too after a
 /// stop, with what a person put into it, or as the only copy of a version a start needs.
 #[test]
@@ -2065,7 +2427,7 @@ fn a_cut_off_download_goes_and_a_replaced_version_in_its_work_does_not() {
     let settings = Settings::default();
     let context = context(Some(&updates), &settings);
     let sha = Sha256::from([0x33; 32]);
-    let larp = data.join("tools/larp");
+    let larp = data.join("tools").join(LARP_PACKAGE);
 
     let cut = larp.join(".v1.2.5.work");
     sized(&cut.join("new/files/bin/larp.exe"), 13);
@@ -2129,7 +2491,7 @@ fn a_file_a_person_put_over_a_versions_own_outlives_a_clear() {
 
     let old = version(
         &data,
-        "larp",
+        LARP_PACKAGE,
         "v1.3.0",
         &[
             ("longer.dll", 4),
@@ -2151,7 +2513,7 @@ fn a_file_a_person_put_over_a_versions_own_outlives_a_clear() {
     storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
 
     let mut left: Vec<(OsString, Vec<u8>)> =
-        fs::read_dir(data.join("tools/larp/.kept-1@v1.3.0/files"))
+        fs::read_dir(data.join(format!("tools/{LARP_PACKAGE}/.kept-1@v1.3.0/files")))
             .expect("what is left")
             .map(|entry| {
                 let entry = entry.expect("an entry");
@@ -2394,7 +2756,7 @@ fn a_link_or_folder_in_place_of_run_logs_and_version_files_stays_and_is_named() 
     assert!(!logs.join("sixstar-run-000001.log").exists());
     assert!(!logs.join("sixstar-setup.log").exists());
 
-    let old_larp = version(&data, "larp", "v1.3.0", &[("bin/larp.exe", 20)]);
+    let old_larp = version(&data, LARP_PACKAGE, "v1.3.0", &[("bin/larp.exe", 20)]);
     let outside_files = scratch.path().join("outside-files");
     write_file(&outside_files.join("bin/larp.exe"), &[b'x'; 20]);
     fs::remove_dir_all(old_larp.path.join("files")).expect("remove the version's files folder");
@@ -2406,7 +2768,7 @@ fn a_link_or_folder_in_place_of_run_logs_and_version_files_stays_and_is_named() 
         Cleared {
             freed: 0,
             stayed: vec![Stayed {
-                path: PathBuf::from("tools/larp/v1.3.0/files"),
+                path: PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.3.0/files")),
                 why: Reason::Link,
             }],
         }
@@ -2426,7 +2788,7 @@ fn a_link_or_folder_in_place_of_run_logs_and_version_files_stays_and_is_named() 
         Cleared {
             freed: 0,
             stayed: vec![Stayed {
-                path: PathBuf::from("tools/larp/v1.3.0/files"),
+                path: PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.3.0/files")),
                 why: Reason::NotAFolder,
             }],
         }

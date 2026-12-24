@@ -106,6 +106,7 @@ fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Install
             .join("files")
             .join(format!("Fast {version}")),
         executable: PathBuf::from(EXECUTABLE),
+        damaged: false,
     }
 }
 

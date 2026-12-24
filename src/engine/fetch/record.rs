@@ -1,7 +1,7 @@
 //! What a complete version holds, written beside its files before the version takes its place.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -184,6 +184,48 @@ pub(super) fn holds(
         Existing::Trust => Ok(true),
         Existing::Check => unchanged(&version.join(FILES_FOLDER), &record.entries, reporter),
     }
+}
+
+/// Whether every entry the record names is below the files folder as the record names it: a
+/// folder, a file, or a link to the recorded target. A file that is gone counts for every kind; a
+/// file of another size counts only for a program file, since a person may edit a settings or
+/// text file a build shipped. Reads names and sizes, never a file's bytes.
+pub(super) fn fits_record(version: &Path) -> bool {
+    let Some(record) = read(version) else {
+        return false;
+    };
+    let files = version.join(FILES_FOLDER);
+    record.entries.iter().all(|(name, entry)| {
+        let path = files.join(name);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        match entry {
+            Entry::Folder => metadata.is_dir(),
+            Entry::Link { target } => {
+                fs::read_link(&path).is_ok_and(|found| found.as_os_str() == target)
+            }
+            Entry::File { size, .. } => {
+                metadata.is_file() && (!program_file(name) || metadata.len() == *size)
+            }
+        }
+    })
+}
+
+/// Whether a record's name is a program file, by its ending whatever the case: one whose bytes a
+/// person does not edit.
+fn program_file(name: &OsStr) -> bool {
+    Path::new(name).extension().is_some_and(|ending| {
+        let ending = ending.as_encoded_bytes();
+        [
+            b"exe".as_slice(),
+            b"dll".as_slice(),
+            b"so".as_slice(),
+            b"asi".as_slice(),
+        ]
+        .into_iter()
+        .any(|program| ending.eq_ignore_ascii_case(program))
+    })
 }
 
 /// The version's record, when the version was made from this very package: the same kind, and

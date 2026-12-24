@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use sixstar::engine::find::join::{JoinError, Joined, Originals, join};
+use sixstar::engine::find::join::{JoinError, Joined, Originals, join, joined_folder};
 use sixstar::engine::find::{Character, Refused, Stop};
 
 const CONFIG: &str = "MicrosoftGame.Config";
@@ -1230,6 +1230,42 @@ fn a_path_larp_cannot_take_is_refused_with_the_character_named() {
             }),
         );
     }
+}
+
+/// One data folder used by both systems keeps one joined folder and one record for each: this
+/// system joins into its own and leaves the other system's folder and record untouched.
+#[test]
+fn each_system_joins_into_its_own_folder_and_record_under_a_shared_data_folder() {
+    let sandbox = Sandbox::new();
+    let data = sandbox.path("data");
+    let ours = joined_folder(&data);
+    let (ours_name, theirs_name) = if cfg!(windows) {
+        ("joined-windows", "joined")
+    } else {
+        ("joined", "joined-windows")
+    };
+    assert_eq!(ours, data.join("game").join(ours_name));
+    let theirs = data.join("game").join(theirs_name);
+    sandbox.file(format!("data/game/{theirs_name}/save.dat"), b"theirs");
+    let their_record = sandbox.file(format!("data/game/{theirs_name}.links"), b"their record");
+    let answer = join(
+        &Originals {
+            game_folder: &sandbox.path("games/one"),
+            exe: &sandbox.path("downloads/game.exe"),
+            exe_name: "game.exe",
+        },
+        &ours,
+    )
+    .expect("a joined folder");
+    assert_eq!(answer.folder, ours);
+    assert!(
+        data.join("game")
+            .join(format!("{ours_name}.links"))
+            .is_file()
+    );
+    assert!(ours.join("game.exe").exists());
+    assert_eq!(fs::read(theirs.join("save.dat")).unwrap(), b"theirs");
+    assert_eq!(fs::read(&their_record).unwrap(), b"their record");
 }
 
 #[test]

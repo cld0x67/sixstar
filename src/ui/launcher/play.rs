@@ -45,12 +45,6 @@ use super::{Cause, Log, Message, Prepare, StartGame, deliver};
 #[cfg(target_os = "linux")]
 use super::{ResetWindowsFolder, Winecfg};
 
-/// The joined folder below the game's folder of the data folder, as `--play` names it.
-const JOINED: &str = "joined";
-/// The game's folder of the data folder on Windows, where the joined folder lies as on Linux.
-#[cfg(windows)]
-const GAME: &str = "game";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     /// Gets everything ready, starts the game and watches it until it ends.
@@ -331,7 +325,7 @@ impl Job {
         else {
             return Err(words::FAULT.to_owned().into());
         };
-        let joined = join_game(game_folder, exe, &ready.game.join(JOINED))
+        let joined = join_game(game_folder, exe, &join::joined_folder(self.data.path()))
             .map_err(|error| self.unjoined(error, game_folder))?;
         let log = RunLog::create(&self.data)
             .map_err(|error| self.failed("the run log", &error, words::log_error(&error)))?;
@@ -644,7 +638,7 @@ fn larp_exe(
     }) {
         return Ok(exe.to_owned());
     }
-    join_game(game_folder, exe, &data_folder.join(GAME).join(JOINED)).map(|joined| joined.exe)
+    join_game(game_folder, exe, &join::joined_folder(data_folder)).map(|joined| joined.exe)
 }
 
 /// The game's folder and exe as the person picked them, joined for larp in `joined`.

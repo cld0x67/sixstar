@@ -26,8 +26,9 @@ const PACKAGES: [&str; 7] = [
     "runtime",
     "sixstar",
 ];
+/// Windows' own packages, named apart from Linux's so a shared data folder keeps one of each.
 #[cfg(target_os = "windows")]
-const PACKAGES: [&str; 3] = ["larp", "sdl3", "sixstar"];
+const PACKAGES: [&str; 3] = ["larp-windows", "sdl3-windows", "sixstar-windows"];
 
 /// Why the files of a start cannot be told.
 pub(super) enum Failure {
@@ -53,7 +54,7 @@ pub(super) fn package(name: &str) -> Option<&'static str> {
 pub(super) fn package_part(name: &str) -> Part {
     match name {
         "proton" | "runtime" => Part::Proton,
-        "sixstar" => Part::DownloadedUpdates,
+        "sixstar" | "sixstar-windows" => Part::DownloadedUpdates,
         _ => Part::GameData,
     }
 }
@@ -332,14 +333,40 @@ fn link_refused(error: &builds::StartError) -> bool {
     matches!(
         error,
         builds::StartError::LarpNotInstalled { .. }
+            | builds::StartError::LarpIncomplete { .. }
             | builds::StartError::LarpNotConfirmed { .. }
             | builds::StartError::LarpUnsupported { .. }
     )
 }
 
+/// Whether `error` is a chosen build whose files are damaged: Storage still counts it as the
+/// installed build it is, so what does not depend on its files is shown and cleared.
+#[cfg(target_os = "linux")]
+fn build_incomplete(error: &builds::StartError) -> bool {
+    matches!(
+        error,
+        builds::StartError::Files(setup::FilesError::BuildIncomplete { .. })
+    )
+}
+
+/// Windows starts no build of the signed list yet, so none can be damaged here.
+#[cfg(not(target_os = "linux"))]
+fn build_incomplete(_error: &builds::StartError) -> bool {
+    false
+}
+
 /// `settings` without the repository link, for what does not depend on the link's larp.
 fn without_link(settings: &Settings) -> Settings {
     let mut without = settings.clone();
+    without.sources.clear_larp_repository();
+    without
+}
+
+/// `settings` without the chosen build, and without a repository link the chosen build hid, for
+/// what does not depend on the damaged build's files.
+fn without_build(settings: &Settings) -> Settings {
+    let mut without = settings.clone();
+    without.build = None;
     without.sources.clear_larp_repository();
     without
 }
@@ -351,6 +378,9 @@ fn current_files(
     data_folder: &Path,
 ) -> Result<setup::Files, builds::StartError> {
     match builds::start_files(updates, card, settings, data_folder) {
+        Err(error) if build_incomplete(&error) => {
+            builds::start_files(updates, card, &without_build(settings), data_folder)
+        }
         Err(error) if link_refused(&error) => {
             builds::start_files(updates, card, &without_link(settings), data_folder)
         }
@@ -364,14 +394,19 @@ fn before_files(
     settings: &Settings,
     data_folder: &Path,
 ) -> Result<Option<setup::Files>, builds::StartError> {
+    let retry = |settings: &Settings| match builds::start_files_before(
+        updates,
+        card,
+        settings,
+        data_folder,
+    ) {
+        None => Ok(None),
+        Some(Ok(files)) => Ok(Some(files)),
+        Some(Err(error)) => Err(error),
+    };
     match builds::start_files_before(updates, card, settings, data_folder) {
-        Some(Err(error)) if link_refused(&error) => {
-            match builds::start_files_before(updates, card, &without_link(settings), data_folder) {
-                None => Ok(None),
-                Some(Ok(files)) => Ok(Some(files)),
-                Some(Err(error)) => Err(error),
-            }
-        }
+        Some(Err(error)) if build_incomplete(&error) => retry(&without_build(settings)),
+        Some(Err(error)) if link_refused(&error) => retry(&without_link(settings)),
         None => Ok(None),
         Some(Ok(files)) => Ok(Some(files)),
         Some(Err(error)) => Err(error),

@@ -193,7 +193,7 @@ impl Switch {
         self.validate(store, work, verified)
             .map_err(|_| Error::Recovery)?;
         if verified {
-            disk.remove(&store.base().join("retired"))?;
+            store.clear_retired()?;
             if let Some(safety) = &self.safety {
                 store.publish_safety(&work.join("safety"), safety)?;
                 store.read_switch(&record, digest)?;
@@ -281,10 +281,28 @@ impl Switch {
                     return Err(Error::Recovery);
                 }
             }
-            Tree::read(disk, &finished).map_err(|_| Error::Recovery)?;
             check().map_err(|_| Error::Recovery)?;
-            disk.remove(&child)?;
-            if !verified {
+            if verified {
+                if let Some(original) = &self.original
+                    && disk.directory(&child)?
+                {
+                    match original.verify(disk, &child) {
+                        Ok(()) => match disk.remove_tree(&child, original) {
+                            Ok(true) => {}
+                            Ok(false) | Err(Error::Changed | Error::Integrity | Error::Unsafe) => {
+                                store.set_aside_at(&child, &format!("old-{digest}"))?;
+                            }
+                            Err(error) => return Err(error),
+                        },
+                        Err(Error::Changed | Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                            store.set_aside_at(&child, &format!("old-{digest}"))?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            } else {
+                Tree::read(disk, &finished).map_err(|_| Error::Recovery)?;
+                disk.remove(&child)?;
                 disk.remove(&safety)?;
             }
             disk.remove_empty(&finished)?;
@@ -485,12 +503,12 @@ impl Saves {
         let interrupted = disk.directory(&staging)? || disk.directory(&writing)?;
         if let Some((journal, verified, digest)) = cleanup {
             if interrupted
-                || disk.directory(&retired)?
                 || pending
                     .is_some_and(|(_, committed, hash)| (committed, hash) != (verified, digest))
             {
                 return Err(Error::Recovery);
             }
+            self.clear_retired()?;
             let switch = self.read_switch(&journal, digest)?;
             switch
                 .clean(self, &journal, digest, verified)
@@ -512,12 +530,13 @@ impl Saves {
         if empty {
             disk.remove_empty(&finished).map_err(|_| Error::Recovery)?;
         }
-        for path in [&writing, &retired, &staging] {
+        self.clear_retired()?;
+        for path in [&writing, &staging] {
             if disk.directory(path)? {
                 Tree::read(disk, path)?;
             }
         }
-        for path in [&writing, &retired, &staging] {
+        for path in [&writing, &staging] {
             disk.remove(path)?;
         }
         // More than five are left alone: a crash can leave the sixth, and so can a person who puts

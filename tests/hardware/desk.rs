@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use sixstar::engine::hardware::{
     Card, Computer, Driver, DriverId, Kind, Maker, Needs, Problem, Report, Sandbox, check,
 };
+use sixstar::engine::setup;
 use tempfile::TempDir;
 
 use crate::compositor::Compositor;
@@ -48,6 +49,7 @@ impl Desk {
             needs: Needs {
                 sandbox: Sandbox::Works,
                 data_folder: at.join("not/made/yet"),
+                nvidia_shader_cache: setup::nvidia_shader_cache(&at.join("not/made/yet"), None),
                 to_download: 0,
                 for_shaders: 0,
                 hdr: false,

@@ -862,6 +862,7 @@ mod tests {
                 executable: exe.into(),
                 published: 1,
                 fraction: String::new(),
+                damaged: false,
             };
             let start = setup::prepare_build(data, &build, &tools).unwrap();
             assert_eq!(fs::read_to_string(&start).unwrap(), id);

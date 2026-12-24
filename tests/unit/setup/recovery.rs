@@ -119,6 +119,7 @@ fn builds(data: &DataFolder) -> [Installed; 2] {
             version: "v1".into(),
             published: 1,
             fraction: String::new(),
+            damaged: false,
         }
     })
 }
@@ -247,6 +248,7 @@ fn bare(data: &DataFolder) -> Installed {
         version: "v1".into(),
         published: 1,
         fraction: String::new(),
+        damaged: false,
     }
 }
 
@@ -502,6 +504,7 @@ fn a_build_installed_again_under_its_version_starts_with_the_enabled_mods() {
             version: "v1".into(),
             published: 1,
             fraction: String::new(),
+            damaged: false,
         };
         for _ in 0..2 {
             let exe = prepare_build(&data, &build, &tools).unwrap();

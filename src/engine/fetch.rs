@@ -312,6 +312,13 @@ pub(crate) fn complete_files(folder: &Path, sha256: Sha256) -> Option<PathBuf> {
     Some(files)
 }
 
+/// Whether every entry the version's record names is still below its files folder, a file of the
+/// recorded size, a folder or a link to the recorded target. Reads names and sizes only, never a
+/// file's bytes.
+pub(crate) fn fits_record(version: &Path) -> bool {
+    record::fits_record(version)
+}
+
 /// An explicit reinstall still downloads the archive. Keep the previous path only if the
 /// download agrees and every file it would place is already there unchanged.
 pub(crate) fn same_build(
