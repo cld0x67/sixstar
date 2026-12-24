@@ -206,22 +206,25 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             }
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(found) = &chosen {
         known.push(found.source);
     }
-    #[cfg(target_os = "linux")]
     if let Some(found) = chosen
         && let Some((folder, slot)) = build_slot(data_folder, &found.root)
         && !builds.contains_key(&folder)
     {
+        #[cfg(target_os = "linux")]
+        let repository = builds::repository_of(data_folder, &found);
+        #[cfg(not(target_os = "linux"))]
+        let repository = None;
         installed.push(BuildRow {
             folder: folder.clone(),
             slot: slot.clone(),
             id: found.id.clone(),
             name: found.id.clone(),
             version: found.version.clone(),
-            repository: builds::repository_of(data_folder, &found),
+            repository,
         });
         builds.insert(
             folder,
@@ -267,16 +270,16 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Some(key) = name
-                .strip_prefix("maker-")
-                .and_then(|key| key.parse::<Sha256>().ok())
-            else {
+            let Some(digits) = name.strip_prefix("maker-") else {
                 continue;
             };
-            if known.contains(&key)
-                || builds.contains_key(&name)
-                || builds::has_record(&entry.path())
+            if digits.len() != builds::KEY_DIGITS
+                || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
             {
+                continue;
+            }
+            let known_source = known.iter().any(|key| builds::folder_key(*key) == digits);
+            if known_source || builds.contains_key(&name) || builds::has_record(&entry.path()) {
                 continue;
             }
             builds.insert(
@@ -426,8 +429,12 @@ fn add_packages(
     files: &setup::Files,
     chosen: &mut Option<builds::Installed>,
 ) {
-    let _ = chosen;
-    let setup::Files { larp, sdl3, .. } = files;
+    let setup::Files {
+        larp, build, sdl3, ..
+    } = files;
+    if let Some(installed) = build {
+        *chosen = Some(installed.clone());
+    }
     add(used, larp);
     add(used, sdl3);
 }

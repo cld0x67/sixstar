@@ -141,7 +141,6 @@ impl Build {
     }
 
     pub fn chosen(files: &Files, updates: &Updates) -> Self {
-        #[cfg(target_os = "linux")]
         if let Some(installed) = &files.build {
             let name = if builds::is_repository_larp(installed) {
                 builds::LARP.to_owned()
@@ -162,8 +161,6 @@ impl Build {
                 repository: None,
             };
         }
-        #[cfg(windows)]
-        let _ = updates;
         Self::official(&files.larp.version)
     }
 

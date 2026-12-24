@@ -333,7 +333,8 @@ impl Unpacking<'_, '_> {
             None => {}
             Some(Entry::File { .. } | Entry::Link { .. }) => {
                 let path = self.root.join(&place);
-                fs::remove_file(&path).map_err(|source| on_disk(&path, source))?;
+                super::retry_in_use(&path, || fs::remove_file(&path))
+                    .map_err(|source| on_disk(&path, source))?;
             }
             Some(Entry::Folder) => return Err(self.refuse(ArchiveError::Clash { entry: place })),
         }

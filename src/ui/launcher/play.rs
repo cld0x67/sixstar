@@ -492,7 +492,12 @@ impl Job {
     /// the list in use names the next start, as when the time of a check cannot be saved.
     #[cfg(windows)]
     fn keep_started(&self) {
-        if let Err(unsaved) = self.updates.started() {
+        let kept = if self.files.build.is_some() {
+            self.updates.started_build()
+        } else {
+            self.updates.started()
+        };
+        if let Err(unsaved) = kept {
             (self.log)(&format!("keeping the versions that started: {unsaved}"));
         }
     }

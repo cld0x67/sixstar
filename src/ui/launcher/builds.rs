@@ -11,12 +11,8 @@ use std::thread;
 
 use crate::engine::builds::{self, InstallError, Installed, LookupError, Release, Source};
 use crate::engine::fetch::{self, Cancel};
-use crate::engine::list::Build;
-#[cfg(target_os = "linux")]
-use crate::engine::list::{CardMaker, System};
-use crate::engine::setup::Files;
-#[cfg(target_os = "linux")]
-use crate::engine::setup::OtherCards;
+use crate::engine::list::{Build, CardMaker};
+use crate::engine::setup::{Files, OtherCards};
 use crate::engine::state::DataFolder;
 use crate::ui::screen::{BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds};
 use crate::ui::words;
@@ -142,7 +138,6 @@ pub(super) enum Worked {
 
 impl Worker {
     // A failed query can keep the official package but cannot authorize a restricted build.
-    #[cfg(target_os = "linux")]
     pub(super) fn current_build_card(&self) -> Option<&crate::engine::hardware::Card> {
         self.report.as_ref()?.card.as_ref()
     }
@@ -152,29 +147,20 @@ impl Worker {
         let Some(updates) = &self.updates else {
             return Vec::new();
         };
-        #[cfg(windows)]
-        {
-            let _ = updates;
-            Vec::new()
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let maker = self.current_build_card().and_then(CardMaker::of);
-            updates.with_lists(|lists| {
-                lists
-                    .current()
-                    .builds
-                    .iter()
-                    .filter(|build| build.is_for(System::Linux, maker))
-                    .cloned()
-                    .collect()
-            })
-        }
+        let maker = self.current_build_card().and_then(CardMaker::of);
+        updates.with_lists(|lists| {
+            lists
+                .current()
+                .builds
+                .iter()
+                .filter(|build| build.is_for(builds::THIS_SYSTEM, maker))
+                .cloned()
+                .collect()
+        })
     }
 
     /// The list's entry of a chosen build this computer is not offered, and why it is not: nothing
     /// is wrong while no system check has named the card, since it may still be offered.
-    #[cfg(target_os = "linux")]
     fn unoffered_build(&self, id: &str) -> (Option<Build>, Option<String>) {
         let listed = self.updates.as_ref().and_then(|updates| {
             updates.with_lists(|lists| {
@@ -182,7 +168,7 @@ impl Worker {
                     .current()
                     .builds
                     .iter()
-                    .find(|build| build.id == id && build.systems.contains(&System::Linux))
+                    .find(|build| build.id == id && build.systems.contains(&builds::THIS_SYSTEM))
                     .cloned()
             })
         });
@@ -231,17 +217,19 @@ impl Worker {
 
     /// The name a build is shown by on the Getting ready list and the run: the larp of a
     /// repository link by its host and owner, every other by its list name.
-    #[cfg(target_os = "linux")]
     pub(super) fn larp_build_name(
         &self,
         installed: &Installed,
         data_folder: &std::path::Path,
     ) -> String {
         if builds::is_repository_larp(installed) {
+            #[cfg(target_os = "linux")]
             return builds::repository_of(data_folder, installed).map_or_else(
                 || words::LARP_YOUR_REPOSITORY.to_owned(),
                 |repository| words::larp_card_name(&repository),
             );
+            #[cfg(not(target_os = "linux"))]
+            let _ = data_folder;
         }
         self.build_name(&installed.id)
     }
@@ -550,10 +538,6 @@ impl Worker {
     /// Play brings itself, or an installed build the list in use still names. The build sheet
     /// closes once the choice is good.
     pub(super) fn choose_build(&mut self, build: BuildRef) {
-        #[cfg(windows)]
-        if self.more.build.is_none() || self.builds_unavailable().is_some() {
-            return;
-        }
         let choice = match build {
             BuildRef::Official => None,
             BuildRef::Id(id) => {
@@ -1348,10 +1332,7 @@ impl Worker {
         if let Some(id) = &self.more.build
             && !ids.iter().flatten().any(|known| known == id)
         {
-            #[cfg(target_os = "linux")]
             let (listed, problem) = self.unoffered_build(id);
-            #[cfg(windows)]
-            let (listed, problem) = (None::<Build>, Some(words::BUILD_NOT_LISTED.to_owned()));
             let (name, line) = listed.map_or_else(
                 || (id.clone(), String::new()),
                 |build| (build.name, build.line),

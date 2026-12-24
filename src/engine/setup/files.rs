@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
-use crate::engine::list::{self, Build, CardMaker, Component, List, System};
+use crate::engine::list::{self, CardMaker, Component, List, System};
 use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
 
@@ -121,39 +121,17 @@ impl Files {
         card: Option<&Card>,
         settings: &state::Settings,
     ) -> Result<Self, FilesError> {
-        let Some(id) = settings.build.as_deref() else {
-            self.build = None;
-            return Ok(self);
-        };
-        let listed = updates.with_lists(|lists| {
-            lists
-                .current()
-                .builds
-                .iter()
-                .find(|build| build.id == id && build.systems.contains(&System::Linux))
-                .cloned()
-        });
-        if let Some(build) = &listed
-            && let Some(cards) = OtherCards::of(build, card)
-        {
-            return Err(FilesError::BuildNotForCard {
-                name: build.name.clone(),
-                cards,
-            });
-        }
-        match listed
-            .as_ref()
-            .filter(|build| settings.warned_sources.get(id) == Some(&builds::Source::of(build)))
-            .and_then(|build| builds::installed(data_folder, build))
-        {
-            Some(installed) => {
-                self.build = Some(installed);
+        match builds::chosen(updates, data_folder, card, settings) {
+            Ok(build) => {
+                self.build = build;
                 Ok(self)
             }
-            None => Err(FilesError::BuildNotInstalled {
-                id: id.to_owned(),
-                name: listed.map(|build| build.name),
-            }),
+            Err(builds::ChoiceError::NotInstalled { id, name }) => {
+                Err(FilesError::BuildNotInstalled { id, name })
+            }
+            Err(builds::ChoiceError::NotForCard { name, cards }) => {
+                Err(FilesError::BuildNotForCard { name, cards })
+            }
         }
     }
 
@@ -212,27 +190,7 @@ impl Files {
 }
 
 /// Which cards the list keeps a build for, where the computer's is none of them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OtherCards {
-    /// Only cards of these makers get the build.
-    Of(Vec<CardMaker>),
-    /// Every card but those of this maker, which made the computer's, gets the build.
-    NotOf(CardMaker),
-}
-
-impl OtherCards {
-    /// Nothing for a build the list offers for `card` on Linux, or keeps for other systems.
-    pub(crate) fn of(build: &Build, card: Option<&Card>) -> Option<Self> {
-        let maker = card.and_then(CardMaker::of);
-        if !build.systems.contains(&System::Linux) || build.is_for(System::Linux, maker) {
-            return None;
-        }
-        Some(match maker {
-            Some(maker) if build.not_makers.contains(&maker) => Self::NotOf(maker),
-            _ => Self::Of(build.makers.clone()),
-        })
-    }
-}
+pub use crate::engine::builds::OtherCards;
 
 /// Why the list in use, or the build chosen in its place, cannot give the start what it needs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

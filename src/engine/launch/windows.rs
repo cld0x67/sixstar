@@ -26,8 +26,7 @@ use crate::engine::update::Updates;
 use crate::engine::watch::{self, Ended, Ending, Status, Summary, Watch};
 use crate::windows::{Command, Job, Message, Process};
 
-/// What larp's package holds in `bin\` besides `larp.exe`, each named to larp by its variable.
-const BIN: &str = "bin";
+/// The folders larp looks for beside its own program, each named to larp by its variable.
 const BESIDE_LARP: [(&str, &str); 3] = [
     ("LARP_SHADER_REPLACE", "shader-replace"),
     ("LARP_DLSS_PATH", "dlss"),
@@ -58,11 +57,12 @@ pub struct Inputs<'a> {
 /// Everything larp is started with: one value, built without starting anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    /// `<larp>\bin\larp.exe`.
+    /// `<larp>\bin\larp.exe` for the official package, or the chosen build's executable where
+    /// its release holds it.
     pub program: PathBuf,
     /// Each argument as larp gets it.
     pub arguments: Vec<OsString>,
-    /// The larp folder, which holds `bin\`.
+    /// The larp folder the game starts in: the release's root.
     pub folder: PathBuf,
     /// What the start sets over the launcher's own environment, from which every `LARP_*` is
     /// removed first.
@@ -186,16 +186,16 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         "LARP_CONTROLS_INI",
         title_folder.join("controls.ini").as_os_str(),
     );
-    let bin = ready.larp.join(BIN);
+    let beside = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
     for (name, folder) in BESIDE_LARP {
-        let folder = bin.join(folder);
+        let folder = beside.join(folder);
         if folder.is_dir() {
             set(name, folder.as_os_str());
         }
     }
     set("LARP_TRAINER", OsStr::new("1"));
     // The Intel Arc package's own launcher asks the driver for its crash reports.
-    if ready.maker == CardMaker::Intel {
+    if ready.official && ready.maker == CardMaker::Intel {
         set("LARP_D3D12_DRED", OsStr::new("1"));
     }
     let own = graphics::own_defaults(None, &ready.larp_exe);
@@ -353,16 +353,22 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
 
 impl Start {
     /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as the
-    /// ones the person has: the versions last played.
+    /// ones the person has: the versions last played. With `build`, a build from its maker's
+    /// release started in place of larp's official release, whose version stays as it was.
     ///
     /// # Errors
     ///
     /// As [`start`].
-    pub fn start_for_person(&self, updates: &Updates) -> Result<Game, StartError> {
+    pub fn start_for_person(&self, updates: &Updates, build: bool) -> Result<Game, StartError> {
         let game = start(self)?;
         // When the folder cannot keep it, nothing is recorded and the list in use names the next
         // start, as when the time of a check cannot be saved.
-        if let Err(_unsaved) = updates.started() {}
+        let kept = if build {
+            updates.started_build()
+        } else {
+            updates.started()
+        };
+        if let Err(_unsaved) = kept {}
         Ok(game)
     }
 }

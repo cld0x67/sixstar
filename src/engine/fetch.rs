@@ -773,7 +773,7 @@ pub(super) fn set_aside(folder: &Path, version: &Path) -> io::Result<PathBuf> {
     };
     #[cfg(test)]
     fault::point()?;
-    fs::rename(folder, &aside)?;
+    rename_raw(folder, &aside)?;
     Ok(aside)
 }
 
@@ -834,7 +834,7 @@ impl Places {
         if exists(&self.version)? || !exists(&self.old)? {
             return Ok(());
         }
-        fs::rename(&self.old, &self.version).map_err(|source| on_disk(&self.version, source))
+        rename_raw(&self.old, &self.version).map_err(|source| on_disk(&self.version, source))
     }
 
     /// Moves `folder`, a version whole or in part, to a name of its own beside the version, where
@@ -852,7 +852,7 @@ impl Places {
         if exists(&self.version)? {
             system::exchange(&self.new, &self.version, &self.old)
         } else {
-            fs::rename(&self.new, &self.version)
+            rename_raw(&self.new, &self.version)
         }
         .and_then(|()| system::flush_names(&self.folder))
         .map_err(|source| on_disk(&self.version, source))
@@ -882,7 +882,7 @@ impl Places {
     /// deleted at the next call, so a failure here is none of the caller's.
     fn clear_work(&self) {
         if self.clear_unpacked().is_ok()
-            && let Err(_leftover) = fs::remove_dir_all(&self.work)
+            && let Err(_leftover) = remove_tree_raw(&self.work)
         {}
     }
 }
@@ -1011,14 +1011,43 @@ fn exists(path: &Path) -> Result<bool, FetchError> {
 }
 
 fn remove_folder(path: &Path) -> Result<(), FetchError> {
-    match fs::remove_dir_all(path) {
+    match remove_tree_raw(path) {
         Err(source) if source.kind() != ErrorKind::NotFound => Err(on_disk(path, source)),
         Ok(()) | Err(_) => Ok(()),
     }
 }
 
+/// Does `step` on `path`, again on Windows while another program keeps it open.
+pub(super) fn retry_in_use<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(path, step)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        step()
+    }
+}
+
+fn remove_tree_raw(path: &Path) -> io::Result<()> {
+    retry_in_use(path, || fs::remove_dir_all(path))
+}
+
+fn remove_file_raw(path: &Path) -> io::Result<()> {
+    retry_in_use(path, || fs::remove_file(path))
+}
+
+fn rename_raw(from: &Path, to: &Path) -> io::Result<()> {
+    retry_in_use(from, || fs::rename(from, to))
+}
+
 fn on_disk(path: &Path, source: io::Error) -> FetchError {
     let path = path.to_owned();
+    #[cfg(windows)]
+    if source.raw_os_error() == Some(32) {
+        return FetchError::InUse { path };
+    }
     match source.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FetchError::DiskFull { path },
         _ => FetchError::File { path, source },
@@ -1062,6 +1091,9 @@ pub enum FetchError {
     NoSpace { path: PathBuf, missing: u64 },
     #[error("the disk is full at {}", path.display())]
     DiskFull { path: PathBuf },
+    /// Another program keeps a file open past the wait.
+    #[error("a file is in use: {}", path.display())]
+    InUse { path: PathBuf },
     #[error("cannot unpack {name} {version}: {reason}")]
     Archive {
         name: String,

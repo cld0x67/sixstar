@@ -30,11 +30,12 @@ use aws_lc_rs::digest;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use crate::engine::builds;
 use crate::engine::fetch::{self, Cancel, Existing, FetchError, Package, Progress, Sha256, Step};
 use crate::engine::hardware::Card;
 use crate::engine::launch::lock::GameLock;
 use crate::engine::list::{self, CardMaker, Component, List, System};
-use crate::engine::state::{DataFolder, SourcePart, Sources};
+use crate::engine::state::{DataFolder, Settings, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
 
 const GAME: &str = "game";
@@ -43,14 +44,14 @@ const TOOLS: &str = "tools";
 const RECORD: &str = "record.json";
 const SETUP: &str = "tools/.setup";
 const LARP_FOLDERS: &str = "larp";
+/// The file a prepared build's folder holds with the versions of the files placed in it.
+const PREPARED_MARK: &str = ".sixstar-prepared";
 /// The digits of a package's SHA-256 in the larp folder's name. All 64 of both would take larp's
 /// longest file past the 260 characters of a Windows path below any person's own folder.
 const CHECKSUM_DIGITS: usize = 16;
 const BLOCK: usize = 128 * 1024;
 const SAVES: &str = "data";
 const CACHES: &str = "cache";
-/// The official larp's folder below the shader caches: each build keeps its own.
-const BUILD: &str = "larp";
 const BIN: &str = "bin";
 const LARP_EXE: &str = "larp.exe";
 const SDL3: &str = "SDL3.dll";
@@ -74,6 +75,9 @@ const PACKAGE: [(&str, bool); 8] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Files {
     pub larp: Package,
+    /// The installed build from its maker's release that starts in place of larp's official
+    /// release, which is then neither fetched nor started; `None` starts larp's own.
+    pub build: Option<builds::Installed>,
     /// The card maker the list names the larp release for.
     pub maker: CardMaker,
     /// `SDL3.dll`, through which larp reads controllers other than Xbox ones.
@@ -84,6 +88,8 @@ pub struct Files {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     Larp,
+    /// The build from its maker's release that starts in larp's place.
+    Build,
     ControllerSupport,
 }
 
@@ -92,6 +98,7 @@ impl fmt::Display for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Larp => "larp",
+            Self::Build => "the chosen build",
             Self::ControllerSupport => "SDL3.dll",
         })
     }
@@ -126,7 +133,8 @@ pub struct Planned {
 /// Where everything lies after a setup, for the start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
-    /// The larp folder the game starts in, which holds `bin\larp.exe`.
+    /// The larp folder the game starts in, which holds `bin\larp.exe` for the official package or
+    /// the build's executable at the place the list names.
     pub larp: PathBuf,
     pub larp_exe: PathBuf,
     /// The card maker the larp release is for.
@@ -135,13 +143,24 @@ pub struct Ready {
     pub saves: PathBuf,
     /// larp's `LARP_CACHE_DIR`: the shader caches.
     pub caches: PathBuf,
+    /// Whether the official package starts: its crash reports and its administrator steps belong
+    /// to it alone.
+    pub official: bool,
 }
+
+/// Which cards the list keeps a build for, where the computer's is none of them.
+pub use crate::engine::builds::OtherCards;
 
 /// Why the list in use cannot give the start what it needs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FilesError {
-    #[error("the build {id} chosen to start is not installed")]
-    BuildNotInstalled { id: String },
+    #[error(
+        "the build {} chosen to start is not installed",
+        name.as_deref().unwrap_or(id.as_str())
+    )]
+    BuildNotInstalled { id: String, name: Option<String> },
+    #[error("the build {name} chosen to start is not for this computer's graphics card")]
+    BuildNotForCard { name: String, cards: OtherCards },
     #[error("the signed list names no larp for Windows")]
     NoLarpForWindows,
     /// The list's larps for Windows differ by card maker, and none is for this card's.
@@ -176,6 +195,9 @@ pub enum SetupError {
     Incomplete { part: Part, missing: PathBuf },
     #[error("the disk is full at {}", path.display())]
     DiskFull { path: PathBuf },
+    /// Another program keeps a file open past the wait.
+    #[error("a file is in use: {}", path.display())]
+    InUse { path: PathBuf },
     #[error("cannot use {}: {source}", path.display())]
     File { path: PathBuf, source: io::Error },
 }
@@ -200,21 +222,50 @@ impl Files {
         })
     }
 
-    /// Only the official package has a Windows start.
+    /// The official start or the confirmed build the current list offers for this card.
     ///
     /// # Errors
     ///
-    /// [`FilesError`] for another choice or unavailable official files.
+    /// [`FilesError`] if the official parts or the selected installation are unavailable.
     pub fn for_start_chosen(
         updates: &Updates,
         card: Option<&Card>,
-        build: Option<&str>,
-        sources: &Sources,
+        settings: &Settings,
+        data_folder: &Path,
     ) -> Result<Self, FilesError> {
-        if let Some(id) = build {
-            return Err(FilesError::BuildNotInstalled { id: id.to_owned() });
+        Self::for_start(updates, card, &settings.sources)?.choose_build(
+            updates,
+            data_folder,
+            card,
+            settings,
+        )
+    }
+
+    /// Puts only the chosen source's installation in larp's place. Reads no network.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError::BuildNotForCard`] if the list keeps the choice for other cards,
+    /// [`FilesError::BuildNotInstalled`] if it is unavailable or unconfirmed.
+    pub fn choose_build(
+        mut self,
+        updates: &Updates,
+        data_folder: &Path,
+        card: Option<&Card>,
+        settings: &Settings,
+    ) -> Result<Self, FilesError> {
+        match builds::chosen(updates, data_folder, card, settings) {
+            Ok(build) => {
+                self.build = build;
+                Ok(self)
+            }
+            Err(builds::ChoiceError::NotInstalled { id, name }) => {
+                Err(FilesError::BuildNotInstalled { id, name })
+            }
+            Err(builds::ChoiceError::NotForCard { name, cards }) => {
+                Err(FilesError::BuildNotForCard { name, cards })
+            }
         }
-        Self::for_start(updates, card, sources)
     }
 
     /// The files the start used before a yes the person has not started yet: `None` while no yes
@@ -226,9 +277,11 @@ impl Files {
     pub fn for_start_before(
         updates: &Updates,
         card: Option<&Card>,
-        sources: &Sources,
+        settings: &Settings,
+        data_folder: &Path,
     ) -> Option<Result<Self, FilesError>> {
-        updates.with_start(card.and_then(CardMaker::of), |list, kept| {
+        let sources = &settings.sources;
+        let older = updates.with_start(card.and_then(CardMaker::of), |list, kept| {
             let Use {
                 larp,
                 proton,
@@ -243,6 +296,10 @@ impl Files {
                 before: Before::default(),
             };
             Some(Self::from_list(list, &older, sources))
+        });
+        older.map(|files| {
+            let files = files?;
+            files.choose_build(updates, data_folder, card, settings)
         })
     }
 
@@ -261,6 +318,7 @@ impl Files {
         })?;
         Ok(Self {
             larp: package("larp", &larp.version, &larp.file, SourcePart::Larp, sources)?,
+            build: None,
             maker: larp.maker,
             sdl3: package(
                 "sdl3",
@@ -344,8 +402,12 @@ pub fn prepared_larp(data_folder: &Path, files: &Files) -> PathBuf {
 
 /// The larp folder the system check may look at: [`prepared_larp`], unless it holds every part of
 /// larp's package without being [proved](proved_larp). The check runs larp's `nv-profile` only from
-/// a folder with every part, so it never runs one that nobody proved.
+/// a folder with every part, so it never runs one that nobody proved. A chosen build has none:
+/// the official package's checks belong to it alone.
 pub fn larp_to_check(data_folder: &Path, files: &Files) -> Option<PathBuf> {
+    if files.build.is_some() {
+        return None;
+    }
     let larp = prepared_larp(data_folder, files);
     if has_every_part(&larp) {
         proved_larp(data_folder, files)
@@ -357,8 +419,11 @@ pub fn larp_to_check(data_folder: &Path, files: &Files) -> Option<PathBuf> {
 /// The prepared larp folder, when it comes from the very packages of `files`: every file they
 /// brought is in it unchanged, and `bin\`, where Windows looks first for the libraries larp loads,
 /// holds nothing else. What larp wrote outside `bin\` does not count. Reads every file of the
-/// folder, and changes nothing.
+/// folder, and changes nothing. A chosen build has no official folder.
 pub fn proved_larp(data_folder: &Path, files: &Files) -> Option<PathBuf> {
+    if files.build.is_some() {
+        return None;
+    }
     let larp = prepared_larp(data_folder, files);
     let expected = expected_files(data_folder, files)?;
     holds_only(&larp, &expected)
@@ -390,7 +455,7 @@ pub(crate) fn prepare_with(
     cancel: &Cancel,
     report: &mut dyn FnMut(Event),
 ) -> Result<Ready, SetupError> {
-    let plan: Vec<Planned> = downloads(files)
+    let mut plan: Vec<Planned> = downloads(files)
         .into_iter()
         .map(|(part, package)| Planned {
             part,
@@ -402,6 +467,16 @@ pub(crate) fn prepare_with(
             },
         })
         .collect();
+    if let Some(build) = &files.build {
+        plan.insert(
+            0,
+            Planned {
+                part: Part::Build,
+                version: build.version.clone(),
+                download: 0,
+            },
+        );
+    }
     report(Event::Plan(plan.clone()));
     let mut fetcher = Fetcher {
         conduct,
@@ -411,46 +486,199 @@ pub(crate) fn prepare_with(
         received: false,
         missing: plan.iter().map(|planned| planned.download).sum(),
     };
-    let larp_files = fetcher.fetch(Part::Larp, &files.larp)?;
+    let larp_files = match &files.build {
+        Some(_) => None,
+        None => Some(fetcher.fetch(Part::Larp, &files.larp)?),
+    };
     let sdl3_files = fetcher.fetch(Part::ControllerSupport, &files.sdl3)?;
     let report = fetcher.report;
-
-    report(Event::Preparing { part: Part::Larp });
-    let release = release_root(&larp_files)?;
-    check_parts(&release)?;
     let sdl3 = sdl3_files.join(SDL3);
-    if !sdl3.is_file() {
-        return Err(SetupError::Incomplete {
-            part: Part::ControllerSupport,
-            missing: PathBuf::from(SDL3),
-        });
-    }
-    let larp = larp_folder(
-        &data_folder.join(SETUP).join(LARP_FOLDERS),
-        &larp_name(files),
-        &release,
-        &sdl3,
-        cancel,
-    )?;
-    report(Event::Done { part: Part::Larp });
+    let (larp, larp_exe) = match (&files.build, larp_files) {
+        (Some(build), _) => {
+            report(Event::Preparing { part: Part::Build });
+            if !sdl3.is_file() {
+                return Err(SetupError::Incomplete {
+                    part: Part::ControllerSupport,
+                    missing: PathBuf::from(SDL3),
+                });
+            }
+            let larp = prepare_build(data_folder, build, &files.sdl3.sha256, &sdl3, cancel)?;
+            let exe = larp.join(&build.executable);
+            report(Event::Done { part: Part::Build });
+            (larp, exe)
+        }
+        (None, Some(larp_files)) => {
+            report(Event::Preparing { part: Part::Larp });
+            let release = release_root(&larp_files)?;
+            check_parts(&release)?;
+            if !sdl3.is_file() {
+                return Err(SetupError::Incomplete {
+                    part: Part::ControllerSupport,
+                    missing: PathBuf::from(SDL3),
+                });
+            }
+            let larp = larp_folder(
+                &data_folder.join(SETUP).join(LARP_FOLDERS),
+                &larp_name(files),
+                &release,
+                &sdl3,
+                cancel,
+            )?;
+            let exe = larp.join(BIN).join(LARP_EXE);
+            report(Event::Done { part: Part::Larp });
+            (larp, exe)
+        }
+        (None, None) => unreachable!("an official start fetches larp's package"),
+    };
     report(Event::Done {
         part: Part::ControllerSupport,
     });
 
     let game = data_folder.join(GAME);
     let saves = game.join(SAVES);
-    let caches = game.join(CACHES).join(BUILD);
+    let caches = game.join(CACHES).join({
+        let id = files.build.as_ref().map(builds::installed_saves_id);
+        crate::engine::saves::key(id.as_deref())
+    });
     for folder in [&saves, &caches] {
         crate::engine::saves::prepare_folder(data_folder, folder)
             .map_err(|source| on_disk(folder, source))?;
     }
     Ok(Ready {
-        larp_exe: larp.join(BIN).join(LARP_EXE),
+        larp_exe,
         larp,
         maker: files.maker,
         saves,
         caches,
+        official: files.build.is_none(),
     })
+}
+
+/// Makes the folder a chosen build starts from, below `tools/.setup/makers/<key>/<version>`: hard
+/// links or copies of the release's root with `SDL3.dll` beside the executable, no symlink and no
+/// `mods` view. A folder already made from these very files is taken as it is.
+fn prepare_build(
+    data_folder: &Path,
+    build: &builds::Installed,
+    sdl3_sha256: &Sha256,
+    sdl3: &Path,
+    cancel: &Cancel,
+) -> Result<PathBuf, SetupError> {
+    let executable = &build.executable;
+    let parent = executable.parent().ok_or_else(|| SetupError::Incomplete {
+        part: Part::Build,
+        missing: executable.clone(),
+    })?;
+    if !executable
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(SetupError::Incomplete {
+            part: Part::Build,
+            missing: executable.clone(),
+        });
+    }
+    let makers = builds::prepared_folder(&data_folder.join(TOOLS), build.source);
+    let ready = makers.join(&build.version);
+    let mark = format!("{}\n{}", build.sha256, sdl3_sha256);
+    let proved = |folder: &Path| {
+        folder.join(executable).is_file()
+            && folder.join(parent).join(SDL3).is_file()
+            && fs::read(folder.join(PREPARED_MARK)).ok().as_deref() == Some(mark.as_bytes())
+    };
+    if proved(&ready) {
+        return Ok(ready);
+    }
+    fs::create_dir_all(&makers).map_err(|source| on_disk(&makers, source))?;
+    let work = makers.join(format!(".{}.work", build.version));
+    remove(&work)?;
+    place_all(&build.root, &work, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(SetupError::Cancelled);
+    }
+    if !work.join(executable).is_file() {
+        return Err(SetupError::Incomplete {
+            part: Part::Build,
+            missing: executable.clone(),
+        });
+    }
+    let beside = work.join(parent).join(SDL3);
+    remove_file(&beside)?;
+    place(sdl3, &beside)?;
+    fs::write(work.join(PREPARED_MARK), mark.as_bytes())
+        .map_err(|source| on_disk(&work.join(PREPARED_MARK), source))?;
+    if cancel.is_cancelled() {
+        return Err(SetupError::Cancelled);
+    }
+    match remove_tree(&ready) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            return Err(on_disk(&ready, source));
+        }
+        Ok(()) | Err(_) => {}
+    }
+    rename_in_use(&work, &ready).map_err(|source| on_disk(&ready, source))?;
+    Ok(ready)
+}
+
+/// Moves the prepared folders of a build but the version `kept` aside, and gives where each came
+/// from and went. One that another program keeps open stays where it is, and the error says why.
+pub(crate) fn stash_prepared(
+    folder: &Path,
+    kept: Option<&str>,
+) -> Result<Vec<(PathBuf, PathBuf)>, SetupError> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(on_disk(folder, source)),
+    };
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| on_disk(folder, source))?;
+        let name = entry.file_name();
+        let path = entry.path();
+        let text = name.to_string_lossy();
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if text.starts_with('.') {
+            let removed = if is_dir {
+                remove_tree(&path)
+            } else {
+                remove_file_raw(&path)
+            };
+            if let Err(_leftover) = removed {}
+            continue;
+        }
+        if !is_dir || kept == Some(text.as_ref()) {
+            continue;
+        }
+        let aside = folder.join(format!(".keeping-{text}"));
+        match remove_tree(&aside) {
+            Err(source) if source.kind() != io::ErrorKind::NotFound => {
+                restore_prepared(&moved);
+                return Err(on_disk(&aside, source));
+            }
+            Ok(()) | Err(_) => {}
+        }
+        if let Err(source) = rename_in_use(&path, &aside) {
+            restore_prepared(&moved);
+            return Err(on_disk(&path, source));
+        }
+        moved.push((path, aside));
+    }
+    Ok(moved)
+}
+
+/// Puts back what [`stash_prepared`] moved, as best it can.
+pub(crate) fn restore_prepared(moved: &[(PathBuf, PathBuf)]) {
+    for (from, aside) in moved.iter().rev() {
+        if let Err(_back) = rename_in_use(aside, from) {}
+    }
+}
+
+/// Deletes the folders [`stash_prepared`] moved; a leftover goes with the next call.
+pub(crate) fn drop_prepared(moved: Vec<(PathBuf, PathBuf)>) {
+    for (_, aside) in moved {
+        if let Err(_leftover) = remove_tree(&aside) {}
+    }
 }
 
 fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
@@ -460,12 +688,13 @@ fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = 
         .filter(|package| !fetch::is_complete(data_folder, package))
 }
 
-/// The packages to fetch, in the order of the work.
-fn downloads(files: &Files) -> [(Part, &Package); 2] {
-    [
-        (Part::Larp, &files.larp),
-        (Part::ControllerSupport, &files.sdl3),
-    ]
+/// The packages to fetch, in the order of the work. A chosen build leaves larp's official release
+/// out.
+fn downloads(files: &Files) -> Vec<(Part, &Package)> {
+    let larp = files.build.is_none().then_some((Part::Larp, &files.larp));
+    larp.into_iter()
+        .chain([(Part::ControllerSupport, &files.sdl3)])
+        .collect()
 }
 
 fn first(component: &Component) -> Result<&list::File, FilesError> {
@@ -743,7 +972,7 @@ fn larp_folder(
 fn fill(work: &Path, ready: &Path) -> Result<(), SetupError> {
     let there = match fs::symlink_metadata(ready) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return fs::rename(work, ready).map_err(|source| on_disk(ready, source));
+            return rename_in_use(work, ready).map_err(|source| on_disk(ready, source));
         }
         there => there.map_err(|source| on_disk(ready, source))?,
     };
@@ -779,9 +1008,9 @@ fn place_all(from: &Path, into: &Path, cancel: &Cancel) -> Result<(), SetupError
 /// A hard link to `source` at `target`, which needs no administrator rights, or a copy where the
 /// drive makes none.
 fn place(source: &Path, target: &Path) -> Result<(), SetupError> {
-    match fs::hard_link(source, target) {
+    match crate::engine::saves::while_in_use(source, || fs::hard_link(source, target)) {
         Ok(()) => Ok(()),
-        Err(_) => fs::copy(source, target)
+        Err(_) => crate::engine::saves::while_in_use(source, || fs::copy(source, target))
             .map(|_| ())
             .map_err(|error| on_disk(target, error)),
     }
@@ -843,21 +1072,36 @@ impl Fetcher<'_> {
 }
 
 fn remove(folder: &Path) -> Result<(), SetupError> {
-    match fs::remove_dir_all(folder) {
+    match remove_tree(folder) {
         Err(source) if source.kind() != io::ErrorKind::NotFound => Err(on_disk(folder, source)),
         Ok(()) | Err(_) => Ok(()),
     }
 }
 
 fn remove_file(path: &Path) -> Result<(), SetupError> {
-    match fs::remove_file(path) {
+    match remove_file_raw(path) {
         Err(source) if source.kind() != io::ErrorKind::NotFound => Err(on_disk(path, source)),
         Ok(()) | Err(_) => Ok(()),
     }
 }
 
+fn remove_file_raw(path: &Path) -> io::Result<()> {
+    crate::engine::saves::while_in_use(path, || fs::remove_file(path))
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    crate::engine::saves::while_in_use(path, || fs::remove_dir_all(path))
+}
+
+fn rename_in_use(from: &Path, to: &Path) -> io::Result<()> {
+    crate::engine::saves::while_in_use(from, || fs::rename(from, to))
+}
+
 fn on_disk(path: &Path, source: io::Error) -> SetupError {
     let path = path.to_owned();
+    if source.raw_os_error() == Some(32) {
+        return SetupError::InUse { path };
+    }
     match source.kind() {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => SetupError::DiskFull { path },
         _ => SetupError::File { path, source },
