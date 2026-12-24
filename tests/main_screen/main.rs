@@ -20,6 +20,8 @@ mod graphics;
 #[cfg(target_os = "linux")]
 mod layout;
 #[cfg(target_os = "linux")]
+mod lists;
+#[cfg(target_os = "linux")]
 mod logs;
 mod look;
 #[cfg(target_os = "linux")]

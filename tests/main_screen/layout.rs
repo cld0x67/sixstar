@@ -250,9 +250,11 @@ fn the_dots_under_a_preset_are_whole_at_any_height() {
 fn a_page_stands_still_when_the_keyboard_leaves_it() {
     let mut long = screens::settings(Section::Proton);
     long.more.proton.variables = (0..14)
-        .map(|index| sixstar::ui::Variable {
+        .map(|index| sixstar::ui::VariableRow {
             name: format!("LARP_GUARD_HOT_{index}"),
             value: "1".into(),
+            line: String::new(),
+            dimmed: false,
         })
         .collect();
     let opened = Opened::new(&long, SIZES[0]);

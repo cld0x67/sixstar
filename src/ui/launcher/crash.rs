@@ -31,6 +31,8 @@ pub(super) struct Run {
     pub(super) computer: Computer,
     pub(super) launch: Launch,
     pub(super) choice: Option<PlayChoice>,
+    /// The lists switch and what the start let through, when it was on.
+    pub(super) lists: Option<String>,
 }
 
 /// A game that crashed.
@@ -214,6 +216,7 @@ impl Worker {
             larp: &crashed.run.report_larp,
             proton: &crashed.run.proton,
             card: card.as_ref(),
+            lists: crashed.run.lists.as_deref(),
         };
         let text: Arc<str> = ending.report(&about, &self.parts.person, false).into();
         self.copies = self.copies.wrapping_add(1);

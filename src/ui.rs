@@ -47,10 +47,10 @@ pub use screen::{
     GraphicsNotice, GraphicsRow, GraphicsSettings, INTERFACE_SIZES, LauncherAction, LogLines,
     LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning, Mods, More, NewLauncher,
     Offer, Offered, Origin, Page, Phase, Picture, Platform, Progress, ProtonBuild, ProtonSettings,
-    ProtonSwitch, Readiness, Reason, Run, Running, Screen, Section, Slot, Source, SourceKind,
-    SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
-    StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard, UpdateSettings,
-    Variable, Which, WindowSettings,
+    ProtonSwitch, Readiness, Reason, Run, Running, Screen, Section, SettingFile, Slot, Source,
+    SourceKind, SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild,
+    StorageClear, StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard,
+    UpdateSettings, Variable, VariableRow, Which, WindowSettings,
 };
 
 const APP_ID: &str = "io.github.uwuclxdy.sixstar";

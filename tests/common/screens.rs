@@ -351,6 +351,7 @@ pub(crate) fn settings(section: Section) -> Screen {
     let build = |name: &str| ProtonBuild {
         name: name.into(),
         refused: None,
+        untested: false,
     };
     let mut screen = Screen {
         page: Page::Settings(section),
@@ -396,6 +397,7 @@ pub(crate) fn settings(section: Section) -> Screen {
             },
             advanced: AdvancedSettings {
                 sandbox_off: false,
+                lists_off: false,
                 changed: true,
             },
             sources: sources_sample(),

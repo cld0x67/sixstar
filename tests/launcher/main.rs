@@ -27,6 +27,8 @@ mod harness;
 #[cfg(target_os = "linux")]
 mod kept;
 #[cfg(target_os = "linux")]
+mod lists;
+#[cfg(target_os = "linux")]
 mod more;
 #[cfg(windows)]
 #[path = "../support/official.rs"]

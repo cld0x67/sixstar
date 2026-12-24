@@ -36,6 +36,7 @@ fn about() -> About<'static> {
         larp: "v1.3.0",
         proton: "GE-Proton10-25",
         card: None,
+        lists: None,
     }
 }
 

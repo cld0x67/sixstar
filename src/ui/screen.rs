@@ -7,9 +7,11 @@ use std::time::SystemTime;
 
 use super::saves::{SaveAction, SavesPage};
 use super::words;
-use crate::engine::list::{Control as SettingControl, DefaultValue, F10, Heading};
+use crate::engine::list::{
+    Control as SettingControl, DefaultValue, Destination, F10, Heading, split_custom,
+};
 use crate::engine::preset::{PresetOrigin, PresetSource};
-use crate::engine::state::SourcePart;
+use crate::engine::state::{Settings, SourcePart};
 use crate::engine::update::LauncherOffer;
 
 /// Everything the window shows.
@@ -631,6 +633,8 @@ pub enum Spot {
     Writable(usize),
     DailyCheck,
     Sandbox,
+    /// The switch over the lists SixStar refuses by in Advanced.
+    ListsOff,
     /// The preset on Play.
     Preset,
     /// The Graphics row at this index into [`GraphicsSettings::rows`].
@@ -696,7 +700,7 @@ pub struct ProtonSettings {
     /// The switches that are on.
     pub on: BTreeSet<ProtonSwitch>,
     /// Extra environment variables for the game, in the order they are shown.
-    pub variables: Vec<Variable>,
+    pub variables: Vec<VariableRow>,
     pub changed: bool,
     /// Why OPEN WINECFG and RESET can't be used now, beside them; `None` while they can.
     pub unavailable: Option<String>,
@@ -713,6 +717,9 @@ pub struct ProtonBuild {
     pub name: String,
     /// Why it cannot be used, shown while it is the chosen one.
     pub refused: Option<String>,
+    /// The Proton list would refuse it and the lists switch lets it be tried as it is; the
+    /// picker shows `untested` behind its name.
+    pub untested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -734,6 +741,21 @@ impl ProtonSwitch {
 pub struct Variable {
     pub name: String,
     pub value: String,
+}
+
+/// One saved variable entry as the Proton page shows it, with the line that says what the next
+/// start does with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariableRow {
+    /// The name it is shown and removed by: the table's row name for a known row, as the start
+    /// gives it, and the typed name for a variable.
+    pub name: String,
+    pub value: String,
+    /// The quiet line under the row: why it is left out, that SixStar sets it itself, or which
+    /// file a known larp setting goes to; empty for a plain variable.
+    pub line: String,
+    /// Left out of the start: shown dimmed.
+    pub dimmed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -936,6 +958,8 @@ impl Default for UpdateSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AdvancedSettings {
     pub sandbox_off: bool,
+    /// The one switch over the variable, settings-table and Proton lists.
+    pub lists_off: bool,
     pub changed: bool,
 }
 
@@ -958,6 +982,12 @@ pub struct GraphicsSettings {
     pub form: Option<GraphicsForm>,
     /// A sentence under the preset card about the last export or import.
     pub notice: Option<GraphicsNotice>,
+    /// The row to bring into view and the keyboard onto after an added setting set it, and the
+    /// count of the ask so that the same row can be brought into view twice.
+    pub reveal: Option<usize>,
+    pub reveal_serial: u64,
+    /// The ADD SETTING row of the page's own settings, while it stands there.
+    pub custom_add_row: Option<usize>,
 }
 
 /// The form in the preset card's place.
@@ -983,12 +1013,17 @@ pub struct GraphicsNotice {
     pub failed: bool,
 }
 
-/// One line of the Graphics page: a group heading, a sentence over an untested group, or an option.
+/// One line of the Graphics page: a group heading, a sentence over an untested group, an option,
+/// one of the person's own settings, or the line that opens the form for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsKind {
     Heading,
     Note,
     Option,
+    /// One setting of larp's that the table lacks, with its value in a box and REMOVE.
+    Custom,
+    /// The quiet line that opens the form for one, with ADD SETTING at its right end.
+    CustomAdd,
 }
 
 /// The control an option's row shows; [`None`](GraphicsControl::None) for a row the Proton page's
@@ -999,6 +1034,8 @@ pub enum GraphicsControl {
     Switch,
     Picker,
     Slider,
+    /// A button that opens a form, as ADD SETTING does.
+    Button,
 }
 
 /// One line of the Graphics page, with what it shows and reports.
@@ -1046,6 +1083,12 @@ pub struct GraphicsRow {
     pub undo: bool,
     /// The Proton page's switches decide this option: no control, a way there.
     pub proton: bool,
+    /// Left out of the start, shown dimmed with `left_out` under the quiet line.
+    pub dimmed: bool,
+    /// Why the entry is left out, as the quiet line names it for a custom row; `None` otherwise.
+    pub left_out: Option<String>,
+    /// The row holds a REMOVE button that takes the entry away.
+    pub remove: bool,
     pub source: Option<Source>,
     pub next_start: bool,
     /// The row the keyboard reaches before and after this one in [`GraphicsSettings::rows`], or -1.
@@ -1063,17 +1106,43 @@ impl GraphicsSettings {
         hdr: bool,
         changes: &BTreeMap<String, String>,
     ) -> Self {
-        Self::from_engine_on(graphics, hdr, changes, Platform::THIS == Platform::Linux)
+        let mut settings = Settings::default();
+        settings.hdr = hdr;
+        settings.profile_switches.clone_from(changes);
+        Self::from_settings_on(graphics, &settings, Platform::THIS == Platform::Linux)
     }
 
-    /// [`GraphicsSettings::from_engine`] for a window with or without the Proton page, which owns
-    /// the setting rows it decides.
+    /// The Graphics page's lines for `settings`: the HDR switch, the person's changes, the lists
+    /// switch and the chosen own preset, so the page and the start answer with one voice.
+    #[must_use]
+    pub fn from_settings(graphics: &crate::engine::preset::Graphics, settings: &Settings) -> Self {
+        Self::from_settings_on(graphics, settings, Platform::THIS == Platform::Linux)
+    }
+
+    /// [`GraphicsSettings::from_engine`] as a window with or without the Proton page sees it,
+    /// which owns the setting rows it decides.
+    #[cfg(test)]
     fn from_engine_on(
         graphics: &crate::engine::preset::Graphics,
         hdr: bool,
         changes: &BTreeMap<String, String>,
         proton_page: bool,
     ) -> Self {
+        let mut settings = Settings::default();
+        settings.hdr = hdr;
+        settings.profile_switches.clone_from(changes);
+        Self::from_settings_on(graphics, &settings, proton_page)
+    }
+
+    /// [`GraphicsSettings::from_settings`] for a window with or without the Proton page, which
+    /// owns the setting rows it decides.
+    fn from_settings_on(
+        graphics: &crate::engine::preset::Graphics,
+        settings: &Settings,
+        proton_page: bool,
+    ) -> Self {
+        let hdr = settings.hdr;
+        let changes = &settings.profile_switches;
         let mut rows: Vec<GraphicsRow> = Vec::new();
         let mut previous: Option<Heading> = None;
         let mut names: BTreeSet<&str> = BTreeSet::new();
@@ -1097,8 +1166,17 @@ impl GraphicsSettings {
             rows.push(option_row(row, hdr, &graphics.launch.unusable, proton_page));
         }
         let own_origin = graphics.launch.origin == PresetOrigin::Own;
+        let own_preset = settings.profile.own_name().and_then(|name| {
+            settings
+                .own_presets
+                .iter()
+                .find(|preset| preset.name == name)
+        });
         for change in &graphics.launch.unusable {
-            if names.contains(change.name.as_str()) || change.name == "profile" {
+            if names.contains(change.name.as_str())
+                || change.name == "profile"
+                || split_custom(&change.name).is_some()
+            {
                 continue;
             }
             let mut extra = text_row(GraphicsKind::Option, change.name.clone());
@@ -1117,12 +1195,84 @@ impl GraphicsSettings {
             extra.source = Some(source);
             rows.push(extra);
         }
+        // The person's own settings of larp's that the table lacks: one row each, the person's
+        // single changes first and the chosen own preset's under them.
+        let mut custom_names: BTreeSet<String> = BTreeSet::new();
+        for name in changes.keys() {
+            if split_custom(name).is_some() {
+                custom_names.insert(name.clone());
+            }
+        }
+        if let Some(preset) = own_preset {
+            for name in preset.settings.keys() {
+                if split_custom(name).is_some() && !changes.contains_key(name) {
+                    custom_names.insert(name.clone());
+                }
+            }
+        }
+        if settings.lists_off || !custom_names.is_empty() {
+            rows.push(text_row(
+                GraphicsKind::Heading,
+                words::YOUR_OWN_SETTINGS.to_owned(),
+            ));
+            for name in &custom_names {
+                let Some((section, key)) = split_custom(name) else {
+                    continue;
+                };
+                let from_person = changes.contains_key(name);
+                let source = if from_person {
+                    Source::Person
+                } else {
+                    Source::Own
+                };
+                let value = changes
+                    .get(name)
+                    .or_else(|| {
+                        let preset = own_preset?;
+                        preset.settings.get(name)
+                    })
+                    .cloned()
+                    .unwrap_or_default();
+                let left_out = graphics
+                    .launch
+                    .unusable
+                    .iter()
+                    .find(|change| change.name == *name)
+                    .map(|change| {
+                        format!(
+                            "{}{}",
+                            words::LEFT_OUT,
+                            words::setting_left_out(&change.why)
+                        )
+                    });
+                let mut row = text_row(GraphicsKind::Custom, key.to_owned());
+                row.line = words::custom_setting_line(section, source);
+                row.name.clone_from(name);
+                row.value = value;
+                row.dimmed = left_out.is_some();
+                row.left_out = left_out;
+                row.remove = true;
+                row.changed = from_person;
+                row.source = Some(source);
+                rows.push(row);
+            }
+            let mut add = text_row(
+                GraphicsKind::CustomAdd,
+                words::add_setting_line().to_owned(),
+            );
+            add.control = GraphicsControl::Button;
+            "add-setting".clone_into(&mut add.name);
+            rows.push(add);
+        }
         let focusable: Vec<usize> = rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| {
-                row.kind == GraphicsKind::Option
-                    && (row.control != GraphicsControl::None || row.proton || row.undo)
+            .filter(|(_, row)| match row.kind {
+                GraphicsKind::Option => {
+                    row.control != GraphicsControl::None || row.proton || row.undo
+                }
+                GraphicsKind::Custom | GraphicsKind::CustomAdd => true,
+                GraphicsKind::Heading | GraphicsKind::Note => false,
             })
             .map(|(index, _)| index)
             .collect();
@@ -1135,6 +1285,9 @@ impl GraphicsSettings {
                 .get(at + 1)
                 .map_or(-1, |&row| i32::try_from(row).unwrap_or(-1));
         }
+        let custom_add_row = rows
+            .iter()
+            .position(|row| row.kind == GraphicsKind::CustomAdd);
         Self {
             picker_values: column_values(&rows, GraphicsControl::Picker),
             slider_values: column_values(&rows, GraphicsControl::Slider),
@@ -1145,6 +1298,9 @@ impl GraphicsSettings {
             locked: false,
             form: None,
             notice: None,
+            reveal: None,
+            reveal_serial: 0,
+            custom_add_row,
         }
     }
 }
@@ -1187,6 +1343,9 @@ fn text_row(kind: GraphicsKind, label: String) -> GraphicsRow {
         changed: false,
         undo: false,
         proton: false,
+        dimmed: false,
+        left_out: None,
+        remove: false,
         source: None,
         next_start: false,
         next_focus: -1,
@@ -1306,6 +1465,9 @@ fn option_row(
         changed,
         undo: changed,
         proton: row.switch_decided && proton_page,
+        dimmed: false,
+        left_out: None,
+        remove: false,
         source: Some(source),
         next_start,
         next_focus: -1,
@@ -1873,6 +2035,11 @@ pub enum Event {
     /// Removes the person's single change to the Graphics option `name`, so its row holds the
     /// chosen preset's value again and every other row stays as it is.
     UndoGraphics(String),
+    /// Adds a setting of larp's that the table lacks, under the file of the form, with its name
+    /// and value.
+    AddCustomSetting(SettingFile, String, String),
+    /// Removes the person's custom setting `name` from the page and the start.
+    RemoveCustomSetting(String),
     /// Opens the form that saves the current settings as an own preset.
     OpenSavePreset,
     /// Opens the form that renames the chosen own preset.
@@ -1903,6 +2070,8 @@ pub enum Event {
     RestoreChanges,
     /// `true` only after the person confirmed it.
     SandboxOff(bool),
+    /// The switch over the lists SixStar refuses by, in Advanced: `true` only after the question.
+    ListsOff(bool),
     /// Index into [`INTERFACE_SIZES`].
     InterfaceSize(usize),
     StartMaximized(bool),
@@ -1929,6 +2098,35 @@ pub enum Event {
     CloseBuildSheet,
     /// The button beside the advice that runs its fix with administrator rights.
     Elevate,
+}
+
+/// One of larp's files the Graphics page's form picks for a custom setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingFile {
+    Picture,
+    Untested,
+    Menu,
+    Controls,
+}
+
+impl SettingFile {
+    /// In the order the picker shows them.
+    pub const ALL: [Self; 4] = [Self::Picture, Self::Untested, Self::Menu, Self::Controls];
+
+    /// The part of larp's files this file names.
+    pub(crate) fn destination(self) -> Destination {
+        match self {
+            Self::Picture => Destination::Picture,
+            Self::Untested => Destination::Untested,
+            Self::Menu => Destination::MenuStyle,
+            Self::Controls => Destination::Controls,
+        }
+    }
+
+    /// The file of index `index` of [`Self::ALL`].
+    pub(crate) fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
 }
 
 /// What the person chooses in the system's own window to choose in.

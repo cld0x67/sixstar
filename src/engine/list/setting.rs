@@ -2566,6 +2566,11 @@ impl Overrides {
         Self { lists_off: false }
     }
 
+    /// The lists as the window's view knows them before it reads the settings: only the switch.
+    pub(crate) fn from_switch(lists_off: bool) -> Self {
+        Self { lists_off }
+    }
+
     /// Whether the switch is on.
     pub fn lists_off(self) -> bool {
         self.lists_off
@@ -2652,7 +2657,6 @@ impl Overrides {
 
     /// The lists' one answer for an entry the person typed on the Proton page. Every caller asks
     /// it: the start on each system, larp's files and the window's advice.
-    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn typed(self, name: &str, value: &str) -> Typed {
         if !self.lists_off {
             return match self.setting(name, value, None) {
@@ -2684,7 +2688,6 @@ impl Overrides {
     /// # Errors
     ///
     /// As [`Self::setting`].
-    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn recheck(self, setting: &Setting) -> Result<Setting, Fault> {
         match setting.custom() {
             Some((section, key)) => self.setting(key, setting.value(), Some(section)),
@@ -2781,7 +2784,6 @@ impl Overrides {
 }
 
 /// What becomes of an entry the person typed on the Proton page.
-#[cfg(any(target_os = "linux", windows))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Typed {
     /// A row of the table, which goes where the row goes.

@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use i_slint_core::items::AccessibleRole;
 use sixstar::ui::{
-    Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Spot, Variable,
+    Event, Page, ProtonBuild, ProtonSwitch, Screen, Section, Source, Spot, Variable, VariableRow,
 };
 use slint::platform::Key;
 
@@ -188,10 +188,13 @@ fn sections() -> [(Section, Vec<&'static str>, Reports); 4] {
                 "ADVANCED",
                 "Sandbox",
                 "The game sees only its own folders and the extra folders.",
+                "Settings SixStar doesn't know",
+                "SixStar refuses variables, larp settings and Proton versions it doesn't know.",
                 "BACK TO RECOMMENDED",
             ],
             with(&[
                 ("Sandbox", Event::SandboxOff(true)),
+                ("Settings SixStar doesn't know", Event::ListsOff(true)),
                 ("Back to recommended", Event::Recommended(Section::Advanced)),
             ]),
         ),
@@ -233,7 +236,15 @@ fn changed_of(screen: &mut Screen, section: Section) -> &mut bool {
 fn reporting(controls: Reports) -> Reports {
     controls
         .into_iter()
-        .filter(|(name, _)| !matches!(*name, "Reset Windows folder" | "Add variable" | "Sandbox"))
+        .filter(|(name, _)| {
+            !matches!(
+                *name,
+                "Reset Windows folder"
+                    | "Add variable"
+                    | "Sandbox"
+                    | "Settings SixStar doesn't know"
+            )
+        })
         .collect()
 }
 
@@ -303,9 +314,11 @@ fn section_shows_the_values_it_is_given() {
     let mut screen = screens::settings(Section::Proton);
     screen.more.proton.chosen = 2;
     screen.more.proton.on = [ProtonSwitch::Hdr].into();
-    screen.more.proton.variables = vec![Variable {
+    screen.more.proton.variables = vec![VariableRow {
         name: "LARP_HDR".into(),
         value: "1".into(),
+        line: String::new(),
+        dimmed: false,
     }];
     let opened = Opened::new(&screen, SIZES[0]);
     opened.text("GE-Proton 11-17");
@@ -332,6 +345,7 @@ fn section_shows_the_values_it_is_given() {
         refused: Some(
             "GE-Proton 10-4 needs an unsupported older runtime. Pick GE-Proton 11 or newer.".into(),
         ),
+        untested: false,
     };
     opened.display(&screen);
     opened.text("GE-Proton 10-4 needs an unsupported older runtime. Pick GE-Proton 11 or newer.");
@@ -884,9 +898,11 @@ fn removed_row_gives_the_keyboard_to_the_button_that_adds_one() {
     let (width, height) = SIZES[0];
     let mut proton = screens::settings(Section::Proton);
     proton.more.proton.variables = ["LARP_HDR", "LARP_FRAME_RATE"]
-        .map(|name| Variable {
+        .map(|name| VariableRow {
             name: name.into(),
             value: "1".into(),
+            line: String::new(),
+            dimmed: false,
         })
         .to_vec();
     let mut without_variable = proton.clone();
@@ -1489,9 +1505,11 @@ fn long_name_of_a_version_breaks_no_layout() {
 fn long_section_scrolls_and_keeps_the_keyboard_in_view() {
     let mut screen = screens::settings(Section::Proton);
     screen.more.proton.variables = (0..12)
-        .map(|index| Variable {
+        .map(|index| VariableRow {
             name: format!("LARP_GUARD_HOT_{index}"),
             value: "1".into(),
+            line: String::new(),
+            dimmed: false,
         })
         .collect();
     let opened = Opened::new(&screen, SIZES[1]);
@@ -1660,6 +1678,7 @@ fn folders_with_a_refused_extra_folder_and_the_proton_picker_with_an_older_build
     let build = |name: &str, refused: Option<&str>| ProtonBuild {
         name: name.into(),
         refused: refused.map(String::from),
+        untested: false,
     };
     let mut installed = screens::settings(Section::Proton);
     installed.more.proton.builds = vec![
