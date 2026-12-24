@@ -231,11 +231,19 @@ impl Worker {
     pub(super) fn open_full_log(&mut self) {
         let log = self.last_crash().map(|crashed| crashed.log.clone());
         self.open(Page::Logs);
-        // The newest start stands first and is read already.
-        if let Some(index) = log.and_then(|log| self.runs.iter().position(|run| *run == log))
-            && index > 0
+        // The newest game stands first and is shown already.
+        if let Some(index) = log.and_then(|log| {
+            self.rows.iter().position(|row| {
+                row.log.as_ref().is_some_and(|path| {
+                    *path == log
+                        || path
+                            .file_name()
+                            .is_some_and(|name| Some(name) == log.file_name())
+                })
+            })
+        }) && index > 0
         {
-            self.read_log(index);
+            self.choose_row(index);
         }
     }
 }

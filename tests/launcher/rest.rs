@@ -246,7 +246,7 @@ fn the_full_log_opens_on_the_run_that_crashed() {
     let LogText::Read(lines) = &shown.logs.text else {
         unreachable!()
     };
-    assert_eq!(shown.logs.runs.len(), 2);
+    assert_eq!(shown.logs.games.len(), 2);
     assert_eq!(lines.line(0), Some("this very run"));
     assert_eq!(shown.logs.chosen, 1);
 }
@@ -818,8 +818,8 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     assert_eq!(
         shown.last_game.as_deref(),
         Some(
-            "Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
-             frames excluded."
+            "less than a minute. Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video \
+             memory. Generated frames excluded."
         )
     );
     let mut logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))

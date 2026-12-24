@@ -10,6 +10,7 @@ use super::words;
 use crate::engine::list::{Control as SettingControl, DefaultValue, F10, Heading};
 use crate::engine::preset::{PresetOrigin, PresetSource};
 use crate::engine::state::SourcePart;
+use crate::engine::state::history;
 use crate::engine::update::LauncherOffer;
 
 /// Everything the window shows.
@@ -53,6 +54,9 @@ pub struct Screen {
     pub crash: CrashNews,
     /// How the last game ran, in one sentence, until the next one starts.
     pub last_game: Option<String>,
+    /// All play time and the newest run, as the data folder's record holds them; `None` while it
+    /// has no run or cannot be read.
+    pub play_time: Option<PlayTime>,
     /// Why the backup after the last game failed, beside how that game ended.
     pub no_backup: Option<String>,
     /// The question about larp settings changed in the game or another program.
@@ -85,6 +89,7 @@ impl Default for Screen {
             elevate: Elevate::default(),
             crash: CrashNews::default(),
             last_game: None,
+            play_time: None,
             no_backup: None,
             changes: Box::default(),
         }
@@ -1435,25 +1440,41 @@ pub enum Source {
     LarpMenu,
 }
 
-/// The logs of the game's last starts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Logs {
-    /// Newest first.
-    pub runs: Vec<Run>,
-    /// Index into `runs`; one past the end stands for the last.
-    pub chosen: usize,
-    /// The chosen run's log.
-    pub text: LogText,
-}
-
-/// One start of the game.
+/// The play-time line over Play's stars: all play time and the newest run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
-    pub started: SystemTime,
-    /// `None` where nobody recorded it.
-    pub ending: Option<Ending>,
+pub struct PlayTime {
+    /// All play time in seconds.
+    pub total: u64,
+    /// The newest run's start.
+    pub last: SystemTime,
 }
 
+/// One game played, as the Logs page lists it: its log, its record, or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game {
+    /// When the game started.
+    pub started: SystemTime,
+    /// How it ended, as its record kept it; `None` for a game known by its log alone.
+    pub ending: Option<history::Ending>,
+    /// The build's name and version, as its record kept them; empty without a record.
+    pub build: String,
+    pub version: String,
+    pub preset: Option<String>,
+    /// How long the game ran, in seconds; `None` without a record.
+    pub length: Option<u64>,
+    /// Average frames a second as its column shows it: "60"; `None` without figures.
+    pub average: Option<String>,
+    /// Lowest frames a second as its column shows it: "52"; `None` without figures.
+    pub lowest: Option<String>,
+    /// Video memory as its column shows it: "9.4 GB"; `None` when larp's log gave none.
+    pub video_memory: Option<String>,
+    /// Its run log is still kept in the data folder.
+    pub has_log: bool,
+    /// Its record is kept, so its report can be shown.
+    pub recorded: bool,
+}
+
+/// How a start of the game ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     /// The person stopped the game.
@@ -1464,13 +1485,88 @@ pub enum Ending {
     Crashed,
 }
 
+/// One group of sessions of one build and one preset, as the comparison lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub build: String,
+    pub version: String,
+    pub preset: Option<String>,
+    pub count: usize,
+    /// The lowest and the highest average of the group, in frames a second: "48", "61".
+    pub lowest: String,
+    pub highest: String,
+    /// One sentence for each other group this one may be set against, in group order.
+    pub lines: Vec<String>,
+}
+
+/// The report of the chosen game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub state: ReportState,
+}
+
+/// What the report of the chosen game stands at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReportState {
+    #[default]
+    None,
+    Reading,
+    Ready(Box<ReportView>),
+    Unreadable,
+}
+
+/// A report: its text for the view and the clipboard, and how its last save went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportView {
+    /// The whole report, for the clipboard.
+    pub text: Arc<str>,
+    /// The report's lines, as the view shows them, only the ones in view asked for.
+    pub lines: LogLines,
+    /// The run's own log is still kept.
+    pub log_kept: bool,
+    /// The copy that waits to go on the clipboard once.
+    pub copied: Option<CopiedReport>,
+    /// The report is being saved.
+    pub saving: bool,
+    /// Where the last save put it, or why it could not be saved.
+    pub note: Option<ReportNote>,
+}
+
+/// What the last save of a report left: its file, or why it is not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportNote {
+    pub text: String,
+    pub failed: bool,
+}
+
+/// Every game played, and the box under the list that shows the chosen one's log or report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Logs {
+    /// One row for every game played, newest first: a log, a record or both, joined.
+    pub games: Vec<Game>,
+    /// Index into `games` of the chosen game.
+    pub chosen: usize,
+    /// The chosen game's log while LOG shows.
+    pub text: LogText,
+    /// The box shows the chosen game's report, not its log.
+    pub showing_report: bool,
+    /// The comparison's groups, in the record's order.
+    pub groups: Vec<Group>,
+    /// The comparison is shown in place of the list and the box.
+    pub comparing: bool,
+    /// The chosen game's report, and its last copy or save.
+    pub report: Report,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LogText {
-    /// No run is chosen.
+    /// No game is chosen.
     #[default]
     None,
     Reading,
     Read(LogLines),
+    /// The chosen game's log is no longer kept.
+    Gone,
     Unreadable,
 }
 
@@ -1487,7 +1583,7 @@ impl PartialEq for LogLines {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Lines {
-    text: Box<str>,
+    text: Arc<str>,
     /// The byte where each line starts, and one past the end.
     starts: Box<[usize]>,
 }
@@ -1496,6 +1592,13 @@ impl LogLines {
     /// Splits `text` at its line ends. A last line without one counts as a line too.
     #[must_use]
     pub fn new(text: String) -> Self {
+        Self::shared(Arc::from(text))
+    }
+
+    /// As [`LogLines::new`], over a text another copy shares: a report's text is held for the
+    /// view, the clipboard and its lines at once.
+    #[must_use]
+    pub fn shared(text: Arc<str>) -> Self {
         let mut starts: Vec<usize> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(at, _)| at + 1))
             .collect();
@@ -1503,7 +1606,7 @@ impl LogLines {
             starts.push(text.len());
         }
         Self(Arc::new(Lines {
-            text: text.into_boxed_str(),
+            text,
             starts: starts.into_boxed_slice(),
         }))
     }
@@ -1892,8 +1995,17 @@ pub enum Event {
     /// Index into [`INTERFACE_SIZES`].
     InterfaceSize(usize),
     StartMaximized(bool),
-    /// Index into [`Logs::runs`].
-    PickLog(usize),
+    /// Index into [`Logs::games`]: chooses that game, showing its log, or its report when its log
+    /// is no longer kept.
+    PickGame(usize),
+    /// LOG: the box shows the chosen game's log.
+    ShowLog,
+    /// REPORT: the box shows the chosen game's report.
+    ShowReport,
+    /// COMPARE: the groups take the place of the list and the box, or the list comes back.
+    ToggleCompare,
+    /// SAVE of the report: the desktop's save dialog chooses where its ZIP goes.
+    SaveReport,
     /// The person pressed CLEAR on the Storage page and confirmed the question.
     ClearStorage(StorageClear),
     /// Opens the folder of this part of the data folder.
@@ -1929,6 +2041,8 @@ pub enum Choice {
     ModFolder,
     /// The desktop's save dialog for larp's settings export.
     ExportSave,
+    /// The desktop's save dialog for a run's report ZIP.
+    ReportSave,
     /// The desktop's file chooser for a larp settings file to import.
     SettingsFile,
 }

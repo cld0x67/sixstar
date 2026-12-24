@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use slint::winit_030::WinitWindowAccessor;
 use slint::{
@@ -30,6 +31,8 @@ const STEPS_UNDER_ABOUT: usize = 3;
 const NAME_END: usize = 14;
 /// Letters of a preset name that stay readable in the narrowest preset picker.
 const PRESET_NAME_END: usize = 12;
+/// Letters of a session's first line that stay readable when the line is cut in its middle.
+pub(super) const TITLE_END: usize = 14;
 
 const NO_BREAK_SPACE: char = '\u{a0}';
 
@@ -198,6 +201,14 @@ impl AppWindow {
             |model| view.set_offers(model),
         );
         view.set_last_game(pages::text(screen.last_game.as_deref()));
+        view.set_play_time(
+            screen
+                .play_time
+                .as_ref()
+                .map_or_else(SharedString::new, |play| {
+                    words::play_time(play.total, play.last, SystemTime::now()).into()
+                }),
+        );
         self.show_crash(&screen.crash);
 
         let (panel, steps, log) = match &screen.stage {

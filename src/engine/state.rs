@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub use folders::{FolderError, Folders};
-pub use log::{LogError, PastRun, RunLog, past_runs};
+pub use log::{LogError, PastRun, RunLog, log_tail, past_runs};
 pub(crate) use settings::path_bytes;
 pub use settings::{
     ExtraFolder, Loaded, NamedKind, OwnPreset, Profile, Proton, Recovered, SaveError, Section,

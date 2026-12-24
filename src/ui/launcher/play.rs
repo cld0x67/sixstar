@@ -392,6 +392,11 @@ impl Job {
         let played = history::Played {
             build: history::BuildInfo::of(&build),
             preset: self.preset_info.clone(),
+            log: log
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
         };
         let (run, error) =
             history::begin(&self.data, played, Box::new(history::SystemClock::new()));
@@ -471,6 +476,11 @@ impl Job {
         let played = history::Played {
             build: history::BuildInfo::of(&build),
             preset: self.preset_info.clone(),
+            log: log
+                .path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
         };
         let (run, error) =
             history::begin(&self.data, played, Box::new(history::SystemClock::new()));
