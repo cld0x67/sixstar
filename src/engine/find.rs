@@ -38,7 +38,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use config::Config;
 pub use config::{CONFIG_FILE, CONFIG_LIMIT, ConfigProblem, title_id};
@@ -48,9 +48,18 @@ pub const ENTRY_LIMIT: usize = 20_000;
 
 const MZ: [u8; 2] = *b"MZ";
 
-/// A handle that stops a running search.
+/// A handle that stops a running search and counts the folders it has opened.
 #[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<Progress>);
+
+#[derive(Debug, Default)]
+struct Progress {
+    stopped: AtomicBool,
+    /// How many folders the search has opened so far.
+    opened: AtomicUsize,
+    /// How many folders it opened after [`Cancel::stop`] was called.
+    opened_after_stop: AtomicUsize,
+}
 
 impl Cancel {
     /// Makes a handle for a search about to start.
@@ -67,13 +76,28 @@ impl Cancel {
     /// this was called: the search ends when the drive answers, and whatever it
     /// had found by then, it answers [`Stop::Cancelled`].
     pub fn stop(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.stopped.store(true, Ordering::SeqCst);
     }
 
     /// Whether [`Self::stop`] was called.
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.stopped.load(Ordering::SeqCst)
+    }
+
+    /// How many times the search holding this handle has opened a folder: to list
+    /// its entries or to read its game config.
+    #[must_use]
+    pub fn folders_opened(&self) -> usize {
+        self.0.opened.load(Ordering::SeqCst)
+    }
+
+    /// How many folders the search holding this handle opened after [`Self::stop`]
+    /// was called. A stopped search opens at most one more: the one it had already
+    /// passed the check for.
+    #[must_use]
+    pub fn folders_opened_after_stop(&self) -> usize {
+        self.0.opened_after_stop.load(Ordering::SeqCst)
     }
 
     fn check(&self) -> Result<(), Stop> {
@@ -82,6 +106,16 @@ impl Cancel {
         } else {
             Ok(())
         }
+    }
+
+    /// Counts a folder the search is about to open.
+    fn opening(&self) {
+        // Read the flag itself, not [`Self::is_stopped`], so the count says how many
+        // folders opened after Stop whatever the search's own checks do.
+        if self.0.stopped.load(Ordering::SeqCst) {
+            self.0.opened_after_stop.fetch_add(1, Ordering::SeqCst);
+        }
+        self.0.opened.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -620,6 +654,7 @@ impl<'a> Search<'a> {
         if self.stopped.is_some() {
             return Ok(Rc::default());
         }
+        self.cancel.opening();
         let mut listing = Listing {
             is_whole: true,
             ..Listing::default()
@@ -678,6 +713,7 @@ impl<'a> Search<'a> {
     /// entries are read.
     fn exact_config(&self, folder: &Path) -> Result<Option<Config>, Stop> {
         self.cancel.check()?;
+        self.cancel.opening();
         let path = folder.join(CONFIG_FILE);
         if fs::symlink_metadata(&path).is_err() {
             return Ok(None);

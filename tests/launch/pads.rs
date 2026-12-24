@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{major, minor};
+use rustix::io::Errno;
 use sixstar::engine::launch::{self, Isolation, Start};
 use sixstar::engine::sandbox::{self, Breach, InputNode, PadWatch, SteamLists};
 use sixstar::engine::watch::{About, Person, Verdict};
@@ -90,17 +91,28 @@ fn watches_on(folder: &Path) -> usize {
     watches
 }
 
+/// Whether an error says that a task ended between being listed and being read: the kernel answers
+/// no such file, or no such process.
+fn task_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(Errno::SRCH.raw_os_error())
+}
+
 /// The task numbers of this process's threads that carry the watch's name, from `/proc/self/task`:
 /// nextest runs each test in a process of its own. A task that goes while it is read has ended; any
 /// other error fails the test instead of counting as no task.
 fn watch_tasks() -> Vec<u32> {
     let mut found = Vec::new();
     for task in fs::read_dir("/proc/self/task").expect("list this process's tasks") {
-        let task = task.expect("read an entry of /proc/self/task");
+        let task = match task {
+            Ok(task) => task,
+            Err(error) if task_gone(&error) => continue,
+            Err(error) => panic!("read an entry of /proc/self/task: {error}"),
+        };
         let comm = task.path().join("comm");
         let name = match fs::read_to_string(&comm) {
             Ok(name) => name,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if task_gone(&error) => continue,
             Err(error) => panic!("read {}: {error}", comm.display()),
         };
         if name != WATCH_THREAD {
@@ -133,7 +145,7 @@ fn describe_task(id: u32) -> String {
                 .next()
                 .unwrap_or_else(|| panic!("no state in {stat}"))
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return format!("{id} (gone)"),
+        Err(error) if task_gone(&error) => return format!("{id} (gone)"),
         Err(error) => panic!("read {stat}: {error}"),
     };
     format!("{id} (state {state})")

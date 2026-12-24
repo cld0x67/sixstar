@@ -405,7 +405,7 @@ impl Process {
     }
 
     /// Whether it ended within `patience`.
-    fn wait(&self, patience: Duration) -> bool {
+    pub(crate) fn wait(&self, patience: Duration) -> bool {
         let millis = u32::try_from(patience.as_millis())
             .map_or(LONGEST_WAIT, |millis| millis.min(LONGEST_WAIT));
         // SAFETY: the handle is open for as long as `self`.

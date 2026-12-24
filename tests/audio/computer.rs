@@ -350,6 +350,18 @@ pub(crate) struct Launcher {
 /// What the launcher tells of where the game's sound gets, as `told` gives it.
 const REACH: &str = "Reach ";
 
+/// The `pacat` of [`Launcher::with_sound_probe`] runs the real player. When `inside.sh`'s probe,
+/// `pacat --playback` alone, was played to its end, it leaves a `probe` line in
+/// `/tmp/shared/order`.
+const SOUND_PROBE: &str = "\
+PATH=/usr/bin:/bin
+export PATH
+if [ \"$#\" -ne 1 ] || [ \"$1\" != \"--playback\" ]; then
+    exec pacat \"$@\"
+fi
+pacat --playback && echo probe >> /tmp/shared/order
+";
+
 impl Launcher {
     /// Starts `game`, a shell command, in the sandbox, and waits until it runs.
     pub(crate) fn ready(game: &str) -> Self {
@@ -386,6 +398,18 @@ impl Launcher {
         let file = format!("{folder}/{program}");
         fs::write(&file, format!("#!/bin/sh\n{script}\n")).expect("write a file");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("allow to run");
+        Self::start(game, &[(FAKE, &folder)])
+    }
+
+    /// Starts `game` in a sandbox whose `pacat` marks `inside.sh`'s sound-system probe in
+    /// `/tmp/shared/order` and runs the real player for any other call.
+    pub(crate) fn with_sound_probe(game: &str) -> Self {
+        let folder = shared("probe");
+        fs::create_dir_all(&folder).expect("make the probe's folder");
+        let pacat = folder.join("pacat");
+        fs::write(&pacat, format!("#!/bin/sh\n{SOUND_PROBE}\n")).expect("write the probe");
+        fs::set_permissions(&pacat, fs::Permissions::from_mode(0o755)).expect("allow to run");
+        let folder = folder.to_str().expect("a Unicode path").to_owned();
         Self::start(game, &[(FAKE, &folder)])
     }
 
