@@ -8,7 +8,7 @@ use super::cards::{Card, Feature, Maker};
 use super::cards::{CardsError, DriverId, Kind, cards, pick};
 #[cfg(target_os = "linux")]
 use super::system::{self, Computer, Facts, Installed, NvidiaDevices, Thing, Version};
-use crate::engine::list::Size;
+use crate::engine::list::{Date, Size};
 #[cfg(target_os = "linux")]
 use crate::engine::sandbox;
 
@@ -93,6 +93,33 @@ pub(super) struct Space {
     pub(super) shaders: Option<u64>,
 }
 
+/// A processor feature that a chosen build can require.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuFeature {
+    Avx2,
+    Bmi1,
+    Bmi2,
+    Fma,
+    Lzcnt,
+    Movbe,
+    F16c,
+    Xsave,
+}
+
+/// The x86-64-v3 features that a build made for that baseline needs, as VIctory Bogdy's launcher
+/// checks them: AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE, F16C and XSAVE. A build's own documents name
+/// its need; larp's official release names none.
+pub const X86_64_V3: &[CpuFeature] = &[
+    CpuFeature::Avx2,
+    CpuFeature::Bmi1,
+    CpuFeature::Bmi2,
+    CpuFeature::Fma,
+    CpuFeature::Lzcnt,
+    CpuFeature::Movbe,
+    CpuFeature::F16c,
+    CpuFeature::Xsave,
+];
+
 /// What this start of the game asks of the computer.
 #[derive(Debug, Clone)]
 pub struct Needs {
@@ -104,6 +131,9 @@ pub struct Needs {
     /// Bytes the game's shaders will still take in the data folder: [`SHADER_SPACE`] before the
     /// first start.
     pub for_shaders: u64,
+    /// The processor features the chosen build needs, from the build's own documents; empty where
+    /// it names none, as larp's official release does.
+    pub cpu_features: &'static [CpuFeature],
     /// The prepared larp folder that Play starts, which holds `bin\larp.exe`, where it lies once a
     /// release is unpacked: the check reads larp's package, the Visual C++ runtime beside it and
     /// its shader heap only then.
@@ -150,6 +180,30 @@ impl Sandbox {
     }
 }
 
+/// What the check read of the computer besides the card, memory, threads and display. `None` is a
+/// value the system did not give; nothing here is guessed from a zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SystemFacts {
+    /// The processor's name, as Windows names it.
+    pub processor: Option<String>,
+    /// The processor's physical cores.
+    pub cores: Option<u32>,
+    /// The picked card's generation, as the presets name it (`rtx40`, `rdna3`, ...).
+    pub card_family: Option<&'static str>,
+    /// The day the picked card's driver was released.
+    pub driver_date: Option<Date>,
+    /// Bytes free on the drive the data folder lies on, or would lie on.
+    pub disk_free: Option<u64>,
+    /// Windows' build number.
+    pub windows_build: Option<u32>,
+    /// Resizable BAR / Smart Access Memory on the picked card.
+    pub rebar: Option<bool>,
+    /// Hardware-accelerated GPU scheduling.
+    pub hags: Option<bool>,
+    /// Windows Game Mode.
+    pub game_mode: Option<bool>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Report {
     /// Every device the drivers know, software included.
@@ -164,6 +218,8 @@ pub struct Report {
     pub threads: Option<u32>,
     /// The display's size in pixels, where the session says it.
     pub display: Option<Size>,
+    /// What the check read of the computer besides those facts.
+    pub system: SystemFacts,
     /// What has to be fixed first comes first, and everything that blocks comes before advice.
     pub problems: Vec<Problem>,
 }
@@ -342,6 +398,25 @@ pub enum Problem {
     CapabilitiesUnknown {
         card: String,
     },
+    /// The processor lacks a feature the chosen build needs.
+    ProcessorLacks {
+        missing: Vec<CpuFeature>,
+    },
+    /// The card's driver is from before 2025: AMD and NVIDIA drivers from before 2025 report a
+    /// first number below 32.
+    DriverBefore2025 {
+        maker: Maker,
+        found: String,
+    },
+    /// Resizable BAR / Smart Access Memory is off on the picked card.
+    ReBarOff,
+    /// Windows Game Mode is off.
+    GameModeOff,
+    /// Too little memory can still be committed for the game.
+    LowCommitRoom {
+        free: u64,
+        needed: u64,
+    },
     /// NVIDIA's driver gives larp a shader heap of `found` MiB. `larp` is the `larp.exe` whose
     /// `nv-profile --mb <wanted>` raises it, with administrator rights; `None` where larp's
     /// profile is not the one that holds it, which that command would not change.
@@ -367,8 +442,7 @@ pub enum Problem {
         free: u64,
         wanted: u64,
     },
-    /// Hardware-accelerated GPU scheduling is off, without which DLSS frame generation does not
-    /// run.
+    /// Hardware-accelerated GPU scheduling is off.
     GpuSchedulingOff,
     /// NVIDIA's driver is older than the one that brings DLSS 4 frame generation and fewer driver
     /// resets.
@@ -403,7 +477,8 @@ impl Problem {
             | Self::NvidiaDeviceMissing { .. }
             | Self::NvidiaDeviceLocked { .. }
             | Self::NoVisualCppRuntime { .. }
-            | Self::IncompleteLarp { .. } => true,
+            | Self::IncompleteLarp { .. }
+            | Self::ProcessorLacks { .. } => true,
             Self::CardsUnknown { .. }
             | Self::UnusedCard { .. }
             | Self::OldGraphicsDriver(_)
@@ -417,6 +492,10 @@ impl Problem {
             | Self::FullNvidiaShaderCache { .. }
             | Self::HdrOnNvidia
             | Self::CapabilitiesUnknown { .. }
+            | Self::DriverBefore2025 { .. }
+            | Self::ReBarOff
+            | Self::GameModeOff
+            | Self::LowCommitRoom { .. }
             | Self::SmallShaderHeap { .. }
             | Self::NotHighPerformance { .. }
             | Self::PageFileOff
@@ -477,6 +556,7 @@ pub fn check(computer: &Computer, needs: &Needs) -> Report {
         memory: facts.memory,
         threads: facts.threads,
         display: facts.display,
+        system: SystemFacts::default(),
         problems,
     }
 }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::Value;
 
-use sixstar::engine::hardware::{Maker, Needs, Report};
+use sixstar::engine::hardware::{Maker, Needs, Report, SystemFacts};
 use sixstar::engine::launch::{self, Start};
 use sixstar::engine::list::{Lists, Refused, Size};
 use sixstar::engine::state::{Profile, SourcePart};
@@ -494,6 +494,7 @@ fn a_new_check_shows_the_computer_it_found() {
             width: 1920,
             height: 1080,
         }),
+        system: SystemFacts::default(),
         problems: Vec::new(),
     }));
     let check: Arc<Check> = {

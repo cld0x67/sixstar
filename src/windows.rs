@@ -22,16 +22,17 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
-    ERROR_NO_MORE_FILES, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WAIT_TIMEOUT, WIN32_ERROR,
+    ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
     D3D_SHADER_MODEL_6_6, D3D12_FEATURE, D3D12_FEATURE_ARCHITECTURE, D3D12_FEATURE_D3D12_OPTIONS3,
-    D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_ARCHITECTURE,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS3, D3D12_FEATURE_DATA_D3D12_OPTIONS5,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_FEATURE_DATA_SHADER_MODEL, D3D12_FEATURE_SHADER_MODEL,
-    D3D12CreateDevice, ID3D12Device,
+    D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_D3D12_OPTIONS16,
+    D3D12_FEATURE_DATA_ARCHITECTURE, D3D12_FEATURE_DATA_D3D12_OPTIONS3,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16, D3D12_FEATURE_DATA_SHADER_MODEL,
+    D3D12_FEATURE_SHADER_MODEL, D3D12CreateDevice, ID3D12Device,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_REMOTE, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
@@ -57,11 +58,13 @@ use windows::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD,
-    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_ROUTINE_FLAGS, RRF_RT_REG_BINARY,
+    RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+    RegOpenKeyExW,
 };
 use windows::Win32::System::SystemInformation::{
-    GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    GetLogicalProcessorInformation, GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -435,6 +438,12 @@ pub(crate) struct Adapter {
     pub(crate) shader_model: Option<i32>,
     /// `D3D12_RAYTRACING_TIER`: 0 is none, 10 is 1.0, 11 is 1.1.
     pub(crate) ray_tracing_tier: Option<i32>,
+    /// `D3D12_FEATURE_D3D12_OPTIONS16.GPUUploadHeapSupported`: Resizable BAR / Smart Access
+    /// Memory is on, as victory-bogdy's launcher reads it.
+    pub(crate) rebar: Option<bool>,
+    /// The driver's release day: the `DriverDateData` FILETIME of the display adapter's driver
+    /// record, in the Windows device class key, or `None` where it cannot be matched.
+    pub(crate) driver_date: Option<u64>,
 }
 
 /// Every adapter DXGI names, the one for high performance first where Windows can say.
@@ -501,10 +510,13 @@ fn describe(adapter: &IDXGIAdapter1) -> io::Result<Adapter> {
         mesh_shader_tier: None,
         shader_model: None,
         ray_tracing_tier: None,
+        rebar: None,
+        driver_date: None,
     };
     if found.software || found.remote {
         return Ok(found);
     }
+    found.driver_date = driver_release(description.VendorId, description.DeviceId, driver);
     let Some(device) = device(adapter) else {
         return Ok(found);
     };
@@ -555,6 +567,16 @@ fn describe(adapter: &IDXGIAdapter1) -> io::Result<Adapter> {
         )
     }
     .map(|answer| answer.RaytracingTier.0);
+    // SAFETY: as above; a runtime that does not know this feature answers an error, which is no
+    // answer at all.
+    found.rebar = unsafe {
+        feature(
+            &device,
+            D3D12_FEATURE_D3D12_OPTIONS16,
+            D3D12_FEATURE_DATA_D3D12_OPTIONS16::default(),
+        )
+    }
+    .map(|answer| answer.GPUUploadHeapSupported.as_bool());
     Ok(found)
 }
 
@@ -780,6 +802,173 @@ fn root(hive: Hive) -> HKEY {
     }
 }
 
+/// The raw bytes of a registry value; `None` where the key or the value is not there.
+///
+/// # Errors
+///
+/// When it is there and cannot be read.
+pub(crate) fn registry_bytes(hive: Hive, key: &str, name: &OsStr) -> io::Result<Option<Vec<u8>>> {
+    let key = wide(OsStr::new(key))?;
+    let name = wide(name)?;
+    let mut size = 0_u32;
+    // SAFETY: both names are NUL-terminated and live for the call; without a buffer Windows only
+    // writes the size the value needs.
+    let status = unsafe {
+        RegGetValueW(
+            root(hive),
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            None,
+            Some(&raw mut size),
+        )
+    };
+    match status {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND => return Ok(None),
+        status => return Err(win32_error(status)),
+    }
+    // A value that grows between the two calls is asked again, with the size it then needs.
+    loop {
+        let mut bytes = vec![0_u8; usize::try_from(size).unwrap_or(0)];
+        let mut filled = size;
+        // SAFETY: as above; `bytes` holds `filled` bytes.
+        let status = unsafe {
+            RegGetValueW(
+                root(hive),
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_BINARY,
+                None,
+                Some(bytes.as_mut_ptr().cast::<c_void>()),
+                Some(&raw mut filled),
+            )
+        };
+        match status {
+            ERROR_SUCCESS => {
+                bytes.truncate(usize::try_from(filled).unwrap_or(0));
+                return Ok(Some(bytes));
+            }
+            ERROR_MORE_DATA => size = filled,
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            status => return Err(win32_error(status)),
+        }
+    }
+}
+
+/// The setup class of display adapters, whose instances hold each driver's record (Microsoft's
+/// `GUID_DEVCLASS_DISPLAY`).
+const DISPLAY_CLASS: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+/// The `DriverDateData` FILETIME of the display adapter with these PCI ids and user-mode driver
+/// version, from its display-class record: its `MatchingDeviceId` names the PCI id, its
+/// `DriverVersion` the driver, and its `DriverDateData` the release day. `None` where no record
+/// matches, where one has no date, or where the records disagree.
+pub(crate) fn driver_release(vendor: u32, device: u32, driver: Option<[u16; 4]>) -> Option<u64> {
+    let class = wide(OsStr::new(DISPLAY_CLASS)).ok()?;
+    let mut opened = HKEY(ptr::null_mut());
+    // SAFETY: `class` is NUL-terminated and lives for the call; `opened` receives the new key,
+    // closed by `Key` on drop.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(class.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &raw mut opened,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let key = Key(opened);
+    let wanted = format!("pci\\ven_{vendor:04x}&dev_{device:04x}");
+    let mut dates = Vec::new();
+    for index in 0_u32.. {
+        let mut name = [0_u16; 256];
+        let mut length = u32::try_from(name.len()).ok()?;
+        // SAFETY: `key` is open for read while it lives; `name` holds `length` UTF-16 units for
+        // Windows to write, and `length` receives the count it wrote.
+        let status = unsafe {
+            RegEnumKeyExW(
+                key.0,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &raw mut length,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let subkey = String::from_utf16_lossy(&name[..usize::try_from(length).ok()?]);
+        let path = format!("{DISPLAY_CLASS}\\{subkey}");
+        let Some(id) = registry_text(Hive::LocalMachine, &path, OsStr::new("MatchingDeviceId"))
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let id = id.to_string_lossy().to_ascii_lowercase();
+        let matches_id = id
+            .strip_prefix(&wanted)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('&'));
+        if !matches_id {
+            continue;
+        }
+        if let Some(wanted) = driver
+            && let Ok(Some(found)) =
+                registry_text(Hive::LocalMachine, &path, OsStr::new("DriverVersion"))
+            && driver_version(&found) != Some(wanted)
+        {
+            continue;
+        }
+        let date = registry_bytes(Hive::LocalMachine, &path, OsStr::new("DriverDateData"))
+            .ok()
+            .flatten()
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+            .map(u64::from_le_bytes);
+        dates.push(date);
+    }
+    let date = dates.first()?.as_ref()?;
+    dates
+        .iter()
+        .all(|other| other.as_ref() == Some(date))
+        .then_some(*date)
+}
+
+/// A driver version as the device record writes it, `a.b.c.d`.
+fn driver_version(found: &OsStr) -> Option<[u16; 4]> {
+    let text = found.to_str()?;
+    let mut parts = text.trim().split('.');
+    let one = |part: &str| part.trim().parse::<u16>().ok();
+    let version = [
+        one(parts.next()?)?,
+        one(parts.next()?)?,
+        one(parts.next()?)?,
+        one(parts.next()?)?,
+    ];
+    parts.next().is_none().then_some(version)
+}
+
+/// An opened registry key, closed on drop.
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        // SAFETY: the key was opened by `RegOpenKeyExW` and nothing else closes it.
+        let _ = unsafe { RegCloseKey(self.0) };
+    }
+}
+
 /// Whether the file at `path` is owned by this account: the owner SID is this process's user SID,
 /// or the default owner of its token (the Administrators group of an elevated administrator).
 /// `None` when the system does not tell.
@@ -966,15 +1155,54 @@ pub(crate) fn run_elevated(
     Ok(Elevated::Ended(process.exit_code()?))
 }
 
-/// The computer's memory (RAM) in bytes.
-pub(crate) fn memory() -> Option<u64> {
+/// The computer's memory, as `GlobalMemoryStatusEx` gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Memory {
+    /// Total physical memory (RAM), in bytes.
+    pub(crate) total: u64,
+    /// The most this process can still commit, in bytes: memory and page file together, less what
+    /// is committed now.
+    pub(crate) commit_available: u64,
+}
+
+/// The computer's memory.
+pub(crate) fn memory() -> Option<Memory> {
     let mut status = MEMORYSTATUSEX {
         dwLength: size_u32::<MEMORYSTATUSEX>(),
         ..MEMORYSTATUSEX::default()
     };
     // SAFETY: `status` is a local with its own size in `dwLength`.
     unsafe { GlobalMemoryStatusEx(&raw mut status) }.ok()?;
-    Some(status.ullTotalPhys)
+    Some(Memory {
+        total: status.ullTotalPhys,
+        commit_available: status.ullAvailPageFile,
+    })
+}
+
+/// The processor's physical cores, as `GetLogicalProcessorInformation` counts them; `None` when
+/// Windows gives no answer or names none.
+pub(crate) fn physical_cores() -> Option<u32> {
+    let mut length = 0_u32;
+    // SAFETY: with no buffer Windows writes only the size the list needs, and answers an error
+    // by design.
+    drop(unsafe { GetLogicalProcessorInformation(None, &raw mut length) });
+    let item = size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+    let bytes = usize::try_from(length).ok()?;
+    if item == 0 || bytes == 0 {
+        return None;
+    }
+    let mut entries =
+        vec![SYSTEM_LOGICAL_PROCESSOR_INFORMATION::default(); bytes.div_ceil(item) + 1];
+    // SAFETY: `entries` holds at least `length` bytes, and Windows writes at most that many into
+    // it and reports how many it wrote in `length`.
+    unsafe { GetLogicalProcessorInformation(Some(entries.as_mut_ptr()), &raw mut length) }.ok()?;
+    let used = usize::try_from(length).ok()? / item;
+    let cores = entries
+        .iter()
+        .take(used)
+        .filter(|entry| entry.Relationship == RelationProcessorCore)
+        .count();
+    u32::try_from(cores).ok().filter(|cores| *cores > 0)
 }
 
 /// Windows' own folder of system files, `System32` of this process's kind.

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::mods::Reply;
 use super::tests::{home_folders, parts_on};
 use super::{After, Event, Message, PortalError, Worker};
-use crate::engine::hardware::Report;
+use crate::engine::hardware::{Report, SystemFacts};
 use crate::engine::list::{Accepted, Lists};
 use crate::engine::mods::{self, Error, Store};
 use crate::engine::setup::SetupError;
@@ -157,6 +157,7 @@ fn a_play_refused_for_a_mod_stops_saying_so_once_that_mod_is_mended() {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         // The setup's own look at the mods, before anything is downloaded.
@@ -225,6 +226,7 @@ fn a_play_refused_for_a_file_beside_the_mods_stops_saying_so_once_they_are_off()
         memory: None,
         threads: None,
         display: None,
+        system: SystemFacts::default(),
         problems: Vec::new(),
     });
     // The setup's answer for a file it finds among its links.

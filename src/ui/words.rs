@@ -26,7 +26,9 @@ use crate::engine::find::{Character, Stop};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware;
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::hardware::{Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS};
+use crate::engine::hardware::{
+    CpuFeature, Feature, Maker, NamespaceRule, PYTHON, Problem, SOUND_PROGRAMS,
+};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
 #[cfg(target_os = "linux")]
@@ -399,6 +401,33 @@ pub(crate) fn problem(problem: &Problem) -> String {
             "Windows couldn't say whether the {card} has everything the game \
              needs. larp checks again when it starts."
         ),
+        // PLACEHOLDER(copy): the blocking line when the processor lacks a feature the chosen
+        // build needs.
+        Problem::ProcessorLacks { missing } => format!(
+            "Your processor lacks {}, which this build needs.",
+            cpu_feature_names(missing)
+        ),
+        // PLACEHOLDER(copy): the line when the card's driver is from before 2025.
+        Problem::DriverBefore2025 { maker, found } => format!(
+            "Your {} driver is {found}, from before 2025. Install the latest {} driver.",
+            maker_name(*maker),
+            maker_name(*maker)
+        ),
+        // PLACEHOLDER(copy): the line when Resizable BAR / Smart Access Memory is off.
+        Problem::ReBarOff => "Resizable BAR (Smart Access Memory) is off. Turn on Above 4G \
+                              decoding and Re-Size BAR in your computer's BIOS."
+            .to_owned(),
+        // PLACEHOLDER(copy): the line when Windows Game Mode is off.
+        Problem::GameModeOff => "Game Mode is off. Turn it on in Settings > Gaming > Game \
+                                 Mode."
+            .to_owned(),
+        // PLACEHOLDER(copy): the line when too little memory can still be committed.
+        Problem::LowCommitRoom { free, needed } => format!(
+            "Only {} of memory can still be committed, and the game may need {}. Close other \
+             programs or raise the page file.",
+            size(*free, Down),
+            size(*needed, Up)
+        ),
         // PLACEHOLDER(copy): the shader-heap advice with the button that raises it.
         Problem::SmallShaderHeap {
             found,
@@ -444,9 +473,8 @@ pub(crate) fn problem(problem: &Problem) -> String {
             size(wanted.saturating_sub(*free), Up)
         ),
         // PLACEHOLDER(copy): the line when hardware-accelerated GPU scheduling is off.
-        Problem::GpuSchedulingOff => "DLSS frame generation needs \
-                                      Hardware-accelerated GPU scheduling. Turn it on in Settings \
-                                      > System > Display > Graphics."
+        Problem::GpuSchedulingOff => "Hardware-accelerated GPU scheduling is off. Turn it on in \
+                                      Settings > System > Display > Graphics."
             .to_owned(),
         // PLACEHOLDER(copy): the line when the NVIDIA driver is too old for DLSS 4 frame
         // generation.
@@ -518,6 +546,29 @@ fn feature_name(feature: Feature) -> &'static str {
         Feature::ShaderModel66 => "shader model 6.6",
         Feature::RayTracing => "ray tracing",
     }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn cpu_feature_name(feature: CpuFeature) -> &'static str {
+    match feature {
+        CpuFeature::Avx2 => "AVX2",
+        CpuFeature::Bmi1 => "BMI1",
+        CpuFeature::Bmi2 => "BMI2",
+        CpuFeature::Fma => "FMA",
+        CpuFeature::Lzcnt => "LZCNT",
+        CpuFeature::Movbe => "MOVBE",
+        CpuFeature::F16c => "F16C",
+        CpuFeature::Xsave => "XSAVE",
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn cpu_feature_names(features: &[CpuFeature]) -> String {
+    let names: Vec<&'static str> = features
+        .iter()
+        .map(|feature| cpu_feature_name(*feature))
+        .collect();
+    names.join(", ")
 }
 
 /// "7.8 GB" with one decimal, or "512 MB" under one; counted in powers of two, as memory is sold.
@@ -4247,6 +4298,31 @@ mod tests {
         for (value, sentence) in cases {
             assert_eq!(problem(&value), sentence, "{value:?}");
         }
+    }
+
+    /// The Windows rows name the values a person acts on.
+    #[test]
+    fn windows_advice_names_its_values() {
+        let names = ["AVX2", "BMI2"];
+        let lacks = problem(&Problem::ProcessorLacks {
+            missing: vec![CpuFeature::Avx2, CpuFeature::Bmi2],
+        });
+        for name in names {
+            assert!(lacks.contains(name), "{lacks}");
+        }
+        let old = problem(&Problem::DriverBefore2025 {
+            maker: Maker::Nvidia,
+            found: "560.94".to_owned(),
+        });
+        assert!(old.contains("NVIDIA") && old.contains("560.94"), "{old}");
+        let commit = problem(&Problem::LowCommitRoom {
+            free: 4 * GIB,
+            needed: 8 * GIB,
+        });
+        assert!(
+            commit.contains("4.0\u{a0}GB") && commit.contains("8.0\u{a0}GB"),
+            "{commit}"
+        );
     }
 
     /// No driver brings what an old card lacks: the sentence never promises that one works.

@@ -25,7 +25,9 @@ use crate::ui::screen::{Event, LauncherAction, Page, Screen, Section};
 #[cfg(target_os = "linux")]
 use crate::engine::hardware::Sandbox;
 #[cfg(any(target_os = "linux", windows))]
-use crate::engine::hardware::{Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report};
+use crate::engine::hardware::{
+    Card, Driver, DriverId, Kind as CardKind, Maker, Needs, Report, SystemFacts,
+};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
@@ -159,6 +161,7 @@ impl Fixture {
                 memory: None,
                 threads: Some(16),
                 display: None,
+                system: SystemFacts::default(),
                 problems: Vec::new(),
             }),
             #[cfg(target_os = "linux")]

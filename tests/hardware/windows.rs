@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sixstar::engine::hardware::{
-    Card, CardsError, Computer, Driver, DriverId, Elevated, Facts, Feature, HeapError, Kind, Maker,
-    Needs, PageFile, Problem, Raised, Report, Sandbox, cards, check, raise_shader_heap,
+    Card, CardsError, Computer, CpuFeature, Driver, DriverId, Elevated, Facts, Feature, HeapError,
+    Kind, Maker, Needs, PageFile, Problem, Raised, Report, Sandbox, SystemFacts, X86_64_V3, cards,
+    check, raise_shader_heap,
 };
-use sixstar::engine::list::{CardMaker, Lists};
+use sixstar::engine::list::{CardMaker, Date, Lists};
 use sixstar::engine::setup::Files;
 use sixstar::engine::update::Updates;
 use tempfile::TempDir;
@@ -28,6 +29,8 @@ const RUNTIME: [&str; 3] = ["MSVCP140.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.
 const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
 const INTEL: u32 = 0x8086;
+/// 2025-06-01 as a Windows FILETIME, the release day of a recent driver.
+const DRIVER_DATE: u64 = 133_932_096_000_000_000;
 /// The folder of a desk that a launcher started by a test reads.
 const DESK: &str = "SIXSTAR_TEST_DESK";
 
@@ -48,6 +51,8 @@ struct Adapter {
     mesh_shader_tier: Option<i32>,
     shader_model: Option<i32>,
     ray_tracing_tier: Option<i32>,
+    rebar: Option<bool>,
+    driver_date: Option<u64>,
 }
 
 /// A card of its own that answers everything larp asks with yes, on a recent driver.
@@ -61,13 +66,15 @@ fn good(name: &'static str, vendor: u32, video_memory: u64) -> Adapter {
         driver: Some(if vendor == NVIDIA {
             [32, 0, 15, 7216]
         } else {
-            [31, 0, 24027, 1012]
+            [32, 0, 24027, 1012]
         }),
         unified_memory: Some(false),
         barycentrics: Some(true),
         mesh_shader_tier: Some(10),
         shader_model: Some(0x66),
         ray_tracing_tier: Some(11),
+        rebar: Some(true),
+        driver_date: Some(DRIVER_DATE),
     }
 }
 
@@ -87,6 +94,8 @@ fn answer(build: Option<u32>, adapters: &[Adapter]) -> String {
                 "mesh_shader_tier": adapter.mesh_shader_tier,
                 "shader_model": adapter.shader_model,
                 "ray_tracing_tier": adapter.ray_tracing_tier,
+                "rebar": adapter.rebar,
+                "driver_date": adapter.driver_date,
             })
         })
         .collect();
@@ -127,14 +136,21 @@ impl Desk {
                 facts: Some(Facts {
                     memory: Some(32 * GIB),
                     threads: Some(24),
+                    processor: Some("Test processor".to_owned()),
+                    cores: Some(8),
+                    features: Some(X86_64_V3.to_vec()),
                     space: Some(500 * GIB),
                     shader_space: None,
+                    disk_free: Some(500 * GIB),
                     system_folder: Some(system),
                     gpu_preferences: BTreeMap::new(),
                     page_file: Some(PageFile::SystemManaged {
                         free: Some(100 * GIB),
                     }),
                     gpu_scheduling: Some(2),
+                    game_mode: Some(true),
+                    windows_build: Some(22_631),
+                    commit_free: Some(100 * GIB),
                 }),
             },
             needs: Needs {
@@ -142,6 +158,7 @@ impl Desk {
                 data_folder: folder.path().join("data"),
                 to_download: 0,
                 for_shaders: 0,
+                cpu_features: &[],
                 larp: None,
             },
             folder,
@@ -268,6 +285,8 @@ fn every_adapter_larp_could_use_comes_back_judged() {
         mesh_shader_tier: None,
         shader_model: None,
         ray_tracing_tier: None,
+        rebar: None,
+        driver_date: None,
     };
     // Direct3D does not say whether these share the processor's memory: their memory decides.
     let virtual_card = Adapter {
@@ -317,8 +336,8 @@ fn every_adapter_larp_could_use_comes_back_judged() {
             driver: Driver {
                 id: DriverId::Other,
                 name: "AMD".to_owned(),
-                version: "31.0.24027.1012".to_owned(),
-                number: [31, 0, 24027],
+                version: "32.0.24027.1012".to_owned(),
+                number: [32, 0, 24027],
             },
             missing: vec![
                 Feature::MeshShaders,
@@ -549,12 +568,63 @@ fn a_card_of_its_own_that_can_run_larp_and_has_more_memory_is_picked() {
     }
 }
 
-/// The report carries the threads the check found; the window knows its own display on Windows.
+/// PB5-a: the report carries the computer's facts beside the card, memory, threads and display;
+/// a fact Windows did not give is absent, and its row does not show.
 #[test]
-fn the_report_carries_the_threads_the_check_found() {
+fn the_report_carries_the_computers_facts() {
     let desk = Desk::new();
+    desk.answer(
+        Some(22_631),
+        &[good("AMD Radeon RX 7800 XT", AMD, 16 * GIB)],
+    );
     let report = desk.report();
     assert_eq!((report.threads, report.display), (Some(24), None));
+    assert_eq!(
+        (
+            report
+                .card
+                .as_ref()
+                .map(|card| card.driver.version.as_str()),
+            report.system.clone(),
+        ),
+        (
+            Some("32.0.24027.1012"),
+            SystemFacts {
+                processor: Some("Test processor".to_owned()),
+                cores: Some(8),
+                card_family: Some("rdna3"),
+                driver_date: Some(Date {
+                    year: 2025,
+                    month: 6,
+                    day: 1,
+                }),
+                disk_free: Some(500 * GIB),
+                windows_build: Some(22_631),
+                rebar: Some(true),
+                hags: Some(true),
+                game_mode: Some(true),
+            }
+        )
+    );
+
+    // Every fact Windows does not give stays absent, and none of their rows shows.
+    let mut absent = Desk::new();
+    let mut card = good("Card", AMD, 16 * GIB);
+    card.rebar = None;
+    card.driver_date = None;
+    absent.answer(Some(22_631), &[card]);
+    let facts = absent.facts();
+    facts.processor = None;
+    facts.cores = None;
+    facts.features = None;
+    facts.disk_free = None;
+    facts.windows_build = None;
+    facts.gpu_scheduling = None;
+    facts.game_mode = None;
+    facts.commit_free = None;
+    let report = absent.report();
+    assert_eq!(report.system, SystemFacts::default());
+    assert_eq!(report.problems, Vec::new());
 }
 
 #[test]
@@ -691,6 +761,14 @@ fn blocking_problems_come_in_the_order_a_person_fixes_them() {
     let mut left_out = vec!["shader-replace"];
     left_out.extend(RUNTIME);
     desk.larp("print\n", &left_out);
+    desk.facts().features = Some(
+        X86_64_V3
+            .iter()
+            .copied()
+            .filter(|feature| *feature != CpuFeature::Avx2)
+            .collect(),
+    );
+    desk.needs.cpu_features = X86_64_V3;
     assert_eq!(
         desk.problems(),
         [
@@ -703,6 +781,9 @@ fn blocking_problems_come_in_the_order_a_person_fixes_them() {
                 card: "Small card".to_owned(),
                 found: 3_221_225_472,
                 needed: 4_294_967_296,
+            },
+            Problem::ProcessorLacks {
+                missing: vec![CpuFeature::Avx2],
             },
             Problem::TooLittleMemory {
                 found: 4_294_967_296,
@@ -794,6 +875,10 @@ fn windows_has_no_driver_floor() {
                 card: "NVIDIA GeForce GTX 1080".to_owned(),
                 features: vec![Feature::MeshShaders, Feature::RayTracing],
                 old_driver: None,
+            },
+            Problem::DriverBefore2025 {
+                maker: Maker::Nvidia,
+                found: "550.00".to_owned(),
             },
             Problem::OldDriverForDlss {
                 found: "550.00".to_owned(),
@@ -1099,33 +1184,197 @@ fn a_page_file_off_too_small_or_without_room_is_advice() {
 }
 
 #[test]
-fn gpu_scheduling_off_and_an_old_driver_are_advice_on_nvidia_alone() {
+fn gpu_scheduling_off_is_advice_on_any_card() {
     let mut desk = Desk::new();
-    let nvidia = good("NVIDIA card", NVIDIA, 16 * GIB);
-    let mut older = nvidia.clone();
-    older.driver = Some([32, 0, 15, 7215]);
-    let mut unknown = nvidia.clone();
-    unknown.driver = None;
     let cases = [
-        (nvidia.clone(), Some(1), vec![Problem::GpuSchedulingOff]),
-        (nvidia.clone(), Some(2), Vec::new()),
-        (nvidia, None, Vec::new()),
-        (good("AMD card", AMD, 16 * GIB), Some(1), Vec::new()),
         (
-            older,
-            Some(2),
-            vec![Problem::OldDriverForDlss {
-                found: "572.15".to_owned(),
-                wanted: "572.16",
-            }],
+            good("NVIDIA card", NVIDIA, 16 * GIB),
+            Some(1),
+            vec![Problem::GpuSchedulingOff],
         ),
-        (unknown, Some(2), Vec::new()),
+        (
+            good("AMD card", AMD, 16 * GIB),
+            Some(1),
+            vec![Problem::GpuSchedulingOff],
+        ),
+        (
+            good("Intel card", INTEL, 16 * GIB),
+            Some(1),
+            vec![Problem::GpuSchedulingOff],
+        ),
+        (good("NVIDIA card", NVIDIA, 16 * GIB), Some(2), Vec::new()),
+        (good("NVIDIA card", NVIDIA, 16 * GIB), None, Vec::new()),
+        // A number Windows does not use for the switch tells nothing either way.
+        (good("NVIDIA card", NVIDIA, 16 * GIB), Some(0), Vec::new()),
     ];
     for (card, scheduling, expected) in cases {
         desk.answer(Some(22_631), std::slice::from_ref(&card));
         desk.facts().gpu_scheduling = scheduling;
         assert_eq!(desk.problems(), expected, "{card:?} {scheduling:?}");
     }
+}
+
+#[test]
+fn game_mode_off_is_advice_and_an_absent_value_is_no_row() {
+    let mut desk = Desk::new();
+    for (game_mode, expected) in [
+        (Some(true), Vec::new()),
+        (Some(false), vec![Problem::GameModeOff]),
+        (None, Vec::new()),
+    ] {
+        desk.facts().game_mode = game_mode;
+        assert_eq!(desk.problems(), expected, "{game_mode:?}");
+    }
+}
+
+#[test]
+fn commit_room_under_8_gb_is_advice_and_unknown_is_no_row() {
+    let mut desk = Desk::new();
+    let needed = 8 * GIB;
+    for (commit_free, expected) in [
+        (Some(100 * GIB), Vec::new()),
+        (Some(8 * GIB), Vec::new()),
+        (
+            Some(8 * GIB - 1),
+            vec![Problem::LowCommitRoom {
+                free: 8 * GIB - 1,
+                needed,
+            }],
+        ),
+        (None, Vec::new()),
+    ] {
+        desk.facts().commit_free = commit_free;
+        assert_eq!(desk.problems(), expected, "{commit_free:?}");
+    }
+}
+
+#[test]
+fn a_driver_from_before_2025_is_advice_for_amd_and_nvidia() {
+    let desk = Desk::new();
+    let with = |vendor, driver| {
+        let mut card = good("Card", vendor, 16 * GIB);
+        card.driver = driver;
+        card
+    };
+    let cases = [
+        (
+            with(AMD, Some([31, 0, 24027, 1012])),
+            vec![Problem::DriverBefore2025 {
+                maker: Maker::Amd,
+                found: "31.0.24027.1012".to_owned(),
+            }],
+        ),
+        (with(AMD, Some([32, 0, 24027, 1012])), Vec::new()),
+        (with(AMD, Some([0, 0, 0, 0])), Vec::new()),
+        (with(AMD, None), Vec::new()),
+        (with(INTEL, Some([31, 0, 101, 5186])), Vec::new()),
+        (
+            with(NVIDIA, Some([31, 0, 15, 6094])),
+            vec![
+                Problem::DriverBefore2025 {
+                    maker: Maker::Nvidia,
+                    found: "560.94".to_owned(),
+                },
+                Problem::OldDriverForDlss {
+                    found: "560.94".to_owned(),
+                    wanted: "572.16",
+                },
+            ],
+        ),
+        (
+            with(NVIDIA, Some([32, 0, 15, 7215])),
+            vec![Problem::OldDriverForDlss {
+                found: "572.15".to_owned(),
+                wanted: "572.16",
+            }],
+        ),
+        (with(NVIDIA, Some([32, 0, 15, 7216])), Vec::new()),
+        (with(NVIDIA, None), Vec::new()),
+    ];
+    for (card, expected) in cases {
+        desk.answer(Some(22_631), std::slice::from_ref(&card));
+        assert_eq!(desk.problems(), expected, "{card:?}");
+    }
+}
+
+#[test]
+fn resizable_bar_off_is_advice_and_unknown_is_no_row() {
+    let desk = Desk::new();
+    for (rebar, expected) in [
+        (Some(true), Vec::new()),
+        (Some(false), vec![Problem::ReBarOff]),
+        (None, Vec::new()),
+    ] {
+        let mut card = good("Card", AMD, 16 * GIB);
+        card.rebar = rebar;
+        desk.answer(Some(22_631), std::slice::from_ref(&card));
+        assert_eq!(desk.problems(), expected, "{rebar:?}");
+    }
+}
+
+#[test]
+fn a_processor_feature_blocks_only_for_a_build_that_names_it() {
+    let mut desk = Desk::new();
+    // The official larp's documents name no processor feature: nothing about the processor
+    // blocks its play, however little the processor has.
+    desk.facts().features = Some(Vec::new());
+    assert_eq!(desk.problems(), Vec::new());
+    desk.facts().features = None;
+    assert_eq!(desk.problems(), Vec::new());
+
+    // A build that names x86-64-v3 needs every feature of it that the processor lacks.
+    desk.needs.cpu_features = X86_64_V3;
+    desk.facts().features = Some(
+        X86_64_V3
+            .iter()
+            .copied()
+            .filter(|feature| ![CpuFeature::Avx2, CpuFeature::Bmi2].contains(feature))
+            .collect(),
+    );
+    let report = desk.report();
+    assert_eq!(
+        report.problems,
+        [Problem::ProcessorLacks {
+            missing: vec![CpuFeature::Avx2, CpuFeature::Bmi2],
+        }]
+    );
+    assert!(report.problems[0].blocks());
+
+    desk.facts().features = Some(X86_64_V3.to_vec());
+    assert_eq!(desk.problems(), Vec::new());
+
+    // Windows could not say which features the processor has: absent, never a block.
+    desk.facts().features = None;
+    assert_eq!(desk.problems(), Vec::new());
+}
+
+#[test]
+fn advice_rows_never_stop_play_and_a_missing_processor_feature_does() {
+    for advice in [
+        Problem::DriverBefore2025 {
+            maker: Maker::Nvidia,
+            found: "560.94".to_owned(),
+        },
+        Problem::ReBarOff,
+        Problem::GpuSchedulingOff,
+        Problem::GameModeOff,
+        Problem::LowCommitRoom {
+            free: 4 * GIB,
+            needed: 8 * GIB,
+        },
+        Problem::OldDriverForDlss {
+            found: "560.94".to_owned(),
+            wanted: "572.16",
+        },
+    ] {
+        assert!(!advice.blocks(), "{advice:?}");
+    }
+    assert!(
+        Problem::ProcessorLacks {
+            missing: vec![CpuFeature::Avx2],
+        }
+        .blocks()
+    );
 }
 
 /// `sixstar check` on this computer: its cards and problems, no line of Linux's and no name of the

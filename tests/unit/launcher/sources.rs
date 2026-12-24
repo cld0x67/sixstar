@@ -17,7 +17,7 @@ use crate::engine::builds::tests::{Answer, Forge};
 use crate::engine::builds::{self, LookupError};
 use crate::engine::fetch;
 use crate::engine::find;
-use crate::engine::hardware::{Needs, Report, Sandbox};
+use crate::engine::hardware::{Needs, Report, Sandbox, SystemFacts};
 use crate::engine::launch;
 use crate::engine::list::{Build, Lists};
 use crate::engine::setup::{self, Files, Host, Ready, SetupError};
@@ -181,6 +181,7 @@ impl Direct {
                     memory: None,
                     threads: None,
                     display: None,
+                    system: SystemFacts::default(),
                     problems: Vec::new(),
                 }
             }),

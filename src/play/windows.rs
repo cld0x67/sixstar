@@ -150,6 +150,8 @@ fn choose(
         data_folder: state.data_folder().to_owned(),
         to_download: 0,
         for_shaders: 0,
+        // The official larp's documents name no processor feature its build needs.
+        cpu_features: &[],
         larp: None,
     });
     let blocking: Vec<String> = report
@@ -308,7 +310,7 @@ mod tests {
 
     use sixstar::engine::fetch;
     use sixstar::engine::find::CONFIG_FILE;
-    use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Problem};
+    use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Problem, SystemFacts};
     use sixstar::engine::list::{Larp, List, System};
     use sixstar::engine::state::SourcePart;
 
@@ -633,6 +635,7 @@ mod tests {
             memory: Some(64 << 30),
             threads: Some(24),
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }
     }
@@ -927,6 +930,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: vec![Problem::NoGraphicsCard],
         };
         assert!(personal_plan(&folders, &report, false).is_err());

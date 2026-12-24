@@ -28,6 +28,8 @@ pub(crate) fn report() -> String {
         data_folder,
         to_download: 0,
         for_shaders: hardware::SHADER_SPACE,
+        // The official larp names no processor feature its Windows build needs.
+        cpu_features: &[],
         // larp's own folder is the window's and `--play`'s to name.
         #[cfg(windows)]
         larp: None,
@@ -270,6 +272,28 @@ pub(crate) fn sentence(problem: &Problem) -> String {
         Problem::CapabilitiesUnknown { card } => {
             format!("Windows could not say what {card} can do; larp checks when it starts")
         }
+        Problem::ProcessorLacks { missing } => format!(
+            "the processor lacks {}, which the chosen build needs",
+            cpu_features(missing)
+        ),
+        Problem::DriverBefore2025 { maker: of, found } => format!(
+            "the {} driver is {found}, from before 2025; install the latest driver",
+            maker(*of)
+        ),
+        Problem::ReBarOff => {
+            "Resizable BAR / Smart Access Memory is off; turn on Above 4G decoding and Re-Size \
+             BAR in the BIOS"
+                .to_owned()
+        }
+        Problem::GameModeOff => {
+            "Game Mode is off; turn it on in Settings > Gaming > Game Mode".to_owned()
+        }
+        Problem::LowCommitRoom { free, needed } => format!(
+            "{} can still be committed, {} are recommended; close other programs or raise the \
+             page file",
+            gigabytes(*free),
+            gigabytes(*needed)
+        ),
         Problem::SmallShaderHeap {
             found,
             wanted,
@@ -329,6 +353,23 @@ fn features(features: &[Feature]) -> String {
     names.join(", ")
 }
 
+fn cpu_features(features: &[hardware::CpuFeature]) -> String {
+    let names: Vec<_> = features
+        .iter()
+        .map(|feature| match feature {
+            hardware::CpuFeature::Avx2 => "AVX2",
+            hardware::CpuFeature::Bmi1 => "BMI1",
+            hardware::CpuFeature::Bmi2 => "BMI2",
+            hardware::CpuFeature::Fma => "FMA",
+            hardware::CpuFeature::Lzcnt => "LZCNT",
+            hardware::CpuFeature::Movbe => "MOVBE",
+            hardware::CpuFeature::F16c => "F16C",
+            hardware::CpuFeature::Xsave => "XSAVE",
+        })
+        .collect();
+    names.join(", ")
+}
+
 fn old(driver: &OldDriver) -> String {
     format!(
         "the graphics driver is {}, {} or newer is needed",
@@ -360,6 +401,7 @@ fn gigabytes(bytes: u64) -> String {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use sixstar::engine::hardware::SystemFacts;
 
     /// Inside a Flatpak sandbox the check names it under what stops the game, Flatpak Steam for
     /// Steam's app, and tells nobody to install bubblewrap.
@@ -376,6 +418,7 @@ mod tests {
                 memory: None,
                 threads: None,
                 display: None,
+                system: SystemFacts::default(),
                 problems: vec![Problem::FlatpakSandbox { steam }],
             };
             assert_eq!(

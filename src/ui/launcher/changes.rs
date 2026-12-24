@@ -617,7 +617,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::engine::hardware::Report;
+    use crate::engine::hardware::{Report, SystemFacts};
     use crate::engine::list::Lists;
     use crate::engine::update::Updates;
     use crate::ui::launcher::tests::{home_folders, parts_on};
@@ -653,6 +653,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         let (key, _) = worker.current_settings().expect("the settings are open");

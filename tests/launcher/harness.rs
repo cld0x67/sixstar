@@ -23,7 +23,9 @@ use sixstar::engine::hardware::HeapError;
 #[cfg(target_os = "linux")]
 use sixstar::engine::hardware::Sandbox;
 #[cfg(any(target_os = "linux", windows))]
-use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report};
+use sixstar::engine::hardware::{
+    Card, Driver, DriverId, Kind, Maker, Needs, Problem, Report, SystemFacts,
+};
 #[cfg(any(target_os = "linux", windows))]
 use sixstar::engine::launch;
 #[cfg(any(target_os = "linux", windows))]
@@ -429,6 +431,7 @@ impl Run {
                         memory: None,
                         threads: check.threads,
                         display: check.display,
+                        system: SystemFacts::default(),
                         problems: check.problems.lock().expect("the problems").clone(),
                     }
                 })

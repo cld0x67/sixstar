@@ -1910,6 +1910,8 @@ impl Worker {
                 data_folder,
                 to_download,
                 for_shaders: hardware::SHADER_SPACE,
+                // The official larp's documents name no processor feature its build needs.
+                cpu_features: &[],
                 #[cfg(target_os = "linux")]
                 hdr,
             };
@@ -4862,7 +4864,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::engine::hardware::Maker;
+    use crate::engine::hardware::{Maker, SystemFacts};
     use crate::engine::state::{Profile, SourcePart};
 
     impl Worker {
@@ -4933,6 +4935,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         // The judgement runs on its own thread, whose answer this test never hands back.
@@ -5050,6 +5053,7 @@ mod tests {
             memory: Some(8 << 30),
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         };
         let display = Size {
@@ -5087,6 +5091,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         };
         assert_eq!(
@@ -5145,6 +5150,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         };
         // The person chose Low, which needs 4885 MiB at 1080p.
@@ -5242,6 +5248,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems,
         };
         // The launcher picks Low for 6 GB, which needs 4885 MiB at 1080p.
@@ -5297,6 +5304,7 @@ mod tests {
             memory: Some(64 << 30),
             threads: Some(24),
             display: Some(four_k),
+            system: SystemFacts::default(),
             problems: Vec::new(),
         };
         let computer = play::preset_computer(Some(&full), Some(window_display), Some(12));
@@ -5353,6 +5361,7 @@ mod tests {
             memory: None,
             threads: Some(24),
             display,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         };
         worker.report = Some(report(24_576, Some(four_k)));
@@ -5443,6 +5452,7 @@ mod tests {
             memory: None,
             threads: Some(24),
             display: Some(four_k),
+            system: SystemFacts::default(),
             problems: Vec::new(),
         };
         let resolution = |value: &str| {
@@ -5689,6 +5699,7 @@ mod tests {
             memory: Some(64 << 30),
             threads: Some(24),
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         }
     }
@@ -6254,6 +6265,7 @@ mod tests {
                 threads: None,
                 display: None,
                 wayland: None,
+                system: SystemFacts::default(),
                 problems: Vec::new(),
             });
             let fired = if damaged {
@@ -6448,6 +6460,7 @@ mod tests {
                 threads: None,
                 display: None,
                 wayland: None,
+                system: SystemFacts::default(),
                 problems: Vec::new(),
             });
             worker.open(Page::Saves);
@@ -6544,6 +6557,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         worker.after = Some(ending(Stage::Closed));
@@ -6569,6 +6583,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         worker.refresh_saves();
@@ -6591,6 +6606,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         worker.open(Page::Main);
@@ -6617,6 +6633,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         let lock = launch::lock::GameLock::take(&folders.data)
@@ -6926,6 +6943,7 @@ mod tests {
                 memory: None,
                 threads: None,
                 display: None,
+                system: SystemFacts::default(),
                 problems: Vec::new(),
             }),
             trial: Arc::new(|| Sandbox::Works),
@@ -7112,6 +7130,7 @@ mod tests {
             memory: None,
             threads: None,
             display: None,
+            system: SystemFacts::default(),
             problems: Vec::new(),
         });
         worker.event(Event::Play);
