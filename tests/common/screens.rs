@@ -9,10 +9,11 @@ use sixstar::engine::preset::{Card, Computer, PresetRef, graphics as preset_grap
 use sixstar::engine::update::LauncherOffer;
 use sixstar::ui::{
     AdvancedSettings, CrashNews, Ending, ExtraFolder, FolderSettings, Getting, GraphicsSettings,
-    LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
-    Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Run, Running, Screen, Section,
-    Slot, SourceKind, SourceRow, SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild,
-    StorageKind, StorageLine, StoragePage, StoragePart, UpdateSettings, WindowSettings,
+    Group, LogLines, LogText, Logs, More, Offer, Offered, Origin, Page, Phase, Picture, Platform,
+    PlayTime, Progress, ProtonBuild, ProtonSettings, ProtonSwitch, Reason, Report, ReportState,
+    ReportView, Run, Running, Screen, Section, Session, Slot, SourceKind, SourceRow,
+    SourceSettings, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageKind, StorageLine,
+    StoragePage, StoragePart, UpdateSettings, WindowSettings,
 };
 
 /// Any well-formed key: a list read as the built-in one is not checked against it.
@@ -217,8 +218,8 @@ pub(crate) fn offered() -> Screen {
         problem: None,
     }];
     screen.last_game = Some(
-        "Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. Generated frames \
-         excluded."
+        "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
+         frames excluded."
             .into(),
     );
     screen
@@ -664,6 +665,44 @@ pub(crate) fn steam_one_failed() -> SteamPage {
     }
 }
 
+/// Play with one short run recorded: 42 minutes in all, last played 2 hours ago.
+pub(crate) fn short_run(now: SystemTime) -> Screen {
+    Screen {
+        play_time: Some(PlayTime {
+            total: 42 * 60,
+            last: now
+                .checked_sub(Duration::from_mins(122))
+                .expect("a time after 1970"),
+        }),
+        ..found()
+    }
+}
+
+/// Play with a long total: 14 h 22 min in all, last played 2 days ago.
+pub(crate) fn long_total(now: SystemTime) -> Screen {
+    Screen {
+        play_time: Some(PlayTime {
+            total: 14 * 3600 + 22 * 60,
+            last: now
+                .checked_sub(Duration::from_mins(2882))
+                .expect("a time after 1970"),
+        }),
+        ..found()
+    }
+}
+
+/// Play after a game: the long total and the after-game line with the run's length in front.
+pub(crate) fn after_game(now: SystemTime) -> Screen {
+    Screen {
+        last_game: Some(
+            "14 min. Last game: 87 FPS average, 52 FPS lowest, 9.4\u{a0}GB of video memory. \
+             Generated frames excluded."
+                .into(),
+        ),
+        ..long_total(now)
+    }
+}
+
 /// Logs, with three starts of the game, the newest chosen.
 pub(crate) fn logs(now: SystemTime) -> Screen {
     let run = |hours_ago: u64, ending| Run {
@@ -685,7 +724,234 @@ pub(crate) fn logs(now: SystemTime) -> Screen {
             ],
             chosen: 0,
             text: LogText::Read(LogLines::new(text)),
+            ..Logs::default()
         },
         ..found()
     }
+}
+
+/// One recorded session, as the record makes it: `hours_ago` hours before `now`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a sample row names each of its columns as the record does"
+)]
+pub(crate) fn session(
+    now: SystemTime,
+    hours_ago: u64,
+    build: &str,
+    version: &str,
+    preset: Option<&str>,
+    length: u64,
+    average: u32,
+    lowest: u32,
+    memory: Option<&str>,
+) -> Session {
+    Session {
+        started: now
+            .checked_sub(Duration::from_secs(hours_ago * 3600 + 120))
+            .expect("a time after 1970"),
+        length,
+        ending: sixstar::engine::state::history::Ending::ByItself,
+        build: build.into(),
+        version: version.into(),
+        preset: preset.map(str::to_owned),
+        average: format!("{average} FPS"),
+        lowest: format!("{lowest} FPS"),
+        video_memory: memory.map(str::to_owned),
+    }
+}
+
+/// Logs with `count` sessions recorded: one build at two presets, newest first.
+pub(crate) fn logs_sessions(now: SystemTime, count: usize) -> Screen {
+    let sessions: Vec<Session> = (0..count)
+        .map(|index| {
+            let preset = if index % 2 == 0 { "High" } else { "Balanced" };
+            let base = if index % 2 == 0 { 60 } else { 48 };
+            let average = base + u32::try_from(index % 5).unwrap_or(0);
+            session(
+                now,
+                u64::try_from(index).unwrap_or(0) * 4 + 1,
+                "larp",
+                "v1.3.0",
+                Some(preset),
+                50 * 60 + 7,
+                average,
+                average / 2,
+                Some("9.4\u{a0}GB"),
+            )
+        })
+        .collect();
+    let mut screen = logs(now);
+    screen.logs.sessions = sessions;
+    screen
+}
+
+/// Logs with one session recorded.
+pub(crate) fn logs_one(now: SystemTime) -> Screen {
+    let mut screen = logs(now);
+    screen.logs.sessions = vec![session(
+        now,
+        3,
+        "larp",
+        "v1.3.0",
+        Some("High"),
+        14 * 60,
+        60,
+        52,
+        Some("9.4\u{a0}GB"),
+    )];
+    screen
+}
+
+/// Logs with sixty sessions recorded.
+pub(crate) fn logs_sixty(now: SystemTime) -> Screen {
+    logs_sessions(now, 60)
+}
+
+/// Logs with the first row open on its report.
+pub(crate) fn logs_report(now: SystemTime) -> Screen {
+    let mut screen = logs_one(now);
+    let text = "SixStar's report of a run.\nRead it before you share it.\n\
+                run: 2026-12-24 14:22 UTC, 14 min, ended by itself\n\
+                build: larp v1.3.0\n\
+                average: 60 FPS\n\
+                the log of this run (sixstar-run-000001.log):\nthe game started\n";
+    screen.logs.opened = Some(0);
+    screen.logs.report = Report {
+        state: ReportState::Ready(Box::new(ReportView {
+            text: text.into(),
+            lines: LogLines::new(text.to_owned()),
+            log_kept: true,
+            copied: None,
+            saving: false,
+            note: None,
+        })),
+    };
+    screen
+}
+
+/// The comparison groups of a sample: two presets of one build with `counts` sessions each.
+pub(crate) fn compare_screen(now: SystemTime, low: usize, high: usize, spread: bool) -> Screen {
+    let mut screen = logs(now);
+    let line = |one: &str, other: &str| match (low, high, spread) {
+        (low, high, _) if low < 3 || high < 3 => {
+            format!("Too few runs to tell between {one} and {other}.")
+        }
+        (_, _, true) => format!("The runs spread too much to tell between {one} and {other}."),
+        _ => format!("{one} is 12 FPS faster than {other} (60 against 48 FPS average)."),
+    };
+    let high_title = "larp v1.3.0 · High";
+    let low_title = "larp v1.3.0 · Balanced";
+    screen.logs.sessions = vec![
+        session(
+            now,
+            1,
+            "larp",
+            "v1.3.0",
+            Some("High"),
+            14 * 60,
+            60,
+            52,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            3,
+            "larp",
+            "v1.3.0",
+            Some("High"),
+            20 * 60,
+            55,
+            45,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            5,
+            "larp",
+            "v1.3.0",
+            Some("High"),
+            30 * 60,
+            58,
+            47,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            7,
+            "larp",
+            "v1.3.0",
+            Some("High"),
+            40 * 60,
+            62,
+            51,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            9,
+            "larp",
+            "v1.3.0",
+            Some("Balanced"),
+            15 * 60,
+            40,
+            30,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            11,
+            "larp",
+            "v1.3.0",
+            Some("Balanced"),
+            25 * 60,
+            45,
+            32,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            13,
+            "larp",
+            "v1.3.0",
+            Some("Balanced"),
+            35 * 60,
+            42,
+            31,
+            Some("9.4\u{a0}GB"),
+        ),
+        session(
+            now,
+            15,
+            "larp",
+            "v1.3.0",
+            Some("Balanced"),
+            45 * 60,
+            46,
+            33,
+            Some("9.4\u{a0}GB"),
+        ),
+    ];
+    screen.logs.groups = vec![
+        Group {
+            build: "larp".into(),
+            version: "v1.3.0".into(),
+            preset: Some("High".into()),
+            count: high,
+            lowest: if spread { "53".into() } else { "55".into() },
+            highest: "68".into(),
+            lines: vec![line(high_title, low_title)],
+        },
+        Group {
+            build: "larp".into(),
+            version: "v1.3.0".into(),
+            preset: Some("Balanced".into()),
+            count: low,
+            lowest: if spread { "45".into() } else { "40".into() },
+            highest: if spread { "54".into() } else { "50".into() },
+            lines: Vec::new(),
+        },
+    ];
+    screen.logs.comparing = true;
+    screen
 }

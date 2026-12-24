@@ -818,8 +818,8 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     assert_eq!(
         shown.last_game.as_deref(),
         Some(
-            "Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
-             frames excluded."
+            "less than a minute. Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video \
+             memory. Generated frames excluded."
         )
     );
     let mut logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))

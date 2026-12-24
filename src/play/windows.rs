@@ -37,7 +37,7 @@ struct Planned {
     /// The preset the start was made with, its id and name, for the run history.
     preset_info: Option<history::PresetInfo>,
     automatic: bool,
-    _log: RunLog,
+    log: RunLog,
     _state: State,
 }
 
@@ -64,6 +64,12 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
     let played = history::Played {
         build: history::BuildInfo::of(&planned.release),
         preset: planned.preset_info.clone(),
+        log: planned
+            .log
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned),
     };
     let (run, error) = history::begin(&planned.data, played, Box::new(history::SystemClock::new()));
     if let Some(error) = error {
@@ -250,7 +256,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         release,
         preset_info,
         automatic: settings.automatic_backups,
-        _log: log,
+        log,
         _state: state,
     })
 }

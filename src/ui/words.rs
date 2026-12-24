@@ -3650,6 +3650,111 @@ fn steam_problem(failure: &steam::Failure) -> String {
     }
 }
 
+// Run history: Play's strip, the Logs page's sessions and the report's save line.
+
+/// The play-time line over Play's stars: all play time and when the newest run was played.
+// PLACEHOLDER(copy): the play-time line above the stars on Play.
+pub(crate) fn play_time(total: u64, last: SystemTime, now: SystemTime) -> String {
+    format!(
+        "Play time: {}. Last played {}.",
+        watch::play_time(total),
+        ago_lower(last, now)
+    )
+}
+
+/// How long ago `then` was, with its first letter in small letters for the middle of a sentence.
+fn ago_lower(then: SystemTime, now: SystemTime) -> String {
+    let ago = ago(then, now);
+    let mut letters = ago.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(letters).collect()
+    })
+}
+
+/// How the last game ran, with how long it ran in front when the record gave its length.
+// PLACEHOLDER(copy): the length in front of the after-game line.
+pub(crate) fn after_game(length: Option<u64>, ran: &watch::Summary) -> String {
+    match length {
+        Some(length) => format!("{}. {}", watch::play_time(length), last_game(ran)),
+        None => last_game(ran),
+    }
+}
+
+/// A session's first line: its build with its version, and the preset it played.
+// PLACEHOLDER(copy): a session row's first line on the Logs page.
+pub(crate) fn session_title(build: &str, version: &str, preset: Option<&str>) -> String {
+    match preset {
+        Some(preset) => format!("{build} {version} · {preset}"),
+        None => format!("{build} {version}"),
+    }
+}
+
+/// A session row's second line: when it was played and how long it ran.
+// PLACEHOLDER(copy): a session row's second line on the Logs page.
+pub(crate) fn session_when(started: u64, length: u64) -> String {
+    format!(
+        "{} · {}",
+        watch::utc_time(started),
+        watch::play_time(length)
+    )
+}
+
+/// A comparison group's count and its range of average frames.
+// PLACEHOLDER(copy): one comparison group's count and range on the Logs page.
+pub(crate) fn group_range(count: usize, lowest: &str, highest: &str) -> String {
+    let sessions = if count == 1 { "session" } else { "sessions" };
+    format!("{count} {sessions} · {lowest} to {highest} FPS average")
+}
+
+/// The difference between two groups whose average ranges do not overlap.
+// PLACEHOLDER(copy): the difference between two groups in the comparison on the Logs page.
+pub(crate) fn group_apart(
+    faster: &str,
+    slower: &str,
+    gap: &str,
+    higher: &str,
+    lower: &str,
+) -> String {
+    format!("{faster} is {gap} FPS faster than {slower} ({higher} against {lower} FPS average).")
+}
+
+/// Two groups whose runs spread too much to tell them apart.
+// PLACEHOLDER(copy): two groups whose average ranges overlap in the comparison on the Logs page.
+pub(crate) fn group_spread(one: &str, other: &str) -> String {
+    format!("The runs spread too much to tell between {one} and {other}.")
+}
+
+/// A group with fewer than three sessions, set against another.
+// PLACEHOLDER(copy): a group with too few sessions to compare in the comparison on the Logs page.
+pub(crate) fn group_too_few(one: &str, other: &str) -> String {
+    format!("Too few runs to tell between {one} and {other}.")
+}
+
+/// Where a saved report lies, with the home part of its path shown as `~`.
+// PLACEHOLDER(copy): the line under an opened report after SAVE.
+pub(crate) fn report_saved(path: &Path, home: Option<&Path>) -> String {
+    format!("Report saved to {}.", shown_path(path, home))
+}
+
+/// Why a report could not be saved: no window to choose where in opened.
+// PLACEHOLDER(copy): the line under an opened report when the save dialog could not open.
+pub(crate) const REPORT_DIALOG_FAILED: &str = "Couldn't open the save dialog.";
+
+/// Why a report could not be saved.
+// PLACEHOLDER(copy): the line under an opened report when SAVE failed.
+pub(crate) fn report_failed(error: &io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            "The drive is full, so the report wasn't saved. Free some space and try again."
+                .to_owned()
+        }
+        std::io::ErrorKind::IsADirectory | std::io::ErrorKind::InvalidInput => {
+            "That place isn't a file. Choose another one.".to_owned()
+        }
+        _ => "Couldn't save the report there. Check the folder and try again.".to_owned(),
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::path::PathBuf;

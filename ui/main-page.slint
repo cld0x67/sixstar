@@ -146,6 +146,8 @@ export global MainView {
     in property <[OfferView]> offers;
     /// How the last game ran.
     in property <string> last-game;
+    /// All play time and when the newest run was played; empty while nothing was recorded.
+    in property <string> play-time;
 
     in property <Panel> panel;
     /// Above the list of a first start: how much is downloaded and how long it takes.
@@ -1419,6 +1421,15 @@ export component MainPage inherits Rectangle {
     out property <length> stars-y: self.height - self.bottom-edge - Stars.size;
 
     private property <length> slot-height: Size.at(73, 90);
+    private property <length> strip-gap: 6 * Size.px;
+    private property <length> play-height: play-measure.preferred-height;
+    private property <length> game-height: game-measure.preferred-height;
+    private property <length> strip-top: root.panel-bottom
+        - (MainView.last-game != "" ? root.game-height : 0px)
+        - (MainView.play-time != "" ? root.play-height + (MainView.last-game != "" ? root.strip-gap : 0px) : 0px);
+    private property <bool> strip-fits: MainView.panel == Panel.none
+        && (MainView.play-time != "" || MainView.last-game != "")
+        && root.strip-top >= status.y + status.height + root.elevate-room + Size.at(6, 10);
     private property <length> right-x: self.left-x + self.left-width + self.gap;
     /// Down to here a panel may reach: clear of the stars and of the last one's glow.
     private property <length> panel-bottom: self.stars-y - Stars.glow-reach - 4 * Size.px;
@@ -1591,14 +1602,53 @@ export component MainPage inherits Rectangle {
         }
     }
 
-    // How the last game ran, over the stars, where the status leaves it room.
-    last-game := Text {
-        visible: MainView.last-game != "" && MainView.panel == Panel.none
-            && self.y >= status.y + status.height + root.elevate-room + Size.at(6, 10);
-        x: root.left-x;
-        y: root.panel-bottom - self.height;
+    // The strip over the stars: the play time with the last played time, and how the last game
+    // ran. Each line stands at the bottom of its place: with no run recorded there is no play-time
+    // line, and the last game's line stays where it was. Hidden whole where the status leaves it
+    // no room.
+    play-measure := Text {
+        visible: false;
         width: root.left-width;
-        height: self.preferred-height;
+        text: MainView.play-time;
+        font-size: Size.at(13, 14);
+        line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    game-measure := Text {
+        visible: false;
+        width: root.left-width;
+        text: MainView.last-game;
+        font-size: Size.at(13, 14);
+        line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    play-time := Text {
+        visible: root.strip-fits && MainView.play-time != "";
+        x: root.left-x;
+        y: root.strip-top;
+        width: root.left-width;
+        height: root.play-height;
+        text: MainView.play-time;
+        color: Theme.white;
+        font-size: Size.at(13, 14);
+        line-height-factor: 19 / 16.8;
+        letter-spacing: Theme.dashes(self.text);
+        wrap: word-wrap;
+    }
+
+    last-game := Text {
+        visible: root.strip-fits && MainView.last-game != "";
+        x: root.left-x;
+        y: root.strip-top
+            + (MainView.play-time != "" ? root.play-height + root.strip-gap : 0px);
+        width: root.left-width;
+        height: root.game-height;
         text: MainView.last-game;
         color: Theme.body;
         font-size: Size.at(13, 14);

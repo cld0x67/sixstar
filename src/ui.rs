@@ -2,6 +2,7 @@
 
 #[cfg(not(target_os = "linux"))]
 mod chooser;
+mod history;
 mod launcher;
 mod loom;
 mod pages;
@@ -44,11 +45,12 @@ pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
     ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Ending, Event,
     ExtraFolder, FolderBox, FolderSettings, Getting, GraphicsControl, GraphicsForm, GraphicsKind,
-    GraphicsNotice, GraphicsRow, GraphicsSettings, INTERFACE_SIZES, LauncherAction, LogLines,
-    LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning, Mods, More, NewLauncher,
-    Offer, Offered, Origin, Page, Phase, Picture, Platform, Progress, ProtonBuild, ProtonSettings,
-    ProtonSwitch, Readiness, Reason, Run, Running, Screen, Section, Slot, Source, SourceKind,
-    SourceRow, SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
+    GraphicsNotice, GraphicsRow, GraphicsSettings, Group, INTERFACE_SIZES, LauncherAction,
+    LogLines, LogText, Logs, Match, ModAction, ModCard, ModTyping, ModWarning, Mods, More,
+    NewLauncher, Offer, Offered, Origin, Page, Phase, Picture, Platform, PlayTime, Progress,
+    ProtonBuild, ProtonSettings, ProtonSwitch, Readiness, Reason, Report, ReportNote, ReportState,
+    ReportView, Run, Running, Screen, Section, Session, Slot, Source, SourceKind, SourceRow,
+    SourceSettings, Spot, Stage, SteamLine, SteamPage, Step, StorageBuild, StorageClear,
     StorageKind, StorageLine, StoragePage, StoragePart, TO_COME, UntestedCard, UpdateSettings,
     Variable, Which, WindowSettings,
 };

@@ -11,6 +11,7 @@ import {
 } from "coming.slint";
 import { SourcesSection, SourcesView } from "sources.slint";
 import { GraphicsRowView, GraphicsSection, PresetFormKind } from "graphics.slint";
+import { LogsPage } from "logs.slint";
 import { StorageSection, StorageView } from "storage.slint";
 import { AddToSteamSection } from "steam.slint";
 import { Label, Line, Picker, Row, Switch } from "rows.slint";
@@ -59,12 +60,6 @@ export struct LauncherOfferView {
     version: string,
     size: string,
     sha256: string,
-}
-
-/// One start of the game.
-export struct RunView {
-    when: string,
-    ending: string,
 }
 
 export global SettingsView {
@@ -172,15 +167,6 @@ export global SettingsView {
     /// The extra folder whose writable switch, or the picture setting, that `unsaved-at` names.
     in property <int> unsaved-row;
 
-    in property <[RunView]> runs;
-    in property <int> run;
-    /// Why the chosen log cannot be shown.
-    in property <string> log-problem;
-    /// The chosen log's lines. Only the ones in view are ever asked for.
-    in property <[string]> log;
-    /// Counts the logs shown, so that each new one starts at its top.
-    in property <int> log-generation;
-
     /// To Play.
     callback back();
     callback open-builds();
@@ -231,7 +217,6 @@ export global SettingsView {
     callback sandbox-off-asked(off: bool);
     callback pick-interface-size(index: int);
     callback start-maximized-switched(on: bool);
-    callback pick-log(index: int);
 
     /// What stands under the row of the control at `spot`, after the row's own `problem`.
     public pure function under(problem: string, spot: SpotView) -> string {
@@ -1119,114 +1104,6 @@ export component QuestionBox inherits Rectangle {
     }
 }
 
-/// Logs: the game's last starts on top, the chosen one's log under them.
-component LogsSection inherits Rectangle {
-    /// Logs is in front.
-    in property <bool> shown;
-    private property <length> run-row: Size.at(44, 52);
-    private property <length> line-height: 17 * Size.px;
-    /// The starts the list shows without scrolling.
-    private property <int> rows: min(3, SettingsView.runs.length);
-
-    if SettingsView.runs.length == 0: Text {
-        x: 0;
-        y: 10 * Size.px;
-        width: parent.width;
-        //Logs before the first start of the game.
-        text: "No game was started yet.";
-        color: Theme.body;
-        font-size: 15 * Size.px;
-        wrap: word-wrap;
-    }
-
-    // Its top as far above the first start as the ring of that start reaches.
-    starts := Scroller {
-        x: 0;
-        y: 6 * Size.px - self.ring-room;
-        width: parent.width;
-        height: self.ring-room + root.rows * root.run-row;
-        active: root.shown;
-        ring-room: 6 * Size.px;
-        content-height: self.ring-room + SettingsView.runs.length * root.run-row;
-
-        VerticalLayout {
-            x: 0;
-            y: starts.ring-room;
-            width: starts.inner-width;
-            height: self.preferred-height;
-            accessible-role: radio-group;
-            //the name a screen reader says for the list of starts.
-            accessible-label: "Starts of the game";
-
-            for run[index] in SettingsView.runs: MenuRow {
-                height: root.run-row;
-                name: run.when;
-                text: run.when;
-                line: run.ending;
-                chosen: index == SettingsView.run;
-                last: index == SettingsView.runs.length - 1;
-                activated => {
-                    SettingsView.pick-log(index);
-                }
-            }
-        }
-    }
-
-    if SettingsView.runs.length > 0: Rectangle {
-        x: 0;
-        y: starts.y + starts.height + 12 * Size.px;
-        width: parent.width;
-        height: parent.height - self.y;
-        background: Theme.field.with-alpha(86%);
-        border-width: Size.edge;
-        border-color: Theme.white.with-alpha(14%);
-
-        if SettingsView.log-problem != "": Text {
-            x: 12 * Size.px;
-            y: 10 * Size.px;
-            width: parent.width - 2 * self.x;
-            height: self.preferred-height;
-            text: SettingsView.log-problem;
-            color: Theme.error;
-            font-size: 14 * Size.px;
-            letter-spacing: Theme.dashes(self.text);
-            wrap: word-wrap;
-        }
-
-        // Room on the right for its bar, inside the box.
-        lines := Scroller {
-            x: Size.surface-pixel;
-            y: Size.surface-pixel;
-            width: parent.width - 2 * self.x - 16 * Size.px;
-            height: parent.height - 2 * self.y;
-            content-height: SettingsView.log.length * root.line-height + 18 * Size.px;
-            // Only the lines in view are drawn: a log can hold millions.
-            property <int> shown: ceil(self.height / root.line-height) + 1;
-            property <int> first: max(0, floor(-self.content-y / root.line-height));
-            property <int> generation: SettingsView.log-generation;
-
-            changed generation => {
-                self.to-top();
-            }
-
-            for row in lines.shown: Text {
-                property <int> index: lines.first + row;
-                x: 11 * Size.px;
-                y: 9 * Size.px + self.index * root.line-height;
-                width: lines.inner-width - 2 * self.x;
-                height: root.line-height;
-                visible: self.index < SettingsView.log.length;
-                text: self.visible ? SettingsView.log[self.index] : "";
-                color: Theme.body;
-                font-family: Theme.log-font;
-                font-size: 13 * Size.px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-        }
-    }
-}
-
 /// Settings: its parts in a list on the left, the chosen one's controls beside it.
 export component SettingsPage inherits Rectangle {
     /// Settings is in front, a question over it or not: the chosen part's row takes the keyboard
@@ -1534,7 +1411,7 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    if root.logs: LogsSection {
+    if root.logs: LogsPage {
         x: root.part-x;
         y: heading-line.y + heading-line.height + 6 * Size.px;
         width: root.part-width;
