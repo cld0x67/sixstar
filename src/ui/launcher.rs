@@ -80,7 +80,7 @@ use crate::engine::setup::{self, Files, Ready, SetupError};
 use crate::engine::state::Proton;
 use crate::engine::state::{
     self, DataFolder, DataFolderError, ExtraFolder, FolderError, Folders, Profile, Section as Part,
-    Settings, StartError, State,
+    Settings, StartError, State, history,
 };
 use crate::engine::update::{self, Updates};
 use crate::engine::watch::Person;
@@ -2437,11 +2437,11 @@ impl Worker {
                 return;
             }
         };
-        let (preset, run) = if kind.is_game() {
-            let (preset, run) = self.planned(&files, &updates);
-            (preset, Some(run))
+        let (preset, preset_info, run) = if kind.is_game() {
+            let (preset, preset_info, run) = self.planned(&files, &updates);
+            (preset, preset_info, Some(run))
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, None)
         };
         let saves = match kind {
             Kind::Game => {
@@ -2510,6 +2510,7 @@ impl Worker {
                 report
             }),
             preset,
+            preset_info,
             updates,
             calls: Calls {
                 prepare: self.parts.prepare,
@@ -2563,20 +2564,24 @@ impl Worker {
         }
     }
 
-    /// What a game started now gets of the preset the window shows, with the person's changes, and
-    /// what it is started with, for its end.
+    /// What a game started now gets of the preset the window shows, with the person's changes, the
+    /// preset it picked for the run history, and what it is started with, for its end.
     #[cfg(any(target_os = "linux", windows))]
-    fn planned(&self, files: &Files, updates: &Updates) -> (Vec<Setting>, crash::Run) {
+    fn planned(
+        &self,
+        files: &Files,
+        updates: &Updates,
+    ) -> (Vec<Setting>, Option<history::PresetInfo>, crash::Run) {
         let computer = self.computer();
-        let launch = updates.with_lists(|lists| {
-            let (_, launch) = play::pick_and_launch(
+        let (preset_info, launch) = updates.with_lists(|lists| {
+            let (chosen, launch) = play::pick_and_launch(
                 lists.current(),
                 &computer,
                 &self.more.profile,
                 &self.more.profile_switches,
                 &self.more.own_presets,
             );
-            launch
+            (history::PresetInfo::from_chosen(chosen.as_ref()), launch)
         });
         for left_out in &launch.unusable {
             (self.parts.log)(&format!(
@@ -2614,7 +2619,7 @@ impl Worker {
             computer,
             choice: self.play_choice(),
         };
-        (preset, run)
+        (preset, preset_info, run)
     }
 
     /// The files the game starts from with these settings: the chosen build's for the card the

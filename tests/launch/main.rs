@@ -6,6 +6,9 @@
 mod awake;
 #[cfg(target_os = "linux")]
 mod bench;
+#[cfg(any(target_os = "linux", windows))]
+#[path = "../support/clock.rs"]
+mod clock;
 #[cfg(target_os = "linux")]
 #[path = "../audio/computer.rs"]
 #[expect(

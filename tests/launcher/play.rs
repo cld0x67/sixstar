@@ -24,7 +24,8 @@ use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
     Event as Setup, Files, Host, Kept, Part, Planned, Ready, Reset, SetupError,
 };
-use sixstar::engine::state::{DataFolder, Profile, Section, Settings, SourcePart};
+use sixstar::engine::state::history;
+use sixstar::engine::state::{DataFolder, Profile, Section, Settings, SourcePart, State};
 use sixstar::engine::update::{self, Checked, Updates};
 use sixstar::ui::{Access, Event, Getting, Page, Phase, Progress, Running, Screen, Stage, Step};
 
@@ -2243,4 +2244,55 @@ fn a_data_folder_change_writes_nothing_into_the_chosen_folder_before_its_judgeme
             );
         }
     }
+}
+
+/// A window Play records its run in the data folder's history; a damaged record is moved aside
+/// beside the new one and Play still starts.
+#[test]
+fn a_window_play_records_its_run_and_a_damaged_record_lies_beside_the_new_one() {
+    let home = Home::new("play-history");
+    let mut settings = picked(&home);
+    settings.profile = Profile::named("high".to_owned());
+    keep(&home, &settings);
+    let logs = home.folders().data.join("logs");
+    fs::create_dir_all(&logs).expect("make the logs folder");
+    let damaged = b"not a history record {";
+    fs::write(logs.join("sixstar-history.json"), damaged).expect("write a damaged record");
+    say(&home, "stand-in.sh", "echo '[larp exited with code 0]'");
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = run.until("closed normally", |screen| screen.stage == Stage::Closed);
+    assert_eq!(shown.stage, Stage::Closed);
+    drop(run);
+
+    assert_eq!(
+        fs::read(logs.join("sixstar-history.damaged.json")).expect("the damaged record stays"),
+        damaged
+    );
+    let list: Value = serde_json::from_str(include_str!("../../src/engine/list/built-in.json"))
+        .expect("the built-in list");
+    let version = list["larp"]
+        .as_array()
+        .expect("larps")
+        .iter()
+        .find(|larp| larp["system"] == "linux")
+        .and_then(|larp| larp["version"].as_str())
+        .expect("a Linux larp version");
+    let mut state = State::open(home.folders()).expect("the folders are let go");
+    let data = state.judge().expect("the data folder");
+    let record = history::Record::open(&data).expect("open the history");
+    assert_eq!(record.runs().len(), 1);
+    let run = record.last().expect("the run");
+    assert_eq!(run.ending, history::Ending::ByItself);
+    assert_eq!(run.build.name, "larp");
+    assert_eq!(run.build.version, version);
+    assert_eq!(
+        run.preset,
+        Some(history::PresetInfo {
+            id: Some("high".to_owned()),
+            name: "High".to_owned(),
+        })
+    );
+    assert_eq!(record.total(), run.length);
 }
