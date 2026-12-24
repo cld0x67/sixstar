@@ -67,9 +67,10 @@ impl Fixture {
             ready: Ready {
                 larp_exe: larp.join("bin").join("larp.exe"),
                 larp,
-                maker: CardMaker::Nvidia,
+                maker: Some(CardMaker::Nvidia),
                 saves: data.join("game").join("data"),
                 caches: data.join("game").join("cache").join("larp-windows"),
+                official: true,
             },
             log: data.join("logs").join("run.log"),
             data,
@@ -248,7 +249,7 @@ fn the_start_is_larps_own_for_each_maker() {
         // The Arc package's launcher asks the driver for its crash reports.
         (CardMaker::Intel, [("LARP_D3D12_DRED", "1")].as_slice()),
     ] {
-        ready.maker = maker;
+        ready.maker = Some(maker);
         let start = launch::plan(&Inputs {
             settings: &Settings::default(),
             preset: &preset(),
@@ -280,7 +281,7 @@ fn the_start_is_larps_own_for_each_maker() {
         larp.file = shared.clone();
     }
     let chosen = Larp::for_card(&list.larp, System::Windows, None).expect("the shared release");
-    ready.maker = chosen.maker;
+    ready.maker = Some(chosen.maker);
     let start = launch::plan(&Inputs {
         settings: &Settings::default(),
         preset: &preset(),
@@ -878,6 +879,23 @@ fn the_run_log_is_copied_where_larps_tools_look_without_writing_the_release() {
     );
 }
 
+/// The end of a game deletes and writes nothing in a folder of the person's that a link in the
+/// place of larp's `logs` leads to.
+#[test]
+fn the_run_log_is_not_copied_into_a_folder_behind_a_link() {
+    let fixture = Fixture::new("larp");
+    let own = fixture.root.join("my logs");
+    fs::create_dir_all(&own).expect("make the person's logs");
+    fs::write(own.join("play.log"), "mine").expect("write the person's log");
+    junction::create(&own, fixture.ready.larp.join("logs")).expect("link the logs");
+    let outcome = end_of(fixture.start("game.exe"), Duration::from_secs(30));
+    assert_eq!(outcome.larp_log, None);
+    assert_eq!(
+        fs::read_to_string(own.join("play.log")).expect("read the person's log"),
+        "mine"
+    );
+}
+
 /// G-windows: the Windows start gives the same routes and writes the same three files as Linux,
 /// with the launcher's own Windows defaults by file too.
 #[test]
@@ -1057,6 +1075,138 @@ fn a_removed_change_writes_the_presets_value_or_larps_default_on_windows() {
         record.contains("\"LARP_UPSCALER\":\"fsr\""),
         "the preset's value was not recorded: {record}"
     );
+}
+
+/// A build's start runs the program its list entry names at the top or in `bin\`, with the model
+/// folders beside that program, no official package variable, Stop ending it and a second start
+/// refused.
+#[test]
+fn a_build_starts_from_its_named_program_with_the_folders_beside_it() {
+    for (folder, executable) in [("builds/root", "run.exe"), ("builds/in-bin", "bin/run.exe")] {
+        let fixture = Fixture::new("larp");
+        let build_root = fixture.root.join(folder);
+        let larp_exe = build_root.join(executable);
+        fs::create_dir_all(larp_exe.parent().expect("the program's folder"))
+            .expect("make the build's folder");
+        fs::copy(probe(), &larp_exe).expect("place the probe");
+        let beside = larp_exe.parent().expect("the program's folder");
+        for part in ["shader-replace", "dlss", "fsr"] {
+            fs::create_dir_all(beside.join(part)).expect("make a part");
+        }
+        let ready = Ready {
+            larp_exe: larp_exe.clone(),
+            larp: build_root.clone(),
+            maker: Some(CardMaker::Intel),
+            saves: fixture.ready.saves.clone(),
+            caches: fixture
+                .ready
+                .caches
+                .parent()
+                .expect("the cache folder")
+                .join("build-fast"),
+            official: false,
+        };
+        let exe = fixture.game("game.exe");
+        let start = launch::plan(&Inputs {
+            settings: &Settings::default(),
+            preset: &preset(),
+            ready: &ready,
+            exe: &exe,
+            data_folder: &fixture.data,
+            log: &fixture.log,
+        })
+        .expect("the start");
+        assert_eq!(start.program, larp_exe, "{folder}");
+        assert_eq!(start.folder, build_root, "{folder}");
+        assert_eq!(
+            start.arguments,
+            [
+                OsString::from("run"),
+                exe.clone().into_os_string(),
+                OsString::from("--execute"),
+            ],
+            "{folder}"
+        );
+        let var = |name: &str| {
+            start
+                .variables
+                .get(&OsString::from(name))
+                .and_then(|value| value.to_str())
+                .map(str::to_owned)
+        };
+        assert_eq!(var("LARP_DATA_DIR"), Some(text(&ready.saves)), "{folder}");
+        assert_eq!(var("LARP_CACHE_DIR"), Some(text(&ready.caches)), "{folder}");
+        for (name, path) in [
+            ("LARP_SHADER_REPLACE", "shader-replace"),
+            ("LARP_DLSS_PATH", "dlss"),
+            ("LARP_FSR_PATH", "fsr"),
+        ] {
+            assert_eq!(
+                var(name),
+                Some(text(&beside.join(path))),
+                "{folder}: {name}"
+            );
+        }
+        // A build gets none of the official package's variables, the Intel package's included.
+        assert_eq!(var("LARP_D3D12_DRED"), None, "{folder}");
+        assert_eq!(var("LARP_TRAINER"), Some("1".to_owned()), "{folder}");
+
+        let game = launch::start(&start).expect("the probe starts");
+        let outcome = end_of(game, Duration::from_secs(30));
+        assert_eq!(outcome.ending.verdict, Verdict::Ended, "{folder}");
+        // The run log holds what the probe printed, and the official larp's folder kept its
+        // files untouched.
+        let said = fs::read_to_string(&fixture.log).expect("the run log");
+        assert!(
+            said.contains(&format!("argument {}", text(&exe))),
+            "{folder}: {said}"
+        );
+        assert!(said.contains("probe started"), "{folder}: {said}");
+        assert_eq!(
+            fs::read(fixture.ready.larp_exe).expect("the official program"),
+            fs::read(probe()).expect("the probe's bytes"),
+            "{folder}"
+        );
+    }
+
+    // Stop ends a build's probe and the lock refuses a second start while it runs.
+    let fixture = Fixture::new("larp");
+    let build_root = fixture.root.join("builds/stop");
+    let larp_exe = build_root.join("run.exe");
+    fs::create_dir_all(&build_root).expect("make the build's folder");
+    fs::copy(probe(), &larp_exe).expect("place the probe");
+    let ready = Ready {
+        larp_exe,
+        larp: build_root,
+        maker: Some(CardMaker::Nvidia),
+        saves: fixture.ready.saves.clone(),
+        caches: fixture.ready.caches.clone(),
+        official: false,
+    };
+    let sleep = fixture.game("game sleep.exe");
+    let start = launch::plan(&Inputs {
+        settings: &Settings::default(),
+        preset: &[],
+        ready: &ready,
+        exe: &sleep,
+        data_folder: &fixture.data,
+        log: &fixture.log,
+    })
+    .expect("the start");
+    let game = launch::start(&start).expect("the probe starts");
+    wait_until("the probe started", Duration::from_secs(20), || {
+        fixture.log().contains("probe started")
+    });
+    assert!(launch::is_running(&fixture.data).expect("the game lock"));
+    assert!(matches!(
+        launch::start(&start),
+        Err(StartError::AlreadyRunning)
+    ));
+    game.stop().expect("stop the build");
+    let outcome = end_of(game, Duration::from_secs(5));
+    assert_eq!(outcome.ending.verdict, Verdict::Stopped);
+    let copied = outcome.larp_log.expect("the copy of the log");
+    assert!(copied.starts_with(&ready.larp), "{}", copied.display());
 }
 
 /// The Windows start records its run in the data folder's history: written at the start and once

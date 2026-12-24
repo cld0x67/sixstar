@@ -467,16 +467,14 @@ fn before_build_22000_nothing_is_known_and_the_nvidia_card_and_its_larp_stay_cho
         &sixstar::engine::state::Sources::default(),
     )
     .expect("the files of the list");
+    let larp = files.larp.as_ref().expect("the official larp's package");
     assert_eq!(
-        (
-            files.larp.addresses.first().map(String::as_str),
-            files.maker
-        ),
+        (larp.addresses.first().map(String::as_str), files.maker),
         (
             Some(
                 "https://git.larpcity.xyz/larpcity/larp/releases/download/v1.3.1/larp-v1.3.1-windows-FULL.zip"
             ),
-            CardMaker::Nvidia
+            Some(CardMaker::Nvidia)
         )
     );
     // An answer for a build nobody could read is no more known.

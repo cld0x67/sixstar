@@ -64,12 +64,13 @@ fn each_maker_gets_its_windows_release_and_a_card_of_another_maker_none() {
             &sixstar::engine::state::Sources::default(),
         )
         .map(|files| {
+            let larp = files.larp.expect("the official larp's package");
             (
-                files.larp.addresses.first().cloned().unwrap_or_default(),
+                larp.addresses.first().cloned().unwrap_or_default(),
                 files.maker,
             )
         });
-        let expected = expected.map(|(file, maker)| (format!("{RELEASES}{file}"), maker));
+        let expected = expected.map(|(file, maker)| (format!("{RELEASES}{file}"), Some(maker)));
         assert_eq!(found, expected, "{maker:?}");
     }
     assert_eq!(
@@ -104,8 +105,9 @@ fn a_persons_win_sources_come_before_the_built_in_windows_files() {
     let card = card(Maker::Nvidia);
 
     let files = Files::for_start(&updates, Some(&card), &sources).expect("the files");
+    let larp = files.larp.as_ref().expect("the official larp's package");
     assert_eq!(
-        files.larp.addresses,
+        larp.addresses,
         [
             "https://personal.example/larp.zip".to_owned(),
             format!("{RELEASES}larp-v1.3.1-windows-FULL.zip"),
@@ -122,8 +124,7 @@ fn a_persons_win_sources_come_before_the_built_in_windows_files() {
         ]
     );
     assert!(
-        !files
-            .larp
+        !larp
             .addresses
             .iter()
             .chain(files.sdl3.addresses.iter())

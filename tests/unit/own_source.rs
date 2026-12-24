@@ -22,6 +22,12 @@ const GITHUB: &str = "https://github.com/maker/larp";
 const FORGE: &str = "https://forge.example/maker/larp";
 const DATE: &str = "2026-12-13T03:38:44Z";
 
+/// The maker folder of a source key: sixteen digits on Windows, all sixty-four elsewhere.
+fn maker_folder(key: &str) -> String {
+    let digits = if cfg!(windows) { 16 } else { 64 };
+    format!("maker-{}", &key[..digits])
+}
+
 fn built_in(folder: &Path) -> Updates {
     fs::create_dir_all(folder).expect("the updates folder");
     let list: Value = serde_json::from_str(include_str!("../../src/engine/list/built-in.json"))
@@ -940,7 +946,10 @@ fn the_linked_larp_is_installed_beside_the_official_one_and_checks_the_announced
             version: "v1.3.1".to_owned(),
             published: 1_797_133_124,
             fraction: String::new(),
-            root: data.join(format!("tools/maker-{key}")).join("v1.3.1/files"),
+            root: data
+                .join("tools")
+                .join(maker_folder(&key.to_string()))
+                .join("v1.3.1/files"),
             executable: PathBuf::from("bin/larp.exe"),
             damaged: false,
         }
@@ -1013,7 +1022,11 @@ fn the_linked_larp_is_installed_beside_the_official_one_and_checks_the_announced
     );
     assert_eq!(installed(&fresh, &build), None);
     assert!(
-        !fresh.join(format!("tools/maker-{key}/v1.3.1")).exists(),
+        !fresh
+            .join("tools")
+            .join(maker_folder(&key.to_string()))
+            .join("v1.3.1")
+            .exists(),
         "the refused bytes stayed on disk"
     );
 }
@@ -1106,11 +1119,13 @@ fn other_bytes_under_the_same_tag_are_offered_and_the_old_larp_keeps_starting() 
     assert_eq!(installed(&data, &build), Some(installed_b));
     assert_eq!(look(&forge).expect("the lookup"), None);
     assert!(
-        data.join(format!("tools/maker-{key}"))
+        data.join("tools")
+            .join(maker_folder(&key.to_string()))
             .join(".next@v1.3.1")
             .exists()
             && !data
-                .join(format!("tools/maker-{key}"))
+                .join("tools")
+                .join(maker_folder(&key.to_string()))
                 .join("v1.3.1")
                 .exists()
     );
@@ -1288,10 +1303,18 @@ fn two_links_keep_their_files_records_and_consents_apart() {
         b"larp B"
     );
     // Each record names its own source.
-    let record_a =
-        fs::read(data.join(format!("tools/maker-{key_a}/.installed.json"))).expect("A's record");
-    let record_b =
-        fs::read(data.join(format!("tools/maker-{key_b}/.installed.json"))).expect("B's record");
+    let record_a = fs::read(
+        data.join("tools")
+            .join(maker_folder(&key_a.to_string()))
+            .join(".installed.json"),
+    )
+    .expect("A's record");
+    let record_b = fs::read(
+        data.join("tools")
+            .join(maker_folder(&key_b.to_string()))
+            .join(".installed.json"),
+    )
+    .expect("B's record");
     assert_ne!(record_a, record_b);
     // Each link's lookup ignores the other's installation.
     assert_eq!(
@@ -1372,8 +1395,17 @@ fn two_links_keep_their_files_records_and_consents_apart() {
     remove_confirmed(&data_folder, &a.build, &a.installed).expect("remove A's leftover");
     assert_eq!(installed(&data, &github), None);
     assert_eq!(installed(&data, &forge_build), Some(installed_b));
-    assert!(!data.join(format!("tools/maker-{key_a}")).exists());
-    assert!(data.join(format!("tools/maker-{key_b}")).exists());
+    assert!(
+        !data
+            .join("tools")
+            .join(maker_folder(&key_a.to_string()))
+            .exists()
+    );
+    assert!(
+        data.join("tools")
+            .join(maker_folder(&key_b.to_string()))
+            .exists()
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1840,7 +1872,9 @@ mod start_choice {
                 fs::write(&person, b"mine").expect("a file of the person's");
             }
             fs::write(
-                data.join(format!("tools/maker-{key}/.installed.json")),
+                data.join("tools")
+                    .join(maker_folder(&key.to_string()))
+                    .join(".installed.json"),
                 b"not a record",
             )
             .expect("break the record");
@@ -1913,7 +1947,10 @@ mod windows_link {
         let before = tree(&data);
         let files = start_files(&updates, Some(&card), &settings, &data)
             .expect("the official larp keeps starting");
-        assert_eq!(files.larp.version, "v1.3.1");
+        assert_eq!(
+            files.larp.as_ref().expect("the official larp").version,
+            "v1.3.1"
+        );
         let refused = larp_update(
             &data,
             &build,
@@ -1970,7 +2007,11 @@ mod windows_link {
         assert_eq!(larp_in_use(&settings, &data), None);
         let files =
             start_files(&updates, Some(&card), &settings, &data).expect("the official larp starts");
-        assert_eq!(files.larp.version, "v1.3.1");
+        assert_eq!(
+            files.larp.as_ref().expect("the official larp").version,
+            "v1.3.1"
+        );
+        assert_eq!(files.build, None);
         let asked = forge.asked().len();
         let before_install = tree(&data);
         let refused = install_update(

@@ -27,8 +27,7 @@ use crate::engine::update::Updates;
 use crate::engine::watch::{self, Ended, Ending, Status, Summary, Watch};
 use crate::windows::{Command, Job, Message, Process};
 
-/// What larp's package holds in `bin\` besides `larp.exe`, each named to larp by its variable.
-const BIN: &str = "bin";
+/// The folders larp looks for beside its own program, each named to larp by its variable.
 const BESIDE_LARP: [(&str, &str); 3] = [
     ("LARP_SHADER_REPLACE", "shader-replace"),
     ("LARP_DLSS_PATH", "dlss"),
@@ -37,8 +36,8 @@ const BESIDE_LARP: [(&str, &str); 3] = [
 /// larp's own launcher removes every variable of the launcher's with this beginning first.
 const LARP_PREFIX: &[u8] = b"LARP_";
 /// Where larp's `startup-report` and `zip-logs` look for the last run's log, below the larp folder.
-const LARP_LOGS: &str = "logs";
-const LARP_LOG: &str = "play.log";
+pub(crate) const LARP_LOGS: &str = "logs";
+pub(crate) const LARP_LOG: &str = "play.log";
 
 /// What the start is made from.
 #[derive(Debug, Clone, Copy)]
@@ -59,11 +58,12 @@ pub struct Inputs<'a> {
 /// Everything larp is started with: one value, built without starting anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
-    /// `<larp>\bin\larp.exe`.
+    /// `<larp>\bin\larp.exe` for the official package, or the chosen build's executable where
+    /// its release holds it.
     pub program: PathBuf,
     /// Each argument as larp gets it.
     pub arguments: Vec<OsString>,
-    /// The larp folder, which holds `bin\`.
+    /// The larp folder the game starts in: the release's root.
     pub folder: PathBuf,
     /// What the start sets over the launcher's own environment, from which every `LARP_*` is
     /// removed first.
@@ -191,16 +191,16 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         "LARP_CONTROLS_INI",
         title_folder.join("controls.ini").as_os_str(),
     );
-    let bin = ready.larp.join(BIN);
+    let beside = ready.larp_exe.parent().unwrap_or(&ready.larp_exe);
     for (name, folder) in BESIDE_LARP {
-        let folder = bin.join(folder);
+        let folder = beside.join(folder);
         if folder.is_dir() {
             set(name, folder.as_os_str());
         }
     }
     set("LARP_TRAINER", OsStr::new("1"));
     // The Intel Arc package's own launcher asks the driver for its crash reports.
-    if ready.maker == CardMaker::Intel {
+    if ready.official && ready.maker == Some(CardMaker::Intel) {
         set("LARP_D3D12_DRED", OsStr::new("1"));
     }
     let own_names: BTreeSet<OsString> = variables.keys().cloned().collect();
@@ -393,16 +393,22 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
 
 impl Start {
     /// Starts the game as [`start`] does, and once it runs keeps the versions `updates` gave as the
-    /// ones the person has: the versions last played.
+    /// ones the person has: the versions last played. With `build`, a build from its maker's
+    /// release started in place of larp's official release, whose version stays as it was.
     ///
     /// # Errors
     ///
     /// As [`start`].
-    pub fn start_for_person(&self, updates: &Updates) -> Result<Game, StartError> {
+    pub fn start_for_person(&self, updates: &Updates, build: bool) -> Result<Game, StartError> {
         let game = start(self)?;
         // When the folder cannot keep it, nothing is recorded and the list in use names the next
         // start, as when the time of a check cannot be saved.
-        if let Err(_unsaved) = updates.started() {}
+        let kept = if build {
+            updates.started_build()
+        } else {
+            updates.started()
+        };
+        if let Err(_unsaved) = kept {}
         Ok(game)
     }
 }
@@ -676,13 +682,16 @@ fn environment(
 
 /// Copies the run log to `<larp>\logs\play.log`, where larp's `startup-report` and `zip-logs`
 /// look. The copy is a file of its own: a link to the release's file would write into the
-/// release.
+/// release. A link in the place of `logs` leads to a folder of the person's, which gets no copy.
 fn mirror(log: &Path, larp: &Path) -> Option<PathBuf> {
     if !larp.is_dir() {
         return None;
     }
     let logs = larp.join(LARP_LOGS);
     fs::create_dir_all(&logs).ok()?;
+    if !fs::symlink_metadata(&logs).ok()?.is_dir() {
+        return None;
+    }
     let copy = logs.join(LARP_LOG);
     match fs::remove_file(&copy) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return None,

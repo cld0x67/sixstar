@@ -7,7 +7,7 @@ mod common;
 #[path = "../launcher/harness.rs"]
 mod harness;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod builds;
 #[cfg(target_os = "linux")]
 mod connected;

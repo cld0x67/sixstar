@@ -133,10 +133,7 @@ fn show_builds(view: &BuildsView<'_>, builds: &Builds, platform: Platform) {
             .map(|(index, card)| {
                 let consent = builds.consents.get(index).map_or("", String::as_str);
                 let selectable = match platform {
-                    Platform::Linux => true,
-                    Platform::Windows => {
-                        changeable && builds.chosen != 0 && card.id == BuildRef::Official
-                    }
+                    Platform::Linux | Platform::Windows => true,
                     Platform::MacOs => false,
                 };
                 build_card(card, consent, changeable, selectable)

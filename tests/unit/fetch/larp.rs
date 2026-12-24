@@ -55,7 +55,10 @@ fn built_in_larp(folder: &Scratch) -> Package {
     #[cfg(windows)]
     let files =
         Files::for_start(&updates, Some(&card), &Sources::default()).expect("the built-in files");
+    #[cfg(target_os = "linux")]
     let package = files.larp;
+    #[cfg(windows)]
+    let package = files.larp.expect("the official larp's package");
     #[cfg(target_os = "linux")]
     assert_eq!(package.name, "larp");
     #[cfg(windows)]

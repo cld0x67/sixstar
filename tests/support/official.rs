@@ -52,13 +52,17 @@ pub(crate) fn place_packages(data: &Path, files: &Files, larp: &[PackedFile]) {
         .iter()
         .map(|(name, bytes)| (Path::new(ROOT).join(name), bytes.as_slice()))
         .collect();
-    place(data, &files.larp, &below_root);
+    place(
+        data,
+        files.larp.as_ref().expect("the official larp's package"),
+        &below_root,
+    );
     place(data, &files.sdl3, &[(PathBuf::from("SDL3.dll"), SDL3)]);
 }
 
 /// Makes the larp folder of `files` in `data` as a setup does, and gives it.
 pub(crate) fn place_larp_folder(data: &Path, files: &Files, larp: &[PackedFile]) -> PathBuf {
-    let folder = setup::prepared_larp(data, files);
+    let folder = setup::prepared_larp(data, files).expect("the official larp's folder");
     for (name, bytes) in larp {
         write(&folder.join(name), bytes);
     }

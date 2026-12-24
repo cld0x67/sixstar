@@ -304,8 +304,15 @@ fn key(id: &str) -> &'static str {
     }
 }
 
+/// The maker folder of a source whose key is `key`: sixteen of its digits on Windows, all sixty-four
+/// elsewhere.
+pub(crate) fn maker_folder(key: &str) -> String {
+    let digits = if cfg!(windows) { 16 } else { 64 };
+    format!("maker-{}", &key[..digits])
+}
+
 fn versions(data: &Path, id: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(data.join("tools").join(format!("maker-{}", key(id)))) else {
+    let Ok(entries) = fs::read_dir(data.join("tools").join(maker_folder(key(id)))) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries

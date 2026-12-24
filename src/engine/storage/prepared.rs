@@ -1,9 +1,14 @@
-//! What SixStar made itself in the folders it prepares larp in (`tools/.setup/larp/`), told from
-//! what a person or larp put there.
+//! What SixStar made itself in the folders it prepares larp in (`tools/.setup/larp/`) and, on
+//! Windows, a build of the signed list (`tools/.setup/makers/`), told from what a person or larp put
+//! there.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+#[cfg(windows)]
+use std::fs::File;
 use std::fs::{self, Metadata};
+#[cfg(windows)]
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::engine::fetch;
@@ -26,9 +31,12 @@ const ROOTS: [&str; 2] = ["larp-windows", "sdl3-windows"];
 
 /// What proves an entry of one prepared folder SixStar's own: a link into its tools, or a second
 /// name of a file in the versions the folder was made from.
-pub(super) struct Own {
+pub(in crate::engine) struct Own {
     sources: HashSet<Identity>,
-    roots: [PathBuf; 3],
+    roots: Vec<PathBuf>,
+    /// The size and place of each file a build's prepared folder can hold a copy of.
+    #[cfg(windows)]
+    files: Vec<(u64, PathBuf)>,
 }
 
 impl Own {
@@ -47,19 +55,54 @@ impl Own {
                 {
                     let name = folder.file_name();
                     if fetch::name_before(&name).or_else(|| name.to_str()) == Some(version) {
-                        collect_identities(&folder.path().join(FILES_FOLDER), &mut sources);
+                        let files = files_below(&folder.path().join(FILES_FOLDER));
+                        sources.extend(identities(&files));
                     }
                 }
             }
         }
         Self {
             sources,
-            roots: [
+            roots: vec![
                 tools.join(ROOTS[0]),
                 tools.join(ROOTS[1]),
                 tools.join(".mods").join("current").join("active"),
             ],
+            #[cfg(windows)]
+            files: Vec::new(),
         }
+    }
+
+    /// Of every prepared folder of the build whose versions lie in `maker`, under whatever name an
+    /// update or a removal gave a version. It holds no links into the tools.
+    #[cfg(windows)]
+    pub(in crate::engine) fn of_build(maker: &Path) -> Self {
+        let mut files = Vec::new();
+        for version in fs::read_dir(maker).into_iter().flatten().flatten() {
+            if version.file_type().is_ok_and(|kind| kind.is_dir()) {
+                files.extend(files_below(&version.path().join(FILES_FOLDER)));
+            }
+        }
+        Self {
+            sources: identities(&files).collect(),
+            roots: Vec::new(),
+            files: files
+                .into_iter()
+                .map(|(path, meta)| (meta.len(), path))
+                .collect(),
+        }
+    }
+
+    /// Whether SixStar placed the file at `path` in a build's prepared folder: as [`Self::made`]
+    /// says, or a copy of a release's file, which every one of them is once a person copied the
+    /// data folder to another drive.
+    #[cfg(windows)]
+    pub(in crate::engine) fn placed(&self, path: &Path, meta: &Metadata) -> bool {
+        self.made(path, meta)
+            || meta.is_file()
+                && self.files.iter().any(|(size, source)| {
+                    *size == meta.len() && same_bytes(path, source).unwrap_or(false)
+                })
     }
 
     /// Whether SixStar made the file or link at `path`.
@@ -127,8 +170,16 @@ pub(super) fn is_switching(folders: &Path, name: &OsStr) -> bool {
     }
 }
 
-/// Adds the identities of every regular file below `folder`; links are not followed.
-fn collect_identities(folder: &Path, sources: &mut HashSet<Identity>) {
+/// The identities of `files`, but of those the system does not tell.
+fn identities(files: &[(PathBuf, Metadata)]) -> impl Iterator<Item = Identity> {
+    files
+        .iter()
+        .filter_map(|(path, meta)| identity_of(path, meta))
+}
+
+/// Every regular file below `folder`; links are not followed.
+fn files_below(folder: &Path) -> Vec<(PathBuf, Metadata)> {
+    let mut files = Vec::new();
     let mut stack = vec![folder.to_owned()];
     while let Some(folder) = stack.pop() {
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -141,11 +192,30 @@ fn collect_identities(folder: &Path, sources: &mut HashSet<Identity>) {
             }
             if meta.is_dir() {
                 stack.push(path);
-            } else if meta.is_file()
-                && let Some(id) = identity_of(&path, &meta)
-            {
-                sources.insert(id);
+            } else if meta.is_file() {
+                files.push((path, meta));
             }
         }
+    }
+    files
+}
+
+/// Whether two files hold the same bytes.
+#[cfg(windows)]
+fn same_bytes(one: &Path, other: &Path) -> io::Result<bool> {
+    const BLOCK: usize = 128 * 1024;
+    let mut one = BufReader::with_capacity(BLOCK, File::open(one)?);
+    let mut other = BufReader::with_capacity(BLOCK, File::open(other)?);
+    loop {
+        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
+        if left.is_empty() || right.is_empty() {
+            return Ok(left.is_empty() && right.is_empty());
+        }
+        let length = left.len().min(right.len());
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        one.consume(length);
+        other.consume(length);
     }
 }
