@@ -94,11 +94,17 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
         Choice::ModFolder => ("Choose a mod folder", true, false),
         // PLACEHOLDER(copy): the export and import file chooser titles.
         Choice::ExportSave => ("Export settings", false, true),
+        // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
+        Choice::ReportSave => ("Save report", false, true),
         Choice::SettingsFile => ("Import settings", false, false),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if save {
-        dialog = dialog.set_file_name(crate::engine::list::export::FILE_NAME);
+        let name = match choice {
+            Choice::ReportSave => crate::engine::watch::ZIP_NAME,
+            _ => crate::engine::list::export::FILE_NAME,
+        };
+        dialog = dialog.set_file_name(name);
     }
     if let Some(start_in) = start_in {
         dialog = dialog.set_directory(start_in);

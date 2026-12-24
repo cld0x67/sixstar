@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,33 @@ impl RunLog {
     pub fn cleanup_error(&self) -> Option<&LogError> {
         self.cleanup_error.as_ref()
     }
+}
+
+/// The text of the log at `path`, or its last part where it is longer than `shown` bytes: from the
+/// first line that starts in that part, or all of it where no line starts there. A cut first line
+/// goes; the window's log view and a report's log tails both take their end this way.
+pub fn log_tail(path: &Path, shown: u64) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let skipped = length.saturating_sub(shown);
+    // With the byte before the part shown, which says whether a line starts right at that part.
+    let from = skipped.saturating_sub(1);
+    file.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    file.take(shown + (skipped - from))
+        .read_to_end(&mut bytes)?;
+    // Up to the first line end, a line cut off, unless nothing follows that end: then the part
+    // shown, without the byte before it.
+    if skipped > 0 {
+        let first_line = bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .filter(|&at| at + 1 < bytes.len())
+            .map_or(1, |at| at + 1);
+        bytes.drain(..first_line);
+    }
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
 /// A run log left by an earlier start.

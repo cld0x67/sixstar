@@ -304,7 +304,7 @@ fn the_full_log_opens_on_the_run_that_crashed() {
     let LogText::Read(lines) = &shown.logs.text else {
         unreachable!()
     };
-    assert_eq!(shown.logs.runs.len(), 2);
+    assert_eq!(shown.logs.games.len(), 2);
     assert_eq!(lines.line(0), Some("this very run"));
     assert_eq!(shown.logs.chosen, 1);
 }
@@ -876,8 +876,8 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     assert_eq!(
         shown.last_game.as_deref(),
         Some(
-            "Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video memory. Generated \
-             frames excluded."
+            "less than a minute. Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video \
+             memory. Generated frames excluded."
         )
     );
     let mut logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))
@@ -907,6 +907,30 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
     run.handle(Event::Stop);
     let shown = run.until("stopped", |screen| screen.stage == Stage::Stopped);
     assert_eq!(shown.last_game, None);
+}
+
+/// The after-game line when the game reached its world and its start left a saved setting out:
+/// the length and how it ran come first, then the setting the start left out.
+#[test]
+fn a_finished_game_names_its_length_how_it_ran_and_the_setting_left_out() {
+    let home = Home::new("rest-ran-left-out");
+    let mut settings = picked(&home);
+    settings
+        .extra_variables
+        .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
+    keep(&home, &settings);
+    say(&home, "stand-in.sh", IN_THE_WORLD);
+    let mut run = Run::start_with(&home, &FakeCheck::default(), parts());
+    ready(&mut run);
+    run.handle(Event::Play);
+    let shown = run.until("closed", |screen| screen.stage == Stage::Closed);
+    assert_eq!(
+        shown.last_game.as_deref(),
+        Some(
+            "less than a minute. Last game: 50 FPS average, 40 FPS lowest, 9.4\u{a0}GB of video \
+             memory. Generated frames excluded. Settings left out: LARP_RESOLUTION."
+        )
+    );
 }
 
 /// W7-b, W7-c, W7-h: the Graphics page's rows come from the list, the card and the person's
