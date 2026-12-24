@@ -33,6 +33,12 @@ const BUILT_IN: &str = include_str!("../src/engine/list/built-in.json");
 /// A well-formed public key for lists the tests read as the built-in one.
 const KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
 
+/// The maker folder of a source key: sixteen digits on Windows, all sixty-four elsewhere.
+fn maker_folder(key: &str) -> String {
+    let digits = if cfg!(windows) { 16 } else { 64 };
+    format!("maker-{}", &key[..digits])
+}
+
 #[cfg(target_os = "linux")]
 const SYSTEM_NAME: &str = "linux";
 #[cfg(target_os = "linux")]
@@ -162,9 +168,8 @@ fn start_files(updates: &Updates, settings: &Settings, data: &Path) -> setup::Fi
 }
 
 #[cfg(windows)]
-fn start_files(updates: &Updates, settings: &Settings, _data: &Path) -> setup::Files {
-    setup::Files::for_start_chosen(updates, None, None, &settings.sources)
-        .expect("the start's files")
+fn start_files(updates: &Updates, settings: &Settings, data: &Path) -> setup::Files {
+    setup::Files::for_start_chosen(updates, None, settings, data).expect("the start's files")
 }
 
 #[cfg(target_os = "linux")]
@@ -324,7 +329,9 @@ struct Built {
 /// version's `files/`.
 fn install_build(data: &Path, build: &Build, version: &str, files: &[(&str, usize)]) -> Built {
     let source = builds::Source::of(build);
-    let maker = data.join("tools").join(format!("maker-{}", source.key()));
+    let maker = data
+        .join("tools")
+        .join(maker_folder(&source.key().to_string()));
     let slot = maker.join(version);
     let sha = Sha256::from([0xaa; 32]);
     let (record, file_bytes) = write_version(&slot, sha, files);
@@ -594,7 +601,7 @@ fn each_installed_build_is_named_with_its_own_size() {
     let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
     let old = version(
         &data,
-        &format!("maker-{}", builds::Source::of(&build).key()),
+        &maker_folder(&builds::Source::of(&build).key().to_string()),
         "v0",
         &[("bin/run.exe", 3)],
     );
@@ -663,7 +670,7 @@ fn a_damaged_installed_build_stays_installed_in_storage() {
         let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
         let old = version(
             &data,
-            &format!("maker-{}", builds::Source::of(&build).key()),
+            &maker_folder(&builds::Source::of(&build).key().to_string()),
             "v0",
             &[("bin/run.exe", 3)],
         );
@@ -737,7 +744,6 @@ fn a_damaged_installed_build_stays_installed_in_storage() {
 
 /// Storage measures and clears as before while the chosen build is damaged; only a start refuses
 /// it.
-#[cfg(target_os = "linux")]
 #[test]
 fn storage_measures_and_clears_while_the_chosen_build_is_damaged() {
     let scratch = Scratch::new("chosen-damaged");
@@ -757,7 +763,7 @@ fn storage_measures_and_clears_while_the_chosen_build_is_damaged() {
     let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
     let old = version(
         &data,
-        &format!("maker-{}", builds::Source::of(&build).key()),
+        &maker_folder(&builds::Source::of(&build).key().to_string()),
         "v0",
         &[("bin/run.exe", 3)],
     );
@@ -1195,8 +1201,8 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
         PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.2.7")),
         PathBuf::from(format!("tools/{LARP_PACKAGE}/v1.2.8")),
         PathBuf::from(format!(
-            "tools/maker-{}/v0",
-            builds::Source::of(&build).key()
+            "tools/{}/v0",
+            maker_folder(&builds::Source::of(&build).key().to_string())
         )),
     ];
     if cfg!(target_os = "linux") {
@@ -1230,6 +1236,39 @@ fn clear_downloaded_updates_leaves_what_it_cannot_judge_and_reports_it_stayed() 
     );
     assert_eq!(part_bytes(&after, Part::DownloadedUpdates), 0);
     assert_eq!(after.total, before.total - cleared.freed);
+}
+
+/// On Windows a record another program holds open keeps the build's folder whole through a
+/// clear, as one that cannot be read does.
+#[cfg(windows)]
+#[test]
+fn clear_downloaded_updates_keeps_a_build_whose_record_is_held_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new("held-record");
+    let data_folder = claim(&scratch);
+    let data = data_folder.path().to_owned();
+    let build = fast_build();
+    let mut value = signed_list("v1.3.1", "GE-Proton11-19", 1);
+    with_build(&mut value);
+    let updates = updates_for(&scratch.path().join("updates"), &value);
+    let settings = Settings::default();
+    let context = context(Some(&updates), &settings);
+    let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
+    let old = version(&data, LARP_PACKAGE, "v1.2.0", &[("bin/larp.exe", 6)]);
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&built.marker)
+        .expect("hold the record open");
+    // The wait lasts about a second (while_in_use's patience), hence this test's length.
+    let cleared =
+        storage::clear(&data_folder, Clearable::DownloadedUpdates, &context).expect("the clear");
+    drop(held);
+    assert_eq!(cleared.freed, old.bytes());
+    assert!(built.slot.join("files/bin/run.exe").is_file());
+    assert!(built.marker.is_file());
+    assert!(!old.path.exists());
 }
 
 fn pending_yes(scratch: &Scratch, old: &Value, new: &Value, parts: &[UpdatePart]) -> Updates {
@@ -1613,7 +1652,7 @@ fn an_unfinished_link_download_counts_and_clears_for_the_link_set_or_removed() {
         let context = context(Some(&updates), &settings);
         let maker = data
             .join("tools")
-            .join(format!("maker-{}", builds::Source::of(&build).key()));
+            .join(maker_folder(&builds::Source::of(&build).key().to_string()));
         sized(&maker.join(".v1.3.1.work/download"), 17);
         // A version without a record is not proven to be the launcher's own.
         sized(&maker.join("v1.3.0/files/bin/larp.exe"), 13);
@@ -1649,7 +1688,7 @@ fn an_unfinished_link_download_counts_and_clears_for_the_link_set_or_removed() {
     let build = builds::larp_build("https://forge.example/maker/larp").expect("a repository link");
     let maker = data
         .join("tools")
-        .join(format!("maker-{}", builds::Source::of(&build).key()));
+        .join(maker_folder(&builds::Source::of(&build).key().to_string()));
     let damaged = b"{ not a record";
     write_file(&maker.join(".installed.json"), damaged);
     sized(&maker.join(".v1.3.1.work/download"), 17);
@@ -2210,7 +2249,7 @@ fn a_build_whose_installed_record_cannot_be_read_is_not_cleared() {
         let built = install_build(&data, &build, "v1", &[("bin/run.exe", 4)]);
         let old = version(
             &data,
-            &format!("maker-{}", builds::Source::of(&build).key()),
+            &maker_folder(&builds::Source::of(&build).key().to_string()),
             "v0",
             &[("bin/run.exe", 3)],
         );
@@ -2348,9 +2387,13 @@ fn a_shared_data_folder_keeps_the_other_systems_packages() {
     let settings = Settings::default();
     let context = context(Some(&updates), &settings);
     let files = start_files(&updates, &settings, &data);
-    assert_eq!(files.larp.name, LARP_PACKAGE);
-    assert!(!OTHER_PACKAGES.contains(&files.larp.name.as_str()));
-    let old_ours = version(&data, &files.larp.name, "v1.2.0", &[("bin/larp.exe", 30)]);
+    #[cfg(target_os = "linux")]
+    let larp = &files.larp;
+    #[cfg(windows)]
+    let larp = files.larp.as_ref().expect("the official larp's package");
+    assert_eq!(larp.name, LARP_PACKAGE);
+    assert!(!OTHER_PACKAGES.contains(&larp.name.as_str()));
+    let old_ours = version(&data, &larp.name, "v1.2.0", &[("bin/larp.exe", 30)]);
     let name = if cfg!(windows) {
         // A Linux record: `{"Unix":[bytes]}`, which Windows cannot read.
         json!({"Unix": "bin/larp.exe".bytes().collect::<Vec<u8>>()})

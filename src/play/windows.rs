@@ -35,6 +35,8 @@ struct Planned {
     /// The preset the start was made with, its id and name, for the run history.
     preset_info: Option<history::PresetInfo>,
     automatic: bool,
+    /// Whether a build from its maker's release starts in larp's official place.
+    build: bool,
     _log: RunLog,
     _state: State,
 }
@@ -61,7 +63,7 @@ pub(super) fn run(play: bool) -> Result<u8, String> {
         .map_err(|error| format!("cannot protect the saves before starting: {error}"))?;
     let mut game = planned
         .start
-        .start_for_person(&planned.updates)
+        .start_for_person(&planned.updates, planned.build)
         .map_err(|error| error.to_string())?;
     let played = history::Played {
         build: history::BuildInfo::of(&planned.release),
@@ -252,6 +254,7 @@ fn finish(play: bool, chosen: Chosen) -> Result<Planned, String> {
         release,
         preset_info,
         automatic: settings.automatic_backups,
+        build: files.build.is_some(),
         _log: log,
         _state: state,
     })
@@ -390,7 +393,8 @@ mod tests {
             assert_eq!(
                 error,
                 setup::FilesError::BuildNotInstalled {
-                    id: "unsupported".into()
+                    id: "unsupported".into(),
+                    name: None,
                 }
                 .to_string()
             );
@@ -451,6 +455,132 @@ mod tests {
         assert_eq!(fs::read(linux_joined.join("save.dat")).unwrap(), b"linux");
         assert_eq!(fs::read(&linux_record).unwrap(), b"linux record");
         assert!(!linux_joined.join("game.exe").exists());
+    }
+
+    /// WB-7: `--play` and `print-start` name the program the window starts: the chosen build's
+    /// executable in its prepared folder, with the shared saves named for the run's history.
+    #[test]
+    fn build_commands_name_the_prepared_program_and_the_build_for_the_window() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        fs::create_dir_all(&folders.config).unwrap();
+        fs::create_dir_all(&folders.data).unwrap();
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let exe = game.join("game.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        fs::write(game.join(CONFIG_FILE), b"<Game/>").unwrap();
+        let official_text = include_str!("../engine/list/built-in.json");
+        let mut list: serde_json::Value = serde_json::from_str(official_text).unwrap();
+        list["builds"] = serde_json::json!([{
+            "id": "fast",
+            "name": "Fast",
+            "line": "A build of the test's own.",
+            "repository": "https://forge.example/maker/fast",
+            "executable": "bin/run.exe",
+            "systems": ["windows"],
+        }]);
+        let text = list.to_string();
+        let (public, _signature) = super::super::signed_list(&text);
+        let lists = Lists::open_from(&folders.config, &public, &text).expect("the test list");
+        let current = lists.current().clone();
+        let build = current.builds[0].clone();
+        let source = sixstar::engine::builds::Source::of(&build);
+        let key = source.key().to_string();
+
+        // The list's `SDL3.dll` package is whole in the data folder.
+        let sdl = &current.sdl3;
+        let sdl_folder = folders.data.join("tools/sdl3-windows").join(&sdl.version);
+        fs::create_dir_all(sdl_folder.join("files")).unwrap();
+        fs::write(sdl_folder.join("files/SDL3.dll"), b"controller").unwrap();
+        let sdl_file = &sdl.files[0];
+        fs::write(
+            sdl_folder.join("record.json"),
+            serde_json::json!({"sha256": fetch::Sha256::from(sdl_file.sha256), "kind":"Zip", "entries":[]}).to_string(),
+        )
+        .unwrap();
+
+        // The build is installed and confirmed.
+        let folder = folders
+            .data
+            .join("tools")
+            .join(format!("maker-{}", &key[..16]));
+        let slot = folder.join("v1");
+        let program = slot.join("files/bin/run.exe");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, b"run").unwrap();
+        let sha = fetch::Sha256::from([0x33; 32]);
+        fs::write(
+            slot.join("record.json"),
+            serde_json::json!({"sha256": sha, "kind":"Zip", "entries":[]}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join(".installed.json"),
+            serde_json::json!({
+                "source": source,
+                "version": "v1",
+                "published": 1,
+                "fraction": "",
+                "alternate": false,
+                "sha256": sha,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.sound = false;
+        settings.daily_update_check = false;
+        settings.game_folder = Some(game);
+        settings.game_exe = Some(exe);
+        settings.build = Some("fast".to_owned());
+        settings.warned_sources.insert("fast".to_owned(), source);
+        settings.save(&folders.config).unwrap();
+
+        let report = supplied_report(Some(card(Maker::Nvidia)));
+        let plan_with = |play: bool| -> Result<Planned, String> {
+            let chosen = choose(
+                &folders,
+                play,
+                |config| Lists::open_from(config, &public, &text).expect("the test list"),
+                |_| report.clone(),
+                Updates::start_with_hosts,
+            )?;
+            finish(play, chosen)
+        };
+        let printed = plan_with(false).expect("print-start");
+        let printed_program = printed.start.program.clone();
+        let printed_text = printed.start.to_string();
+        // `print-start` holds the config folder while its plan lives; the next plan opens it.
+        drop(printed);
+        let played = plan_with(true).expect("the play plan");
+        let expected = played
+            .start
+            .data_folder
+            .join("tools")
+            .join(".setup/makers")
+            .join(&key[..16])
+            .join("v1")
+            .join("bin/run.exe");
+        assert_eq!(printed_program, expected);
+        assert_eq!(played.start.program, expected);
+        assert!(
+            printed_text.starts_with(&format!("program: {}\n", expected.display())),
+            "{printed_text}"
+        );
+        assert_eq!(
+            played.release,
+            sixstar::engine::saves::Build {
+                id: Some("fast".to_owned()),
+                name: "Fast".to_owned(),
+                version: "v1".to_owned(),
+                repository: None,
+            }
+        );
+        assert!(played.build);
     }
 
     const PERSONAL_LARP: [&str; 2] = [
@@ -551,11 +681,19 @@ mod tests {
             let older = Files::for_start_before(
                 &chosen.updates,
                 chosen.report.card.as_ref(),
-                &chosen.settings.sources,
+                &chosen.settings,
+                &folders.data,
             )
             .expect("a version before")
             .expect("its files");
-            assert_eq!(older.larp.version, "v1.3.1");
+            assert_eq!(
+                older
+                    .larp
+                    .as_ref()
+                    .expect("the older larp's package")
+                    .version,
+                "v1.3.1"
+            );
             assert_ne!(older.larp, chosen.files.larp);
             let place = |package: &sixstar::engine::fetch::Package| {
                 let folder = folders
@@ -573,7 +711,7 @@ mod tests {
                 fs::write(folder.join("record.json"), record.to_string()).expect("a record");
                 files
             };
-            let larp_files = place(&older.larp);
+            let larp_files = place(older.larp.as_ref().expect("the older larp's package"));
             let sdl_files = place(&older.sdl3);
             fs::write(sdl_files.join("SDL3.dll"), b"controller").expect("SDL3.dll");
             let bin = larp_files.join("bin");
@@ -751,14 +889,19 @@ mod tests {
                 .map(|address| (*address).to_owned())
                 .collect();
             larp_addresses.extend(larp.file.addresses.iter().cloned());
-            assert_eq!(chosen.files.larp.addresses, larp_addresses, "{play}");
+            let larp_planned = chosen
+                .files
+                .larp
+                .as_ref()
+                .expect("the official larp's package");
+            assert_eq!(larp_planned.addresses, larp_addresses, "{play}");
             let mut sdl3_addresses: Vec<String> = PERSONAL_SDL3
                 .iter()
                 .map(|address| (*address).to_owned())
                 .collect();
             sdl3_addresses.extend(sdl3.addresses.iter().cloned());
             assert_eq!(chosen.files.sdl3.addresses, sdl3_addresses, "{play}");
-            assert_eq!(chosen.files.larp.size, larp.file.size, "{play}");
+            assert_eq!(larp_planned.size, larp.file.size, "{play}");
             assert_eq!(chosen.files.sdl3.size, sdl3.size, "{play}");
             assert!(chosen.missing > 0, "{play}");
             let missing = chosen.missing;
@@ -807,9 +950,13 @@ mod tests {
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
             assert_eq!(started.hosts, expected_hosts, "{play}");
-            let (larp_size, sdl3_size) =
-                (with_sources.files.larp.size, with_sources.files.sdl3.size);
-            let planned_larp = with_sources.files.larp.addresses.clone();
+            let with_larp = with_sources
+                .files
+                .larp
+                .as_ref()
+                .expect("the official larp's package");
+            let (larp_size, sdl3_size) = (with_larp.size, with_sources.files.sdl3.size);
+            let planned_larp = with_larp.addresses.clone();
             let planned_sdl3 = with_sources.files.sdl3.addresses.clone();
             let missing_with = with_sources.missing;
             assert_eq!(
@@ -827,17 +974,19 @@ mod tests {
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
             assert_eq!(started.hosts, Vec::<String>::new(), "{play}");
-            assert_eq!(without_sources.files.larp.size, larp_size, "{play}");
+            let without_larp = without_sources
+                .files
+                .larp
+                .as_ref()
+                .expect("the official larp's package");
+            assert_eq!(without_larp.size, larp_size, "{play}");
             assert_eq!(without_sources.files.sdl3.size, sdl3_size, "{play}");
-            assert_eq!(
-                without_sources.files.larp.addresses, larp.file.addresses,
-                "{play}"
-            );
+            assert_eq!(without_larp.addresses, larp.file.addresses, "{play}");
             assert_eq!(
                 without_sources.files.sdl3.addresses, sdl3.addresses,
                 "{play}"
             );
-            assert_ne!(without_sources.files.larp.addresses, planned_larp, "{play}");
+            assert_ne!(without_larp.addresses, planned_larp, "{play}");
             assert_ne!(without_sources.files.sdl3.addresses, planned_sdl3, "{play}");
             let missing = without_sources.missing;
             assert_eq!(missing, missing_with, "{play}");
@@ -900,7 +1049,12 @@ mod tests {
             let started = started.expect("the update thread started");
             assert!(!started.daily, "{play}");
             assert_eq!(started.hosts, expected_hosts, "{play}");
-            assert_eq!(chosen.files.larp.addresses, larp_addresses, "{play}");
+            let larp_planned = chosen
+                .files
+                .larp
+                .as_ref()
+                .expect("the official larp's package");
+            assert_eq!(larp_planned.addresses, larp_addresses, "{play}");
             assert_eq!(chosen.files.sdl3.addresses, sdl3_addresses, "{play}");
             let missing = chosen.missing;
             assert_eq!(

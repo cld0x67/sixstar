@@ -1,33 +1,49 @@
 //! The build cards on Play, the build sheet over its right column, and the Builds page: what each
 //! shows, what each control asks for, and the questions before an install and a removal.
 
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use i_slint_core::items::AccessibleRole;
+#[cfg(target_os = "linux")]
+use sixstar::ui::Progress;
 use sixstar::ui::{
-    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds, Event, Page, Progress, Screen,
+    BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds, Event, Page, Platform, Screen,
 };
 use slint::platform::Key;
 
+#[cfg(target_os = "linux")]
 use crate::common::Picture;
 use crate::common::screens::{self, SIZES};
-use crate::common::tree::{Edges, Node, scroll_boxes};
+use crate::common::tree::Node;
+#[cfg(target_os = "linux")]
+use crate::common::tree::{Edges, scroll_boxes};
+#[cfg(target_os = "linux")]
 use crate::look::lowest_contrast;
 use crate::opened::Opened;
 
+#[cfg(target_os = "linux")]
 const PINK: [u8; 3] = [0xFD, 0x8A, 0xB4];
+#[cfg(target_os = "linux")]
 const ERROR: [u8; 3] = [0xFE, 0xC4, 0xD7];
 const ASK_INSTALL: &str =
     "SixStar doesn't check Fast: it comes straight from its maker. Install it?";
 const ASK_REMOVE: &str = "Remove Wide? Your saves and the other builds stay.";
+#[cfg(target_os = "linux")]
 const WHILE_PLAYING: &str = "Builds can't change while the game is running.";
+#[cfg(target_os = "linux")]
 const ABOUT: &str = "Install, update or remove a build, and pick the one to play.";
+#[cfg(target_os = "linux")]
 const NOTE: &str = "Removing a build keeps your saves.";
 const WORK_UNDERWAY: &str = "A build is being installed or removed.";
+#[cfg(target_os = "linux")]
 const CHECK: &str = "Check for updates of the builds";
 
 /// Where CI keeps the window's pictures.
+#[cfg(target_os = "linux")]
 fn pictures(feature: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("window")
@@ -86,11 +102,14 @@ fn with_builds(cards: Vec<BuildCard>, chosen: usize) -> Screen {
             chosen,
             ..Builds::default()
         },
+        // The module pins Linux's window, the one whose layout it checks.
+        platform: Platform::Linux,
         ..screens::found()
     }
 }
 
 /// Play with larp's official release and Fast installed, Fast chosen.
+#[cfg(target_os = "linux")]
 fn two_installed() -> Screen {
     with_builds(
         vec![
@@ -142,12 +161,14 @@ fn sheet(mut screen: Screen) -> Screen {
 }
 
 /// Whether any of `said` says "play starts", in any case.
+#[cfg(target_os = "linux")]
 fn says_play_starts(said: &[String]) -> bool {
     said.iter()
         .any(|text| text.to_lowercase().contains("play starts"))
 }
 
 /// Everything the window says: its texts, and what a screen reader says of each control.
+#[cfg(target_os = "linux")]
 fn all_said(opened: &Opened) -> Vec<String> {
     let mut said = opened.words();
     for node in opened.nodes() {
@@ -158,6 +179,7 @@ fn all_said(opened: &Opened) -> Vec<String> {
 
 /// No text says "PLAY STARTS"; the heading over the cards keeps its place with its working
 /// text, and the card of the chosen build stands apart by its look alone.
+#[cfg(target_os = "linux")]
 #[test]
 fn nothing_says_play_starts_and_the_chosen_card_stands_apart_by_its_look() {
     assert!(says_play_starts(&["PLAY STARTS".to_owned()]));
@@ -215,6 +237,7 @@ fn nothing_says_play_starts_and_the_chosen_card_stands_apart_by_its_look() {
 }
 
 /// The colour of a card's left edge, halfway down: the pink bar of the chosen one.
+#[cfg(target_os = "linux")]
 fn edge_colour(picture: &Picture, card: &Node) -> [u8; 3] {
     let (_, middle) = card.edges.centre();
     picture.pixel(card.edges.left as usize + 1, middle as usize)
@@ -223,6 +246,7 @@ fn edge_colour(picture: &Picture, card: &Node) -> [u8; 3] {
 /// The cards on Play each choose their build, one not installed cannot be chosen,
 /// CHANGE opens the sheet, and the sheet's cards choose too; CLOSE and Escape close it and
 /// MANAGE BUILDS opens the Builds page.
+#[cfg(target_os = "linux")]
 #[test]
 fn cards_and_the_sheet_choose_and_the_sheet_closes_or_leads_to_the_builds_page() {
     let opened = Opened::new(&three(), SIZES[0]);
@@ -333,6 +357,7 @@ fn the_sheet_closing_for_another_page_leaves_focus_off_the_hidden_change() {
 
 /// Play shows as many cards as it has room for, the first ones in the list's order with
 /// the chosen one always among them; the sheet shows them all.
+#[cfg(target_os = "linux")]
 #[test]
 fn play_shows_the_cards_it_has_room_for_with_the_chosen_one_among_them() {
     let cards = |chosen| {
@@ -400,6 +425,7 @@ fn play_shows_the_cards_it_has_room_for_with_the_chosen_one_among_them() {
 /// Cancel, Escape and closing the window ask for nothing; INSTALL asks for the install with the
 /// warning answered. A build whose warning was answered installs and updates without asking, and
 /// larp's official release has no such control.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_install_asks_first_with_cancel_focused_and_only_its_answer_installs() {
     let opened = Opened::new(&page(), SIZES[0]);
@@ -477,6 +503,7 @@ fn an_install_asks_first_with_cancel_focused_and_only_its_answer_installs() {
 }
 
 /// REMOVE asks once with Cancel focused; only its answer asks for the removal.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_removal_asks_once_with_cancel_focused() {
     let opened = Opened::new(&page(), SIZES[1]);
@@ -511,6 +538,7 @@ fn a_removal_asks_once_with_cancel_focused() {
 /// The Builds page names each build's state, its newer release and its size, says
 /// why a try failed, shows an install under way with its Cancel, and while the game runs says why
 /// nothing changes; every control of it works, none carries the "not built" mark.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_builds_page_shows_each_state_and_its_controls_work() {
     let opened = Opened::new(&page(), SIZES[0]);
@@ -671,6 +699,7 @@ fn the_builds_page_shows_each_state_and_its_controls_work() {
 
 /// A damaged installed build says its files are missing or changed, keeps its REMOVE, and offers
 /// an INSTALL of its own version to repair it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
     let damaged = Screen {
@@ -724,6 +753,7 @@ fn a_damaged_installed_build_offers_a_fresh_install_beside_remove() {
 
 /// Work whose build changed source or target while it ran stays busy on the
 /// Builds page and says why, and an install keeps a Cancel there.
+#[cfg(target_os = "linux")]
 #[test]
 fn hidden_work_keeps_the_builds_page_busy_and_an_install_cancellable() {
     let opened = Opened::new(&page(), SIZES[0]);
@@ -790,6 +820,7 @@ fn busy_page(hidden_work: Option<BuildWork>, unavailable: Option<&str>) -> Scree
 
 /// Hidden install progress keeps one enabled page Cancel, no card Cancel, and one click
 /// cancels once.
+#[cfg(target_os = "linux")]
 #[test]
 fn hidden_install_progress_has_one_page_cancel_and_no_card_cancel() {
     let opened = Opened::new(&page(), SIZES[0]);
@@ -901,6 +932,7 @@ fn busy_alone_blocks_build_actions_and_they_act_once_idle() {
 /// Pictures of Play with its cards, of the open sheet and of the Builds page with
 /// installed, not installed and updatable builds, at 760x560 and 1000x680: nothing overlaps or
 /// leaves the window, and every text keeps its contrast.
+#[cfg(target_os = "linux")]
 #[test]
 fn pictures_of_the_cards_the_sheet_and_the_builds_page_keep_their_sizes_and_contrast() {
     let opened = Opened::new(&three(), SIZES[0]);
@@ -1171,6 +1203,7 @@ fn a_remove_question_for_a_replaced_build_acts_on_no_other_and_focus_leaves_no_o
 }
 
 /// Pictures of the open question and of the cards after a refresh, at both sizes.
+#[cfg(target_os = "linux")]
 #[test]
 fn pictures_of_the_open_question_and_the_refreshed_cards() {
     let opened = Opened::new(&page(), SIZES[0]);
@@ -1349,6 +1382,7 @@ fn one_press_acts_once_on_the_intended_card() {
 }
 
 /// A slow or failed build says so on its own card, and the other card's controls wait.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
     let mut screen = page();
@@ -1394,11 +1428,13 @@ fn a_slow_or_failed_build_shows_feedback_on_its_own_card() {
 }
 
 /// The last build of [`many`], whose card is the last one in every list.
+#[cfg(target_os = "linux")]
 const LAST: &str = "Build 11";
 
 /// larp's official release and eleven installed builds, each with a name and an id of its own, an
 /// update, and on every third one the reason its last try failed: more than any list has room
 /// for.
+#[cfg(target_os = "linux")]
 fn many(chosen: usize) -> Screen {
     let builds = (1..=11).map(|number| BuildCard {
         offer: Some(v2()),
@@ -1426,6 +1462,7 @@ fn many(chosen: usize) -> Screen {
 
 /// The one box that scrolls in the window. Play's closed match lists behind the sheet have no
 /// height, so they show nothing to scroll.
+#[cfg(target_os = "linux")]
 fn list(opened: &Opened) -> Edges {
     let boxes: Vec<_> = scroll_boxes(&opened.window)
         .into_iter()
@@ -1439,6 +1476,7 @@ fn list(opened: &Opened) -> Edges {
 
 /// The control the keyboard is on, which stands whole in the list with the ring around it, `ring`
 /// pixels wide.
+#[cfg(target_os = "linux")]
 fn focused_in_view(opened: &Opened, ring: f32, what: &str) -> Node {
     // Reading the window makes the sheet's cards, and puts the keyboard on the chosen one then.
     opened.nodes();
@@ -1459,6 +1497,7 @@ fn focused_in_view(opened: &Opened, ring: f32, what: &str) -> Node {
 
 /// Presses `key` until the keyboard is on the control called `name`, and checks at each stop that
 /// `in_list` says is one of the list's that it stands whole in the list.
+#[cfg(target_os = "linux")]
 fn walk(
     opened: &Opened,
     key: Key,
@@ -1485,6 +1524,7 @@ fn walk(
 
 /// Opens the sheet on `screen`: a sheet that stands is closed and read, so that its cards go,
 /// and the window makes the new ones, with the keyboard on the chosen card, when next read.
+#[cfg(target_os = "linux")]
 fn open_sheet(opened: &Opened, mut screen: Screen, what: &str) {
     screen.builds.sheet = false;
     opened.display(&screen);
@@ -1499,6 +1539,7 @@ fn open_sheet(opened: &Opened, mut screen: Screen, what: &str) {
 /// The sheet with more builds than it has room for opens on the chosen one, below its first
 /// screen; the keyboard goes to the last one and back to the first with each card whole in view,
 /// and a press acts on the card it is on. Rows that grow and a smaller window keep it in view.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
     let is_card = |name: &str| name == "larp (official)" || name.starts_with("Build ");
@@ -1577,6 +1618,7 @@ fn the_keyboard_stays_in_view_through_a_long_build_sheet() {
 /// The Builds page with more builds than it has room for: the keyboard goes through every
 /// button to the last build's and back with each whole in view, a press acts on the build it is
 /// on, and errors that appear above it keep it in view.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_keyboard_stays_in_view_through_a_long_builds_page() {
     let page = |chosen| Screen {

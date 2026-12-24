@@ -26,7 +26,7 @@ use crate::engine::hardware::Card;
 use crate::engine::list::{self, Build, CardMaker, System};
 #[cfg(target_os = "linux")]
 use crate::engine::mods::{self, Tools};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{self, SetupError};
 #[cfg(any(target_os = "linux", windows))]
 use crate::engine::setup::{Files, FilesError};
@@ -41,8 +41,14 @@ const INSTALLED: &str = ".installed.json";
 const INSTALLED_NEW: &str = ".installed.json.new";
 const CLAIM: &str = ".builds.lock";
 /// Below the tools.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const PREPARED: &str = ".setup/makers";
+/// The digits of a source key in a folder name: sixteen on Windows, so that a path below
+/// `%LOCALAPPDATA%` stays below its 260 characters; all sixty-four elsewhere.
+#[cfg(windows)]
+pub(crate) const KEY_DIGITS: usize = 16;
+#[cfg(not(windows))]
+pub(crate) const KEY_DIGITS: usize = 64;
 /// The name the larp of a person's repository has: in errors, in Storage and in saves.
 pub(crate) const LARP: &str = "larp";
 /// The program larp's own release starts.
@@ -191,13 +197,13 @@ pub(crate) fn is_repository_larp_build(build: &Build) -> bool {
 
 /// The id the saves layer and the shader cache know `installed` by: a build of the signed list
 /// keeps its id, and a repository larp has its own from its source.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn installed_saves_id(installed: &Installed) -> String {
+    #[cfg(target_os = "linux")]
     if is_repository_larp(installed) {
-        repository_larp_id(installed.source)
-    } else {
-        installed.id.clone()
+        return repository_larp_id(installed.source);
     }
+    installed.id.clone()
 }
 
 /// The id the saves layer and the shader cache know the build a start with these settings uses
@@ -223,6 +229,116 @@ pub fn saves_build_id(settings: &Settings, _data_folder: &Path) -> Option<String
 /// Whether the person confirmed the unchecked larp `build` gives, after the warning.
 pub fn larp_confirmed(settings: &Settings, build: &Build) -> bool {
     settings.confirmed_larp.as_ref() == Some(&Source::of(build))
+}
+
+/// Which cards the list keeps a build for, where the computer's is none of them.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherCards {
+    /// Only cards of these makers get the build.
+    Of(Vec<CardMaker>),
+    /// Every card but those of this maker, which made the computer's, gets the build.
+    NotOf(CardMaker),
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl OtherCards {
+    /// Nothing for a build the list offers for `card` on this system, or keeps for other systems.
+    pub fn of(build: &Build, card: Option<&Card>) -> Option<Self> {
+        let maker = card.and_then(CardMaker::of);
+        if !build.systems.contains(&THIS_SYSTEM) || build.is_for(THIS_SYSTEM, maker) {
+            return None;
+        }
+        Some(match maker {
+            Some(maker) if build.not_makers.contains(&maker) => Self::NotOf(maker),
+            _ => Self::Of(build.makers.clone()),
+        })
+    }
+}
+
+/// Why the build the settings chose cannot start here.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChoiceError {
+    /// The list in use does not offer the build for this system, or the person has not
+    /// confirmed the source it names, or it is not installed.
+    NotInstalled { id: String, name: Option<String> },
+    /// The build's record cannot be read because another program keeps it open.
+    #[cfg(windows)]
+    InUse { id: String, name: Option<String> },
+    /// A file the installed version's record names is missing or of another size, so the start
+    /// needs a fresh install.
+    Incomplete { name: String },
+    /// The list keeps the build for other graphics cards.
+    NotForCard { name: String, cards: OtherCards },
+}
+
+/// The installed version of the build `settings.build` names, when the list in use offers it for
+/// this system and card and the person confirmed its source after the warning.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn chosen(
+    updates: &Updates,
+    data_folder: &Path,
+    card: Option<&Card>,
+    settings: &Settings,
+) -> Result<Option<Installed>, ChoiceError> {
+    let Some(id) = settings.build.as_deref() else {
+        return Ok(None);
+    };
+    let listed = updates.with_lists(|lists| {
+        lists
+            .current()
+            .builds
+            .iter()
+            .find(|build| build.id == id && build.systems.contains(&THIS_SYSTEM))
+            .cloned()
+    });
+    if let Some(build) = &listed
+        && let Some(cards) = OtherCards::of(build, card)
+    {
+        return Err(ChoiceError::NotForCard {
+            name: build.name.clone(),
+            cards,
+        });
+    }
+    let listed_name = listed.as_ref().map(|build| build.name.clone());
+    let Some(build) = listed
+        .as_ref()
+        .filter(|build| settings.warned_sources.get(id) == Some(&Source::of(build)))
+    else {
+        return Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name: listed_name,
+        });
+    };
+    match installed_state(data_folder, build) {
+        Ok(Some(installed)) if installed.damaged => Err(ChoiceError::Incomplete {
+            name: build.name.clone(),
+        }),
+        Ok(Some(installed)) => Ok(Some(installed)),
+        Ok(None) | Err(UnreadableInstalled::Unreadable) => Err(ChoiceError::NotInstalled {
+            id: id.to_owned(),
+            name: listed_name,
+        }),
+        #[cfg(windows)]
+        Err(UnreadableInstalled::InUse { .. }) => Err(ChoiceError::InUse {
+            id: id.to_owned(),
+            name: listed_name,
+        }),
+    }
+}
+
+/// The digits a source's key takes in folder names: sixteen on Windows, all sixty-four elsewhere.
+pub(crate) fn folder_key(key: Sha256) -> String {
+    let mut digits = key.to_string();
+    digits.truncate(KEY_DIGITS);
+    digits
+}
+
+/// Whether `digits` can be a source's key as [`folder_key`] writes it on this system.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn is_folder_key(digits: &str) -> bool {
+    digits.len() == KEY_DIGITS && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// What the API said about an asset beyond the download itself: the same tag coming back with
@@ -550,7 +666,13 @@ pub(crate) enum InstalledCheck {
 /// `.installed.json` is there and cannot be read as a record of this source, so which version is
 /// installed cannot be told.
 #[derive(Debug)]
-pub(crate) struct UnreadableInstalled;
+pub(crate) enum UnreadableInstalled {
+    /// Another program keeps the record open past the wait.
+    #[cfg(windows)]
+    InUse { path: PathBuf },
+    /// The record is there and cannot be read.
+    Unreadable,
+}
 
 /// The build's installed version, keeping apart a maker folder whose `.installed.json` is there
 /// and cannot be read (`Err`) from one with no version installed (`Ok(None)`). A damaged
@@ -573,7 +695,7 @@ pub(crate) fn installed_state(
 pub(crate) fn installed_check(data_folder: &Path, build: &Build) -> InstalledCheck {
     match installed_found(data_folder, build) {
         Ok(InstalledFound::Ready(installed, _record)) => InstalledCheck::Ready(installed),
-        Ok(InstalledFound::Absent) | Err(UnreadableInstalled) => InstalledCheck::Absent,
+        Ok(InstalledFound::Absent) | Err(UnreadableInstalled::Unreadable) => InstalledCheck::Absent,
         Ok(InstalledFound::Broken(_, _)) => InstalledCheck::Broken,
     }
 }
@@ -611,9 +733,11 @@ fn installed_found(
     let folder = data_folder.join(TOOLS).join(name);
     let record = match Record::state(&folder, &source) {
         Ok(RecordState::Read(record)) => *record,
-        Ok(RecordState::Unreadable) => return Err(UnreadableInstalled),
+        Ok(RecordState::Unreadable) => return Err(UnreadableInstalled::Unreadable),
+        #[cfg(windows)]
+        Err(InstallError::InUse { path }) => return Err(UnreadableInstalled::InUse { path }),
         Err(InstallError::File { .. } | InstallError::DiskFull { .. }) => {
-            return Err(UnreadableInstalled);
+            return Err(UnreadableInstalled::Unreadable);
         }
         Ok(RecordState::Absent) | Err(_) => return Ok(InstalledFound::Absent),
     };
@@ -723,8 +847,8 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_owned();
-            let key = name.strip_prefix("maker-")?.parse::<Sha256>().ok()?;
-            (!known.contains(&key)).then_some(name)
+            name.strip_prefix("maker-")?;
+            Some(name)
         })
         .collect();
     names.sort();
@@ -732,7 +856,12 @@ pub fn unlisted(data_folder: &Path, known: &[Sha256]) -> Vec<Unlisted> {
         .into_iter()
         .filter_map(|name| {
             let record = Record::read_any(&tools.join(&name))?;
+            let key = record.source.key();
             let build = record.source.build()?;
+            let folder = folder_name(&build, key).ok()?;
+            if known.contains(&key) || folder != name {
+                return None;
+            }
             let installed = installed(data_folder, &build)?;
             Some(Unlisted { build, installed })
         })
@@ -748,7 +877,7 @@ pub(crate) fn repository_of(data_folder: &Path, installed: &Installed) -> Option
     }
     let folder = data_folder
         .join(TOOLS)
-        .join(format!("maker-{}", installed.source));
+        .join(format!("maker-{}", folder_key(installed.source)));
     Record::read_any(&folder).map(|record| record.source.repository)
 }
 
@@ -863,9 +992,7 @@ pub fn start_files(
     settings: &Settings,
     data_folder: &Path,
 ) -> Result<Files, StartError> {
-    let _ = data_folder;
-    Files::for_start_chosen(updates, card, settings.build.as_deref(), &settings.sources)
-        .map_err(StartError::Files)
+    Files::for_start_chosen(updates, card, settings, data_folder).map_err(StartError::Files)
 }
 
 /// As [`start_files_before`] on Windows.
@@ -876,8 +1003,7 @@ pub fn start_files_before(
     settings: &Settings,
     data_folder: &Path,
 ) -> Option<Result<Files, StartError>> {
-    let _ = data_folder;
-    Files::for_start_before(updates, card, &settings.sources)
+    Files::for_start_before(updates, card, settings, data_folder)
         .map(|result| result.map_err(StartError::Files))
 }
 
@@ -967,13 +1093,14 @@ fn install_inner(
     }
     let folder = place.path().join(&name);
     let previous = Record::read(&folder, &source)?;
+    let version_folder = version_folder(&folder, &release.version);
     // Two tags differing only in case can name the same folder on disk.
     let alternate = previous
         .as_ref()
-        .is_some_and(|old| !old.alternate && old.version.eq_ignore_ascii_case(&release.version));
+        .is_some_and(|old| !old.alternate && old.folder().eq_ignore_ascii_case(&version_folder));
     let unpinned = Unpinned {
         name,
-        version: release.version.clone(),
+        version: version_folder.clone(),
         alternate,
         own_source: is_repository_larp_build(build),
         download: release.download.clone(),
@@ -996,6 +1123,7 @@ fn install_inner(
     let record = Record {
         source,
         version: release.version.clone(),
+        folder: (version_folder != release.version).then_some(version_folder),
         published: release.published,
         fraction: release.fraction.clone(),
         alternate,
@@ -1052,10 +1180,24 @@ fn install_inner(
         return Ok(current);
     }
     place.check()?;
+    // On Windows the prepared folders are moved aside first, this version's too, whose links lead
+    // to the files before: a file another program still holds stops the update before the record
+    // changes what starts, and a record that cannot be written puts the old folders back.
+    #[cfg(windows)]
+    let moved_prepared = place.stash_prepared(key)?;
+    #[cfg(windows)]
+    if let Err(error) = write_record(&folder, &record, cancel) {
+        place.restore_prepared(&moved_prepared);
+        return Err(error);
+    }
+    #[cfg(not(windows))]
     write_record(&folder, &record, cancel)?;
     place.check()?;
     clear_others(&folder, &slot);
+    #[cfg(windows)]
+    place.drop_prepared(key, moved_prepared);
     // As above, a leftover goes with the next install.
+    #[cfg(not(windows))]
     if let Err(_leftover) = place.clear_prepared(key, &executable, Some(&record.version)) {}
     // As [`installed`] names it, whatever a link at `tools` leads to.
     let root = match root.strip_prefix(place.path()) {
@@ -1083,7 +1225,7 @@ pub fn remove(data_folder: &DataFolder, build: &Build) -> Result<(), InstallErro
     remove_in(data_folder.path(), build)
 }
 
-fn remove_in(data_folder: &Path, build: &Build) -> Result<(), InstallError> {
+pub(crate) fn remove_in(data_folder: &Path, build: &Build) -> Result<(), InstallError> {
     let key = Source::of(build).key();
     let name = folder_name(build, key)?;
     let place = Place::find(data_folder)?;
@@ -1103,14 +1245,19 @@ pub(crate) fn remove_confirmed(
     let name = folder_name(build, key)?;
     let place = Place::find(data_folder)?;
     let _claim = Claim::acquire(place.path())?;
-    if installed(data_folder, build).as_ref() != Some(expected) {
-        return Err(InstallError::Source {
-            detail: format!(
-                "the release was selected for a different source of {:?}",
-                build.id
-            ),
-            id: build.id.clone(),
-        });
+    match installed_state(data_folder, build) {
+        Ok(Some(found)) if found == *expected => {}
+        #[cfg(windows)]
+        Err(UnreadableInstalled::InUse { path }) => return Err(InstallError::InUse { path }),
+        _ => {
+            return Err(InstallError::Source {
+                detail: format!(
+                    "the release was selected for a different source of {:?}",
+                    build.id
+                ),
+                id: build.id.clone(),
+            });
+        }
     }
     remove_files(&place, &name, key, Path::new(&build.executable))
 }
@@ -1124,25 +1271,458 @@ fn remove_files(
 ) -> Result<(), InstallError> {
     let folder = place.path().join(name);
     place.check()?;
+    remove_files_in(place, &folder, name, key, executable)
+}
+
+#[cfg(not(windows))]
+fn remove_files_in(
+    place: &Place,
+    folder: &Path,
+    _name: &str,
+    key: Sha256,
+    executable: &Path,
+) -> Result<(), InstallError> {
     // Without its record the build counts as not installed, whatever a kill leaves of the rest.
     remove_file(&folder.join(INSTALLED))?;
-    remove_folder(&folder)?;
+    remove_folder(folder)?;
     place.check()?;
     place.clear_prepared(key, executable, None)
 }
 
+/// On Windows the record goes first, as on Linux, so that no record is ever left without its
+/// files; the version folders are moved aside by names this code made itself, and a file another
+/// program still holds ends the removal with every name as it was. What a person put into a
+/// version stays there.
+#[cfg(windows)]
+fn remove_files_in(
+    place: &Place,
+    folder: &Path,
+    _name: &str,
+    key: Sha256,
+    _executable: &Path,
+) -> Result<(), InstallError> {
+    let prepared = place.stash_prepared(key)?;
+    let record_path = folder.join(INSTALLED);
+    let record = match read_whole_in_use(&record_path, release::MAX_ANSWER + list::MAX_LIST) {
+        Ok(record) => record,
+        Err(error) => {
+            place.restore_prepared(&prepared);
+            return Err(on_disk(&record_path, error));
+        }
+    };
+    if let Err(error) = remove_file(&record_path) {
+        place.restore_prepared(&prepared);
+        return Err(error);
+    }
+    let restore = |moved: &[(PathBuf, PathBuf)]| {
+        for (from, to) in moved.iter().rev() {
+            if let Err(_back) = rename_in_use(to, from) {}
+        }
+        if let Some(bytes) = &record
+            && let Err(_back) = restore_record(folder, bytes)
+        {}
+        place.restore_prepared(&prepared);
+    };
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == ErrorKind::NotFound => {
+            place.drop_prepared(key, prepared);
+            return Ok(());
+        }
+        Err(source) => {
+            restore(&[]);
+            return Err(on_disk(folder, source));
+        }
+    };
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(source) => {
+                restore(&moved);
+                return Err(on_disk(folder, source));
+            }
+        };
+        let path = entry.path();
+        let name = entry.file_name();
+        let text = name.to_str().unwrap_or_default();
+        let is_version = !text.starts_with('.') || fetch::alternate_version(&name).is_some();
+        if !is_version || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let mut aside = folder.join(format!(".removing-{text}"));
+        let mut number = 2_u32;
+        while fs::symlink_metadata(&aside).is_ok() {
+            aside = folder.join(format!(".removing-{text}-{number}"));
+            number = number.saturating_add(1);
+        }
+        if let Err(error) = rename_in_use(&path, &aside) {
+            restore(&moved);
+            return Err(on_disk(&path, error));
+        }
+        moved.push((path, aside));
+    }
+    place.drop_prepared(key, prepared);
+    for (from, aside) in &moved {
+        if let Err(_leftover) = remove_version_in_use(aside) {}
+        if fs::symlink_metadata(aside).is_ok()
+            && fs::symlink_metadata(from).is_err()
+            && let Err(_back) = rename_in_use(aside, from)
+        {}
+    }
+    if let Err(_leftover) = clear(folder, &[]) {}
+    if let Err(_leftover) = fs::remove_dir(folder) {}
+    Ok(())
+}
+
+/// Puts the record's own bytes back after a refusal, through one rename, as the record was.
+#[cfg(windows)]
+fn restore_record(folder: &Path, bytes: &[u8]) -> Result<(), InstallError> {
+    let (path, new) = (folder.join(INSTALLED), folder.join(INSTALLED_NEW));
+    remove_file(&new)?;
+    let write = || -> io::Result<()> {
+        let mut file = File::create_new(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    write().map_err(|source| on_disk(&new, source))?;
+    rename_in_use(&new, &path).map_err(|source| on_disk(&path, source))
+}
+
+/// Finishes or undoes what a kill during a build's install, update or removal left, by the names
+/// this code made itself: `.removing-*`, `.keeping-*`, `.work`, a half-written record. The data
+/// folder's claim is already held by its caller. Folders named by all the digits of a key are
+/// Linux's in a data folder both systems use, and stay as they are. Gives whether anything was
+/// changed.
+#[cfg(windows)]
+pub(crate) fn recover(data_folder: &Path) -> bool {
+    let tools = data_folder.join(TOOLS);
+    if !fs::symlink_metadata(&tools).is_ok_and(|meta| meta.is_dir()) {
+        return false;
+    }
+    let Ok(_claim) = Claim::acquire(&tools) else {
+        return false;
+    };
+    let mut changed = false;
+    if let Ok(entries) = fs::read_dir(&tools) {
+        for entry in entries.flatten() {
+            let folder = entry.path();
+            let text = entry.file_name().to_string_lossy().into_owned();
+            if !text.strip_prefix("maker-").is_some_and(is_folder_key) {
+                continue;
+            }
+            if folder.is_dir() && recover_maker(&folder) {
+                changed = true;
+            }
+        }
+    }
+    let makers_root = tools.join(PREPARED);
+    if let Ok(entries) = fs::read_dir(&makers_root) {
+        for entry in entries.flatten() {
+            let folder = entry.path();
+            let key = entry.file_name().to_string_lossy().into_owned();
+            if !is_folder_key(&key) || !folder.is_dir() {
+                continue;
+            }
+            let maker = tools.join(format!("maker-{key}"));
+            if recover_prepared(&folder, &maker) {
+                changed = true;
+            }
+        }
+        if fs::remove_dir(&makers_root).is_ok() {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The record in a maker folder, when it is there and this launcher reads it.
+#[cfg(windows)]
+fn record_in(folder: &Path) -> Option<Record> {
+    let bytes = read_whole_in_use(
+        &folder.join(INSTALLED),
+        release::MAX_ANSWER + list::MAX_LIST,
+    )
+    .ok()??;
+    serde_json::from_slice::<Record>(&bytes)
+        .ok()
+        .filter(Record::sound)
+}
+
+/// Finishes a `.removing-<name>` folder: its build's files go by its own record, and what a
+/// person put there takes the version's own name back.
+#[cfg(windows)]
+fn finish_removing(folder: &Path, aside: &Path) -> bool {
+    let removed = remove_version_in_use(aside).is_ok();
+    let restored = match aside
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(".removing-"))
+    {
+        Some(name) => {
+            let original = folder.join(name);
+            fs::symlink_metadata(aside).is_ok()
+                && fs::symlink_metadata(&original).is_err()
+                && rename_in_use(aside, &original).is_ok()
+        }
+        None => false,
+    };
+    removed || restored
+}
+
+/// Finishes or undoes what a kill left in one maker folder.
+#[cfg(windows)]
+fn recover_maker(folder: &Path) -> bool {
+    let mut changed = false;
+    let record_path = folder.join(INSTALLED);
+    let record_there = fs::symlink_metadata(&record_path).is_ok();
+    let record = record_there.then(|| record_in(folder)).flatten();
+    let half = folder.join(INSTALLED_NEW);
+    if fs::symlink_metadata(&half).is_ok_and(|meta| !meta.is_dir())
+        && remove_file_raw(&half).is_ok()
+    {
+        changed = true;
+    }
+    if let Some(record) = &record {
+        let slot = record.slot();
+        let removed = folder.join(format!(".removing-{slot}"));
+        let live = folder.join(&slot);
+        if fs::symlink_metadata(&removed).is_ok()
+            && fs::symlink_metadata(&live).is_err()
+            && rename_in_use(&removed, &live).is_ok()
+        {
+            changed = true;
+        }
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return changed;
+    };
+    let slot = record.as_ref().map(Record::slot);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let text = name.to_string_lossy().into_owned();
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !record_there {
+            // No record: whatever is left is a removal's, or a first install's cut short.
+            if is_dir && fetch::is_work(&name) {
+                if remove_tree(&path).is_ok() {
+                    changed = true;
+                }
+            } else if is_dir && text.starts_with(".removing-") {
+                if finish_removing(folder, &path) {
+                    changed = true;
+                }
+            } else if is_dir {
+                if remove_version_in_use(&path).is_ok() {
+                    changed = true;
+                }
+            } else if text.starts_with('.') && remove_file_raw(&path).is_ok() {
+                changed = true;
+            }
+            continue;
+        }
+        if record.is_none() {
+            // A record too damaged to read: only what is surely a killed call's goes.
+            if is_dir && fetch::is_work(&name) && remove_tree(&path).is_ok() {
+                changed = true;
+            }
+            continue;
+        }
+        if is_dir && slot.as_deref() == Some(text.as_str()) {
+            continue;
+        }
+        if is_dir && fetch::is_work(&name) {
+            if remove_tree(&path).is_ok() {
+                changed = true;
+            }
+        } else if is_dir && text.starts_with(".removing-") {
+            if finish_removing(folder, &path) {
+                changed = true;
+            }
+        } else if is_dir {
+            if remove_version_in_use(&path).is_ok() {
+                changed = true;
+            }
+        } else if text.starts_with('.') && text != INSTALLED && remove_file_raw(&path).is_ok() {
+            changed = true;
+        }
+    }
+    // A folder that still holds something refuses.
+    fs::remove_dir(folder).is_ok() || changed
+}
+
+/// The name of the prepared folder the record's version starts from, when its release is whole.
+#[cfg(windows)]
+fn prepared_name_for(makers: &Path, maker: &Path, record: &Record) -> Option<String> {
+    let executable = PathBuf::from(&record.source.executable);
+    let files = fetch::complete_files(&maker.join(record.slot()), record.sha256)?;
+    let root = release_root(&files, &executable).ok()?;
+    let longest = prepared_longest(&root, &executable)
+        .unwrap_or(0)
+        .max(crate::engine::setup::PREPARED_MARK.len());
+    Some(prepared_name(makers, &record.version, longest))
+}
+
+/// Finishes or undoes what a kill left in one source's prepared folders. A record that is there and
+/// cannot be read now names a version nobody can tell here: its folders stay.
+#[cfg(windows)]
+fn recover_prepared(makers: &Path, maker: &Path) -> bool {
+    let record = record_in(maker);
+    if record.is_none() && has_record(maker) {
+        return false;
+    }
+    let current = record
+        .as_ref()
+        .and_then(|record| prepared_name_for(makers, maker, record));
+    let Ok(entries) = fs::read_dir(makers) else {
+        return false;
+    };
+    let mut changed = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let text = name.to_string_lossy().into_owned();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        if fetch::is_work(&name) {
+            if remove_tree(&path).is_ok() {
+                changed = true;
+            }
+            continue;
+        }
+        if let Some(kept) = text.strip_prefix(crate::engine::setup::KEEPING) {
+            let target = makers.join(kept);
+            if current.as_deref() == Some(kept) && fs::symlink_metadata(&target).is_err() {
+                if rename_in_use(&path, &target).is_ok() {
+                    changed = true;
+                }
+                continue;
+            }
+            if crate::engine::setup::clear_prepared_folder(&path).is_ok() {
+                changed = true;
+            }
+            if fs::symlink_metadata(&path).is_ok()
+                && fs::symlink_metadata(&target).is_err()
+                && rename_in_use(&path, &target).is_ok()
+            {
+                changed = true;
+            }
+            continue;
+        }
+        if current.as_deref() == Some(text.as_str()) {
+            continue;
+        }
+        if crate::engine::setup::clear_prepared_folder(&path).is_ok() {
+            changed = true;
+        }
+    }
+    fs::remove_dir(makers).is_ok() || changed
+}
+
 /// Where the folders that `tools` starts this source's versions from lie.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn prepared_folder(tools: &Path, key: Sha256) -> PathBuf {
-    tools.join(PREPARED).join(key.to_string())
+    tools.join(PREPARED).join(folder_key(key))
 }
 
 /// The program that a start of `installed` runs, below the prepared folders of `tools`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(
+        dead_code,
+        reason = "Linux's run log and Windows' tests name the prepared program; setup reports it"
+    )
+)]
 pub(crate) fn prepared_program(tools: &Path, installed: &Installed) -> PathBuf {
-    prepared_folder(tools, installed.source)
-        .join(&installed.version)
-        .join(&installed.executable)
+    let folder = prepared_folder(tools, installed.source);
+    #[cfg(windows)]
+    let version = {
+        let longest = prepared_longest(&installed.root, &installed.executable)
+            .unwrap_or(0)
+            .max(crate::engine::setup::PREPARED_MARK.len());
+        prepared_name(&folder, &installed.version, longest)
+    };
+    #[cfg(not(windows))]
+    let version = installed.version.clone();
+    folder.join(version).join(&installed.executable)
+}
+
+/// The longest relative place a prepared build folder holds for the release `root` and its
+/// `executable`: every entry below `root`, `SDL3.dll` beside the executable, and the mark.
+#[cfg(windows)]
+fn prepared_longest(root: &Path, executable: &Path) -> Option<usize> {
+    fn walk(root: &Path, folder: &Path, longest: &mut usize) -> io::Result<()> {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let path = entry.path();
+            if let Ok(place) = path.strip_prefix(root) {
+                *longest = (*longest).max(place.display().to_string().chars().count());
+            }
+            if entry.file_type()?.is_dir() {
+                walk(root, &path, longest)?;
+            }
+        }
+        Ok(())
+    }
+    let mut longest = 0usize;
+    walk(root, root, &mut longest).ok()?;
+    let parent = executable.parent().unwrap_or_else(|| Path::new(""));
+    let beside = parent.join("SDL3.dll");
+    longest = longest
+        .max(beside.display().to_string().chars().count())
+        .max(crate::engine::setup::PREPARED_MARK.len());
+    Some(longest)
+}
+
+/// The name of a build version's prepared folder below the makers folder, as [`fitting_name`] gives
+/// it for a release whose longest path has `longest` characters.
+#[cfg(windows)]
+pub(crate) fn prepared_name(makers: &Path, version: &str, longest: usize) -> String {
+    fitting_name(makers, version, 1 + longest)
+}
+
+/// The name of a build version's folder below its maker's folder, the work on it included. Nobody
+/// knows a release's longest path before its download, so the name leaves room for one as deep as
+/// larp's own.
+#[cfg(windows)]
+pub(crate) fn version_folder(maker: &Path, version: &str) -> String {
+    /// larp's deepest folder, `bin\shader-replace\nvidia-od\heap-2097152\`, with 113 characters
+    /// for a file's name.
+    const DEEPEST: usize = 155;
+    fitting_name(maker, version, r"..work\new\files\".len() + DEEPEST)
+}
+
+#[cfg(not(windows))]
+fn version_folder(_maker: &Path, version: &str) -> String {
+    version.to_owned()
+}
+
+/// A folder name for `version` below `parent`: the version, or the first digits of its SHA-256
+/// when a path that goes on for `rest` characters beside the name would reach the 260 of a Windows
+/// path.
+#[cfg(windows)]
+fn fitting_name(parent: &Path, version: &str, rest: usize) -> String {
+    const MAX_PATH: usize = 260;
+    const MOST_DIGITS: usize = 16;
+    // Fewer would soon give two versions one name.
+    const LEAST_DIGITS: usize = 6;
+    let base = parent.display().to_string().chars().count();
+    // The separator before the name, and the end no path may reach.
+    let room = MAX_PATH.saturating_sub(base + rest + 2);
+    if version.len() <= room.max(LEAST_DIGITS) {
+        return version.to_owned();
+    }
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, version.as_bytes());
+    let mut digits = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    digits.truncate(room.clamp(LEAST_DIGITS, MOST_DIGITS));
+    digits
 }
 
 /// The `tools` folder one install or removal works in, made when it is not there. On Linux it can
@@ -1182,13 +1762,16 @@ impl Place {
         setup::clear_prepared(&folder, executable, kept).map_err(|error| match error {
             SetupError::File { path, source } => InstallError::File { path, source },
             SetupError::DiskFull { path } => InstallError::DiskFull { path },
+            #[cfg(target_os = "linux")]
             SetupError::Mods(error) => refused(&folder, error),
+            #[cfg(windows)]
+            SetupError::InUse { path } => InstallError::InUse { path },
             other => on_disk(&folder, io::Error::other(other)),
         })
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Place {
     fn find(data_folder: &Path) -> Result<Self, InstallError> {
         let tools = data_folder.join(TOOLS);
@@ -1224,6 +1807,51 @@ impl Place {
     }
 }
 
+#[cfg(windows)]
+impl Place {
+    fn find(data_folder: &Path) -> Result<Self, InstallError> {
+        let tools = data_folder.join(TOOLS);
+        make_folder(&tools)?;
+        Ok(Self(tools))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "only Linux follows a link at `tools`"
+    )]
+    fn check(&self) -> Result<(), InstallError> {
+        Ok(())
+    }
+
+    /// Moves the start folders of the source's versions aside, still whole, and gives each one's
+    /// old and new place: a folder another program holds open stops the act here.
+    fn stash_prepared(&self, key: Sha256) -> Result<Vec<(PathBuf, PathBuf)>, InstallError> {
+        let folder = prepared_folder(self.path(), key);
+        setup::stash_prepared(&folder).map_err(|error| match error {
+            SetupError::File { path, source } => InstallError::File { path, source },
+            SetupError::DiskFull { path } => InstallError::DiskFull { path },
+            SetupError::InUse { path } => InstallError::InUse { path },
+            other => on_disk(&folder, io::Error::other(other)),
+        })
+    }
+
+    fn restore_prepared(&self, moved: &[(PathBuf, PathBuf)]) {
+        setup::restore_prepared(moved);
+    }
+
+    /// Deletes what [`Self::stash_prepared`] moved but what a person put there, and the source's
+    /// folder of start folders once it is empty.
+    fn drop_prepared(&self, key: Sha256, moved: Vec<(PathBuf, PathBuf)>) {
+        setup::drop_prepared(moved);
+        if let Err(_leftover) = fs::remove_dir(prepared_folder(self.path(), key)) {}
+    }
+}
+
 /// Refuses a link at `tools` into the game's files or the launcher's own folders, as a start and a
 /// change of the mods do.
 #[cfg(target_os = "linux")]
@@ -1256,7 +1884,7 @@ pub(crate) fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallE
             id: build.id.clone(),
         });
     }
-    Ok(format!("maker-{key}"))
+    Ok(format!("maker-{}", folder_key(key)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1264,6 +1892,9 @@ pub(crate) fn folder_name(build: &Build, key: Sha256) -> Result<String, InstallE
 struct Record {
     source: Source,
     version: String,
+    /// The name of its folder where that is not the version: [`version_folder`] cut it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
     published: u64,
     fraction: String,
     alternate: bool,
@@ -1311,7 +1942,7 @@ impl Record {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(RecordState::Absent),
             Err(error) => return Err(on_disk(folder, error)),
         }
-        let Some(bytes) = list::read_whole(&path, release::MAX_ANSWER + list::MAX_LIST)
+        let Some(bytes) = read_whole_in_use(&path, release::MAX_ANSWER + list::MAX_LIST)
             .map_err(|error| on_disk(&path, error))?
         else {
             return Ok(RecordState::Absent);
@@ -1331,7 +1962,7 @@ impl Record {
         if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
             return None;
         }
-        let bytes = list::read_whole(
+        let bytes = read_whole_in_use(
             &folder.join(INSTALLED),
             release::MAX_ANSWER + list::MAX_LIST,
         )
@@ -1343,12 +1974,17 @@ impl Record {
 
     fn sound(&self) -> bool {
         fetch::is_plain_name(&self.version)
+            && fetch::is_plain_name(self.folder())
             && !self.fraction.ends_with('0')
             && self.fraction.bytes().all(|byte| byte.is_ascii_digit())
     }
 
+    fn folder(&self) -> &str {
+        self.folder.as_deref().unwrap_or(&self.version)
+    }
+
     fn slot(&self) -> String {
-        fetch::build_slot(&self.version, self.alternate)
+        fetch::build_slot(self.folder(), self.alternate)
     }
 
     fn installed(&self, source: Sha256, root: PathBuf, executable: PathBuf) -> Installed {
@@ -1407,7 +2043,7 @@ fn write_record(folder: &Path, record: &Record, cancel: &Cancel) -> Result<(), I
     if cancel.is_cancelled() {
         return Err(InstallError::Cancelled);
     }
-    fs::rename(&new, &path).map_err(|source| on_disk(&path, source))?;
+    rename_in_use(&new, &path).map_err(|source| on_disk(&path, source))?;
     #[cfg(target_os = "linux")]
     File::open(folder)
         .and_then(|folder| folder.sync_all())
@@ -1438,9 +2074,9 @@ fn clear(folder: &Path, kept: &[&OsStr]) -> Result<(), InstallError> {
         }
         let path = entry.path();
         let removed = match entry.file_type() {
-            Ok(kind) if kind.is_dir() && fetch::is_work(&name) => fs::remove_dir_all(&path),
-            Ok(kind) if kind.is_dir() => fetch::remove_version(&path),
-            Ok(_) | Err(_) if name.as_encoded_bytes().starts_with(b".") => fs::remove_file(&path),
+            Ok(kind) if kind.is_dir() && fetch::is_work(&name) => remove_tree(&path),
+            Ok(kind) if kind.is_dir() => remove_version_in_use(&path),
+            Ok(_) | Err(_) if name.as_encoded_bytes().starts_with(b".") => remove_file_raw(&path),
             Ok(_) | Err(_) => Ok(()),
         };
         if let Err(source) = removed
@@ -1494,13 +2130,14 @@ fn make_folder(path: &Path) -> Result<(), InstallError> {
 }
 
 /// Removes a source's folder, which stays while a version in it holds something of the person's.
+#[cfg(not(windows))]
 fn remove_folder(path: &Path) -> Result<(), InstallError> {
     let removed = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => {
             clear(path, &[])?;
             fs::remove_dir(path)
         }
-        Ok(_) => fs::remove_dir_all(path),
+        Ok(_) => remove_tree(path),
         Err(source) => Err(source),
     };
     match removed {
@@ -1517,13 +2154,80 @@ fn remove_folder(path: &Path) -> Result<(), InstallError> {
 }
 
 fn remove_file(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_file(path) {
+    match remove_file_raw(path) {
         Err(source) if source.kind() != ErrorKind::NotFound => Err(on_disk(path, source)),
         Ok(()) | Err(_) => Ok(()),
     }
 }
 
+/// Removes a file, waiting on Windows while another program keeps it open.
+fn remove_file_raw(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(path, || fs::remove_file(path))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_file(path)
+    }
+}
+
+/// Reads a file whole, waiting on Windows while another program keeps it open.
+fn read_whole_in_use(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(path, || list::read_whole(path, limit))
+    }
+    #[cfg(not(windows))]
+    {
+        list::read_whole(path, limit)
+    }
+}
+
+/// Removes a folder and all below it, waiting on Windows while another program keeps one of its
+/// files open.
+fn remove_tree(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(path, || fs::remove_dir_all(path))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_dir_all(path)
+    }
+}
+
+/// Renames a file or folder, waiting on Windows while another program keeps it open.
+fn rename_in_use(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(from, || fs::rename(from, to))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
+/// Deletes a version entry by entry, waiting on Windows while another program keeps a file open.
+fn remove_version_in_use(version: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::engine::saves::while_in_use(version, || fetch::remove_version(version))
+    }
+    #[cfg(not(windows))]
+    {
+        fetch::remove_version(version)
+    }
+}
+
 fn on_disk(path: &Path, source: io::Error) -> InstallError {
+    #[cfg(windows)]
+    if crate::engine::saves::is_in_use(path, &source) {
+        return InstallError::InUse {
+            path: path.to_owned(),
+        };
+    }
     let path = path.to_owned();
     match source.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => InstallError::DiskFull { path },
@@ -1612,6 +2316,9 @@ pub enum InstallError {
     #[cfg(target_os = "linux")]
     #[error(transparent)]
     Tools(mods::Error),
+    /// Another program keeps a file of the build open past the wait.
+    #[error("a file is in use: {}", path.display())]
+    InUse { path: PathBuf },
     #[error("the disk is full at {}", path.display())]
     DiskFull { path: PathBuf },
     #[error("cannot use {}: {source}", path.display())]

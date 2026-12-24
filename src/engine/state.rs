@@ -328,6 +328,12 @@ impl State {
                         return Err(error);
                     }
                 };
+                // What a kill left of a build's install, update or removal is cleared or put
+                // back as the next opening of this data folder.
+                #[cfg(windows)]
+                {
+                    crate::engine::builds::recover(&self.data);
+                }
                 self.data_claim = Some(Arc::clone(&claim));
                 claim
             }

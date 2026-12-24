@@ -373,7 +373,7 @@ fn remove(version: &Path, packed: &HashSet<PathBuf>) -> io::Result<()> {
     }
     #[cfg(test)]
     fault::point()?;
-    match fs::remove_file(version.join(RECORD_FILE)) {
+    match super::remove_file_raw(&version.join(RECORD_FILE)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         Ok(()) | Err(_) => {}
     }
@@ -392,7 +392,7 @@ fn clear(files: &Path, place: &Path, packed: &HashSet<PathBuf>) -> io::Result<bo
         } else if packed.contains(&place) {
             #[cfg(test)]
             fault::point()?;
-            fs::remove_file(entry.path())?;
+            super::remove_file_raw(&entry.path())?;
         } else {
             is_empty = false;
         }
@@ -404,7 +404,7 @@ fn clear(files: &Path, place: &Path, packed: &HashSet<PathBuf>) -> io::Result<bo
 fn remove_empty(folder: &Path) -> io::Result<bool> {
     #[cfg(test)]
     fault::point()?;
-    match fs::remove_dir(folder) {
+    match super::retry_in_use(folder, || fs::remove_dir(folder)) {
         Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
         removed => removed.map(|()| true),
     }

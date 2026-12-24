@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(windows)]
 use windows::{Folder, identity};
 #[cfg(windows)]
-pub(crate) use windows::{is_in_use, while_in_use};
+pub(crate) use windows::{is_in_use, is_sharing_violation, while_in_use};
 
 #[cfg(test)]
 use super::switch::tests::safety::{Step, at};

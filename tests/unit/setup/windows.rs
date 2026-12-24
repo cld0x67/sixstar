@@ -5,18 +5,23 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::os::windows::fs::OpenOptionsExt;
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 
 use super::*;
-use crate::engine::fetch::Kind;
+use crate::engine::builds::{self, Installed, Release, Source};
+use crate::engine::fetch::{Archive, Conduct, Download, Kind, Package};
+use crate::engine::hardware::{Card, Driver, DriverId, Kind as CardKind, Maker};
 use crate::engine::launch;
-use crate::engine::list::Lists;
+use crate::engine::list::{Lists, System};
 use crate::engine::state::{Folders, Settings, Sources, State};
 use crate::engine::test_server::{Server, head, send_file};
 
@@ -114,8 +119,9 @@ impl Fixture {
     /// larp of `version` packed from `names`, and `SDL3.dll`.
     fn files(&self, version: &str, names: &[&str]) -> Files {
         Files {
-            larp: self.package(LARP_PACKAGE, version, zip(names)),
-            maker: CardMaker::Nvidia,
+            larp: Some(self.package(LARP_PACKAGE, version, zip(names))),
+            build: None,
+            maker: Some(CardMaker::Nvidia),
             sdl3: self.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"])),
         }
     }
@@ -155,6 +161,7 @@ impl Fixture {
     fn repacked(&self, changed: Part, content: &str) -> Files {
         let name = match changed {
             Part::Larp => "Larp/bin/larp.exe",
+            Part::Build => unreachable!("a repacked build is not an official package"),
             Part::ControllerSupport => "SDL3.dll",
         };
         let pack = |names: &[&str]| {
@@ -165,8 +172,9 @@ impl Fixture {
             zip_of(&files)
         };
         Files {
-            larp: self.package(LARP_PACKAGE, "v1", pack(&COMPLETE)),
-            maker: CardMaker::Nvidia,
+            larp: Some(self.package(LARP_PACKAGE, "v1", pack(&COMPLETE))),
+            build: None,
+            maker: Some(CardMaker::Nvidia),
             sdl3: self.package(SDL3_PACKAGE, "3", pack(&["SDL3.dll"])),
         }
     }
@@ -175,8 +183,15 @@ impl Fixture {
 /// The larp folder's name for `files`: the two versions, then the first 16 digits of each
 /// package's checksum.
 fn folder_name(files: &Files) -> String {
-    let [larp, sdl3] = [&files.larp, &files.sdl3].map(|package| package.sha256.to_string());
-    format!("{}+3+{}+{}", files.larp.version, &larp[..16], &sdl3[..16])
+    let official = files.larp.as_ref().expect("the official larp");
+    let larp = official.sha256.to_string();
+    let sdl3 = files.sdl3.sha256.to_string();
+    format!("{}+3+{}+{}", official.version, &larp[..16], &sdl3[..16])
+}
+
+/// The official larp's package of `files`, to change in a test.
+fn larp_mut(files: &mut Files) -> &mut Package {
+    files.larp.as_mut().expect("the official larp's package")
 }
 
 /// A version's record as Linux writes it: an OS name is `{"Unix":[bytes]}`, which this system
@@ -338,9 +353,10 @@ fn from_an_empty_data_folder_larp_and_sdl3_come_and_make_a_larp_folder_without_l
         Ready {
             larp_exe: larp.join("bin").join("larp.exe"),
             larp: larp.clone(),
-            maker: CardMaker::Nvidia,
+            maker: Some(CardMaker::Nvidia),
             saves: game.join("data"),
             caches: game.join("cache").join("larp-windows"),
+            official: true,
         }
     );
     assert_eq!(
@@ -349,7 +365,7 @@ fn from_an_empty_data_folder_larp_and_sdl3_come_and_make_a_larp_folder_without_l
             Planned {
                 part: Part::Larp,
                 version: "v1".to_owned(),
-                download: files.larp.size,
+                download: files.larp.as_ref().expect("the official larp").size,
             },
             Planned {
                 part: Part::ControllerSupport,
@@ -647,8 +663,9 @@ fn the_larp_folder_is_named_by_the_versions_and_both_checksums() {
         unpacked_size: 1,
     };
     let files = |larp: &str, sdl3: &str| Files {
-        larp: package(LARP_PACKAGE, "v1.3.1", larp),
-        maker: CardMaker::Nvidia,
+        larp: Some(package(LARP_PACKAGE, "v1.3.1", larp)),
+        build: None,
+        maker: Some(CardMaker::Nvidia),
         sdl3: package(SDL3_PACKAGE, "3.4.22", sdl3),
     };
     for (larp, sdl3, name) in [
@@ -670,7 +687,7 @@ fn the_larp_folder_is_named_by_the_versions_and_both_checksums() {
     ] {
         assert_eq!(
             prepared_larp(Path::new("data"), &files(larp, sdl3)),
-            Path::new("data/tools/.setup/larp").join(name)
+            Some(Path::new("data/tools/.setup/larp").join(name))
         );
     }
 }
@@ -731,9 +748,10 @@ fn a_changed_package_of_the_same_versions_is_the_one_that_starts() {
         ),
     ] {
         let files = Files {
-            maker,
+            maker: Some(maker),
             ..fixture.repacked(changed, content)
         };
+        let _ = &files;
         let ready = fixture.prepare(&files).0.expect(what);
         assert_eq!(ready.larp, fixture.larp_folder(&files), "{what}");
         assert_eq!(ready.maker, files.maker, "{what}");
@@ -751,7 +769,10 @@ fn a_personal_address_changes_neither_the_larp_folders_name_nor_its_proof() {
     let listed = fixture.files("v1", &COMPLETE);
     let mut personal = listed.clone();
     for (package, path) in [
-        (&mut personal.larp, "personal-larp"),
+        (
+            personal.larp.as_mut().expect("the official larp's package"),
+            "personal-larp",
+        ),
         (&mut personal.sdl3, "personal-sdl3"),
     ] {
         let mut served = fixture.served.lock().expect("the served files");
@@ -773,7 +794,10 @@ fn a_personal_address_changes_neither_the_larp_folders_name_nor_its_proof() {
     assert_eq!(asked, ["/personal-larp", "/personal-sdl3"]);
     assert_eq!(ready.larp, fixture.larp_folder(&listed));
     for files in [&personal, &listed] {
-        assert_eq!(prepared_larp(&fixture.data, files), ready.larp);
+        assert_eq!(
+            prepared_larp(&fixture.data, files).expect("the official larp"),
+            ready.larp
+        );
         assert_eq!(
             proved_larp(&fixture.data, files).as_ref(),
             Some(&ready.larp)
@@ -793,7 +817,7 @@ fn a_failed_replacement_leaves_the_larp_before_it_ready() {
     let kept = contents(&before.larp);
 
     let mut damaged = fixture.repacked(Part::Larp, "another larp");
-    damaged.larp.sha256 = sha256(b"what the list names");
+    larp_mut(&mut damaged).sha256 = sha256(b"what the list names");
     let (failed, _) = fixture.prepare(&damaged);
     assert!(
         matches!(
@@ -949,23 +973,30 @@ fn a_list_without_a_larp_for_windows_or_for_the_card_says_so() {
         |_| {},
     )
     .expect("the update thread");
+    let folder = TempDir::with_prefix("list-chosen-").expect("a folder for the test");
+    let data = folder.path();
+    let mut settings = Settings::default();
+    settings.build = Some("fast".into());
     assert_eq!(
-        Files::for_start_chosen(&updates, None, Some("fast"), &Sources::default()),
-        Err(FilesError::BuildNotInstalled { id: "fast".into() })
+        Files::for_start_chosen(&updates, None, &settings, data),
+        Err(FilesError::BuildNotInstalled {
+            id: "fast".into(),
+            name: None
+        })
     );
+    settings.build = None;
     assert_eq!(
-        Files::for_start_chosen(&updates, None, None, &Sources::default()),
+        Files::for_start_chosen(&updates, None, &settings, data),
         Err(FilesError::NoLarpForCard)
     );
     // The list's Windows releases differ by maker: a card of no maker gets none.
-    let for_card = updates.with_start(None, |list, kept| {
-        Files::from_list(list, &kept, &Sources::default())
-    });
+    let for_card = Files::for_start(&updates, None, &Sources::default());
     assert_eq!(for_card, Err(FilesError::NoLarpForCard));
     let for_windows = updates.with_start(None, |list, kept| {
         let mut list = list.clone();
         list.larp.retain(|larp| larp.system != System::Windows);
-        Files::from_list(&list, &kept, &Sources::default())
+        let files = Files::from_list(&list, &kept, &Sources::default())?;
+        files.require_official(&list)
     });
     assert_eq!(for_windows, Err(FilesError::NoLarpForWindows));
     assert_eq!(
@@ -1002,7 +1033,7 @@ fn a_cancel_ends_the_setup_within_a_second_and_the_next_call_goes_on() {
         }
     });
     let mut stalled = files;
-    stalled.larp.addresses = vec![stalling.address(&format!("{LARP_PACKAGE}-v1"))];
+    larp_mut(&mut stalled).addresses = vec![stalling.address(&format!("{LARP_PACKAGE}-v1"))];
     stalled.sdl3.addresses = vec![stalling.address(&format!("{SDL3_PACKAGE}-3"))];
     let cancel = Cancel::default();
     let mut asked = None;
@@ -1057,20 +1088,23 @@ fn no_connection_a_wrong_file_and_a_full_disk_each_have_their_reason() {
     let files = fixture.files("v1", &COMPLETE);
     let closed = SocketAddr::from(([127, 0, 0, 1], 1));
     let mut nowhere = files.clone();
-    nowhere.larp.addresses = vec![format!("http://{closed}/larp")];
+    larp_mut(&mut nowhere).addresses = vec![format!("http://{closed}/larp")];
     nowhere.sdl3.addresses = vec![format!("http://{closed}/sdl3")];
     let (offline, _) = fixture.prepare_with(closed, &nowhere, &Cancel::default());
     let Err(SetupError::Offline { missing, source }) = offline else {
         panic!("{offline:?}")
     };
-    assert_eq!(missing, files.larp.size + files.sdl3.size);
+    assert_eq!(
+        missing,
+        files.larp.as_ref().expect("the official larp").size + files.sdl3.size
+    );
     assert!(
         matches!(&source, FetchError::NoConnection { address, .. } if address.contains("127.0.0.1:1")),
         "{source:?}"
     );
 
     let mut unlike = files.clone();
-    unlike.larp.sha256 = sha256(b"another file");
+    larp_mut(&mut unlike).sha256 = sha256(b"another file");
     let (wrong, _) = fixture.prepare(&unlike);
     assert!(
         matches!(
@@ -1085,7 +1119,7 @@ fn no_connection_a_wrong_file_and_a_full_disk_each_have_their_reason() {
     );
 
     let mut huge = files;
-    huge.larp.unpacked_size = u64::MAX / 4;
+    larp_mut(&mut huge).unpacked_size = u64::MAX / 4;
     let (full, _) = fixture.prepare(&huge);
     let Err(SetupError::Fetch {
         part: Part::Larp,
@@ -1096,4 +1130,1600 @@ fn no_connection_a_wrong_file_and_a_full_disk_each_have_their_reason() {
         panic!("{full:?}")
     };
     assert!(missing > 0);
+}
+
+// ---- Signed-list builds on Windows: WB-1 to WB-7 ----
+
+const BUILT_IN: &str = include_str!("../../../src/engine/list/built-in.json");
+/// Any well-formed key: a list read as the built-in one is not checked against it.
+const LIST_KEY: &str = "RWSZwDJk0FKRKeOBNYzU5v6BJ5kQqff5l7X8W8pV6bH9y5nfC7BLWVby";
+const FAST_REPO: &str = "https://forge.example/maker/fast";
+
+/// A card of `maker` that has everything the game asks for.
+fn card(maker: Maker) -> Card {
+    Card {
+        name: "A graphics card".to_owned(),
+        maker,
+        kind: CardKind::Own,
+        video_memory: 16 << 30,
+        driver: Driver {
+            id: DriverId::Other,
+            name: "a driver".to_owned(),
+            version: "1".to_owned(),
+            number: [1, 0, 0],
+        },
+        missing: Vec::new(),
+        full_ray_tracing: true,
+        uuid: None,
+    }
+}
+
+fn build_json(
+    id: &str,
+    name: &str,
+    repository: &str,
+    executable: &str,
+    systems: &[&str],
+    makers: &[&str],
+) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "line": "A build of the test's own.",
+        "repository": repository,
+        "executable": executable,
+        "systems": systems,
+        "makers": makers,
+    })
+}
+
+/// The built-in list with these `builds`, asking no host.
+fn updates_with(folder: &Path, builds: Value) -> Updates {
+    let mut list: Value = serde_json::from_str(BUILT_IN).expect("the built-in list");
+    list["builds"] = builds;
+    let lists = Lists::open_from(folder, LIST_KEY, &list.to_string()).expect("the test list");
+    Updates::start(lists, folder, None, false, |_| {}).expect("the update thread")
+}
+
+fn listed(updates: &Updates, id: &str) -> crate::engine::list::Build {
+    updates
+        .with_lists(|lists| {
+            lists
+                .current()
+                .builds
+                .iter()
+                .find(|build| build.id == id)
+                .cloned()
+        })
+        .expect("the listed build")
+}
+
+/// A zip of `entries`, each a name and its bytes.
+fn zip_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in entries {
+        archive
+            .start_file(name.as_str(), SimpleFileOptions::default())
+            .expect("start a file");
+        archive.write_all(bytes).expect("pack a file");
+    }
+    archive.finish().expect("end the archive").into_inner()
+}
+
+fn release_of(
+    build: &crate::engine::list::Build,
+    version: &str,
+    published: u64,
+    server: &Server,
+    archive: &[u8],
+) -> Release {
+    Release {
+        version: version.to_owned(),
+        published,
+        fraction: String::new(),
+        asset: "fast.zip".to_owned(),
+        size: archive.len() as u64,
+        source: Source::of(build).key(),
+        download: Download::Single(server.address("fast.zip")),
+        sums: None,
+        archive: Archive::Zip,
+    }
+}
+
+/// Installs `entries` as `build`'s `version` from a server of its own.
+fn install_entries(
+    data: &Path,
+    build: &crate::engine::list::Build,
+    version: &str,
+    published: u64,
+    entries: &[(String, Vec<u8>)],
+) -> Installed {
+    let archive = zip_bytes(entries);
+    let server = Server::of(&archive);
+    let release = release_of(build, version, published, &server, &archive);
+    builds::install_with(
+        &Conduct::through(server.door),
+        data,
+        build,
+        &release,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("install the build")
+}
+
+/// The stand-in for larp's program, built once for this test process.
+fn probe() -> Vec<u8> {
+    static PROBE: OnceLock<Vec<u8>> = OnceLock::new();
+    PROBE
+        .get_or_init(|| {
+            let program = std::env::current_exe().expect("the test program");
+            let build = program.ancestors().nth(2).expect("the build folder");
+            let folder = build
+                .join("tmp")
+                .join(format!("windows-probe-{}", std::process::id()));
+            fs::create_dir_all(&folder).expect("make the probe's folder");
+            let out = folder.join("probe.exe");
+            let source =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/launch/windows_probe.rs");
+            let status = Command::new("rustc")
+                .args(["--edition", "2024", "-o"])
+                .arg(&out)
+                .arg(source)
+                .status()
+                .expect("start rustc");
+            assert!(status.success(), "rustc: {status}");
+            fs::read(&out).expect("read the probe")
+        })
+        .clone()
+}
+
+/// A build archive whose program is the probe, at `executable` (at the top or in a folder) inside
+/// a wrapper folder `wrapper` when it is not empty. Beside the program lie the model folders the
+/// start names and the release keeps a `D3D12` folder.
+fn probe_archive(wrapper: &str, executable: &str) -> Vec<(String, Vec<u8>)> {
+    let prefix = if wrapper.is_empty() {
+        String::new()
+    } else {
+        format!("{wrapper}/")
+    };
+    let parent = Path::new(executable)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let beside = |name: &str| {
+        if parent.as_os_str().is_empty() {
+            format!("{prefix}{name}")
+        } else {
+            format!("{prefix}{}/{name}", parent.display())
+        }
+    };
+    vec![
+        (format!("{prefix}{executable}"), probe()),
+        (beside("shader-replace/a.bin"), b"shader".to_vec()),
+        (beside("dlss/nvngx_dlss.dll"), b"dlss".to_vec()),
+        (
+            beside("fsr/amd_fidelityfx_loader_dx12.dll"),
+            b"fsr".to_vec(),
+        ),
+        (beside("D3D12/D3D12Core.dll"), b"core".to_vec()),
+        (format!("{prefix}note.txt"), b"read me".to_vec()),
+    ]
+}
+
+/// The files a start of a build uses: `installed` in larp's place, and sdl3 served by `fixture`.
+fn build_files(fixture: &Fixture, installed: Installed) -> Files {
+    let sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+    let larp = Some(fixture.package(LARP_PACKAGE, "v1.3.1", zip(&COMPLETE)));
+    Files {
+        larp,
+        build: Some(installed),
+        maker: Some(CardMaker::Nvidia),
+        sdl3,
+    }
+}
+
+/// The key of a source as it appears in a folder name on Windows.
+fn key16(build: &crate::engine::list::Build) -> String {
+    Source::of(build).key().to_string()[..16].to_owned()
+}
+
+fn short_maker(build: &crate::engine::list::Build) -> PathBuf {
+    PathBuf::from(format!("maker-{}", key16(build)))
+}
+
+fn prepared_of(data: &Path, build: &crate::engine::list::Build, version: &str) -> PathBuf {
+    data.join("tools/.setup/makers")
+        .join(key16(build))
+        .join(version)
+}
+
+fn game_exe(root: &Path) -> PathBuf {
+    let game = root.join("game-folder");
+    fs::create_dir_all(&game).expect("make the game folder");
+    let exe = game.join("game.exe");
+    fs::write(&exe, b"MZ").expect("write the game's exe");
+    exe
+}
+
+/// Runs the start's program, the probe, to its end and gives its log.
+fn run_start(start: &launch::Start) -> String {
+    fs::create_dir_all(start.log.parent().expect("the log's folder")).expect("make the logs");
+    fs::create_dir_all(&start.data_folder).expect("make the data folder");
+    let game = launch::start(start).expect("the probe starts");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !game.has_ended() {
+        assert!(Instant::now() < deadline, "the probe never ended");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let outcome = game.wait();
+    fs::read_to_string(&outcome.log).unwrap_or_default()
+}
+
+fn plan_of<'a>(ready: &'a Ready, data: &'a Path, exe: &'a Path, log: &'a Path) -> launch::Start {
+    let settings = Settings::default();
+    launch::plan(&launch::Inputs {
+        settings: &settings,
+        preset: &[],
+        ready,
+        exe,
+        data_folder: data,
+        log,
+    })
+    .expect("the launch plan")
+}
+
+/// WB-1: a Windows entry is offered for Windows alone, its system and its cards.
+#[test]
+fn a_windows_list_entry_is_chosen_for_windows_system_and_card_alone() {
+    let folder = TempDir::with_prefix("builds-wb1-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let list = json!([
+        build_json("fast", "Fast", FAST_REPO, "bin/run.exe", &["windows"], &[]),
+        build_json(
+            "lin",
+            "Linux only",
+            "https://forge.example/maker/lin",
+            "bin/run.exe",
+            &["linux"],
+            &[],
+        ),
+        build_json(
+            "amdwin",
+            "AMD only",
+            "https://forge.example/maker/amd",
+            "bin/run.exe",
+            &["windows"],
+            &["amd"],
+        ),
+    ]);
+    let updates = updates_with(&folder.path().join("config"), list);
+    let fast = listed(&updates, "fast");
+    let amdwin = listed(&updates, "amdwin");
+    let exe = vec![("bin/run.exe".to_owned(), b"run".to_vec())];
+    install_entries(&data, &fast, "v1", 1, &exe);
+    install_entries(&data, &amdwin, "v1", 1, &exe);
+
+    let choose = |id: &str, maker: Option<Maker>| {
+        let build = listed(&updates, id);
+        let mut settings = Settings::default();
+        settings.build = Some(id.to_owned());
+        settings
+            .warned_sources
+            .insert(id.to_owned(), Source::of(&build));
+        let card = maker.map(card);
+        Files::for_start_chosen(&updates, card.as_ref(), &settings, &data)
+            .map(|files| files.build.map(|installed| installed.id))
+    };
+    assert_eq!(
+        choose("fast", Some(Maker::Nvidia)),
+        Ok(Some("fast".to_owned()))
+    );
+    assert_eq!(
+        choose("fast", Some(Maker::Amd)),
+        Ok(Some("fast".to_owned()))
+    );
+    assert_eq!(choose("fast", None), Ok(Some("fast".to_owned())));
+    assert_eq!(
+        choose("amdwin", Some(Maker::Amd)),
+        Ok(Some("amdwin".to_owned()))
+    );
+    assert_eq!(
+        choose("amdwin", Some(Maker::Nvidia)),
+        Err(FilesError::BuildNotForCard {
+            name: "AMD only".to_owned(),
+            cards: builds::OtherCards::Of(vec![CardMaker::Amd]),
+        })
+    );
+    assert_eq!(
+        choose("lin", Some(Maker::Nvidia)),
+        Err(FilesError::BuildNotInstalled {
+            id: "lin".to_owned(),
+            name: None,
+        })
+    );
+}
+
+/// WB-3: without the yes to the warning nothing starts, and a changed repository, executable or
+/// series asks again.
+#[test]
+fn a_build_starts_only_after_the_yes_to_the_warning_of_its_source() {
+    let folder = TempDir::with_prefix("builds-wb3-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let list = json!([build_json(
+        "fast",
+        "Fast",
+        FAST_REPO,
+        "bin/run.exe",
+        &["windows"],
+        &[]
+    )]);
+    let updates = updates_with(&folder.path().join("config"), list.clone());
+    let fast = listed(&updates, "fast");
+    install_entries(
+        &data,
+        &fast,
+        "v1",
+        1,
+        &[("bin/run.exe".to_owned(), b"run".to_vec())],
+    );
+    let mut settings = Settings::default();
+    settings.build = Some("fast".to_owned());
+    // No yes yet: the build cannot start.
+    assert_eq!(
+        Files::for_start_chosen(&updates, Some(&card(Maker::Nvidia)), &settings, &data)
+            .map(|files| files.build),
+        Err(FilesError::BuildNotInstalled {
+            id: "fast".to_owned(),
+            name: Some("Fast".to_owned()),
+        })
+    );
+    // Confirm the source: it starts.
+    settings
+        .warned_sources
+        .insert("fast".to_owned(), Source::of(&fast));
+    assert_eq!(
+        Files::for_start_chosen(&updates, Some(&card(Maker::Nvidia)), &settings, &data)
+            .expect("the confirmed build")
+            .build
+            .map(|installed| installed.id),
+        Some("fast".to_owned())
+    );
+    // A new repository, executable or series tag selector is another source: its question comes
+    // again for each.
+    for (repository, executable, series) in [
+        ("https://forge.example/maker/fast-2", "bin/run.exe", None),
+        (FAST_REPO, "bin/other.exe", None),
+        (FAST_REPO, "bin/run.exe", Some("series-")),
+    ] {
+        let mut changed = list.clone();
+        changed[0]["repository"] = json!(repository);
+        changed[0]["executable"] = json!(executable);
+        if let Some(series) = series {
+            changed[0]["tag_prefix"] = json!(series);
+        }
+        // The list must offer the same executable's install; only the source the warning was
+        // given for changes here.
+        let updates = updates_with(&folder.path().join("config-changed"), changed);
+        assert_eq!(
+            Files::for_start_chosen(&updates, Some(&card(Maker::Nvidia)), &settings, &data)
+                .map(|files| files.build),
+            Err(FilesError::BuildNotInstalled {
+                id: "fast".to_owned(),
+                name: Some("Fast".to_owned()),
+            }),
+            "{repository} {executable} {series:?}"
+        );
+    }
+}
+
+/// WB-2: a build at each layout is installed, prepared with hard links or copies and the list's
+/// `SDL3.dll` beside its program, and started, Stop ending it and a second start refused.
+#[test]
+fn a_build_at_each_layout_is_installed_prepared_and_started() {
+    let layouts = [
+        ("flat top", "", "run.exe"),
+        ("flat bin", "", "bin/run.exe"),
+        ("wrapper top", "Fast", "run.exe"),
+        ("wrapper bin", "Fast", "bin/run.exe"),
+    ];
+    for (what, wrapper, executable) in layouts {
+        let folder = TempDir::with_prefix("builds-wb2-").expect("a folder");
+        let data = folder.path().join("data");
+        fs::create_dir_all(&data).expect("make the data folder");
+        let updates = updates_with(
+            &folder.path().join("config"),
+            json!([build_json(
+                "fast",
+                "Fast",
+                FAST_REPO,
+                executable,
+                &["windows"],
+                &[]
+            )]),
+        );
+        let build = listed(&updates, "fast");
+        let installed =
+            install_entries(&data, &build, "v1", 1, &probe_archive(wrapper, executable));
+        let release_root = installed.root.clone();
+        let fixture = Fixture::new();
+        let files = build_files(&fixture, installed);
+        let mut events = Vec::new();
+        let ready = prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |event| events.push(event),
+        )
+        .unwrap_or_else(|error| panic!("{what}: {error}"));
+        let prepared = prepared_of(&data, &build, "v1");
+        assert_eq!(ready.larp, prepared, "{what}");
+        assert_eq!(ready.larp_exe, prepared.join(executable), "{what}");
+        assert_eq!(ready.saves, data.join("game/data"), "{what}");
+        assert_eq!(
+            ready.caches,
+            data.join("game/cache/build-66617374-windows"),
+            "{what}"
+        );
+        assert!(!ready.official, "{what}");
+        let built = listing(&prepared);
+        let parent = Path::new(executable)
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        let beside = |name: &str| {
+            if parent.as_os_str().is_empty() {
+                name.to_owned()
+            } else {
+                format!("bin/{name}")
+            }
+        };
+        let mut expected: Vec<(String, bool)> = vec![
+            (".sixstar-prepared".to_owned(), false),
+            ("note.txt".to_owned(), false),
+        ];
+        if !parent.as_os_str().is_empty() {
+            expected.push(("bin".to_owned(), true));
+        }
+        for (folder, file) in [
+            ("D3D12", "D3D12/D3D12Core.dll"),
+            ("dlss", "dlss/nvngx_dlss.dll"),
+            ("fsr", "fsr/amd_fidelityfx_loader_dx12.dll"),
+            ("shader-replace", "shader-replace/a.bin"),
+        ] {
+            expected.push((beside(folder), true));
+            expected.push((beside(file), false));
+        }
+        expected.push((executable.to_owned(), false));
+        expected.push((beside("SDL3.dll"), false));
+        expected.sort();
+        assert_eq!(built, expected, "{what}: {built:?}");
+        assert_eq!(
+            fs::read(prepared.join(executable)).expect("the probe"),
+            probe(),
+            "{what}"
+        );
+        assert_eq!(
+            fs::read(prepared.join(beside("SDL3.dll"))).expect("SDL3.dll"),
+            b"SDL3.dll",
+            "{what}"
+        );
+        // The installed release keeps every byte it had.
+        assert_eq!(
+            fs::read(release_root.join(executable)).expect("the release's program"),
+            probe(),
+            "{what}"
+        );
+        let Some(Event::Plan(plan)) = events.first() else {
+            panic!("{what}: no plan first")
+        };
+        assert_eq!(
+            plan.iter().map(|planned| planned.part).collect::<Vec<_>>(),
+            [Part::Build, Part::ControllerSupport],
+            "{what}"
+        );
+        assert_eq!(plan[0].download, 0, "{what}");
+        assert!(
+            events.contains(&Event::Preparing { part: Part::Build }),
+            "{what}: {events:?}"
+        );
+        assert!(
+            events.contains(&Event::Done { part: Part::Build }),
+            "{what}: {events:?}"
+        );
+        // Preparing again downloads nothing and keeps what a person put there.
+        let log_copy = prepared.join("logs/play.log");
+        fs::create_dir_all(log_copy.parent().expect("the logs")).expect("make the logs");
+        fs::write(&log_copy, "a run").expect("write a copy of the log");
+        let again = prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &files,
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("the second setup");
+        assert_eq!(again, ready, "{what}");
+        assert_eq!(
+            fs::read_to_string(&log_copy).expect("the person's log"),
+            "a run",
+            "{what}"
+        );
+
+        let exe = game_exe(folder.path());
+        let log = data.join("logs/run.log");
+        let start = plan_of(&ready, &data, &exe, &log);
+        assert_eq!(start.program, ready.larp_exe, "{what}");
+        assert_eq!(start.folder, prepared, "{what}");
+        assert_eq!(
+            start.arguments,
+            [
+                std::ffi::OsString::from("run"),
+                exe.clone().into_os_string(),
+                std::ffi::OsString::from("--execute"),
+            ],
+            "{what}"
+        );
+        let var = |name: &str| {
+            start
+                .variables
+                .get(&std::ffi::OsString::from(name))
+                .and_then(|value| value.to_str())
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            var("LARP_DATA_DIR"),
+            Some(ready.saves.display().to_string()),
+            "{what}"
+        );
+        assert_eq!(
+            var("LARP_CACHE_DIR"),
+            Some(ready.caches.display().to_string()),
+            "{what}"
+        );
+        for (name, folder) in [
+            ("LARP_SHADER_REPLACE", "shader-replace"),
+            ("LARP_DLSS_PATH", "dlss"),
+            ("LARP_FSR_PATH", "fsr"),
+        ] {
+            assert_eq!(
+                var(name),
+                Some(
+                    Path::new(ready.larp_exe.parent().expect("the program's folder"))
+                        .join(folder)
+                        .display()
+                        .to_string()
+                ),
+                "{what}: {name}"
+            );
+        }
+        assert_eq!(var("LARP_TRAINER"), Some("1".to_owned()), "{what}");
+        assert_eq!(var("LARP_D3D12_DRED"), None, "{what}");
+
+        // A build's own card maker asks for no official package variable; the official larp's
+        // Intel switch stays with it.
+        let mut build_ready = ready;
+        build_ready.maker = Some(CardMaker::Intel);
+        let start_intel = plan_of(&build_ready, &data, &exe, &log);
+        assert_eq!(
+            start_intel
+                .variables
+                .get(&std::ffi::OsString::from("LARP_D3D12_DRED")),
+            None,
+            "{what}"
+        );
+
+        let said = run_start(&start);
+        assert!(said.contains("probe started"), "{what}: {said}");
+        assert!(
+            said.contains(&format!("argument {}", exe.display())),
+            "{what}: {said}"
+        );
+        assert_eq!(
+            crate::engine::saves::Build::chosen(&files, &updates),
+            crate::engine::saves::Build {
+                id: Some("fast".to_owned()),
+                name: "Fast".to_owned(),
+                version: "v1".to_owned(),
+                repository: None,
+            },
+            "{what}: the log names the build"
+        );
+    }
+}
+
+/// Stop ends a build's probe and a second start is refused.
+#[test]
+fn a_builds_start_stops_and_refuses_a_second_start() {
+    let folder = TempDir::with_prefix("builds-wb2-stop-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let installed = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let fixture = Fixture::new();
+    let files = build_files(&fixture, installed);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare the build");
+    let exe = game_exe(folder.path());
+    let sleep = exe.with_file_name("game sleep.exe");
+    fs::write(&sleep, b"MZ").expect("write the sleeping game");
+    let log = data.join("logs/run.log");
+    fs::create_dir_all(log.parent().expect("the logs")).expect("make the logs");
+    let start = plan_of(&ready, &data, &sleep, &log);
+    let game = launch::start(&start).expect("the probe starts");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("probe started")
+    {
+        assert!(Instant::now() < deadline, "the probe never started");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(launch::is_running(&data).expect("the game lock"));
+    assert!(matches!(
+        launch::start(&start),
+        Err(launch::StartError::AlreadyRunning)
+    ));
+    game.stop().expect("stop the build");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !game.has_ended() {
+        assert!(Instant::now() < deadline, "the build's probe still runs");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let outcome = game.wait();
+    assert_eq!(
+        outcome.ending.verdict,
+        crate::engine::watch::Verdict::Stopped
+    );
+    assert!(!launch::is_running(&data).expect("the game lock"));
+    let copied = outcome
+        .larp_log
+        .expect("the copy of the log in the build's folder");
+    assert!(copied.starts_with(&ready.larp), "{}", copied.display());
+}
+
+/// WB-4: an update that is cancelled, or one whose file another program holds open, leaves the
+/// version before whole and starting; one held for a moment is waited for.
+#[test]
+fn an_update_that_fails_or_finds_a_file_held_keeps_the_old_build_starting() {
+    let folder = TempDir::with_prefix("builds-wb4-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let v1 = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let fixture = Fixture::new();
+    let mut files = build_files(&fixture, v1);
+    let old = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare v1");
+    let exe = game_exe(folder.path());
+    let log = data.join("logs/run.log");
+    // Every start plans afresh: the first writes the game's settings, which an earlier plan
+    // would no longer find as it read them.
+    let old_start = || plan_of(&old, &data, &exe, &log);
+    // The old build starts before any update.
+    assert!(run_start(&old_start()).contains("probe started"));
+    let old_exe = old.larp_exe.clone();
+
+    // A cancelled update leaves the old version and its prepared folder whole.
+    let v2_archive = zip_bytes(&probe_archive("", "run.exe"));
+    let server = Server::of(&v2_archive);
+    let v2 = release_of(&build, "v2", 2, &server, &v2_archive);
+    let cancel = Cancel::default();
+    let stopped = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &cancel,
+        &mut |progress| {
+            if progress.step == crate::engine::fetch::Step::Downloading && progress.done > 0 {
+                cancel.cancel();
+            }
+        },
+    );
+    assert!(
+        matches!(stopped, Err(builds::InstallError::Cancelled)),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        builds::installed(&data, &build).map(|found| found.version),
+        Some("v1".to_owned())
+    );
+    assert_eq!(fs::read(&old_exe).expect("the old program"), probe());
+    assert!(run_start(&old_start()).contains("probe started"));
+
+    // A file another program holds open: the record itself.
+    let record = data
+        .join("tools")
+        .join(short_maker(&build))
+        .join(".installed.json");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&record)
+        .expect("hold the record open");
+    // The wait lasts about a second (while_in_use's patience), hence this test's length.
+    let refused = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&refused, Err(builds::InstallError::InUse { .. })),
+        "{refused:?}"
+    );
+    assert!(refused.unwrap_err().to_string().contains("in use"));
+    // The same hold makes the record unreadable rather than absent: Play and REMOVE name the
+    // file in use, and the build still counts as installed.
+    let mut chosen = Settings::default();
+    chosen.build = Some("fast".to_owned());
+    chosen
+        .warned_sources
+        .insert("fast".to_owned(), Source::of(&build));
+    assert!(
+        matches!(
+            Files::for_start_chosen(&updates, Some(&card(Maker::Nvidia)), &chosen, &data),
+            Err(FilesError::InUse { .. })
+        ),
+        "Play names the file in use"
+    );
+    assert!(matches!(
+        builds::installed_state(&data, &build),
+        Err(builds::UnreadableInstalled::InUse { .. })
+    ));
+    assert!(
+        matches!(
+            builds::remove_in(&data, &build),
+            Err(builds::InstallError::InUse { .. })
+        ),
+        "REMOVE names the file in use"
+    );
+    drop(held);
+    assert_eq!(
+        builds::installed(&data, &build).map(|found| found.version),
+        Some("v1".to_owned())
+    );
+    fs::read(&old_exe).expect("the old prepared program stays");
+    assert!(run_start(&old_start()).contains("probe started"));
+
+    // A copy of the log held inside the old prepared folder: the update waits, and stays refused
+    // before anything changes while the copy is open.
+    let log_copy = old.larp.join("logs/play.log");
+    fs::create_dir_all(log_copy.parent().expect("the logs")).expect("make the logs");
+    fs::write(&log_copy, "a copy").expect("write the copy");
+    let copy = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&log_copy)
+        .expect("hold the copy open");
+    let refused = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&refused, Err(builds::InstallError::InUse { .. })),
+        "{refused:?}"
+    );
+    drop(copy);
+    assert_eq!(
+        builds::installed(&data, &build).map(|found| found.version),
+        Some("v1".to_owned())
+    );
+    fs::read(&old_exe).expect("the old prepared program stays");
+    assert!(run_start(&old_start()).contains("probe started"));
+    fs::remove_file(&log_copy).expect("remove the copy");
+
+    // Held for a moment: the update waits it out and lands.
+    let record = data
+        .join("tools")
+        .join(short_maker(&build))
+        .join(".installed.json");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&record)
+        .expect("hold the record open");
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    let installed = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the update waits for the held file");
+    releaser.join().expect("the releaser");
+    assert_eq!(installed.version, "v2");
+    files.build = Some(installed);
+    let new = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare v2");
+    assert_ne!(new.larp, old.larp);
+    let new_start = plan_of(&new, &data, &exe, &log);
+    assert!(run_start(&new_start).contains("probe started"));
+}
+
+/// An update waits out a file another program holds for a moment inside the old prepared
+/// folder, as it waits for the record, and then lands.
+#[test]
+fn an_update_waits_for_a_file_held_for_a_moment_in_the_prepared_folder() {
+    let folder = TempDir::with_prefix("builds-moment-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let v1 = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let fixture = Fixture::new();
+    let files = build_files(&fixture, v1);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare v1");
+    let log_copy = ready.larp.join("logs/mine.log");
+    fs::create_dir_all(log_copy.parent().expect("the logs")).expect("make the logs");
+    fs::write(&log_copy, "a copy").expect("write the copy");
+    let copy = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&log_copy)
+        .expect("hold the copy open");
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        drop(copy);
+    });
+    let v2_archive = zip_bytes(&probe_archive("", "run.exe"));
+    let server = Server::of(&v2_archive);
+    let v2 = release_of(&build, "v2", 2, &server, &v2_archive);
+    // The wait lasts only while the copy is held, hence this test's length.
+    let updated = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the update waits for the held prepared file");
+    releaser.join().expect("the releaser");
+    assert_eq!(updated.version, "v2");
+    assert_eq!(
+        fs::read_to_string(&log_copy).expect("the person's log stays"),
+        "a copy"
+    );
+}
+
+/// WB-5: the official larp's folder, record and cache keep every byte after a build is installed,
+/// prepared, started, updated and removed.
+#[test]
+fn the_official_larps_folder_record_and_cache_stay_unchanged() {
+    let fixture = Fixture::new();
+    let data = fixture.data.clone();
+    let root = data.parent().expect("the fixture's folder").to_owned();
+    let official = fixture.files("v1", &COMPLETE);
+    let official_ready = fixture
+        .prepare(&official)
+        .0
+        .expect("prepare the official larp");
+    assert!(official_ready.official);
+    let cache_file = official_ready.caches.join("official.bin");
+    fs::write(&cache_file, "an official cache").expect("write into the official cache");
+    let packages = data.join("tools").join(LARP_PACKAGE);
+    let official_packages = (contents(&packages), listing(&packages));
+    let official_prepared = (
+        contents(&official_ready.larp),
+        listing(&official_ready.larp),
+    );
+    let official_cache = (
+        contents(&official_ready.caches),
+        listing(&official_ready.caches),
+    );
+
+    let updates = updates_with(
+        &root.join("builds-config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let v1 = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let files = build_files(&fixture, v1);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare the build");
+    let exe = game_exe(&root);
+    let log = data.join("logs/run.log");
+    let start = plan_of(&ready, &data, &exe, &log);
+    assert!(run_start(&start).contains("probe started"));
+    let v2_archive = zip_bytes(&probe_archive("", "run.exe"));
+    let server = Server::of(&v2_archive);
+    let v2 = release_of(&build, "v2", 2, &server, &v2_archive);
+    let updated = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("update the build");
+    let mut files = files;
+    files.build = Some(updated);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare the updated build");
+    let start = plan_of(&ready, &data, &exe, &log);
+    assert!(run_start(&start).contains("probe started"));
+    builds::remove_in(&data, &build).expect("remove the build");
+    assert!(!data.join("tools").join(short_maker(&build)).exists());
+    assert!(
+        !data
+            .join("tools/.setup/makers")
+            .join(key16(&build))
+            .exists()
+    );
+
+    assert_eq!((contents(&packages), listing(&packages)), official_packages);
+    assert_eq!(
+        (
+            contents(&official_ready.larp),
+            listing(&official_ready.larp)
+        ),
+        official_prepared
+    );
+    assert_eq!(
+        (
+            contents(&official_ready.caches),
+            listing(&official_ready.caches)
+        ),
+        official_cache
+    );
+    assert_eq!(
+        fs::read(&cache_file).expect("the official cache file"),
+        b"an official cache"
+    );
+    // The official start still names its own folder and cache.
+    let official_files = fixture.files("v1", &COMPLETE);
+    let again = fixture
+        .prepare(&official_files)
+        .0
+        .expect("prepare the official larp again");
+    assert_eq!(again, official_ready);
+}
+
+/// A chosen build needs no official larp for its card: a card the list names none for still
+/// chooses, prepares and starts it.
+#[test]
+fn a_chosen_build_is_prepared_and_started_with_no_larp_for_its_card() {
+    let folder = TempDir::with_prefix("builds-nolark-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let installed = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let mut settings = Settings::default();
+    settings.build = Some("fast".to_owned());
+    settings
+        .warned_sources
+        .insert("fast".to_owned(), Source::of(&build));
+    let mut files = Files::for_start_chosen(&updates, None, &settings, &data)
+        .expect("the chosen build needs no larp for the card");
+    assert_eq!(files.build, Some(installed));
+    assert!(files.larp.is_none());
+    assert!(files.maker.is_none());
+    let fixture = Fixture::new();
+    files.sdl3 = fixture.package(SDL3_PACKAGE, "3", zip(&["SDL3.dll"]));
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare without a larp for the card");
+    assert_eq!(ready.larp, prepared_of(&data, &build, "v1"));
+    assert_eq!(ready.maker, None);
+    assert!(!ready.official);
+    let exe = game_exe(folder.path());
+    let log = data.join("logs/run.log");
+    let start = plan_of(&ready, &data, &exe, &log);
+    assert!(run_start(&start).contains("probe started"));
+}
+
+/// A release file another program took out of the prepared folder is mended on the next start,
+/// and what a person put into it stays.
+#[test]
+fn a_prepared_build_mends_a_missing_release_file_and_keeps_a_persons_files() {
+    let folder = TempDir::with_prefix("builds-mend-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "bin/run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let installed = install_entries(&data, &build, "v1", 1, &probe_archive("", "bin/run.exe"));
+    let fixture = Fixture::new();
+    let files = build_files(&fixture, installed);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare");
+    let prepared = ready.larp;
+    let log_copy = prepared.join("logs/play.log");
+    fs::create_dir_all(log_copy.parent().expect("the logs")).expect("make the logs");
+    fs::write(&log_copy, "a run").expect("write the person's log");
+    let note = prepared.join("notes/mine.txt");
+    fs::create_dir_all(note.parent().expect("the notes")).expect("make the notes");
+    fs::write(&note, "mine").expect("write the person's note");
+    let lost = prepared.join("bin/D3D12/D3D12Core.dll");
+    fs::remove_file(&lost).expect("take a release file away");
+    let again = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("the mended setup");
+    assert_eq!(again.larp, prepared);
+    assert_eq!(fs::read(&lost).expect("the release file back"), b"core");
+    assert_eq!(
+        fs::read_to_string(&log_copy).expect("the person's log"),
+        "a run"
+    );
+    assert_eq!(
+        fs::read_to_string(&note).expect("the person's note"),
+        "mine"
+    );
+    let exe = game_exe(folder.path());
+    let start = plan_of(&again, &data, &exe, &data.join("logs/run.log"));
+    assert!(run_start(&start).contains("probe started"));
+}
+
+/// A person's own files in the build's release and in its prepared folder outlive an update
+/// and a removal, as they do on Linux.
+#[test]
+fn a_persons_files_in_a_build_outlive_an_update_and_a_removal() {
+    let folder = TempDir::with_prefix("builds-own-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let v1 = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let fixture = Fixture::new();
+    let mut files = build_files(&fixture, v1);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare v1");
+    let old_prepared = ready.larp;
+    let log_copy = old_prepared.join("logs/mine.log");
+    fs::create_dir_all(log_copy.parent().expect("the logs")).expect("make the logs");
+    fs::write(&log_copy, "a run").expect("write the person's log");
+    let maker = data.join("tools").join(short_maker(&build));
+    let own = maker.join("v1/files/bin/mods/own.asi");
+    fs::create_dir_all(own.parent().expect("the mods")).expect("make the mods");
+    fs::write(&own, "own").expect("write the person's mod");
+
+    let v2_archive = zip_bytes(&probe_archive("", "run.exe"));
+    let server = Server::of(&v2_archive);
+    let v2 = release_of(&build, "v2", 2, &server, &v2_archive);
+    let updated = builds::install_with(
+        &Conduct::through(server.door),
+        &data,
+        &build,
+        &v2,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("update to v2");
+    assert_eq!(updated.version, "v2");
+    // The old prepared folder keeps the person's log and none of the release's files.
+    assert_eq!(fs::read_to_string(&log_copy).expect("the log"), "a run");
+    assert!(!old_prepared.join("run.exe").exists());
+    assert!(!old_prepared.join(".sixstar-prepared").exists());
+    // The old release keeps the person's mod and lost the maker's program.
+    assert_eq!(fs::read_to_string(&own).expect("the mod"), "own");
+    assert!(!maker.join("v1/files/run.exe").exists());
+
+    files.build = Some(updated);
+    let new = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare v2");
+    assert_eq!(new.larp, prepared_of(&data, &build, "v2"));
+    assert_eq!(
+        fs::read(new.larp.join("run.exe")).expect("the probe"),
+        probe()
+    );
+
+    builds::remove_in(&data, &build).expect("remove");
+    assert_eq!(builds::installed(&data, &build), None);
+    assert!(!new.larp.exists());
+    assert_eq!(
+        fs::read_to_string(&log_copy).expect("the log stays"),
+        "a run"
+    );
+    assert_eq!(fs::read_to_string(&own).expect("the mod stays"), "own");
+    assert!(!old_prepared.join("run.exe").exists());
+}
+
+/// A removal that finds a file of the live version held open stays refused with the record and
+/// every file as they were, for a normal slot and for `next@<version>` alike.
+#[test]
+fn a_removal_that_finds_a_file_held_leaves_the_build_whole() {
+    for alternate in [false, true] {
+        let folder = TempDir::with_prefix("builds-remove-held-").expect("a folder");
+        let data = folder.path().join("data");
+        fs::create_dir_all(&data).expect("make the data folder");
+        let updates = updates_with(
+            &folder.path().join("config"),
+            json!([build_json(
+                "fast",
+                "Fast",
+                FAST_REPO,
+                "run.exe",
+                &["windows"],
+                &[]
+            )]),
+        );
+        let build = listed(&updates, "fast");
+        install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+        let maker = data.join("tools").join(short_maker(&build));
+        if alternate {
+            let mut second = probe_archive("", "run.exe");
+            second.push(("extra.txt".to_owned(), b"two".to_vec()));
+            let alt = install_entries(&data, &build, "v1", 2, &second);
+            assert_eq!(alt.version, "v1");
+        }
+        let slot = if alternate {
+            maker.join(".next@v1")
+        } else {
+            maker.join("v1")
+        };
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(slot.join("files/run.exe"))
+            .expect("hold the release file");
+        // The wait lasts about a second (while_in_use's patience), hence this test's length.
+        let refused = builds::remove_in(&data, &build);
+        assert!(
+            matches!(&refused, Err(builds::InstallError::InUse { .. })),
+            "{alternate}: {refused:?}"
+        );
+        drop(held);
+        assert_eq!(
+            builds::installed(&data, &build).map(|found| found.version),
+            Some("v1".to_owned()),
+            "{alternate}"
+        );
+        assert!(maker.join(".installed.json").is_file(), "{alternate}");
+        assert!(slot.join("files/run.exe").is_file(), "{alternate}");
+        assert!(slot.join("record.json").is_file(), "{alternate}");
+        builds::remove_in(&data, &build).expect("the removal once it is free");
+        assert_eq!(builds::installed(&data, &build), None, "{alternate}");
+        assert!(!maker.exists(), "{alternate}");
+    }
+}
+
+/// A kill during an update leaves what the next opening puts back and clears; a kill after a
+/// removal's record went leaves what it finishes.
+#[test]
+fn a_kill_leftover_of_an_update_or_a_removal_is_cleared_at_the_next_opening() {
+    let folder = TempDir::with_prefix("builds-kill-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates_with(
+        &folder.path().join("config"),
+        json!([build_json(
+            "fast",
+            "Fast",
+            FAST_REPO,
+            "run.exe",
+            &["windows"],
+            &[]
+        )]),
+    );
+    let build = listed(&updates, "fast");
+    let v1 = install_entries(&data, &build, "v1", 1, &probe_archive("", "run.exe"));
+    let fixture = Fixture::new();
+    let files = build_files(&fixture, v1);
+    let ready = prepare_with(
+        &Conduct::through(fixture.server.door),
+        &data,
+        &files,
+        &Cancel::default(),
+        &mut |_| {},
+    )
+    .expect("prepare v1");
+    let maker = data.join("tools").join(short_maker(&build));
+    let prepared_key = data.join("tools/.setup/makers").join(key16(&build));
+    let kept = prepared_key.join(".keeping-v1");
+    fs::rename(&ready.larp, &kept).expect("set the prepared folder aside");
+    let work = maker.join(".v2.work");
+    fs::create_dir_all(work.join("new/files")).expect("make the work");
+    fs::write(maker.join(".installed.json.new"), b"{").expect("half a record");
+    assert!(builds::recover(&data));
+    assert_eq!(ready.larp, prepared_of(&data, &build, "v1"));
+    assert!(!kept.exists());
+    assert!(!work.exists());
+    assert!(!maker.join(".installed.json.new").exists());
+    assert_eq!(
+        builds::installed(&data, &build).map(|found| found.version),
+        Some("v1".to_owned())
+    );
+    let exe = game_exe(folder.path());
+    let start = plan_of(&ready, &data, &exe, &data.join("logs/run.log"));
+    assert!(run_start(&start).contains("probe started"));
+
+    let own = maker.join("v1/files/bin/mods/own.asi");
+    fs::create_dir_all(own.parent().expect("the mods")).expect("make the mods");
+    fs::write(&own, "own").expect("write the person's mod");
+    fs::remove_file(maker.join(".installed.json")).expect("take the record away");
+    fs::rename(maker.join("v1"), maker.join(".removing-v1")).expect("move the version aside");
+    assert!(builds::recover(&data));
+    assert_eq!(builds::installed(&data, &build), None);
+    assert!(!maker.join(".removing-v1").exists());
+    assert!(!maker.join("v1/files/run.exe").exists());
+    assert_eq!(fs::read_to_string(&own).expect("the mod stays"), "own");
+    assert!(!prepared_key.exists(), "the prepared folder went too");
+}
+
+/// Claiming a data folder, as the window and every command do, clears what a kill left.
+#[test]
+fn opening_the_data_folder_clears_what_a_kill_left() {
+    let folder = TempDir::with_prefix("builds-open-").expect("a folder");
+    let root = folder.path();
+    let (config, data) = (root.join("config"), root.join("data"));
+    let game = root.join("game");
+    fs::create_dir_all(&game).expect("make the game folder");
+    let exe = game.join("game.exe");
+    fs::write(&exe, b"MZ").expect("write the game's exe");
+    let source: Sha256 = [0xab; 32].into();
+    let key = builds::folder_key(source);
+    let work = data
+        .join("tools")
+        .join(format!("maker-{key}"))
+        .join(".v1.work");
+    fs::create_dir_all(work.join("new/files")).expect("make the work");
+    let mut state = State::open(Folders { config, data }).expect("open the folders");
+    state.settings_mut().game_folder = Some(game);
+    state.settings_mut().game_exe = Some(exe);
+    state.judge().expect("judge the data folder");
+    assert!(!work.exists(), "the next opening cleared the work");
+}
+
+/// WB-6: the longest path of a prepared build, for a user name of 20 characters, a tag of 40
+/// characters and larp's deepest folder with a long shader file name, stays below the 260
+/// characters of a Windows path: the version's folder name is cut as the checksum digits are.
+#[test]
+fn the_longest_prepared_build_path_is_under_260_characters() {
+    let user = "abcdefghij0123456789";
+    assert_eq!(user.chars().count(), 20);
+    let source: Sha256 = [0xab; 32].into();
+    let tools = PathBuf::from(format!(r"C:\Users\{user}\AppData\Local\sixstar\tools"));
+    let version = "v2.0.0-hotfix.1-alpha-beta-20261224-rc01";
+    assert_eq!(version.chars().count(), 40);
+    let makers = builds::prepared_folder(&tools, source);
+    // `bin\shader-replace\nvidia-od\heap-2097152\` is larp's deepest folder; the file name here is
+    // 100 characters, longer than its shader files.
+    let deepest = format!(
+        "bin\\shader-replace\\nvidia-od\\heap-2097152\\{}.compute.dxil",
+        "a".repeat(100)
+    );
+    let longest_relative = deepest.chars().count();
+    assert_eq!(longest_relative, 155);
+    let name = builds::prepared_name(&makers, version, longest_relative);
+    assert_ne!(name, version, "the long tag is cut");
+    assert!(
+        name.chars().count() <= 14,
+        "{} characters for the cut folder name",
+        name.chars().count()
+    );
+    assert!(name.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let prepared = makers.join(&name);
+    let longest = prepared.join(&deepest);
+    let length = longest.display().to_string().chars().count();
+    assert_eq!(
+        makers
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::len),
+        Some(16)
+    );
+    let folder =
+        crate::engine::builds::folder_name(&listed_build_with_executable("bin/larp.exe"), source)
+            .expect("the folder name");
+    assert_eq!(folder.len(), "maker-".len() + 16);
+    assert!(
+        length < 260,
+        "{length} characters for {}",
+        longest.display()
+    );
+    // A tag that fits keeps its own name.
+    assert_eq!(
+        builds::prepared_name(&makers, "V4.8.1", longest_relative),
+        "V4.8.1"
+    );
+    // The program's own place and its SDL3.dll beside it stay under the same limit, from the
+    // release folder as it lies on the disk.
+    let release = tempfile::tempdir().expect("a release folder");
+    let deepest_path = release.path().join(&deepest);
+    fs::create_dir_all(deepest_path.parent().expect("the deepest folder")).expect("make it");
+    fs::write(&deepest_path, b"shader").expect("write the deep shader");
+    fs::create_dir_all(release.path().join("bin")).expect("make bin");
+    fs::write(release.path().join("bin/larp.exe"), b"MZ").expect("write the program");
+    let built = builds::Installed {
+        source,
+        sha256: [0xcd; 32].into(),
+        id: "fast".to_owned(),
+        version: version.to_owned(),
+        published: 1,
+        fraction: String::new(),
+        root: release.path().to_owned(),
+        executable: PathBuf::from("bin/larp.exe"),
+        damaged: false,
+    };
+    let exe = builds::prepared_program(&tools, &built);
+    assert_eq!(exe, prepared.join("bin/larp.exe"));
+    assert!(exe.display().to_string().chars().count() < 260);
+    // The same file while the download is unpacked, and in the version installed anew beside
+    // another of its tag.
+    let maker = tools.join(folder);
+    let name = builds::version_folder(&maker, version);
+    for place in [
+        format!(".{name}.work\\new\\files"),
+        format!(".next@{name}\\files"),
+    ] {
+        let path = maker.join(place).join(&deepest);
+        let length = path.display().to_string().chars().count();
+        assert!(length < 260, "{length} characters for {}", path.display());
+    }
+    assert_eq!(builds::version_folder(&maker, "V4.8.1"), "V4.8.1");
+}
+
+/// A build whose tag is cut in the name of its folder is found by the next start, updated and
+/// removed like any other.
+#[test]
+fn a_build_with_a_long_tag_is_installed_updated_and_removed() {
+    let folder = TempDir::with_prefix("builds-tag-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let build = listed_build_with_executable("run.exe");
+    let maker = data.join("tools").join(short_maker(&build));
+    let fixture = Fixture::new();
+    for (published, number) in [(1, "1"), (2, "2")] {
+        let tag = format!("v{number}-{}", "a".repeat(87));
+        assert_eq!(tag.len(), 90);
+        let entries = [("run.exe".to_owned(), number.as_bytes().to_vec())];
+        install_entries(&data, &build, &tag, published, &entries);
+        assert!(!maker.join(&tag).exists(), "the long tag is cut");
+        let installed = builds::installed(&data, &build).expect("the installed build");
+        assert_eq!(installed.version, tag);
+        let ready = prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &build_files(&fixture, installed),
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("prepare the build");
+        assert_eq!(
+            fs::read_to_string(&ready.larp_exe).expect("the program"),
+            number
+        );
+    }
+    builds::remove_in(&data, &build).expect("remove the build");
+    assert!(!maker.exists());
+    assert!(
+        !data
+            .join("tools/.setup/makers")
+            .join(key16(&build))
+            .exists()
+    );
+}
+
+/// A kill right after a damaged build was installed anew leaves the folder prepared from the
+/// damaged files aside: the next opening puts it back, and the next start takes the new files.
+#[test]
+fn a_damaged_build_installed_anew_never_starts_the_damaged_files() {
+    let folder = TempDir::with_prefix("builds-damaged-").expect("a folder");
+    let data = folder.path().join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let build = listed_build_with_executable("run.exe");
+    let entries = [("run.exe".to_owned(), b"whole".to_vec())];
+    let fixture = Fixture::new();
+    let prepared = |installed: Installed| {
+        prepare_with(
+            &Conduct::through(fixture.server.door),
+            &data,
+            &build_files(&fixture, installed),
+            &Cancel::default(),
+            &mut |_| {},
+        )
+        .expect("prepare the build")
+    };
+    let first = install_entries(&data, &build, "v1", 1, &entries);
+    let program = first.root.join("run.exe");
+    let ready = prepared(first);
+    for path in [&program, &ready.larp_exe] {
+        fs::write(path, b"damaged").expect("damage the program");
+    }
+    assert!(builds::installed(&data, &build).is_some_and(|installed| installed.damaged));
+
+    let aside = folder.path().join("aside");
+    fs::rename(&ready.larp, &aside).expect("take the prepared folder away");
+    let again = install_entries(&data, &build, "v1", 1, &entries);
+    assert!(!again.damaged);
+    let makers = data.join("tools/.setup/makers").join(key16(&build));
+    fs::create_dir_all(&makers).expect("make the prepared folders");
+    fs::rename(&aside, makers.join(".keeping-v1")).expect("leave it as a kill does");
+    assert!(builds::recover(&data));
+    let after = prepared(again);
+    assert_eq!(after, ready);
+    assert_eq!(
+        fs::read_to_string(&after.larp_exe).expect("the program"),
+        "whole"
+    );
+}
+
+/// Opening a data folder that Linux also uses leaves Linux's builds, the download it did not
+/// finish and the folders its versions start from as they are.
+#[test]
+fn opening_a_data_folder_used_by_linux_too_leaves_linuxs_builds() {
+    let folder = TempDir::with_prefix("builds-linux-").expect("a folder");
+    let data = folder.path().join("data");
+    let key = "ab".repeat(32);
+    for file in [
+        format!("maker-{key}/.v2.work/download"),
+        format!("maker-{key}/.installed.json.new"),
+        format!("maker-{key}/v1/files/run.exe"),
+        format!(".setup/makers/{key}/.v1.work/run.exe"),
+        format!(".setup/makers/{key}/v1/run.exe"),
+    ] {
+        let path = data.join("tools").join(file);
+        fs::create_dir_all(path.parent().expect("a folder")).expect("make the folder");
+        fs::write(path, b"linux").expect("write a file of Linux's");
+    }
+    let tree = |name: &str| listing(&data.join("tools").join(name));
+    let (maker, setup) = (format!("maker-{key}"), ".setup");
+    let before = (tree(&maker), tree(setup));
+    assert!(!builds::recover(&data));
+    assert_eq!((tree(&maker), tree(setup)), before);
+}
+
+fn listed_build_with_executable(executable: &str) -> crate::engine::list::Build {
+    crate::engine::list::Build {
+        id: "fast".to_owned(),
+        name: "Fast".to_owned(),
+        line: String::new(),
+        repository: FAST_REPO.to_owned(),
+        executable: executable.to_owned(),
+        tag_prefix: None,
+        archive_name: None,
+        archive_parts: None,
+        systems: vec![System::Windows],
+        makers: Vec::new(),
+        not_makers: Vec::new(),
+    }
 }

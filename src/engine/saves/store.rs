@@ -384,7 +384,7 @@ fn held(error: &io::Error) -> bool {
 
 #[cfg(windows)]
 fn sharing_violation(error: &io::Error) -> bool {
-    super::tree::is_in_use(error)
+    super::tree::is_sharing_violation(error)
 }
 
 #[cfg(not(windows))]

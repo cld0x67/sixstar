@@ -620,7 +620,9 @@ fn same_version_other_source_cannot_use_or_remove_the_previous_bytes() {
     assert_eq!(installed(&data, &b), None);
     assert_eq!(installed(&data, &a), Some(first.clone()));
     assert_eq!(forge.server.starts(), [0, 0, 0, 0]);
-    let folder = data.join("tools").join(format!("maker-{}", after.source));
+    let folder = data
+        .join("tools")
+        .join(maker_folder(&after.source.to_string()));
     let blocked = folder.join(".installed.json.new");
     fs::create_dir_all(&blocked).unwrap();
     assert!(matches!(
@@ -690,7 +692,10 @@ fn a_partial_archive_resumes_only_for_the_same_source_and_address() {
             }
         });
         assert!(matches!(result, Err(InstallError::Cancelled)));
-        let partial = data.join(format!("tools/maker-{}/.v1.work/download", old.source));
+        let partial = data
+            .join("tools")
+            .join(maker_folder(&old.source.to_string()))
+            .join(".v1.work/download");
         assert_eq!(fs::read(&partial).unwrap(), &first[..cut]);
         assert_eq!(installed(&data, &a), None);
         let resume = !change_repo && !change_url;
@@ -775,7 +780,9 @@ fn reinstalling_the_same_tag_publishes_the_record_and_its_whole_payload_together
     let previous = serve(&forge, &entry, "v1", OLD, &first);
     let before = install_from(&data, &forge, &entry, &previous, &mut |_| {}).unwrap();
     let original = prepared(&data, &entry);
-    let folder = data.join(format!("tools/maker-{}", previous.source));
+    let folder = data
+        .join("tools")
+        .join(maker_folder(&previous.source.to_string()));
     let record = fs::read(folder.join(INSTALLED)).unwrap();
     let intact = || {
         for _ in 0..2 {
@@ -1033,7 +1040,9 @@ fn a_persons_files_in_a_release_stay_when_that_release_goes() {
             install_from(&data, &forge, &entry, &found, &mut |_| {}).unwrap()
         };
         let first = install("v1", OLD);
-        let maker = data.join(format!("tools/maker-{}", first.source));
+        let maker = data
+            .join("tools")
+            .join(maker_folder(&first.source.to_string()));
         let record = maker.join("v1/record.json");
         let mut files = vec![
             ("bin/mods/own.asi", "own"),
@@ -1137,7 +1146,9 @@ fn a_release_goes_by_its_record_whatever_comes_between_two_steps() {
                     install_from(&data, &forge, &entry, &found, &mut |_| {})
                 };
                 let first = install("v1", OLD, &maker_files).unwrap();
-                let maker = data.join(format!("tools/maker-{}", first.source));
+                let maker = data
+                    .join("tools")
+                    .join(maker_folder(&first.source.to_string()));
                 let (version, going, files) = match case {
                     "update" => ("v2", "v1", &maker_files[..]),
                     "again" => ("v1", "v1", &maker_files[..]),
@@ -1354,7 +1365,7 @@ fn a_linked_tools_folder_keeps_an_install_and_a_removal_where_they_began() {
     let old = serve(&forge, &entry, "v1", OLD, &zip_of(&[(EXE, b"old", false)]));
     let before = install_from(&data, &forge, &entry, &old, &mut |_| {}).unwrap();
     assert_eq!(installed(&data, &entry), Some(before.clone()));
-    let folder = place.join(format!("maker-{}", old.source));
+    let folder = place.join(maker_folder(&old.source.to_string()));
     let files = folder.join("v1/files").join(EXE);
     assert_eq!(fs::read(&files).unwrap(), b"old");
     assert_eq!(fs::read(prepared(&data, &entry)).unwrap(), b"old");
@@ -1419,7 +1430,8 @@ fn a_record_that_proves_no_installation_is_replaced_by_a_fresh_install() {
     let data = Scratch::new("record");
     good(&data);
     let path = data
-        .join(format!("tools/maker-{}", release.source))
+        .join("tools")
+        .join(maker_folder(&release.source.to_string()))
         .join(INSTALLED);
     let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let with = |pointer: &str, value: Value| {

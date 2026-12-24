@@ -602,13 +602,20 @@ struct Download {
     complete: bool,
 }
 
-/// Every package the first Play downloads on Windows: larp's package and `SDL3.dll`.
+/// Every package the first Play downloads on Windows: larp's package and `SDL3.dll`, without larp's
+/// official release in the place of a chosen build.
 #[cfg(windows)]
 fn packages(files: &Files) -> Vec<(setup::Part, &fetch::Package)> {
-    vec![
-        (setup::Part::Larp, &files.larp),
-        (setup::Part::ControllerSupport, &files.sdl3),
-    ]
+    let Files {
+        larp, build, sdl3, ..
+    } = files;
+    let mut packages = vec![(setup::Part::ControllerSupport, sdl3)];
+    if build.is_none()
+        && let Some(larp) = larp
+    {
+        packages.insert(0, (setup::Part::Larp, larp));
+    }
+    packages
 }
 
 /// Every package the first Play downloads for `files`, by the part of the setup it is. An
@@ -1138,7 +1145,6 @@ enum Lost {
 #[derive(Default)]
 struct Gotten {
     /// The name of the build that starts in larp's place, which its step shows.
-    #[cfg(target_os = "linux")]
     build: String,
     steps: Vec<(setup::Part, Step)>,
     /// The bytes of the plan still to download, and of them how many each part has.
@@ -1168,7 +1174,6 @@ impl Gotten {
                     .into_iter()
                     .map(|planned| {
                         let name = match planned.part {
-                            #[cfg(target_os = "linux")]
                             setup::Part::Build => words::build_step(&self.build, &planned.version),
                             part => words::part_name(part, &planned.version),
                         };
@@ -2039,7 +2044,6 @@ impl Worker {
         let sender = self.sender.clone();
         // The card of the last check picks larp's release, whose size the space is judged on.
         let card = self.known_card.clone();
-        #[cfg(target_os = "linux")]
         let card = if self.more.build.is_some() {
             self.current_build_card().cloned()
         } else {
@@ -2692,7 +2696,6 @@ impl Worker {
             }
         };
         let getting = Gotten {
-            #[cfg(target_os = "linux")]
             build: files.build.as_ref().map_or_else(String::new, |build| {
                 self.larp_build_name(build, data.path())
             }),
@@ -2802,38 +2805,41 @@ impl Worker {
             .map(|applied| applied.setting.clone())
             .collect();
         #[cfg(target_os = "linux")]
-        let (larp, report_larp, official, proton) = {
-            // The one the start uses, which the lists may put in place of the saved one.
-            let proton = match &files.proton {
-                setup::Proton::Installed(path) => folder_name(path),
-                setup::Proton::Download(package) => package.version.clone(),
-            };
-            let data = self.data_folder().unwrap_or_default();
-            match &files.build {
-                Some(build) => {
-                    let name = self.larp_build_name(build, &data);
-                    let larp = format!("{name} {}", build.version);
-                    // The copied report leaves the link out: a larp from a repository is named by
-                    // its version and marked as not the official release there.
-                    let report_larp = if engine_builds::is_repository_larp(build) {
-                        // PLACEHOLDER(copy): the larp's name in the copied crash report, for a
-                        // larp from a person's repository.
-                        format!("{} (not the official release)", build.version)
-                    } else {
-                        larp.clone()
-                    };
-                    (larp, report_larp, false, proton)
-                }
-                None => {
-                    let version = files.larp.version.clone();
-                    (version.clone(), version, true, proton)
-                }
-            }
+        // The one the start uses, which the lists may put in place of the saved one.
+        let proton = match &files.proton {
+            setup::Proton::Installed(path) => folder_name(path),
+            setup::Proton::Download(package) => package.version.clone(),
         };
         #[cfg(windows)]
-        let (larp, report_larp, official, proton) = {
-            let version = files.larp.version.clone();
-            (version.clone(), version, true, "none".to_owned())
+        let proton = "none".to_owned();
+        let data = self.data_folder().unwrap_or_default();
+        let (larp, report_larp, official) = match &files.build {
+            Some(build) => {
+                let name = self.larp_build_name(build, &data);
+                let larp = format!("{name} {}", build.version);
+                // The copied report leaves the link out: a larp from a repository is named by its
+                // version and marked as not the official release there.
+                let report_larp = if engine_builds::is_repository_larp(build) {
+                    // PLACEHOLDER(copy): the larp's name in the copied crash report, for a larp
+                    // from a person's repository.
+                    format!("{} (not the official release)", build.version)
+                } else {
+                    larp.clone()
+                };
+                (larp, report_larp, false)
+            }
+            None => {
+                #[cfg(target_os = "linux")]
+                let version = files.larp.version.clone();
+                #[cfg(windows)]
+                let version = files
+                    .larp
+                    .as_ref()
+                    .expect("an official start has larp's package")
+                    .version
+                    .clone();
+                (version.clone(), version, true)
+            }
         };
         let run = crash::Run {
             larp,
@@ -2850,7 +2856,7 @@ impl Worker {
 
     /// The files the game starts from with these settings: the chosen build's, the link's larp in
     /// larp's place, or larp's official ones, all by the one rule every start reads.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn start_files(
         &self,
         updates: &Updates,
@@ -2863,17 +2869,6 @@ impl Worker {
             self.known_card.as_ref()
         };
         engine_builds::start_files(updates, card, settings, data_folder)
-    }
-
-    /// As [`Self::start_files`] on Windows, where a larp from a repository cannot start yet.
-    #[cfg(windows)]
-    fn start_files(
-        &self,
-        updates: &Updates,
-        settings: &Settings,
-        data_folder: &Path,
-    ) -> Result<Files, engine_builds::StartError> {
-        engine_builds::start_files(updates, self.known_card.as_ref(), settings, data_folder)
     }
 
     /// Says why a job did not begin or did not end well: beside Play for the game, beside its own
@@ -3326,7 +3321,10 @@ impl Worker {
         let updates = self.updates.as_ref()?;
         let files =
             engine_builds::start_files(updates, Some(&card), &self.more, &data_folder).ok()?;
-        let official = setup::prepared_larp(&data_folder, &files)
+        if files.build.is_some() {
+            return None;
+        }
+        let official = setup::prepared_larp(&data_folder, &files)?
             .join("bin")
             .join("larp.exe");
         (*larp_exe == official).then_some(HeapFix {
@@ -4761,7 +4759,14 @@ impl Worker {
             }
             words::start_error(&error, self.parts.home.as_deref())
         });
+        #[cfg(windows)]
+        let passed = verdict.is_ok();
         self.judged = Some((judgement, verdict));
+        // What judging claimed may be what a killed build act left: look at the builds again.
+        #[cfg(windows)]
+        if passed {
+            self.look_at_builds();
+        }
     }
 
     /// The mark of a card nobody played the game with on Linux, from the card the last report
