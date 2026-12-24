@@ -2,7 +2,7 @@
 //! to write over newer choices. A question carries both its view generation and the receipt.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use super::{Cause, Message, Worker, deliver, words};
@@ -76,7 +76,7 @@ pub(super) struct Work {
     blocked: Option<String>,
     pub(super) notice: Option<String>,
     backups: Vec<Backup>,
-    pending: Vec<(u64, DataFolder, thread::JoinHandle<()>)>,
+    pending: Vec<(u64, DataFolder, Option<thread::JoinHandle<()>>)>,
     game: Option<(Context, u32)>,
 }
 
@@ -106,11 +106,15 @@ pub(super) struct Answer {
     /// at larp's files again before Play starts with them. A plain backup changes no file the
     /// start reads.
     moved_files: bool,
+    /// The game, build and data folder the job ran for: what its answer settles on the disk stays
+    /// theirs whatever the window shows when it arrives.
+    context: Option<Context>,
 }
 
 struct Job {
     data: DataFolder,
     settings: Settings,
+    context: Option<Context>,
     updates: Option<Arc<Updates>>,
     card: Option<Card>,
     title: Option<u32>,
@@ -132,6 +136,7 @@ impl Job {
                 self.action,
                 SaveAction::Backup | SaveAction::Refresh | SaveAction::Automatic(_)
             ),
+            context: self.context,
         }
     }
 
@@ -362,10 +367,35 @@ impl Worker {
             .find(|data| data.is_at(chosen))
     }
 
+    /// Joins every saves job under way, keeping each pending until its answer is taken.
     pub(super) fn finish_saves(&mut self) {
-        for (_, _, thread) in self.saves.pending.drain(..) {
-            if let Err(panic) = thread.join() {
+        for (_, _, thread) in &mut self.saves.pending {
+            if let Some(thread) = thread.take()
+                && let Err(panic) = thread.join()
+            {
                 std::panic::resume_unwind(panic);
+            }
+        }
+    }
+
+    /// The window closed with saves work under way: waits for each job, takes its answer and
+    /// applies it, so a switch of the save set the person asked for is finished instead of half
+    /// done.
+    pub(super) fn finish_saves_on_close(&mut self, receiver: &mpsc::Receiver<Message>) {
+        let mut waiting: Vec<(u64, DataFolder)> = std::mem::take(&mut self.saves.pending)
+            .into_iter()
+            .map(|(number, data, _)| (number, data))
+            .collect();
+        while !waiting.is_empty() {
+            match receiver.recv() {
+                Ok(Message::Saves(number, answer)) => {
+                    if let Some(at) = waiting.iter().position(|(pending, _)| *pending == number) {
+                        let (_, data) = waiting.swap_remove(at);
+                        self.take_saves_answer(number, &data, *answer);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
             }
         }
     }
@@ -539,6 +569,7 @@ impl Worker {
     }
 
     fn start_saves(&mut self, action: SaveAction) {
+        let context = self.saves.context.clone();
         let Some(state) = self.state.as_mut() else {
             return;
         };
@@ -562,6 +593,7 @@ impl Worker {
         let job = Job {
             data: data.clone(),
             settings: state.settings().clone(),
+            context,
             title: self.saves.title,
             updates: self.updates.clone(),
             card: self.known_card.clone(),
@@ -584,7 +616,7 @@ impl Worker {
         match thread::Builder::new().name("saves".into()).spawn(move || {
             deliver(&sender, Message::Saves(number, Box::new(job.run())));
         }) {
-            Ok(thread) => self.saves.pending.push((number, data, thread)),
+            Ok(thread) => self.saves.pending.push((number, data, Some(thread))),
             Err(error) => {
                 self.log("the saves thread", &error);
                 self.saves_failed(words::FAULT.to_owned());
@@ -607,10 +639,30 @@ impl Worker {
             return;
         };
         let (_, data, thread) = self.saves.pending.swap_remove(at);
-        if let Err(panic) = thread.join() {
+        if let Some(thread) = thread
+            && let Err(panic) = thread.join()
+        {
             std::panic::resume_unwind(panic);
         }
-        if number != self.saves.request || self.saves.context != self.save_context() {
+        self.take_saves_answer(number, &data, answer);
+    }
+
+    /// Applies the answer of the job `number` for `data` once its thread ended.
+    fn take_saves_answer(&mut self, number: u64, data: &DataFolder, answer: Answer) {
+        let current = number == self.saves.request && self.saves.context == self.save_context();
+        if !current {
+            // A save job that already changed the disk keeps what it settled for the game, build
+            // and data folder it ran for, whatever the window shows by then.
+            if answer.moved_files
+                || matches!(&answer.result, Ok((_, inventory)) if inventory.recovery.is_some())
+            {
+                self.files_moved();
+            }
+            if answer.choice
+                && let Ok((saves, _)) = &answer.result
+            {
+                self.remember_saves_choice(saves.is_private(), saves.id(), data, &answer);
+            }
             return;
         }
         if self.saves.writing {
@@ -725,6 +777,34 @@ impl Worker {
             self.saves.notice = answer.notice;
         }
         self.screen.saves.notice.clone_from(&self.saves.notice);
+    }
+
+    /// Records on the settings the save-set choice a job settled for the game, build and data
+    /// folder `data` names, even once the window shows another: the files moved, and the side they
+    /// belong to is that game's, build's and data folder's.
+    fn remember_saves_choice(
+        &mut self,
+        private: bool,
+        title: u32,
+        data: &DataFolder,
+        answer: &Answer,
+    ) {
+        let Some(context) = answer.context.as_ref() else {
+            return;
+        };
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let mut next = state.settings().clone();
+        next.choose_saves(data.path(), title, context.build.as_deref(), private);
+        let previous = std::mem::replace(state.settings_mut(), next);
+        if let Err(error) = state.save() {
+            *state.settings_mut() = previous;
+            self.log("saving the choice of saves", &error);
+            self.saves.notice = Some(NOT_SAVED.into());
+        } else {
+            self.more.clone_from(state.settings());
+        }
     }
 
     pub(super) fn starting_game(&mut self, title: u32) -> bool {

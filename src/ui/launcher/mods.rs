@@ -12,7 +12,7 @@ use crate::engine::list::Mod;
 use crate::engine::mods::{self, Error, Installed, ListedKey, Selection, Store};
 use crate::engine::state::{DataFolder, State};
 use crate::ui::portal::PortalError;
-use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModWarning, Mods, Page};
+use crate::ui::screen::{BuildWork, Choice, ModAction, ModCard, ModTyping, ModWarning, Mods, Page};
 use crate::ui::words;
 
 use super::{Kind, Message, Worker, deliver, progress_shown};
@@ -42,6 +42,11 @@ enum Step {
     Inspecting(Cancel),
     Warning(Selection),
     Failed(String),
+    /// The chooser did not open: the box to type the path stands in its place, with the reason.
+    Typing {
+        choice: Choice,
+        why: String,
+    },
 }
 
 struct Work {
@@ -70,7 +75,8 @@ fn problem_key(listed: Option<&ListedKey>, key: &str) -> Option<ProblemKey> {
 
 pub(super) enum Reply {
     Chosen(i32, Result<Option<PathBuf>, PortalError>),
-    Inspected(i32, Result<Selection, Error>),
+    /// The inspected selection, or the sentence a person sees when the path cannot be used.
+    Inspected(i32, Result<Selection, String>),
     Progress(fetch::Progress),
     Changed(Result<Store, Error>),
 }
@@ -311,6 +317,7 @@ impl Worker {
             status: self.mods_unavailable(),
             request: library.selection.as_ref().map(|request| request.number),
             warning: None,
+            typing: None,
         };
         // PLACEHOLDER(copy): progress before a local mod has a card.
         if let Some(request) = &library.selection {
@@ -323,6 +330,12 @@ impl Worker {
                         request: request.number,
                         name: chosen.name().to_owned(),
                         count: chosen.count(),
+                    });
+                }
+                Step::Typing { choice, why } => {
+                    shown.typing = Some(ModTyping {
+                        folder: *choice == Choice::ModFolder,
+                        why: why.clone(),
                     });
                 }
             }
@@ -348,6 +361,14 @@ impl Worker {
             return;
         }
         if self.screen.page != Page::Mods {
+            return;
+        }
+        if let ModAction::Typed(path) = &action {
+            self.mod_typed(path.clone());
+            return;
+        }
+        if matches!(&action, ModAction::StopTyping) {
+            self.discard_mod();
             return;
         }
         if let ModAction::Cancel(key) = &action {
@@ -409,8 +430,36 @@ impl Worker {
                 self.change_installed(key, |item| Change::Enable(item, on))
             }
             ModAction::Remove(key) => self.change_installed(key, Change::Remove),
-            ModAction::Cancel(_) | ModAction::Discard(_) | ModAction::Confirm(_) => {}
+            ModAction::Cancel(_)
+            | ModAction::Discard(_)
+            | ModAction::Confirm(_)
+            | ModAction::Typed(_)
+            | ModAction::StopTyping => {}
         }
+    }
+
+    /// Inspects the path the person typed in place of the chooser that did not open.
+    fn mod_typed(&mut self, path: PathBuf) {
+        let Some(Request {
+            number,
+            step: Step::Typing { choice, .. },
+        }) = self.library.selection.take()
+        else {
+            return;
+        };
+        self.inspect_mod(number, choice == Choice::ModFolder, path);
+    }
+
+    fn inspect_mod(&mut self, number: i32, folder: bool, path: PathBuf) {
+        let cancel = Cancel::default();
+        self.library.selection = Some(Request {
+            number,
+            step: Step::Inspecting(cancel.clone()),
+        });
+        self.mod_thread(move |sender| {
+            let answer = inspect_mod_path(&path, folder, &cancel);
+            deliver(&sender, Message::Mod(Reply::Inspected(number, answer)));
+        });
     }
 
     fn change_installed(&mut self, key: String, make: impl FnOnce(Installed) -> Change) {
@@ -429,6 +478,7 @@ impl Worker {
         if self.choosing || number <= self.library.last_request {
             return;
         }
+        self.forget_kept_play();
         self.library.last_request = number;
         self.library.problem = None;
         self.library.selection = Some(Request {
@@ -468,32 +518,22 @@ impl Worker {
                 if number != *current {
                     return;
                 }
-                let folder = *choice == Choice::ModFolder;
+                let choice = *choice;
+                let folder = choice == Choice::ModFolder;
                 match result {
                     Ok(None) => self.discard_mod(),
                     Err(error) => {
                         if !matches!(error, PortalError::NotAFile(_)) {
                             self.log("the mod chooser", &error);
                         }
-                        // PLACEHOLDER(copy): no fallback to a pasted address.
-                        let problem = "The file chooser couldn't open a local mod.".to_owned();
+                        // No chooser opened: the box takes the path to type, as Play and Folders do.
+                        let why = self.unopened_chooser(&error);
                         self.library.selection = Some(Request {
                             number,
-                            step: Step::Failed(problem),
+                            step: Step::Typing { choice, why },
                         });
                     }
-                    Ok(Some(path)) => {
-                        let cancel = Cancel::default();
-                        self.library.selection = Some(Request {
-                            number,
-                            step: Step::Inspecting(cancel.clone()),
-                        });
-                        self.mod_thread(move |sender| {
-                            let answer = past_links(&path)
-                                .and_then(|path| mods::inspect_kind(&path, Some(folder), &cancel));
-                            deliver(&sender, Message::Mod(Reply::Inspected(number, answer)));
-                        });
-                    }
+                    Ok(Some(path)) => self.inspect_mod(number, folder, path),
                 }
             }
             Reply::Inspected(number, result) => {
@@ -509,9 +549,9 @@ impl Worker {
                 }
                 let step = match result {
                     Ok(selection) => Step::Warning(selection),
-                    Err(error) => {
-                        self.log("inspecting the mod", &error);
-                        Step::Failed(words::mod_error(&error))
+                    Err(sentence) => {
+                        self.log("inspecting the mod", &sentence);
+                        Step::Failed(sentence)
                     }
                 };
                 self.library.selection = Some(Request { number, step });
@@ -651,6 +691,44 @@ impl Worker {
                 }
             }
         }
+    }
+}
+
+/// Inspects a chosen or typed mod path as a FILE or FOLDER, with the sentence a person sees when
+/// it cannot be used.
+fn inspect_mod_path(path: &Path, folder: bool, cancel: &Cancel) -> Result<Selection, String> {
+    if !path.is_absolute() {
+        return Err(words::MOD_FULL_PATH.to_owned());
+    }
+    let path = past_links(path).map_err(|error| inspect_error(&error, folder))?;
+    // The kind is checked before the files, which report a swapped kind only as a change.
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if (metadata.is_dir() && !folder) || (metadata.is_file() && folder) => {
+            return Err(words::mod_wrong_kind(folder));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(mod_missing(folder));
+        }
+        Ok(_) | Err(_) => {}
+    }
+    mods::inspect_kind(&path, Some(folder), cancel).map_err(|error| inspect_error(&error, folder))
+}
+
+/// The sentence of an inspection that could not use the path.
+fn inspect_error(error: &Error, folder: bool) -> String {
+    if let Error::File(cause) = error
+        && cause.kind() == std::io::ErrorKind::NotFound
+    {
+        return mod_missing(folder);
+    }
+    words::mod_error(error)
+}
+
+fn mod_missing(folder: bool) -> String {
+    if folder {
+        words::MOD_FOLDER_MISSING.to_owned()
+    } else {
+        words::MOD_FILE_MISSING.to_owned()
     }
 }
 

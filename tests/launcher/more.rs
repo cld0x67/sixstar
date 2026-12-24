@@ -268,6 +268,111 @@ fn back_to_recommended_judges_the_default_data_folder_and_uses_it() {
     assert_eq!(shown.stage, Stage::Ready);
 }
 
+/// In a Folders section that scrolls, BACK TO RECOMMENDED acts before the box hands over what was
+/// typed: the reset stands, and the folder it dropped does not come back.
+#[test]
+fn back_to_recommended_drops_a_folder_typed_after_it() {
+    {
+        let home = Home::new("recommended-before-typed-extra");
+        let shots = home.root.join("shots");
+        let music = home.root.join("music");
+        for folder in [&shots, &music] {
+            fs::create_dir_all(folder).expect("create the folder");
+        }
+        let mut kept = Settings::default();
+        kept.extra_folders = vec![ExtraFolder::new(shots, false)];
+        keep(&home, &kept);
+        let mut run = Run::start(&home, &FakeCheck::default());
+        checked(&mut run);
+        run.handle(Event::AddExtraFolder);
+        run.until("the box", |screen| {
+            screen
+                .more
+                .folders
+                .typing
+                .as_ref()
+                .is_some_and(|(folder, _)| *folder == FolderBox::Extra)
+        });
+        run.handle(Event::Recommended(Section::Folders));
+        run.handle(Event::TypedFolder(FolderBox::Extra, music));
+        run.handle(Event::Allow(Access::Network, true));
+        let shown = run.until("the switch moved", |screen| {
+            screen.allowed.contains(&Access::Network)
+        });
+        assert_eq!(shown.more.folders.extra, [], "the typed folder came back");
+        assert_eq!(home.settings().extra_folders, []);
+    }
+    {
+        let home = Home::new("recommended-before-typed-data");
+        let chosen = home.root.join("chosen");
+        let other = home.root.join("other");
+        for folder in [&chosen, &other] {
+            fs::create_dir_all(folder).expect("create the folder");
+        }
+        let mut kept = Settings::default();
+        kept.data_folder = Some(chosen.clone());
+        keep(&home, &kept);
+        let mut run = Run::start(&home, &FakeCheck::default());
+        run.until("the chosen data folder", |screen| {
+            screen.more.folders.data_folder.as_ref() == Some(&chosen)
+        });
+        run.handle(Event::ChooseDataFolder);
+        run.until("the box", |screen| {
+            screen
+                .more
+                .folders
+                .typing
+                .as_ref()
+                .is_some_and(|(folder, _)| *folder == FolderBox::Data)
+        });
+        run.handle(Event::Recommended(Section::Folders));
+        run.handle(Event::TypedFolder(FolderBox::Data, other));
+        run.handle(Event::Allow(Access::Network, true));
+        let shown = run.until("the switch moved", |screen| {
+            screen.allowed.contains(&Access::Network)
+        });
+        assert_eq!(shown.more.folders.data_folder, Some(home.folders().data));
+        assert_eq!(home.settings().data_folder, None);
+    }
+}
+
+/// An extra folder typed with `..` is the folder it leads to, not a path to refuse.
+#[test]
+fn an_extra_folder_typed_with_parent_dirs_is_the_folder_it_leads_to() {
+    let home = Home::new("extra-dotdot");
+    let shots = home.root.join("shots");
+    fs::create_dir_all(&shots).expect("create the folder");
+    let mut kept = Settings::default();
+    kept.game_folder = Some(home.game_folder("my-game"));
+    kept.game_exe = Some(home.exe("my-game/game.exe"));
+    keep(&home, &kept);
+    let mut run = Run::start(&home, &FakeCheck::default());
+    let ready = run.until("ready", |screen| screen.stage == Stage::Ready);
+    assert_eq!(ready.more.folders.extra, []);
+    run.handle(Event::AddExtraFolder);
+    run.until("the box", |screen| {
+        screen
+            .more
+            .folders
+            .typing
+            .as_ref()
+            .is_some_and(|(folder, _)| *folder == FolderBox::Extra)
+    });
+    let typed = home.root.join("around/../shots");
+    run.handle(Event::TypedFolder(FolderBox::Extra, typed));
+    let shown = run.until("the extra folder judged", |screen| {
+        screen.more.folders.extra.len() == 1
+            && (screen.stage == Stage::Ready || screen.more.folders.extra[0].problem.is_some())
+    });
+    assert_eq!(shown.more.folders.extra[0].path, shots);
+    assert_eq!(shown.more.folders.extra[0].problem, None);
+    assert_eq!(shown.more.folders.typing, None);
+    assert_eq!(
+        home.settings().extra_folders,
+        [ExtraFolder::new(shots, false)]
+    );
+}
+
 /// Asks for the desktop's window with `event` until it opens: one opens at a time, so a choice
 /// asked for while the last one is still being taken in opens nothing.
 fn choose_until_asked(run: &Run, event: &Event, asked: &std::sync::mpsc::Receiver<Asked>) -> Asked {
