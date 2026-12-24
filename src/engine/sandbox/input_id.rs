@@ -51,6 +51,20 @@ const WELL_KNOWN_KEYBOARD_KEYS: [usize; 10] = [29, 58, 69, 110, 113, 140, 144, 1
 const KEYBOARD_MASK: usize = 0xffff_fffe;
 const BUS_I2C: u16 = 0x18;
 
+/// The keys that write something, as rows of a first key and the one after the last (linux 7.3
+/// `include/uapi/linux/input-event-codes.h`): a keyboard's main block and number pad, further keys
+/// of the number pad, the keys of Korean and Japanese keyboards, currency signs, braille dots and
+/// a phone's digits. The arrow and media keys, which some pads have, are none.
+const WRITING_KEYS: [(usize, usize); 7] = [
+    (1, 99),
+    (117, 119),
+    (121, 125),
+    (179, 181),
+    (0x1b2, 0x1b4),
+    (0x1f1, 0x1fb),
+    (0x200, 0x210),
+];
+
 /// The marks udev's `input_id` builtin sets for a device from the kernel's description.
 #[expect(
     clippy::struct_excessive_bools,
@@ -134,6 +148,27 @@ impl Description {
             props: Bits::parse(props)?,
             bustype,
         })
+    }
+
+    /// Whether this description shows a gamepad without a word from udev: it is sorted so, and the
+    /// device can neither type nor point. The sort alone does not say that: it takes a device for a
+    /// keyboard only when that has each of the keys 1 to 31, and none with a joystick's button or
+    /// axis for a mouse that moves by steps.
+    pub(super) fn vouches_for_a_gamepad(&self) -> bool {
+        let marks = self.sort();
+        let touches = marks.touchpad || marks.touchscreen || marks.tablet || marks.pointing_stick;
+        let clicks = self.key.any_bit_in(BTN_MOUSE, BTN_JOYSTICK);
+        marks.gamepad_alone() && !touches && !clicks && !self.writes_or_moves_a_pointer()
+    }
+
+    /// Whether the device has a key that writes something, or moves a pointer as a mouse does. A
+    /// pad's own touchpad does neither.
+    pub(super) fn writes_or_moves_a_pointer(&self) -> bool {
+        WRITING_KEYS
+            .iter()
+            .any(|&(first, end)| self.key.any_bit_in(first, end))
+            || self.rel.bit(REL_X)
+            || self.rel.bit(REL_Y)
     }
 
     /// Sorts the device as udev's `input_id` builtin does.
@@ -338,7 +373,7 @@ impl Bits {
     }
 }
 
-fn invalid(message: &'static str) -> io::Error {
+pub(super) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
@@ -581,6 +616,44 @@ mod tests {
         assert!(!sorted_capture(MOUSE).gamepad_alone());
         assert!(!sorted_capture(NUMBER_PAD).gamepad_alone());
         assert!(!sorted("3", "300000000 0 0 0 fffffffe", "0", "0", "0", "0003").gamepad_alone());
+    }
+
+    /// The rarer bits; the tests of the choice and of the watch drive letters, a mouse and whole
+    /// pads.
+    #[test]
+    fn a_description_vouches_for_a_gamepad_that_can_neither_type_nor_point() {
+        let vouches = |key, rel, abs| {
+            Description::parse("f", key, rel, abs, "0", "0003")
+                .unwrap()
+                .vouches_for_a_gamepad()
+        };
+        // A Wii Remote's buttons and arrow keys (linux 7.3 `drivers/hid/hid-wiimote-modules.c`
+        // `wiimod_keys_map`).
+        assert!(vouches(
+            "10800000 0 1003000000000006 0 0 168000000000 0",
+            "0",
+            "0"
+        ));
+        for (case, key, rel, abs) in [
+            (
+                "the number pad's Enter",
+                "ff00000000 0 0 100000000 0",
+                "0",
+                "3",
+            ),
+            ("a phone's digits", "3ff 0 0 0 ff00000000 0 0 0 0", "0", "3"),
+            ("a mouse button", "ff00010000 0 0 0 0", "0", "18"),
+            ("a pointer's motion", "ff00000000 0 0 0 0", "1", "18"),
+            (
+                "a touchscreen",
+                "400 ff00000000 0 0 0 0",
+                "0",
+                "60000000000000",
+            ),
+        ] {
+            assert!(!vouches(key, rel, abs), "{case}");
+        }
+        assert!(vouches("ff00000000 0 0 0 0", "0", "18"), "the control");
     }
 
     #[test]
