@@ -23,7 +23,7 @@ mod system;
 #[cfg(windows)]
 #[path = "fetch/system/windows.rs"]
 mod system;
-mod unpack;
+pub(crate) mod unpack;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};

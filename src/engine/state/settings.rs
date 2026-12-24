@@ -208,6 +208,13 @@ impl Settings {
             .any(|choice| super::resolve(&choice.folder) == folder && choice.build == build)
     }
 
+    /// Deleting a build's own set ends its separate choice in this data folder: it plays the shared
+    /// set again.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn end_private_saves(&mut self, folder: &Path, title: u32, build: Option<&str>) {
+        self.choose_saves(folder, title, build, false);
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn choose_saves(
         &mut self,

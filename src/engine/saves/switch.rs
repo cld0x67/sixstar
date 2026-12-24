@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 pub(super) mod tests;
 
+use super::named::NamedMove;
 use super::tree::{self, Tree};
-use super::{Backup, Error, Interrupted, Kind, Recovery, Result, Saves, Set, Sha256};
+use super::{Backup, Build, Error, Interrupted, Kind, Recovery, Result, Saves, Set, Sha256};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,24 @@ struct Switch {
     previous: Option<u64>,
     chosen: Option<String>,
     safety: Option<String>,
+    /// The named set a move took its saves from: removed once the new set is read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named: Option<NamedMove>,
+}
+
+/// What a replacement takes its files from.
+#[derive(Clone, Copy)]
+pub(super) enum Origin<'a> {
+    /// A backup restored: it stays in the list, and its build names the safety copy.
+    Backup(&'a Backup),
+    /// A named set moved into a set: the named set goes once the new set is read back.
+    Named {
+        number: u32,
+        digest: Sha256,
+        build: &'a Build,
+    },
+    /// The first private set copied from the shared one: nothing was there to protect.
+    Fresh,
 }
 
 impl Switch {
@@ -44,6 +63,7 @@ impl Switch {
         if !destination.starts_with(boundary)
             || self.original.is_some() != (self.absent == 0)
             || self.safety.is_some() != self.original.is_some()
+            || self.chosen.is_some() && self.named.is_some()
             || self
                 .set
                 .build
@@ -66,6 +86,10 @@ impl Switch {
         if let Some(id) = &self.chosen {
             let chosen = store.lookup(id)?;
             if chosen.private != self.set.private || chosen.build.id != self.set.build {
+                return Err(Error::Recovery);
+            }
+        } else if let Some(named) = &self.named {
+            if named.number == 0 || !self.replacement.progress() {
                 return Err(Error::Recovery);
             }
         } else if !self.set.private || self.original.is_some() || !self.replacement.progress() {
@@ -256,6 +280,9 @@ impl Switch {
             self.validate_decision(store, verified)
         };
         check().map_err(|_| Error::Recovery)?;
+        if verified && let Some(named) = &self.named {
+            store.finish_move_named(named, &self.replacement)?;
+        }
         if disk.directory(&work)? {
             if disk.id(&work)? != self.work || disk.directory(&finished)? {
                 return Err(Error::Recovery);
@@ -312,7 +339,7 @@ impl Switch {
     }
 
     fn cleanup_error(&self, error: Error, verified: bool) -> Error {
-        if self.chosen.is_none() || matches!(error, Error::Recovery) {
+        if self.chosen.is_none() && self.named.is_none() || matches!(error, Error::Recovery) {
             return error;
         }
         error.after(if verified {
@@ -323,7 +350,7 @@ impl Switch {
     }
 
     fn decision(&self, verified: bool) -> Recovery {
-        if self.chosen.is_none() {
+        if self.chosen.is_none() && self.named.is_none() {
             Recovery::Interrupted
         } else if verified {
             Recovery::Restored
@@ -348,15 +375,10 @@ impl Saves {
         let mut target = self.clone();
         target.set.build.clone_from(&backup.build.id);
         target.set.private = backup.private;
-        target.replace(&backup.contents(), &replacement, Some(backup))
+        target.replace(&backup.contents(), &replacement, Origin::Backup(backup))
     }
 
-    pub(super) fn replace(
-        &self,
-        source: &Path,
-        expected: &Tree,
-        chosen: Option<&Backup>,
-    ) -> Result<()> {
+    pub(super) fn replace(&self, source: &Path, expected: &Tree, origin: Origin<'_>) -> Result<()> {
         let disk = &self.disk;
         let data = self.data.path();
         let base = self.base();
@@ -373,10 +395,15 @@ impl Saves {
         };
         let original = self.active()?;
         disk.create(&stage)?;
+        let (chosen, safety_build) = match &origin {
+            Origin::Backup(backup) => (Some(backup.identity()), Some(&backup.build)),
+            Origin::Named { build, .. } => (None, Some(*build)),
+            Origin::Fresh => (None, None),
+        };
         let safety = if let Some(previous) = &original {
-            let backup = chosen.ok_or(Error::Changed)?;
+            let build = safety_build.ok_or(Error::Changed)?;
             let copy = stage.join("safety");
-            let receipt = self.stage_backup(&backup.build, Kind::Safety, &copy)?;
+            let receipt = self.stage_backup(build, Kind::Safety, &copy)?;
             if receipt.verify_at(disk, &copy)? != *previous {
                 return Err(Error::Changed);
             }
@@ -394,6 +421,13 @@ impl Saves {
         if Tree::copy(disk, source, &leaf)? != *expected {
             return Err(Error::Integrity);
         }
+        let named = match &origin {
+            Origin::Named { number, digest, .. } => Some(NamedMove {
+                number: *number,
+                digest: *digest,
+            }),
+            Origin::Backup(_) | Origin::Fresh => None,
+        };
         let switch = Switch {
             set: self.set.clone(),
             absent,
@@ -403,8 +437,9 @@ impl Saves {
             installed: disk.id(&new)?,
             parent: disk.id(tree::parent(destination)?)?,
             work: disk.id(&stage)?,
-            chosen: chosen.map(Backup::identity),
+            chosen,
             safety,
+            named,
         };
         let destination = switch.destination(data)?;
         let digest = disk.record(&stage.join("switch.json"), &switch)?;
@@ -441,7 +476,7 @@ impl Saves {
             if self.active().map_err(|_| Error::Recovery)? != switch.original {
                 return Err(Error::Recovery);
             }
-            return Err(if chosen.is_some() {
+            return Err(if !matches!(origin, Origin::Fresh) {
                 error.after(Interrupted::RolledBack)
             } else {
                 error
@@ -469,6 +504,7 @@ impl Saves {
         if disk.missing(&base)?.is_some() {
             return Ok(None);
         }
+        let named_recovered = self.recover_named()?;
         let mut pending = None;
         let mut cleanup = None;
         for path in disk.children(&base)? {
@@ -541,6 +577,6 @@ impl Saves {
         }
         // More than five are left alone: a crash can leave the sixth, and so can a person who puts
         // one back to restore it. The next backup of that set retires the oldest.
-        Ok((interrupted || empty).then_some(Recovery::Interrupted))
+        Ok((interrupted || empty || named_recovered).then_some(Recovery::Interrupted))
     }
 }

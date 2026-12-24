@@ -1,0 +1,569 @@
+//! Named save sets, their archives and their folders.
+
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::Path;
+
+use sixstar::engine::saves::{
+    ArchiveError, Destination, Error, Kind, NamedSet, NamedSource, SetError, Source,
+};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+use super::{Drive, SLOT, TITLE, build, saves, seed, tree, write};
+
+fn sha_hex(bytes: &[u8]) -> String {
+    let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
+    sum.as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn record(title: &str, name: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(path, bytes)| {
+            (
+                (*path).to_owned(),
+                serde_json::json!({"bytes": bytes.len(), "sha256": sha_hex(bytes)}),
+            )
+        })
+        .collect();
+    record_map(title, name, entries)
+}
+
+fn record_map(title: &str, name: &str, entries: Vec<(String, serde_json::Value)>) -> Vec<u8> {
+    let files: serde_json::Map<String, serde_json::Value> = entries.into_iter().collect();
+    serde_json::to_vec(&serde_json::json!({
+        "format": 1,
+        "title": title,
+        "name": name,
+        "seconds": 1,
+        "files": files,
+    }))
+    .unwrap()
+}
+
+fn zip(build: impl FnOnce(&mut ZipWriter<Cursor<Vec<u8>>>)) -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    build(&mut writer);
+    writer.finish().unwrap().into_inner()
+}
+
+fn file(writer: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, bytes: &[u8]) {
+    writer
+        .start_file(name, SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(bytes).unwrap();
+}
+
+fn plain_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    zip(|writer| {
+        for (name, bytes) in entries {
+            file(writer, name, bytes);
+        }
+    })
+}
+
+#[test]
+fn copy_rename_and_delete_named_sets_keep_every_source_and_other_item() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let shared = tree(&drive.shared());
+    let first = store.copy(Source::Shared, None).unwrap();
+    assert_eq!(first.name, "Shared saves copy");
+    assert_eq!(first.source, NamedSource::Copy);
+    assert_eq!(tree(&first.contents()), shared);
+    let second = store.copy(Source::Shared, None).unwrap();
+    assert_eq!(second.name, "Shared saves copy 2");
+    assert_ne!(first.identity(), second.identity());
+    assert!(matches!(
+        store.rename(&second, "SHARED SAVES COPY"),
+        Err(SetError::NameTaken)
+    ));
+    let renamed = store.rename(&first, "My Run").unwrap();
+    assert_eq!(renamed.name, "My Run");
+    assert_ne!(renamed.identity(), first.identity());
+    assert!(matches!(
+        store.delete_named(&first),
+        Err(SetError::Saves(Error::Changed))
+    ));
+    let backup = store.backup(&build(), Kind::Manual).unwrap().unwrap();
+    let from_backup = store
+        .copy(Source::Backup(&backup), Some("From backup"))
+        .unwrap();
+    assert_eq!(tree(&from_backup.contents()), shared);
+    let own = store.separate().unwrap();
+    own.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    let from_own = own.copy(Source::Own(&build()), Some("From own")).unwrap();
+    assert_eq!(tree(&from_own.contents()), tree(&own.title()));
+    let from_named = own
+        .copy(Source::Named(&renamed), Some("From named"))
+        .unwrap();
+    assert_eq!(tree(&from_named.contents()), shared);
+    let inventory = own.inspect().unwrap();
+    let numbers: Vec<_> = inventory.named.iter().map(NamedSet::number).collect();
+    assert!(numbers.contains(&renamed.number()));
+    assert!(numbers.contains(&second.number()));
+    own.delete_named(&renamed).unwrap();
+    assert!(
+        own.inspect()
+            .unwrap()
+            .named
+            .iter()
+            .all(|set| set.number() != renamed.number())
+    );
+    own.delete_backup(&backup).unwrap();
+    assert!(!own.inspect().unwrap().backups.contains(&backup));
+    assert_eq!(tree(&drive.shared()), shared);
+}
+
+#[test]
+fn move_puts_a_named_set_into_play_with_a_safety_backup_and_removes_it() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let named = store.copy(Source::Shared, Some("To play")).unwrap();
+    let wanted = tree(&named.contents());
+    write(&drive.shared().join(SLOT).join("v1/0"), b"now");
+    let current = tree(&drive.shared());
+    let build = build();
+    assert!(
+        store
+            .destination_has_progress(Destination::Shared, &build)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .destination_has_progress(Destination::Own, &build)
+            .unwrap()
+    );
+    store
+        .move_named(&named, Destination::Shared, &build)
+        .unwrap();
+    assert_eq!(tree(&drive.shared()), wanted);
+    let inventory = store.inspect().unwrap();
+    assert_eq!(inventory.named.len(), 0);
+    let safety = inventory
+        .backups
+        .iter()
+        .find(|row| row.kind == Kind::Safety)
+        .expect("the safety backup");
+    assert_eq!(tree(&safety.contents()), current);
+    let other = store.copy(Source::Shared, Some("To own")).unwrap();
+    let own_wanted = tree(&other.contents());
+    store.move_named(&other, Destination::Own, &build).unwrap();
+    let own = drive
+        .folders
+        .data
+        .join("save-store")
+        .join(TITLE)
+        .join("sets/larp");
+    assert_eq!(tree(&own.join(TITLE)), own_wanted);
+    assert_eq!(store.inspect().unwrap().named.len(), 0);
+    assert!(store.inspect().unwrap().stored.contains(&String::new()));
+    assert_eq!(tree(&drive.shared()), wanted);
+}
+
+#[test]
+fn export_and_import_round_trip_sets_and_backups_in_a_title_shaped_archive() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = fs::canonicalize(scratch.path()).unwrap();
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let shared = tree(&drive.shared());
+    let first = scratch.join("one.zip");
+    write(&first, b"older");
+    store.export(Source::Shared, &first).unwrap();
+    assert_ne!(fs::read(&first).unwrap(), b"older");
+
+    let mut archive = ZipArchive::new(Cursor::new(fs::read(&first).unwrap())).unwrap();
+    let mut names = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).unwrap();
+        names.push(entry.name().unwrap().into_owned());
+    }
+    assert!(names.iter().any(|name| name == "sixstar-saves.json"));
+    assert!(names.iter().all(|name| {
+        name == "sixstar-saves.json"
+            || name.starts_with(&format!("{TITLE}/saves"))
+            || name.starts_with(&format!("{TITLE}/storage"))
+    }));
+    assert!(!names.iter().any(|name| name.ends_with("settings.ini")));
+    let record_file = archive.by_name("sixstar-saves.json").unwrap();
+    let record: serde_json::Value = serde_json::from_reader(record_file).unwrap();
+    assert_eq!(record["format"], 1);
+    assert_eq!(record["title"], TITLE);
+    assert_eq!(record["name"], "Shared saves");
+    let files = record["files"].as_object().unwrap();
+    assert!(files.contains_key(SLOT));
+    assert!(files.contains_key("storage/extra"));
+    assert!(!files.keys().any(|key| key.ends_with("settings.ini")));
+
+    let imported = store.import(&first, None).unwrap();
+    assert_eq!(imported.name, "Shared saves copy");
+    assert_eq!(imported.source, NamedSource::Import);
+    let mut wanted = shared;
+    wanted.remove(Path::new("settings.ini"));
+    assert_eq!(tree(&imported.contents()), wanted);
+    let second = scratch.join("two.zip");
+    store.export(Source::Shared, &second).unwrap();
+    let again = store.import(&second, Some("Twice")).unwrap();
+    assert_eq!(tree(&again.contents()), tree(&imported.contents()));
+
+    let backup = store.backup(&build(), Kind::Manual).unwrap().unwrap();
+    let backup_zip = scratch.join("backup.zip");
+    store.export(Source::Backup(&backup), &backup_zip).unwrap();
+    let backup_set = store.import(&backup_zip, Some("Backup copy")).unwrap();
+    let mut backup_wanted = tree(&backup.contents());
+    backup_wanted.remove(Path::new("settings.ini"));
+    assert_eq!(tree(&backup_set.contents()), backup_wanted);
+
+    let named_zip = scratch.join("named.zip");
+    store.export(Source::Named(&imported), &named_zip).unwrap();
+    let named_set = store.import(&named_zip, None).unwrap();
+    assert_eq!(named_set.name, "Shared saves copy copy");
+    assert_eq!(tree(&named_set.contents()), wanted);
+
+    store
+        .move_named(&named_set, Destination::Shared, &build())
+        .unwrap();
+    assert_eq!(tree(&drive.shared()), wanted);
+}
+
+#[test]
+fn import_reads_title_folders_parent_folders_and_drops_metadata() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let scratch = tempfile::tempdir().unwrap();
+    let outer = fs::canonicalize(scratch.path()).unwrap().join("outer");
+    let title = outer.join(TITLE);
+    write(&title.join("saves/slot"), b"one");
+    write(&title.join("storage/extra"), b"two");
+    write(&title.join("settings.ini"), b"size=9");
+    write(&title.join("saves/._slot"), b"meta");
+    write(&title.join("saves/.DS_Store"), b"meta");
+    write(
+        &outer.join("__MACOSX").join(TITLE).join("saves/ghost"),
+        b"meta",
+    );
+    let clean = outer.parent().unwrap().join("clean");
+    write(&clean.join("saves/slot"), b"one");
+    write(&clean.join("storage/extra"), b"two");
+    let clean = fs::canonicalize(&clean).unwrap();
+    let expected = tree(&clean);
+
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let held = store.import(&outer, Some("Held")).unwrap();
+    assert_eq!(tree(&held.contents()), expected);
+    assert!(!held.contents().join("settings.ini").exists());
+    assert!(!held.contents().join("saves/._slot").exists());
+    assert!(!held.contents().join("saves/.DS_Store").exists());
+    let itself = store.import(&title, None).unwrap();
+    assert_eq!(tree(&itself.contents()), expected);
+    assert_eq!(itself.name, "0000A1B2 copy");
+
+    let wrong = outer.parent().unwrap().join("other");
+    write(&wrong.join("0000BEEF/saves/slot"), b"theirs");
+    let before = store.inspect().unwrap().named.len();
+    match store.import(&wrong, None) {
+        Err(SetError::Archive(ArchiveError::WrongTitle { archive, ours })) => {
+            assert_eq!(archive, "0000BEEF");
+            assert_eq!(ours, TITLE);
+        }
+        other => panic!("expected another title's refusal: {other:?}"),
+    }
+    assert_eq!(store.inspect().unwrap().named.len(), before);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixListener;
+        let linked = outer.parent().unwrap().join("linked");
+        write(&linked.join(TITLE).join("saves/slot"), b"real");
+        std::os::unix::fs::symlink(
+            linked.join(TITLE).join("saves/slot"),
+            linked.join(TITLE).join("saves/link"),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.import(&linked, None),
+            Err(SetError::Archive(ArchiveError::Link))
+        ));
+        let socket = outer.parent().unwrap().join("socket");
+        write(&socket.join(TITLE).join("saves/slot"), b"real");
+        drop(UnixListener::bind(socket.join(TITLE).join("saves/sock")).unwrap());
+        assert!(matches!(
+            store.import(&socket, None),
+            Err(SetError::Archive(ArchiveError::Special))
+        ));
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "each case passes an error literal"
+)]
+fn refuse(
+    drive: &Drive,
+    store: &sixstar::engine::saves::Saves,
+    zip_bytes: &[u8],
+    expected: ArchiveError,
+) {
+    let scratch = drive.folders.data.parent().unwrap().join("hostile");
+    fs::create_dir_all(&scratch).unwrap();
+    let path = scratch.join("case.zip");
+    write(&path, zip_bytes);
+    let before = tree(&drive.folders.data);
+    let result = store.import(&path, None);
+    assert_eq!(
+        tree(&drive.folders.data),
+        before,
+        "{expected}: wrote outside"
+    );
+    match result {
+        Err(SetError::Archive(error)) => assert_eq!(error, expected),
+        other => panic!("expected {expected:?}, got {other:?}"),
+    }
+    assert_eq!(store.inspect().unwrap().named.len(), 0);
+}
+
+fn bomb_zip(name: &str) -> Vec<u8> {
+    let name = name.as_bytes();
+    let size: u64 = 10 * (1 << 30);
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    out.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    let central = out.len() as u32;
+    out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&45u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    out.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    let central_size = out.len() as u32 - central;
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn encrypted(mut bytes: Vec<u8>) -> Vec<u8> {
+    if let Some(at) = bytes.windows(4).position(|part| part == b"PK\x03\x04") {
+        bytes[at + 6] |= 1;
+    }
+    if let Some(at) = bytes.windows(4).position(|part| part == b"PK\x01\x02") {
+        bytes[at + 8] |= 1;
+    }
+    bytes
+}
+
+#[test]
+fn hostile_archives_are_refused_by_their_own_kind_and_write_nothing_outside_the_temporary() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    store.check().unwrap();
+
+    let slot = format!("{TITLE}/saves/slot");
+    refuse(
+        &drive,
+        &store,
+        &plain_zip(&[(format!("{TITLE}/saves/../evil").as_str(), b"x")]),
+        ArchiveError::Traversal,
+    );
+    refuse(
+        &drive,
+        &store,
+        &plain_zip(&[("/evil", b"x")]),
+        ArchiveError::Absolute,
+    );
+    let drive2 = Drive::new();
+    seed(&drive2.shared());
+    let mut state2 = drive2.open();
+    let store2 = saves(&mut state2);
+    store2.check().unwrap();
+    let symmetric = zip(|writer| {
+        writer
+            .add_symlink(&slot, "/etc/passwd", SimpleFileOptions::default())
+            .unwrap();
+    });
+    refuse(&drive2, &store2, &symmetric, ArchiveError::Link);
+
+    let drive3 = Drive::new();
+    let mut state3 = drive3.open();
+    let store3 = saves(&mut state3);
+    store3.check().unwrap();
+    let duplicate = plain_zip(&[
+        (format!("{TITLE}/saves/a").as_str(), b"one"),
+        (format!("{TITLE}/saves/A").as_str(), b"two"),
+    ]);
+    refuse(&drive3, &store3, &duplicate, ArchiveError::Duplicate);
+    refuse(
+        &drive3,
+        &store3,
+        &plain_zip(&[(format!("{TITLE}/saves/CON").as_str(), b"x")]),
+        ArchiveError::DeviceName,
+    );
+    refuse(
+        &drive3,
+        &store3,
+        &plain_zip(&[(format!("{TITLE}/saves/name.").as_str(), b"x")]),
+        ArchiveError::Trailing,
+    );
+    refuse(
+        &drive3,
+        &store3,
+        &encrypted(plain_zip(&[(&slot, b"one")])),
+        ArchiveError::Encrypted,
+    );
+    let many = zip(|writer| {
+        for number in 0..5000 {
+            file(writer, &format!("{TITLE}/saves/f{number:04}"), b"x");
+        }
+    });
+    refuse(&drive3, &store3, &many, ArchiveError::TooManyEntries);
+    refuse(&drive3, &store3, &bomb_zip(&slot), ArchiveError::TooLarge);
+    let conflict = zip(|writer| {
+        writer
+            .add_directory(
+                format!("{TITLE}/saves/folder/"),
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+        file(writer, &format!("{TITLE}/saves/folder"), b"x");
+    });
+    refuse(&drive3, &store3, &conflict, ArchiveError::FolderAsFile);
+    let file_conflict = plain_zip(&[
+        (format!("{TITLE}/saves/file").as_str(), b"x"),
+        (format!("{TITLE}/saves/file/inside").as_str(), b"y"),
+    ]);
+    refuse(&drive3, &store3, &file_conflict, ArchiveError::FileAsFolder);
+    let lying_record = record_map(
+        TITLE,
+        "Lying",
+        vec![(
+            "saves/slot".to_owned(),
+            serde_json::json!({"bytes": 3, "sha256": "0".repeat(64)}),
+        )],
+    );
+    let lying = plain_zip(&[
+        ("sixstar-saves.json", lying_record.as_slice()),
+        (&slot, b"one"),
+    ]);
+    refuse(&drive3, &store3, &lying, ArchiveError::HashMismatch);
+    let missing_record = record(
+        TITLE,
+        "Missing",
+        &[("saves/slot", b"one"), ("saves/missing", b"too")],
+    );
+    let missing = plain_zip(&[
+        ("sixstar-saves.json", missing_record.as_slice()),
+        (&slot, b"one"),
+    ]);
+    refuse(&drive3, &store3, &missing, ArchiveError::MissingMember);
+    let extra_record = record(TITLE, "Extra", &[("saves/slot", b"one")]);
+    let extra = plain_zip(&[
+        ("sixstar-saves.json", extra_record.as_slice()),
+        (&slot, b"one"),
+        (format!("{TITLE}/saves/extra").as_str(), b"two"),
+    ]);
+    refuse(&drive3, &store3, &extra, ArchiveError::ExtraMember);
+    let other_record = record("0000BEEF", "Other", &[("saves/slot", b"one")]);
+    let other = plain_zip(&[
+        ("sixstar-saves.json", other_record.as_slice()),
+        ("0000BEEF/saves/slot", b"one"),
+    ]);
+    refuse(
+        &drive3,
+        &store3,
+        &other,
+        ArchiveError::WrongTitle {
+            archive: "0000BEEF".into(),
+            ours: TITLE.into(),
+        },
+    );
+    let deep = plain_zip(&[(
+        format!("{TITLE}/saves/1/2/3/4/5/6/7/8/9/10/f").as_str(),
+        b"x",
+    )]);
+    refuse(&drive3, &store3, &deep, ArchiveError::TooDeep);
+    refuse(&drive3, &store3, b"not a zip file", ArchiveError::Corrupt);
+}
+
+#[test]
+fn zip_without_record_imports_and_drops_mac_metadata() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let scratch = tempfile::tempdir().unwrap();
+    let path = fs::canonicalize(scratch.path()).unwrap().join("mac.zip");
+    let bytes = plain_zip(&[
+        (format!("__MACOSX/{TITLE}/saves/ghost").as_str(), b"meta"),
+        (format!("{TITLE}/saves/._slot").as_str(), b"meta"),
+        (format!("{TITLE}/.DS_Store").as_str(), b"meta"),
+        (format!("{TITLE}/saves/slot").as_str(), b"one"),
+        (format!("{TITLE}/storage/extra").as_str(), b"two"),
+    ]);
+    write(&path, &bytes);
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let set = store.import(&path, None).unwrap();
+    assert_eq!(set.name, "mac copy");
+    let contents = tree(&set.contents());
+    assert_eq!(
+        contents.get(Path::new("saves/slot")),
+        Some(&Some(b"one".to_vec()))
+    );
+    assert_eq!(
+        contents.get(Path::new("storage/extra")),
+        Some(&Some(b"two".to_vec()))
+    );
+    assert!(!contents.keys().any(|key| {
+        key.to_string_lossy().contains("__MACOSX")
+            || key.to_string_lossy().contains("._")
+            || key.to_string_lossy().contains(".DS_Store")
+    }));
+}

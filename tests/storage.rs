@@ -1028,6 +1028,7 @@ fn clear_downloaded_updates_keeps_used_versions_and_clears_the_rest() {
     let kept_files = [
         ("game/data/00000000/saves/slot", 3_u8),
         ("save-store/00000000/backups/x", 4),
+        ("save-store/00000000/named/1/files/saves/slot", 12),
         ("game/prefix/drive_c/win", 5),
         ("game/cache/larp/cache", 6),
         ("logs/sixstar-run-000001.log", 7),

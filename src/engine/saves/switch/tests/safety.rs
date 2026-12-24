@@ -56,7 +56,7 @@ pub(crate) fn fail_at(
     receiver
 }
 
-pub(in crate::engine::saves) fn at(step: Step, path: &Path) -> io::Result<()> {
+pub(crate) fn at(step: Step, path: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mut failures = FAILURES.lock().unwrap();
@@ -76,7 +76,7 @@ pub(in crate::engine::saves) fn at(step: Step, path: &Path) -> io::Result<()> {
     })
 }
 
-fn during<T>(
+pub(crate) fn during<T>(
     hook: impl FnMut(Step, &Path) -> io::Result<()> + 'static,
     run: impl FnOnce() -> T,
 ) -> T {
