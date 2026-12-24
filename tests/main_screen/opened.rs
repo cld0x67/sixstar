@@ -299,12 +299,25 @@ impl Opened {
                 }
             }
         }
+        let paths = tree::stroked_paths(&self.window);
         for (text, control) in texts
             .iter()
             .flat_map(|text| controls.iter().map(move |control| (text, control)))
         {
+            // The undo button's pointer area is wider than the arrow it draws: the words reach
+            // into its empty left edge by design (graphics.md: the row words end a small gap
+            // before the arrow's visible left edge), so this button is checked by what it draws.
+            let drawn = if control.name.starts_with("Put back ") {
+                paths
+                    .iter()
+                    .copied()
+                    .find(|path| control.edges.contains(*path))
+                    .unwrap_or(control.edges)
+            } else {
+                control.edges
+            };
             assert!(
-                control.edges.contains(text.edges) || !control.edges.overlaps(text.edges),
+                drawn.contains(text.edges) || !drawn.overlaps(text.edges),
                 "{what}: {text:?} runs into {control:?}"
             );
         }

@@ -326,7 +326,7 @@ impl<'a> Target<'a> {
                         changes.insert(name.to_owned(), value);
                     }
                     None => {
-                        marks.insert(name.to_owned(), Mark::settled(state.file_value));
+                        marks.insert(name.to_owned(), Mark::kept(self.settings, state));
                     }
                 }
             } else if !state.keep_record {
@@ -373,7 +373,7 @@ impl<'a> Target<'a> {
         for state in classify(&files, &record, self.settings, &given, &own) {
             let name = state.allowed.name;
             if answered.contains(name) {
-                marks.insert(name.to_owned(), Mark::settled(state.file_value));
+                marks.insert(name.to_owned(), Mark::kept(self.settings, state));
             } else if !state.keep_record {
                 hold(&mut marks, name, state.file_value);
             }
@@ -390,6 +390,7 @@ impl<'a> Target<'a> {
                     value: held.value,
                     free: false,
                     original: Some(held.raw),
+                    decision: None,
                 };
                 marks.insert(state.name, mark);
             }
@@ -413,7 +414,7 @@ impl<'a> Target<'a> {
         let mut marks = record.marks.clone();
         for state in classify(&files, &record, self.settings, &given, &own) {
             if state.allowed.name == name {
-                hold(&mut marks, name, state.file_value);
+                give_way(&mut marks, state);
             }
         }
         write_record(&layout, self.data_folder, &record, &marks)?;
@@ -465,15 +466,17 @@ impl<'a> Target<'a> {
             let free = is_free(state.allowed, value, overrides);
             if value != DEFAULT && !free && f10.write(value).is_none() {
                 // It goes by variable or argument: the file has no text for it.
-                hold(&mut marks, name, state.file_value);
+                give_way(&mut marks, state);
                 continue;
             }
             apply_write(&mut files, f10, value, free);
             let before = marks.remove(name).filter(|_| free);
+            let value = record_value(f10, &defaults, value);
             let mark = Mark {
-                value: record_value(f10, &defaults, value),
                 free,
                 original: before.and_then(|mark| mark.original),
+                decision: Decision::behind(&value, &state.default, self.settings, name),
+                value,
             };
             marks.insert(name.to_owned(), mark);
         }
@@ -610,15 +613,25 @@ fn prepare_inner(
         match state.action {
             Action::Open => continue,
             Action::LeftAlone | Action::Keep | Action::Launch(_) => {
-                if let Action::Launch(place) = state.action {
-                    routes.insert(name, place);
-                }
                 let value = if state.keep_record {
                     UNANSWERED.to_owned()
                 } else {
                     state.file_value
                 };
-                hold(&mut marks, name, value);
+                let mark = hold(&mut marks, name, value);
+                if let Action::Launch(place) = state.action {
+                    routes.insert(name, place);
+                } else if state.action == Action::Keep {
+                    // Nobody sets it: whatever comes into the line from here on is larp's.
+                    mark.decision = None;
+                } else {
+                    // From here on the value stands by what the person has decided until now, also
+                    // where an older launcher recorded it or the settings lost their counts.
+                    let now = Decision::now(settings, name);
+                    if now.change.is_none() {
+                        mark.decision = Some(now);
+                    }
+                }
                 continue;
             }
             Action::Write(value) => {
@@ -637,15 +650,16 @@ fn prepare_inner(
                     Some(_) | None => before.clone(),
                 };
                 apply_write(&mut files, f10, &value, free);
-                let held = if state.keep_record {
-                    UNANSWERED.to_owned()
-                } else {
-                    record_value(f10, &defaults, &value)
-                };
+                let written = record_value(f10, &defaults, &value);
                 let mark = Mark {
-                    value: held,
                     free,
                     original,
+                    decision: Decision::behind(&written, &state.default, settings, name),
+                    value: if state.keep_record {
+                        UNANSWERED.to_owned()
+                    } else {
+                        written
+                    },
                 };
                 marks.insert(name.to_owned(), mark);
                 if let Some(text) = f10.write(&value).or_else(|| free.then_some(value)) {
@@ -665,10 +679,18 @@ fn prepare_inner(
                         listed.push((f10.key.to_owned(), text));
                     }
                 }
-                let value = files
-                    .value_of(f10)
-                    .unwrap_or_else(|| default_value(f10, &defaults));
-                marks.insert(name.to_owned(), Mark::settled(value));
+                let value = files.value_of(f10).unwrap_or_else(|| state.default.clone());
+                let mut decision = Decision::behind(&value, &state.default, settings, name);
+                if let Some(decision) = &mut decision {
+                    // What came back stood there before the change the lists refuse now, which
+                    // counts once more as soon as they take it.
+                    decision.change = None;
+                }
+                let mark = Mark {
+                    decision,
+                    ..Mark::settled(value)
+                };
+                marks.insert(name.to_owned(), mark);
             }
         }
         note_change(&mut pending, name, before, files.raw(slot), &marks);
@@ -708,6 +730,7 @@ fn prepare_inner(
                     value: value.clone(),
                     free: false,
                     original,
+                    decision: None,
                 };
                 marks.insert(name.clone(), mark);
                 listed.push((state.key.clone(), value));
@@ -1264,6 +1287,69 @@ impl Held {
     }
 }
 
+/// How far the person had decided about an option when its value was settled. A value settled at
+/// one point stands until they decide again; saving or picking a preset moves neither field to
+/// another decision.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Decision {
+    /// [`Settings::decisions_on`] of the option.
+    count: u64,
+    /// What they set the option to themselves, beside which the value was settled: an older
+    /// launcher changes it without counting.
+    change: Option<String>,
+}
+
+impl Decision {
+    fn now(settings: &Settings, name: &str) -> Self {
+        let typed = saved::typed_rows(settings).filter(|setting| setting.name() == name);
+        let change = typed.last().map(|setting| setting.value().to_owned());
+        Self {
+            count: settings.decisions_on(name),
+            change: change.or_else(|| settings.profile_switches.get(name).cloned()),
+        }
+    }
+
+    /// The decision a `value` settled now stands by; larp's own `default` needs none.
+    fn behind(value: &str, default: &str, settings: &Settings, name: &str) -> Option<Self> {
+        (value != default).then(|| Self::now(settings, name))
+    }
+
+    /// Whether the person decided again since, by a change that is `in_force` or by taking theirs
+    /// back. A change the lists refuse decides nothing until they take it.
+    fn is_over(&self, settings: &Settings, name: &str, in_force: bool) -> bool {
+        let now = Self::now(settings, name);
+        // Settings that were lost count fewer decisions, which is no new one.
+        let counted = now.count > self.count;
+        match &now.change {
+            Some(_) => in_force && (counted || now.change != self.change),
+            None => counted,
+        }
+    }
+
+    /// The decision beside the `value` settled by it, so that an older launcher, which keeps the
+    /// entry while it records another value, leaves none for that one.
+    fn to_json(&self, value: &str) -> Value {
+        let mut map = Map::new();
+        map.insert("value".to_owned(), Value::String(value.to_owned()));
+        map.insert("count".to_owned(), Value::from(self.count));
+        if let Some(change) = &self.change {
+            map.insert("change".to_owned(), Value::String(change.clone()));
+        }
+        Value::Object(map)
+    }
+
+    fn from_json(held: &Value, value: &str) -> Option<Self> {
+        let text = |key: &str| held.get(key).and_then(Value::as_str);
+        if text("value") != Some(value) {
+            return None;
+        }
+        Some(Self {
+            count: held.get("count")?.as_u64()?,
+            change: text("change").map(str::to_owned),
+        })
+    }
+}
+
 /// What the record says of one line: what stood there before SixStar, and what is settled now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
@@ -1275,6 +1361,9 @@ struct Mark {
     /// What stood there before SixStar wrote a custom line or a free value, put back when SixStar
     /// lets the line go; `None` where no line stood.
     original: Option<Raw>,
+    /// The decision the value stands by, for one SixStar gave or the person kept; `None` for one
+    /// larp wrote on its own, larp's default, and one an older launcher recorded.
+    decision: Option<Decision>,
 }
 
 impl Mark {
@@ -1284,18 +1373,38 @@ impl Mark {
             value,
             free: false,
             original: None,
+            decision: None,
+        }
+    }
+
+    /// The option's value in larp's file, which the person just kept.
+    fn kept(settings: &Settings, state: OptionState) -> Self {
+        let (value, name) = (state.file_value, state.allowed.name);
+        Self {
+            decision: Decision::behind(&value, &state.default, settings, name),
+            ..Self::settled(value)
         }
     }
 }
 
-/// Settles `value` for `name` and keeps what the record says of the line before SixStar.
-fn hold(marks: &mut BTreeMap<String, Mark>, name: &str, value: String) {
-    match marks.get_mut(name) {
-        Some(mark) => mark.value = value,
-        None => {
-            marks.insert(name.to_owned(), Mark::settled(value));
-        }
+/// Settles `value` for `name` and keeps what the record says of the line before SixStar, and of
+/// the decision when the value is still the one it was about.
+fn hold<'a>(marks: &'a mut BTreeMap<String, Mark>, name: &str, value: String) -> &'a mut Mark {
+    let mark = marks
+        .entry(name.to_owned())
+        .or_insert_with(|| Mark::settled(value.clone()));
+    if mark.value != value {
+        mark.value = value;
+        mark.decision = None;
     }
+    mark
+}
+
+/// Settles the option's value in larp's file as one the person decided against: any decision of
+/// theirs is a later one, also where they take back the change that goes over it.
+fn give_way(marks: &mut BTreeMap<String, Mark>, state: OptionState) {
+    let decision = (state.file_value != state.default).then(Decision::default);
+    hold(marks, state.allowed.name, state.file_value).decision = decision;
 }
 
 #[derive(Debug, Clone)]
@@ -1333,6 +1442,9 @@ impl Pending {
             if let Some(original) = &mark.original {
                 map.insert("original".to_owned(), original.to_json());
             }
+            if let Some(decision) = &mark.decision {
+                map.insert("decision".to_owned(), decision.to_json(&mark.value));
+            }
         }
         Value::Object(map)
     }
@@ -1348,6 +1460,9 @@ impl Pending {
                 value: value.to_owned(),
                 free: map.get("free").and_then(Value::as_bool).unwrap_or(false),
                 original: raw("original"),
+                decision: map
+                    .get("decision")
+                    .and_then(|held| Decision::from_json(held, value)),
             }),
         })
     }
@@ -1383,6 +1498,11 @@ impl Record {
         for name in free.filter_map(Value::as_str) {
             if let Some(mark) = marks.get_mut(name) {
                 mark.free = true;
+            }
+        }
+        for (name, held) in names("decisions") {
+            if let Some(mark) = marks.get_mut(name) {
+                mark.decision = Decision::from_json(held, &mark.value);
             }
         }
         let pending = names("pending")
@@ -1435,6 +1555,17 @@ impl Record {
             .map(|(name, _)| Value::String(name.clone()))
             .collect();
         put("free", (!free.is_empty()).then_some(Value::Array(free)));
+        let decisions: Map<String, Value> = marks
+            .iter()
+            .filter_map(|(name, mark)| {
+                let decision = mark.decision.as_ref()?;
+                Some((name.clone(), decision.to_json(&mark.value)))
+            })
+            .collect();
+        put(
+            "decisions",
+            (!decisions.is_empty()).then_some(Value::Object(decisions)),
+        );
         let pending: Map<String, Value> = pending
             .iter()
             .map(|(name, pending)| (name.clone(), pending.to_json()))
@@ -1511,6 +1642,8 @@ struct OptionState {
     allowed: &'static Allowed,
     action: Action,
     file_value: String,
+    /// larp's own value, which a missing line leaves it.
+    default: String,
     effective: Option<String>,
     open: Option<Change>,
     /// The file already held SixStar's value while the record held another: no answer but the
@@ -1529,6 +1662,7 @@ fn classify(
     let effective = effective_values(preset, own);
     let overridden = override_names(settings);
     let by_the_person = names_the_person_sets(settings);
+    let lists_off = Overrides::of(settings).lists_off();
     let mut states = Vec::new();
     for allowed in ALLOWED {
         let Some(f10) = &allowed.f10 else {
@@ -1546,6 +1680,21 @@ fn classify(
         let mark = record.marks.get(allowed.name);
         let unanswered = mark.is_some_and(|mark| mark.value == UNANSWERED);
         let free = mark.is_some_and(|mark| mark.free);
+        let decision = mark.and_then(|mark| mark.decision.as_ref());
+        // Whether the person decided about the option after the recorded value was settled, so
+        // that SixStar's value goes over it. A value an older launcher recorded gives way to a
+        // change alone, as it did there.
+        let in_force = by_the_person.contains(allowed.name);
+        let decided_since = decision.map_or(in_force, |decision| {
+            decision.is_over(settings, allowed.name, in_force)
+        });
+        // A value of the person's that stood under a free one gave way to it, and comes back only
+        // where the lists refuse the free one now.
+        let goes_back = if mark.is_some_and(|mark| stood_outside_the_table(allowed, mark)) {
+            !lists_off
+        } else {
+            !effective.contains_key(allowed.name)
+        };
         let recorded_canonical = mark.map(|mark| {
             if unanswered {
                 mark.value.clone()
@@ -1576,9 +1725,10 @@ fn classify(
             (Action::Open, Some(change))
         } else if !unanswered
             && free
-            && !by_the_person.contains(allowed.name)
-            && (effective_value.is_none()
-                || mark.is_some_and(|mark| stood_outside_the_table(allowed, mark)))
+            && !in_force
+            && !decided_since
+            && recorded_canonical.as_ref() != Some(&effective_canonical)
+            && goes_back
         {
             (Action::ReleaseFree, None)
         } else if let Some(recorded) = &recorded_canonical
@@ -1588,7 +1738,7 @@ fn classify(
             // Not SixStar's, which writes only what the table takes while the lists are on, and
             // marks what it writes with them off.
             && kept_value(allowed, recorded, Overrides::strict()).is_none()
-            && !by_the_person.contains(allowed.name)
+            && !decided_since
         {
             (Action::LeftAlone, None)
         } else {
@@ -1606,8 +1756,10 @@ fn classify(
                 }
                 Some(_) => Action::Write(DEFAULT.to_owned()),
                 // `keyboard_driving`'s default follows `profile`, which larp keeps in sync with the
-                // line it writes itself: SixStar never removes a line larp may have written.
-                None if f10.key == "keyboard_driving" => Action::Keep,
+                // line it writes itself: a line larp wrote on its own, which stands by no decision,
+                // stays, while one SixStar or a change of the person's set goes back to larp's
+                // default.
+                None if f10.key == "keyboard_driving" && decision.is_none() => Action::Keep,
                 None => match &recorded_canonical {
                     Some(recorded) if *recorded != default => Action::Write(DEFAULT.to_owned()),
                     _ => Action::Keep,
@@ -1619,6 +1771,7 @@ fn classify(
             allowed,
             action,
             file_value,
+            default,
             effective: effective_value,
             open,
             keep_record,

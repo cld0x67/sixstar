@@ -235,6 +235,8 @@ export component Control {
     callback activated();
     /// The keyboard came to it, whatever brought it there.
     callback came();
+    /// The keyboard left it for another control or for the window.
+    callback keyboard-left();
 
     /// Takes the keyboard from the press that led here: with a ring after a key, without one
     /// after a click.
@@ -314,6 +316,7 @@ export component Control {
         focus-lost(reason) => {
             if (reason != FocusReason.window-activation) {
                 root.by-pointer = false;
+                root.keyboard-left();
             }
         }
         key-pressed(event) => {

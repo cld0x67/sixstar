@@ -1,6 +1,7 @@
 //! The question about settings changed in the game: reading larp's files for the save set the
 //! next start uses, keeping the changed values and putting SixStar's back.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,11 +52,40 @@ pub(super) enum Answered {
     Restored(Result<(), GraphicsError>),
 }
 
+/// A question the person closed with Escape.
+struct PutOff {
+    set: SetKey,
+    /// The changes it asked about, each with how often the person had decided about its option.
+    changes: Vec<(Change, u64)>,
+}
+
+impl PutOff {
+    /// Whether `change` of `set` was asked about and put off. The game's value is the same, and
+    /// SixStar's too unless something else than a decision about this very option moved it.
+    fn holds(&self, set: &SetKey, change: &Change, settings: &Settings) -> bool {
+        self.set == *set
+            && self.changes.iter().any(|(asked, decisions)| {
+                stored_name(asked) == stored_name(change)
+                    && asked.file == change.file
+                    && (asked.sixstar == change.sixstar
+                        || *decisions == settings.decisions_on(&stored_name(change)))
+            })
+    }
+}
+
+/// The name the person's change of the option is saved under.
+fn stored_name(change: &Change) -> Cow<'static, str> {
+    match &change.custom {
+        Some((section, key)) => Setting::custom_name(*section, key).into(),
+        None => change.name.into(),
+    }
+}
+
 /// What the window knows of the changed-in-game question.
 #[derive(Default)]
 pub(super) struct Work {
-    /// The save set whose question the person closed with Escape.
-    dismissed: Option<SetKey>,
+    /// The question closed with Escape, until the next game or opening.
+    put_off: Option<PutOff>,
     /// The key of the last check asked, so an unchanged window does not ask again.
     last_checked: Option<Key>,
     /// The key of the check under way.
@@ -96,12 +126,12 @@ pub(super) enum Answer {
 impl Worker {
     /// A game ended: ask about its changes once more.
     pub(super) fn changes_ended(&mut self) {
-        self.changes.dismissed = None;
+        self.changes.put_off = None;
         self.changes.ask_again = true;
     }
 
-    /// A restore, an import or a switch of the save set put other files or settings in place: ask
-    /// about them once more, and before the next game starts.
+    /// A restore, an import or a switch of the save set put other files in place: ask about them
+    /// once more, and before the next game starts.
     pub(super) fn files_moved(&mut self) {
         self.changes_ended();
         self.changes.moved = true;
@@ -128,8 +158,17 @@ impl Worker {
             .as_ref()
             .map(|key| key.set.clone())
             .or_else(|| self.current_settings().map(|(key, _)| key.set));
-        self.changes.dismissed = set;
-        self.changes.open.clear();
+        let changes = std::mem::take(&mut self.changes.open);
+        self.changes.put_off = set.map(|set| PutOff {
+            set,
+            changes: changes
+                .into_iter()
+                .map(|change| {
+                    let decisions = self.more.decisions_on(&stored_name(&change));
+                    (change, decisions)
+                })
+                .collect(),
+        });
         self.changes.error = None;
     }
 
@@ -141,12 +180,9 @@ impl Worker {
         if self.job.is_some() || self.external_game.is_some() {
             return;
         }
-        let Some((key, settings)) = self.current_settings() else {
+        let Some((_, settings)) = self.current_settings() else {
             return;
         };
-        if self.changes.dismissed.as_ref() == Some(&key.set) {
-            return;
-        }
         let Some(data) = self.data_claimed() else {
             return;
         };
@@ -232,17 +268,20 @@ impl Worker {
         let running = self.job.is_some() || self.external_game.is_some();
         let current = self.current_settings();
         let possible = current.is_some();
-        let dismissed = current
-            .as_ref()
-            .is_some_and(|(key, _)| self.changes.dismissed.as_ref() == Some(&key.set));
         let (set_changed, inputs_changed) = current.as_ref().map_or((false, false), |(key, _)| {
             self.changes
                 .last_checked
                 .as_ref()
-                .map_or((true, true), |last| {
+                .map_or((true, false), |last| {
                     (last.set != key.set, last.inputs != key.inputs)
                 })
         });
+        if inputs_changed {
+            // A change on the page can show a value the game changed that the page hid: look at
+            // the files again, and let Play wait for the look as after a restore or an import.
+            self.changes.ask_again = true;
+            self.changes.moved = true;
+        }
         if let Some((key, settings)) = current {
             let settled = self.report.is_some()
                 || !matches!(
@@ -253,19 +292,15 @@ impl Worker {
             self.changes.recheck = false;
             let pending =
                 self.changes.in_flight.is_some() && self.changes.pending_key.as_ref() == Some(&key);
-            let want = self.changes.ask_again
-                || set_changed
-                || (inputs_changed && !self.changes.open.is_empty())
-                || (refresh && !pending);
-            if settled && !running && !dismissed && want {
-                let keep_open =
-                    refresh && !self.changes.ask_again && !set_changed && !inputs_changed;
+            let want = self.changes.ask_again || set_changed || (refresh && !pending);
+            if settled && !running && want {
+                let keep_open = refresh && !self.changes.ask_again && !set_changed;
                 self.dispatch_check(key, settings, keep_open);
             }
         }
         let crash =
             self.screen.page == Page::Main && matches!(self.screen.stage, Stage::Crashed(_));
-        let showing = possible && !running && !crash && !dismissed && !self.changes.open.is_empty();
+        let showing = possible && !running && !crash && !self.changes.open.is_empty();
         let changes = &mut self.screen.changes;
         changes.showing = showing;
         changes.busy = self.changes.answered.is_some();
@@ -300,7 +335,13 @@ impl Worker {
         self.changes.moved = false;
         if let Some(opened) = opened {
             self.changes.known.clone_from(&opened);
-            self.changes.open = opened;
+            // An answer takes every open change, so one that was never asked about brings the
+            // question back with those that were put off.
+            let put_off = self.changes.put_off.as_ref().is_some_and(|put_off| {
+                let mut opened = opened.iter();
+                opened.all(|change| put_off.holds(&key.set, change, &self.more))
+            });
+            self.changes.open = if put_off { Vec::new() } else { opened };
         } else {
             self.changes.known.clear();
             self.changes.open.clear();
@@ -322,11 +363,9 @@ impl Worker {
         match answered {
             Answered::Kept(Ok(changes)) => {
                 let answered: BTreeSet<String> = changes.keys().cloned().collect();
-                let before: Vec<(String, Option<String>)> = changes
-                    .keys()
-                    .map(|name| (name.clone(), self.more.profile_switches.get(name).cloned()))
-                    .collect();
+                let before = self.more.clone();
                 for (name, value) in changes {
+                    self.more.decided(&name);
                     self.more.profile_switches.insert(name, value);
                 }
                 self.changed(Spot::Preset);
@@ -334,31 +373,14 @@ impl Worker {
                     // The settings file lacks the kept values: they are put back and the question
                     // stays open with its changes and says why, so the next start asks again
                     // rather than recording a value the settings do not hold.
-                    for (name, value) in before {
-                        match value {
-                            Some(value) => {
-                                self.more
-                                    .profile_switches
-                                    .insert(name.clone(), value.clone());
-                                if let Some(state) = self.state.as_mut() {
-                                    state.settings_mut().profile_switches.insert(name, value);
-                                }
-                            }
-                            None => {
-                                self.more.profile_switches.remove(&name);
-                                if let Some(state) = self.state.as_mut() {
-                                    state.settings_mut().profile_switches.remove(&name);
-                                }
-                            }
-                        }
-                    }
+                    self.put_options_back(&before);
                     self.changes.error = Some(words::NOT_SAVED.to_owned());
                 } else {
                     self.changes.open.clear();
                     self.changes.known.clear();
                     self.changes.error = None;
                     self.changes.last_checked = None;
-                    self.changes.dismissed = None;
+                    self.changes.put_off = None;
                     self.record_files(&answered);
                 }
             }
