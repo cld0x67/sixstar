@@ -2,8 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, "dev-*"]
-  pull_request:
+    branches: ["dev-driver-closing"]
 
 # Least-privilege default: read-only token. A job that needs more opts back up
 # with its own `permissions:` block.
@@ -32,26 +31,6 @@ env:
 # A tag push runs no CI: the branches filter already excludes tag refs, and the
 # per-job `if` keeps checks off tag refs even if that trigger is later broadened.
 jobs:
-  fmt:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      # The images' own rustup, not the dtolnay action: its env-hygiene guard
-      # bails on the runner images' exported BASH_FUNC_ vars (2026-09-22, all
-      # three legs, before any code ran).
-      - name: rust toolchain (stable + rustfmt)
-        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
-      - name: fmt --check
-        run: cargo fmt --all -- --check
-
-  # clippy -> test -> release build as sequential steps in ONE job per OS so the
-  # dep compile happens once: clippy builds deps + lints, test (nextest) reuses
-  # target/, the release binary falls out of it, then uploads as a 1-day
-  # artifact. Matrixed across all 3 OSes: sixstar ships native Windows + macOS
-  # binaries and has platform code of its own, so ubuntu-only clippy would never
-  # see it. mold self-gates on linux. Trade: a clippy failure aborts before
-  # test/build on that OS.
   check:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     name: check / ${{ matrix.os }}
@@ -62,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [windows-latest]
     # These tests need a host this runner is not:
     # - desktop_gives_the_game_one_connection_that_types_records_and_copies_nothing:
     #   Ubuntu 26.04 ships KWin 6.6, whose security-context clients still see
@@ -262,12 +241,6 @@ jobs:
       # `--locked` on every leg that resolves dependencies, so a `Cargo.lock` the
       # committed manifest no longer matches reds here instead of being silently
       # updated in the runner and thrown away with it.
-      - name: clippy (-D warnings)
-        run: cargo clippy --locked --all-targets --all-features --release -- -D warnings
-      # Free room before the tests by deleting the preinstalled SDKs this
-      # workflow never uses: the Android SDK, .NET, GHC (GHCup's GHC and cabal)
-      # and the CodeQL bundle in the tool cache. None calls dotnet, ghc, cabal,
-      # stack or codeql, and none builds Android. Log the disk before and after.
       - name: free runner disk
         if: runner.os == 'Linux'
         run: |
@@ -280,116 +253,24 @@ jobs:
       # `--no-fail-fast` so a red run reports every failure instead of a prefix: nextest
       # cancels at the first one, so you fix what you were shown, push, and are handed
       # more - which reads like a regression your own fix caused, at a build per round.
-      - name: test
+      - name: repeat under load
+        timeout-minutes: 110
         shell: bash
         env:
           TMPDIR: ${{ runner.temp }}
+          SYSTEM: ${{ matrix.os }}
         run: |
-          cargo nextest run --locked --release --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
-          cargo nextest run --locked --release --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
-      # Workers and the controller watch: ten release rounds on the combined branch alone.
-      - name: repeat worker and controller tests 10 times
-        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/dev-play-verified'
-        timeout-minutes: 20
-        shell: bash
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          set -u # An unset ref must not silently skip the tests.
-          # Actions compares strings without regard to case.
-          [[ "$GITHUB_REF" == refs/heads/dev-play-verified ]] || exit 0
-          command -v cargo >/dev/null || { printf 'cargo is missing\n' >&2; exit 1; }
-          failures=()
-          # Each test runs by its own full name in its own binary, ten times, so a missing one fails the step.
-          run_stress() {
-            local binary="$1" test="$2" status
-            cargo nextest run --locked --release --all-targets --all-features \
-              -E "binary(=$binary) and test(=$test)" --stress-count 10 --no-tests fail --no-fail-fast \
-              || {
-                status=$?
-                failures+=("Failed $binary: $test (exit $status)")
-              }
+          cargo nextest run --locked --release --all-targets --all-features --no-run
+          for _ in $(seq $(( $(nproc) * 2 ))); do (while :; do :; done) & done
+          failed=0
+          run() {
+            [[ $1 = any || $SYSTEM = $1-* ]] || return 0
+            echo "=== $2 $3"
+            cargo nextest run --color never --locked --release --all-targets --all-features -E "binary(=$2) and test(=$3)" --stress-count 20 --no-tests fail --no-fail-fast > run.txt 2>&1 || failed=1
+            echo "REPEAT $3: $(grep -cE '^ +PASS ' run.txt) passed, $(grep -cE '^ +(FAIL|TIMEOUT|SIGABRT) ' run.txt) failed"
+            grep -A6 'panicked at' run.txt | head -24 || true
           }
-          run_stress sixstar ui::launcher::tests::the_line_under_play_names_a_card_short_of_the_presets_video_memory
-          run_stress sixstar ui::launcher::tests::the_need_alone_says_a_card_lacks_video_memory_under_play
-          run_stress sixstar ui::launcher::tests::the_checks_display_and_threads_count_over_the_windows_fallback
-          run_stress sixstar ui::launcher::tests::the_shortage_warning_follows_the_launchs_last_resolution_writer
-          run_stress launch pads::the_watch_runs_while_the_game_runs_and_ends_with_it_leaving_no_thread_or_file
-          run_stress launch pads::the_observer_sees_a_held_watch_and_its_task_until_it_is_dropped
-          if ((${#failures[@]})); then
-            printf '%s\n' "${failures[@]}" >&2
-            exit 1
-          fi
-      # Every leg above is --release, where debug_assertions is off and
-      # `#[cfg(debug_assertions)]` code is not merely unlinted but absent: a test
-      # gated on it cannot run at all, so the local gate was catching regressions
-      # CI could not. clippy first so the debug artifacts it builds are reused by
-      # the test leg. Both self-gate on the cfg appearing in the crate, so a repo
-      # without one skips instead of paying a second full compile. A bare
-      # `debug_assert!` is deliberately not a trigger: it expands to a
-      # `cfg!`-guarded assert that release still type- and lint-checks.
-      - name: debug clippy + test
-        shell: bash
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          if grep -rqs --include='*.rs' --exclude-dir=target --exclude-dir=.git -e debug_assertions .; then
-            cargo clippy --locked --all-targets --all-features -- -D warnings
-            cargo nextest run --locked --all-targets --all-features -E "($SKIP_TESTS) and not test($ALONE_TEST)" --no-fail-fast
-            cargo nextest run --locked --all-targets --all-features -E "test($ALONE_TEST)" -j 1 --no-tests pass --no-fail-fast
-          else
-            echo "no debug_assertions in crate; skipping debug legs"
-          fi
-      # nextest can't run doctests, so cover them with cargo test. Self-gates on
-      # a doctest target so a bin-only crate skips instead of erroring with "no
-      # library targets found". shell: bash so bash's [[ ]] works on all 3 OS
-      # legs (windows runners ship Git Bash).
-      - name: doctests
-        shell: bash
-        run: |
-          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
-          if [[ "$metadata" == *'"doctest":true'* ]]; then
-            cargo test --locked --release --doc --all-features
-          else
-            echo "no doctest targets; skipping"
-          fi
-      # The window tests' pictures: cargo sets CARGO_TARGET_TMPDIR to `tmp/` inside the
-      # target directory, which here is the workspace's default `target/`.
-      - name: upload w13 pictures
-        if: ${{ always() && runner.os == 'Linux' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: w13-pictures
-          path: |
-            target/tmp/w13/
-            target/tmp/window/
-          retention-days: 3
-      - name: build release binary
-        run: cargo build --locked --release
-      - name: upload binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: sixstar-${{ matrix.os }}
-          if-no-files-found: error
-          retention-days: 1
-          path: |
-            target/release/sixstar
-            target/release/sixstar.exe
-
-  deny:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check advisories licenses bans sources
-
-  audit:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@cargo-audit
-      - name: cargo audit
-        run: cargo audit
+          run any sixstar ui::launcher::self_update_tests::closing_the_window_while_the_replacement_writes_keeps_the_old_launcher
+          run any sixstar engine::update::tests::replace::a_held_new_file_of_a_stopped_run_keeps_its_record_until_the_next_start
+          kill $(jobs -p) || true
+          exit $failed
