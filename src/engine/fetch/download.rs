@@ -103,6 +103,7 @@ impl FetchError {
             | Self::DiskFull { .. }
             | Self::Archive { .. }
             | Self::File { .. }
+            | Self::InUse { .. }
             | Self::BadName { .. }
             | Self::NoAddress { .. } => false,
         }

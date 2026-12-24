@@ -62,7 +62,7 @@ fn fast() -> Build {
 }
 
 fn fast_folder(data: &Path) -> PathBuf {
-    data.join(format!("tools/maker-{}", key("fast")))
+    data.join("tools").join(maker_folder(key("fast")))
 }
 
 fn install_quick(
@@ -101,7 +101,7 @@ fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Install
         fraction: String::new(),
         root: data
             .join("tools")
-            .join(format!("maker-{}", key(id)))
+            .join(maker_folder(key(id)))
             .join(version)
             .join("files")
             .join(format!("Fast {version}")),
@@ -112,8 +112,11 @@ fn installed_as(data: &Path, id: &str, version: &str, published: u64) -> Install
 /// Everything below the data folder but the build `id`'s own folders.
 fn all_but(data: &Path, id: &str) -> BTreeMap<String, String> {
     let own = [
-        format!("tools/maker-{}", key(id)),
-        format!("tools/.setup/makers/{}", key(id)),
+        format!("tools/{}", maker_folder(key(id))),
+        format!(
+            "tools/.setup/makers/{}",
+            &key(id)[..if cfg!(windows) { 16 } else { 64 }]
+        ),
     ];
     tree(data)
         .into_iter()
@@ -614,7 +617,8 @@ fn one_install_at_a_time_and_a_leftover_blocks_no_later_one() {
     }
     assert!(
         !data
-            .join(format!("tools/maker-{}", Source::of(&slow).key()))
+            .join("tools")
+            .join(maker_folder(&Source::of(&slow).key().to_string()))
             .exists()
     );
 
@@ -644,7 +648,7 @@ fn an_install_killed_after_its_download_is_finished_by_the_next() {
     let release = release_at(server.address("fast.zip"), "v2", V1_4_0 + 1, &archive);
     // Killed once the new version was complete, before the record named it.
     let unpinned = Unpinned {
-        name: format!("maker-{}", key("fast")),
+        name: maker_folder(key("fast")),
         version: "v2".to_owned(),
         alternate: false,
         own_source: false,

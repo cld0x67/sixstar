@@ -184,7 +184,7 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
                     },
                 );
             }
-            Err(builds::UnreadableInstalled) => {
+            Err(_) => {
                 // The record is there but cannot be read: which version is installed cannot be
                 // told, so the folder stays whole and is never cleared.
                 builds.insert(
@@ -206,22 +206,25 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             }
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(found) = &chosen {
         known.push(found.source);
     }
-    #[cfg(target_os = "linux")]
     if let Some(found) = chosen
         && let Some((folder, slot)) = build_slot(data_folder, &found.root)
         && !builds.contains_key(&folder)
     {
+        #[cfg(target_os = "linux")]
+        let repository = builds::repository_of(data_folder, &found);
+        #[cfg(not(target_os = "linux"))]
+        let repository = None;
         installed.push(BuildRow {
             folder: folder.clone(),
             slot: slot.clone(),
             id: found.id.clone(),
             name: found.id.clone(),
             version: found.version.clone(),
-            repository: builds::repository_of(data_folder, &found),
+            repository,
         });
         builds.insert(
             folder,
@@ -267,16 +270,16 @@ pub(super) fn layout(context: &Context<'_>, data_folder: &Path) -> Result<Layout
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Some(key) = name
-                .strip_prefix("maker-")
-                .and_then(|key| key.parse::<Sha256>().ok())
-            else {
+            let Some(digits) = name.strip_prefix("maker-") else {
                 continue;
             };
-            if known.contains(&key)
-                || builds.contains_key(&name)
-                || builds::has_record(&entry.path())
+            if digits.len() != builds::KEY_DIGITS
+                || !digits.bytes().all(|byte| byte.is_ascii_hexdigit())
             {
+                continue;
+            }
+            let known_source = known.iter().any(|key| builds::folder_key(*key) == digits);
+            if known_source || builds.contains_key(&name) || builds::has_record(&entry.path()) {
                 continue;
             }
             builds.insert(
@@ -307,9 +310,8 @@ fn add_prepared(prepared: &mut BTreeSet<String>, _data_folder: &Path, files: &se
 /// Adds the prepared larp folder a start of `files` uses, when one can be named.
 #[cfg(windows)]
 fn add_prepared(prepared: &mut BTreeSet<String>, data_folder: &Path, files: &setup::Files) {
-    if let Some(name) = setup::prepared_larp(data_folder, files)
-        .file_name()
-        .and_then(OsStr::to_str)
+    if let Some(path) = setup::prepared_larp(data_folder, files)
+        && let Some(name) = path.file_name().and_then(OsStr::to_str)
     {
         prepared.insert(name.to_owned());
     }
@@ -426,9 +428,15 @@ fn add_packages(
     files: &setup::Files,
     chosen: &mut Option<builds::Installed>,
 ) {
-    let _ = chosen;
-    let setup::Files { larp, sdl3, .. } = files;
-    add(used, larp);
+    let setup::Files {
+        larp, build, sdl3, ..
+    } = files;
+    if let Some(installed) = build {
+        *chosen = Some(installed.clone());
+    }
+    if let Some(larp) = larp {
+        add(used, larp);
+    }
     add(used, sdl3);
 }
 

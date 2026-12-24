@@ -17,9 +17,13 @@ const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const LIST_DIRECTORY: u32 = 1;
 const SHARE_READ: u32 = 1;
 const SHARE_WRITE: u32 = 2;
-/// Another program has the entry open in a way this open does not share. A refused permission and
-/// an entry about to vanish both come as `ERROR_ACCESS_DENIED`, which no wait can tell apart.
+const SHARE_DELETE: u32 = 4;
+const DELETE: u32 = 0x0001_0000;
+/// Another program has the entry open in a way this open does not share.
 const SHARING_VIOLATION: i32 = 32;
+/// Windows also refuses a folder's rename or removal with `ERROR_ACCESS_DENIED` while a file below
+/// it is open, and a real denial of rights comes as the same code.
+const ACCESS_DENIED: i32 = 5;
 /// Far longer than another program's rename or a scanner's look at a new file takes, and short
 /// enough for the launcher's thread, on which Stop and Quit wait.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -34,8 +38,45 @@ fn given_up() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     GIVEN_UP.lock().expect("given-up paths poisoned")
 }
 
-fn is_in_use<T>(result: &io::Result<T>) -> bool {
-    matches!(result, Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION))
+/// Whether `error` on `path` comes from another program holding a file open: a sharing violation,
+/// or an access refusal on an entry whose own delete right this user still has. Windows refuses a
+/// folder's rename or removal with `ERROR_ACCESS_DENIED` while a file below it is open, and a real
+/// denial of rights comes as the same code; a refused open for delete is the denial, and one that
+/// opens or meets a sharing violation is a held file.
+pub(crate) fn is_in_use(path: &Path, error: &io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(SHARING_VIOLATION) => true,
+        Some(ACCESS_DENIED) => can_delete(path),
+        _ => false,
+    }
+}
+
+/// Whether this user may still open `path` for deletion, as far as that open answers: an entry
+/// another program holds, or refuses in a way only open does not share, is in use rather than
+/// refused for its rights.
+fn can_delete(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if metadata.file_type().is_symlink() || metadata.permissions().readonly() {
+        return false;
+    }
+    let opened = OpenOptions::new()
+        .access_mode(DELETE)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
+        .open(path);
+    match opened {
+        Ok(_) => true,
+        Err(error) => error.raw_os_error() == Some(SHARING_VIOLATION),
+    }
+}
+
+fn in_use_result<T>(path: &Path, result: &io::Result<T>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .is_some_and(|error| is_in_use(path, error))
 }
 
 /// Does `step` on `path`, again for up to [`PATIENCE`] while another program has it in use. Any
@@ -43,13 +84,14 @@ fn is_in_use<T>(result: &io::Result<T>) -> bool {
 pub(crate) fn while_in_use<T>(path: &Path, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
     let mut result = step();
     let refused = Instant::now();
-    while is_in_use(&result) && refused.elapsed() < PATIENCE && !given_up().contains(path) {
+    while in_use_result(path, &result) && refused.elapsed() < PATIENCE && !given_up().contains(path)
+    {
         #[cfg(test)]
         at(Step::InUse, path)?;
         thread::sleep(BETWEEN_TRIES);
         result = step();
     }
-    if is_in_use(&result) {
+    if in_use_result(path, &result) {
         given_up().insert(path.to_owned());
     } else {
         given_up().remove(path);

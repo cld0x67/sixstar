@@ -33,6 +33,10 @@ pub(super) fn exchange(new: &Path, current: &Path, old: &Path) -> io::Result<()>
 }
 
 pub(super) fn replace(new: &Path, current: &Path, old: &Path) -> io::Result<()> {
+    crate::engine::saves::while_in_use(current, || replace_once(new, current, old))
+}
+
+fn replace_once(new: &Path, current: &Path, old: &Path) -> io::Result<()> {
     match fs::remove_dir_all(old) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         Ok(()) | Err(_) => {}

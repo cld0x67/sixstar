@@ -22,9 +22,9 @@ use aws_lc_rs::digest;
 use linux::{Folder, identity};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(windows)]
-pub(crate) use windows::while_in_use;
-#[cfg(windows)]
 use windows::{Folder, identity};
+#[cfg(windows)]
+pub(crate) use windows::{is_in_use, while_in_use};
 
 #[cfg(test)]
 use super::switch::tests::safety::{Step, at};

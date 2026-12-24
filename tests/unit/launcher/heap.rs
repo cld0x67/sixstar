@@ -154,6 +154,7 @@ impl Bench {
     /// The official `larp.exe` as of now.
     fn larp_exe(&self) -> PathBuf {
         engine::setup::prepared_larp(&self.data(), &self.files())
+            .expect("the official larp's folder")
             .join("bin")
             .join("larp.exe")
     }
