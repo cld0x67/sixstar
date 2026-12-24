@@ -534,8 +534,15 @@ fn a_change_that_cannot_be_used_says_so_beside_its_row() {
         opened
             .controls()
             .iter()
-            .all(|control| !control.name.ends_with("LARP_GONE"))
+            .all(|control| control.name != "LARP_GONE"),
+        "a control to pick another value for the unusable row"
     );
+    // The change is still the person's single one: its undo button stands beside it, and a click
+    // sends its name and hands the keyboard to the next row's control, the row having none.
+    let undo = opened.control("Put back LARP_GONE").edges;
+    opened.headless.click(undo.centre());
+    assert_eq!(opened.events(), [Event::UndoGraphics("LARP_GONE".into())]);
+    assert_eq!(opened.focused().as_deref(), Some("Sync interval"));
 }
 
 /// Rest-copied: after COPY REPORT its confirmation stands wholly in view at both sizes, for the
