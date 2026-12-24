@@ -2,7 +2,7 @@
 //! the launcher of larp's Windows package sets, in a job that ends with the launcher. There is no
 //! sandbox on Windows. Untested on Windows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -18,7 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::graphics;
 use super::lock::GameLock;
 use crate::engine::find;
-use crate::engine::list::{CardMaker, Fault, Place, Setting};
+use crate::engine::list::{
+    CardMaker, Fault, LetThrough, Overrides, Place, Setting, Variable, excerpt, row_named,
+};
 use crate::engine::setup::Ready;
 use crate::engine::state::Settings;
 use crate::engine::state::history;
@@ -71,6 +73,19 @@ pub struct Start {
     pub data_folder: PathBuf,
     /// What the start writes into larp's own files before larp runs, and what it refuses.
     pub graphics: graphics::Planned,
+    /// Whether the lists are off for this start.
+    pub overrides: Overrides,
+    /// What the lists let through, for the run log and the report.
+    pub let_through: LetThrough,
+    /// Saved entries a list refuses with the switch off: left out of the start and named.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A saved entry left out of a start with the switch off, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub name: String,
+    pub why: String,
 }
 
 /// Why the start cannot be made.
@@ -170,6 +185,7 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
             path: exe.to_owned(),
         });
     }
+    let overrides = Overrides::of(settings);
     let mut variables = BTreeMap::new();
     let mut set = |name: &str, value: &OsStr| {
         variables.insert(OsString::from(name), value.to_owned());
@@ -198,11 +214,54 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
     if ready.maker == CardMaker::Intel {
         set("LARP_D3D12_DRED", OsStr::new("1"));
     }
+    let own_names: BTreeSet<OsString> = variables.keys().cloned().collect();
+    // A typed entry that names a table row by any name keeps that row's place when the switch is
+    // on; a row saved in larp's files goes to them through the preset, validated like a table
+    // setting.
+    let mut typed_file_settings: Vec<Setting> = Vec::new();
+    if overrides.lists_off() {
+        for (name, value) in settings.launch_overrides() {
+            let Some(allowed) = row_named(name) else {
+                continue;
+            };
+            if allowed.place != Place::File {
+                continue;
+            }
+            let setting = overrides
+                .setting(allowed.name, value, None)
+                .map_err(PlanError::Setting)?;
+            if setting.is_default() {
+                continue;
+            }
+            typed_file_settings.push(setting);
+        }
+    }
+    let accepted: Vec<Setting> = preset
+        .iter()
+        .filter_map(|setting| {
+            let checked = match setting.custom() {
+                Some((section, key)) => overrides.setting(key, setting.value(), Some(section)),
+                None => overrides.setting(setting.name(), setting.value(), None),
+            };
+            checked.ok()
+        })
+        .chain(typed_file_settings)
+        .collect();
     let own = graphics::own_defaults(None, &ready.larp_exe);
-    let prepared = graphics::prepare(data_folder, &ready.saves, title_id, settings, preset, &own);
+    let prepared = graphics::prepare(
+        data_folder,
+        &ready.saves,
+        title_id,
+        settings,
+        &accepted,
+        &own,
+    );
     let mut larp_arguments: Vec<(String, String)> = Vec::new();
-    for setting in preset {
-        let allowed = setting.allowed();
+    for setting in &accepted {
+        // A key the table lacks goes to larp's files alone.
+        let Some(allowed) = setting.allowed() else {
+            continue;
+        };
         // The Proton page's switches decide these names on Linux; Windows has no such page.
         if setting.switch_decided() {
             continue;
@@ -215,14 +274,118 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         }
         take_setting(setting, allowed.place, &mut variables, &mut larp_arguments);
     }
+    let mut let_through = LetThrough::default();
+    let mut left_out: Vec<LeftOut> = Vec::new();
+    let mut typed_variables: Vec<(String, String)> = Vec::new();
+    let mut typed_report: Vec<String> = Vec::new();
     for (name, value) in settings.launch_overrides() {
-        let setting = Setting::new(name, value).map_err(PlanError::Setting)?;
-        take_setting(
-            &setting,
-            setting.allowed().place,
-            &mut variables,
-            &mut larp_arguments,
-        );
+        if !overrides.lists_off() {
+            match Setting::new(name, value) {
+                Ok(setting) => {
+                    if setting.is_default() {
+                        continue;
+                    }
+                    take_setting(
+                        &setting,
+                        setting.place(),
+                        &mut variables,
+                        &mut larp_arguments,
+                    );
+                }
+                Err(why) => left_out.push(LeftOut {
+                    name: name.clone(),
+                    why: why.to_string(),
+                }),
+            }
+            continue;
+        }
+        if let Some(allowed) = row_named(name) {
+            let setting = overrides
+                .setting(allowed.name, value, None)
+                .map_err(PlanError::Setting)?;
+            if setting.is_default() {
+                continue;
+            }
+            let taken = overrides.taken_by_sixstar(OsStr::new(name))
+                || overrides.taken_by_sixstar(OsStr::new(allowed.name))
+                || own_names.iter().any(|own| {
+                    same_env_name(own.as_os_str(), OsStr::new(name))
+                        || same_env_name(own.as_os_str(), OsStr::new(allowed.name))
+                });
+            if taken {
+                let_through.taken.push(name.clone());
+                continue;
+            }
+            let refused_strict = Overrides::strict()
+                .setting(allowed.name, value, None)
+                .is_err();
+            match allowed.place {
+                Place::Variable => {
+                    typed_variables.push((allowed.name.to_owned(), value.clone()));
+                    if refused_strict {
+                        typed_report.push(allowed.name.to_owned());
+                    }
+                }
+                Place::Argument => {
+                    match larp_arguments
+                        .iter_mut()
+                        .find(|(known, _)| known == allowed.name)
+                    {
+                        Some((_, old)) => value.clone_into(old),
+                        None => {
+                            larp_arguments.push((allowed.name.to_owned(), value.clone()));
+                        }
+                    }
+                    if refused_strict {
+                        typed_report.push(allowed.name.to_owned());
+                    }
+                }
+                Place::File => {}
+            }
+            continue;
+        }
+        // With the lists off, the person's typed entries cross as variables: any name and value
+        // the system can store, except the names SixStar itself gives the game.
+        if let Some(fault) = Overrides::variable_name_fault(OsStr::new(name)) {
+            return Err(PlanError::Setting(fault));
+        }
+        let taken = overrides.taken_by_sixstar(OsStr::new(name))
+            || own_names
+                .iter()
+                .any(|own| same_env_name(own.as_os_str(), OsStr::new(name)));
+        match (overrides.variable(OsStr::new(name)), taken) {
+            (Variable::Refused, _) => {
+                return Err(PlanError::Setting(Fault::UnknownSetting(excerpt(name))));
+            }
+            (Variable::Taken, _) | (Variable::Allowed, true) => {
+                let_through.taken.push(name.clone());
+            }
+            (Variable::Allowed, false) => {
+                if let Some(fault) = Overrides::variable_value_fault(value) {
+                    return Err(PlanError::Setting(fault));
+                }
+                typed_variables.push((name.clone(), value.clone()));
+                typed_report.push(name.clone());
+            }
+        }
+    }
+    for (name, value) in typed_variables {
+        variables.retain(|known, _| !same_env_name(known, OsStr::new(&name)));
+        variables.insert(name.into(), value.into());
+    }
+    let_through.variables.extend(typed_report);
+    if overrides.lists_off() {
+        for setting in &accepted {
+            let checked = match setting.custom() {
+                Some((section, key)) => {
+                    Overrides::strict().setting(key, setting.value(), Some(section))
+                }
+                None => Overrides::strict().setting(setting.name(), setting.value(), None),
+            };
+            if checked.is_err() && !let_through.settings.contains(&setting.name().to_owned()) {
+                let_through.settings.push(setting.name().to_owned());
+            }
+        }
     }
     let mut arguments: Vec<OsString> = vec!["run".into(), exe.into(), "--execute".into()];
     arguments.extend(
@@ -239,7 +402,18 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Start, PlanError> {
         log: log.to_owned(),
         data_folder: data_folder.to_owned(),
         graphics: prepared.planned,
+        overrides,
+        let_through,
+        left_out,
     })
+}
+
+/// Whether two variable names are the same on Windows: environment names ignore letter case.
+fn same_env_name(one: &OsStr, other: &OsStr) -> bool {
+    match (one.to_str(), other.to_str()) {
+        (Some(one), Some(other)) => one.eq_ignore_ascii_case(other),
+        _ => one == other,
+    }
 }
 
 /// A setting the start gives larp by variable or argument, unless it is larp's default sentinel.
@@ -302,11 +476,15 @@ pub fn start(start: &Start) -> Result<Game, StartError> {
         path: failure.path,
         source: io::Error::other(failure.reason),
     })?;
-    let log = OpenOptions::new()
+    let mut log = OpenOptions::new()
         .append(true)
         .create(true)
         .open(&start.log)
         .map_err(file(&start.log))?;
+    if start.overrides.lists_off() {
+        let text = format!("sixstar: lists off, let through: {}\n", start.let_through);
+        io::Write::write_all(&mut log, text.as_bytes()).map_err(file(&start.log))?;
+    }
     let errors = log.try_clone().map_err(file(&start.log))?;
     let input = File::open("NUL").map_err(StartError::Start)?;
     let environment = environment(env::vars_os(), &start.variables);
@@ -675,6 +853,13 @@ impl fmt::Display for Start {
         }
         writeln!(f, "log: {}", self.log.display())?;
         writeln!(f, "sandbox: none on Windows")?;
+        if self.overrides.lists_off() {
+            writeln!(f, "lists: off, let through: {}", self.let_through)?;
+        }
+        for left_out in &self.left_out {
+            // PLACEHOLDER(copy)
+            writeln!(f, "left out: {}: {}", left_out.name, left_out.why)?;
+        }
         writeln!(f, "graphics files:")?;
         if let Some(refusal) = &self.graphics.refuse {
             writeln!(

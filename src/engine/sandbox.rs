@@ -28,6 +28,8 @@ pub use folders::check_extra;
 pub use pad_watch::{Breach, PadWatch, WatchError};
 pub use running::Running;
 
+use crate::engine::list::Overrides;
+
 /// Where distributions install bubblewrap. `PATH` is not searched: the person may have made one of
 /// its folders writable for the game, which could then leave a bubblewrap of its own there.
 const BUBBLEWRAP: [&str; 2] = ["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
@@ -74,8 +76,11 @@ pub struct Sandbox {
     /// The socket of the person's Wayland session. A program that opens no window, such as one
     /// that prepares the game's Windows folder, gets none.
     pub wayland: Option<PathBuf>,
-    /// Variables for the game. One that is not on the sandbox's list is refused.
+    /// Variables for the game. One that is not on the sandbox's list is refused, unless the lists
+    /// are off.
     pub environment: Vec<(OsString, OsString)>,
+    /// Whether the lists are off for this start.
+    pub overrides: Overrides,
     pub program: PathBuf,
     pub arguments: Vec<OsString>,
 }

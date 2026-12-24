@@ -4,6 +4,7 @@
 //! the person's home of the test, `setup.txt` and `stand-in.sh`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -18,7 +19,7 @@ use sixstar::engine::audio::{Reach, Way};
 use sixstar::engine::fetch::{Cancel, FetchError, Progress as Fetched, Step as FetchStep};
 use sixstar::engine::hardware::Maker;
 use sixstar::engine::launch::{self, Desktop, Game, Isolation, Start};
-use sixstar::engine::list::{Accepted, Lists};
+use sixstar::engine::list::{Accepted, Fault, Lists};
 use sixstar::engine::mods::Tools;
 use sixstar::engine::sandbox::Devices;
 use sixstar::engine::setup::{
@@ -301,6 +302,27 @@ fn started(
         return launch::start(start, desktop, |_| {});
     }
     launch::start(start, desktop, told)
+}
+
+/// Starts the game and checks the stored resolution the settings table refuses is left out and
+/// named, and reaches no environment.
+fn started_without_a_refused_resolution(
+    start: &Start,
+    desktop: &Desktop,
+    told: Box<dyn FnMut(Reach) + Send>,
+) -> Result<Game, launch::StartError> {
+    assert!(!start.variables.contains_key(OsStr::new("LARP_RESOLUTION")));
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, "LARP_RESOLUTION");
+    assert_eq!(
+        start.left_out[0].why,
+        Fault::Value {
+            name: "LARP_RESOLUTION",
+            value: "1x1".to_owned(),
+        }
+        .to_string()
+    );
+    started(start, desktop, told)
 }
 
 /// The device trees a start takes its pads from, in the person's home.
@@ -1165,10 +1187,10 @@ fn play_and_its_warning_use_the_final_output() {
     }
 }
 
-/// A stored resolution the settings table refuses is left out of the warning and refused at the
-/// start: no game starts and no resolution reaches an environment.
+/// A stored resolution the settings table refuses is left out of the warning and of the start,
+/// named among what was left out, and reaches no environment when the game starts.
 #[test]
-fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_refused_at_start() {
+fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_the_start() {
     let short = "Only 7.3\u{a0}GB of video memory; 7.4\u{a0}GB is recommended.";
     for (label, wayland) in [("extra", false), ("wayland", true)] {
         let home = Home::new(&format!("play-invalid-resolution-{label}"));
@@ -1186,16 +1208,14 @@ fn an_invalid_stored_resolution_is_left_out_of_the_warning_and_refused_at_start(
         keep(&home, &settings);
         let check = FakeCheck::four_k(Maker::Amd, 7518);
         let setup = Parts {
-            start: |_, _, _| panic!("a refused resolution reached the game start"),
+            start: started_without_a_refused_resolution,
             ..parts()
         };
         let mut run = Run::start_with(&home, &check, setup);
         let screen = run.play_on_small_display();
         assert_eq!(screen.stage, Stage::Ready, "{label}");
         assert_eq!(screen.picture.short.as_deref(), Some(short), "{label}");
-        run.until("refused", |screen| {
-            screen.stage == Stage::Failed(FAULT.to_owned())
-        });
+        run.until("closed normally", |screen| screen.stage == Stage::Closed);
         assert!(
             !run_log(&home).contains("LARP_RESOLUTION="),
             "{label}: a game started with an invalid stored setting"

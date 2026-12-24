@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sixstar::engine::list::{CardMaker, Fault, List, Place, Setting, Source};
+use sixstar::engine::list::{CardMaker, Fault, List, Overrides, Place, Setting, Source};
 use sixstar::engine::preset::{
     By, Card, Chosen, Computer, Frames, Launch, PresetOrigin, Reason, Unusable, frames, pick,
     resolve,
 };
-use sixstar::engine::state::{OwnPreset, Profile};
+use sixstar::engine::state::{OwnPreset, Profile, Settings};
 
 use crate::{card, computer, list, preset};
 
@@ -336,7 +336,7 @@ fn file_only_and_default_settings_stay_off_the_variables_and_arguments() {
     let places: Vec<(Place, By)> = started
         .settings
         .iter()
-        .map(|applied| (applied.setting.allowed().place, applied.by))
+        .map(|applied| (applied.setting.place(), applied.by))
         .collect();
     assert_eq!(
         places,
@@ -639,10 +639,7 @@ fn an_own_preset_wins_over_the_automatic_pick_and_reaches_every_route() {
     assert_eq!(launch.value("LARP_FRAME_RATE"), Some("60"));
     assert_eq!(launch.value("--stream-budget"), Some("4000"));
     assert_eq!(launch.value("LARP_RESOLUTION"), None);
-    assert_eq!(
-        Setting::new("gamma", "30").unwrap().allowed().place,
-        Place::File
-    );
+    assert_eq!(Setting::new("gamma", "30").unwrap().place(), Place::File);
     assert_eq!(
         launch.variables().collect::<Vec<_>>(),
         [("LARP_FRAME_RATE", "60"), ("LARP_UPSCALER", "off")]
@@ -718,5 +715,70 @@ fn an_own_preset_leaves_out_each_setting_the_table_does_not_take() {
                 },
             },
         ]
+    );
+}
+
+#[test]
+fn with_the_lists_off_an_own_preset_keeps_a_custom_key_and_takes_any_value() {
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let mut values = BTreeMap::new();
+    values.insert("gamma".to_owned(), "999".to_owned());
+    values.insert("picture/foo".to_owned(), "1".to_owned());
+    values.insert("plain_unknown".to_owned(), "x".to_owned());
+    let own = OwnPreset::new("mine".to_owned(), values);
+    let loose = Launch::own_with(overrides, &own, &BTreeMap::new());
+    assert_eq!(set(&loose), ["gamma=999", "picture/foo=1"]);
+    assert_eq!(
+        loose.unusable,
+        [Unusable {
+            name: "plain_unknown".to_owned(),
+            why: Fault::UnknownSetting("plain_unknown".to_owned()),
+        }]
+    );
+    assert_eq!(loose.origin, PresetOrigin::Own);
+    assert_eq!(
+        loose.variables().collect::<Vec<_>>(),
+        Vec::<(&str, &str)>::new()
+    );
+
+    // The person's single change over it holds a custom key and a known key as well.
+    let changes = BTreeMap::from([
+        ("gamma".to_owned(), "7".to_owned()),
+        ("picture/foo".to_owned(), "2".to_owned()),
+    ]);
+    let changed = Launch::own_with(overrides, &own, &changes);
+    assert_eq!(set(&changed), ["gamma=7", "picture/foo=2"]);
+
+    // With the lists on, none of the three is taken.
+    let strict = Launch::own(&own, &BTreeMap::new());
+    assert_eq!(strict.settings, [] as [sixstar::engine::preset::Applied; 0]);
+    assert_eq!(strict.unusable.len(), 3);
+}
+
+#[test]
+fn updating_a_preset_that_is_not_chosen_keeps_its_custom_keys() {
+    let list = one(json!([{ "name": "gamma", "value": "15", "source": "larp" }]));
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    settings.own_presets = vec![
+        OwnPreset::new(
+            "Other".to_owned(),
+            BTreeMap::from([("picture/foo".to_owned(), "1".to_owned())]),
+        ),
+        OwnPreset::new("Mine".to_owned(), BTreeMap::new()),
+    ];
+    settings.profile = Profile::own("Mine".to_owned());
+    let computer = computer(None, None);
+    sixstar::engine::preset::update(&mut settings, &list, &computer, "Other").expect("update");
+    let other = settings
+        .own_presets
+        .iter()
+        .find(|preset| preset.name == "Other")
+        .expect("the preset");
+    assert_eq!(
+        other.settings,
+        BTreeMap::from([("picture/foo".to_owned(), "1".to_owned())])
     );
 }

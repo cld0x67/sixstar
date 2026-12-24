@@ -13,35 +13,56 @@
 //! become a variable or an argument of the start. An F10 option's `default` leaves larp its own
 //! value; a `default` another row takes is an ordinary value of that row.
 
-use super::content::{Fault, excerpt};
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::PathBuf;
 
-/// One setting with a value the table allows. There is no other way to make one.
+use super::content::{Fault, excerpt};
+use crate::engine::state::Settings;
+
+/// One setting with a value the table allows, or a key the table lacks that the lists switch let
+/// through for a section of larp's files. There is no other way to make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
-    allowed: &'static Allowed,
+    /// The row of the table, or `None` for a key the table lacks.
+    allowed: Option<&'static Allowed>,
+    /// For a key the table lacks: the section of larp's files it goes under.
+    section: Option<Destination>,
+    /// The table's name for a row, and `<section>/<key>` for a key the table lacks.
+    name: String,
     value: String,
 }
 
 impl Setting {
     pub fn new(name: &str, value: &str) -> Result<Self, Fault> {
-        let allowed = ALLOWED
-            .iter()
-            .find(|allowed| allowed.name == name)
-            .ok_or_else(|| Fault::UnknownSetting(excerpt(name)))?;
-        if !allowed.takes(value) {
-            return Err(Fault::Value {
-                name: allowed.name,
-                value: excerpt(value),
-            });
-        }
-        Ok(Self {
-            allowed,
-            value: value.to_owned(),
-        })
+        Overrides::strict().setting(name, value, None)
     }
 
-    pub fn name(&self) -> &'static str {
-        self.allowed.name
+    fn row(allowed: &'static Allowed, value: &str) -> Self {
+        Self {
+            allowed: Some(allowed),
+            section: None,
+            name: allowed.name.to_owned(),
+            value: value.to_owned(),
+        }
+    }
+
+    /// The name of a key the table lacks in the flat maps of changes, own presets and imports:
+    /// the section of larp's files it goes under (`picture`, `untested`, `menu` or `controls`), a
+    /// slash, then the key.
+    pub fn custom_name(section: Destination, key: &str) -> String {
+        format!("{}/{}", section.token(), key)
+    }
+
+    /// For a key the table lacks: the section of larp's files it goes under and its own key.
+    pub fn custom(&self) -> Option<(Destination, &str)> {
+        let section = self.section?;
+        let (_, key) = self.name.split_once('/')?;
+        Some((section, key))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn value(&self) -> &str {
@@ -63,7 +84,7 @@ impl Setting {
         let setting = Self::new(allowed.name, value)?;
         if setting.is_default() {
             return Err(Fault::Value {
-                name: setting.allowed.name,
+                name: allowed.name,
                 value: excerpt(value),
             });
         }
@@ -74,17 +95,22 @@ impl Setting {
     /// launcher's own, and larp's own default marker or no key in a file. A `default` another row
     /// takes is a value of its own.
     pub fn is_default(&self) -> bool {
-        self.allowed.f10.is_some() && self.value == "default"
+        self.allowed.is_some_and(|allowed| allowed.f10.is_some()) && self.value == "default"
     }
 
-    /// The row of the table this setting stands on.
-    pub fn allowed(&self) -> &'static Allowed {
+    /// The row of the table this setting stands on, or `None` for a key the table lacks.
+    pub fn allowed(&self) -> Option<&'static Allowed> {
         self.allowed
+    }
+
+    /// Where larp is given the setting.
+    pub fn place(&self) -> Place {
+        self.allowed.map_or(Place::File, |allowed| allowed.place)
     }
 
     /// Whether the Proton page's switches decide this setting's name.
     pub(crate) fn switch_decided(&self) -> bool {
-        self.allowed.switch_decided()
+        self.allowed.is_some_and(Allowed::switch_decided)
     }
 }
 
@@ -197,6 +223,31 @@ pub enum Destination {
     MenuStyle,
     /// `controls.ini`.
     Controls,
+}
+
+impl Destination {
+    /// The section's part of a custom setting's name: `picture`, `untested`, `menu` or
+    /// `controls`.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Picture => "picture",
+            Self::Untested => "untested",
+            Self::MenuStyle => "menu",
+            Self::Controls => "controls",
+        }
+    }
+
+    /// The section `token` names, if it names one.
+    pub fn from_token(token: &str) -> Option<Self> {
+        [
+            Self::Picture,
+            Self::Untested,
+            Self::MenuStyle,
+            Self::Controls,
+        ]
+        .into_iter()
+        .find(|section| section.token() == token)
+    }
 }
 
 /// Where an F10 option sits in larp's menu: its group and its section within that group.
@@ -2475,5 +2526,641 @@ const fn variable(name: &'static str, values: Values, harmless: &'static str) ->
         values,
         harmless,
         f10: None,
+    }
+}
+
+/// The three lists SixStar refuses by: the variables a start may give the game, the table of
+/// larp's settings, and Proton builds. One switch in the settings turns all three off; no other
+/// code reads [`Settings::lists_off`]. The manifest's signature and serial and every download's
+/// size and SHA-256 never ask it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Overrides {
+    lists_off: bool,
+}
+
+impl Overrides {
+    /// The lists as `settings` puts them.
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            lists_off: settings.lists_off,
+        }
+    }
+
+    /// The lists as they are with no switch set: every refusal as before.
+    pub fn strict() -> Self {
+        Self { lists_off: false }
+    }
+
+    /// Whether the switch is on.
+    pub fn lists_off(self) -> bool {
+        self.lists_off
+    }
+
+    /// The variables list: whether a start may give the game a variable named `name`, for the
+    /// names the start's environment carries — SixStar's own and the person's typed ones alike.
+    pub fn may_be_given(self, name: &OsStr) -> bool {
+        crate::engine::host_environment::listed(name)
+            || (self.lists_off && Self::variable_name_fault(name).is_none())
+    }
+
+    /// The variables list's answer for a name the person typed on the Proton page. With the
+    /// switch on, any name the system can store crosses unless SixStar itself gives the game
+    /// that name, whose own value stands; with it off, a name off the table is refused.
+    pub fn variable(self, name: &OsStr) -> Variable {
+        if !self.lists_off || Self::variable_name_fault(name).is_some() {
+            return Variable::Refused;
+        }
+        if self.taken_by_sixstar(name) {
+            Variable::Taken
+        } else {
+            Variable::Allowed
+        }
+    }
+
+    /// Why the system cannot store a typed variable name, or `None` when it can: not empty, at
+    /// most 256 characters, no `=` and no control character.
+    pub fn variable_name_fault(name: &OsStr) -> Option<Fault> {
+        let bytes = name.as_encoded_bytes();
+        if bytes.is_empty() {
+            return Some(Fault::Empty {
+                field: "variable name",
+            });
+        }
+        if name_has_control(name) {
+            return Some(Fault::Hidden {
+                field: "variable name",
+            });
+        }
+        let length = name_len(name);
+        if length > NAME_LIMIT {
+            return Some(Fault::TooLong {
+                field: "variable name",
+                length,
+                limit: NAME_LIMIT,
+            });
+        }
+        if bytes.contains(&b'=') {
+            return Some(Fault::Word {
+                field: "variable name",
+                text: excerpt(&name.to_string_lossy()),
+            });
+        }
+        None
+    }
+
+    /// Why a typed variable value is refused, or `None` when the switch lets it through: at most
+    /// 4096 characters and no control character.
+    pub fn variable_value_fault(value: &str) -> Option<Fault> {
+        if value.chars().any(char::is_control) {
+            return Some(Fault::Hidden {
+                field: "variable value",
+            });
+        }
+        let length = value.chars().count();
+        if length > VALUE_LIMIT {
+            return Some(Fault::TooLong {
+                field: "variable value",
+                length,
+                limit: VALUE_LIMIT,
+            });
+        }
+        None
+    }
+
+    /// Whether SixStar itself gives the game a variable named `name` — for its sandbox, its
+    /// sound, Proton's paths or its data folder — so its own value stands over a typed one. On
+    /// Windows environment names ignore letter case.
+    pub fn taken_by_sixstar(self, name: &OsStr) -> bool {
+        name.to_str()
+            .is_some_and(|name| SIXSTAR_OWN.iter().any(|own| same_variable_name(name, own)))
+    }
+
+    /// The settings table's answer for `name` and `value`. Without the switch, only a row of the
+    /// table with a value it takes counts. With it on, a row keeps its place and takes any value
+    /// without a hidden character, and a key the table lacks is let through for a section of
+    /// larp's files with a key and value without hidden characters; `section` is the person's
+    /// pick and is ignored for a row and for a name that already carries its `<section>/`.
+    ///
+    /// # Errors
+    ///
+    /// A [`Fault`] when the table does not know the name, a name the table lacks has no section
+    /// of larp's files, or the name or value holds a character larp's files cannot carry.
+    pub fn setting(
+        self,
+        name: &str,
+        value: &str,
+        section: Option<Destination>,
+    ) -> Result<Setting, Fault> {
+        if let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name) {
+            return self.row(allowed, value);
+        }
+        if !self.lists_off {
+            return Err(Fault::UnknownSetting(excerpt(name)));
+        }
+        let (picked, key) = match section {
+            Some(section) => (Some(section), name),
+            None => match split_custom(name) {
+                Some((section, key)) => (Some(section), key),
+                None => (None, name),
+            },
+        };
+        let lookup = if section.is_some() { name } else { key };
+        if let Some(allowed) = row_named(lookup) {
+            return self.row(allowed, value);
+        }
+        let Some(section) = picked else {
+            return Err(Fault::UnknownSetting(excerpt(name)));
+        };
+        custom(section, key, value)
+    }
+
+    fn row(self, allowed: &'static Allowed, value: &str) -> Result<Setting, Fault> {
+        if allowed.takes(value) {
+            return Ok(Setting::row(allowed, value));
+        }
+        if !self.lists_off {
+            return Err(Fault::Value {
+                name: allowed.name,
+                value: excerpt(value),
+            });
+        }
+        if hidden(value) {
+            return Err(Fault::Value {
+                name: allowed.name,
+                value: excerpt(value),
+            });
+        }
+        let length = value.chars().count();
+        if length > VALUE_LIMIT {
+            return Err(Fault::TooLong {
+                field: "setting value",
+                length,
+                limit: VALUE_LIMIT,
+            });
+        }
+        if allowed.place == Place::File
+            && let Some(f10) = &allowed.f10
+        {
+            check_read_back(f10.saved, f10.key, value)?;
+            // A table row is read back with the space around it trimmed, so a value with edge
+            // spaces does not come back as typed.
+            if value.trim() != value {
+                return Err(not_read_back("setting value", value));
+            }
+        }
+        Ok(Setting::row(allowed, value))
+    }
+}
+
+/// What the variables list says about a name the person typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variable {
+    /// The game may be given it as typed.
+    Allowed,
+    /// SixStar itself gives the game this name: its own value stands and the typed one is left
+    /// out.
+    Taken,
+    /// The list refuses it, or the system cannot store the name.
+    Refused,
+}
+
+/// What the lists let through with the switch on, for `print-start`, the run log and the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LetThrough {
+    /// Typed variables given to the game, by name.
+    pub variables: Vec<String>,
+    /// Typed variables left out because SixStar itself gives the game that name.
+    pub taken: Vec<String>,
+    /// Settings the table would have refused that reach larp's files, by stored name.
+    pub settings: Vec<String>,
+    /// An installed Proton the Proton list would have refused, tried as it is.
+    pub proton: Option<PathBuf>,
+}
+
+impl LetThrough {
+    /// Whether the switch let nothing through and took nothing.
+    pub fn is_empty(&self) -> bool {
+        self.variables.is_empty()
+            && self.taken.is_empty()
+            && self.settings.is_empty()
+            && self.proton.is_none()
+    }
+}
+
+impl fmt::Display for LetThrough {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("nothing");
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let names = |names: &[String]| {
+            names
+                .iter()
+                .map(|name| escaped(name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !self.variables.is_empty() {
+            parts.push(format!("variables {}", names(&self.variables)));
+        }
+        if !self.taken.is_empty() {
+            parts.push(format!("taken by SixStar {}", names(&self.taken)));
+        }
+        if !self.settings.is_empty() {
+            parts.push(format!("settings {}", names(&self.settings)));
+        }
+        if let Some(proton) = &self.proton {
+            parts.push(format!(
+                "older Proton {}",
+                escaped(&proton.display().to_string())
+            ));
+        }
+        f.write_str(&parts.join("; "))
+    }
+}
+
+/// `text` with control characters escaped, so a name cannot break the line it is printed on.
+fn escaped(text: &str) -> String {
+    if !text.chars().any(char::is_control) {
+        return text.to_owned();
+    }
+    text.chars()
+        .flat_map(|character| {
+            if character.is_control() {
+                character.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![character]
+            }
+        })
+        .collect()
+}
+
+/// The variables SixStar itself gives the game: its sandbox's own, its sound, Proton's paths and
+/// its data folder. A typed variable of one of these names is left out; SixStar's value stands.
+const SIXSTAR_OWN: [&str; 46] = [
+    // The sandbox's layout and its sound.
+    "HOME",
+    "LOGNAME",
+    "PATH",
+    "USER",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "PULSE_SERVER",
+    "PULSE_RUNTIME_PATH",
+    // umu's and Proton's paths, and the switches SixStar sets for them.
+    "GAMEID",
+    "PROTONPATH",
+    "WINEPREFIX",
+    "UMU_FOLDERS_PATH",
+    "UMU_RUNTIME_UPDATE",
+    "PROTON_ENABLE_WAYLAND",
+    "PROTON_ENABLE_HDR",
+    "DXVK_HDR",
+    "LARP_HDR",
+    "PROTON_NO_NTSYNC",
+    "VKD3D_CONFIG",
+    "PRESSURE_VESSEL_FILESYSTEMS_RW",
+    "PRESSURE_VESSEL_FILESYSTEMS_RO",
+    "AMD_VULKAN_ICD",
+    "LARP_AMD_GLASS_PREPASS",
+    "PROTON_FSR4_UPGRADE",
+    "LARP_FSR_PATH",
+    "PROTON_FORCE_NVAPI",
+    "__GL_SHADER_DISK_CACHE",
+    "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP",
+    "__GL_SHADER_DISK_CACHE_SIZE",
+    "__GL_SHADER_DISK_CACHE_PATH",
+    "LARP_DLSS_PATH",
+    "DXVK_FILTER_DEVICE_UUID",
+    "LARP_TRAINER",
+    "LARP_D3D12_DRED",
+    // The data folder.
+    "LARP_DATA_DIR",
+    "LARP_CACHE_DIR",
+    "LARP_CONTROLS_INI",
+    "LARP_SHADER_REPLACE",
+    "LARP_DSTORAGE_WORKERS",
+    "LARP_DSTORAGE_STAGING_MB",
+    "LARP_DSTORAGE_CACHE_GB",
+    // The start's own paths, its route file and the run marker.
+    "SIXSTAR_LARP",
+    "SIXSTAR_GAME",
+    "SIXSTAR_LOG",
+    "SIXSTAR_RUN",
+    "LARP_INPUT_SCRIPT",
+];
+
+/// A key the table lacks, in one of larp's files: its key must be one larp's file can hold on a
+/// line of its own and read back as typed, and its value may hold no hidden character, at most
+/// 4096 characters, and read back as typed.
+fn custom(section: Destination, key: &str, value: &str) -> Result<Setting, Fault> {
+    validate_custom(section, key, value)?;
+    Ok(Setting {
+        allowed: None,
+        section: Some(section),
+        name: Setting::custom_name(section, key),
+        value: value.to_owned(),
+    })
+}
+
+/// Whether a custom line in `section` would read back through larp's own reader of its file as
+/// exactly `key` and `value`: used for recorded values a person kept, which are left alone.
+pub(crate) fn custom_valid(section: Destination, key: &str, value: &str) -> bool {
+    validate_custom(section, key, value).is_ok()
+}
+
+fn validate_custom(section: Destination, key: &str, value: &str) -> Result<(), Fault> {
+    if key.is_empty() {
+        return Err(Fault::Word {
+            field: "setting",
+            text: excerpt(key),
+        });
+    }
+    if hidden(key) {
+        return Err(Fault::Hidden {
+            field: "setting name",
+        });
+    }
+    let key_length = key.chars().count();
+    if key_length > NAME_LIMIT {
+        return Err(Fault::TooLong {
+            field: "setting name",
+            length: key_length,
+            limit: NAME_LIMIT,
+        });
+    }
+    if key != key.trim()
+        || key.contains('=')
+        || key.contains([';', '#'])
+        || key.starts_with(['[', ';', '#'])
+    {
+        return Err(Fault::Word {
+            field: "setting",
+            text: excerpt(key),
+        });
+    }
+    if hidden(value) {
+        return Err(Fault::Hidden {
+            field: "setting value",
+        });
+    }
+    let value_length = value.chars().count();
+    if value_length > VALUE_LIMIT {
+        return Err(Fault::TooLong {
+            field: "setting value",
+            length: value_length,
+            limit: VALUE_LIMIT,
+        });
+    }
+    check_read_back(section, key, value)
+}
+
+/// The text a custom line gives `value` in `section`'s file: quoted in `settings.ini` when plain
+/// would not read back as itself, raw in the other two files.
+pub(crate) fn custom_text(destination: Destination, value: &str) -> String {
+    if matches!(destination, Destination::Picture | Destination::Untested)
+        && (value.contains([';', '#']) || value.trim() != value || value.starts_with('"'))
+    {
+        format!("\"{value}\"")
+    } else {
+        value.to_owned()
+    }
+}
+
+/// Whether `key = value` as written for `section`'s file is read back by larp's reader as exactly
+/// that key and value; a key or value that does not come back is refused with its reason.
+fn check_read_back(destination: Destination, key: &str, value: &str) -> Result<(), Fault> {
+    let line = format!("{key} = {}", custom_text(destination, value));
+    let Some((read_key, read_value)) = read_line(destination, line.as_bytes()) else {
+        return Err(not_read_back("setting value", value));
+    };
+    if read_key != key {
+        return Err(not_read_back("setting name", key));
+    }
+    if read_value != value {
+        return Err(not_read_back("setting value", value));
+    }
+    Ok(())
+}
+
+fn not_read_back(field: &'static str, text: &str) -> Fault {
+    Fault::Shape(format!(
+        "the {field} does not read back from larp's file as typed: {}",
+        excerpt(text)
+    ))
+}
+
+/// The key and value larp's own reader of `destination`'s file takes from `line`: `settings.ini`
+/// splits at `=`, cuts a comment at `;` or `#`, reads a quoted value up to its closing quote
+/// before a comment or the end, and trims a plain value; `menu_style.ini` trims both and drops an
+/// empty value; `controls.ini` cuts at `;` or `#`, lowercases the key and trims the value.
+fn read_line(destination: Destination, line: &[u8]) -> Option<(String, String)> {
+    match destination {
+        Destination::Picture | Destination::Untested => read_settings_line(line),
+        Destination::MenuStyle => read_menu_line(line),
+        Destination::Controls => read_controls_line(line),
+    }
+}
+
+fn read_settings_line(line: &[u8]) -> Option<(String, String)> {
+    let trimmed = trim_bytes(line);
+    if trimmed.is_empty() || matches!(trimmed[0], b';' | b'#' | b'[') {
+        return None;
+    }
+    let eq = trimmed.iter().position(|&byte| byte == b'=')?;
+    let key = trim_bytes(&trimmed[..eq]);
+    if key.is_empty() {
+        return None;
+    }
+    let area = &trimmed[eq + 1..];
+    let mut start = 0;
+    while start < area.len() && is_space(area[start]) {
+        start += 1;
+    }
+    let value = if start < area.len() && area[start] == b'"' {
+        let rest = &area[start + 1..];
+        let mut end = None;
+        for (at, &byte) in rest.iter().enumerate() {
+            if byte == b'"' {
+                let mut next = at + 1;
+                while next < rest.len() && is_space(rest[next]) {
+                    next += 1;
+                }
+                if next < rest.len() && (rest[next] == b';' || rest[next] == b'#') {
+                    end = Some(at);
+                    break;
+                }
+            }
+        }
+        if end.is_none()
+            && let Some(at) = rest.iter().rposition(|&byte| byte == b'"')
+            && rest[at + 1..].iter().all(|&byte| is_space(byte))
+        {
+            end = Some(at);
+        }
+        match end {
+            Some(end) => &rest[..end],
+            None => split_raw_value(area, start),
+        }
+    } else {
+        split_raw_value(area, start)
+    };
+    Some((
+        String::from_utf8_lossy(key).into_owned(),
+        String::from_utf8_lossy(value).into_owned(),
+    ))
+}
+
+fn split_raw_value(area: &[u8], start: usize) -> &[u8] {
+    let comment = area.iter().position(|&byte| byte == b';' || byte == b'#');
+    let mut end = comment.unwrap_or(area.len());
+    while end > start && is_space(area[end - 1]) {
+        end -= 1;
+    }
+    &area[start..end]
+}
+
+fn read_menu_line(line: &[u8]) -> Option<(String, String)> {
+    let eq = line.iter().position(|&byte| byte == b'=')?;
+    let key = trim_bytes(&line[..eq]);
+    if key.is_empty() {
+        return None;
+    }
+    let area = &line[eq + 1..];
+    let (start, end) = trim_bytes_range(area);
+    if start >= end {
+        return None;
+    }
+    Some((
+        String::from_utf8_lossy(key).into_owned(),
+        String::from_utf8_lossy(&area[start..end]).into_owned(),
+    ))
+}
+
+fn read_controls_line(line: &[u8]) -> Option<(String, String)> {
+    let code_end = line
+        .iter()
+        .position(|&byte| byte == b';' || byte == b'#')
+        .unwrap_or(line.len());
+    let code = &line[..code_end];
+    let (start, end) = trim_bytes_range(code);
+    if start >= end || code[start] == b'[' {
+        return None;
+    }
+    let eq = (start..end).find(|&at| code[at] == b'=')?;
+    let key = trim_bytes(&code[start..eq]);
+    if key.is_empty() {
+        return None;
+    }
+    let key = String::from_utf8_lossy(key)
+        .trim_start_matches('\u{FEFF}')
+        .to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    let area = &code[eq + 1..end];
+    let (value_start, value_end) = trim_bytes_range(area);
+    let value = if value_start < value_end {
+        &area[value_start..value_end]
+    } else {
+        &[][..]
+    };
+    Some((key, String::from_utf8_lossy(value).into_owned()))
+}
+
+fn trim_bytes(units: &[u8]) -> &[u8] {
+    let (start, end) = trim_bytes_range(units);
+    &units[start..end]
+}
+
+fn trim_bytes_range(units: &[u8]) -> (usize, usize) {
+    let mut start = 0;
+    let mut end = units.len();
+    while start < end && is_space(units[start]) {
+        start += 1;
+    }
+    while end > start && is_space(units[end - 1]) {
+        end -= 1;
+    }
+    (start, end)
+}
+
+fn is_space(unit: u8) -> bool {
+    matches!(unit, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// The table row a name names by any of the names larp's table knows: the row's own name, larp's
+/// key of it in its file, an earlier renamed key of `settings.ini`, and any case in
+/// `controls.ini` or on Windows.
+pub(crate) fn row_named(name: &str) -> Option<&'static Allowed> {
+    if let Some(allowed) = ALLOWED
+        .iter()
+        .find(|allowed| same_variable_name(allowed.name, name))
+    {
+        return Some(allowed);
+    }
+    ALLOWED.iter().find(|allowed| {
+        let Some(f10) = &allowed.f10 else {
+            return false;
+        };
+        match f10.saved {
+            Destination::Picture | Destination::Untested => {
+                let key = renamed_key(name).unwrap_or(name);
+                f10.key == key
+            }
+            Destination::MenuStyle => f10.key == name,
+            Destination::Controls => f10.matches_key(name),
+        }
+    })
+}
+
+/// Whether two variable names are the same for the system the launcher runs on: Windows
+/// environment names ignore letter case.
+pub(crate) fn same_variable_name(one: &str, other: &str) -> bool {
+    if cfg!(windows) {
+        one.eq_ignore_ascii_case(other)
+    } else {
+        one == other
+    }
+}
+
+/// The section of larp's files and the key a stored custom name carries.
+fn split_custom(name: &str) -> Option<(Destination, &str)> {
+    let (token, key) = name.split_once('/')?;
+    Some((Destination::from_token(token)?, key))
+}
+
+/// Whether `text` holds a control character, a line separator or one that reorders or hides the
+/// text around it, the same set the list's own fields refuse.
+fn hidden(text: &str) -> bool {
+    text.chars().any(|character| {
+        character.is_control()
+            || matches!(
+                character,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+    })
+}
+
+/// The longest custom key, and typed variable name, the switch accepts.
+const NAME_LIMIT: usize = 256;
+/// The longest custom value, and typed variable value, the switch accepts.
+const VALUE_LIMIT: usize = 4096;
+
+fn name_has_control(name: &OsStr) -> bool {
+    match name.to_str() {
+        Some(text) => text.chars().any(char::is_control),
+        None => name.as_encoded_bytes().iter().any(u8::is_ascii_control),
+    }
+}
+
+fn name_len(name: &OsStr) -> usize {
+    match name.to_str() {
+        Some(text) => text.chars().count(),
+        None => name.as_encoded_bytes().len(),
     }
 }

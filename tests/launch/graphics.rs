@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sixstar::engine::launch::{self, graphics::Target};
-use sixstar::engine::list::Setting;
+use sixstar::engine::list::{Destination, Overrides, Setting};
 use sixstar::engine::state::Settings;
 use sixstar::engine::watch::Verdict;
 
@@ -21,14 +21,18 @@ fn quiet_settings() -> Settings {
     settings
 }
 
-fn plan_from(fixture: &Fixture, saves_root: &Path, preset: &[Setting]) -> launch::Start {
-    let settings = quiet_settings();
+fn plan_for(
+    fixture: &Fixture,
+    saves_root: &Path,
+    settings: &Settings,
+    preset: &[Setting],
+) -> launch::Start {
     let mut ready = fixture.ready();
     ready.saves = saves_root.to_owned();
     let joined = fixture.joined();
     let log = fixture.log();
     launch::plan(&launch::Inputs {
-        settings: &settings,
+        settings,
         card: None,
         preset,
         ready: &ready,
@@ -39,6 +43,10 @@ fn plan_from(fixture: &Fixture, saves_root: &Path, preset: &[Setting]) -> launch
         processors: crate::fixture::PROCESSORS,
     })
     .expect("a start")
+}
+
+fn plan_from(fixture: &Fixture, saves_root: &Path, preset: &[Setting]) -> launch::Start {
+    plan_for(fixture, saves_root, &quiet_settings(), preset)
 }
 
 fn run_to_end(mut game: launch::Game) -> launch::Outcome {
@@ -1068,4 +1076,387 @@ fn a_second_change_in_the_game_back_to_an_older_value_is_asked_about() {
         start(&other);
         assert_eq!(open(&other), [name], "{name}: the start took it back");
     }
+}
+
+/// A custom line lives under the section it was given: the same key in the other section is
+/// another line, and with the switch off the person's line comes back.
+#[test]
+fn a_custom_line_lives_in_its_section_and_comes_back_out_when_the_switch_is_off() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(
+        title.join("settings.ini"),
+        "[picture]\nfoo = old\n[untested]\nfoo = other\n",
+    )
+    .expect("write the person's settings");
+    fs::write(title.join("menu_style.ini"), "; kept\n").expect("write a comment");
+    let preset = [overrides
+        .setting("foo", "new", Some(Destination::Picture))
+        .expect("a custom picture key")];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    let text = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert_eq!(
+        text, "[picture]\nfoo = new\nframe_rate = 60\n[untested]\nfoo = other\n",
+        "the custom line changed another section"
+    );
+    let mut off = settings;
+    off.lists_off = false;
+    let start = plan_for(&fixture, &saves, &off, &[]);
+    let outcome = run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert_eq!(outcome.ending.verdict, Verdict::Ended);
+    assert_eq!(
+        fs::read_to_string(title.join("settings.ini")).expect("settings.ini"),
+        "[picture]\nfoo = old\nframe_rate = 60\n[untested]\nfoo = other\n",
+        "the person's line was not put back"
+    );
+}
+
+/// A custom line for one section is created there even when the same key holds a line in the
+/// other section, and taking it back leaves the other section alone.
+#[test]
+fn a_custom_line_in_another_section_is_another_line() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(title.join("settings.ini"), "[untested]\nfoo = old\n")
+        .expect("write the person's settings");
+    let preset = [overrides
+        .setting("foo", "new", Some(Destination::Picture))
+        .expect("a custom picture key")];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let text = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert_eq!(
+        text, "[untested]\nfoo = old\n[picture]\nframe_rate = 60\nfoo = new\n",
+        "the picture line was not written under its own section"
+    );
+    let mut off = settings;
+    off.lists_off = false;
+    let start = plan_for(&fixture, &saves, &off, &[]);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let text = fs::read_to_string(title.join("settings.ini")).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line == "foo = old"),
+        "the untested line was lost: {text}"
+    );
+    assert!(
+        text.starts_with("[untested]\nfoo = old\n[picture]\n"),
+        "the untested section changed: {text}"
+    );
+    assert!(!text.lines().any(|line| line == "foo = new"), "{text}");
+}
+
+/// A custom line the person or larp's menu changed since the last start is theirs: it is left
+/// and reported as an open change; Restore writes SixStar's value back and Keep keeps theirs.
+#[test]
+fn a_custom_line_changed_since_the_last_start_is_left_and_asked_about() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let saves = fixture.path("data/game/data");
+    let data = fixture.data();
+    let title = saves.join("00000000");
+    let file = title.join("settings.ini");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(&file, "[picture]\nfoo = old\n").expect("write the person's settings");
+    let preset = [overrides
+        .setting("foo", "bar", Some(Destination::Picture))
+        .expect("a custom picture key")];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert!(
+        fs::read_to_string(&file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line == "foo = bar")
+    );
+    let edit = |from: &str, to: &str| {
+        let text = fs::read_to_string(&file).expect("settings.ini");
+        assert!(text.contains(from), "{text}");
+        fs::write(&file, text.replacen(from, to, 1)).expect("the person's edit");
+    };
+    edit("foo = bar", "foo = hello");
+    let ready = fixture.ready();
+    let own = launch::graphics::own_defaults(None, &ready.larp_exe);
+    let target = Target::new(&data, &saves, 0, &settings, &preset).with_own(&own);
+    let open = target.open_changes().expect("the open changes");
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(
+        open[0].custom,
+        Some((Destination::Picture, "foo".to_owned()))
+    );
+    assert_eq!(open[0].sixstar, "bar");
+    assert_eq!(open[0].file, "hello");
+
+    // The next start leaves the person's line and still asks.
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert!(
+        fs::read_to_string(&file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line == "foo = hello"),
+        "the start overwrote the person's edit"
+    );
+    assert_eq!(
+        target.open_changes().expect("the open changes").len(),
+        1,
+        "the start took the person's edit for its own"
+    );
+
+    // Restore writes SixStar's value back over the person's edit.
+    target.restore().expect("restore");
+    assert!(
+        fs::read_to_string(&file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line == "foo = bar"),
+        "restore did not write SixStar's value"
+    );
+    assert_eq!(target.open_changes().expect("open"), Vec::new());
+
+    // Keep turns the person's edit into their single change.
+    edit("foo = bar", "foo = hello");
+    let changes = target.keep().expect("keep");
+    assert_eq!(
+        changes.get("picture/foo").map(String::as_str),
+        Some("hello")
+    );
+    let answered: BTreeSet<String> = changes.keys().cloned().collect();
+    let mut with = settings.clone();
+    with.profile_switches.extend(changes);
+    Target::new(&data, &saves, 0, &with, &preset)
+        .with_own(&own)
+        .record_files(&answered)
+        .expect("record the kept files");
+    let kept_preset: Vec<Setting> = sixstar::engine::preset::Launch::new_with(
+        Overrides::of(&with),
+        None,
+        &sixstar::engine::preset::Computer::default(),
+        &with.profile_switches,
+    )
+    .settings
+    .into_iter()
+    .map(|applied| applied.setting)
+    .collect();
+    assert_eq!(
+        Target::new(&data, &saves, 0, &with, &kept_preset)
+            .with_own(&own)
+            .open_changes()
+            .expect("open"),
+        Vec::new()
+    );
+    let mut off = with;
+    off.lists_off = false;
+    let start = plan_for(&fixture, &saves, &off, &[]);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert!(
+        fs::read_to_string(&file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line == "foo = old"),
+        "the switch-off start did not put back the line before SixStar's"
+    );
+}
+
+/// A table row written with an out-of-table value under the switch goes back to larp's default
+/// when the switch is off; a line the person's file holds with another value is theirs, left and
+/// asked about, and keeps its value when the switch is off.
+#[test]
+fn an_out_of_table_value_of_a_table_row_goes_back_when_the_switch_is_off() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    let file = title.join("settings.ini");
+    let overrides = Overrides::of(&settings);
+    let preset = [overrides
+        .setting("gamma", "999", None)
+        .expect("any value for a file row")];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    assert!(
+        fs::read_to_string(&file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line == "gamma = 999"),
+        "the free value did not reach larp's file"
+    );
+    let mut off = settings.clone();
+    off.lists_off = false;
+    let start = plan_for(&fixture, &saves, &off, &[]);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let text = fs::read_to_string(&file).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line == "gamma = default"),
+        "expected gamma = default: {text}"
+    );
+    assert!(
+        !text.lines().any(|line| line == "gamma = 999"),
+        "SixStar's out-of-table value was left behind: {text}"
+    );
+
+    // A line the person's file already holds with another value is their change: the start asks
+    // about it, writes none of SixStar's out-of-table value, and with the switch off it stays.
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    let file = title.join("settings.ini");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(&file, "[picture]\ngamma = 15\n").expect("the person's file");
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let text = fs::read_to_string(&file).expect("settings.ini");
+    assert!(text.lines().any(|line| line == "gamma = 15"), "{text}");
+    assert!(!text.lines().any(|line| line == "gamma = 999"), "{text}");
+    let start = plan_for(&fixture, &saves, &off, &[]);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let text = fs::read_to_string(&file).expect("settings.ini");
+    assert!(
+        text.lines().any(|line| line == "gamma = 15"),
+        "the person's line was lost: {text}"
+    );
+    assert!(!text.lines().any(|line| line == "gamma = 999"), "{text}");
+}
+
+/// A custom value that reads back as itself is written once and does not grow or duplicate on
+/// later starts; other bytes of the file stay.
+#[test]
+fn a_custom_value_that_reads_back_is_not_doubled_and_keeps_other_bytes() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    let file = title.join("settings.ini");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(&file, "[picture]\n; keep me\n").expect("write the person's comment");
+    let preset = [
+        overrides
+            .setting("foo", "a\"b", Some(Destination::Picture))
+            .expect("a raw value with a quote"),
+        overrides
+            .setting("spaced", " two ", Some(Destination::Picture))
+            .expect("a quoted value with edge spaces"),
+        overrides
+            .setting("m", "dark", Some(Destination::MenuStyle))
+            .expect("a menu value"),
+        overrides
+            .setting("c", "5", Some(Destination::Controls))
+            .expect("a controls value"),
+    ];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let first = fs::read_to_string(&file).expect("settings.ini");
+    let menu_first = fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini");
+    let controls_first = fs::read_to_string(title.join("controls.ini")).expect("controls.ini");
+    assert_eq!(
+        first,
+        "[picture]\nframe_rate = 60\nfoo = a\"b\nspaced = \" two \"\n; keep me\n"
+    );
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("second start"));
+    assert_eq!(
+        fs::read_to_string(&file).expect("settings.ini"),
+        first,
+        "the second start changed settings.ini"
+    );
+    assert_eq!(
+        fs::read_to_string(title.join("menu_style.ini")).expect("menu_style.ini"),
+        menu_first,
+        "the second start changed menu_style.ini"
+    );
+    assert_eq!(
+        fs::read_to_string(title.join("controls.ini")).expect("controls.ini"),
+        controls_first,
+        "the second start changed controls.ini"
+    );
+    let mut off = settings;
+    off.lists_off = false;
+    let start = plan_for(&fixture, &saves, &off, &[]);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("switch off"));
+    assert_eq!(
+        fs::read_to_string(&file).expect("settings.ini"),
+        "[picture]\nframe_rate = 60\n; keep me\n",
+        "the custom lines were not taken back and the comment kept"
+    );
+}
+
+/// A custom value at the 4096-character limit is written and read back; the next start does not
+/// grow it.
+#[test]
+fn a_custom_value_at_its_size_limit_writes_and_reads_back() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let saves = fixture.path("data/game/data");
+    let file = saves.join("00000000/settings.ini");
+    let value = "v".repeat(4096);
+    let preset = [overrides
+        .setting("long", &value, Some(Destination::Picture))
+        .expect("a value at the limit")];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    let first = fs::read_to_string(&file).expect("settings.ini");
+    assert_eq!(
+        first,
+        format!("[picture]\nframe_rate = 60\nlong = {value}\n")
+    );
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("second start"));
+    assert_eq!(fs::read_to_string(&file).expect("settings.ini"), first);
+}
+
+/// A custom line the person changed is theirs when the switch is turned off too: the start leaves
+/// it where they wrote it.
+#[test]
+fn a_persons_custom_edit_stays_when_the_switch_is_off() {
+    let fixture = Fixture::new();
+    fixture.umu("exit 0");
+    let mut settings = quiet_settings();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let saves = fixture.path("data/game/data");
+    let title = saves.join("00000000");
+    let file = title.join("settings.ini");
+    fs::create_dir_all(&title).expect("make the title's folder");
+    fs::write(&file, "[picture]\nfoo = old\n").expect("write the person's settings");
+    let preset = [overrides
+        .setting("foo", "bar", Some(Destination::Picture))
+        .expect("a custom picture key")];
+    let start = plan_for(&fixture, &saves, &settings, &preset);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("start"));
+    fs::write(&file, "[picture]\nfoo = hello\n").expect("the person's edit");
+    settings.lists_off = false;
+    let start = plan_for(&fixture, &saves, &settings, &[]);
+    run_to_end(launch::start(&start, &fixture.desktop(), |_| {}).expect("switch off"));
+    assert!(
+        fs::read_to_string(&file)
+            .expect("settings.ini")
+            .lines()
+            .any(|line| line == "foo = hello"),
+        "the switch-off start overwrote the person's edit"
+    );
 }
