@@ -1718,3 +1718,32 @@ fn the_shared_start_seam_chooses_the_saved_build_without_a_card() {
         })
     );
 }
+
+#[test]
+fn a_started_proton_the_list_refuses_with_the_lists_off_is_left_out_for_the_tested_one() {
+    let folder = Scratch::new("files-start-proton");
+    let data = folder.0.join("data");
+    fs::create_dir_all(&data).expect("make the data folder");
+    let updates = updates(&folder.0, BUILT_IN, None);
+    let proton = folder.0.join("GE-Proton9-1");
+    fs::create_dir_all(&proton).expect("make the older Proton");
+    fs::write(proton.join("proton"), "#!/bin/sh\n").expect("write the script");
+    fs::write(
+        proton.join("toolmanifest.vdf"),
+        "\"manifest\"\n{\n  \"require_tool_appid\" \"1628350\"\n}\n",
+    )
+    .expect("write the older manifest");
+    let path = fs::canonicalize(&proton).expect("the Proton's folder");
+    let mut settings = state::Settings::default();
+    settings.proton = state::Proton::installed(path.clone());
+    let files = Files::for_start_chosen(&updates, None, &settings, &data).expect("the files");
+    assert_eq!(files.overrides, list::Overrides::strict());
+    assert!(
+        matches!(files.proton, Proton::Download(_)),
+        "the refused older Proton was not left out: {:?}",
+        files.proton
+    );
+    settings.lists_off = true;
+    let files = Files::for_start_chosen(&updates, None, &settings, &data).expect("the files");
+    assert_eq!(files.proton, Proton::Installed(path));
+}

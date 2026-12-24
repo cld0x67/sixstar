@@ -1824,6 +1824,7 @@ mod tests {
                 switch_decided: true,
             }],
             launch: Launch::new(
+                crate::engine::list::Overrides::strict(),
                 None,
                 &crate::engine::preset::Computer::default(),
                 &BTreeMap::new(),

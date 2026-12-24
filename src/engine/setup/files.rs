@@ -1,16 +1,16 @@
 //! What the start needs, read from the signed list: one mapping for every caller that gets a start
 //! ready or checks that it is.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
-use crate::engine::list::{self, Build, CardMaker, Component, List, System};
+use crate::engine::list::{self, Build, CardMaker, Component, List, Overrides, System};
 use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
 
-use super::{Files, Proton};
+use super::{Files, Proton, SetupError, runtime};
 
 /// The space a version takes unpacked, per byte of its download: the list names only the download.
 /// Of the first list's archives umu's runtime unpacks the most, to 4.2 times its download
@@ -31,13 +31,15 @@ impl Files {
     /// list's own. umu's runtime is umu's second file, under umu's version; of Microsoft's cabinet
     /// the shader compiler is taken out, which is checked on its own.
     ///
-    /// Reads no file and asks no host.
+    /// Reads no file and asks no host. `proton` is taken as it is: a caller that holds the person's
+    /// settings asks [`Self::for_start_official`] or [`Self::for_start_chosen`], which ask the
+    /// Proton list first.
     ///
     /// # Errors
     ///
     /// [`FilesError`] when the list names nothing this launcher can take for a part, or `proton` is
     /// a choice only a newer launcher knows.
-    pub fn for_start(
+    pub(in crate::engine) fn for_start(
         updates: &Updates,
         card: Option<&Card>,
         proton: &state::Proton,
@@ -46,6 +48,24 @@ impl Files {
         updates.with_start(card.and_then(CardMaker::of), |list, kept| {
             Self::from_list(list, &kept, proton, sources)
         })
+    }
+
+    /// What a start with `settings` needs with larp's official release, whatever build is chosen:
+    /// the Proton the lists let it use, and the person's addresses before the list's own.
+    ///
+    /// # Errors
+    ///
+    /// [`FilesError`] when the list names nothing this launcher can take for a part, or the
+    /// settings name a Proton choice only a newer launcher knows.
+    pub fn for_start_official(
+        updates: &Updates,
+        card: Option<&Card>,
+        settings: &state::Settings,
+    ) -> Result<Self, FilesError> {
+        let proton = SavedProton::of(settings).for_start(settings);
+        let mut files = Self::for_start(updates, card, &proton, &settings.sources)?;
+        files.overrides = Overrides::of(settings);
+        Ok(files)
     }
 
     /// The official start or the confirmed build the current list offers for this card. The
@@ -61,7 +81,7 @@ impl Files {
         settings: &state::Settings,
         data_folder: &Path,
     ) -> Result<Self, FilesError> {
-        Self::for_start(updates, card, &settings.proton, &settings.sources)?.choose_build(
+        Self::for_start_official(updates, card, settings)?.choose_build(
             updates,
             data_folder,
             card,
@@ -81,10 +101,11 @@ impl Files {
         settings: &state::Settings,
         data_folder: &Path,
     ) -> Option<Result<Self, FilesError>> {
+        let proton = SavedProton::of(settings).for_start(settings);
         let older = updates.with_start(card.and_then(CardMaker::of), |list, kept| {
             let Use {
                 larp,
-                proton,
+                proton: kept_proton,
                 before,
             } = kept;
             if before.larp.is_none() && before.proton.is_none() {
@@ -92,18 +113,14 @@ impl Files {
             }
             let older = Use {
                 larp: before.larp.or(larp),
-                proton: before.proton.unwrap_or(proton),
+                proton: before.proton.unwrap_or(kept_proton),
                 before: Before::default(),
             };
-            Some(Self::from_list(
-                list,
-                &older,
-                &settings.proton,
-                &settings.sources,
-            ))
+            Some(Self::from_list(list, &older, &proton, &settings.sources))
         });
         older.map(|files| {
-            let files = files?;
+            let mut files = files?;
+            files.overrides = Overrides::of(settings);
             files.choose_build(updates, data_folder, card, settings)
         })
     }
@@ -210,7 +227,47 @@ impl Files {
                 SourcePart::Runtime,
                 sources,
             )?,
+            overrides: Overrides::strict(),
         })
+    }
+}
+
+/// The Proton list's answer for the Proton the settings name: which one the start, the reset and
+/// winecfg use, and what a start says of it.
+#[derive(Debug)]
+pub(crate) enum SavedProton {
+    /// The one the settings name. A Proton that cannot be read is kept as it was too: its own
+    /// error stops the start.
+    Kept,
+    /// An installed one the list refuses, tried as it is with the lists off.
+    LetThrough(PathBuf),
+    /// An installed one the list refuses, for this reason: the tested one takes its place.
+    LeftOut { path: PathBuf, why: SetupError },
+}
+
+impl SavedProton {
+    pub(crate) fn of(settings: &state::Settings) -> Self {
+        let state::Proton::Installed { path, .. } = &settings.proton else {
+            return Self::Kept;
+        };
+        match runtime::required(path, Overrides::strict()) {
+            Err(why @ SetupError::OtherRuntime { .. }) => {
+                let path = path.clone();
+                if Overrides::of(settings).lists_off() {
+                    Self::LetThrough(path)
+                } else {
+                    Self::LeftOut { path, why }
+                }
+            }
+            Ok(_) | Err(_) => Self::Kept,
+        }
+    }
+
+    fn for_start(&self, settings: &state::Settings) -> state::Proton {
+        match self {
+            Self::Kept | Self::LetThrough(_) => settings.proton.clone(),
+            Self::LeftOut { .. } => state::Proton::tested(),
+        }
     }
 }
 

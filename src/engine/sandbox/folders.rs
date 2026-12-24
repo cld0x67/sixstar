@@ -312,6 +312,7 @@ mod tests {
             controllers: Vec::new(),
             wayland: None,
             environment: Vec::new(),
+            overrides: crate::engine::list::Overrides::strict(),
             program: PathBuf::from("/usr/bin/true"),
             arguments: Vec::new(),
         }

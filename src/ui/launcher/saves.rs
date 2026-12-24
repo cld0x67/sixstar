@@ -145,8 +145,7 @@ impl Job {
                 .and_then(|updates| {
                     let (card, settings) = (self.card.as_ref(), &self.settings);
                     #[cfg(target_os = "linux")]
-                    let files =
-                        Files::for_start(updates, card, &settings.proton, &settings.sources);
+                    let files = Files::for_start_official(updates, card, settings);
                     #[cfg(windows)]
                     let files = Files::for_start(updates, card, &settings.sources);
                     let files = files.ok()?;

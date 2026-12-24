@@ -49,7 +49,6 @@ use crate::ui::screen::{
     BuildWork, Ending, Offered, Platform, Progress, Section, Source, SteamLine, StorageClear,
     StorageKind, UntestedCard, Which,
 };
-#[cfg(target_os = "linux")]
 use crate::ui::view::printable;
 
 /// For whatever has no sentence of its own: the launcher's own fault.
@@ -1608,12 +1607,11 @@ pub(crate) fn log_error(error: &LogError) -> String {
     }
 }
 
-/// For a Windows start that could not be made: the window hands larp full paths, and only the
-/// variables the table of settings takes.
+/// For a Windows start that could not be made: the window hands larp full paths.
 #[cfg(windows)]
 pub(crate) fn plan_error(error: &launch::PlanError) -> String {
     match error {
-        launch::PlanError::NotAbsolute { .. } | launch::PlanError::Setting(_) => FAULT.to_owned(),
+        launch::PlanError::NotAbsolute { .. } => FAULT.to_owned(),
     }
 }
 
@@ -1640,9 +1638,7 @@ pub(crate) fn plan_error(error: &launch::PlanError, known: &Known<'_>) -> String
         launch::PlanError::Refused(refused) => {
             stop(&Stop::Refused(refused.clone()), Which::Folder).unwrap_or_else(|| FAULT.to_owned())
         }
-        launch::PlanError::NotUnicode { .. }
-        | launch::PlanError::Colon { .. }
-        | launch::PlanError::Setting(_) => FAULT.to_owned(),
+        launch::PlanError::NotUnicode { .. } | launch::PlanError::Colon { .. } => FAULT.to_owned(),
     }
 }
 
@@ -1867,7 +1863,7 @@ pub(crate) const REPORT_COPIED: &str = "Copied, with your user name, computer na
                                         folder removed where found. Check it before sharing.";
 
 /// R16, or as much of it as larp's log told.
-pub(crate) fn last_game(ran: &watch::Summary) -> String {
+fn last_game(ran: &watch::Summary) -> String {
     let watch::Summary {
         average, lowest, ..
     } = ran;
@@ -1882,6 +1878,49 @@ pub(crate) fn last_game(ran: &watch::Summary) -> String {
             "Last game: {average:.0} FPS average, {lowest:.0} FPS lowest. Generated frames \
              excluded."
         ),
+    }
+}
+
+/// How the last game ran, as far as larp's log told, and what its start left out of what the
+/// person saved; `None` where there is nothing to say.
+pub(crate) fn last_start(ran: Option<&watch::Summary>, left_out: &[String]) -> Option<String> {
+    let said: Vec<String> = ran
+        .map(last_game)
+        .into_iter()
+        .chain(settings_left_out(left_out))
+        .collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// Names the first few: the line stands between the status and the stars.
+fn settings_left_out(names: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    const LONGEST: usize = 40;
+    let mut shown: Vec<String> = Vec::new();
+    for name in names {
+        let path = Path::new(name);
+        // An installed Proton goes by its folder's name, as its page shows it.
+        let name = path
+            .file_name()
+            .filter(|_| path.is_absolute())
+            .map_or_else(|| name.clone(), |name| name.to_string_lossy().into_owned());
+        let mut name = printable(&name);
+        if let Some((end, _)) = name.char_indices().nth(LONGEST) {
+            name.truncate(end);
+            name.push_str("...");
+        }
+        if !shown.contains(&name) {
+            shown.push(name);
+        }
+    }
+    let more = shown.len().saturating_sub(NAMED);
+    shown.truncate(NAMED);
+    let shown = shown.join(", ");
+    // PLACEHOLDER(copy): under how the last game ran, the saved settings its start left out.
+    match (shown.is_empty(), more) {
+        (true, _) => None,
+        (false, 0) => Some(format!("Settings left out: {shown}.")),
+        (false, more) => Some(format!("Settings left out: {shown} and {more} more.")),
     }
 }
 

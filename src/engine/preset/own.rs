@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Chosen, Computer, Launch, resolve};
+use super::{Chosen, Computer, for_start};
 use crate::engine::list::{List, Setting};
 use crate::engine::state::{NamedKind, OwnPreset, Profile, Settings};
 
@@ -177,14 +177,10 @@ fn effective(
     computer: &Computer,
     target: Option<&OwnPreset>,
 ) -> BTreeMap<String, String> {
-    let chosen = resolve(list, computer, &settings.profile, &settings.own_presets);
-    let own = match chosen.as_ref() {
+    let (chosen, launch) = for_start(Some(list), computer, settings);
+    let own = match chosen {
         Some(Chosen::Own(picked)) => Some(picked.preset),
         Some(Chosen::Listed(_)) | None => None,
-    };
-    let launch = match chosen {
-        Some(chosen) => chosen.preset().launch(computer, &settings.profile_switches),
-        None => Launch::new(None, computer, &settings.profile_switches),
     };
     let mut values: BTreeMap<String, String> = launch
         .settings
@@ -208,6 +204,7 @@ fn effective(
     }
     if let Some(target) = target {
         for (name, value) in &target.settings {
+            // The table does not take it: the launcher that wrote it keeps it untouched.
             if Setting::new(name, value).is_err() {
                 values.entry(name.clone()).or_insert_with(|| value.clone());
             }

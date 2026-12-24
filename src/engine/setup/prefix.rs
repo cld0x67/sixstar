@@ -206,8 +206,12 @@ pub(super) fn run_until_closed_plain(
     cancel: &Cancel,
 ) -> Result<(), SetupError> {
     let given: BTreeMap<OsString, OsString> = environment.iter().cloned().collect();
-    let environment = host_environment::without_sandbox(&host_environment::current(), &given)
-        .map_err(sandbox::Error::Variable)?;
+    let environment = host_environment::without_sandbox(
+        &host_environment::current(),
+        &given,
+        crate::engine::list::Overrides::strict(),
+    )
+    .map_err(sandbox::Error::Variable)?;
     let output = OpenOptions::new()
         .read(true)
         .write(true)

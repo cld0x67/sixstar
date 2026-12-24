@@ -68,6 +68,9 @@ pub struct Settings {
     pub extra_folders: Vec<ExtraFolder>,
     /// Whether the game runs without the sandbox at all.
     pub sandbox_off: bool,
+    /// Whether the person turned off SixStar's lists over variables, larp's settings and Proton
+    /// builds; off by default, and an older settings file loads it off.
+    pub lists_off: bool,
     /// The chosen picture profile.
     pub profile: Profile,
     /// The profile's single switches the person changed by hand.
@@ -141,6 +144,7 @@ impl Default for Settings {
             microphone: false,
             extra_folders: Vec::new(),
             sandbox_off: false,
+            lists_off: false,
             profile: Profile::automatic(),
             profile_switches: BTreeMap::new(),
             own_presets: Vec::new(),
@@ -359,7 +363,10 @@ impl Settings {
                 self.extra_variables.clear();
             }
             Section::Updates => self.daily_update_check = true,
-            Section::Advanced => self.sandbox_off = false,
+            Section::Advanced => {
+                self.sandbox_off = false;
+                self.lists_off = false;
+            }
             Section::InterfaceSize => self.interface_size = INTERFACE_SIZE,
             Section::StartMaximized => self.start_maximized = false,
             Section::Sources => {
@@ -368,6 +375,70 @@ impl Settings {
             }
         }
         *self != before
+    }
+
+    /// Takes over what a person sets on the pages of a window from the window's own copy, `window`.
+    /// Every field stands here by name, so that a new one is taken or left on purpose.
+    pub(crate) fn take_pages(&mut self, window: &Self) {
+        let Self {
+            // The front screen holds these.
+            game_folder: _,
+            game_exe: _,
+            sound: _,
+            controllers: _,
+            network: _,
+            microphone: _,
+            // The Saves page writes these at once.
+            private_saves: _,
+            retired_private_saves: _,
+            automatic_backups: _,
+            // The settings file's own.
+            version: _,
+            used_data_folder: _,
+            earlier_data_folders: _,
+            unknown: _,
+            data_folder,
+            extra_folders,
+            sandbox_off,
+            lists_off,
+            profile,
+            profile_switches,
+            own_presets,
+            proton,
+            wayland_driver_options,
+            hdr,
+            ntsync,
+            extra_variables,
+            daily_update_check,
+            interface_size,
+            start_maximized,
+            build,
+            warned_builds,
+            warned_sources,
+            confirmed_larp,
+            sources,
+        } = window;
+        self.data_folder.clone_from(data_folder);
+        self.extra_folders.clone_from(extra_folders);
+        self.sandbox_off = *sandbox_off;
+        self.lists_off = *lists_off;
+        self.profile.clone_from(profile);
+        self.profile_switches.clone_from(profile_switches);
+        self.own_presets.clone_from(own_presets);
+        self.proton.clone_from(proton);
+        self.wayland_driver_options
+            .clone_from(wayland_driver_options);
+        self.hdr = *hdr;
+        self.ntsync = *ntsync;
+        self.extra_variables.clone_from(extra_variables);
+        self.daily_update_check = *daily_update_check;
+        self.interface_size = *interface_size;
+        self.start_maximized = *start_maximized;
+        self.build.clone_from(build);
+        self.warned_builds.clone_from(warned_builds);
+        self.warned_sources.clone_from(warned_sources);
+        self.confirmed_larp.clone_from(confirmed_larp);
+        self.sources.clone_from(sources);
     }
 
     /// Sets the repository link of the larp the person chose and forgets the confirmation of the
@@ -419,6 +490,7 @@ impl Settings {
                 file.extra_folders,
             ),
             sandbox_off: changed(self.sandbox_off, &read.sandbox_off, file.sandbox_off),
+            lists_off: changed(self.lists_off, &read.lists_off, file.lists_off),
             profile: changed(self.profile, &read.profile, file.profile),
             profile_switches: changed_entries(
                 self.profile_switches,

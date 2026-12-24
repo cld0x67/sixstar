@@ -12,10 +12,10 @@ use sixstar::engine::builds;
 use sixstar::engine::find::Character;
 use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
 use sixstar::engine::launch::{Fence, Isolation, PlanError, Start, Switch};
-use sixstar::engine::list::{Fault, Setting};
+use sixstar::engine::list::{Destination, Fault, Overrides, Setting};
 use sixstar::engine::sandbox::{Devices, ExtraFolder};
 use sixstar::engine::setup::Ready;
-use sixstar::engine::state::{ExtraFolder as PickedFolder, Settings};
+use sixstar::engine::state::{ExtraFolder as PickedFolder, Proton, Settings};
 
 use crate::fixture::{Fixture, win};
 
@@ -443,7 +443,7 @@ fn sandbox_without_a_wayland_session_is_refused() {
 }
 
 #[test]
-fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
+fn proton_page_settings_reach_the_game_and_unknown_ones_are_left_out() {
     let fixture = Fixture::new();
     let mut settings = sound_off();
     settings.hdr = true;
@@ -562,17 +562,28 @@ fn proton_page_settings_reach_the_game_and_unknown_ones_are_refused() {
         settings
             .extra_variables
             .insert(name.to_owned(), value.to_owned());
-        match fixture.plan(&settings, None, &[]) {
-            Err(PlanError::Setting(found)) => assert_eq!(found, fault, "{name}"),
-            other => panic!("{name}: {other:?}"),
-        }
+        let start = fixture
+            .plan(&settings, None, &[])
+            .expect("the refused entry is left out and the start goes on");
+        let vars = variables(&start);
+        assert!(!vars.contains_key(name), "{name} reached the game");
+        assert_eq!(start.left_out.len(), 1, "{name}: {:?}", start.left_out);
+        assert_eq!(start.left_out[0].name, name);
+        assert_eq!(start.left_out[0].why, fault.to_string(), "{name}");
+        assert!(
+            start.to_string().contains(&format!("left out: {name}:")),
+            "{name}: {start}"
+        );
     }
 }
 
 #[test]
-fn an_invalid_resolution_is_refused_even_before_a_valid_override() {
+fn an_invalid_resolution_is_left_out_and_a_valid_override_still_counts() {
     let fixture = Fixture::new();
-    for (wayland, extra) in [("1x1", "3840x2160"), ("1920x1080", "1x1")] {
+    for (wayland, extra, reached) in [
+        ("1x1", "3840x2160", "3840x2160"),
+        ("1920x1080", "1x1", "1920x1080"),
+    ] {
         let mut settings = sound_off();
         settings
             .wayland_driver_options
@@ -581,15 +592,31 @@ fn an_invalid_resolution_is_refused_even_before_a_valid_override() {
             .extra_variables
             .insert("LARP_RESOLUTION".to_owned(), extra.to_owned());
         let preset = [setting("LARP_RESOLUTION", "2560x1440")];
-        let Err(PlanError::Setting(fault)) = fixture.plan(&settings, None, &preset) else {
-            panic!("the invalid resolution must stop the start")
-        };
+        let start = fixture
+            .plan(&settings, None, &preset)
+            .expect("the invalid resolution is left out and the start goes on");
+        let vars = variables(&start);
         assert_eq!(
-            fault,
+            vars.get("LARP_RESOLUTION").map(String::as_str),
+            Some(reached)
+        );
+        assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+        assert_eq!(start.left_out[0].name, "LARP_RESOLUTION");
+        assert_eq!(
+            start.left_out[0].why,
             Fault::Value {
                 name: "LARP_RESOLUTION",
                 value: "1x1".to_owned()
             }
+            .to_string()
+        );
+        assert!(
+            !vars.values().any(|value| value == "1x1"),
+            "the refused resolution reached the game: {vars:?}"
+        );
+        assert!(
+            start.to_string().contains("left out: LARP_RESOLUTION:"),
+            "{start}"
         );
     }
 }
@@ -1459,7 +1486,12 @@ fn built_in_presets_and_fixes_start_with_the_same_variables_as_before() {
             .iter()
             .find(|(name, _)| name == profile)
             .unwrap_or_else(|| panic!("the profile {profile}"));
-        let launch = Launch::new(Some(preset), computer, &BTreeMap::new());
+        let launch = Launch::new(
+            Overrides::strict(),
+            Some(preset),
+            computer,
+            &BTreeMap::new(),
+        );
         assert_eq!(launch.unusable, [], "{id} {profile}");
         let settings: Vec<Setting> = launch.settings.into_iter().map(|a| a.setting).collect();
         let start = fixture
@@ -1520,7 +1552,7 @@ fn captured_files(vars: Added, args: Arguments) -> (CapturedFiles, Vec<String>) 
             .as_ref()
             .unwrap_or_else(|| panic!("{name} is an F10 option"));
         let map = match f10.saved {
-            Destination::Picture | Destination::Untested => &mut settings,
+            Destination::Picture | Destination::Untested | Destination::Layer => &mut settings,
             Destination::MenuStyle => &mut menu,
             Destination::Controls => &mut controls,
         };
@@ -2110,5 +2142,414 @@ fn the_run_log_names_a_repository_larp_only_when_its_program_starts() {
     assert_eq!(
         start.larp_log.as_deref(),
         Some("sixstar: larp from https://forge.example/maker/larp, version v2.0.0")
+    );
+}
+
+#[test]
+fn with_the_lists_off_typed_variables_cross_and_sixstars_own_stand() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    settings
+        .extra_variables
+        .insert("LARP_FRAME_RATE".to_owned(), "2000".to_owned());
+    settings
+        .extra_variables
+        .insert("MANGOHUD".to_owned(), "1".to_owned());
+    settings
+        .extra_variables
+        .insert("VK_ICD_FILENAMES".to_owned(), "/tmp/icd.json".to_owned());
+    for (name, value) in [
+        ("HOME", "/tmp/fake-home"),
+        ("WAYLAND_DISPLAY", "wayland-99"),
+        ("XDG_RUNTIME_DIR", "/tmp/run"),
+        ("WINEPREFIX", "/tmp/prefix"),
+        ("LARP_DATA_DIR", "Z:\\tmp\\data"),
+        // Wine takes the first variable of a name in any letter case.
+        ("LARP_DATA_dir", "Z:\\tmp\\data"),
+        ("Path", "/tmp/bin"),
+        ("PRESSURE_VESSEL_FILESYSTEMS_RW", "/"),
+        ("SIXSTAR_LARP", "Z:\\other.exe"),
+    ] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let preset = [setting("LARP_FRAME_RATE", "30")];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let vars = variables(&start);
+    assert_eq!(
+        vars.get("LARP_FRAME_RATE").map(String::as_str),
+        Some("2000")
+    );
+    assert_eq!(vars.get("MANGOHUD").map(String::as_str), Some("1"));
+    assert_eq!(
+        vars.get("VK_ICD_FILENAMES").map(String::as_str),
+        Some("/tmp/icd.json")
+    );
+    let common = common(&fixture);
+    for name in [
+        "WINEPREFIX",
+        "LARP_DATA_DIR",
+        "PRESSURE_VESSEL_FILESYSTEMS_RW",
+        "SIXSTAR_LARP",
+        "PROTONPATH",
+        "PROTON_ENABLE_WAYLAND",
+    ] {
+        assert_eq!(vars.get(name), common.get(name), "{name}");
+    }
+    for name in [
+        "HOME",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "LARP_DATA_dir",
+        "Path",
+    ] {
+        assert!(!vars.contains_key(name), "{name} was given by the start");
+    }
+    assert_eq!(
+        start.let_through.variables,
+        ["LARP_FRAME_RATE", "MANGOHUD", "VK_ICD_FILENAMES"]
+    );
+    assert_eq!(
+        start.let_through.taken,
+        [
+            "HOME",
+            "LARP_DATA_DIR",
+            "LARP_DATA_dir",
+            "PRESSURE_VESSEL_FILESYSTEMS_RW",
+            "Path",
+            "SIXSTAR_LARP",
+            "WAYLAND_DISPLAY",
+            "WINEPREFIX",
+            "XDG_RUNTIME_DIR",
+        ]
+    );
+    assert_eq!(start.let_through.settings, Vec::<String>::new());
+    let shown = start.to_string();
+    assert!(
+        shown.contains(
+            "lists: off, let through: variables LARP_FRAME_RATE, MANGOHUD, VK_ICD_FILENAMES; \
+             taken by SixStar HOME, LARP_DATA_DIR, LARP_DATA_dir, PRESSURE_VESSEL_FILESYSTEMS_RW, \
+             Path, SIXSTAR_LARP, WAYLAND_DISPLAY, WINEPREFIX, XDG_RUNTIME_DIR"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
+fn with_the_lists_on_a_saved_refused_entry_is_left_out_and_named() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings
+        .extra_variables
+        .insert("MANGOHUD".to_owned(), "1".to_owned());
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    let vars = variables(&start);
+    assert!(!vars.contains_key("MANGOHUD"), "MANGOHUD was given");
+    assert_eq!(
+        start.let_through,
+        sixstar::engine::list::LetThrough::default()
+    );
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, "MANGOHUD");
+    assert_eq!(
+        start.left_out[0].why,
+        Fault::UnknownSetting("MANGOHUD".to_owned()).to_string()
+    );
+    assert!(start.to_string().contains("left out: MANGOHUD:"), "{start}");
+
+    settings.extra_variables.clear();
+    settings
+        .extra_variables
+        .insert("LARP_FRAME_RATE".to_owned(), "2000".to_owned());
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    let vars = variables(&start);
+    assert!(!vars.contains_key("LARP_FRAME_RATE"));
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, "LARP_FRAME_RATE");
+    assert_eq!(
+        start.left_out[0].why,
+        Fault::Value {
+            name: "LARP_FRAME_RATE",
+            value: "2000".to_owned(),
+        }
+        .to_string()
+    );
+
+    let plain = fixture.plan(&sound_off(), None, &[]).expect("a start");
+    assert_eq!(
+        plain.let_through,
+        sixstar::engine::list::LetThrough::default()
+    );
+    assert_eq!(plain.left_out, Vec::new());
+    let shown = plain.to_string();
+    assert!(!shown.contains("lists: off"));
+    assert!(!shown.contains("left out:"));
+}
+
+#[test]
+fn with_the_lists_off_a_custom_setting_and_an_out_of_table_value_reach_larps_files() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let preset = [
+        overrides
+            .setting("foo", "1", Some(Destination::Picture))
+            .expect("custom"),
+        overrides
+            .setting("bar", "two words", Some(Destination::Untested))
+            .expect("custom"),
+        overrides.setting("gamma", "999", None).expect("any value"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    assert_eq!(
+        start.let_through.settings,
+        ["picture/foo", "untested/bar", "gamma"]
+    );
+    assert_eq!(start.let_through.variables, Vec::<String>::new());
+    let files = file_values(&start, "settings.ini");
+    assert_eq!(files.get("foo").map(String::as_str), Some("1"));
+    assert_eq!(files.get("bar").map(String::as_str), Some("two words"));
+    assert_eq!(files.get("gamma").map(String::as_str), Some("999"));
+    let shown = start.to_string();
+    assert!(
+        shown.contains("settings picture/foo, untested/bar, gamma"),
+        "{shown}"
+    );
+
+    // With the switch off, the same preset slice built under it is left out of the start.
+    let mut off = settings;
+    off.lists_off = false;
+    let start = fixture.plan(&off, None, &preset).expect("a start");
+    assert_eq!(
+        start.let_through,
+        sixstar::engine::list::LetThrough::default()
+    );
+    let files = file_values(&start, "settings.ini");
+    assert!(!files.contains_key("foo"), "{files:?}");
+    assert!(!files.contains_key("bar"), "{files:?}");
+    assert!(!files.contains_key("gamma"), "{files:?}");
+}
+
+#[test]
+fn with_the_lists_off_an_older_proton_is_let_through_and_named() {
+    let fixture = Fixture::new();
+    let proton = fixture.path("data/tools/proton/P");
+    fs::write(
+        proton.join("toolmanifest.vdf"),
+        "\"manifest\"\n{\n  \"require_tool_appid\" \"1628350\"\n}\n",
+    )
+    .expect("write the manifest");
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    settings.proton = Proton::installed(proton.clone());
+    let start = fixture.plan(&settings, None, &[]).expect("a start");
+    assert_eq!(start.let_through.proton.as_deref(), Some(proton.as_path()));
+    assert!(
+        start
+            .to_string()
+            .contains(&format!("older Proton {}", proton.display())),
+        "{start}"
+    );
+
+    let mut off = settings;
+    off.lists_off = false;
+    let start = fixture.plan(&off, None, &[]).expect("a start");
+    assert_eq!(start.let_through.proton, None);
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, proton.display().to_string());
+}
+
+#[test]
+fn with_the_lists_off_a_typed_entry_naming_a_table_row_uses_the_rows_place() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    for (name, value) in [
+        ("--card-budget", "4096"),
+        ("card_budget", "8192"),
+        ("--console", "series-s"),
+        ("frame_rate", "120"),
+    ] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let preset = [
+        setting("LARP_FRAME_RATE", "30"),
+        setting("--stream-budget", "2400"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let vars = variables(&start);
+    for name in ["--card-budget", "card_budget", "--console", "frame_rate"] {
+        assert!(
+            !vars.contains_key(name),
+            "{name} became an environment variable"
+        );
+    }
+    assert_eq!(vars.get("LARP_FRAME_RATE").map(String::as_str), Some("120"));
+    let args = &start.larp_arguments;
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--card-budget", "8192"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--console", "series-s"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--stream-budget", "2400"]),
+        "{args:?}"
+    );
+}
+
+/// Turning the lists off takes nothing away: what the table lets a person type on the Proton page
+/// with them on reaches the game with them off too, over the page's switches and the card's own.
+#[test]
+fn what_the_lists_allow_stays_allowed_with_them_off() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.ntsync = false;
+    let typed = [
+        ("LARP_AMD_GLASS_PREPASS", "0"),
+        ("LARP_HDR", "1"),
+        ("PROTON_ENABLE_HDR", "1"),
+        ("PROTON_NO_NTSYNC", "0"),
+    ];
+    for (name, value) in typed {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let amd = card(Maker::Amd, DriverId::Radv);
+    for lists_off in [false, true] {
+        settings.lists_off = lists_off;
+        let start = fixture.plan(&settings, Some(&amd), &[]).expect("a start");
+        let vars = variables(&start);
+        for (name, value) in typed {
+            assert_eq!(
+                vars.get(name).map(String::as_str),
+                Some(value),
+                "{name}, lists off: {lists_off}"
+            );
+        }
+        assert_eq!(start.let_through.taken, Vec::<String>::new());
+    }
+}
+
+/// A value for larp's command line stands between quotes in the batch file that starts it: one that
+/// would end them, or that `cmd` expands, is left out and named, and the game starts without it.
+#[test]
+fn a_value_that_breaks_out_of_the_batch_file_is_left_out_with_the_lists_off() {
+    let fixture = Fixture::new();
+    let plain = fixture.plan(&sound_off(), None, &[]).expect("a start");
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    for name in ["--console", "--stream-budget", "--card-budget"] {
+        for value in [
+            "8\" & set LARP_DATA_DIR=Z:\\x & \"",
+            "%PATH%",
+            "100%",
+            "8\\",
+            "8\r\nexit",
+        ] {
+            settings.extra_variables = BTreeMap::from([(name.to_owned(), value.to_owned())]);
+            let start = fixture.plan(&settings, None, &[]).expect("a start");
+            assert_eq!(start.batch_text, plain.batch_text, "{name}={value:?}");
+            let left_out: Vec<&str> = start
+                .left_out
+                .iter()
+                .map(|left_out| left_out.name.as_str())
+                .collect();
+            assert_eq!(left_out, [name], "{value:?}");
+        }
+        settings.extra_variables = BTreeMap::from([(name.to_owned(), "a value & more".to_owned())]);
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        assert_eq!(start.larp_arguments, [name, "a value & more"]);
+        assert_eq!(start.left_out, Vec::new());
+    }
+}
+
+#[test]
+fn with_the_lists_off_a_control_character_or_overlong_typed_entry_is_left_out_with_its_reason() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    for (name, value, fault) in [
+        (
+            "A\n[larp exited with code 78]".to_owned(),
+            "x".to_owned(),
+            Fault::Hidden {
+                field: "variable name",
+            },
+        ),
+        (
+            "A".to_owned(),
+            "x\ny".to_owned(),
+            Fault::Hidden {
+                field: "variable value",
+            },
+        ),
+        (
+            "A".repeat(257),
+            "x".to_owned(),
+            Fault::TooLong {
+                field: "variable name",
+                length: 257,
+                limit: 256,
+            },
+        ),
+        (
+            "A".to_owned(),
+            "v".repeat(4097),
+            Fault::TooLong {
+                field: "variable value",
+                length: 4097,
+                limit: 4096,
+            },
+        ),
+    ] {
+        settings.extra_variables.clear();
+        settings.extra_variables.insert(name.clone(), value);
+        let start = fixture.plan(&settings, None, &[]).expect("a start");
+        assert!(!variables(&start).contains_key(&name), "{name:?}");
+        assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+        assert_eq!(start.left_out[0].name, name);
+        assert_eq!(start.left_out[0].why, fault.to_string(), "{name:?}");
+        // Whatever the name holds, it stays on its own line of the run log.
+        assert_eq!(start.left_out[0].to_string().lines().count(), 1, "{name:?}");
+    }
+}
+
+#[test]
+fn with_the_lists_off_a_known_larp_key_routes_to_its_table_row_not_a_custom_line() {
+    let fixture = Fixture::new();
+    let mut settings = sound_off();
+    settings.lists_off = true;
+    let overrides = Overrides::of(&settings);
+    let preset = [
+        overrides
+            .setting("frame_rate", "120", Some(Destination::Picture))
+            .expect("the row by larp's key"),
+        overrides
+            .setting("lod_scale", "1.5", Some(Destination::Picture))
+            .expect("the row by its earlier key"),
+    ];
+    let start = fixture.plan(&settings, None, &preset).expect("a start");
+    let vars = variables(&start);
+    assert_eq!(vars.get("LARP_FRAME_RATE").map(String::as_str), Some("120"));
+    let files = file_values(&start, "settings.ini");
+    assert!(
+        !files.contains_key("frame_rate"),
+        "the known key was written as a custom line: {files:?}"
+    );
+    assert_eq!(
+        files.get("object_detail_distance").map(String::as_str),
+        Some("1.5")
     );
 }

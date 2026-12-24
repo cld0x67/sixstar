@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 #[cfg(any(target_os = "linux", windows))]
 use super::hardware::Report;
-use super::list::{CardMaker, Fault, List, Place, Preset, Setting, Size, Source, When};
-use super::state::{OwnPreset, Profile};
+use super::list::{CardMaker, Fault, List, Overrides, Place, Preset, Setting, Size, Source, When};
+use super::state::{OwnPreset, Profile, Settings};
 
 pub use crash::{Run, fix};
 pub use own::{PresetChoice, PresetError, choose, delete, rename, save_as, update};
@@ -248,13 +248,57 @@ pub enum PresetRef<'a> {
 }
 
 impl PresetRef<'_> {
-    /// The launch these settings give for `computer`, with the person's changes over them.
-    pub fn launch(self, computer: &Computer, changes: &BTreeMap<String, String>) -> Launch {
+    /// The launch these settings give for `computer`, with the person's changes over them, as the
+    /// lists `overrides` hold let it be: with the lists off, a change or an own preset's entry the
+    /// table lacks is kept when it names a section of larp's files.
+    pub fn launch(
+        self,
+        overrides: Overrides,
+        computer: &Computer,
+        changes: &BTreeMap<String, String>,
+    ) -> Launch {
         match self {
-            Self::Listed(preset) => Launch::new(Some(preset), computer, changes),
-            Self::Own(preset) => Launch::own(preset, changes),
+            Self::Listed(preset) => Launch::new(overrides, Some(preset), computer, changes),
+            Self::Own(preset) => Launch::own(overrides, preset, changes),
         }
     }
+}
+
+/// What the next start with `settings` gives larp on `computer`: the preset that counts and the
+/// launch it makes with the person's changes. The window, `--play`, `print-start` and a bench all
+/// ask it, so none can answer the lists' switch by itself. Without a list no preset counts.
+pub fn for_start<'a>(
+    list: Option<&'a List>,
+    computer: &Computer,
+    settings: &'a Settings,
+) -> (Option<Chosen<'a>>, Launch) {
+    let overrides = Overrides::of(settings);
+    let changes = &settings.profile_switches;
+    let chosen =
+        list.and_then(|list| resolve(list, computer, &settings.profile, &settings.own_presets));
+    let launch = chosen.as_ref().map_or_else(
+        || Launch::new(overrides, None, computer, changes),
+        |chosen| chosen.preset().launch(overrides, computer, changes),
+    );
+    (chosen, launch)
+}
+
+/// The person's single changes and the settings of the own preset they chose that the lists leave
+/// out of a start with `settings`.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn unusable(settings: &Settings) -> Vec<Unusable> {
+    let overrides = Overrides::of(settings);
+    let changes = &settings.profile_switches;
+    let own = settings.profile.own_name().and_then(|name| {
+        let mut presets = settings.own_presets.iter();
+        presets.find(|preset| preset.name == name)
+    });
+    match own {
+        Some(preset) => Launch::own(overrides, preset, changes),
+        // Neither a preset of the list nor the computer decides whether a change can be used.
+        None => Launch::new(overrides, None, &Computer::default(), changes),
+    }
+    .unusable
 }
 
 /// The preset that counts for a computer: one of the list's or one of the person's own.
@@ -458,8 +502,10 @@ pub struct Unusable {
 impl Launch {
     /// The settings of a preset for this computer, with the person's changes, by setting name, over
     /// them. Of a preset's choices for one setting, the first whose condition fits counts; when
-    /// none fits, larp keeps its own default.
+    /// none fits, larp keeps its own default. The lists `overrides` hold answer for each change: a
+    /// key the table lacks is kept when the switch lets it through.
     pub fn new(
+        overrides: Overrides,
         preset: Option<&Preset>,
         computer: &Computer,
         changes: &BTreeMap<String, String>,
@@ -480,51 +526,74 @@ impl Launch {
                 });
             }
         }
-        launch.overlay(changes);
+        launch.overlay(overrides, changes);
         launch
     }
 
     /// The settings of an own preset, in setting-name order, with the person's changes over them.
     /// A setting the table does not take is left out with its reason; the rest applies. An own
     /// preset's values carry [`By::Preset`] with [`Source::Larp`] because the list's source does
-    /// not know them, and [`Self::origin`] tells them apart from a listed preset's.
-    pub fn own(preset: &OwnPreset, changes: &BTreeMap<String, String>) -> Self {
+    /// not know them, and [`Self::origin`] tells them apart from a listed preset's. With the lists
+    /// `overrides` hold off, an entry the table lacks is kept when it names a section of larp's
+    /// files, and a table row takes any value without a hidden character.
+    pub fn own(
+        overrides: Overrides,
+        preset: &OwnPreset,
+        changes: &BTreeMap<String, String>,
+    ) -> Self {
         let mut launch = Self {
             settings: Vec::new(),
             unusable: Vec::new(),
             origin: PresetOrigin::Own,
         };
         for (name, value) in &preset.settings {
-            match Setting::new(name, value) {
-                Ok(setting) => launch.settings.push(Applied {
-                    setting,
-                    by: By::Preset(Source::Larp),
-                }),
+            match overrides.setting(name, value, None) {
+                Ok(setting) => {
+                    let applied = Applied {
+                        setting,
+                        by: By::Preset(Source::Larp),
+                    };
+                    let applied_name = applied.setting.name().to_owned();
+                    launch
+                        .unusable
+                        .retain(|left_out| left_out.name != applied_name);
+                    match launch
+                        .settings
+                        .iter_mut()
+                        .find(|set| set.setting.name() == applied_name)
+                    {
+                        Some(set) => *set = applied,
+                        None => launch.settings.push(applied),
+                    }
+                }
                 Err(why) => launch.unusable.push(Unusable {
                     name: name.clone(),
                     why,
                 }),
             }
         }
-        launch.overlay(changes);
+        launch.overlay(overrides, changes);
         launch
     }
 
     /// Lays the person's changes over the settings, by name. A change the table does not take is
     /// left out; a name an own preset's setting was left out for is the change's alone now.
-    fn overlay(&mut self, changes: &BTreeMap<String, String>) {
+    fn overlay(&mut self, overrides: Overrides, changes: &BTreeMap<String, String>) {
         for (name, value) in changes {
             self.unusable.retain(|left_out| left_out.name != *name);
-            match Setting::new(name, value) {
+            match overrides.setting(name, value, None) {
                 Ok(setting) => {
                     let applied = Applied {
                         setting,
                         by: By::Person,
                     };
+                    let applied_name = applied.setting.name().to_owned();
+                    self.unusable
+                        .retain(|left_out| left_out.name != applied_name);
                     match self
                         .settings
                         .iter_mut()
-                        .find(|set| set.setting.name() == name)
+                        .find(|set| set.setting.name() == applied_name)
                     {
                         Some(set) => *set = applied,
                         None => self.settings.push(applied),
@@ -547,12 +616,10 @@ impl Launch {
     }
 
     /// The environment variables, by name and value.
-    pub fn variables(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    pub fn variables(&self) -> impl Iterator<Item = (&str, &str)> {
         self.settings
             .iter()
-            .filter(|set| {
-                set.setting.allowed().place == Place::Variable && !set.setting.is_default()
-            })
+            .filter(|set| set.setting.place() == Place::Variable && !set.setting.is_default())
             .map(|set| (set.setting.name(), set.setting.value()))
     }
 
@@ -560,9 +627,7 @@ impl Launch {
     pub fn arguments(&self) -> impl Iterator<Item = &str> {
         self.settings
             .iter()
-            .filter(|set| {
-                set.setting.allowed().place == Place::Argument && !set.setting.is_default()
-            })
+            .filter(|set| set.setting.place() == Place::Argument && !set.setting.is_default())
             .flat_map(|set| [set.setting.name(), set.setting.value()])
     }
 }
