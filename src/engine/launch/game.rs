@@ -186,6 +186,13 @@ pub fn start(
             source,
         })?;
     }
+    if start.overrides.lists_off() {
+        let text = format!("sixstar: lists off, let through: {}\n", start.let_through);
+        io::Write::write_all(&mut log, text.as_bytes()).map_err(|source| StartError::File {
+            path: start.log.clone(),
+            source,
+        })?;
+    }
     let started = Instant::now();
     let mut pads = Pads::default();
     let (process, audio) = match &start.isolation {
@@ -236,9 +243,12 @@ pub fn start(
                 path: start.data_folder.clone(),
                 source,
             })?;
-            let environment =
-                host_environment::without_sandbox(&desktop.environment, &start.variables)
-                    .map_err(sandbox::Error::Variable)?;
+            let environment = host_environment::without_sandbox(
+                &desktop.environment,
+                &start.variables,
+                start.overrides,
+            )
+            .map_err(sandbox::Error::Variable)?;
             let child = Command::new(&start.program)
                 .args(&start.arguments)
                 .env_clear()
@@ -630,6 +640,7 @@ fn sandbox(
             .iter()
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect(),
+        overrides: start.overrides,
         program,
         arguments,
     }
@@ -638,6 +649,7 @@ fn sandbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::list::{LetThrough, Overrides};
 
     #[test]
     fn the_sandbox_gets_the_selected_nodes_only_when_controllers_are_on() {
@@ -669,6 +681,9 @@ mod tests {
             isolation: Isolation::None,
             withheld: Vec::new(),
             graphics: crate::engine::launch::graphics::Planned::default(),
+            overrides: Overrides::strict(),
+            let_through: LetThrough::default(),
+            left_out: Vec::new(),
         };
         let mut fence = Fence {
             sound: false,
@@ -739,6 +754,9 @@ mod tests {
             isolation: Isolation::None,
             withheld: Vec::new(),
             graphics: crate::engine::launch::graphics::Planned::default(),
+            overrides: Overrides::strict(),
+            let_through: LetThrough::default(),
+            left_out: Vec::new(),
         };
         let fence = Fence {
             sound: false,

@@ -151,6 +151,9 @@ fn expected(fixture: &Fixture, exe: &Path, more: &[(&str, &str)]) -> Start {
         log: fixture.log.clone(),
         data_folder: fixture.data.clone(),
         graphics: Planned::default(),
+        overrides: sixstar::engine::list::Overrides::strict(),
+        let_through: sixstar::engine::list::LetThrough::default(),
+        left_out: Vec::new(),
     }
 }
 
@@ -315,15 +318,23 @@ fn windows_refuses_an_invalid_extra_resolution_but_ignores_wayland() {
     settings
         .extra_variables
         .insert("LARP_RESOLUTION".to_owned(), "1x1".to_owned());
-    let Err(PlanError::Setting(fault)) = fixture.plan(&settings, &preset, &exe) else {
-        panic!("the invalid extra resolution must stop the start")
-    };
+    let start = fixture
+        .plan(&settings, &preset, &exe)
+        .expect("the refused entry is left out");
+    assert!(
+        !start
+            .variables
+            .contains_key(&OsString::from("LARP_RESOLUTION"))
+    );
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, "LARP_RESOLUTION");
     assert_eq!(
-        fault,
+        start.left_out[0].why,
         Fault::Value {
             name: "LARP_RESOLUTION",
-            value: "1x1".to_owned()
+            value: "1x1".to_owned(),
         }
+        .to_string()
     );
 }
 
@@ -334,8 +345,20 @@ fn a_variable_the_table_refuses_and_a_relative_exe_are_refused() {
     settings
         .extra_variables
         .insert("LARP_ALLOW_NO_RT".to_owned(), "1".to_owned());
-    let refused = fixture.plan(&settings, &[], &fixture.game("game.exe"));
-    assert!(matches!(refused, Err(PlanError::Setting(_))), "{refused:?}");
+    let start = fixture
+        .plan(&settings, &[], &fixture.game("game.exe"))
+        .expect("the refused entry is left out");
+    assert!(
+        !start
+            .variables
+            .contains_key(&OsString::from("LARP_ALLOW_NO_RT"))
+    );
+    assert_eq!(start.left_out.len(), 1, "{:?}", start.left_out);
+    assert_eq!(start.left_out[0].name, "LARP_ALLOW_NO_RT");
+    assert_eq!(
+        start.left_out[0].why,
+        Fault::UnknownSetting("LARP_ALLOW_NO_RT".to_owned()).to_string()
+    );
     // A variable of the person's that the table allows wins over the preset's.
     let mut settings = Settings::default();
     settings
@@ -353,6 +376,62 @@ fn a_variable_the_table_refuses_and_a_relative_exe_are_refused() {
         matches!(&relative, Err(PlanError::NotAbsolute { path }) if path == Path::new("Game\\game.exe")),
         "{relative:?}"
     );
+}
+
+#[test]
+fn on_windows_a_typed_name_is_compared_without_letter_case() {
+    let fixture = Fixture::new("larp");
+    let mut settings = Settings::default();
+    settings.lists_off = true;
+    for (name, value) in [
+        ("larp_data_dir", "Z:\\evil"),
+        ("wineprefix", "Z:\\prefix"),
+        ("--card-budget", "4096"),
+        ("card_budget", "8192"),
+    ] {
+        settings
+            .extra_variables
+            .insert(name.to_owned(), value.to_owned());
+    }
+    let exe = fixture.game("game.exe");
+    let start = fixture.plan(&settings, &[], &exe).expect("the start");
+    let expected = expected(&fixture, &exe, &[]);
+    assert_eq!(
+        start
+            .variables
+            .get(&OsString::from("LARP_DATA_DIR"))
+            .and_then(|value| value.to_str()),
+        expected
+            .variables
+            .get(&OsString::from("LARP_DATA_DIR"))
+            .and_then(|value| value.to_str())
+    );
+    assert!(
+        !start
+            .variables
+            .contains_key(&OsString::from("larp_data_dir")),
+        "a case variant was given beside LARP_DATA_DIR"
+    );
+    for name in ["larp_data_dir", "wineprefix"] {
+        assert!(
+            start
+                .let_through
+                .taken
+                .iter()
+                .any(|taken| taken.eq_ignore_ascii_case(name)),
+            "{name} was not named taken: {:?}",
+            start.let_through.taken
+        );
+    }
+    assert!(
+        start.arguments.windows(2).any(|pair| {
+            pair[0].to_str() == Some("--card-budget") && pair[1].to_str() == Some("8192")
+        }),
+        "{:?}",
+        start.arguments
+    );
+    let shown = start.to_string();
+    assert!(shown.contains("taken by SixStar"), "{shown}");
 }
 
 #[test]

@@ -30,8 +30,10 @@ pub use content::{
 use minisign_verify::{Error as SignatureError, PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 pub use setting::{
-    ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, Place, Setting, Values,
+    ALLOWED, Allowed, Control, DefaultValue, Destination, F10, Heading, LetThrough, Overrides,
+    Place, Setting, Values, Variable,
 };
+pub(crate) use setting::{custom_text, custom_valid, row_named};
 
 const FILE: &str = "list.json";
 const TEMP_FILE: &str = "list.json.tmp";

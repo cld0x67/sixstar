@@ -13,7 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::setting::{ALLOWED, Allowed, DefaultValue, Destination, F10, Setting, switch_owned};
+use super::setting::{
+    ALLOWED, Allowed, DefaultValue, Destination, F10, Overrides, Setting, switch_owned,
+};
 
 /// larp's name of the file its Export settings row writes beside `settings.ini`.
 pub const FILE_NAME: &str = "larp-settings-export.ini";
@@ -133,6 +135,19 @@ pub fn render(effective: &[Setting]) -> String {
 /// [`ImportError::TooLarge`] when the bytes are over [`MAX_BYTES`], and [`ImportError::NotText`]
 /// when they are not UTF-8 or UTF-16 with a byte order mark.
 pub fn parse(bytes: &[u8]) -> Result<Import, ImportError> {
+    parse_with(bytes, Overrides::strict())
+}
+
+/// [`parse`] as the lists `overrides` hold let it be. With the lists off, a key the table lacks in
+/// a `[settings]`, `[menu]` or `[controls]` section is kept as a custom setting for that section
+/// of larp's files (`picture`, `menu` or `controls`), and a key the table knows keeps the table's
+/// place and takes any value without a hidden character. With the lists on, everything is as
+/// [`parse`] reads it.
+///
+/// # Errors
+///
+/// As [`parse`].
+pub fn parse_with(bytes: &[u8], overrides: Overrides) -> Result<Import, ImportError> {
     if bytes.len() > MAX_BYTES {
         return Err(ImportError::TooLarge);
     }
@@ -161,7 +176,7 @@ pub fn parse(bytes: &[u8]) -> Result<Import, ImportError> {
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
-        let taken = take(&section, &key, value_before_comment(value));
+        let taken = take(&section, &key, value_before_comment(value), overrides);
         lines.insert((section.clone(), key), taken);
     }
     let mut settings = Vec::new();
@@ -223,7 +238,7 @@ enum Taken {
     Skipped,
 }
 
-fn take(section: &str, key: &str, value: &str) -> Taken {
+fn take(section: &str, key: &str, value: &str, overrides: Overrides) -> Taken {
     if let Some(name) = switch_owned(key) {
         return Taken::SwitchOwned(name);
     }
@@ -235,16 +250,58 @@ fn take(section: &str, key: &str, value: &str) -> Taken {
         };
         return if right { Taken::Header } else { Taken::Skipped };
     }
-    let Some((allowed, option)) = row(section, key) else {
+    if let Some((allowed, option)) = row(section, key) {
+        if allowed.switch_decided() {
+            return Taken::SwitchOwned(allowed.name);
+        }
+        if let Some(value) = option.read_export(value)
+            && let Ok(setting) = overrides.setting(allowed.name, value, None)
+        {
+            return Taken::Setting(setting);
+        }
+        if overrides.lists_off() {
+            return match overrides.setting(allowed.name, value, None) {
+                Ok(setting) => Taken::Setting(setting),
+                Err(_) => Taken::Skipped,
+            };
+        }
         return Taken::Skipped;
-    };
-    if allowed.switch_decided() {
-        return Taken::SwitchOwned(allowed.name);
     }
-    let Some(value) = option.read_export(value) else {
+    if !overrides.lists_off() {
         return Taken::Skipped;
+    }
+    // A key the table knows keeps the table's place, whatever section the file put it under.
+    let renamed = if section == SETTINGS_SECTION {
+        F10::renamed_key(key).unwrap_or(key)
+    } else {
+        key
     };
-    match Setting::new(allowed.name, value) {
+    if let Some((allowed, option)) = ALLOWED.iter().find_map(|allowed| {
+        let option = allowed.f10?;
+        (option.key == renamed).then_some((allowed, option))
+    }) {
+        if allowed.switch_decided() {
+            return Taken::SwitchOwned(allowed.name);
+        }
+        // Memory budgets are left out of an export on purpose.
+        if EXCLUDED.contains(&option.key) {
+            return Taken::Skipped;
+        }
+        let value = option
+            .read_export(value)
+            .map_or_else(|| value.to_owned(), str::to_owned);
+        return match overrides.setting(allowed.name, &value, None) {
+            Ok(setting) => Taken::Setting(setting),
+            Err(_) => Taken::Skipped,
+        };
+    }
+    let destination = match section {
+        SETTINGS_SECTION => Destination::Picture,
+        MENU_SECTION => Destination::MenuStyle,
+        CONTROLS_SECTION => Destination::Controls,
+        _ => return Taken::Skipped,
+    };
+    match overrides.setting(key, value, Some(destination)) {
         Ok(setting) => Taken::Setting(setting),
         Err(_) => Taken::Skipped,
     }
@@ -286,9 +343,9 @@ fn section_of(destination: Destination) -> &'static str {
 
 /// The row's place in the table, to return imported settings in the table's order.
 fn table_place(setting: &Setting) -> usize {
-    ALLOWED
-        .iter()
-        .position(|allowed| std::ptr::eq(allowed, setting.allowed()))
+    setting
+        .allowed()
+        .and_then(|allowed| ALLOWED.iter().position(|row| std::ptr::eq(row, allowed)))
         .unwrap_or(usize::MAX)
 }
 

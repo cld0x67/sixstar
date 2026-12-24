@@ -38,6 +38,7 @@ use crate::engine::fetch::{
     self, Cancel, Existing, FetchError, Kind, Package, Progress, Sha256, Step,
 };
 use crate::engine::launch::GameLock;
+use crate::engine::list::Overrides;
 use crate::engine::mods::{self, Tools};
 use crate::engine::sandbox::{self, Sandbox};
 use crate::engine::state::DataFolder;
@@ -85,6 +86,9 @@ pub struct Files {
     pub shader_compiler: Package,
     /// umu's runtime for the Proton.
     pub runtime: Package,
+    /// Whether the lists are off for this start: an installed Proton that asks for a runtime
+    /// SixStar does not bring is tried as it is.
+    pub overrides: Overrides,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +216,7 @@ impl Ready {
             controllers: Vec::new(),
             wayland: None,
             environment: self.environment(),
+            overrides: Overrides::strict(),
             program: self.umu_run.clone(),
             arguments,
         }
@@ -263,6 +268,12 @@ pub struct Installed {
 /// The GE-Protons installed where Steam keeps a person's tools below `home`, each once, the newest
 /// first. A folder that holds no Proton is left out.
 pub fn installed_protons(home: &Path) -> Vec<Installed> {
+    installed_protons_with(home, Overrides::strict())
+}
+
+/// [`installed_protons`] as the lists `overrides` holds let them be picked: with the lists off,
+/// an installed Proton that asks for a runtime SixStar does not bring is not refused.
+pub fn installed_protons_with(home: &Path, overrides: Overrides) -> Vec<Installed> {
     let mut found: Vec<Installed> = Vec::new();
     for folder in STEAM_TOOLS {
         // A folder Steam never made, or one that cannot be read, holds none Steam would list.
@@ -283,7 +294,7 @@ pub fn installed_protons(home: &Path) -> Vec<Installed> {
             {
                 continue;
             }
-            match runtime::required(&path) {
+            match runtime::required(&path, overrides) {
                 Ok(_) => found.push(Installed {
                     path,
                     refused: None,
@@ -324,7 +335,18 @@ fn version_numbers(path: &Path) -> Vec<u64> {
 /// [`SetupError::ProtonGone`] where it holds no Proton, [`SetupError::OtherRuntime`] where it
 /// needs a runtime SixStar does not bring.
 pub fn check_installed_proton(path: &Path) -> Result<(), SetupError> {
-    runtime::required(path).map(|_| ())
+    check_installed_proton_with(path, Overrides::strict())
+}
+
+/// [`check_installed_proton`] as the lists `overrides` holds let it be picked: with the lists
+/// off, any installed GE-Proton is accepted, to be tried as it is.
+///
+/// # Errors
+///
+/// [`SetupError::ProtonGone`] where it holds no Proton; [`SetupError::OtherRuntime`] only with
+/// the list on.
+pub fn check_installed_proton_with(path: &Path, overrides: Overrides) -> Result<(), SetupError> {
+    runtime::required(path, overrides).map(drop)
 }
 
 /// What a reset of the prefix kept, each with its folder.
@@ -571,10 +593,11 @@ fn prepare_parts(
         Ok(_) | Err(_) => {}
     }
     python::check(&conduct.python)?;
-    if let Proton::Installed(path) = &files.proton {
-        runtime::required(path)?;
-    }
-    let downloads = downloads(files);
+    let installed_runtime = match &files.proton {
+        Proton::Installed(path) => Some(runtime::required(path, files.overrides)?),
+        Proton::Download(_) => None,
+    };
+    let downloads = downloads(files, installed_runtime.as_ref());
     let mut plan: Vec<Planned> = downloads
         .iter()
         .map(|&(part, package)| Planned {
@@ -637,10 +660,18 @@ fn prepare_parts(
         }
         Proton::Installed(path) => path.clone(),
     };
+    let known = match installed_runtime {
+        Some(known) => known,
+        None => runtime::required(&proton, files.overrides)?,
+    };
     let umu_files = fetcher.fetch(Part::Umu, &files.umu)?;
     let sdl3_files = fetcher.fetch(Part::ControllerSupport, &files.sdl3)?;
     let compiler_files = fetcher.fetch(Part::ShaderCompiler, &files.shader_compiler)?;
-    let runtime_files = fetcher.fetch(Part::ProtonRuntime, &files.runtime)?;
+    let runtime_files = if matches!(&known, runtime::Runtime::Brought(_)) {
+        Some(fetcher.fetch(Part::ProtonRuntime, &files.runtime)?)
+    } else {
+        None
+    };
     let report = fetcher.report;
     if let Proton::Installed(_) = &files.proton {
         report(Event::Done { part: Part::Proton });
@@ -702,9 +733,10 @@ fn prepare_parts(
     } = shown_folders(data_folder, installed);
     make_folder(&game_path)?;
     let game = Folder::open(&game_path).map_err(|source| on_disk(&game_path, source))?;
-    let known = runtime::required(&proton)?;
     let umu_folders = game_folder(&game, UMU_FOLDERS)?;
-    runtime::place(&runtime_files, known, &umu_folders, cancel)?;
+    if let (runtime::Runtime::Brought(known), Some(runtime_files)) = (known, runtime_files) {
+        runtime::place(&runtime_files, known, &umu_folders, cancel)?;
+    }
     report(Event::Done {
         part: Part::ProtonRuntime,
     });
@@ -784,7 +816,11 @@ pub fn still_to_download(data_folder: &Path, files: &Files) -> u64 {
 }
 
 fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = &'a Package> {
-    downloads(files)
+    let installed_runtime = match &files.proton {
+        Proton::Installed(path) => runtime::required(path, files.overrides).ok(),
+        Proton::Download(_) => None,
+    };
+    downloads(files, installed_runtime.as_ref())
         .into_iter()
         .map(|(_, package)| package)
         .filter(|package| !fetch::is_complete(data_folder, package))
@@ -792,20 +828,26 @@ fn missing<'a>(data_folder: &'a Path, files: &'a Files) -> impl Iterator<Item = 
 
 /// The packages to fetch, in the order of the work: the small ones first. A chosen build leaves
 /// larp's official release out.
-fn downloads(files: &Files) -> Vec<(Part, &Package)> {
+fn downloads<'a>(
+    files: &'a Files,
+    installed_runtime: Option<&runtime::Runtime>,
+) -> Vec<(Part, &'a Package)> {
     let larp = files.build.is_none().then_some((Part::Larp, &files.larp));
     let proton = match &files.proton {
         Proton::Download(package) => Some((Part::Proton, package)),
         Proton::Installed(_) => None,
     };
+    // SixStar downloads no runtime for a Proton that asks for one it does not bring.
+    let runtime = (!matches!(installed_runtime, Some(runtime::Runtime::Other { .. })))
+        .then_some((Part::ProtonRuntime, &files.runtime));
     larp.into_iter()
         .chain(proton)
         .chain([
             (Part::Umu, &files.umu),
             (Part::ControllerSupport, &files.sdl3),
             (Part::ShaderCompiler, &files.shader_compiler),
-            (Part::ProtonRuntime, &files.runtime),
         ])
+        .chain(runtime)
         .collect()
 }
 

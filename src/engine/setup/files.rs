@@ -6,11 +6,11 @@ use std::path::Path;
 use crate::engine::builds;
 use crate::engine::fetch::{self, Package, Sha256};
 use crate::engine::hardware::Card;
-use crate::engine::list::{self, Build, CardMaker, Component, List, System};
+use crate::engine::list::{self, Build, CardMaker, Component, List, Overrides, System};
 use crate::engine::state::{self, SourcePart, Sources};
 use crate::engine::update::{Before, Updates, Use};
 
-use super::{Files, Proton};
+use super::{Files, Proton, runtime};
 
 /// The space a version takes unpacked, per byte of its download: the list names only the download.
 /// Of the first list's archives umu's runtime unpacks the most, to 4.2 times its download
@@ -61,12 +61,11 @@ impl Files {
         settings: &state::Settings,
         data_folder: &Path,
     ) -> Result<Self, FilesError> {
-        Self::for_start(updates, card, &settings.proton, &settings.sources)?.choose_build(
-            updates,
-            data_folder,
-            card,
-            settings,
-        )
+        let overrides = Overrides::of(settings);
+        let proton = start_proton(settings, overrides);
+        let mut files = Self::for_start(updates, card, &proton, &settings.sources)?;
+        files.overrides = overrides;
+        files.choose_build(updates, data_folder, card, settings)
     }
 
     /// The files the start used before a yes the person has not started yet: `None` while no yes
@@ -81,10 +80,12 @@ impl Files {
         settings: &state::Settings,
         data_folder: &Path,
     ) -> Option<Result<Self, FilesError>> {
+        let overrides = Overrides::of(settings);
+        let proton = start_proton(settings, overrides);
         let older = updates.with_start(card.and_then(CardMaker::of), |list, kept| {
             let Use {
                 larp,
-                proton,
+                proton: kept_proton,
                 before,
             } = kept;
             if before.larp.is_none() && before.proton.is_none() {
@@ -92,18 +93,14 @@ impl Files {
             }
             let older = Use {
                 larp: before.larp.or(larp),
-                proton: before.proton.unwrap_or(proton),
+                proton: before.proton.unwrap_or(kept_proton),
                 before: Before::default(),
             };
-            Some(Self::from_list(
-                list,
-                &older,
-                &settings.proton,
-                &settings.sources,
-            ))
+            Some(Self::from_list(list, &older, &proton, &settings.sources))
         });
         older.map(|files| {
-            let files = files?;
+            let mut files = files?;
+            files.overrides = overrides;
             files.choose_build(updates, data_folder, card, settings)
         })
     }
@@ -207,8 +204,22 @@ impl Files {
                 SourcePart::Runtime,
                 sources,
             )?,
+            overrides: Overrides::strict(),
         })
     }
+}
+
+/// The Proton a start uses: the person's installed Proton, unless the lists are on and refuse it.
+/// With the switch off an installed Proton the list refuses is left out of the start and named,
+/// and the list's tested Proton is used instead.
+fn start_proton(settings: &state::Settings, overrides: Overrides) -> state::Proton {
+    if !overrides.lists_off()
+        && let state::Proton::Installed { path, .. } = &settings.proton
+        && runtime::required(path, overrides).is_err()
+    {
+        return state::Proton::tested();
+    }
+    settings.proton.clone()
 }
 
 /// Which cards the list keeps a build for, where the computer's is none of them.

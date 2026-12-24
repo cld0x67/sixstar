@@ -35,10 +35,12 @@ pub use game::{Desktop, Game, Outcome, StartError, Stopper, start};
 pub(crate) use lock::GameLock;
 pub use lock::{Holder, holder, is_running};
 #[cfg(target_os = "linux")]
-pub use plan::{Fence, Inputs, Isolation, PlanError, Route, Start, Switch, plan};
+pub use plan::{Fence, Inputs, Isolation, LeftOut, PlanError, Route, Start, Switch, plan};
 pub use signals::{Signals, stop_on_signals};
 #[cfg(windows)]
-pub use windows::{Game, Inputs, Outcome, PlanError, Start, StartError, Stopper, plan, start};
+pub use windows::{
+    Game, Inputs, LeftOut, Outcome, PlanError, Start, StartError, Stopper, plan, start,
+};
 
 #[cfg(target_os = "linux")]
 pub use super::watch::{Measure, Summary};

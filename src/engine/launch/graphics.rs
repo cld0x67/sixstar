@@ -16,7 +16,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::lock::GameLock;
-use crate::engine::list::{ALLOWED, Allowed, DefaultValue, Destination, F10, Place, Setting};
+use crate::engine::list::{
+    ALLOWED, Allowed, DefaultValue, Destination, F10, Overrides, Place, Setting, custom_text,
+    custom_valid, row_named,
+};
 use crate::engine::state::Settings;
 
 const SETTINGS_FILE: &str = "settings.ini";
@@ -101,6 +104,9 @@ pub struct Planned {
     pub files: Vec<Written>,
     /// The record written after them.
     pub record: Option<Written>,
+    /// The record written before the first file changes, naming each line from before and the
+    /// line that comes; a start stopped before its final record is recognised by it.
+    pub pending: Option<Written>,
     /// Why the start refuses instead of writing.
     pub refuse: Option<Refusal>,
 }
@@ -120,6 +126,9 @@ pub struct Change {
     /// The value in larp's file; its default choice where the line is missing in `menu_style.ini`
     /// or `controls.ini`, and `default` where it is missing in `settings.ini`.
     pub file: String,
+    /// For a line the table lacks: the section of larp's files it belongs to and its key. A table
+    /// option leaves `name`, `key` and `label` empty here.
+    pub custom: Option<(Destination, String)>,
 }
 
 /// The values SixStar itself gives larp through its files, for the card and larp's executable as
@@ -279,10 +288,19 @@ impl<'a> Target<'a> {
     /// An [`Error::File`] when a link, a folder or the disk is in the way of reading them.
     pub fn open_changes(&self) -> Result<Vec<Change>, Error> {
         let layout = self.layout()?;
-        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let own = self.own_list();
-        let states = classify(&files, &record, self.settings, self.preset, &own);
-        Ok(states.into_iter().filter_map(|state| state.open).collect())
+        let mut changes: Vec<Change> = classify(&files, &record, self.settings, self.preset, &own)
+            .into_iter()
+            .filter_map(|state| state.open)
+            .collect();
+        let overrides = Overrides::of(self.settings);
+        for state in custom_states(&files, &record, overrides, self.preset) {
+            if let Some(change) = state.open {
+                changes.push(change);
+            }
+        }
+        Ok(changes)
     }
 
     /// Keeps each changed value the table takes as the person's single change and records the
@@ -298,30 +316,61 @@ impl<'a> Target<'a> {
     pub fn keep(&self) -> Result<BTreeMap<String, String>, Error> {
         let layout = self.layout()?;
         let _lock = self.game_lock()?;
-        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let own = self.own_list();
+        let overrides = Overrides::of(self.settings);
         let states = classify(&files, &record, self.settings, self.preset, &own);
+        let customs = custom_states(&files, &record, overrides, self.preset);
         let mut changes = BTreeMap::new();
         let mut entries = record.entries.clone();
+        let mut originals = record.originals.clone();
+        let mut free = record.free.clone();
         for state in &states {
             match &state.action {
                 Action::Open => {
                     if let Some(change) = &state.open
-                        && let Some(value) = kept_value(state.allowed, &change.file)
+                        && let Some(value) = kept_value(state.allowed, &change.file, overrides)
                     {
                         changes.insert(state.allowed.name.to_owned(), value);
                         continue;
                     }
                     entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+                    free.remove(state.allowed.name);
+                    originals.remove(state.allowed.name);
                 }
                 Action::LeftAlone | Action::Keep | Action::Write(_) | Action::Launch(_) => {
                     if !state.keep_record {
                         entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
                     }
                 }
+                Action::ReleaseFree => {}
             }
         }
-        write_record(&layout, self.data_folder, &record, &entries)?;
+        for state in &customs {
+            if state.action != CustomAction::Open {
+                continue;
+            }
+            match state.file.as_deref() {
+                Some(value) if custom_valid(state.section, &state.key, value) => {
+                    changes.insert(state.name.clone(), value.to_owned());
+                }
+                Some(value) => {
+                    entries.insert(state.name.clone(), value.to_owned());
+                }
+                None => {
+                    entries.remove(&state.name);
+                    originals.remove(&state.name);
+                }
+            }
+        }
+        write_record(
+            &layout,
+            self.data_folder,
+            &record,
+            &entries,
+            &originals,
+            &free,
+        )?;
         Ok(changes)
     }
 
@@ -339,17 +388,45 @@ impl<'a> Target<'a> {
     pub fn record_files(&self, answered: &BTreeSet<String>) -> Result<(), Error> {
         let layout = self.layout()?;
         let _lock = self.game_lock()?;
-        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let own = self.own_list();
+        let overrides = Overrides::of(self.settings);
         let states = classify(&files, &record, self.settings, self.preset, &own);
+        let customs = custom_states(&files, &record, overrides, self.preset);
         let mut entries = record.entries.clone();
+        let mut originals = record.originals.clone();
+        let mut free = record.free.clone();
         for state in &states {
             if state.keep_record && !answered.contains(state.allowed.name) {
                 continue;
             }
             entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
+            if answered.contains(state.allowed.name) {
+                free.remove(state.allowed.name);
+                originals.remove(state.allowed.name);
+            }
         }
-        write_record(&layout, self.data_folder, &record, &entries)?;
+        for state in &customs {
+            if !answered.contains(&state.name) {
+                continue;
+            }
+            match state.file.as_deref() {
+                Some(value) => {
+                    entries.insert(state.name.clone(), value.to_owned());
+                }
+                None => {
+                    entries.remove(&state.name);
+                }
+            }
+        }
+        write_record(
+            &layout,
+            self.data_folder,
+            &record,
+            &entries,
+            &originals,
+            &free,
+        )?;
         Ok(())
     }
 
@@ -363,15 +440,26 @@ impl<'a> Target<'a> {
     pub fn settle(&self, name: &str) -> Result<(), Error> {
         let layout = self.layout()?;
         let _lock = self.game_lock()?;
-        let (files, record) = read_snapshot(&layout, self.data_folder)?;
+        let (files, record) = read_reconciled(&layout, self.data_folder).map_err(Error::from)?;
         let own = self.own_list();
         let mut entries = record.entries.clone();
+        let mut originals = record.originals.clone();
+        let mut free = record.free.clone();
         for state in classify(&files, &record, self.settings, self.preset, &own) {
             if state.allowed.name == name {
                 entries.insert(name.to_owned(), state.file_value);
+                free.remove(name);
+                originals.remove(name);
             }
         }
-        write_record(&layout, self.data_folder, &record, &entries)?;
+        write_record(
+            &layout,
+            self.data_folder,
+            &record,
+            &entries,
+            &originals,
+            &free,
+        )?;
         Ok(())
     }
 
@@ -384,15 +472,36 @@ impl<'a> Target<'a> {
     pub fn restore(&self) -> Result<(), Error> {
         let layout = self.layout()?;
         let _lock = self.game_lock()?;
-        let (mut files, record) = read_snapshot(&layout, self.data_folder)?;
+        let (mut files, mut record) =
+            read_snapshot(&layout, self.data_folder).map_err(Error::from)?;
+        let reconciled = !record.pending.is_empty();
+        reconcile_pending(&files, &mut record);
         let original = files.clone();
         let defaults = Defaults::of(&files);
         let own = self.own_list();
+        let overrides = Overrides::of(self.settings);
         let states = classify(&files, &record, self.settings, self.preset, &own);
-        if !states.iter().any(|state| state.action == Action::Open) {
+        let customs = custom_states(&files, &record, overrides, self.preset);
+        let any_open = states.iter().any(|state| state.action == Action::Open)
+            || customs
+                .iter()
+                .any(|state| state.action == CustomAction::Open);
+        if !any_open {
+            if reconciled {
+                write_record(
+                    &layout,
+                    self.data_folder,
+                    &record,
+                    &record.entries,
+                    &record.originals,
+                    &record.free,
+                )?;
+            }
             return Ok(());
         }
         let mut entries = record.entries.clone();
+        let mut originals = record.originals.clone();
+        let mut free = record.free.clone();
         for state in &states {
             match &state.action {
                 Action::Open => {
@@ -403,13 +512,26 @@ impl<'a> Target<'a> {
                         Some(effective)
                             if effective != DEFAULT && f10.write(effective).is_none() =>
                         {
-                            None
+                            (state.allowed.place == Place::File
+                                && overrides
+                                    .setting(state.allowed.name, effective, None)
+                                    .is_ok())
+                            .then(|| effective.clone())
                         }
                         Some(effective) if effective != DEFAULT => Some(effective.clone()),
                         Some(_) | None => Some(DEFAULT.to_owned()),
                     };
                     if let Some(value) = written {
-                        apply_write(&mut files, f10, &value);
+                        apply_write(&mut files, state.allowed, &value, overrides);
+                        let free_write = value != DEFAULT
+                            && state.allowed.place == Place::File
+                            && f10.write(&value).is_none();
+                        if free_write {
+                            free.insert(state.allowed.name.to_owned());
+                        } else {
+                            free.remove(state.allowed.name);
+                            originals.remove(state.allowed.name);
+                        }
                         entries.insert(
                             state.allowed.name.to_owned(),
                             record_value(f10, &defaults, &value),
@@ -418,12 +540,28 @@ impl<'a> Target<'a> {
                         entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
                     }
                 }
-                Action::LeftAlone | Action::Keep | Action::Write(_) | Action::Launch(_) => {
+                Action::LeftAlone
+                | Action::Keep
+                | Action::Write(_)
+                | Action::Launch(_)
+                | Action::ReleaseFree => {
                     if !state.keep_record {
                         entries.insert(state.allowed.name.to_owned(), state.file_value.clone());
                     }
                 }
             }
+        }
+        for state in &customs {
+            if state.action != CustomAction::Open {
+                continue;
+            }
+            let Some(effective) = &state.effective else {
+                continue;
+            };
+            files
+                .file_mut(state.section)
+                .set_custom(state.section, &state.key, effective);
+            entries.insert(state.name.clone(), effective.clone());
         }
         let mut written_files = Vec::new();
         let pairs = [
@@ -441,16 +579,18 @@ impl<'a> Target<'a> {
                 before: before.original.clone(),
             });
         }
+        let record_bytes = record.bytes(&entries, &originals, &free, &BTreeMap::new());
         let planned = Planned {
             files: written_files,
             record: Some(Written {
                 name: RECORD_FILE,
                 temp: RECORD_TEMP,
                 path: layout.record_dir.join(RECORD_FILE),
-                bytes: record.bytes(&entries),
+                bytes: record_bytes,
                 values: Vec::new(),
-                before: record.original,
+                before: record.original.clone(),
             }),
+            pending: None,
             refuse: None,
         };
         commit(&planned, self.data_folder)?;
@@ -501,6 +641,7 @@ pub(super) fn prepare(
             planned: Planned {
                 files: Vec::new(),
                 record: None,
+                pending: None,
                 refuse: Some(Refusal {
                     path: failure.path,
                     reason: failure.reason,
@@ -520,44 +661,292 @@ fn prepare_inner(
     own: &[(&'static str, &'static str)],
 ) -> Result<Prepared, Failure> {
     let layout = Layout::new(data_folder, saves_root, title_id)?;
-    let (mut files, record) = read_snapshot(&layout, data_folder)?;
+    let (mut files, mut record) = read_snapshot(&layout, data_folder)?;
+    reconcile_pending(&files, &mut record);
     let defaults = Defaults::of(&files);
+    let overrides = Overrides::of(settings);
     let states = classify(&files, &record, settings, preset, own);
+    let old_entries = record.entries.clone();
+    let old_originals = record.originals.clone();
+    let old_free = record.free.clone();
     let mut entries = record.entries.clone();
+    let mut originals = record.originals.clone();
+    let mut free = record.free.clone();
+    let mut pending: BTreeMap<String, Pending> = BTreeMap::new();
     let mut routes = BTreeMap::new();
     let mut listed: [Vec<(String, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for state in &states {
         let allowed = state.allowed;
+        let name = allowed.name;
         let Some(f10) = &allowed.f10 else {
             continue;
         };
+        let mut answer_unanswered = false;
         match &state.action {
             Action::Open => {}
             Action::LeftAlone | Action::Keep => {
                 if !state.keep_record {
-                    entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                    entries.insert(name.to_owned(), state.file_value.clone());
                 }
+                answer_unanswered = state.keep_record;
             }
             Action::Launch(place) => {
-                routes.insert(allowed.name, *place);
+                routes.insert(name, *place);
                 if !state.keep_record {
-                    entries.insert(allowed.name.to_owned(), state.file_value.clone());
+                    entries.insert(name.to_owned(), state.file_value.clone());
                 }
+                answer_unanswered = state.keep_record;
             }
             Action::Write(value) => {
-                apply_write(&mut files, f10, value);
-                if !state.keep_record {
-                    entries.insert(allowed.name.to_owned(), record_value(f10, &defaults, value));
+                let before_observed = files.value_of(f10);
+                let was_owned = record.entries.contains_key(name);
+                let was_free = record.free.contains(name);
+                let free_write = value != DEFAULT
+                    && allowed.place == Place::File
+                    && f10.write(value).is_none()
+                    && overrides.setting(name, value, None).is_ok();
+                // A line the person's file already holds with this free value is not SixStar's to
+                // write or to record: with the switch off, SixStar leaves it where it was.
+                if free_write
+                    && !was_owned
+                    && before_observed.as_deref() == Some(canonical_file(f10, value).as_str())
+                {
+                    listed[kind_index(f10.saved)].push((f10.key.to_owned(), value.clone()));
+                    continue;
+                }
+                apply_write(&mut files, allowed, value, overrides);
+                let after_observed = files.value_of(f10);
+                if free_write {
+                    free.insert(name.to_owned());
+                    if !was_owned {
+                        match &before_observed {
+                            Some(old) => {
+                                originals.insert(name.to_owned(), old.clone());
+                            }
+                            None => {
+                                originals.remove(name);
+                            }
+                        }
+                    } else if !was_free {
+                        originals.remove(name);
+                    }
+                } else {
+                    free.remove(name);
+                    originals.remove(name);
+                }
+                let record_after = if state.keep_record {
+                    UNANSWERED.to_owned()
+                } else {
+                    record_value(f10, &defaults, value)
+                };
+                entries.insert(name.to_owned(), record_after.clone());
+                if before_observed != after_observed {
+                    pending.insert(
+                        name.to_owned(),
+                        Pending {
+                            before: before_observed,
+                            after: after_observed,
+                            action: PendingAction::Set,
+                            free: free_write,
+                            original: if free_write {
+                                originals.get(name).cloned()
+                            } else {
+                                None
+                            },
+                            record: Some(record_after),
+                        },
+                    );
                 }
                 if let Some(text) = written_text(f10, value) {
                     listed[kind_index(f10.saved)].push((f10.key.to_owned(), text));
+                } else if value != DEFAULT
+                    && allowed.place == Place::File
+                    && overrides.setting(name, value, None).is_ok()
+                {
+                    listed[kind_index(f10.saved)].push((f10.key.to_owned(), value.clone()));
+                }
+            }
+            Action::ReleaseFree => {
+                let before = files.value_of(f10);
+                let recorded = record.entries.get(name).cloned().unwrap_or_default();
+                if before.as_deref() != Some(recorded.as_str()) {
+                    // The line already sits at larp's default: end ownership without changing it.
+                    let value = release_record(f10, &defaults, before);
+                    entries.insert(name.to_owned(), value);
+                    originals.remove(name);
+                    free.remove(name);
+                } else if let Some(old) = originals.get(name).cloned() {
+                    restore_value(&mut files, allowed, f10, &old);
+                    let after = files.value_of(f10);
+                    entries.remove(name);
+                    originals.remove(name);
+                    free.remove(name);
+                    if before != after {
+                        pending.insert(
+                            name.to_owned(),
+                            Pending {
+                                before,
+                                after,
+                                action: PendingAction::Restore,
+                                free: false,
+                                original: None,
+                                record: None,
+                            },
+                        );
+                    }
+                } else {
+                    apply_write(&mut files, allowed, DEFAULT, overrides);
+                    let after = files.value_of(f10);
+                    let value = release_record(f10, &defaults, after.clone());
+                    entries.insert(name.to_owned(), value.clone());
+                    originals.remove(name);
+                    free.remove(name);
+                    if before != after {
+                        pending.insert(
+                            name.to_owned(),
+                            Pending {
+                                before,
+                                after,
+                                action: PendingAction::Release,
+                                free: false,
+                                original: None,
+                                record: Some(value),
+                            },
+                        );
+                    }
+                    if let Some(text) = written_text(f10, DEFAULT) {
+                        listed[kind_index(f10.saved)].push((f10.key.to_owned(), text));
+                    }
                 }
             }
         }
-        if state.keep_record {
-            entries.insert(allowed.name.to_owned(), UNANSWERED.to_owned());
+        if answer_unanswered {
+            entries.insert(name.to_owned(), UNANSWERED.to_owned());
         }
     }
+    // Keys the table lacks that the lists switch let through: written under their section as
+    // typed, after any table option, and recorded so a later start with the switch off puts back
+    // a line SixStar wrote and the game left as it was.
+    let customs = custom_states(&files, &record, overrides, preset);
+    for state in &customs {
+        match &state.action {
+            CustomAction::Open | CustomAction::LeftAlone => {}
+            CustomAction::ReleaseUntouched => {
+                entries.remove(&state.name);
+                originals.remove(&state.name);
+            }
+            CustomAction::Unchanged => {
+                if let Some(value) = &state.effective {
+                    listed[kind_index(state.section)].push((state.key.clone(), value.clone()));
+                }
+            }
+            CustomAction::KeepUnanswered => {
+                entries.insert(state.name.clone(), UNANSWERED.to_owned());
+                if let Some(value) = &state.effective {
+                    listed[kind_index(state.section)].push((state.key.clone(), value.clone()));
+                }
+            }
+            CustomAction::Write(value) => {
+                let before = files
+                    .file(state.section)
+                    .custom_value(state.section, &state.key);
+                files
+                    .file_mut(state.section)
+                    .set_custom(state.section, &state.key, value);
+                let after = files
+                    .file(state.section)
+                    .custom_value(state.section, &state.key);
+                if state.recorded.is_none() {
+                    match &before {
+                        Some(old) => {
+                            originals.insert(state.name.clone(), old.clone());
+                        }
+                        None => {
+                            originals.remove(&state.name);
+                        }
+                    }
+                }
+                entries.insert(state.name.clone(), value.clone());
+                if before != after {
+                    pending.insert(
+                        state.name.clone(),
+                        Pending {
+                            before,
+                            after,
+                            action: PendingAction::Set,
+                            free: false,
+                            original: originals.get(&state.name).cloned(),
+                            record: Some(value.clone()),
+                        },
+                    );
+                }
+                listed[kind_index(state.section)].push((state.key.clone(), value.clone()));
+            }
+            CustomAction::Restore(old) => {
+                let before = files
+                    .file(state.section)
+                    .custom_value(state.section, &state.key);
+                files
+                    .file_mut(state.section)
+                    .set_custom(state.section, &state.key, old);
+                let after = files
+                    .file(state.section)
+                    .custom_value(state.section, &state.key);
+                entries.remove(&state.name);
+                originals.remove(&state.name);
+                if before != after {
+                    pending.insert(
+                        state.name.clone(),
+                        Pending {
+                            before,
+                            after,
+                            action: PendingAction::Restore,
+                            free: false,
+                            original: None,
+                            record: None,
+                        },
+                    );
+                }
+            }
+            CustomAction::Remove => {
+                let before = files
+                    .file(state.section)
+                    .custom_value(state.section, &state.key);
+                if let Some(value) = before.as_deref() {
+                    files
+                        .file_mut(state.section)
+                        .remove_custom(state.section, &state.key, value);
+                }
+                let after = files
+                    .file(state.section)
+                    .custom_value(state.section, &state.key);
+                entries.remove(&state.name);
+                originals.remove(&state.name);
+                if before != after {
+                    pending.insert(
+                        state.name.clone(),
+                        Pending {
+                            before,
+                            after,
+                            action: PendingAction::Release,
+                            free: false,
+                            original: None,
+                            record: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    let record_bytes = record.bytes(&entries, &originals, &free, &BTreeMap::new());
+    let pending_written = (!pending.is_empty()).then(|| Written {
+        name: RECORD_FILE,
+        temp: RECORD_TEMP,
+        path: layout.record_dir.join(RECORD_FILE),
+        bytes: record.bytes(&old_entries, &old_originals, &old_free, &pending),
+        values: Vec::new(),
+        before: record.original.clone(),
+    });
     let mut files_out = Vec::new();
     for kind in [Kind::Settings, Kind::Menu, Kind::Controls] {
         let index = match kind {
@@ -586,20 +975,22 @@ fn prepare_inner(
                 name: RECORD_FILE,
                 temp: RECORD_TEMP,
                 path: layout.record_dir.join(RECORD_FILE),
-                bytes: record.bytes(&entries),
+                bytes: record_bytes,
                 values: Vec::new(),
                 before: record.original,
             }),
+            pending: pending_written,
             refuse: None,
         },
         routes,
     })
 }
 
-/// Writes what `prepare` planned: the three files, then the record. Called inside `launch::start`
-/// after the game lock is held, and by `restore`. A file or record that is no longer what the plan
-/// read refuses the start before anything is written, and one whose bytes would stay the same is
-/// not written; a file that would be empty is not created.
+/// Writes what `prepare` planned: the record naming the lines about to change, then the three
+/// files, then the record again. Called inside `launch::start` after the game lock is held, and by
+/// `restore`. A file or record that is no longer what the plan read refuses the start before
+/// anything is written, and one whose bytes would stay the same is not written; a file that would
+/// be empty is not created.
 pub(super) fn commit(planned: &Planned, data_folder: &Path) -> Result<(), Failure> {
     if let Some(refusal) = &planned.refuse {
         return Err(Failure::new(&refusal.path, refusal.reason.clone()));
@@ -658,6 +1049,18 @@ pub(super) fn commit(planned: &Planned, data_folder: &Path) -> Result<(), Failur
             .ok_or_else(|| Failure::new(&record.path, "it has no folder"))?;
         fs::preflight(folder, record.name, record.temp)?;
     }
+    let wrote_pending = if let Some(pending) = &planned.pending
+        && needs_write(&pending.bytes, pending.before.as_deref())
+    {
+        let folder = pending
+            .path
+            .parent()
+            .ok_or_else(|| Failure::new(&pending.path, "it has no folder"))?;
+        fs::write_atomic(folder, pending.name, pending.temp, &pending.bytes)?;
+        true
+    } else {
+        false
+    };
     for file in &planned.files {
         if !needs_write(&file.bytes, file.before.as_deref()) {
             continue;
@@ -671,7 +1074,7 @@ pub(super) fn commit(planned: &Planned, data_folder: &Path) -> Result<(), Failur
         stop_after_one(file)?;
     }
     if let Some(record) = &planned.record
-        && needs_write(&record.bytes, record.before.as_deref())
+        && (wrote_pending || needs_write(&record.bytes, record.before.as_deref()))
     {
         let folder = record
             .path
@@ -724,6 +1127,8 @@ fn write_record(
     data_folder: &Path,
     record: &Record,
     entries: &BTreeMap<String, String>,
+    originals: &BTreeMap<String, String>,
+    free: &BTreeSet<String>,
 ) -> Result<(), Failure> {
     let planned = Planned {
         files: Vec::new(),
@@ -731,10 +1136,11 @@ fn write_record(
             name: RECORD_FILE,
             temp: RECORD_TEMP,
             path: layout.record_dir.join(RECORD_FILE),
-            bytes: record.bytes(entries),
+            bytes: record.bytes(entries, originals, free, &BTreeMap::new()),
             values: Vec::new(),
             before: record.original.clone(),
         }),
+        pending: None,
         refuse: None,
     };
     commit(&planned, data_folder)
@@ -789,6 +1195,13 @@ fn read_snapshot(layout: &Layout, data_folder: &Path) -> Result<(FileSet, Record
         },
         Record::parse(record_raw, &layout.key),
     ))
+}
+
+/// Reads larp's files and the record, settling a stopped start's pending lines in memory.
+fn read_reconciled(layout: &Layout, data_folder: &Path) -> Result<(FileSet, Record), Failure> {
+    let (files, mut record) = read_snapshot(layout, data_folder)?;
+    reconcile_pending(&files, &mut record);
+    Ok((files, record))
 }
 
 #[derive(Debug, Clone)]
@@ -908,7 +1321,50 @@ struct Record {
     root: Map<String, Value>,
     key: String,
     entries: BTreeMap<String, String>,
+    /// For a custom line, or a file row written with an out-of-table value, that SixStar wrote
+    /// over a line larp's file already had: the value that line held, put back when SixStar lets
+    /// the line go.
+    originals: BTreeMap<String, String>,
+    /// Table rows whose recorded value SixStar itself wrote as an out-of-table value under the
+    /// switch, so nobody setting them takes the line back instead of leaving it alone.
+    free: BTreeSet<String>,
+    /// What a stopped start was about to change in larp's files: the value before and the value
+    /// that comes, with the record state a completed write leaves.
+    pending: BTreeMap<String, Pending>,
     original: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pending {
+    before: Option<String>,
+    after: Option<String>,
+    action: PendingAction,
+    free: bool,
+    original: Option<String>,
+    record: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    Set,
+    Release,
+    Restore,
+}
+
+impl PendingAction {
+    fn token(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Release => "release",
+            Self::Restore => "restore",
+        }
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        [Self::Set, Self::Release, Self::Restore]
+            .into_iter()
+            .find(|action| action.token() == token)
+    }
 }
 
 impl Record {
@@ -921,16 +1377,67 @@ impl Record {
             },
             None => empty_record_root(),
         };
-        let entries = root
-            .get("folders")
+        let folder = |top: &str| {
+            root.get(top)
+                .and_then(Value::as_object)
+                .and_then(|folders| folders.get(key))
+                .and_then(Value::as_object)
+                .map_or_else(BTreeMap::new, |folder| {
+                    folder
+                        .iter()
+                        .filter_map(|(name, value)| {
+                            value.as_str().map(|value| (name.clone(), value.to_owned()))
+                        })
+                        .collect()
+                })
+        };
+        let entries = folder("folders");
+        let originals = folder("originals");
+        let free = root
+            .get("free")
+            .and_then(Value::as_object)
+            .and_then(|folders| folders.get(key))
+            .and_then(Value::as_array)
+            .map_or_else(BTreeSet::new, |names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+        let pending = root
+            .get("pending")
             .and_then(Value::as_object)
             .and_then(|folders| folders.get(key))
             .and_then(Value::as_object)
-            .map_or_else(BTreeMap::new, |folder| {
-                folder
-                    .iter()
+            .map_or_else(BTreeMap::new, |map| {
+                map.iter()
                     .filter_map(|(name, value)| {
-                        value.as_str().map(|value| (name.clone(), value.to_owned()))
+                        let object = value.as_object()?;
+                        let action = PendingAction::from_token(object.get("action")?.as_str()?)?;
+                        Some((
+                            name.clone(),
+                            Pending {
+                                before: object
+                                    .get("before")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                after: object
+                                    .get("after")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                action,
+                                free: object.get("free").and_then(Value::as_bool).unwrap_or(false),
+                                original: object
+                                    .get("original")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                record: object
+                                    .get("record")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                            },
+                        ))
                     })
                     .collect()
             });
@@ -938,11 +1445,20 @@ impl Record {
             root,
             key: key.to_owned(),
             entries,
+            originals,
+            free,
+            pending,
             original,
         }
     }
 
-    fn bytes(&self, entries: &BTreeMap<String, String>) -> Vec<u8> {
+    fn bytes(
+        &self,
+        entries: &BTreeMap<String, String>,
+        originals: &BTreeMap<String, String>,
+        free: &BTreeSet<String>,
+        pending: &BTreeMap<String, Pending>,
+    ) -> Vec<u8> {
         let mut root = self.root.clone();
         let mut folders = match root.remove("folders") {
             Some(Value::Object(map)) => map,
@@ -954,10 +1470,201 @@ impl Record {
             .collect();
         folders.insert(self.key.clone(), Value::Object(values));
         root.insert("folders".to_owned(), Value::Object(folders));
+        let mut originals_map = match root.remove("originals") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        if originals.is_empty() {
+            originals_map.remove(&self.key);
+        } else {
+            originals_map.insert(
+                self.key.clone(),
+                Value::Object(
+                    originals
+                        .iter()
+                        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+                        .collect(),
+                ),
+            );
+        }
+        if originals_map.is_empty() {
+            root.remove("originals");
+        } else {
+            root.insert("originals".to_owned(), Value::Object(originals_map));
+        }
+        let mut free_map = match root.remove("free") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        if free.is_empty() {
+            free_map.remove(&self.key);
+        } else {
+            free_map.insert(
+                self.key.clone(),
+                Value::Array(
+                    free.iter()
+                        .map(|name| Value::String(name.clone()))
+                        .collect(),
+                ),
+            );
+        }
+        if free_map.is_empty() {
+            root.remove("free");
+        } else {
+            root.insert("free".to_owned(), Value::Object(free_map));
+        }
+        let mut pending_map = match root.remove("pending") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        if pending.is_empty() {
+            pending_map.remove(&self.key);
+        } else {
+            pending_map.insert(
+                self.key.clone(),
+                Value::Object(
+                    pending
+                        .iter()
+                        .map(|(name, pending)| {
+                            let mut map = Map::new();
+                            map.insert(
+                                "before".to_owned(),
+                                pending
+                                    .before
+                                    .as_ref()
+                                    .map_or(Value::Null, |value| Value::String(value.clone())),
+                            );
+                            map.insert(
+                                "after".to_owned(),
+                                pending
+                                    .after
+                                    .as_ref()
+                                    .map_or(Value::Null, |value| Value::String(value.clone())),
+                            );
+                            map.insert(
+                                "action".to_owned(),
+                                Value::String(pending.action.token().to_owned()),
+                            );
+                            if pending.free {
+                                map.insert("free".to_owned(), Value::Bool(true));
+                            }
+                            if let Some(original) = &pending.original {
+                                map.insert("original".to_owned(), Value::String(original.clone()));
+                            }
+                            if let Some(record) = &pending.record {
+                                map.insert("record".to_owned(), Value::String(record.clone()));
+                            }
+                            (name.clone(), Value::Object(map))
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if pending_map.is_empty() {
+            root.remove("pending");
+        } else {
+            root.insert("pending".to_owned(), Value::Object(pending_map));
+        }
         if !root.contains_key("version") {
             root.insert("version".to_owned(), Value::from(1));
         }
         serde_json::to_vec(&Value::Object(root)).expect("a record of strings serializes")
+    }
+}
+
+/// The value larp's file holds for `name`, a custom name or a table row's name, when it holds one.
+fn observed(files: &FileSet, name: &str) -> Option<String> {
+    if let Some((section, key)) = split_custom(name) {
+        return files.file(section).custom_value(section, key);
+    }
+    let allowed = ALLOWED.iter().find(|allowed| allowed.name == name)?;
+    let f10 = allowed.f10.as_ref()?;
+    files.value_of(f10)
+}
+
+/// Settles what a stopped start left in `pending` against the files now: a line holding the
+/// value that came is SixStar's write and the record takes its ownership and original; a line
+/// still holding the value from before means the write did not land; anything else is the
+/// person's or larp's and SixStar claims nothing of it.
+fn reconcile_pending(files: &FileSet, record: &mut Record) {
+    if record.pending.is_empty() {
+        return;
+    }
+    let defaults = Defaults::of(files);
+    let pending = std::mem::take(&mut record.pending);
+    for (name, entry) in pending {
+        let current = observed(files, &name);
+        let custom = split_custom(&name);
+        let row = ALLOWED
+            .iter()
+            .find(|allowed| allowed.name == name)
+            .and_then(|allowed| allowed.f10.as_ref().map(|f10| (allowed, f10)));
+        if current == entry.after {
+            match entry.action {
+                PendingAction::Set => {
+                    if let Some((_allowed, f10)) = row {
+                        let value = entry
+                            .record
+                            .unwrap_or_else(|| default_value(f10, &defaults));
+                        record.entries.insert(name.clone(), value);
+                        if entry.free {
+                            record.free.insert(name.clone());
+                            match &entry.original {
+                                Some(old) => {
+                                    record.originals.insert(name.clone(), old.clone());
+                                }
+                                None => {
+                                    record.originals.remove(&name);
+                                }
+                            }
+                        } else {
+                            record.free.remove(&name);
+                            record.originals.remove(&name);
+                        }
+                    } else if custom.is_some() {
+                        let value = entry
+                            .record
+                            .clone()
+                            .or_else(|| entry.after.clone())
+                            .unwrap_or_default();
+                        record.entries.insert(name.clone(), value);
+                        match &entry.original {
+                            Some(old) => {
+                                record.originals.insert(name.clone(), old.clone());
+                            }
+                            None => {
+                                record.originals.remove(&name);
+                            }
+                        }
+                    }
+                }
+                PendingAction::Release => {
+                    if let Some((_allowed, f10)) = row {
+                        let value = entry
+                            .record
+                            .unwrap_or_else(|| default_value(f10, &defaults));
+                        record.entries.insert(name.clone(), value);
+                        record.free.remove(&name);
+                        record.originals.remove(&name);
+                    } else {
+                        record.entries.remove(&name);
+                        record.originals.remove(&name);
+                    }
+                }
+                PendingAction::Restore => {
+                    record.entries.remove(&name);
+                    record.originals.remove(&name);
+                    record.free.remove(&name);
+                }
+            }
+        } else if current == entry.before {
+            // The start stopped before this line changed: the record stays as it was.
+        } else if entry.action != PendingAction::Set {
+            // Changed since the stopped start: the person's line; a release ends ownership.
+            record.entries.remove(&name);
+            record.originals.remove(&name);
+            record.free.remove(&name);
+        }
     }
 }
 
@@ -983,6 +1690,9 @@ enum Action {
     /// A table value larp's file does not take: it goes by this variable or argument, and the
     /// file's line stays as it is.
     Launch(Place),
+    /// A recorded out-of-table value SixStar wrote under the switch that nobody sets now: the
+    /// line goes back to the original value when there was one, else to larp's default.
+    ReleaseFree,
 }
 
 #[derive(Debug, Clone)]
@@ -1006,7 +1716,8 @@ fn classify(
 ) -> Vec<OptionState> {
     let defaults = Defaults::of(files);
     let effective = effective_values(preset, own);
-    let overrides = override_names(settings);
+    let overridden = override_names(settings);
+    let overrides = Overrides::of(settings);
     let mut states = Vec::new();
     for allowed in ALLOWED {
         let Some(f10) = &allowed.f10 else {
@@ -1016,7 +1727,7 @@ fn classify(
         if f10.key == "profile" {
             continue;
         }
-        if allowed.switch_decided() || overrides.contains(allowed.name) {
+        if allowed.switch_decided() || overridden.contains(allowed.name) {
             continue;
         }
         let default = default_value(f10, &defaults);
@@ -1048,12 +1759,22 @@ fn classify(
                     .clone()
                     .unwrap_or_else(|| DEFAULT.to_owned()),
                 file: file_value.clone(),
+                custom: None,
             };
             (Action::Open, Some(change))
+        } else if !unanswered
+            && record.free.contains(allowed.name)
+            && effective_value.is_none()
+            && recorded_canonical
+                .as_deref()
+                .is_some_and(|recorded| recorded != default)
+        {
+            (Action::ReleaseFree, None)
         } else if let Some(recorded) = &recorded_canonical
             && !unanswered
+            && !record.free.contains(allowed.name)
             && *recorded != default
-            && kept_value(allowed, recorded).is_none()
+            && kept_value(allowed, recorded, overrides).is_none()
             && !settings.profile_switches.contains_key(allowed.name)
         {
             (Action::LeftAlone, None)
@@ -1093,6 +1814,156 @@ fn classify(
     states
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CustomState {
+    name: String,
+    section: Destination,
+    key: String,
+    effective: Option<String>,
+    file: Option<String>,
+    recorded: Option<String>,
+    action: CustomAction,
+    open: Option<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CustomAction {
+    Unchanged,
+    KeepUnanswered,
+    LeftAlone,
+    Open,
+    Write(String),
+    ReleaseUntouched,
+    Restore(String),
+    Remove,
+}
+
+fn custom_change(section: Destination, key: &str, sixstar: String, file: Option<&str>) -> Change {
+    Change {
+        name: "",
+        key: "",
+        label: "",
+        sixstar,
+        file: file.unwrap_or_default().to_owned(),
+        custom: Some((section, key.to_owned())),
+    }
+}
+
+/// The custom settings `preset` gives with the switch on, by stored name.
+fn effective_custom(
+    preset: &[Setting],
+    overrides: Overrides,
+) -> BTreeMap<String, (Destination, String, String)> {
+    let mut map = BTreeMap::new();
+    if !overrides.lists_off() {
+        return map;
+    }
+    for setting in preset {
+        let Some((section, key)) = setting.custom() else {
+            continue;
+        };
+        if let Ok(checked) = overrides.setting(key, setting.value(), Some(section))
+            && checked.name() == setting.name()
+        {
+            map.insert(
+                setting.name().to_owned(),
+                (section, key.to_owned(), setting.value().to_owned()),
+            );
+        }
+    }
+    map
+}
+
+/// The state of every custom line in larp's files: the custom settings `preset` gives under the
+/// switch, and every custom line the record still owns.
+fn custom_states(
+    files: &FileSet,
+    record: &Record,
+    overrides: Overrides,
+    preset: &[Setting],
+) -> Vec<CustomState> {
+    let effective = effective_custom(preset, overrides);
+    let mut names: BTreeSet<String> = effective.keys().cloned().collect();
+    for name in record.entries.keys() {
+        if split_custom(name).is_some() {
+            names.insert(name.clone());
+        }
+    }
+    let mut states = Vec::new();
+    for name in names {
+        let Some((section, key)) = split_custom(&name) else {
+            continue;
+        };
+        let effective_value = effective.get(&name).map(|(_, _, value)| value.clone());
+        let file = files.file(section).custom_value(section, key);
+        let recorded = record.entries.get(&name).cloned();
+        let original = record.originals.get(&name).cloned();
+        let mut open = None;
+        let action = if let Some(value) = effective_value.clone() {
+            match recorded.as_deref() {
+                Some(UNANSWERED) => {
+                    if file.as_deref() == Some(value.as_str()) {
+                        CustomAction::KeepUnanswered
+                    } else {
+                        open = Some(custom_change(section, key, value, file.as_deref()));
+                        CustomAction::Open
+                    }
+                }
+                Some(current) if file.as_deref() == Some(current) => {
+                    if !custom_valid(section, key, current) {
+                        CustomAction::LeftAlone
+                    } else if current == value {
+                        CustomAction::Unchanged
+                    } else {
+                        CustomAction::Write(value)
+                    }
+                }
+                Some(_) if file.as_deref() == Some(value.as_str()) => CustomAction::KeepUnanswered,
+                Some(_) => {
+                    open = Some(custom_change(section, key, value, file.as_deref()));
+                    CustomAction::Open
+                }
+                None => {
+                    if file.as_deref() == Some(value.as_str()) {
+                        CustomAction::Unchanged
+                    } else {
+                        CustomAction::Write(value)
+                    }
+                }
+            }
+        } else if let Some(current) = recorded.clone() {
+            if current == UNANSWERED {
+                CustomAction::ReleaseUntouched
+            } else if file.as_deref() == Some(current.as_str()) {
+                if !custom_valid(section, key, &current) {
+                    CustomAction::LeftAlone
+                } else {
+                    match original {
+                        Some(old) if old != current => CustomAction::Restore(old),
+                        Some(_) => CustomAction::ReleaseUntouched,
+                        None => CustomAction::Remove,
+                    }
+                }
+            } else {
+                CustomAction::ReleaseUntouched
+            }
+        } else {
+            continue;
+        };
+        states.push(CustomState {
+            name: name.clone(),
+            section,
+            key: key.to_owned(),
+            effective: effective_value,
+            file,
+            recorded,
+            action,
+            open,
+        });
+    }
+    states
+}
+
 fn effective_values(
     preset: &[Setting],
     own: &[(&'static str, &'static str)],
@@ -1102,13 +1973,16 @@ fn effective_values(
         if setting.switch_decided() {
             continue;
         }
-        let Some(f10) = &setting.allowed().f10 else {
+        let Some(allowed) = setting.allowed() else {
+            continue;
+        };
+        let Some(f10) = &allowed.f10 else {
             continue;
         };
         if f10.key == "profile" {
             continue;
         }
-        map.insert(setting.name(), setting.value().to_owned());
+        map.insert(allowed.name, setting.value().to_owned());
     }
     for (name, value) in own {
         if let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == *name)
@@ -1123,13 +1997,29 @@ fn effective_values(
     map
 }
 
+/// The F10 options the Proton page's typed variables name themselves, so their file lines stay
+/// as they are and the variable reaches the game over them. With the lists off, a typed entry
+/// names its option whatever value it holds (without a hidden character); with them on, only a
+/// value the table takes and that is not its `default` sentinel does.
 fn override_names(settings: &Settings) -> BTreeSet<&'static str> {
+    let overrides = Overrides::of(settings);
     let mut names = BTreeSet::new();
     for (name, value) in settings.launch_overrides() {
-        let Some(allowed) = ALLOWED.iter().find(|allowed| allowed.name == name.as_str()) else {
+        let allowed = if overrides.lists_off() {
+            row_named(name)
+        } else {
+            ALLOWED.iter().find(|allowed| allowed.name == name.as_str())
+        };
+        let Some(allowed) = allowed else {
             continue;
         };
         if allowed.place == Place::File || allowed.f10.is_none() {
+            continue;
+        }
+        if overrides.lists_off() {
+            if overrides.setting(allowed.name, value, None).is_ok() {
+                names.insert(allowed.name);
+            }
             continue;
         }
         match Setting::new(allowed.name, value) {
@@ -1214,11 +2104,12 @@ fn record_value(f10: &F10, defaults: &Defaults, value: &str) -> String {
 
 /// The table value the person keeps for a value in larp's file: larp's reader first, else a raw
 /// value the table takes (such as a frame-rate cap outside larp's file choices). A value the table
-/// does not take stays in the file and is left alone.
-fn kept_value(allowed: &Allowed, file_value: &str) -> Option<String> {
+/// does not take stays in the file and is left alone, unless the lists are off.
+fn kept_value(allowed: &Allowed, file_value: &str, overrides: Overrides) -> Option<String> {
     let f10 = allowed.f10.as_ref()?;
     if let Some(canonical) = f10.read(file_value) {
-        return Setting::new(allowed.name, canonical)
+        return overrides
+            .setting(allowed.name, canonical, None)
             .ok()
             .map(|_| canonical.to_owned());
     }
@@ -1226,17 +2117,48 @@ fn kept_value(allowed: &Allowed, file_value: &str) -> Option<String> {
     if trimmed.eq_ignore_ascii_case(DEFAULT) {
         return None;
     }
-    Setting::new(allowed.name, trimmed)
+    overrides
+        .setting(allowed.name, trimmed, None)
         .ok()
         .map(|_| trimmed.to_owned())
 }
 
-fn apply_write(files: &mut FileSet, f10: &F10, value: &str) {
+fn apply_write(files: &mut FileSet, allowed: &Allowed, value: &str, overrides: Overrides) {
+    let Some(f10) = allowed.f10 else {
+        return;
+    };
     let file = files.file_mut(f10.saved);
     match f10.write(value) {
-        Some(text) => file.set_value(f10, &text),
-        None if value == DEFAULT => file.remove_key(f10),
+        Some(text) => file.set_value(&f10, &text),
+        None if value == DEFAULT => file.remove_key(&f10),
+        // With the lists off a value larp's menu has no choice for is still the person's value:
+        // the table's place holds it as typed.
+        None if allowed.place == Place::File
+            && overrides.setting(allowed.name, value, None).is_ok() =>
+        {
+            file.set_custom(f10.saved, f10.key, value);
+        }
         None => {}
+    }
+}
+
+/// Puts back a value larp's file held before SixStar wrote over the row with an out-of-table
+/// value: larp's own text for a table choice, else the raw value as typed.
+fn restore_value(files: &mut FileSet, allowed: &Allowed, f10: &F10, old: &str) {
+    let file = files.file_mut(f10.saved);
+    match f10.write(old) {
+        Some(text) => file.set_value(f10, &text),
+        None if allowed.place == Place::File => file.set_custom(f10.saved, f10.key, old),
+        None => {}
+    }
+}
+
+/// What the record holds for a row SixStar let go back to larp's default: the value larp's file
+/// then reads.
+fn release_record(f10: &F10, defaults: &Defaults, after: Option<String>) -> String {
+    match after {
+        Some(text) => canonical_file(f10, &text),
+        None => default_value(f10, defaults),
     }
 }
 
@@ -1412,52 +2334,130 @@ impl TextFile {
                 })
         });
         if let Some((index, (start, end))) = found {
-            let units = &self.lines[index].units;
-            let mut replaced = Vec::with_capacity(units.len() + value.len());
-            replaced.extend_from_slice(&units[..start]);
-            replaced.extend(ascii_units(value));
-            replaced.extend_from_slice(&units[end..]);
-            self.lines[index].units = replaced;
+            self.replace_value(index, (start, end), value);
             return;
         }
-        let units = ascii_units(&format!("{} = {value}", f10.key));
-        let eol = self.default_eol();
-        match self.kind {
-            Kind::Settings => {
-                let header = match f10.saved {
-                    Destination::Untested => "[untested]",
-                    Destination::Picture | Destination::MenuStyle | Destination::Controls => {
-                        "[picture]"
-                    }
-                };
-                if let Some(start) = self
-                    .lines
-                    .iter()
-                    .position(|line| is_header(&line.units, header))
-                {
-                    let mut end = self.lines.len();
-                    for (offset, line) in self.lines.iter().enumerate().skip(start + 1) {
-                        let (open, close) = trim_range(&line.units);
-                        if open < close && u16::from(b'[') == line.units[open] {
-                            end = offset;
-                            break;
-                        }
-                    }
-                    let mut after = start;
-                    for index in (start + 1..end).rev() {
-                        if parse_entry(self.kind, self.encoding, &self.lines[index].units).is_some()
-                        {
-                            after = index;
-                            break;
-                        }
-                    }
-                    self.insert_after(after, units, eol);
-                } else {
-                    self.append(ascii_units(header), eol.clone());
-                    self.append(units, eol);
-                }
+        let line = format!("{} = {value}", f10.key);
+        let header = (self.kind == Kind::Settings).then_some(match f10.saved {
+            Destination::Untested => "[untested]",
+            Destination::Picture | Destination::MenuStyle | Destination::Controls => "[picture]",
+        });
+        self.insert_line(&line, header);
+    }
+
+    /// The lines inside `section`'s header in `settings.ini`; all lines for the files without
+    /// sections and when `section` has no header yet.
+    fn section_lines(&self, section: Destination) -> Option<(usize, usize)> {
+        if self.kind != Kind::Settings {
+            return Some((0, self.lines.len()));
+        }
+        let header = match section {
+            Destination::Untested => "[untested]",
+            Destination::Picture | Destination::MenuStyle | Destination::Controls => "[picture]",
+        };
+        let start = self
+            .lines
+            .iter()
+            .position(|line| is_header(&line.units, header))?;
+        let mut end = self.lines.len();
+        for (offset, line) in self.lines.iter().enumerate().skip(start + 1) {
+            let (open, close) = trim_range(&line.units);
+            if open < close && u16::from(b'[') == line.units[open] {
+                end = offset;
+                break;
             }
-            Kind::Menu | Kind::Controls => self.append(units, eol),
+        }
+        Some((start + 1, end))
+    }
+
+    /// The last line inside `section` that names the custom key `key`.
+    fn custom_line(&self, section: Destination, key: &str) -> Option<(usize, Entry)> {
+        let (start, end) = self.section_lines(section)?;
+        self.lines[start..end]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(offset, line)| {
+                parse_entry(self.kind, self.encoding, &line.units)
+                    .filter(|entry| custom_key_matches(self.kind, key, &entry.key))
+                    .map(|entry| (start + offset, entry))
+            })
+    }
+
+    /// A key the table lacks that the lists switch let through: `key = value` in place of the
+    /// key's last line inside `section`, or at the end of that section, as larp's own menu writes
+    /// it. `controls.ini` keys larp reads in any case, so its key is matched that way.
+    fn set_custom(&mut self, section: Destination, key: &str, value: &str) {
+        let written = custom_text(section, value);
+        if let Some((index, entry)) = self.custom_line(section, key) {
+            self.replace_value(index, entry.span, &written);
+            return;
+        }
+        let line = format!("{key} = {written}");
+        let header = (self.kind == Kind::Settings).then_some(match section {
+            Destination::Untested => "[untested]",
+            Destination::Picture | Destination::MenuStyle | Destination::Controls => "[picture]",
+        });
+        self.insert_line(&line, header);
+    }
+
+    /// Takes back the line SixStar wrote for a key the table lacks inside `section`, when it is
+    /// the last line of that key there and still holds the value SixStar wrote; a value changed
+    /// since stays.
+    fn remove_custom(&mut self, section: Destination, key: &str, value: &str) {
+        if let Some((index, entry)) = self.custom_line(section, key)
+            && entry.value == value
+        {
+            self.lines.remove(index);
+        }
+    }
+
+    /// The value larp's file holds for the custom key `key` in `section` on its last line, when
+    /// it has one.
+    fn custom_value(&self, section: Destination, key: &str) -> Option<String> {
+        self.custom_line(section, key).map(|(_, entry)| entry.value)
+    }
+
+    fn replace_value(&mut self, index: usize, (start, end): (usize, usize), value: &str) {
+        let units = &self.lines[index].units;
+        let mut replaced = Vec::with_capacity(units.len() + value.len());
+        replaced.extend_from_slice(&units[..start]);
+        replaced.extend(value_units(self.encoding, value));
+        replaced.extend_from_slice(&units[end..]);
+        self.lines[index].units = replaced;
+    }
+
+    fn insert_line(&mut self, line: &str, header: Option<&str>) {
+        let units = value_units(self.encoding, line);
+        let eol = self.default_eol();
+        if let Some(header) = header {
+            if let Some(start) = self
+                .lines
+                .iter()
+                .position(|line| is_header(&line.units, header))
+            {
+                let mut end = self.lines.len();
+                for (offset, line) in self.lines.iter().enumerate().skip(start + 1) {
+                    let (open, close) = trim_range(&line.units);
+                    if open < close && u16::from(b'[') == line.units[open] {
+                        end = offset;
+                        break;
+                    }
+                }
+                let mut after = start;
+                for index in (start + 1..end).rev() {
+                    if parse_entry(self.kind, self.encoding, &self.lines[index].units).is_some() {
+                        after = index;
+                        break;
+                    }
+                }
+                self.insert_after(after, units, eol);
+            } else {
+                self.append(value_units(self.encoding, header), eol.clone());
+                self.append(units, eol);
+            }
+        } else {
+            self.append(units, eol);
         }
     }
 
@@ -1677,11 +2677,28 @@ fn unit_text(encoding: Encoding, units: &[u16]) -> String {
     }
 }
 
-fn ascii_units(text: &str) -> Vec<u16> {
-    const QUESTION: u16 = b'?' as u16;
-    text.chars()
-        .map(|character| u16::try_from(u32::from(character)).unwrap_or(QUESTION))
-        .collect()
+/// `text` in the units [`TextFile`] holds: raw bytes in a UTF-8 file, UTF-16 code units in a
+/// UTF-16 one.
+fn value_units(encoding: Encoding, text: &str) -> Vec<u16> {
+    match encoding {
+        Encoding::Utf8 => text.bytes().map(u16::from).collect(),
+        Encoding::Utf16Le | Encoding::Utf16Be => text.encode_utf16().collect(),
+    }
+}
+
+/// Whether `key`, as written in larp's file, names the custom key `wanted`: exact in `settings.ini`
+/// and `menu_style.ini`, any case in `controls.ini`, where larp lowercases keys.
+fn custom_key_matches(kind: Kind, wanted: &str, key: &str) -> bool {
+    match kind {
+        Kind::Settings | Kind::Menu => key == wanted,
+        Kind::Controls => key.eq_ignore_ascii_case(wanted),
+    }
+}
+
+/// The section and key a stored name of a key the table lacks carries.
+fn split_custom(name: &str) -> Option<(Destination, &str)> {
+    let (token, key) = name.split_once('/')?;
+    Some((Destination::from_token(token)?, key)).filter(|(_, key)| !key.is_empty())
 }
 
 fn is_header(units: &[u16], header: &str) -> bool {
@@ -1737,9 +2754,17 @@ mod tests {
             !saves.join("00000000/menu_style.ini").exists(),
             "the second file is not written"
         );
-        assert!(
-            !data.join("save-store/00000000/graphics.json").exists(),
-            "the record comes after the files"
+        let record = data.join("save-store/00000000/graphics.json");
+        let pending: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).expect("the pending record"))
+                .expect("the pending record is JSON");
+        assert_eq!(
+            pending["pending"]["game/data/00000000"]["gamma"]["after"], "10",
+            "the pending record names the line that comes"
+        );
+        assert_eq!(
+            pending["pending"]["game/data/00000000"]["style"]["after"], "new",
+            "the pending record names every line that comes"
         );
 
         let next = prepare(&data, &saves, 0, &settings, &preset, &own);
@@ -1750,6 +2775,79 @@ mod tests {
             menu
         );
         assert!(!saves.join("00000000/controls.ini").exists());
-        assert!(data.join("save-store/00000000/graphics.json").exists());
+        let final_record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).expect("the final record"))
+                .expect("the final record is JSON");
+        assert!(
+            final_record.get("pending").is_none(),
+            "the final record clears the pending lines"
+        );
+    }
+
+    #[test]
+    fn a_start_stopped_after_a_custom_line_is_recovered_and_put_back_when_the_switch_is_off() {
+        for before in [Some("old"), None] {
+            let (_folder, data, saves) = fixture();
+            let mut settings = Settings::default();
+            settings.lists_off = true;
+            let overrides = Overrides::of(&settings);
+            let preset = [overrides
+                .setting("foo", "new", Some(Destination::Picture))
+                .expect("custom")];
+            let file = saves.join("00000000/settings.ini");
+            if let Some(before) = before {
+                std::fs::create_dir_all(saves.join("00000000")).expect("the title folder");
+                std::fs::write(&file, format!("[picture]\nfoo = {before}\n"))
+                    .expect("the person's file");
+            }
+            let first = prepare(&data, &saves, 0, &settings, &preset, &[]);
+            stop_after_files(1);
+            assert!(commit(&first.planned, &data).is_err());
+            stop_after_files(0);
+            let text = std::fs::read_to_string(&file).expect("settings.ini");
+            assert!(text.lines().any(|line| line == "foo = new"), "{text}");
+            let record_path = data.join("save-store/00000000/graphics.json");
+            let pending: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&record_path).expect("the pending record"))
+                    .expect("the pending record is JSON");
+            assert_eq!(
+                pending["pending"]["game/data/00000000"]["picture/foo"]["after"],
+                "new"
+            );
+            // The next start recognises SixStar's line and keeps the person's original.
+            let next = prepare(&data, &saves, 0, &settings, &preset, &[]);
+            commit(&next.planned, &data).expect("the next start");
+            let final_record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&record_path).expect("the final record"))
+                    .expect("the final record is JSON");
+            assert!(final_record.get("pending").is_none(), "{final_record}");
+            assert_eq!(
+                final_record["folders"]["game/data/00000000"]["picture/foo"],
+                "new"
+            );
+            if before.is_some() {
+                assert_eq!(
+                    final_record["originals"]["game/data/00000000"]["picture/foo"],
+                    "old"
+                );
+            } else {
+                assert!(final_record.get("originals").is_none(), "{final_record}");
+            }
+            // With the switch off the line goes back to the person's, or goes away.
+            settings.lists_off = false;
+            let off = prepare(&data, &saves, 0, &settings, &[], &[]);
+            commit(&off.planned, &data).expect("the switch-off start");
+            let text = std::fs::read_to_string(&file).expect("settings.ini");
+            match before {
+                Some(old) => {
+                    assert!(
+                        text.lines().any(|line| line == format!("foo = {old}")),
+                        "{text}"
+                    );
+                    assert!(!text.lines().any(|line| line == "foo = new"), "{text}");
+                }
+                None => assert!(!text.contains("foo"), "{text}"),
+            }
+        }
     }
 }
