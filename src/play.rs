@@ -801,9 +801,11 @@ pub(crate) fn ending(outcome: &Outcome) -> String {
 #[cfg(target_os = "linux")]
 fn stopped(outcome: &Outcome) -> String {
     match &outcome.breach {
+        // PLACEHOLDER(copy): the last line of a game stopped because it could read a keyboard,
+        // a mouse or a device nothing showed to be a controller.
         Some(Breach::Taken { node }) => format!(
-            "the game was stopped: {} took the device number of a controller it was given and is \
-             not marked as a controller",
+            "the game was stopped: {} has the device number of a controller it was given and is \
+             not known to be only a controller",
             node.display()
         ),
         Some(Breach::Lost) => {
@@ -2010,8 +2012,8 @@ mod tests {
                 ending(&stopped(None)),
             ],
             [
-                "the game was stopped: /dev/input/event20 took the device number of a controller \
-                 it was given and is not marked as a controller; its log is \
+                "the game was stopped: /dev/input/event20 has the device number of a controller \
+                 it was given and is not known to be only a controller; its log is \
                  /data/logs/sixstar-run-000001.log",
                 "the game was stopped: its controllers could no longer be watched; its log is \
                  /data/logs/sixstar-run-000001.log",

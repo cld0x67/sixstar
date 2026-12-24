@@ -27,8 +27,8 @@ use crate::engine::audio::{self, Audio, Reach};
 use crate::engine::host_environment;
 use crate::engine::mods;
 use crate::engine::sandbox::{
-    self, Breach, Devices, ExtraFolder, InputNode, PadWatch, Running, Sandbox, SteamLists,
-    WatchError, WindowConnection,
+    self, Breach, Devices, ExtraFolder, InputNode, PadWatch, RawNodes, Running, Sandbox,
+    SteamLists, WatchError, WindowConnection,
 };
 use crate::engine::setup::Host;
 use crate::engine::state::history;
@@ -227,7 +227,7 @@ pub fn start(
                 start,
                 program,
                 arguments,
-                |devices, steam| pads.choose(devices, steam),
+                |devices, steam| pads.choose(devices, steam, fence.raw_nodes),
             );
             let running = match pads.watch.take() {
                 Some(watch) => sandbox.start_watched(log, descriptors, watch)?,
@@ -619,18 +619,17 @@ struct Pads {
 impl Pads {
     /// Begins the watch, then chooses the pads under it. When the watch cannot begin, the game gets
     /// no pad, and `withheld` says why if one was plugged in.
-    fn choose(&mut self, devices: &Devices, steam: SteamLists) -> Vec<InputNode> {
+    fn choose(&mut self, devices: &Devices, steam: SteamLists, raw: RawNodes) -> Vec<InputNode> {
         match PadWatch::begin(devices) {
             Ok(mut watch) => {
-                let chosen = watch.select(steam);
+                let chosen = watch.select(steam, raw);
                 if !chosen.is_empty() {
                     self.watch = Some(watch);
                 }
                 chosen
             }
             Err(error) => {
-                let Devices { dev, udev, sys } = devices;
-                if !sandbox::select_controllers(dev, udev, sys, steam).is_empty() {
+                if !sandbox::select_controllers(devices, steam, raw).is_empty() {
                     self.withheld = Some(error);
                 }
                 Vec::new()
@@ -728,6 +727,7 @@ mod tests {
             sound: false,
             microphone: false,
             controllers: Some(Devices::host()),
+            raw_nodes: RawNodes::Withheld,
             wayland: PathBuf::from("/run/user/1000/wayland-0"),
             game: PathBuf::from("/data/game"),
             saves: Box::default(),
@@ -801,6 +801,7 @@ mod tests {
             sound: false,
             microphone: false,
             controllers: Some(Devices::host()),
+            raw_nodes: RawNodes::Withheld,
             wayland: PathBuf::from("/run/user/1000/wayland-0"),
             game: PathBuf::from("/data/game"),
             saves: Box::default(),

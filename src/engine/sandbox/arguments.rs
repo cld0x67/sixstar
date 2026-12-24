@@ -12,7 +12,7 @@ use std::process::Command;
 use command_fds::{CommandFdExt, FdMapping};
 
 use super::folders::Mount;
-use super::{InputNode, Sandbox, VirtualPad, names};
+use super::{InputNode, RawEntry, Sandbox, Sysfs, VirtualPad, names};
 
 /// The host name and the user name inside.
 const HOST: &str = "sandbox";
@@ -75,6 +75,10 @@ const HARDWARE: [&str; 4] = ["bus/pci", "class/drm", "dev/char", "devices/system
 const NVIDIA_MODULES: &str = "module";
 const NVIDIA: &[u8] = b"nvidia";
 
+/// Set to `0`, lets libudev read a folder below `/sys` that the kernel did not make, which it
+/// otherwise refuses (systemd v257 `src/libsystemd/sd-device/sd-device.c` `device_set_syspath`).
+const VERIFY_SYSFS: &str = "SYSTEMD_DEVICE_VERIFY_SYSFS";
+
 /// Runs inside the sandbox before the game. It makes `HOME` there, where a link that an earlier
 /// game left in its folder leads nowhere, then says so on its standard input, a socket, and waits
 /// for the answer. The end of that socket instead of an answer means that the launcher is gone.
@@ -134,6 +138,13 @@ pub(super) fn add(
     if wayland.is_some() {
         layout.variable("WAYLAND_DISPLAY", "wayland-0");
     }
+    if sandbox
+        .controllers
+        .iter()
+        .any(|node| matches!(node.sysfs, Some(Sysfs::Raw(_))))
+    {
+        layout.variable(VERIFY_SYSFS, "0");
+    }
     layout.variable("XDG_RUNTIME_DIR", &runtime);
     for (name, value) in environment {
         layout.variable(name, value);
@@ -191,7 +202,7 @@ impl Layout<'_> {
 
     /// A file that only the sandbox has. `content` is far below the 64 KiB that a pipe holds, so
     /// writing it does not block.
-    fn file(&mut self, path: &str, content: &[u8]) -> io::Result<()> {
+    fn file(&mut self, path: impl AsRef<OsStr>, content: &[u8]) -> io::Result<()> {
         let (reader, mut writer) = io::pipe()?;
         writer.write_all(content)?;
         let child_fd = FIRST_FILE + i32::try_from(self.files.len()).map_err(io::Error::other)?;
@@ -200,7 +211,8 @@ impl Layout<'_> {
             child_fd,
         });
         self.command
-            .args(["--perms", "0444", "--file", &child_fd.to_string(), path]);
+            .args(["--perms", "0444", "--file", &child_fd.to_string()])
+            .arg(path);
         Ok(())
     }
 
@@ -263,11 +275,18 @@ impl Layout<'_> {
         }
         for node in controllers {
             self.bind("--dev-bind-try", &node.host, &node.inside);
+            if let Some(Sysfs::Raw(entry)) = &node.sysfs
+                && node.host.exists()
+            {
+                self.raw_entry(&node.inside, entry)?;
+            }
         }
         let virtual_pads: Vec<&VirtualPad> = controllers
             .iter()
-            .filter_map(|node| node.sysfs.as_ref())
-            .filter(|pad| pad.host.is_dir())
+            .filter_map(|node| match &node.sysfs {
+                Some(Sysfs::Virtual(pad)) if pad.host.is_dir() => Some(pad),
+                _ => None,
+            })
             .collect();
         if !virtual_pads.is_empty() {
             self.command.args(["--dir", "/sys/class/input"]);
@@ -276,6 +295,38 @@ impl Layout<'_> {
             self.bind("--ro-bind-try", &pad.host, &pad.inside);
             self.bind("--symlink", &pad.target, &pad.link);
         }
+        Ok(())
+    }
+
+    /// The entries of a raw HID node under `/sys`, of the sandbox's own making: Wine's `winebus`
+    /// asks libudev for the folder `/sys/class/hidraw/<node>` leads to, takes the node from its
+    /// `uevent` and the pad's name and ids from the one of the HID device above it (Valve's wine
+    /// `proton_11.0` `dlls/winebus.sys/bus_udev.c` `maybe_add_devnode`,
+    /// `get_device_subsystem_info`).
+    fn raw_entry(&mut self, node: &Path, entry: &RawEntry) -> io::Result<()> {
+        let name = node
+            .file_name()
+            .ok_or_else(|| io::Error::other("a raw HID node without a name"))?;
+        let device = Path::new("/sys/devices/virtual/hid").join(name);
+        let folder = device.join("hidraw").join(name);
+
+        let mut about = format!("HID_ID={}\nHID_NAME=", entry.id).into_bytes();
+        about.extend_from_slice(entry.name.as_bytes());
+        about.push(b'\n');
+        self.file(device.join("uevent"), &about)?;
+        self.bind(
+            "--symlink",
+            Path::new("/sys/bus/hid"),
+            &device.join("subsystem"),
+        );
+
+        let mut about = b"DEVNAME=".to_vec();
+        about.extend_from_slice(name.as_bytes());
+        about.push(b'\n');
+        self.file(folder.join("uevent"), &about)?;
+        let class = Path::new("/sys/class/hidraw");
+        self.bind("--symlink", class, &folder.join("subsystem"));
+        self.bind("--symlink", &folder, &class.join(name));
         Ok(())
     }
 

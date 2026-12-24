@@ -13,7 +13,7 @@ use sixstar::engine::find::Character;
 use sixstar::engine::hardware::{Card, Driver, DriverId, Kind, Maker};
 use sixstar::engine::launch::{Fence, Isolation, PlanError, Start, Switch};
 use sixstar::engine::list::{Destination, Fault, Overrides, Setting};
-use sixstar::engine::sandbox::{Devices, ExtraFolder};
+use sixstar::engine::sandbox::{Devices, ExtraFolder, RawNodes};
 use sixstar::engine::setup::Ready;
 use sixstar::engine::state::{ExtraFolder as PickedFolder, Proton, Settings};
 
@@ -302,6 +302,7 @@ fn start_runs_umu_with_the_batch_file_and_the_sandbox_as_set() {
                 udev: PathBuf::from("/run/udev/data"),
                 sys: PathBuf::from("/sys"),
             }),
+            raw_nodes: RawNodes::Withheld,
             wayland: fixture.path("run/wayland-0"),
             game: fixture.path("data/game"),
             saves: Box::default(),
@@ -368,6 +369,38 @@ fn switches_the_sandbox_cannot_give_yet_are_named_and_never_given() {
     assert_eq!(start.withheld, []);
     assert_eq!(microphone(&start), Some(false));
     assert_eq!(controllers(&start), Some(false));
+}
+
+/// A pad's raw node lets its reader write to the pad, so only the builds that read one get it.
+#[test]
+fn only_the_two_vodka_builds_get_the_pads_raw_nodes() {
+    let fixture = Fixture::new();
+    let of = |settings: &Settings| match fixture
+        .plan(settings, None, &[])
+        .expect("a start")
+        .isolation
+    {
+        Isolation::Sandbox(fence) => fence.raw_nodes,
+        Isolation::None => panic!("a sandbox"),
+    };
+    for (build, raw_nodes) in [
+        (None, RawNodes::Withheld),
+        (Some("vodka"), RawNodes::Passed),
+        (Some("vodka-rdna"), RawNodes::Passed),
+        (Some("gimzzy"), RawNodes::Withheld),
+        (Some("vodka-other"), RawNodes::Withheld),
+    ] {
+        let mut settings = sound_off();
+        settings.build = build.map(str::to_owned);
+        assert_eq!(of(&settings), raw_nodes, "{build:?}");
+    }
+
+    let mut settings = sound_off();
+    settings
+        .sources
+        .set_larp_repository("https://forge.example/maker/vodka")
+        .expect("a repository link");
+    assert_eq!(of(&settings), RawNodes::Withheld, "a person's repository");
 }
 
 /// Whether the sandbox lets the game hear the desktop's microphone.
