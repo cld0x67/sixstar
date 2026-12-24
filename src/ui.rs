@@ -40,7 +40,9 @@ pub use launcher::{Launcher, Log, Parts};
 pub use launcher::{ResetWindowsFolder, Trial, Winecfg};
 #[cfg(target_os = "linux")]
 pub use portal::{Portal, PortalError};
-pub use saves::{BackupRow, SaveAction, SaveState, SavesPage};
+pub use saves::{
+    BackupRow, PathTyping, SaveAction, SaveQuestion, SaveState, SavesPage, SetCard, SetTarget,
+};
 pub use screen::{
     Access, AdvancedSettings, BuildCard, BuildOffer, BuildRef, BuildSource, BuildWork, Builds,
     ChangedOption, ChangesQuestion, Choice, CopiedReport, CrashNews, Elevate, Ending, Event,

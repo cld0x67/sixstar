@@ -82,21 +82,31 @@ impl Portal {
 /// Windows' file dialog or macOS's open panel. macOS draws it on the window's own thread, which
 /// waits meanwhile; one asked for before that thread runs its windows panics in `rfd`, which is
 /// taken as a window that did not open.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the chooser function pointer takes the choice by value"
+)]
 fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, PortalError> {
     // The names of the rows the choice is for, as Linux's portal shows them.
-    let (title, folder, save) = match choice {
-        Choice::Slot(Which::Folder) => ("Game folder", true, false),
-        Choice::Slot(Which::Exe) => ("Game exe", false, false),
-        Choice::DataFolder => ("Data folder", true, false),
-        Choice::ExtraFolder => ("Extra folders", true, false),
+    let (title, folder, save, suggested) = match &choice {
+        Choice::Slot(Which::Folder) => ("Game folder", true, false, None),
+        Choice::Slot(Which::Exe) => ("Game exe", false, false, None),
+        Choice::DataFolder => ("Data folder", true, false, None),
+        Choice::ExtraFolder => ("Extra folders", true, false, None),
         // PLACEHOLDER(copy): local mod chooser titles. Only Linux shows the page that asks.
-        Choice::ModFile => ("Choose a mod file", false, false),
-        Choice::ModFolder => ("Choose a mod folder", true, false),
+        Choice::ModFile => ("Choose a mod file", false, false, None),
+        Choice::ModFolder => ("Choose a mod folder", true, false, None),
         // PLACEHOLDER(copy): the export and import file chooser titles.
         Choice::ExportSave => ("Export settings", false, true),
         // PLACEHOLDER(copy): the save dialog's title for a run's report ZIP.
         Choice::ReportSave => ("Save report", false, true),
         Choice::SettingsFile => ("Import settings", false, false),
+        Choice::ExportSave => ("Export settings", false, true, None),
+        Choice::SettingsFile => ("Import settings", false, false, None),
+        // PLACEHOLDER(copy): save-set chooser titles.
+        Choice::SaveSet { name } => ("Export save set", false, true, Some(name.as_str())),
+        Choice::SaveArchive => ("Import save set", false, false, None),
+        Choice::SaveFolder => ("Import save set folder", true, false, None),
     };
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if save {
@@ -105,6 +115,7 @@ fn system(choice: Choice, start_in: Option<&Path>) -> Result<Option<PathBuf>, Po
             _ => crate::engine::list::export::FILE_NAME,
         };
         dialog = dialog.set_file_name(name);
+        dialog = dialog.set_file_name(suggested.unwrap_or(crate::engine::list::export::FILE_NAME));
     }
     if let Some(start_in) = start_in {
         dialog = dialog.set_directory(start_in);

@@ -51,6 +51,9 @@ pub struct NamedSet {
     pub seconds: u64,
     pub bytes: u64,
     pub source: NamedSource,
+    /// For a copy, the name of the set or backup it was copied from; `None` for an import and for
+    /// a record written before the field existed.
+    pub origin: Option<String>,
     number: u32,
     directory: PathBuf,
     digest: Sha256,
@@ -84,6 +87,7 @@ impl NamedSet {
             || saved.name != self.name
             || saved.seconds != self.seconds
             || saved.source != self.source
+            || saved.origin != self.origin
         {
             return Err(Error::Integrity);
         }
@@ -112,6 +116,10 @@ struct NamedRecord {
     name: String,
     seconds: u64,
     source: NamedSource,
+    /// The name of the set or backup a copy came from; empty for an import and for records written
+    /// before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
     files: Tree,
 }
 
@@ -123,6 +131,7 @@ impl NamedRecord {
             && self.number > 0
             && valid_name(&self.name)
             && self.seconds <= MAX_SECONDS
+            && self.origin.as_deref().is_none_or(valid_name)
             && self.files.progress()
     }
 }
@@ -261,6 +270,7 @@ pub(super) fn read_named_at(
         seconds: saved.seconds,
         bytes,
         source: saved.source,
+        origin: saved.origin,
         number,
         directory: directory.to_owned(),
         digest,
@@ -514,6 +524,7 @@ impl Saves {
         number: u32,
         name: String,
         source: NamedSource,
+        origin: Option<String>,
         files: Tree,
     ) -> SetResult<NamedSet> {
         let record = NamedRecord {
@@ -523,6 +534,7 @@ impl Saves {
             name,
             seconds: now_seconds()?,
             source,
+            origin,
             files,
         };
         let digest = self.disk.record(&staged.join(RECORD), &record)?;
@@ -894,8 +906,14 @@ impl Saves {
         if copied != source.tree {
             return Err(Error::Integrity.into());
         }
-        let published =
-            self.publish_named(&new.staged, new.number, chosen, NamedSource::Copy, copied)?;
+        let published = self.publish_named(
+            &new.staged,
+            new.number,
+            chosen,
+            NamedSource::Copy,
+            Some(source.label),
+            copied,
+        )?;
         self.clear_work(&new.work)?;
         Ok(published)
     }
@@ -937,6 +955,24 @@ impl Saves {
     ///
     /// Refuses a set that changed, a destination that cannot hold it or a failed replacement.
     pub fn move_named(&self, named: &NamedSet, to: Destination, build: &Build) -> SetResult<()> {
+        self.move_named_when(named, to, build, true)?;
+        Ok(())
+    }
+
+    /// Moves `named` into `to`, under the same turn that asks whether the destination holds
+    /// progress: with `overwrite` false it answers `false` and changes nothing when the
+    /// destination has progress, so a question and the move cannot be parted by another writer.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a set that changed, a destination that cannot hold it or a failed replacement.
+    pub fn move_named_when(
+        &self,
+        named: &NamedSet,
+        to: Destination,
+        build: &Build,
+        overwrite: bool,
+    ) -> SetResult<bool> {
         let _held = self.enter()?;
         self.recover()?;
         let build = &self.with_repository(build);
@@ -953,6 +989,9 @@ impl Saves {
         target.set.private = matches!(to, Destination::Own);
         target.set.build.clone_from(&build.id);
         target.validate(build)?;
+        if !overwrite && target.active()?.is_some_and(|existing| existing.progress()) {
+            return Ok(false);
+        }
         target.replace(
             &fresh.contents(),
             &tree,
@@ -962,7 +1001,7 @@ impl Saves {
                 build,
             },
         )?;
-        Ok(())
+        Ok(true)
     }
 
     /// Whether the destination a move goes to holds progress now.
@@ -1012,6 +1051,30 @@ impl Saves {
     /// Refuses a stale settings selection, a missing set, a folder that cannot be read without
     /// links, or one whose files cannot be removed now.
     pub fn delete_own_set(&self, build: &Build, settings: &mut Settings) -> SetResult<()> {
+        self.delete_own_set_checked(build, None, settings)
+    }
+
+    /// As [`Self::delete_own_set`], refusing a set whose tree is no longer the one the receipt
+    /// names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::delete_own_set`], and [`Error::Changed`] when the set's tree changed.
+    pub fn delete_own_set_at(
+        &self,
+        build: &Build,
+        identity: &str,
+        settings: &mut Settings,
+    ) -> SetResult<()> {
+        self.delete_own_set_checked(build, Some(identity), settings)
+    }
+
+    fn delete_own_set_checked(
+        &self,
+        build: &Build,
+        identity: Option<&str>,
+        settings: &mut Settings,
+    ) -> SetResult<()> {
         let _held = self.enter()?;
         self.recover()?;
         if !known_build(build.id.as_deref()) {
@@ -1036,6 +1099,11 @@ impl Saves {
             return Err(Error::Changed.into());
         }
         let tree = Tree::read(&self.disk, &root)?;
+        if let Some(identity) = identity
+            && tree.digest()?.to_string() != identity
+        {
+            return Err(Error::Changed.into());
+        }
         let title = format!("{:08X}", self.id());
         let title_path = Path::new(&title);
         let has_progress = tree.0.iter().any(|(path, stamp)| {

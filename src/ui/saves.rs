@@ -6,15 +6,75 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use super::screen::Event;
 use super::view::printable;
-use crate::markup::{AppWindow, BackupView, SavesView};
+use crate::markup::{AppWindow, BackupView, SavesView, SetCardView};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which set or backup a save-set action is about, by the receipt the card showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetTarget {
+    Shared,
+    Own { build: String, identity: String },
+    Named(String),
+    Backup(String),
+}
+
+impl SetTarget {
+    /// The target a card's receipt string names, or `None` for a receipt not made here.
+    #[must_use]
+    pub fn from_receipt(receipt: &str) -> Option<Self> {
+        if receipt == "shared" {
+            return Some(Self::Shared);
+        }
+        let (kind, rest) = receipt.split_once(':')?;
+        match kind {
+            "own" => match rest.split_once(':') {
+                Some((build, identity)) => Some(Self::Own {
+                    build: build.to_owned(),
+                    identity: identity.to_owned(),
+                }),
+                None => Some(Self::Own {
+                    build: rest.to_owned(),
+                    identity: String::new(),
+                }),
+            },
+            "named" => Some(Self::Named(rest.to_owned())),
+            "backup" => Some(Self::Backup(rest.to_owned())),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveAction {
     Automatic(bool),
     Private(bool),
     Backup,
     Restore(String),
     Refresh,
+    Copy(SetTarget),
+    Export(SetTarget),
+    /// A full path typed for the export whose desktop save window did not open.
+    ExportPath(String),
+    /// Asks the desktop save window for the export once more.
+    ExportDialog,
+    /// Turns a named set's name into a box in place.
+    RenameStart(SetTarget),
+    Rename(SetTarget, String),
+    /// Closes the name box, keeping the name it showed.
+    CancelNaming(SetTarget),
+    /// The person changed the name in the box, clearing a refusal under it.
+    NameEdited(SetTarget),
+    Delete(SetTarget),
+    Use(SetTarget),
+    /// The answer to the question the page asked: `true` for the risky one.
+    Answer(bool),
+    Import,
+    ImportFolder,
+    /// A path typed for the import whose desktop window did not open.
+    ImportPath(String),
+    /// Asks the desktop window for the import once more.
+    ImportChoose,
+    /// Closes the box to type a path in, keeping what it held.
+    CancelTyping,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,6 +100,63 @@ pub struct BackupRow {
     pub bytes: u64,
     pub detail: String,
     pub set: String,
+    /// What the card does now ("Copying..."), or empty.
+    pub work: String,
+    /// Why the card's last action was refused, under the card.
+    pub problem: String,
+    /// "Exported to ...", under the card until the page is left.
+    pub done: String,
+}
+
+/// One card of the SAVE SETS list, ready to show.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the page shows"
+)]
+pub struct SetCard {
+    /// Stable across refreshes: `"shared"`, `"own:<build>"` or `"named:<number>"`.
+    pub key: String,
+    /// The receipt the engine verifies an action against.
+    pub receipt: String,
+    pub title: String,
+    pub second: String,
+    pub in_play: bool,
+    pub progress: bool,
+    /// What the card does now, in place of its second text, or empty.
+    pub work: String,
+    /// 0 none, 1 the given name of a new copy or import, 2 renaming.
+    pub naming: u8,
+    /// A refusal of the name box, under it.
+    pub rename_problem: String,
+    pub copy: bool,
+    pub rename: bool,
+    pub export: bool,
+    pub delete: bool,
+    pub use_right: bool,
+    /// Why the card's last action was refused, under the card.
+    pub problem: String,
+    /// "Exported to ...", under the card until the page is left.
+    pub done: String,
+}
+
+/// The question the page asks before a delete or a move over progress.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct SaveQuestion {
+    pub text: String,
+    pub risky_text: String,
+    pub risky_name: String,
+    /// The card the question was asked from, for the keyboard to return to its button.
+    pub card: String,
+}
+
+/// The box to type a save-set path in where no desktop window opened.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PathTyping {
+    /// `true` for an export path, `false` for an import path.
+    pub export: bool,
+    /// Why the box stands there.
+    pub why: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +176,17 @@ pub struct SavesPage {
     /// The save set in use holds progress. Counts once the state is [`SaveState::Ready`].
     pub progress: bool,
     pub rows: Vec<BackupRow>,
+    pub sets: Vec<SetCard>,
+    /// What an import is doing, under the heading.
+    pub set_work: Box<str>,
+    /// Why an import was refused, under the heading.
+    pub set_problem: Box<str>,
+    pub typing: Option<Box<PathTyping>>,
+    pub question: Option<Box<SaveQuestion>>,
+    /// The card a copy or import just opened.
+    pub open: String,
+    /// Counts the cards asked to open, so the same card opens twice.
+    pub open_serial: u32,
     pub notice: Option<String>,
     /// Counts the answers to what the person pressed, each of which the page brings into view.
     pub answers: i32,
@@ -76,13 +204,20 @@ impl Default for SavesPage {
             stored: Vec::new(),
             progress: false,
             rows: Vec::new(),
+            sets: Vec::new(),
+            set_work: Box::default(),
+            set_problem: Box::default(),
+            typing: None,
+            question: None,
+            open: String::new(),
+            open_serial: 0,
             notice: None,
             answers: 0,
         }
     }
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     // PLACEHOLDER(copy): backup sizes, including files smaller than one kilobyte.
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -109,6 +244,7 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
         page.state,
         SaveState::Ready | SaveState::Missing | SaveState::ChooseGame
     ));
+    view.set_can_change(matches!(page.state, SaveState::Ready | SaveState::Missing));
     view.set_build(printable(&page.build).into());
     view.set_stored(printable(&page.stored.join(", ")).into());
     // PLACEHOLDER(copy): the state of this folder and how to recover.
@@ -155,10 +291,91 @@ pub(super) fn display(window: &AppWindow, page: &SavesPage) {
             size: size(row.bytes).into(),
             detail: printable(&row.detail).into(),
             set: printable(&row.set).into(),
+            work: printable(&row.work).into(),
+            problem: printable(&row.problem).into(),
+            done: printable(&row.done).into(),
         })
         .collect();
     let signature = signature(&views);
     show_rows(&view, views);
+    // The name box's text is set before its card is made, so the box opens with it selected.
+    let naming = page.sets.iter().find(|card| card.naming != 0);
+    let (key, name, mode) = naming.map_or(("", "", 0), |card| {
+        (card.key.as_str(), card.title.as_str(), card.naming)
+    });
+    if view.get_naming_key().as_str() != key
+        || view.get_naming_name().as_str() != name
+        || view.get_naming_mode() != i32::from(mode)
+    {
+        view.set_naming_draft(name.into());
+    }
+    view.set_naming_key(key.into());
+    view.set_naming_name(name.into());
+    view.set_naming_mode(i32::from(mode));
+    let cards: Vec<SetCardView> = page
+        .sets
+        .iter()
+        .map(|card| SetCardView {
+            key: card.key.as_str().into(),
+            receipt: card.receipt.as_str().into(),
+            title: printable(&card.title).into(),
+            second: printable(&card.second).into(),
+            in_play: card.in_play,
+            progress: card.progress,
+            work: printable(&card.work).into(),
+            naming: i32::from(card.naming),
+            rename_problem: printable(&card.rename_problem).into(),
+            copy: card.copy,
+            rename: card.rename,
+            export: card.export,
+            delete: card.delete,
+            use_right: card.use_right,
+            problem: printable(&card.problem).into(),
+            done: printable(&card.done).into(),
+        })
+        .collect();
+    show_cards(&view, cards);
+    let open = view.get_open_card();
+    if !open.is_empty() {
+        let listed = page.sets.iter().any(|card| card.key == open.as_str())
+            || page
+                .rows
+                .iter()
+                .any(|row| open.as_str() == format!("backup:{}", row.id));
+        if !listed {
+            view.set_open_card("".into());
+        }
+    }
+    view.set_sets_work(printable(&page.set_work).into());
+    view.set_sets_problem(printable(&page.set_problem).into());
+    match &page.typing {
+        Some(typing) => {
+            view.set_typing(true);
+            view.set_typing_export(typing.export);
+            view.set_typing_why(printable(&typing.why).into());
+        }
+        None => {
+            view.set_typing(false);
+            view.set_typing_export(false);
+            view.set_typing_why("".into());
+        }
+    }
+    match &page.question {
+        Some(question) => {
+            view.set_question(printable(&question.text).into());
+            view.set_question_risky_text(question.risky_text.as_str().into());
+            view.set_question_risky_name(question.risky_name.as_str().into());
+            view.set_question_card(question.card.as_str().into());
+        }
+        None => {
+            view.set_question("".into());
+            view.set_question_risky_text("".into());
+            view.set_question_risky_name("".into());
+            view.set_question_card("".into());
+        }
+    }
+    view.set_card_to_open(page.open.as_str().into());
+    view.set_open_serial(i32::try_from(page.open_serial).unwrap_or(i32::MAX));
     view.set_answers(page.answers);
     view.set_rows_signature(signature.clone().into());
     if view.get_asking() {
@@ -206,6 +423,36 @@ fn show_rows(view: &SavesView<'_>, rows: Vec<BackupView>) {
     }
 }
 
+/// As [`show_rows`], for the cards of the save sets list, by their stable keys.
+fn show_cards(view: &SavesView<'_>, cards: Vec<SetCardView>) {
+    let shown = view.get_sets();
+    let Some(shown) = shown.as_any().downcast_ref::<VecModel<SetCardView>>() else {
+        view.set_sets(ModelRc::new(VecModel::from(cards)));
+        return;
+    };
+    for index in (0..shown.row_count()).rev() {
+        let gone = |old: SetCardView| cards.iter().all(|card| card.key != old.key);
+        if shown.row_data(index).is_some_and(gone) {
+            shown.remove(index);
+        }
+    }
+    let count = cards.len();
+    for (index, card) in cards.into_iter().enumerate() {
+        match shown.iter().skip(index).position(|old| old.key == card.key) {
+            Some(0) if shown.row_data(index).as_ref() == Some(&card) => {}
+            Some(0) => shown.set_row_data(index, card),
+            Some(further) => {
+                shown.remove(index + further);
+                shown.insert(index, card);
+            }
+            None => shown.insert(index, card),
+        }
+    }
+    while shown.row_count() > count {
+        shown.remove(count);
+    }
+}
+
 /// The list a question asks about: order and every field a row shows, length-prefixed.
 fn signature(views: &[BackupView]) -> String {
     use std::fmt::Write as _;
@@ -217,6 +464,9 @@ fn signature(views: &[BackupView]) -> String {
             view.size.as_str(),
             view.detail.as_str(),
             view.set.as_str(),
+            view.work.as_str(),
+            view.problem.as_str(),
+            view.done.as_str(),
         ] {
             write!(signature, "{}:{field}", field.len()).expect("writing to a string");
         }
@@ -245,11 +495,101 @@ pub(super) fn on_event(window: &AppWindow, report: &Rc<dyn Fn(Event)>) {
     view.on_backup(move |request| backup(request, SaveAction::Backup));
     let refresh = send();
     view.on_refresh(move |request| refresh(request, SaveAction::Refresh));
+    let card_action = {
+        let report = Rc::clone(report);
+        move |request: SharedString, kind: SharedString, receipt: SharedString| {
+            let Ok(number) = request.parse() else {
+                return;
+            };
+            let Some(target) = SetTarget::from_receipt(receipt.as_str()) else {
+                return;
+            };
+            let action = match kind.as_str() {
+                "copy" => SaveAction::Copy(target),
+                "export" => SaveAction::Export(target),
+                "delete" => SaveAction::Delete(target),
+                "use" => SaveAction::Use(target),
+                "rename" => SaveAction::RenameStart(target),
+                _ => return,
+            };
+            report(Event::Saves(number, action));
+        }
+    };
+    view.on_card_action(card_action);
+    let card_rename = {
+        let report = Rc::clone(report);
+        move |request: SharedString, receipt: SharedString, name: SharedString| {
+            let Ok(number) = request.parse() else {
+                return;
+            };
+            let Some(target) = SetTarget::from_receipt(receipt.as_str()) else {
+                return;
+            };
+            report(Event::Saves(
+                number,
+                SaveAction::Rename(target, name.to_string()),
+            ));
+        }
+    };
+    view.on_card_rename(card_rename);
+    let card_cancel = {
+        let report = Rc::clone(report);
+        move |request: SharedString, receipt: SharedString| {
+            let Ok(number) = request.parse() else {
+                return;
+            };
+            let Some(target) = SetTarget::from_receipt(receipt.as_str()) else {
+                return;
+            };
+            report(Event::Saves(number, SaveAction::CancelNaming(target)));
+        }
+    };
+    view.on_card_cancel(card_cancel);
+    let card_edited = {
+        let report = Rc::clone(report);
+        move |request: SharedString, receipt: SharedString| {
+            let Ok(number) = request.parse() else {
+                return;
+            };
+            let Some(target) = SetTarget::from_receipt(receipt.as_str()) else {
+                return;
+            };
+            report(Event::Saves(number, SaveAction::NameEdited(target)));
+        }
+    };
+    view.on_card_edited(card_edited);
+    let answer = {
+        let report = Rc::clone(report);
+        move |request: SharedString, risky: bool| {
+            if let Ok(number) = request.parse() {
+                report(Event::Saves(number, SaveAction::Answer(risky)));
+            }
+        }
+    };
+    view.on_answer_question(answer);
+    let import_file = send();
+    view.on_import_file(move |request| import_file(request, SaveAction::Import));
+    let import_folder = send();
+    view.on_import_folder(move |request| import_folder(request, SaveAction::ImportFolder));
+    let import_path = send();
+    view.on_import_path(move |request, text| {
+        import_path(request, SaveAction::ImportPath(text.to_string()));
+    });
+    let import_choose = send();
+    view.on_import_choose(move |request| import_choose(request, SaveAction::ImportChoose));
+    let export_path = send();
+    view.on_export_path(move |request, text| {
+        export_path(request, SaveAction::ExportPath(text.to_string()));
+    });
+    let export_choose = send();
+    view.on_export_choose(move |request| export_choose(request, SaveAction::ExportDialog));
+    let cancel_typing = send();
+    view.on_cancel_typing(move |request| cancel_typing(request, SaveAction::CancelTyping));
 }
 
 #[cfg(test)]
 mod tests {
-    use super::size;
+    use super::{SetTarget, size};
 
     #[test]
     fn nonempty_backups_never_round_down_to_zero() {
@@ -259,5 +599,34 @@ mod tests {
                 "0 B", "1 B", "1023 B", "1.0 KB", "1.5 KB", "1.0 MB", "1.0 GB"
             ]
         );
+    }
+
+    #[test]
+    fn a_receipt_names_the_set_it_was_made_for() {
+        assert_eq!(SetTarget::from_receipt("shared"), Some(SetTarget::Shared));
+        assert_eq!(
+            SetTarget::from_receipt("own:larp:abc"),
+            Some(SetTarget::Own {
+                build: "larp".into(),
+                identity: "abc".into()
+            })
+        );
+        assert_eq!(
+            SetTarget::from_receipt("own::abc"),
+            Some(SetTarget::Own {
+                build: String::new(),
+                identity: "abc".into()
+            })
+        );
+        assert_eq!(
+            SetTarget::from_receipt("named:abcd"),
+            Some(SetTarget::Named("abcd".into()))
+        );
+        assert_eq!(
+            SetTarget::from_receipt("backup:abcd"),
+            Some(SetTarget::Backup("abcd".into()))
+        );
+        assert_eq!(SetTarget::from_receipt("elsewhere"), None);
+        assert_eq!(SetTarget::from_receipt(""), None);
     }
 }

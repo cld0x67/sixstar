@@ -1320,8 +1320,14 @@ impl Saves {
         self.set_import_number(&work, number)?;
         let next = number.checked_add(1).ok_or(Error::Integrity)?;
         self.bump_number(&work, &named, next)?;
-        let published =
-            self.publish_named(&staged, number, chosen, NamedSource::Import, extracted)?;
+        let published = self.publish_named(
+            &staged,
+            number,
+            chosen,
+            NamedSource::Import,
+            None,
+            extracted,
+        )?;
         self.clear_work(&work)?;
         Ok(published)
     }

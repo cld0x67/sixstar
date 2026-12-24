@@ -4172,14 +4172,18 @@ impl Worker {
         }
         self.forget_kept_play();
         self.choosing = true;
-        let now = match choice {
-            Choice::Slot(which) => self.slot(which).beneath().path().map(Path::to_path_buf),
+        let now = match &choice {
+            Choice::Slot(which) => self.slot(*which).beneath().path().map(Path::to_path_buf),
             Choice::DataFolder => self.shown_data_folder(),
             Choice::ModFile
             | Choice::ModFolder
             | Choice::ExportSave
             | Choice::ReportSave
             | Choice::SettingsFile => None,
+            | Choice::SettingsFile
+            | Choice::SaveSet { .. }
+            | Choice::SaveArchive
+            | Choice::SaveFolder => None,
             Choice::ExtraFolder => self
                 .more
                 .extra_folders
@@ -4195,13 +4199,20 @@ impl Worker {
         let portal = self.parts.portal.clone();
         let sender = self.sender.clone();
         self.spawn("chooser", move || {
-            let answer = portal.choose(choice, start_in.as_deref());
+            let answer = portal.choose(choice.clone(), start_in.as_deref());
             deliver(&sender, Message::Chosen(choice, answer));
         });
     }
 
     fn chosen(&mut self, choice: Choice, answer: Result<Option<PathBuf>, PortalError>) {
         self.choosing = false;
+        #[cfg(any(target_os = "linux", windows))]
+        if matches!(
+            &choice,
+            Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder
+        ) {
+            return self.save_set_chosen(choice, answer);
+        }
         match (choice, answer) {
             (Choice::ModFile | Choice::ModFolder, _) => unreachable!("mod choices carry a request"),
             (_, Ok(None)) => {}
@@ -4240,6 +4251,7 @@ impl Worker {
                     why: self.unopened_chooser(&error),
                 });
             }
+            (Choice::SaveSet { .. } | Choice::SaveArchive | Choice::SaveFolder, _) => {}
             #[cfg(not(any(target_os = "linux", windows)))]
             (Choice::ExportSave | Choice::SettingsFile, Ok(Some(_)) | Err(_)) => {}
         }
@@ -6954,7 +6966,7 @@ mod tests {
                     let slot = "save-store/00000000/sets/larp/00000000/saves/slot";
                     assert_eq!(fs::read(folders.data.join(slot)).unwrap(), original);
                 }
-                SaveAction::Private(false) | SaveAction::Automatic(_) => unreachable!(),
+                _ => unreachable!(),
             }
             assert_eq!(
                 fs::read(store.title().join("saves/slot")).unwrap(),

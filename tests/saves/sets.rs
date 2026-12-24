@@ -712,3 +712,75 @@ fn export_refuses_two_names_that_differ_only_by_case_before_writing() {
             .exists()
     );
 }
+
+#[test]
+fn a_look_reports_sizes_origins_own_receipts_and_the_move_check() {
+    let drive = Drive::new();
+    seed(&drive.shared());
+    let mut state = drive.open();
+    let store = saves(&mut state);
+    let shared = tree(&drive.shared());
+    let shared_bytes: u64 = shared.values().flatten().map(|b| b.len() as u64).sum();
+    let inventory = store.inspect().unwrap();
+    assert!(inventory.shared_progress);
+    assert_eq!(inventory.shared_bytes, shared_bytes);
+
+    let copied = store.copy(Source::Shared, None).unwrap();
+    assert_eq!(copied.origin.as_deref(), Some("Shared saves"));
+    let renamed = store.rename(&copied, "Mine").unwrap();
+    assert_eq!(renamed.origin.as_deref(), Some("Shared saves"));
+
+    let scratch = tempfile::tempdir().unwrap();
+    let outer = fs::canonicalize(scratch.path()).unwrap().join("outer");
+    let title = outer.join(TITLE);
+    write(&title.join("saves/slot"), b"one");
+    let imported = store.import(&outer, None).unwrap();
+    assert_eq!(imported.source, NamedSource::Import);
+    assert!(imported.origin.is_none());
+
+    let own = store.separate().unwrap();
+    own.select(state.settings_mut()).unwrap();
+    state.save().unwrap();
+    let first = own.inspect().unwrap();
+    let set = first.own.first().expect("the own set").clone();
+    assert!(set.progress);
+    assert!(set.bytes > 0);
+    assert_ne!(set.identity, "");
+    write(&own.title().join("saves/extra"), b"more");
+    assert!(matches!(
+        own.delete_own_set_at(&build(), &set.identity, state.settings_mut()),
+        Err(SetError::Saves(Error::Changed))
+    ));
+    assert!(
+        own.inspect()
+            .unwrap()
+            .own
+            .iter()
+            .any(|row| row.build.is_empty())
+    );
+    let second = own.inspect().unwrap();
+    let fresh = second.own.first().expect("the own set").clone();
+    assert_ne!(fresh.identity, set.identity);
+    own.delete_own_set_at(&build(), &fresh.identity, state.settings_mut())
+        .unwrap();
+    assert_eq!(own.inspect().unwrap().own.len(), 0);
+    assert_eq!(tree(&drive.shared()), shared);
+
+    let named = store.copy(Source::Shared, Some("To play")).unwrap();
+    let wanted = tree(&named.contents());
+    write(&drive.shared().join(SLOT).join("v1/0"), b"changed");
+    let kept = tree(&drive.shared());
+    assert!(
+        !store
+            .move_named_when(&named, Destination::Shared, &build(), false)
+            .unwrap()
+    );
+    assert_eq!(tree(&drive.shared()), kept);
+    assert!(
+        store
+            .move_named_when(&named, Destination::Shared, &build(), true)
+            .unwrap()
+    );
+    assert_eq!(tree(&drive.shared()), wanted);
+    assert_eq!(store.inspect().unwrap().named.len(), 0);
+}

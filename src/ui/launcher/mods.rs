@@ -483,7 +483,7 @@ impl Worker {
         self.library.problem = None;
         self.library.selection = Some(Request {
             number,
-            step: Step::Choosing(choice),
+            step: Step::Choosing(choice.clone()),
         });
         let portal = self.parts.portal.clone();
         self.mod_thread(move |sender| {
@@ -518,7 +518,7 @@ impl Worker {
                 if number != *current {
                     return;
                 }
-                let choice = *choice;
+                let choice = choice.clone();
                 let folder = choice == Choice::ModFolder;
                 match result {
                     Ok(None) => self.discard_mod(),

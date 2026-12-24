@@ -337,6 +337,11 @@ fn base(data: &Path, title: u32) -> PathBuf {
     data.join("save-store").join(format!("{title:08X}"))
 }
 
+/// The date of `seconds` as the backup list and archive records write it.
+pub(crate) fn date(seconds: u64) -> String {
+    store::date(seconds)
+}
+
 /// The saves id of the larp of the link `settings` names and its repository, when that larp is
 /// the build `build` names.
 #[cfg(target_os = "linux")]
@@ -376,7 +381,22 @@ pub(crate) enum Recovery {
     Restored,
 }
 
+/// One build's own save set as [`Saves::inspect`] found it: its size, whether it holds saves and
+/// the SHA-256 of its tree, which a delete takes as its receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnSet {
+    /// The build's saves id: empty for larp's official release.
+    pub build: String,
+    pub bytes: u64,
+    pub progress: bool,
+    pub identity: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the page shows"
+)]
 pub struct Inventory {
     pub backups: Vec<Backup>,
     pub named: Vec<NamedSet>,
@@ -385,6 +405,11 @@ pub struct Inventory {
     pub(crate) recovery: Option<Recovery>,
     pub missing: bool,
     pub progress: bool,
+    /// The shared set's size and whether it holds saves, whichever set is chosen now.
+    pub shared_bytes: u64,
+    pub shared_progress: bool,
+    /// Each build's own set that holds saves, in the order of `stored`.
+    pub own: Vec<OwnSet>,
 }
 
 impl Saves {
@@ -500,10 +525,23 @@ impl Saves {
     pub fn inspect(&self) -> Result<Inventory> {
         let _held = self.enter()?;
         let recovery = self.recover()?;
-        let progress = self.active()?.is_some_and(|tree| tree.progress());
+        let active = self.active()?;
+        let progress = active.as_ref().is_some_and(Tree::progress);
+        let (shared_progress, shared_bytes) = if self.is_private() {
+            match self.measure_set(&self.shared().title()) {
+                Ok(Some((bytes, _))) => (true, bytes),
+                Ok(None) | Err(_) => (false, 0),
+            }
+        } else {
+            match &active {
+                Some(tree) if tree.progress() => (true, tree.size()?),
+                _ => (false, 0),
+            }
+        };
         let backups = self.backups()?;
         let named = self.named_sets()?;
         let mut stored = Vec::new();
+        let mut own = Vec::new();
         let sets = self.base().join("sets");
         if self.disk.missing(&sets)?.is_none() {
             for root in self.disk.children(&sets)? {
@@ -512,18 +550,34 @@ impl Saves {
                     continue;
                 };
                 let title = root.join(format!("{:08X}", self.id()));
-                match self.stores_progress(&title) {
-                    Ok(false) => {}
+                match self.measure_own(&root, &title) {
+                    Ok(None) => {}
+                    Ok(Some((bytes, identity))) => {
+                        stored.push(id.clone());
+                        own.push(OwnSet {
+                            build: id,
+                            bytes,
+                            progress: true,
+                            identity,
+                        });
+                    }
                     // A damaged or unreadable set is there too; only a start on that very set
                     // refuses it.
-                    Ok(true) | Err(Error::Integrity | Error::Unsafe | Error::File(_)) => {
-                        stored.push(id);
+                    Err(Error::Integrity | Error::Unsafe | Error::File(_)) => {
+                        stored.push(id.clone());
+                        own.push(OwnSet {
+                            build: id,
+                            bytes: 0,
+                            progress: true,
+                            identity: String::new(),
+                        });
                     }
                     Err(error) => return Err(error),
                 }
             }
         }
         stored.sort();
+        own.sort_by(|one, other| one.build.cmp(&other.build));
         Ok(Inventory {
             backups,
             named,
@@ -532,11 +586,67 @@ impl Saves {
             recovery,
             missing: self.is_private() && !progress,
             progress,
+            shared_bytes,
+            shared_progress,
+            own,
         })
     }
 
-    fn stores_progress(&self, title: &Path) -> Result<bool> {
-        Ok(self.disk.missing(title)?.is_none() && Tree::read(&self.disk, title)?.progress())
+    /// Whether the set at `title` holds saves and, if it does, its size and the SHA-256 of its
+    /// tree.
+    fn measure_set(&self, title: &Path) -> Result<Option<(u64, String)>> {
+        if self.disk.missing(title)?.is_some() {
+            return Ok(None);
+        }
+        let tree = Tree::read(&self.disk, title)?;
+        if !tree.progress() {
+            return Ok(None);
+        }
+        Ok(Some((tree.size()?, tree.digest()?.to_string())))
+    }
+
+    /// A build's own set under its build folder `root`, with the title folder `title` inside it:
+    /// its size, whether it holds saves and the SHA-256 of the folder a delete removes whole.
+    fn measure_own(&self, root: &Path, title: &Path) -> Result<Option<(u64, String)>> {
+        if self.disk.missing(root)?.is_some() {
+            return Ok(None);
+        }
+        let tree = Tree::read(&self.disk, root)?;
+        let Some(inside) = title.strip_prefix(root).ok().and_then(Path::to_str) else {
+            return Err(Error::Unsafe);
+        };
+        let inside = Path::new(inside);
+        let mut progress = false;
+        let mut bytes = 0_u64;
+        for (path, stamp) in &tree.0 {
+            let Ok(relative) = path.strip_prefix(inside) else {
+                continue;
+            };
+            if let Some(stamp) = stamp {
+                bytes = bytes.checked_add(stamp.bytes).ok_or(Error::Integrity)?;
+                if relative.starts_with("saves") && relative != Path::new("saves") {
+                    progress = true;
+                }
+            }
+        }
+        if !progress {
+            return Ok(None);
+        }
+        Ok(Some((bytes, tree.digest()?.to_string())))
+    }
+
+    /// The folder of `build`'s own set in this data folder, as a sentence that names it says.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a build whose id or name is not valid.
+    pub fn own_title(&self, build: &Build) -> Result<PathBuf> {
+        build.validate()?;
+        Ok(self
+            .base()
+            .join("sets")
+            .join(key(build.id.as_deref()))
+            .join(format!("{:08X}", self.id())))
     }
 
     #[must_use]
