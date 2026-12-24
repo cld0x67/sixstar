@@ -450,6 +450,7 @@ impl Inner {
             }
             first
         };
+        thread::sleep(std::time::Duration::from_secs(6));
         let stopped = self.job.terminate();
         if stopped.is_err() {
             self.stopped.store(false, Ordering::SeqCst);
