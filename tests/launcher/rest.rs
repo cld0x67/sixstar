@@ -818,11 +818,16 @@ fn a_finished_game_says_how_it_ran_and_the_next_one_starts_anew() {
              frames excluded."
         )
     );
-    let logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))
+    let mut logs: Vec<_> = fs::read_dir(home.folders().data.join("logs"))
         .expect("the logs")
         .map(|entry| entry.expect("a log").file_name())
         .collect();
-    assert_eq!(logs, ["sixstar-run-000001.log"], "the numbers lie beside");
+    logs.sort();
+    assert_eq!(
+        logs,
+        ["sixstar-history.json", "sixstar-run-000001.log"],
+        "the numbers lie beside"
+    );
     let settings =
         fs::read_to_string(home.folders().config.join("settings.json")).expect("the settings");
     assert!(!settings.contains("FPS") && !settings.contains("9626"));

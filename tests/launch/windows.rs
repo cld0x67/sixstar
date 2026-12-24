@@ -16,9 +16,12 @@ use sixstar::engine::launch::{self, Game, Inputs, Outcome, PlanError, Start, Sta
 use sixstar::engine::list::{CardMaker, Fault, Larp, Lists, Setting, System};
 use sixstar::engine::setup::Ready;
 use sixstar::engine::state::Settings;
+use sixstar::engine::state::history;
+use sixstar::engine::state::{DataFolder, Folders, State};
 use sixstar::engine::watch::{Crash, Verdict};
 use tempfile::TempDir;
 
+use crate::clock::FakeClock;
 use crate::stand_in;
 
 /// The folder of a fixture that a launcher started by a test reads.
@@ -102,6 +105,24 @@ impl Fixture {
             .plan(&Settings::default(), &[], &self.game(name))
             .expect("the start");
         launch::start(&start).expect("the game starts")
+    }
+
+    /// The fixture's data folder claimed as normal play claims it, judged against a stand-in game.
+    fn data_folder(&self) -> DataFolder {
+        let config = self.root.join("config");
+        fs::create_dir_all(&config).expect("make the config folder");
+        let mut settings = Settings::default();
+        settings.game_folder = Some(self.root.join("Game"));
+        settings.game_exe = Some(self.root.join("Game").join("game.exe"));
+        settings.save(&config).expect("save the settings");
+        let folders = Folders {
+            config,
+            data: self.data.clone(),
+        };
+        let mut state = State::open(folders).expect("open the folders");
+        let data = state.judge().expect("judge the data folder");
+        drop(state);
+        data
     }
 
     fn log(&self) -> String {
@@ -847,4 +868,45 @@ fn g_windows_the_start_writes_the_same_routes_to_the_three_files() {
             .join("graphics.json")
             .is_file()
     );
+}
+
+/// The Windows start records its run in the data folder's history: written at the start and once
+/// a minute by the clock handed in, and ended with Stop.
+#[test]
+fn a_windows_start_records_its_run_in_the_history() {
+    let fixture = Fixture::new("larp");
+    let data = fixture.data_folder();
+    let clock = FakeClock::new(1_700_300_000, true);
+    let played = history::Played {
+        build: history::BuildInfo {
+            id: None,
+            name: "larp".to_owned(),
+            version: "v1.3.1".to_owned(),
+        },
+        preset: Some(history::PresetInfo {
+            id: Some("high".to_owned()),
+            name: "High".to_owned(),
+        }),
+    };
+    let mut game = fixture.start("game sleep.exe");
+    let (run, error) = history::begin(&data, played, Box::new(clock.clone()));
+    assert!(error.is_none(), "{error:?}");
+    game.record(run);
+    clock.advance(65);
+    game.status();
+    let record = history::Record::open(&data).expect("open while the game runs");
+    assert_eq!(record.runs().len(), 1);
+    assert_eq!(
+        record.last().map(|run| (run.length, run.ending)),
+        Some((65, history::Ending::Running))
+    );
+    assert_eq!(record.total(), 65);
+    game.stop().expect("the stop");
+    let outcome = game.wait();
+    assert_eq!(outcome.ending.verdict, Verdict::Stopped);
+    let record = history::Record::open(&data).expect("open after the stop");
+    assert_eq!(record.runs().len(), 1);
+    let run = record.last().expect("the run");
+    assert_eq!((run.length, run.ending), (65, history::Ending::Stopped));
+    assert_eq!(record.total(), 65);
 }

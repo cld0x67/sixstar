@@ -31,6 +31,7 @@ use crate::engine::sandbox::{
     WatchError, WindowConnection,
 };
 use crate::engine::setup::Host;
+use crate::engine::state::history;
 use crate::engine::update::Updates;
 use crate::engine::watch::{About, Ended, Ending, Person, Status, Summary, Watch};
 
@@ -78,6 +79,8 @@ pub struct Game {
     inner: Arc<Inner>,
     watch: Watch,
     log: PathBuf,
+    /// The run's entry in the data folder's history, when this game is recorded.
+    history: Option<history::Running>,
     awake: Awake,
     pads_withheld: Option<WatchError>,
     /// The game's sound; it ends with the sandbox.
@@ -268,6 +271,7 @@ pub fn start(
         }),
         watch: Watch::new(start.log.clone(), started),
         log: start.log.clone(),
+        history: None,
         awake: Awake::ask(desktop.session_bus.clone()),
         pads_withheld: pads.withheld,
         _audio: audio,
@@ -304,9 +308,20 @@ impl Start {
 }
 
 impl Game {
+    /// Keeps this game's run in the data folder's history: its entry is brought up to date while
+    /// it runs and ended with how it ended when [`Self::wait`] returns.
+    pub fn record(&mut self, run: history::Running) {
+        self.history = Some(run);
+    }
+
     /// What the log said so far. Asked every [`crate::engine::watch::INTERVAL`], it knows what
     /// larp writes within a second.
     pub fn status(&mut self) -> Status {
+        if let Some(run) = &mut self.history
+            && let Err(error) = run.keep()
+        {
+            history_failed(&self.log, "keeping the run", &error);
+        }
         let processor_time = processes::processor_time(&self.inner.members());
         self.watch.poll(Instant::now(), processor_time)
     }
@@ -367,7 +382,7 @@ impl Game {
 
     /// Waits until the game and everything it started have ended, and judges the run.
     #[must_use]
-    pub fn wait(self) -> Outcome {
+    pub fn wait(mut self) -> Outcome {
         let code = self.inner.wait();
         let breach = self.inner.breach();
         let ended = if breach.is_some() || self.inner.stopped.load(Ordering::SeqCst) {
@@ -377,6 +392,11 @@ impl Game {
         };
         let kept_awake = self.awake.answer();
         let (ending, ran) = self.watch.end_measured(ended);
+        if let Some(run) = self.history.take()
+            && let Err(error) = run.end(&ending.verdict, ran.as_ref())
+        {
+            history_failed(&self.log, "ending the run", &error);
+        }
         Outcome {
             ending,
             ran,
@@ -384,6 +404,18 @@ impl Game {
             kept_awake,
             breach,
         }
+    }
+}
+
+/// Writes a failure of the run history into the run log; neither the start nor the end of a game
+/// stops for it. A folder that is no longer the claimed one gets no line either.
+fn history_failed(log: &Path, step: &str, error: &history::HistoryError) {
+    if matches!(error, history::HistoryError::Changed { .. }) {
+        return;
+    }
+    if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(log) {
+        let line = format!("sixstar: run history, {step}: {error}\n");
+        drop(io::Write::write_all(&mut file, line.as_bytes()));
     }
 }
 

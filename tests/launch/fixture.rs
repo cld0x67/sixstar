@@ -19,7 +19,7 @@ use sixstar::engine::launch::{self, Desktop, Inputs, Start};
 use sixstar::engine::list::Setting;
 use sixstar::engine::mods::Tools;
 use sixstar::engine::setup::{Host, Ready};
-use sixstar::engine::state::{Folders, Settings, StartError, State};
+use sixstar::engine::state::{DataFolder, Folders, Settings, StartError, State};
 use tempfile::TempDir;
 
 pub(crate) const PROCESSORS: usize = 24;
@@ -288,6 +288,19 @@ impl Fixture {
     /// Records `settings.data_folder` as used by the same normal-play judgement the launcher
     /// makes: writes `settings` first and releases the claim before returning.
     pub(crate) fn record_used_folder(&self, settings: &Settings) {
+        drop(self.judged(settings));
+    }
+
+    /// The fixture's data folder claimed as normal play claims it, judged against a stand-in game.
+    /// The claim lasts as long as the returned folder.
+    pub(crate) fn data_folder(&self) -> DataFolder {
+        let mut settings = Settings::default();
+        settings.game_folder = Some(self.path("disk/Game Folder"));
+        settings.game_exe = Some(self.path("disk/Game Folder/game.exe"));
+        self.judged(&settings)
+    }
+
+    fn judged(&self, settings: &Settings) -> DataFolder {
         self.write_settings(settings);
         let folders = self.folders();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -302,19 +315,16 @@ impl Fixture {
             }
         };
         let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        let data = loop {
             match state.judge() {
                 Err(StartError::DataInUse { .. }) if Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(5));
                 }
-                other => {
-                    let data = other.expect("record the chosen folder");
-                    drop(data);
-                    break;
-                }
+                other => break other.expect("record the chosen folder"),
             }
-        }
+        };
         drop(state);
+        data
     }
 
     /// Writes the person's settings file for the program to read.
