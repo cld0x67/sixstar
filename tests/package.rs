@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
+use std::io::Read as _;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -51,17 +53,25 @@ fn run(command: &mut Command, programs: &Path) -> (bool, String) {
         .expect("start the script");
     (
         status.success(),
-        String::from_utf8(stderr).expect("UTF-8 on stderr"),
+        // The search prints what stands around a find, which may be bytes of a packed file.
+        String::from_utf8_lossy(&stderr).into_owned(),
     )
 }
 
 /// Copies what the scripts read from the repository, without the program's own source: the files
-/// at the top of each folder, never the folders inside it, which no script reads.
+/// at the top of each folder, the font licence files, and the macOS icon set.
 fn copy_packaging(to: &Path) {
-    for folder in ["packaging", "ui/fonts/oswald"] {
-        let copy = to.join(folder);
+    let mut folders = vec!["packaging".to_owned()];
+    for entry in fs::read_dir(repository().join("ui/fonts")).expect("list the fonts") {
+        let entry = entry.expect("read the fonts");
+        if entry.file_type().expect("the font's type").is_dir() {
+            folders.push(format!("ui/fonts/{}", entry.file_name().to_string_lossy()));
+        }
+    }
+    for folder in folders {
+        let copy = to.join(&folder);
         fs::create_dir_all(&copy).expect("make the folder");
-        for entry in fs::read_dir(repository().join(folder)).expect("list the folder") {
+        for entry in fs::read_dir(repository().join(&folder)).expect("list the folder") {
             let entry = entry.expect("read the folder");
             if entry.file_type().expect("read the entry's type").is_dir() {
                 continue;
@@ -69,7 +79,22 @@ fn copy_packaging(to: &Path) {
             fs::copy(entry.path(), copy.join(entry.file_name())).expect("copy the file");
         }
     }
+    let icons = to.join("packaging/sixstar.iconset");
+    fs::create_dir_all(&icons).expect("make the icon set");
+    for entry in
+        fs::read_dir(repository().join("packaging/sixstar.iconset")).expect("list the icon set")
+    {
+        let entry = entry.expect("read the icon set");
+        fs::copy(entry.path(), icons.join(entry.file_name())).expect("copy the icon");
+    }
     fs::copy(repository().join("about.toml"), to.join("about.toml")).expect("copy about.toml");
+}
+
+/// Copies everything the Windows and macOS build scripts read from the repository.
+fn copy_inputs(to: &Path) {
+    copy_packaging(to);
+    fs::copy(repository().join("Cargo.toml"), to.join("Cargo.toml")).expect("copy Cargo.toml");
+    fs::copy(repository().join("LICENSE"), to.join("LICENSE")).expect("copy LICENSE");
 }
 
 /// A program whose section headers end the file, as a stripped program's do.
@@ -105,6 +130,501 @@ fn search(folder: &Path, user: &str, path: &Path) -> (bool, String) {
         Command::new(repository().join("packaging/check-private.sh")).arg(path),
         &programs,
     )
+}
+
+/// Width and height of a PNG file, from its header.
+fn png_size(path: &Path) -> (u32, u32) {
+    let bytes = fs::read(path).expect("read the PNG");
+    assert_eq!(
+        &bytes[..8],
+        b"\x89PNG\r\n\x1a\n",
+        "{} is not a PNG",
+        path.display()
+    );
+    let number = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    (number(16), number(20))
+}
+
+/// The value of `key` in a small XML property list, as a string or `true`.
+fn plist_value(text: &str, key: &str) -> Option<String> {
+    let marker = format!("<key>{key}</key>");
+    let after = text.split_once(&marker)?.1.trim_start();
+    if let Some(rest) = after.strip_prefix("<string>") {
+        Some(rest.split_once("</string>")?.0.to_owned())
+    } else {
+        after.starts_with("<true/>").then(|| "true".to_owned())
+    }
+}
+
+/// `text` as UTF-16 little-endian bytes, as a Windows version resource holds its strings.
+fn utf16le(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// The SHA-256 of a file, as hex.
+fn sha256_file(path: &Path) -> String {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .expect("start sha256sum");
+    assert!(output.status.success(), "sha256sum: {output:?}");
+    String::from_utf8(output.stdout)
+        .expect("a hash")
+        .split_whitespace()
+        .next()
+        .expect("a hash")
+        .to_owned()
+}
+
+/// Writes a stored zip file with the named files.
+fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in entries {
+        writer
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("start the entry");
+        std::io::Write::write_all(&mut writer, text.as_bytes()).expect("write the entry");
+    }
+    let bytes = writer.finish().expect("finish the zip").into_inner();
+    fs::write(path, bytes).expect("write the zip");
+}
+
+/// Every file of a zip archive by name, with its bytes.
+fn zip_entries(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let file = fs::File::open(path).expect("open the zip");
+    let mut archive = zip::ZipArchive::new(file).expect("read the zip");
+    let mut entries = BTreeMap::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("read an entry");
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).expect("read the entry");
+        let name = entry.name().expect("a UTF-8 entry name").into_owned();
+        entries.insert(name, bytes);
+    }
+    entries
+}
+
+/// Writes a stand-in program with `@ROOT@` replaced by the tree it runs for.
+fn stub_program(path: &Path, text: &str, root: &Path) {
+    write_program(path, &text.replace("@ROOT@", &root.display().to_string()));
+}
+
+/// Resolves a program name on this machine's PATH.
+fn system_program(name: &str) -> PathBuf {
+    for folder in env::split_paths(&env::var_os("PATH").expect("PATH is set")) {
+        let path = folder.join(name);
+        if path.is_file() {
+            return path;
+        }
+    }
+    panic!("no {name} on PATH");
+}
+
+/// Runs a command with `path` as its whole PATH.
+fn run_with_path(command: &mut Command, path: &Path) -> (bool, String) {
+    let Output { status, stderr, .. } = command
+        .env("PATH", path)
+        .output()
+        .expect("start the script");
+    (
+        status.success(),
+        // The search prints what stands around a find, which may be bytes of a packed file.
+        String::from_utf8_lossy(&stderr).into_owned(),
+    )
+}
+
+/// A stand-in for the Windows build: the inputs it reads, fake system libraries, and programs
+/// that answer as cargo, rustc, objdump, wrestool, curl and git do.
+struct WindowsStand {
+    root: PathBuf,
+    programs: PathBuf,
+}
+
+fn windows_stand(test: &str) -> WindowsStand {
+    let root = empty_folder(test);
+    copy_inputs(&root);
+    let programs = root.join("programs");
+    let fixtures = root.join("fixtures");
+    fs::create_dir_all(&programs).expect("make programs");
+    fs::create_dir_all(&fixtures).expect("make fixtures");
+
+    let sysroot = root.join("sysroot");
+    let libdir = sysroot.join("lib/rustlib/x86_64-pc-windows-gnu/lib");
+    write(&libdir.join("libstd-test.rlib"), "stub std");
+    write(
+        &sysroot.join("share/doc/rust/COPYRIGHT-library.html"),
+        "Rust standard library licences",
+    );
+
+    let about = root.join("about/cargo-about-0.9.3-stub");
+    write_program(
+        &about.join("cargo-about"),
+        "#!/bin/sh\n\
+         out=\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in --output-file) out=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         printf '%s\\n' '- slint 1.19.1, GPL-3.0-only' '- zip 9.9.0, MIT' >\"$out\"\n",
+    );
+    let tarball = fixtures.join("cargo-about.tar.gz");
+    let tar = Command::new("tar")
+        .args(["-czf"])
+        .arg(&tarball)
+        .args(["-C"])
+        .arg(root.join("about"))
+        .arg("cargo-about-0.9.3-stub")
+        .status()
+        .expect("start tar");
+    assert!(tar.success(), "{tar}");
+    write(
+        &root.join("packaging/downloads.txt"),
+        &format!(
+            "# test downloads\n{} cargo-about.tar.gz https://example.invalid/cargo-about.tar.gz\n",
+            sha256_file(&tarball)
+        ),
+    );
+
+    stub_program(
+        &programs.join("cargo"),
+        "#!/bin/sh\n\
+         if [ \"$1\" = metadata ]; then\n\
+           printf '{\"target_directory\":\"%s\",\"build_directory\":\"/fake-build/xyz\"}\\n' \"${CARGO_TARGET_DIR:-@ROOT@/target}\"\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = tree ]; then\n\
+           printf '%s\\n' '0 sixstar v0.1.0 (/sixstar)' '1 slint v1.19.1'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = build ]; then\n\
+           printf '%s\\n' \"$*\" >> \"@ROOT@/fixtures/cargo.log\"\n\
+           printf 'CFLAGS=%s\\n' \"${CFLAGS:-}\" >> \"@ROOT@/fixtures/cargo.log\"\n\
+           shift\n\
+           target=\n\
+           config=\n\
+           while [ $# -gt 0 ]; do\n\
+             case $1 in --target) target=$2; shift 2 ;; --config) config=$2; shift 2 ;; *) shift ;; esac\n\
+           done\n\
+           [ -z \"$config\" ] || cat \"$config\" >> \"@ROOT@/fixtures/cargo.log\"\n\
+           mkdir -p \"$CARGO_TARGET_DIR/$target/release\"\n\
+           printf 'stub windows program\\n' > \"$CARGO_TARGET_DIR/$target/release/sixstar.exe\"\n\
+           exit 0\n\
+         fi\n\
+         echo \"cargo stub: $*\" >&2\n\
+         exit 1\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("rustc"),
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           *\"--print sysroot\"*) echo \"@ROOT@/sysroot\" ;;\n\
+           *\"-vV\"*) printf '%s\\n' 'rustc 1.100.1' 'commit-hash: 0123456789abcdef0123456789abcdef01234567' ;;\n\
+           *\"--print target-libdir\"*) echo \"@ROOT@/sysroot/lib/rustlib/x86_64-pc-windows-gnu/lib\" ;;\n\
+           *) echo \"rustc stub: $*\" >&2; exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("x86_64-w64-mingw32-objdump"),
+        "#!/bin/sh\ncat \"@ROOT@/fixtures/pe.txt\"\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("wrestool"),
+        "#!/bin/sh\n\
+         case \" $* \" in\n\
+           *\" -l \"*) cat \"@ROOT@/fixtures/resources.txt\" ;;\n\
+           *\"--type=16\"*) cat \"@ROOT@/fixtures/version-resource.bin\" ;;\n\
+           *\"--type=24\"*) cat \"@ROOT@/fixtures/manifest-resource.txt\" ;;\n\
+           *) echo \"wrestool stub: $*\" >&2; exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("curl"),
+        "#!/bin/sh\n\
+         out=\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in -o) out=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         cp \"@ROOT@/fixtures/cargo-about.tar.gz\" \"$out\"\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("git"),
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           'rev-parse HEAD') echo 0123456789abcdef0123456789abcdef01234567 ;;\n\
+           'status --porcelain') : ;;\n\
+           *) exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    for tool in [
+        "x86_64-w64-mingw32-ar",
+        "x86_64-w64-mingw32-gcc",
+        "x86_64-w64-mingw32-windres",
+    ] {
+        write_program(&programs.join(tool), "#!/bin/sh\nexit 0\n");
+    }
+
+    let manifest = fs::read_to_string(repository().join("packaging/sixstar.exe.manifest"))
+        .expect("read the manifest");
+    write_windows_fixtures(&root, "ok", &manifest);
+    WindowsStand { root, programs }
+}
+
+/// Writes the Windows check fixtures for `case`: the healthy program for `ok`, or one property
+/// broken.
+fn write_windows_fixtures(root: &Path, case: &str, manifest: &str) {
+    let fixtures = root.join("fixtures");
+    let version = env!("CARGO_PKG_VERSION");
+    let pe = match case {
+        "console" => "Subsystem\t\t00000003\t(Windows CUI)\n\tDLL Name: KERNEL32.dll\n".to_owned(),
+        "runtime" => "Subsystem\t\t00000002\t(Windows GUI)\n\tDLL Name: KERNEL32.dll\n\tDLL Name: libgcc_s_seh-1.dll\n"
+            .to_owned(),
+        _ => "Subsystem\t\t00000002\t(Windows GUI)\n\tDLL Name: KERNEL32.dll\n\tDLL Name: api-ms-win-crt-runtime-l1-1-0.dll\n\tDLL Name: combase.dll\n"
+            .to_owned(),
+    };
+    write(&fixtures.join("pe.txt"), &pe);
+    let icons = if case == "icons" { 5 } else { 6 };
+    let mut resources = String::new();
+    for index in 1..=icons {
+        writeln!(
+            resources,
+            "--type=3 --name={index} --language=1033 [type=icon offset=0x0 size=1]"
+        )
+        .expect("write the resource list");
+    }
+    resources.push_str(
+        "--type=14 --name=1 --language=1033 [type=group_icon offset=0x0 size=90]\n\
+         --type=16 --name=1 --language=1033 [type=version offset=0x0 size=400]\n\
+         --type=24 --name=1 --language=1033 [offset=0x0 size=900]\n",
+    );
+    write(&fixtures.join("resources.txt"), &resources);
+    let version_text = if case == "version" {
+        format!("FileVersion\0{version}.9\0ProductVersion\0{version}.9\0")
+    } else {
+        format!("FileVersion\0{version}\0ProductVersion\0{version}\0")
+    };
+    fs::write(
+        fixtures.join("version-resource.bin"),
+        utf16le(&version_text),
+    )
+    .expect("write the version fixture");
+    let written = if case == "manifest" {
+        manifest.replace("level=\"asInvoker\"", "level=\"highestAvailable\"")
+    } else {
+        manifest.to_owned()
+    };
+    write(&fixtures.join("manifest-resource.txt"), &written);
+}
+
+/// A stand-in for the macOS build: the inputs it reads, fake system libraries, and programs that
+/// answer as cargo, rustc, lipo, iconutil, codesign, ditto, plutil, curl, git and uname do.
+struct MacStand {
+    root: PathBuf,
+    programs: PathBuf,
+}
+
+fn macos_stand(test: &str) -> MacStand {
+    let root = empty_folder(test);
+    copy_inputs(&root);
+    let programs = root.join("programs");
+    let fixtures = root.join("fixtures");
+    fs::create_dir_all(&programs).expect("make programs");
+    fs::create_dir_all(&fixtures).expect("make fixtures");
+
+    let sysroot = root.join("sysroot");
+    for target in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        write(
+            &sysroot.join(format!("lib/rustlib/{target}/lib/libstd-test.rlib")),
+            "stub std",
+        );
+    }
+    write(
+        &sysroot.join("share/doc/rust/COPYRIGHT-library.html"),
+        "Rust standard library licences",
+    );
+
+    let about = root.join("about/cargo-about-stub");
+    write_program(
+        &about.join("cargo-about"),
+        "#!/bin/sh\n\
+         out=\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in --output-file) out=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         printf '%s\\n' '- slint 1.19.1, GPL-3.0-only' '- zbus 5.19.0, MIT' >\"$out\"\n",
+    );
+    let tarball = fixtures.join("cargo-about-macos.tar.gz");
+    let tar = Command::new("tar")
+        .args(["-czf"])
+        .arg(&tarball)
+        .args(["-C"])
+        .arg(root.join("about"))
+        .arg("cargo-about-stub")
+        .status()
+        .expect("start tar");
+    assert!(tar.success(), "{tar}");
+    write(
+        &root.join("packaging/downloads.txt"),
+        &format!(
+            "# test downloads\n{} cargo-about-macos.tar.gz https://example.invalid/cargo-about-macos.tar.gz\n",
+            sha256_file(&tarball)
+        ),
+    );
+    write(&fixtures.join("archs.txt"), "x86_64 arm64");
+    write(&fixtures.join("codesign.log"), "");
+
+    let version = env!("CARGO_PKG_VERSION");
+    stub_program(
+        &programs.join("uname"),
+        "#!/bin/sh\n\
+         case $1 in\n\
+           -s) echo Darwin ;;\n\
+           -n) echo workshop.lan ;;\n\
+           *) echo \"uname stub: $*\" >&2; exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("cargo"),
+        "#!/bin/sh\n\
+         if [ \"$1\" = metadata ]; then\n\
+           printf '{\"target_directory\":\"%s\",\"build_directory\":\"/fake-build/xyz\"}\\n' \"${CARGO_TARGET_DIR:-@ROOT@/target}\"\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = tree ]; then\n\
+           printf '%s\\n' '0 sixstar v0.1.0 (/sixstar)' '1 slint v1.19.1' '1 zbus v5.19.0'\n\
+           exit 0\n\
+         fi\n\
+         if [ \"$1\" = build ]; then\n\
+           printf '%s\\n' \"$*\" >> \"@ROOT@/fixtures/cargo.log\"\n\
+           printf 'ENCODED=%s\\n' \"${CARGO_ENCODED_RUSTFLAGS:-}\" >> \"@ROOT@/fixtures/cargo.log\"\n\
+           printf 'CFLAGS=%s\\n' \"${CFLAGS:-}\" >> \"@ROOT@/fixtures/cargo.log\"\n\
+           shift\n\
+           target=\n\
+           binary=sixstar\n\
+           while [ $# -gt 0 ]; do\n\
+             case $1 in --target) target=$2; shift 2 ;; --bin) binary=$2; shift 2 ;; *) shift ;; esac\n\
+           done\n\
+           mkdir -p \"$CARGO_TARGET_DIR/$target/release\"\n\
+           printf 'slice %s\\n' \"$target\" > \"$CARGO_TARGET_DIR/$target/release/$binary\"\n\
+           exit 0\n\
+         fi\n\
+         echo \"cargo stub: $*\" >&2\n\
+         exit 1\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("rustc"),
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           *\"--print sysroot\"*) echo \"@ROOT@/sysroot\" ;;\n\
+           *\"-vV\"*) printf '%s\\n' 'rustc 1.100.1' 'commit-hash: 0123456789abcdef0123456789abcdef01234567' ;;\n\
+           *\"--print target-libdir\"*)\n\
+             target=\n\
+             previous=\n\
+             for argument in \"$@\"; do\n\
+               [ \"$previous\" != --target ] || target=$argument\n\
+               previous=$argument\n\
+             done\n\
+             echo \"@ROOT@/sysroot/lib/rustlib/$target/lib\" ;;\n\
+           *) echo \"rustc stub: $*\" >&2; exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("lipo"),
+        &format!(
+            "#!/bin/sh\n\
+             case $1 in\n\
+               -create)\n\
+                 shift\n\
+                 out=\n\
+                 while [ $# -gt 0 ]; do\n\
+                   case $1 in -output) out=$2; shift 2 ;; *) shift ;; esac\n\
+                 done\n\
+                 printf '#!/bin/sh\\necho \"sixstar {version}\"\\n' > \"$out\"\n\
+                 chmod +x \"$out\" ;;\n\
+               -archs) cat \"@ROOT@/fixtures/archs.txt\" ;;\n\
+               *) exit 1 ;;\n\
+             esac\n"
+        ),
+        &root,
+    );
+    stub_program(
+        &programs.join("iconutil"),
+        "#!/bin/sh\n\
+         out=\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in -o) out=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         mkdir -p \"$(dirname \"$out\")\"\n\
+         printf 'icns stub\\n' > \"$out\"\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("codesign"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"@ROOT@/fixtures/codesign.log\"\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("ditto"),
+        "#!/bin/sh\n\
+         while [ $# -gt 2 ]; do shift; done\n\
+         exec zip -qr \"$2\" \"$1\"\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("plutil"),
+        "#!/bin/sh\n\
+         case $1 in\n\
+           -lint) exit 0 ;;\n\
+           -extract)\n\
+             value=$(awk -v key=\"$2\" '\n\
+               index($0, \"<key>\" key \"</key>\") { wanted = 1; next }\n\
+               wanted && /<string>/ { text = $0; sub(/.*<string>/, \"\", text); sub(/<\\/string>.*/, \"\", text); print text; exit }\n\
+               wanted && /<true\\/>/ { print \"true\"; exit }\n\
+             ' \"$4\")\n\
+             [ -n \"$value\" ] || exit 1\n\
+             printf '%s\\n' \"$value\" ;;\n\
+           *) exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("curl"),
+        "#!/bin/sh\n\
+         out=\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in -o) out=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         cp \"@ROOT@/fixtures/cargo-about-macos.tar.gz\" \"$out\"\n",
+        &root,
+    );
+    stub_program(
+        &programs.join("git"),
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           'rev-parse HEAD') echo 0123456789abcdef0123456789abcdef01234567 ;;\n\
+           'status --porcelain') : ;;\n\
+           *) exit 1 ;;\n\
+         esac\n",
+        &root,
+    );
+    stub_program(&programs.join("cc"), "#!/bin/sh\nexit 0\n", &root);
+    stub_program(
+        &programs.join("shasum"),
+        "#!/bin/sh\nshift 2\nsha256sum \"$1\"\n",
+        &root,
+    );
+    MacStand { root, programs }
 }
 
 #[test]
@@ -215,6 +735,11 @@ fn search_that_cannot_run_does_not_pass() {
     let broken = folder.join("broken.tar.gz");
     write(&broken, "no archive");
     assert!(!search(&folder, "somebody", &broken).0);
+
+    let broken = folder.join("broken.zip");
+    write(&broken, "no archive");
+    let (passed, message) = search(&folder, "somebody", &broken);
+    assert!(!passed && message.contains("cannot unpack"), "{message}");
 
     let broken = folder.join("broken.AppImage");
     write_program(&broken, "#!/bin/sh\n");
@@ -666,4 +1191,637 @@ fn appimage_starts_whatever_state_tmp_is_in() {
         answer,
         "noexec and full"
     );
+}
+
+/// A shell word that holds `path` literally, single quotes included.
+fn shell_quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+const NOTICE_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A fake cargo whose tree names the crates each target compiles in, and which logs its arguments.
+fn notice_cargo_stub(log: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         printf '%s\\n' \"$*\" >> {log}\n\
+         target=\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in --target) target=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         printf '%s\\n' '0 sixstar v0.1.0 (/sixstar)'\n\
+         case $target in\n\
+           x86_64-pc-windows-gnu) printf '%s\\n' '1 slint v1.19.1' '1 windows v0.62.2' ;;\n\
+           aarch64-apple-darwin) printf '%s\\n' '1 slint v1.19.1' '1 shared v1.2.3' '1 armonly v2.0.0' ;;\n\
+           x86_64-apple-darwin) printf '%s\\n' '1 slint v1.19.1' '1 shared v1.2.3' '1 intelonly v3.0.0' ;;\n\
+         esac\n"
+    )
+}
+
+/// A fake cargo-about that logs its arguments and writes a notice for the crates named by the
+/// fake cargo, less `omit`.
+fn notice_about_stub(omit: Option<&str>, log: &str) -> String {
+    let all = [
+        "- slint 1.19.1, GPL-3.0-only",
+        "- shared 1.2.3, MIT",
+        "- armonly 2.0.0, MIT",
+        "- intelonly 3.0.0, MIT",
+        "- windows 0.62.2, MIT",
+    ];
+    let kept: Vec<String> = all
+        .iter()
+        .filter(|line| omit.is_none_or(|name| !line.contains(name)))
+        .map(|line| format!("'{line}'"))
+        .collect();
+    let lines = kept.join(" ");
+    format!(
+        "#!/bin/sh\n\
+         out=\n\
+         printf '%s\\n' \"$*\" >> {log}\n\
+         while [ $# -gt 0 ]; do\n\
+           case $1 in --output-file) out=$2; shift 2 ;; *) shift ;; esac\n\
+         done\n\
+         printf '%s\\n' {lines} >\"$out\"\n"
+    )
+}
+
+/// Writes the notice of the repository in `root` for the given target triples.
+fn write_notice_for(
+    folder: &Path,
+    root: &Path,
+    cargo_about: &Path,
+    targets: &[&str],
+) -> (bool, String) {
+    run(
+        Command::new(root.join("packaging/notices.sh"))
+            .arg(folder.join("notice"))
+            .arg(cargo_about)
+            .arg(NOTICE_COMMIT)
+            .args(targets),
+        folder,
+    )
+}
+
+#[test]
+fn windows_resources_carry_the_icon_version_and_manifest() {
+    let version = env!("CARGO_PKG_VERSION");
+    let manifest =
+        fs::read_to_string(repository().join("packaging/sixstar.exe.manifest")).expect("read");
+    for token in [
+        "level=\"asInvoker\"",
+        "true/pm",
+        "PerMonitorV2",
+        "longPathAware",
+        "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
+    ] {
+        assert!(manifest.contains(token), "the manifest lacks {token}");
+    }
+    assert!(
+        manifest.contains(&format!("version=\"{version}.0\"")),
+        "the manifest names another version"
+    );
+
+    let ico = fs::read(repository().join("packaging/sixstar.ico")).expect("read the icon");
+    assert_eq!(&ico[..6], &[0, 0, 1, 0, 6, 0], "an ICO of six images");
+    let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
+    let mut sizes = Vec::new();
+    for index in 0..count {
+        let at = 6 + index * 16;
+        let width = if ico[at] == 0 {
+            256
+        } else {
+            u32::from(ico[at])
+        };
+        let height = if ico[at + 1] == 0 {
+            256
+        } else {
+            u32::from(ico[at + 1])
+        };
+        assert_eq!(width, height, "icon {index}");
+        sizes.push(width);
+    }
+    sizes.sort_unstable();
+    assert_eq!(sizes, [16, 32, 48, 64, 128, 256]);
+}
+
+#[test]
+fn macos_bundle_carries_the_plist_keys_and_iconset() {
+    let plist = fs::read_to_string(repository().join("packaging/Info.plist")).expect("read");
+    let version = env!("CARGO_PKG_VERSION");
+    for (key, wanted) in [
+        ("CFBundleName", "SixStar"),
+        ("CFBundleDisplayName", "SixStar"),
+        ("CFBundleIdentifier", APP_ID),
+        ("CFBundleExecutable", "sixstar"),
+        ("CFBundleShortVersionString", version),
+        ("CFBundleVersion", version),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleIconFile", "icon.icns"),
+        ("CFBundleInfoDictionaryVersion", "6.0"),
+        ("LSMinimumSystemVersion", "11.0"),
+        ("LSApplicationCategoryType", "public.app-category.games"),
+        ("NSHighResolutionCapable", "true"),
+    ] {
+        assert_eq!(plist_value(&plist, key).as_deref(), Some(wanted), "{key}");
+    }
+    for (name, width) in [
+        ("icon_16x16.png", 16),
+        ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32),
+        ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128),
+        ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256),
+        ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512),
+        ("icon_512x512@2x.png", 1024),
+    ] {
+        let path = repository().join("packaging/sixstar.iconset").join(name);
+        assert_eq!(png_size(&path), (width, width), "{name}");
+    }
+}
+
+#[test]
+fn search_reaches_zip_archives_and_app_bundles() {
+    let folder = empty_folder("windows-macos-files");
+    let app = folder.join("SixStar.app/Contents");
+    write(&app.join("MacOS/sixstar"), "neutral program");
+    assert_eq!(
+        search(&folder, "somebody", &folder.join("SixStar.app")),
+        (true, String::new())
+    );
+    write(&app.join("Info.plist"), "made on somebody");
+    let (passed, message) = search(&folder, "somebody", &folder.join("SixStar.app"));
+    assert!(
+        !passed
+            && message.contains("tells who built it")
+            && message.contains("SixStar.app/Contents/Info.plist"),
+        "{message}"
+    );
+
+    let neutral = folder.join("neutral.zip");
+    write_zip(&neutral, &[("SixStar.app/Contents/Info.plist", "neutral")]);
+    assert_eq!(search(&folder, "somebody", &neutral), (true, String::new()));
+
+    let named = folder.join("named.zip");
+    write_zip(&named, &[("of-somebody/file", "neutral")]);
+    let (passed, message) = search(&folder, "somebody", &named);
+    assert!(
+        !passed && message.contains("tells who built it") && message.contains("named.zip"),
+        "{message}"
+    );
+
+    let content = folder.join("content.zip");
+    write_zip(
+        &content,
+        &[("SixStar.app/Contents/MacOS/sixstar", "built by somebody")],
+    );
+    let (passed, message) = search(&folder, "somebody", &content);
+    assert!(
+        !passed && message.contains("tells who built it") && message.contains("content.zip"),
+        "{message}"
+    );
+
+    let exe = folder.join("sixstar.exe");
+    write(&exe, "\0MZ\0PE\0somebody\0");
+    let (passed, message) = search(&folder, "somebody", &exe);
+    assert!(
+        !passed && message.contains("tells who built it") && message.contains("sixstar.exe"),
+        "{message}"
+    );
+}
+
+#[test]
+fn notice_lists_the_crates_of_the_windows_target() {
+    let folder = empty_folder("notice-windows-target");
+    copy_packaging(&folder);
+    let log = shell_quoted(&folder.join("cargo.log"));
+    write_program(&folder.join("cargo"), &notice_cargo_stub(&log));
+    let about = folder.join("cargo-about");
+    let about_log = shell_quoted(&folder.join("about.log"));
+    write_program(&about, &notice_about_stub(None, &about_log));
+    assert_eq!(
+        write_notice_for(&folder, &folder, &about, &["x86_64-pc-windows-gnu"]),
+        (true, String::new())
+    );
+    let notice = fs::read_to_string(folder.join("notice")).expect("read the notice");
+    assert!(notice.contains("- windows 0.62.2, MIT"), "{notice}");
+    let cargo_log = fs::read_to_string(folder.join("cargo.log")).expect("read cargo.log");
+    assert!(
+        cargo_log
+            .lines()
+            .any(|line| line.contains("--target x86_64-pc-windows-gnu")),
+        "{cargo_log}"
+    );
+    let about_log = fs::read_to_string(folder.join("about.log")).expect("read about.log");
+    assert!(
+        about_log.contains("--target x86_64-pc-windows-gnu"),
+        "{about_log}"
+    );
+}
+
+#[test]
+fn notice_refuses_a_crate_missing_for_any_target() {
+    for (case, targets, omit, missing) in [
+        (
+            "windows",
+            &["x86_64-pc-windows-gnu"][..],
+            "windows",
+            "windows v0.62.2",
+        ),
+        (
+            "aarch64",
+            &["aarch64-apple-darwin"][..],
+            "armonly",
+            "armonly v2.0.0",
+        ),
+        (
+            "x86_64",
+            &["x86_64-apple-darwin"][..],
+            "intelonly",
+            "intelonly v3.0.0",
+        ),
+    ] {
+        let folder = empty_folder(&format!("notice-missing-{case}"));
+        copy_packaging(&folder);
+        let log = shell_quoted(&folder.join("cargo.log"));
+        write_program(&folder.join("cargo"), &notice_cargo_stub(&log));
+        let about = folder.join("cargo-about");
+        let about_log = shell_quoted(&folder.join("about.log"));
+        write_program(&about, &notice_about_stub(Some(omit), &about_log));
+        let (passed, message) = write_notice_for(&folder, &folder, &about, targets);
+        assert!(!passed, "{case} passed");
+        assert!(
+            message.starts_with("notices: not in the notice: ") && message.contains(missing),
+            "{case}: {message}"
+        );
+        assert!(!folder.join("notice").exists(), "{case}");
+    }
+}
+
+#[test]
+fn notice_lists_the_macos_slices_once_each() {
+    let folder = empty_folder("notice-macos");
+    copy_packaging(&folder);
+    let log = shell_quoted(&folder.join("cargo.log"));
+    write_program(&folder.join("cargo"), &notice_cargo_stub(&log));
+    let about = folder.join("cargo-about");
+    let about_log = shell_quoted(&folder.join("about.log"));
+    write_program(&about, &notice_about_stub(None, &about_log));
+    assert_eq!(
+        write_notice_for(
+            &folder,
+            &folder,
+            &about,
+            &[
+                "aarch64-apple-darwin",
+                "x86_64-apple-darwin",
+                "aarch64-apple-darwin"
+            ]
+        ),
+        (true, String::new())
+    );
+    let notice = fs::read_to_string(folder.join("notice")).expect("read the notice");
+    assert_eq!(notice.matches("- shared 1.2.3, MIT").count(), 1, "{notice}");
+    let cargo_log = fs::read_to_string(folder.join("cargo.log")).expect("read cargo.log");
+    let trees: Vec<_> = cargo_log
+        .lines()
+        .filter(|line| line.starts_with("tree "))
+        .collect();
+    assert_eq!(trees.len(), 2, "{cargo_log}");
+    assert!(
+        trees
+            .iter()
+            .any(|line| line.contains("--target aarch64-apple-darwin")),
+        "{cargo_log}"
+    );
+    assert!(
+        trees
+            .iter()
+            .any(|line| line.contains("--target x86_64-apple-darwin")),
+        "{cargo_log}"
+    );
+    let about_log = fs::read_to_string(folder.join("about.log")).expect("read about.log");
+    assert_eq!(
+        about_log.matches("--target aarch64-apple-darwin").count(),
+        1,
+        "{about_log}"
+    );
+    assert_eq!(
+        about_log.matches("--target x86_64-apple-darwin").count(),
+        1,
+        "{about_log}"
+    );
+}
+
+#[test]
+fn windows_build_packages_and_checks_the_program() {
+    let stand = windows_stand("windows-build");
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-windows.sh")),
+        &stand.programs,
+    );
+    assert!(passed, "{message}");
+    let version = env!("CARGO_PKG_VERSION");
+    let release = stand.root.join("target/package/release");
+    let zip_name = format!("sixstar-{version}-windows-x86_64.zip");
+    let zip = release.join(&zip_name);
+    let exe = release.join("sixstar.exe");
+    assert!(exe.is_file());
+    assert!(zip.is_file());
+
+    let log = fs::read_to_string(stand.root.join("fixtures/cargo.log")).expect("read cargo.log");
+    assert!(
+        log.contains("build --release --locked --bin sixstar --target x86_64-pc-windows-gnu"),
+        "{log}"
+    );
+    assert!(log.contains("[target.x86_64-pc-windows-gnu]"), "{log}");
+    assert!(log.contains("target-feature=+crt-static"), "{log}");
+    assert!(log.contains("--remap-path-prefix="), "{log}");
+    assert!(log.contains("-ffile-prefix-map="), "{log}");
+
+    let entries = zip_entries(&zip);
+    let prefix = format!("sixstar-{version}-windows-x86_64/");
+    for name in [
+        "sixstar.exe",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.txt",
+        "RUST-STANDARD-LIBRARY.html",
+        "OFL-Oswald.txt",
+        "OFL-Barlow.txt",
+        "Dejavu-LICENSE.txt",
+    ] {
+        assert!(
+            entries.contains_key(&format!("{prefix}{name}")),
+            "the zip lacks {name}"
+        );
+    }
+    assert_eq!(
+        entries[&format!("{prefix}sixstar.exe")],
+        fs::read(&exe).expect("read the exe")
+    );
+    let notice = String::from_utf8(entries[&format!("{prefix}THIRD-PARTY-NOTICES.txt")].clone())
+        .expect("UTF-8 notice");
+    for text in [
+        "GPL-3.0-only",
+        "SIL OPEN FONT LICENSE",
+        "- slint 1.19.1, GPL-3.0-only",
+    ] {
+        assert!(notice.contains(text), "the notice lacks {text}");
+    }
+
+    let sums = fs::read_to_string(release.join("SHA256SUMS")).expect("read the sums");
+    let listed: Vec<_> = sums
+        .lines()
+        .map(|line| line.split_once("  ").expect("a sum and a name"))
+        .map(|(hash, name)| (name.to_owned(), hash.to_owned()))
+        .collect();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [zip_name.as_str(), "sixstar.exe"]
+    );
+    for (name, hash) in &listed {
+        assert_eq!(hash, &sha256_file(&release.join(name)), "{name}");
+    }
+}
+
+#[test]
+fn windows_build_refuses_a_program_that_misses_a_property() {
+    let stand = windows_stand("windows-red");
+    let manifest = fs::read_to_string(repository().join("packaging/sixstar.exe.manifest"))
+        .expect("read the manifest");
+    for (case, expected) in [
+        ("console", "not a Windows GUI program"),
+        ("runtime", "runtime DLL"),
+        ("version", "does not carry version"),
+        ("manifest", "manifest lacks"),
+        ("icons", "icon images"),
+    ] {
+        write_windows_fixtures(&stand.root, case, &manifest);
+        let (passed, message) = run(
+            &mut Command::new(stand.root.join("packaging/build-windows.sh")),
+            &stand.programs,
+        );
+        assert!(!passed, "{case} passed");
+        assert!(message.contains(expected), "{case}: {message}");
+        assert!(
+            !stand.root.join("target/package/release").exists(),
+            "{case}: kept a release"
+        );
+    }
+}
+
+#[test]
+fn windows_build_never_uses_a_download_with_another_hash() {
+    let stand = windows_stand("windows-hash");
+    write(
+        &stand.root.join("packaging/downloads.txt"),
+        "0000000000000000000000000000000000000000000000000000000000000000 cargo-about.tar.gz https://example.invalid/cargo-about.tar.gz\n",
+    );
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-windows.sh")),
+        &stand.programs,
+    );
+    assert!(!passed, "a download with another hash passed");
+    assert!(
+        message.contains("is not the file that packaging/downloads.txt names"),
+        "{message}"
+    );
+    let left: Vec<_> = fs::read_dir(stand.root.join("target/package/tools"))
+        .expect("list the tools")
+        .map(|entry| entry.expect("read the folder").file_name())
+        .collect();
+    assert_eq!(left, ["cargo-about.tar.gz.part"]);
+    assert!(!stand.root.join("target/package/release").exists());
+}
+
+#[test]
+fn windows_build_refuses_when_a_tool_is_missing() {
+    let folder = empty_folder("windows-tool-missing");
+    copy_inputs(&folder);
+    let only = folder.join("only");
+    fs::create_dir_all(&only).expect("make only");
+    for tool in ["bash", "dirname"] {
+        symlink(system_program(tool), only.join(tool)).expect("link the tool");
+    }
+    write_program(&only.join("uname"), "#!/bin/sh\necho 'Linux x86_64'\n");
+    for tool in [
+        "awk",
+        "cargo",
+        "curl",
+        "git",
+        "rustc",
+        "sha256sum",
+        "strings",
+        "tar",
+        "unzip",
+        "zip",
+        "x86_64-w64-mingw32-ar",
+        "x86_64-w64-mingw32-gcc",
+        "x86_64-w64-mingw32-objdump",
+        "x86_64-w64-mingw32-windres",
+    ] {
+        write_program(&only.join(tool), "#!/bin/sh\nexit 0\n");
+    }
+    let (passed, message) = run_with_path(
+        &mut Command::new(folder.join("packaging/build-windows.sh")),
+        &only,
+    );
+    assert!(!passed, "a missing tool passed");
+    assert!(message.contains("wrestool is missing"), "{message}");
+}
+
+#[test]
+fn macos_build_packages_and_signs_a_universal_app() {
+    let stand = macos_stand("macos-build");
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-macos.sh")),
+        &stand.programs,
+    );
+    assert!(passed, "{message}");
+    let version = env!("CARGO_PKG_VERSION");
+    let release = stand.root.join("target/package/release");
+    let zip_name = format!("sixstar-{version}-macos-universal.zip");
+    let zip = release.join(&zip_name);
+    assert!(zip.is_file());
+    let sums = fs::read_to_string(release.join("SHA256SUMS")).expect("read the sums");
+    assert_eq!(sums, format!("{}  {zip_name}\n", sha256_file(&zip)));
+
+    let log = fs::read_to_string(stand.root.join("fixtures/cargo.log")).expect("read cargo.log");
+    assert!(
+        log.contains("build --release --locked --bin sixstar --target aarch64-apple-darwin"),
+        "{log}"
+    );
+    assert!(
+        log.contains("build --release --locked --bin sixstar --target x86_64-apple-darwin"),
+        "{log}"
+    );
+    assert!(log.contains("--remap-path-prefix="), "{log}");
+    assert!(log.contains("-ffile-prefix-map="), "{log}");
+
+    let codesign =
+        fs::read_to_string(stand.root.join("fixtures/codesign.log")).expect("read codesign.log");
+    assert!(codesign.contains("--force --deep --sign -"), "{codesign}");
+    assert!(
+        codesign.contains("--verify --strict --verbose=2"),
+        "{codesign}"
+    );
+
+    let entries = zip_entries(&zip);
+    let app = "SixStar.app/Contents/";
+    for name in [
+        "Info.plist",
+        "MacOS/sixstar",
+        "Resources/icon.icns",
+        "Resources/LICENSE",
+        "Resources/THIRD-PARTY-NOTICES.txt",
+        "Resources/RUST-STANDARD-LIBRARY.html",
+        "Resources/OFL-Oswald.txt",
+        "Resources/OFL-Barlow.txt",
+        "Resources/Dejavu-LICENSE.txt",
+    ] {
+        assert!(
+            entries.contains_key(&format!("{app}{name}")),
+            "the app lacks {name}"
+        );
+    }
+    assert_eq!(
+        entries[&format!("{app}Info.plist")],
+        fs::read(repository().join("packaging/Info.plist")).expect("read Info.plist")
+    );
+    let notice =
+        String::from_utf8(entries[&format!("{app}Resources/THIRD-PARTY-NOTICES.txt")].clone())
+            .expect("UTF-8 notice");
+    for text in [
+        "GPL-3.0-only",
+        "SIL OPEN FONT LICENSE",
+        "- slint 1.19.1, GPL-3.0-only",
+    ] {
+        assert!(notice.contains(text), "the notice lacks {text}");
+    }
+}
+
+#[test]
+fn macos_build_refuses_other_processors() {
+    let stand = macos_stand("macos-archs");
+    fs::write(stand.root.join("fixtures/archs.txt"), "x86_64\n").expect("write archs");
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-macos.sh")),
+        &stand.programs,
+    );
+    assert!(!passed, "a single-processor app passed");
+    assert!(
+        message.contains("has the processors 'x86_64', not x86_64 arm64"),
+        "{message}"
+    );
+    assert!(!stand.root.join("target/package/release").exists());
+}
+
+#[test]
+fn macos_build_never_uses_a_download_with_another_hash() {
+    let stand = macos_stand("macos-hash");
+    write(
+        &stand.root.join("packaging/downloads.txt"),
+        "0000000000000000000000000000000000000000000000000000000000000000 cargo-about-macos.tar.gz https://example.invalid/cargo-about-macos.tar.gz\n",
+    );
+    let (passed, message) = run(
+        &mut Command::new(stand.root.join("packaging/build-macos.sh")),
+        &stand.programs,
+    );
+    assert!(!passed, "a download with another hash passed");
+    assert!(
+        message.contains("is not the file that packaging/downloads.txt names"),
+        "{message}"
+    );
+    let left: Vec<_> = fs::read_dir(stand.root.join("target/package/tools"))
+        .expect("list the tools")
+        .map(|entry| entry.expect("read the folder").file_name())
+        .collect();
+    assert_eq!(left, ["cargo-about-macos.tar.gz.part"]);
+    assert!(!stand.root.join("target/package/release").exists());
+}
+
+#[test]
+fn macos_build_refuses_when_a_tool_is_missing() {
+    let folder = empty_folder("macos-tool-missing");
+    copy_inputs(&folder);
+    let only = folder.join("only");
+    fs::create_dir_all(&only).expect("make only");
+    for tool in ["bash", "dirname"] {
+        symlink(system_program(tool), only.join(tool)).expect("link the tool");
+    }
+    write_program(&only.join("uname"), "#!/bin/sh\necho Darwin\n");
+    let (passed, message) = run_with_path(
+        &mut Command::new(folder.join("packaging/build-macos.sh")),
+        &only,
+    );
+    assert!(!passed, "a missing tool passed");
+    assert!(message.contains("awk is missing"), "{message}");
+}
+
+#[test]
+fn every_download_is_pinned_by_hash() {
+    let text = fs::read_to_string(repository().join("packaging/downloads.txt")).expect("read");
+    let mut count = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(fields.len(), 3, "{line}");
+        assert_eq!(fields[0].len(), 64, "{line}");
+        assert!(
+            fields[0]
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "{line}"
+        );
+        assert!(fields[2].starts_with("https://"), "{line}");
+        count += 1;
+    }
+    assert!(count >= 5, "{count} downloads");
 }

@@ -13,6 +13,7 @@ accepted = [
   "CDLA-Permissive-2.0",
   "MPL-2.0",
   "Zlib",
+  "BSL-1.0", # clipboard-win and error-code, in the Windows program alone
 ]
 targets = ["x86_64-unknown-linux-gnu"]
 ignore-build-dependencies = true
